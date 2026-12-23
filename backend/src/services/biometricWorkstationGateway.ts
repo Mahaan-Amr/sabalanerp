@@ -9,13 +9,7 @@ import {
 import { ProtectedTemplateVault } from './biometricTemplateVault';
 import { DispatchConfirmationConflictError, DispatchConfirmationValidationError } from './dispatchConfirmation';
 import { decodeEnrollmentCaptureMaterial } from './biometricEnrollmentCaptureMaterial';
-
-interface WorkstationConfig {
-  commandSecretBase64: string;
-  activeTransportKeyId: string;
-  transportKeysBase64: Record<string, string>;
-}
-interface ConfigDocument { [workstationId: string]: WorkstationConfig }
+import { ConfigDocument, readRegistry } from './biometricWorkstationRegistry';
 
 export class BiometricWorkstationNotRegisteredError extends DispatchConfirmationConflictError {
   readonly code = 'BIOMETRIC_WORKSTATION_NOT_REGISTERED';
@@ -56,8 +50,15 @@ export class BiometricWorkstationGateway {
   constructor(private readonly prisma: PrismaClient, private readonly config: ConfigDocument, private readonly now = () => new Date()) {}
 
   private workstation(id: string) {
-    if (!Object.prototype.hasOwnProperty.call(this.config, id)) throw new BiometricWorkstationNotRegisteredError();
-    const value = this.config[id];
+    let entries = this.config;
+    if (!Object.prototype.hasOwnProperty.call(entries, id)) {
+      const directory = process.env.BIOMETRIC_WORKSTATION_REGISTRY_DIR;
+      if (!directory) throw new BiometricWorkstationNotRegisteredError();
+      try { entries = readRegistry(directory, this.config); }
+      catch { throw new DispatchConfirmationConflictError('فهرست ایستگاه‌های اثر انگشت در دسترس نیست. با پشتیبانی تماس بگیرید.'); }
+      if (!Object.prototype.hasOwnProperty.call(entries, id)) throw new BiometricWorkstationNotRegisteredError();
+    }
+    const value = entries[id];
     return { commandSecret: decodeKey(value.commandSecretBase64, 'Biometric workstation command secret'), activeTransportKeyId: value.activeTransportKeyId,
       transportKeys: Object.fromEntries(Object.entries(value.transportKeysBase64).map(([keyId, encoded]) => [keyId, decodeKey(encoded, `Biometric transport key ${keyId}`)])) };
   }

@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
 import type { AddressInfo } from 'node:net';
 import test from 'node:test';
 import express from 'express';
@@ -21,7 +25,10 @@ test('dispatch rejects an unregistered station without issuing a challenge or gr
       transportKeysBase64: { 'test-key': Buffer.alloc(32, 3).toString('base64') },
     },
   };
+  const registry = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'dispatch-registry-')));
+  context.after(() => fs.rmSync(registry, { recursive: true, force: true }));
   const environment = {
+    BIOMETRIC_WORKSTATION_REGISTRY_DIR: registry,
     BIOMETRIC_WORKSTATIONS_JSON: JSON.stringify(workstations),
     BIOMETRIC_CONNECTOR_MODE: 'unconfigured',
     BIOMETRIC_TEMPLATE_KEY_BASE64: templateKey.toString('base64'),
@@ -58,6 +65,7 @@ test('dispatch rejects an unregistered station without issuing a challenge or gr
   stub(prisma.roleWorkspacePermission, 'findUnique', async () => null);
 
   const integrityHash = 'a'.repeat(64);
+  stub(prisma.accountingDispatchContinuity, 'findUniqueOrThrow', async () => ({ activatedAt: null }));
   const sessionId = 'driver-confirmation';
   const driverId = 'driver-test';
   let workstationId = 'UNKNOWN-TEST';
@@ -130,4 +138,26 @@ test('dispatch rejects an unregistered station without issuing a challenge or gr
   assert.equal(result.data.command.operation, 'VERIFY');
   assertBiometricCommandSignature(result.data, commandKey);
   assert.equal(challengeWrites.mock.callCount(), 1);
+
+  workstationId = 'UNKNOWN-TEST';
+  const newKey = Buffer.alloc(32, 4);
+  const input = JSON.stringify({ [workstationId]: {
+    commandSecretBase64: newKey.toString('base64'), activeTransportKeyId: 'v1',
+    transportKeysBase64: { v1: Buffer.alloc(32, 5).toString('base64') },
+  } });
+  const run = (action: string) => spawnSync(process.execPath, ['--import', 'tsx',
+    'src/scripts/registerBiometricWorkstation.ts', action, workstationId],
+    { cwd: path.resolve(__dirname, '../../..'), input, encoding: 'utf8' });
+  assert.equal(run('check').status, 0);
+  assert.equal((await post('/biometric-command')).status, 409);
+  const added = run('add');
+  assert.equal(added.status, 0);
+  assert.equal(added.stdout.includes(newKey.toString('base64')), false);
+  assert.equal(run('add').status, 1);
+  const rechecked = await post('/biometric-command');
+  assert.equal(rechecked.status, 201);
+  const accepted = await rechecked.json() as { data: SignedBiometricCommand };
+  assert.equal(accepted.data.command.workstationId, workstationId);
+  assertBiometricCommandSignature(accepted.data, newKey);
+  assert.equal(challengeWrites.mock.callCount(), 2);
 });

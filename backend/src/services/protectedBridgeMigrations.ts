@@ -859,6 +859,8 @@ export function parseProtectedCurrentReleaseReceipt(row: CatalogReceiptRow | und
     || receipt.sqlSha256 !== file.sha256 || receipt.order !== index || receipt.releaseSetSha256 !== releaseSetSha256(files, index)
     || typeof receipt.catalogSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(receipt.catalogSha256)
     || (receipt.format === LOGICAL_CATALOG_RECEIPT && !isCatalogDatabaseIdentity(receipt.catalogDatabase))
+    || (accountingMigration(file.name) && (typeof receipt.accountingRowsSha256 !== 'string'
+      || !/^[a-f0-9]{64}$/.test(receipt.accountingRowsSha256)))
     || (file.name === sepidarInvoiceName && (typeof receipt.sepidarSeedSha256 !== 'string'
       || !/^[a-f0-9]{64}$/.test(receipt.sepidarSeedSha256)))
     || (file.name === pickupDispatchName && (typeof receipt.pickupDispatchRows !== 'string'
@@ -1260,13 +1262,57 @@ async function sequenceProof(tx: Prisma.TransactionClient, after: boolean) {
   return stateProof;
 }
 
+// The accounting epoch is schema-only. Compare complete legacy rows inside
+// the DDL transaction, ignoring only newly added, still-null columns. Keep
+// payloads in PostgreSQL and aggregate fixed-size row digests in stable order.
+const accountingMigration = (name: string) => Object.prototype.hasOwnProperty.call(offlineAccountingRelease, name);
+async function accountingRows(tx: Prisma.TransactionClient, name: string, after: boolean): Promise<string> {
+  const empty = sha(name + ':empty');
+  if (name === advanceMovementsName || name === tripReservationsName) {
+    if (after || name === tripReservationsName) {
+      const [row] = await tx.$queryRaw<{ clear: boolean }[]>`SELECT NOT EXISTS
+        (SELECT FROM public.accounting_customer_advance_movements) AS clear`;
+      if (!row?.clear) failure('PROTECTED_ADVANCE_HISTORY_NOT_EMPTY');
+    }
+    return empty;
+  }
+  if (name === projectReturnPostingsName || name === projectReturnRuntimeName) {
+    if (after || name === projectReturnRuntimeName) {
+      const [row] = await tx.$queryRaw<{ clear: boolean }[]>`SELECT
+        NOT EXISTS (SELECT FROM public.project_return_postings) AND
+        NOT EXISTS (SELECT FROM public.project_return_credit_reversals) AS clear`;
+      if (!row?.clear) failure('PROTECTED_RETURN_HISTORY_NOT_EMPTY');
+    }
+    return empty;
+  }
+  let source: Prisma.Sql;
+  if (name === dispatchTripName) {
+    source = after ? Prisma.sql`SELECT to_jsonb(t) - 'splitFromId' - 'queueTurnId' AS payload,
+      ("splitFromId" IS NULL AND "queueTurnId" IS NULL) AS valid FROM public.sales_dispatch_invoices t`
+      : Prisma.sql`SELECT to_jsonb(t) AS payload, true AS valid FROM public.sales_dispatch_invoices t`;
+  } else if (name === dispatchSettlementName) {
+    source = after ? Prisma.sql`SELECT to_jsonb(t) - 'dispatchInvoiceId' AS payload,
+      "dispatchInvoiceId" IS NULL AS valid FROM public.accounting_commercial_customer_invoices t`
+      : Prisma.sql`SELECT to_jsonb(t) AS payload, true AS valid FROM public.accounting_commercial_customer_invoices t`;
+  } else if (name === projectReturnDeliveryName) {
+    source = Prisma.sql`SELECT to_jsonb(t) AS payload, true AS valid FROM public.shipment_quantity_evidence t`;
+  } else return failure('PROTECTED_ACCOUNTING_SOURCE_UNKNOWN');
+
+  const [proof] = await tx.$queryRaw<{ digest: string; valid: boolean }[]>(Prisma.sql`
+    SELECT encode(sha256(convert_to(coalesce(string_agg(h, '' ORDER BY h COLLATE "C"), ''), 'UTF8')), 'hex') AS digest,
+      coalesce(bool_and(valid), true) AS valid
+    FROM (SELECT encode(sha256(convert_to(payload::text,'UTF8')), 'hex') AS h, valid FROM (${source}) legacy) hashed`);
+  if (!proof?.valid || !/^[a-f0-9]{64}$/.test(proof.digest)) failure('PROTECTED_ACCOUNTING_ROWS_UNPROVEN');
+  return sha(name + ':' + proof.digest);
+}
+
 type RetryProof = { quantityProofSha256: string | null; dutyRows: string | null; sequenceProofSha256: string | null;
-  pickupDispatchRows?: string; personalPickupDispatchRows?: string; sepidarSeedSha256?: string };
+  pickupDispatchRows?: string; personalPickupDispatchRows?: string; sepidarSeedSha256?: string; accountingRowsSha256?: string };
 export function assertProtectedCurrentReleaseRetryEvidence(receipt: Partial<ReceiptOwner & RetryProof> | null | undefined,
   owner: Owner | null, observed: RetryProof) {
   if (!hasReceiptOwner(receipt)) failure('PROTECTED_CURRENT_RELEASE_HISTORY_UNPROVEN');
   if (!owner || receipt.deploymentId !== owner.deploymentId || receipt.releaseId !== owner.releaseId) return;
-  for (const key of ['quantityProofSha256', 'dutyRows', 'sequenceProofSha256', 'pickupDispatchRows', 'personalPickupDispatchRows', 'sepidarSeedSha256'] as const) {
+  for (const key of ['quantityProofSha256', 'dutyRows', 'sequenceProofSha256', 'pickupDispatchRows', 'personalPickupDispatchRows', 'sepidarSeedSha256', 'accountingRowsSha256'] as const) {
     if (receipt[key] !== observed[key]) failure('PROTECTED_CURRENT_RELEASE_RETRY_DATA_DRIFT');
   }
 }
@@ -1290,6 +1336,7 @@ async function verifyReleasePrefix(tx: Prisma.TransactionClient, files: CurrentF
     const { logs, receipt } = parseProtectedCurrentReleaseReceipt(history[0], files, index);
     const sameOperation = owner !== null && receipt.deploymentId === owner.deploymentId && receipt.releaseId === owner.releaseId;
     const observed: RetryProof = {
+      ...(sameOperation && accountingMigration(file.name) && { accountingRowsSha256: await accountingRows(tx, file.name, true) }),
       ...(sameOperation && file.name === sepidarInvoiceName && { sepidarSeedSha256: await sepidarSeedProof(tx, 'invoices') }),
       quantityProofSha256: sameOperation && quantityNames.has(file.name) ? await quantityProof(tx, file, false) : null,
       dutyRows: sameOperation && file.name === dutyName ? await dutyProof(tx, true) : null,
@@ -1305,6 +1352,49 @@ async function verifyReleasePrefix(tx: Prisma.TransactionClient, files: CurrentF
     assertProtectedCurrentReleaseRetryEvidence(receipt, owner, observed);
     if (index === completed - 1) await verifyCatalogReceipt(tx, currentCatalogScope(files, index), receipt, file.name, logs);
   }
+}
+
+/** Collect the actual source-state evidence without admitting any migration.
+ * The controller must re-read after drain. No DDL or lease is available here. */
+export async function inspectAccountingSource(database: PrismaClient, files: ReadonlyMap<string, Buffer>) {
+  return database.$transaction(async tx => {
+    await tx.$executeRaw`SET TRANSACTION READ ONLY`;
+    await tx.$executeRaw`SET LOCAL statement_timeout = '15s'`;
+    const rows = await tx.$queryRaw<Array<{ name: string; checksum: string; finished: boolean }>>`
+      SELECT migration_name AS name, checksum, finished_at IS NOT NULL AS finished
+      FROM public._prisma_migrations WHERE rolled_back_at IS NULL ORDER BY migration_name COLLATE "C"`;
+    const applied = new Set<string>();
+    for (const row of rows) {
+      const bytes = files.get(row.name);
+      if (!bytes || !row.finished || applied.has(row.name) || sha(bytes) !== row.checksum) {
+        failure('PROTECTED_MIGRATION_HISTORY_REQUIRES_INSPECTION');
+      }
+      applied.add(row.name);
+    }
+    const { pending, release } = planOfflineAccountingRelease(files, applied);
+    if (JSON.stringify(pending) !== JSON.stringify(Object.keys(offlineAccountingRelease))) {
+      failure('PROTECTED_ACCOUNTING_PREDECESSOR_UNPROVEN');
+    }
+    const prefix = release.slice(0, protectedCurrentReleaseNames.length);
+    if (completedReleasePrefix(prefix, applied) !== prefix.length) failure('PROTECTED_ACCOUNTING_PREDECESSOR_UNPROVEN');
+    await verifyReleasePrefix(tx, prefix, prefix.length, null);
+    const [state] = await tx.$queryRaw<{ clean: boolean }[]>`SELECT
+      to_regclass('public.accounting_customer_advance_movements') IS NULL AND
+      to_regclass('public.project_return_postings') IS NULL AND
+      to_regclass('public.project_return_credit_reversals') IS NULL AND
+      NOT EXISTS (SELECT FROM pg_catalog.pg_attribute WHERE NOT attisdropped AND
+        ((attrelid='public.sales_dispatch_invoices'::regclass AND attname IN ('queueTurnId','splitFromId'))
+          OR (attrelid='public.accounting_commercial_customer_invoices'::regclass AND attname='dispatchInvoiceId')))
+      AS clean`;
+    if (!state?.clean) failure('PROTECTED_ACCOUNTING_PREDECESSOR_UNPROVEN');
+    const proofs: Record<string, string> = {};
+    for (const name of [dispatchTripName, dispatchSettlementName, projectReturnDeliveryName]) {
+      proofs[name] = await accountingRows(tx, name, false);
+    }
+    return { format: 'sabalan-accounting-source/v1', releaseAdmission: false,
+      database: await catalogDatabaseIdentity(tx), historySha256: sha(JSON.stringify(canonical(rows))),
+      pending, releaseSetSha256: sha(release.map(file => file.sha256).join('\n')), proofs };
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, maxWait: 1000, timeout: 60000 });
 }
 
 /** Observe the same committed prefix while the serving application is still online. */
@@ -1340,6 +1430,7 @@ export async function applyProtectedCurrentRelease(database: PrismaClient, input
       const existing = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM public._prisma_migrations
         WHERE migration_name=${file.name} AND rolled_back_at IS NULL`;
       if (existing.length) failure('PROTECTED_CURRENT_RELEASE_CONCURRENT_HISTORY');
+      const accountingRowsSha256 = accountingMigration(file.name) ? await accountingRows(tx, file.name, false) : undefined;
       const beforeQuantity = quantityNames.has(file.name) ? await quantityProof(tx, file, true) : null;
       const beforeDuty = file.name === dutyName ? await dutyProof(tx, false) : null;
       if (file.name === waybillName) await sequenceProof(tx, false);
@@ -1352,6 +1443,9 @@ export async function applyProtectedCurrentRelease(database: PrismaClient, input
       const beforePickup = pickupDispatch || personalPickupDispatch ? await pickupDispatchRows(tx) : null;
       const sepidarSeedSha256 = file.name === sepidarInvoiceName ? await sepidarSeedProof(tx, 'legacy') : undefined;
       for (const statement of file.statements) { assertBoundary(); await tx.$executeRawUnsafe(statement); }
+      if (accountingRowsSha256 && accountingRowsSha256 !== await accountingRows(tx, file.name, true)) {
+        failure('PROTECTED_ACCOUNTING_ROWS_CHANGED');
+      }
       if (sepidarSeedSha256 && await sepidarSeedProof(tx, 'invoices') !== sepidarSeedSha256) {
         failure('PROTECTED_CURRENT_RELEASE_SEPIDAR_BACKFILL_CHANGED');
       }
@@ -1370,7 +1464,7 @@ export async function applyProtectedCurrentRelease(database: PrismaClient, input
         deploymentId: owner.deploymentId, releaseId: owner.releaseId,
         quantityProofSha256: beforeQuantity, dutyRows: beforeDuty, sequenceProofSha256,
         ...(pickupDispatch && { pickupDispatchRows: beforePickup }),
-        ...(personalPickupDispatch && { personalPickupDispatchRows: beforePickup }), sepidarSeedSha256 });
+        ...(personalPickupDispatch && { personalPickupDispatchRows: beforePickup }), sepidarSeedSha256, accountingRowsSha256 });
       await tx.$executeRaw`INSERT INTO public._prisma_migrations (id,checksum,finished_at,migration_name,logs,started_at,applied_steps_count)
         VALUES (${randomUUID()},${file.sha256},clock_timestamp(),${file.name},${receipt},clock_timestamp(),1)`;
       assertBoundary();

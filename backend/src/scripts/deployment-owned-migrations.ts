@@ -13,8 +13,9 @@ const required = (key: string) => {
 async function main() {
   const verifyCurrent = process.argv.length === 3 && process.argv[2] === '--verify-current';
   const verifyPlan = process.argv.length === 3 && process.argv[2] === '--verify-plan';
-  if (!verifyCurrent && !verifyPlan && process.argv.length !== 2) fail('PROTECTED_MIGRATION_ARGUMENTS_UNSUPPORTED');
-  const owner = verifyCurrent || verifyPlan ? null : {
+  const inspectAccounting = process.argv.length === 3 && process.argv[2] === '--inspect-accounting-source';
+  if (!inspectAccounting && !verifyCurrent && !verifyPlan && process.argv.length !== 2) fail('PROTECTED_MIGRATION_ARGUMENTS_UNSUPPORTED');
+  const owner = verifyCurrent || verifyPlan || inspectAccounting ? null : {
     deploymentId: required('DEPLOYMENT_ID'), releaseId: required('DEPLOYMENT_RELEASE_ID'), leaseToken: required('DEPLOYMENT_LEASE_TOKEN'),
   };
   const migrations = verifyCurrent ? null : await import('../services/protectedBridgeMigrations');
@@ -24,6 +25,10 @@ async function main() {
     if (!/^\d{14}_[a-zA-Z0-9_]+$/.test(entry.name)) fail('PROTECTED_MIGRATION_SOURCE_NAME_INVALID');
     return [entry.name, fs.readFileSync(path.join(directory, entry.name, 'migration.sql'))] as const;
   }));
+  if (inspectAccounting && migrations) {
+    console.log(JSON.stringify(await migrations.inspectAccountingSource(prisma, files)));
+    return;
+  }
   const history = await prisma.$queryRaw<Array<{ name: string; checksum: string; finished: Date | null; rolledBack: Date | null }>>`
     SELECT migration_name AS name,checksum,finished_at AS finished,rolled_back_at AS "rolledBack" FROM public._prisma_migrations`;
   const applied = new Set<string>();

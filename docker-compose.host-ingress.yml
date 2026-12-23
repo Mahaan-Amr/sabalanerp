@@ -1,0 +1,21 @@
+services:
+  nginx:
+    ports: !reset []
+    volumes:
+      - /run/sabalan-ingress:/run/sabalan-ingress
+      - ./deploy/host-ingress/private.sh:/etc/nginx/private.sh:ro
+    environment:
+      EXPECTED_TOPOLOGY: ${DEPLOYMENT_APPLICATION_TOPOLOGY:-erp-only}
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        test "$$DOMAIN" = sabalanerp.com
+        test "$$INQUIRY_DOMAIN" = inquiry.sabalanerp.com
+        test "$$EXPECTED_TOPOLOGY" = erp-only
+        sh /etc/nginx/private.sh /etc/nginx/conf.d/erp-only.conf.template > /tmp/private.template
+        envsubst '$$DOMAIN $$INQUIRY_DOMAIN' < /tmp/private.template > /etc/nginx/conf.d/default.conf
+        nginx -t
+        socket=/run/sabalan-ingress/upstream.sock
+        if test -S "$$socket"; then unlink "$$socket"; fi
+        exec nginx -g 'daemon off;'

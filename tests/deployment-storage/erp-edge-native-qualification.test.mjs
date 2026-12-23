@@ -92,7 +92,8 @@ function rehearsal() {
     publications:{before:baseline,promoted,reconciled:promoted,rolledBack},
     invocations:[{operation:'promote',predecessor:baseline.sha256,result:'acknowledgement-lost'},
       {operation:'observe',predecessor:promoted.sha256,result:promoted.sha256},
-      {operation:'rollback',predecessor:promoted.sha256,result:rolledBack.sha256}],
+      {operation:'rollback',predecessor:promoted.sha256,result:'acknowledgement-lost'},
+      {operation:'observe-rollback',predecessor:promoted.sha256,result:rolledBack.sha256}],
     business:{green:{login:route(greenBuild,'/api/auth/login',{success:true,userId:database.syntheticActor},'POST'),
       write:{...api(greenBuild,'/api/sales/contracts',contract,'POST'),status:201},readback:api(greenBuild,contractURL,contract),
       graph:api(greenBuild,contractURL+'/product-graph',products),
@@ -178,4 +179,22 @@ test('the original backend must survive through the final rollback readback', ()
   completed.backend.pid += 1;
   fixture.run.runtime.completed = completed;
   assert.throws(() => enroll(fixture),/ERP_EDGE_QA_READBACK_REPLACED_RUNTIME/);
+});
+
+test('a rollback must restore the exact Blue producer', () => {
+  const fixture = rehearsal();
+  const head = JSON.parse(fixture.run.publications.rolledBack.raw);
+  head.registry.builds[0].manifestSha256 = '9'.repeat(64);
+  head.registry.apiBindings[0].browserManifestSha256 = '9'.repeat(64);
+  head.registryIdentity = browserRoutingIdentity(head.registry);
+  const raw = JSON.stringify(head);
+  fixture.run.publications.rolledBack = {raw,sha256:hash(raw)};
+  fixture.run.invocations.at(-1).result = hash(raw);
+  assert.throws(() => enroll(fixture),/ERP_EDGE_QA_ROLLBACK_PRODUCER_CHANGED/);
+});
+
+test('a lost rollback result needs a fresh protected observation of the exact Blue head', () => {
+  const fixture = rehearsal();
+  fixture.run.invocations = fixture.run.invocations.slice(0,3);
+  assert.throws(() => enroll(fixture),/ERP_EDGE_QA_PROTECTED_INVOCATIONS_UNPROVEN/);
 });

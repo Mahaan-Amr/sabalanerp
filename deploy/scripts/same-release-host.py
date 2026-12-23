@@ -14,6 +14,7 @@ import struct
 import subprocess
 import sys
 import time
+from urllib.parse import unquote
 
 spec = importlib.util.spec_from_file_location('owner', Path(__file__).with_name('backend-runtime-owner.py'))
 owner = importlib.util.module_from_spec(spec)
@@ -42,9 +43,37 @@ def verify_database(release, observed, interrupted):
     require(all(observed[k] == release[k] for k in ('commit', 'release', 'system', 'oid', 'operation'))
             and observed['idle'] is True and observed['deliveriesClear'] is True
             and (not interrupted or observed['quiet'] is True))
+    if observed['heldBuyerSms'] is not None:
+        validate_held_sms(observed['heldBuyerSms'])
 
 
-def identities(fleet, interrupted):
+def validate_held_sms(held):
+    require(isinstance(held, dict) and set(held) == {'count', 'sha256'}
+            and type(held['count']) is int and held['count'] > 0
+            and isinstance(held['sha256'], str) and re.fullmatch('[a-f0-9]{64}', held['sha256']))
+
+
+def buyer_sms_review(release, image, held):
+    return dict(release, backendImage=image, heldBuyerSms=held)
+
+
+def verify_buyer_sms_review(review, raw):
+    if review is None:
+        require(raw is None)
+        return None
+    require(raw == owner.encode(dict(review, format='sabalan-buyer-sms-hold/v1',
+                                     unknownExcludedFromWorkerAndDirectSend=True,
+                                     preserveForReconciliation=True)))
+    return hashlib.sha256(raw).hexdigest()
+
+
+NATIVE_COMPOSE = ','.join('/opt/sabalanerp/docker-compose.' + variant + '.yml'
+                          for variant in ('prod', 'native-postgres', 'host-ingress'))
+PG_SOCKET = '/run/sabalan-postgres'
+EDGE_SOCKET = '/run/sabalan-ingress'
+
+
+def identities(fleet, interrupted, *, native=False):
     result = {}
     for item in fleet:
         labels = item['Config']['Labels']
@@ -55,9 +84,56 @@ def identities(fleet, interrupted):
                 and item['State']['Status'] == 'running')
         if not (interrupted and name == 'backend'):
             require(item['State']['Health']['Status'] == 'healthy')
+        if native:
+            config, network = item['HostConfig'], item['NetworkSettings']
+            require(labels['com.docker.compose.project.config_files'] == NATIVE_COMPOSE
+                    and config['NetworkMode'] == 'sabalanerp_app_network'
+                    and set(network['Networks']) == {'sabalanerp_app_network'}
+                    and not config['PortBindings'] and config['PublishAllPorts'] is False
+                    and config['Privileged'] is False
+                    and all(value is None for value in network['Ports'].values()))
         result[name] = dict(container=item['Id'], image=item['Image'])
-    require(set(result) == {'backend', 'frontend', 'nginx', 'postgres'})
+    expected = {'backend', 'frontend', 'nginx'}
+    if not native:
+        expected.add('postgres')
+    require(set(result) == expected)
     return result
+
+
+def native_pin(release, enrollment, live, postgres):
+    require(enrollment == owner.encode(live)
+            and postgres['auth'] == 'scram' and postgres['peerRole'] == postgres['operator']
+            and postgres['database'] == 'sabalanerp' and postgres['unit'] == 'sabalan-postgres.service'
+            and postgres['systemIdentifier'] == release['system'] and postgres['databaseOid'] == release['oid'])
+    # MainPID is checked by the observer on every sample but changes across host boots.
+    return dict(enrollmentSha256=hashlib.sha256(enrollment).hexdigest(),
+                postgres={key: value for key, value in postgres.items() if key != 'pid'})
+
+
+def verify_retirement(receipt, observed, modified):
+    require(receipt['format'] == 'sabalan-retired-inquiry-archive/v1'
+            and re.fullmatch(r'deploy-[a-zA-Z0-9._-]{1,120}', receipt['deploymentId'])
+            and all(re.fullmatch('[a-f0-9]{64}', receipt[key]) for key in
+                    ('archiveSha256', 'rollbackCheckpointSha256', 'plaintextSqliteSha256'))
+            and type(receipt['remoteFingerprint']['size']) is int and receipt['remoteFingerprint']['size'] > 0
+            and type(receipt['remoteFingerprint']['mtimeMs']) in (int, float)
+            and observed['deploymentId'] == receipt['deploymentId']
+            and observed['archiveSha256'] == receipt['archiveSha256']
+            and observed['checksum'] == receipt['rollbackCheckpointSha256']
+            and 0 < modified <= observed['completed'])
+
+
+def retirement_pin(directory, database):
+    marker = directory / 'inquiry-stopped'
+    info = marker.lstat()
+    require(stat.S_ISREG(info.st_mode) and info.st_uid == 0 and info.st_nlink == 1
+            and info.st_size == 0 and not info.st_mode & 0o022)
+    receipt, raw = owner.read_state(directory / 'inquiry-retirement.json')
+    verify_retirement(receipt, database['retirement'], info.st_mtime_ns)
+    require(any(gate['name'] == 'retired-inquiry-ingress' and gate['details']['status'] == 410
+                for gate in database['report']['gates']))
+    return dict(receiptSha256=hashlib.sha256(raw).hexdigest(), device=info.st_dev, inode=info.st_ino,
+                modifiedNs=info.st_mtime_ns, changedNs=info.st_ctime_ns)
 
 
 def require_normal(names, state):
@@ -85,17 +161,48 @@ SQL = """SELECT json_build_object(
  'report', json_build_object('format',"reportJson"->'format','version',"reportJson"->'version',
    'mode',"reportJson"->'mode','applicationTopology',"reportJson"->'applicationTopology',
    'gates',"reportJson"->'gates'),
+ 'retirement', (SELECT json_build_object('deploymentId', r.id, 'checksum', r."checkpointJson"->>'checksum',
+     'archiveSha256', g->'details'->>'archiveSha256',
+     'completed', (extract(epoch from r."completedAt") * 1000000000)::bigint)
+   FROM jsonb_array_elements(current_deployment."reportJson"->'gates') g
+   JOIN public.deployment_operations r ON r.id = g->'details'->>'retirementDeploymentId'
+   WHERE g->>'name'='retired-inquiry-archive' AND r.phase='COMPLETED'
+     AND r."checkpointJson"->>'deploymentId'=r.id AND r."checkpointJson"->>'releaseId'=r."releaseId"
+     AND r."checkpointJson" @> '{"localVerified":true,"remoteVerified":true,"restoreVerified":true,"manifestReadable":true}'::jsonb
+     AND r."reportJson"->>'applicationTopology'='erp-only' AND r."reportJson"->>'deploymentId'=r.id
+     AND EXISTS (SELECT FROM jsonb_array_elements(r."reportJson"->'gates') original
+       WHERE original->>'name'='retired-inquiry-archive' AND original->'passed'='true'::jsonb
+         AND original->'details'=g->'details')),
  'quiet', NOT EXISTS (SELECT FROM pg_stat_activity WHERE pid<>pg_backend_pid()
    AND (backend_type='client backend' OR application_name LIKE 'sabalan-rt-%')),
+ 'heldBuyerSms', (SELECT CASE
+     WHEN count(*)=0 THEN NULL
+     WHEN bool_and((i."physicalExitId" IS NOT NULL AND i."manualOutageExitId" IS NULL
+       AND i."sessionId" IS NOT NULL AND i."attemptCount">0
+       AND i."sentAt" IS NULL AND i."providerMessageId" IS NULL
+       AND i."unknownAt"<current_deployment."startedAt"
+       AND a."createdAt"<current_deployment."startedAt"
+       AND NOT EXISTS (SELECT FROM public.sales_invoice_buyer_confirmations c
+                       WHERE c."initialSmsIntentId"=i.id)) IS TRUE)
+     THEN jsonb_build_object('count',count(*),'sha256',
+       encode(sha256(convert_to(jsonb_agg(jsonb_build_array(to_jsonb(i),to_jsonb(a))
+         ORDER BY i.id COLLATE "C")::text,'UTF8')),'hex'))
+     ELSE 'false'::jsonb END
+   FROM public.dispatch_buyer_sms_intents i
+   LEFT JOIN public.dispatch_confirmation_alerts a ON a.id=(
+     SELECT alert.id FROM public.dispatch_confirmation_alerts alert
+     WHERE alert."sessionId"=i."sessionId" AND alert."alertType"='BUYER_EXIT_SMS_UNKNOWN'
+       AND alert.payload->>'smsIntentId'=i.id)
+   WHERE i.status='UNKNOWN'),
  'deliveriesClear',
    NOT EXISTS (SELECT FROM public.notification_outbox WHERE status IN ('PROCESSING','UNKNOWN'))
    AND NOT EXISTS (SELECT FROM public.dispatch_delivery_code_deliveries WHERE status IN ('SENDING','UNKNOWN'))
-   AND NOT EXISTS (SELECT FROM public.dispatch_buyer_sms_intents WHERE status IN ('SENDING','UNKNOWN'))
+   AND NOT EXISTS (SELECT FROM public.dispatch_buyer_sms_intents WHERE status='SENDING')
    AND NOT EXISTS (SELECT FROM public.contract_cancellation_notices WHERE status IN ('SENDING','UNKNOWN'))
    AND NOT EXISTS (SELECT FROM public.accounting_tax_outbox_messages WHERE status IN ('PROCESSING','UNKNOWN'))
    AND NOT EXISTS (SELECT FROM public.hr_candidate_sms_attempts
        WHERE "providerDeliveryState"='UNKNOWN' OR ("providerDeliveryState"='PENDING' AND "dispatchStartedAt" IS NOT NULL))
-) FROM public.deployment_operations ORDER BY "startedAt" DESC LIMIT 1"""
+) FROM public.deployment_operations current_deployment ORDER BY "startedAt" DESC LIMIT 1"""
 
 
 def docker(*args):
@@ -110,22 +217,145 @@ def verify_guardian(pid, claim):
             and birth['startTicks'] == Path(f'/proc/{pid}/stat').read_text().rsplit(') ', 1)[1].split()[19])
 
 
-def observe(interrupted):
+def require_host_idle(state, reports):
+    require(not {'system-recovery-backup-active.json', 'erp-blue-green', 'engine.active'}.intersection(state)
+            and not {'active-deployment-session.json', 'active-deployment.jsonl'}.intersection(reports))
+
+
+POSTGRES_PIN = Path('/etc/sabalan-postgres/pin.json')
+INGRESS_POLICY = Path('/etc/sabalan-ingress/policy.inc')
+
+
+def native_mode(enrollment, postgres, ingress):
+    require((enrollment is not None) == postgres == ingress)
+    return postgres
+
+
+def verify_listeners(lines, descriptors):
+    addresses = []
+    for line in lines:
+        fields = line.split()
+        if fields[3] == '0A' and fields[1].split(':')[1] in ('0050', '01BB'):
+            require('socket:[' + fields[9] + ']' in descriptors)
+            addresses.append(fields[1])
+    require(sorted(addresses) == ['00000000:0050', '00000000:01BB'])
+
+
+def file_digest(path):
+    trusted(path)
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def verify_nginx_master(binary, unit):
+    properties = 'MainPID,ActiveState,SubState,FragmentPath,DropInPaths,NeedDaemonReload,UnitFileState'
+    lines = systemctl('show', '--all', '--property=' + properties, 'nginx.service').splitlines()
+    service = dict(line.split('=', 1) for line in lines)
+    pid = int(service.pop('MainPID'))
+    require(pid > 1 and service == dict(ActiveState='active', SubState='running', FragmentPath=str(unit),
+                                      DropInPaths='', NeedDaemonReload='no', UnitFileState='enabled'))
+    master = Path(f'/proc/{pid}')
+    require((master / 'exe').samefile(binary))
+    listeners = []
+    for table in ('tcp', 'tcp6'):
+        listeners.extend((Path('/proc/net') / table).read_text().splitlines()[1:])
+    verify_listeners(listeners, {os.readlink(fd) for fd in (master / 'fd').iterdir()})
+    return pid
+
+
+def ingress_evidence(enrollment):
+    expected = json.loads(enrollment)
+    binary = Path('/usr/sbin/nginx')
+    unit = Path('/usr/lib/systemd/system/nginx.service')
+    verify_nginx_master(binary, unit)
+    trusted(Path('/run/sabalan-policy/admitted'))
+    policy = file_digest(INGRESS_POLICY)
+    # Only the reviewed LF bytes of deploy/host-ingress/normal.inc can serve.
+    require(policy == '8ebeea0c40ffc691094c39c1861734ba216aedd2bfe40884095a944e4f58927d')
+    binary_sha = file_digest(binary)
+    require(binary_sha == expected['nginxBinarySha256'])
+    config = subprocess.run([str(binary), '-T'], check=True, capture_output=True, timeout=8).stdout
+    require(b'# configuration file /etc/sabalan-ingress/policy.inc:' in config)
+    return dict(format='sabalan-native-recovery/v1', postgresPinSha256=file_digest(POSTGRES_PIN),
+                nginxBinarySha256=binary_sha, nginxUnitSha256=file_digest(unit),
+                nginxConfigSha256=hashlib.sha256(config).hexdigest(), policySha256=policy)
+
+
+def probe_ingress(held, interrupted=False):
+    for domain, health in [('sabalanerp.com', b'200'), ('inquiry.sabalanerp.com', b'410')]:
+        paths = {'/healthz': health}
+        if held:
+            paths['/'] = paths['/api/ready'] = b'503'
+        elif not interrupted:
+            paths['/api/ready'] = health
+        for route in (['--resolve', domain + ':443:127.0.0.1'],
+                      ['--unix-socket', EDGE_SOCKET + '/upstream.sock']):
+            for path, status in paths.items():
+                require(subprocess.check_output(['curl', '-q', '--noproxy', '*', '-sS', '--max-time', '5',
+                    *route, '-o', '/dev/null', '-w', '%{http_code}', 'https://' + domain + path]) == status)
+
+
+def verify_private_sources(sources):
+    for service, paths in sources.items():
+        reserved = [path for path in paths if not path.startswith('/opt/sabalanerp/deploy/')]
+        require(reserved == {'backend': [PG_SOCKET], 'nginx': [EDGE_SOCKET], 'frontend': []}[service])
+
+
+def verify_native_mounts(services):
+    spec = importlib.util.spec_from_file_location('transport', Path(__file__).with_name('native_postgres_transport.py'))
+    transport = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(transport)
+    transport.verify_live_volumes(services, docker)
+    verify_private_sources({name: [str(Path(m['Source']).resolve(strict=True)) for m in item['Mounts']
+                                   if m['Type'] == 'bind'] for name, item in services.items()})
+    for service, directory in [('backend', PG_SOCKET), ('nginx', EDGE_SOCKET)]:
+        item = services[service]
+        mount, = [m for m in item['Mounts'] if m['Destination'] == directory]
+        require(mount['Type'] == 'bind' and mount['RW'] == (service == 'nginx')
+                and mount['Source'] == directory)
+        pid = item['State']['Pid']
+        require(pid > 1 and Path(f'/proc/{pid}/root{directory}').samefile(directory))
+    nginx = services['nginx']
+    env = dict(pair.split('=', 1) for pair in nginx['Config']['Env'])
+    require(env['DOMAIN'] == 'sabalanerp.com' and env['INQUIRY_DOMAIN'] == 'inquiry.sabalanerp.com'
+            and env['EXPECTED_TOPOLOGY'] == 'erp-only')
+    mount, = [m for m in nginx['Mounts'] if m['Destination'] == '/etc/nginx/private.sh']
+    require(mount['Type'] == 'bind' and mount['RW'] is False
+            and mount['Source'] == '/opt/sabalanerp/deploy/host-ingress/private.sh')
+    trusted(Path(EDGE_SOCKET), True)
+    upstream = Path(EDGE_SOCKET) / 'upstream.sock'
+    info = upstream.lstat()
+    require(stat.S_ISSOCK(info.st_mode) and info.st_uid == 0 and info.st_nlink == 1)
+    master = Path('/proc') / str(nginx['State']['Pid'])
+    inode, = [line.split()[6] for line in (master / 'net/unix').read_text().splitlines()
+              if line.split()[3] == '00010000' and line.split()[-1] == str(upstream)]
+    require(any(os.readlink(fd) == 'socket:[' + inode + ']' for fd in (master / 'fd').iterdir()))
+
+
+def collect(interrupted, *, listening):
     root = Path('/opt/sabalanerp')
     state = root / '.deploy-state'
-    require(not {'system-recovery-backup-active.json', 'erp-blue-green'}.intersection(os.listdir(state))
-            and not {'active-deployment-session.json', 'active-deployment.jsonl'}.intersection(
-                os.listdir(root / 'reports/deploy')))
+    trusted(root / 'reports/deploy', True)
+    require_host_idle(os.listdir(state), os.listdir(root / 'reports/deploy'))
     ids = docker('ps', '--no-trunc', '-q', '--filter', 'label=com.docker.compose.project=sabalanerp').decode().split()
-    require(len(ids) == 4)
+    approval = SCRIPTS / 'native-recovery.json'
+    _, enrollment = owner.read_state(approval)
+    native = native_mode(enrollment, os.path.lexists(POSTGRES_PIN), os.path.lexists(INGRESS_POLICY))
+    if native:
+        info = approval.lstat()
+        require(info.st_gid == 0 and stat.S_IMODE(info.st_mode) == 0o600)
+    require(len(ids) == (3 if native else 4))
     fleet = json.loads(docker('inspect', '--type=container', *ids))
-    identity = identities(fleet, interrupted)
+    identity = identities(fleet, interrupted, native=native)
     services = {item['Config']['Labels']['com.docker.compose.service']: item for item in fleet}
+    if native:
+        verify_native_mounts(services)
     backend = services['backend']
     mount, = [m for m in backend['Mounts'] if m['Destination'] == '/run/sabalan-runtime']
     require(mount['Type'] == 'bind' and mount['RW'] is False
             and mount['Source'] == str(root / 'deploy/runtime-peer'))
     env = dict(pair.split('=', 1) for pair in backend['Config']['Env'])
+    require(not env.get('DEPLOYMENT_LEASE_TOKEN')
+            and not any(k.startswith(('LOCAL_NATIVE_', 'BACKEND_ONLINE_')) for k in env))
     require(env['NODE_ENV'] == 'production' and env['DEPLOYMENT_APPLICATION_TOPOLOGY'] == 'erp-only'
             and re.fullmatch('[0-9a-f]{40}', env['APP_COMMIT']) and env['DEPLOYMENT_RELEASE_ID']
             and not backend['HostConfig']['PidMode'] and not backend['HostConfig']['Privileged'])
@@ -137,7 +367,8 @@ def observe(interrupted):
         return Path(mount['Source'])
     directory = coordination('backend')
     require(directory == coordination('nginx') and directory.resolve(strict=True) == directory)
-    require_normal(os.listdir(directory), owner.read_state(directory / 'state.json')[0])
+    names = set(os.listdir(directory))
+    require_normal(names - {'inquiry-stopped'}, owner.read_state(directory / 'state.json')[0])
     for file, fmt in [('deployment-bootstrap-native.json', 'sabalan-bootstrap-native/v1'),
                       ('deployment-file-adoption-native.json', 'sabalan-protected-file-adoption-native/v1')]:
         boundary, _ = owner.read_state(directory / file)
@@ -145,20 +376,70 @@ def observe(interrupted):
             require(boundary['format'] == fmt and boundary['phase'] == 'QUIESCENT'
                     and boundary['nativeReaped'] is True and boundary['databaseQuiet'] is True)
     claim, raw = owner.read_state(directory / 'deployment-runtime-native.json')
-    owner.verify_standalone(claim)
+    if native:
+        owner.verify_standalone(claim, host=PG_SOCKET)
+        source, _, host = owner.database_transport(env['DATABASE_URL'], env['SABALAN_DATABASE_TRANSPORT'])
+        require(host == PG_SOCKET and unquote(source.username) == claim['connection']['user'])
+    else:
+        require('SABALAN_DATABASE_TRANSPORT' not in env)
+        owner.verify_standalone(claim)
     require(owner.encode(claim) == raw)
     release = dict(commit=env['APP_COMMIT'], release=env['DEPLOYMENT_RELEASE_ID'],
                    system=claim['clusterIdentifier'], oid=claim['initialDatabase']['oid'])
-    database = json.loads(docker('exec', services['postgres']['Id'], 'sh', '-ec',
-        'exec psql -XqtA -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d sabalanerp -c "$1"', 'observer', SQL))
+    if native:
+        live = ingress_evidence(enrollment)
+        require(owner.encode(live) == enrollment)
+        observed = json.loads(subprocess.run(['/usr/bin/python3', '-IB', str(SCRIPTS / 'native_postgres.py'),
+                                              'observe'], input=SQL.encode(), check=True,
+                                             capture_output=True, timeout=30).stdout)
+        release['native'] = native_pin(release, enrollment, live, observed['identity'])
+        require(backend['HostConfig']['GroupAdd'] == [str(observed['identity']['socketGid'])])
+        database = observed['observation']
+        probe_ingress('runtime-recovery-closed.json' in names, interrupted)
+    else:
+        database = json.loads(docker('exec', services['postgres']['Id'], 'sh', '-ec',
+            'exec psql -XqtA -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d sabalanerp -c "$1"', 'observer', SQL))
     release['operation'] = database['operation']
     verify_database(release, database, interrupted)
+    require(re.fullmatch(r'deploy-[a-zA-Z0-9._-]{1,120}', release['operation']))
+    held = database['heldBuyerSms']
+    review = buyer_sms_review(release, identity['backend']['image'], held) if held else None
+    if 'inquiry-stopped' in names:
+        release['retirement'] = retirement_pin(directory, database)
     pid = backend['State']['Pid']
     require(pid > 1)
+    container_root = Path(f'/proc/{pid}/root')
+    peer = root / 'deploy/runtime-peer'
+    mounted = container_root / 'run/sabalan-runtime'
+    if listening:
+        require((mounted / 'owner.sock').samefile(peer / 'owner.sock'))
+    require(mounted.samefile(peer) and backend['HostConfig']['RestartPolicy']['Name'] == 'unless-stopped')
+    release['host'] = installed()
+    require(hashlib.sha256((container_root / 'app/scripts/backend-runtime-owner.py').read_bytes()).hexdigest()
+            == release['host']['backend-runtime-owner.py'])
     verify_fd9(directory, pid, claim)
     if not interrupted:
         verify_guardian(pid, claim)
-    return dict(release=release, fleet=identity, activeSha256=hashlib.sha256(raw).hexdigest()), directory, pid
+    return dict(release=release, fleet=identity, activeSha256=hashlib.sha256(raw).hexdigest()), directory, pid, review
+
+
+def report_holds(review, repeated):
+    require(review is not None and review == repeated)
+    print(owner.encode(review).decode(), end='')
+
+
+def observe(interrupted, *, listening=True):
+    pin, directory, pid, review = collect(interrupted, listening=listening)
+    operation = pin['release']['operation']
+    receipt = Path('/opt/sabalanerp/.deploy-state') / ('buyer-sms-hold-' + operation + '.json')
+    _, raw = owner.read_state(receipt)
+    digest = verify_buyer_sms_review(review, raw)
+    if review is not None:
+        pin['release']['buyerSmsReviewSha256'] = digest
+        pin['release']['heldBuyerSms'] = review['heldBuyerSms']
+        print('RUNTIME_BUYER_SMS_HELD_FOR_RECONCILIATION', review['heldBuyerSms']['count'],
+              file=sys.stderr, flush=True)
+    return pin, directory, pid
 
 
 def sync(directory):
@@ -224,28 +505,173 @@ def verify_old_namespace(directory):
                     require(not entry.exists())
 
 
+def stage(files):
+    for target, raw in files.items():
+        if target.name in os.listdir(target.parent):
+            require(stat.S_ISREG(target.lstat().st_mode) and target.read_bytes() == raw)
+    for target, raw in files.items():
+        if not target.exists():
+            with target.open('xb') as stream:
+                stream.write(raw)
+                stream.flush()
+                os.fsync(stream.fileno())
+        require(target.read_bytes() == raw)
+
+
+SOCKET = 'sabalan-runtime.socket'
+SERVICE = 'sabalan-runtime@.service'
+UNITS = Path('/etc/systemd/system')
+SCRIPTS = Path('/etc/sabalan-runtime')
+
+
+def verify_units(listener, handler, active=True):
+    for unit, name in [(listener, SOCKET), (handler, SERVICE)]:
+        require(unit['LoadState'] == 'loaded' and unit['FragmentPath'] == (UNITS / name).as_posix()
+                and unit['DropInPaths'] == '' and unit['NeedDaemonReload'] == 'no')
+    if active:
+        require(listener['UnitFileState'] == 'enabled' and listener['ActiveState'] == 'active'
+                and listener['SubState'] == 'listening')
+
+
+def pin_digest(pin):
+    return hashlib.sha256(owner.encode(pin)).hexdigest()
+
+
+def verify_review(pin, digest):
+    require(digest == pin_digest(pin))
+
+
+def readiness(pin, existing, names):
+    require('runtime-recovery-closed.json' not in names and (existing is None or existing == pin))
+    return 'ARMED' if existing else 'READY_UNARMED'
+
+
+def trusted(path, directory=False):
+    for parent in path.parents:
+        info = parent.lstat()
+        require(stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o022)
+    info = path.lstat()
+    require(info.st_uid == 0 and not info.st_mode & 0o022)
+    if directory:
+        require(stat.S_ISDIR(info.st_mode))
+    else:
+        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1)
+
+
+def systemctl(*args):
+    return subprocess.run(['/usr/bin/systemctl', *args], check=True, capture_output=True,
+                          timeout=20, text=True).stdout
+
+
+def units(active):
+    def properties(name):
+        fields = 'LoadState,FragmentPath,DropInPaths,NeedDaemonReload,ActiveState,SubState,UnitFileState'
+        return dict(line.split('=', 1) for line in systemctl('show', '--all', '--property=' + fields, name).splitlines())
+    verify_units(properties(SOCKET), properties('sabalan-runtime@probe.service'), active)
+
+
+def installed():
+    hashes = {}
+    for name in (SOCKET, SERVICE, 'same-release-host.py', 'backend-runtime-owner.py', 'native_postgres.py',
+                 'native_postgres_transport.py'):
+        file = SCRIPTS / name
+        trusted(file)
+        raw = file.read_bytes()
+        hashes[name] = hashlib.sha256(raw).hexdigest()
+        if name in (SOCKET, SERVICE):
+            trusted(UNITS / name)
+            require((UNITS / name).read_bytes() == raw)
+    return hashes
+
+
+def verify_peer_names(names, listening):
+    require(names - {'.gitignore'} == ({'owner.sock'} if listening else set()))
+
+
+def install(peer):
+    source = Path(__file__).parent
+    files = {}
+    for name in (SOCKET, SERVICE, 'same-release-host.py', 'backend-runtime-owner.py', 'native_postgres.py',
+                 'native_postgres_transport.py'):
+        original = (source.parent / 'systemd' if name in (SOCKET, SERVICE) else source) / name
+        trusted(original)
+        files[SCRIPTS / name] = original.read_bytes()
+        if name in (SOCKET, SERVICE):
+            files[UNITS / name] = files[SCRIPTS / name]
+    trusted(UNITS, True)
+    trusted(peer.parent, True)
+    SCRIPTS.mkdir(mode=0o700, exist_ok=True)
+    trusted(SCRIPTS, True)
+    peer.mkdir(mode=0o700, exist_ok=True)
+    trusted(peer, True)
+    verify_peer_names(set(os.listdir(peer)), os.path.lexists(peer / 'owner.sock'))
+    require(set(os.listdir(SCRIPTS)) <= {p.name for p in files})
+    stage(files)
+    sync(SCRIPTS)
+    sync(UNITS)
+    installed()
+    systemctl('daemon-reload')
+    units(False)
+    print('INSTALLED', json.dumps(installed(), sort_keys=True))
+
+
 def main():
     import fcntl
-    require(os.getuid() == 0 and sys.argv[1:] in (['arm'], ['recover'], ['resume']))
+    require(os.getuid() == 0 and (
+        (len(sys.argv) == 2 and sys.argv[1] in ('install', 'review-holds', 'activate', 'check', 'recover', 'resume'))
+        or (len(sys.argv) == 3 and sys.argv[1] == 'arm')))
+    os.umask(0o077)
+    os.environ.clear()
+    os.environ['PATH'] = '/usr/sbin:/usr/bin:/sbin:/bin'
     state = Path('/opt/sabalanerp/.deploy-state')
-    require(state.resolve(strict=True) == state and state.stat().st_uid == 0 and not state.stat().st_mode & 0o022)
     endpoint = state.parent / 'deploy/runtime-peer/owner.sock'
-    require(endpoint.resolve(strict=True) == endpoint and stat.S_ISSOCK(endpoint.lstat().st_mode)
-            and endpoint.stat().st_uid == 0 and endpoint.stat().st_nlink == 1
-            and stat.S_IMODE(endpoint.stat().st_mode) == 0o600
-            and endpoint.parent.stat().st_uid == 0 and not endpoint.parent.stat().st_mode & 0o022)
+    trusted(state, True)
     lock = os.open(state / 'deployment.lock', os.O_RDWR | os.O_NOFOLLOW)
     info = os.fstat(lock)
     require(stat.S_ISREG(info.st_mode) and info.st_uid == 0 and info.st_nlink == 1
             and not info.st_mode & 0o022)
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    require_host_idle(os.listdir(state), os.listdir(state.parent / 'reports/deploy'))
+    if sys.argv[1] == 'install':
+        return install(endpoint.parent)
+    require(Path(__file__) == SCRIPTS / 'same-release-host.py')
+    trusted(endpoint.parent, True)
+    installed()
+    if sys.argv[1] in ('activate', 'review-holds'):
+        units(False)
+        verify_peer_names(set(os.listdir(endpoint.parent)), False)
+        require(not any(re.fullmatch(r'runtime-[a-f0-9]{64}\.json', name) for name in os.listdir(state)))
+        if sys.argv[1] == 'review-holds':
+            first = collect(False, listening=False)
+            readiness(first[0], None, os.listdir(first[1]))
+            second = collect(False, listening=False)
+            require(first[:3] == second[:3])
+            return report_holds(first[3], second[3])
+        pin, directory, _ = observe(False, listening=False)
+        readiness(pin, None, os.listdir(directory))
+        systemctl('enable', '--now', SOCKET)
+    units(True)
+    verify_peer_names(set(os.listdir(endpoint.parent)), True)
+    require(stat.S_ISSOCK(endpoint.lstat().st_mode)
+            and endpoint.stat().st_uid == 0 and endpoint.stat().st_nlink == 1
+            and stat.S_IMODE(endpoint.stat().st_mode) == 0o600)
+    if sys.argv[1] == 'activate':
+        require(observe(False)[0] == pin)
+        print('LISTENING_UNARMED')
+        return
     recovering = sys.argv[1] == 'recover'
     pin, directory, pid = observe(recovering)
     armed = state / ('runtime-' + pin['activeSha256'] + '.json')
     marker = directory / 'runtime-recovery-closed.json'
-    if sys.argv[1] == 'arm':
-        require(marker.name not in os.listdir(directory) and observe(False) == (pin, directory, pid))
-        publish(armed, pin)
+    if sys.argv[1] in ('check', 'arm'):
+        status = readiness(pin, owner.read_state(armed)[0], os.listdir(directory))
+        require(observe(False) == (pin, directory, pid))
+        units(True)
+        if sys.argv[1] == 'arm':
+            verify_review(pin, sys.argv[2])
+            publish(armed, pin)
+            status = 'ARMED'
+        print(status, pin_digest(pin), json.dumps(pin, sort_keys=True))
         return
     if recovering:
         peer = socket.socket(fileno=0)
@@ -264,7 +690,10 @@ def main():
         successor = pin
     else:
         record = proposal['record']
-        owner.verify_standalone(record)
+        if 'native' in pin['release']:
+            owner.verify_standalone(record, host=PG_SOCKET)
+        else:
+            owner.verify_standalone(record)
         verify_guardian(pid, record)
         verify_fd9(directory, pid, record)
         verify_old_namespace(directory)
@@ -307,4 +736,8 @@ if __name__ == '__main__':
     try:
         main()
     except Exception:
-        sys.exit('CRITICAL RUNTIME_RECOVERY_BLOCKED')
+        # Report only the local check location. Subprocess errors may contain secrets.
+        trace = sys.exc_info()[2]
+        while trace.tb_next and trace.tb_next.tb_frame.f_code.co_filename == __file__:
+            trace = trace.tb_next
+        sys.exit(f'CRITICAL RUNTIME_RECOVERY_BLOCKED {trace.tb_frame.f_code.co_name}:{trace.tb_lineno}')

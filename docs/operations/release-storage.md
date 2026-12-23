@@ -28,6 +28,8 @@ The optional production timer forecasts the next ERP release once a day, with up
 
 Install under operator change control after verifying the reviewed commit and bundle checksums. Use its full 40-character lowercase Git ID as `pin`. Stage a fresh root-owned directory at `/opt/sabalanerp-storage-$pin`, preserving the relative paths of `deploy/scripts/*.mjs` (including both backup retention host and SSH owner), `deploy/scripts/storage-preflight.sh`, `scripts/*.mjs` and `backend/scripts/*.mjs`. Use mode 0700 directories and single-link 0600 files. Keep the existing checkout at `/opt/sabalanerp` unchanged. The production environment, compose file and existing deployment lock must remain root-owned without group or other write access. Verify the restricted backup preflight tools already support forecast and use the matching reviewed backup host pack. Never grant the timer new SSH privileges.
 
+Include `deploy/scripts/storage-native.py`, `native_postgres.py`, `native_postgres_transport.py`, `backend-runtime-owner.py` and `same-release-host.py` together in the pinned scripts directory. The native forecast needs Python 3.11+, the system PostgreSQL and ingress identity checks, and root-owned production, native PostgreSQL and host ingress Compose files in the serving checkout. Under the deployment lock it verifies the enrolled ingress, live socket mounts, database identity and serving fleet before measuring host PGDATA and WAL. Any partial enrollment fails closed. Native storage supports forecasts only. Keep the management timer disabled on native hosts. Transfer, maintenance and retirement refuse to mutate until native retention authority is proven.
+
 From the verified bundle as root, install the launcher and units under root-owned directories with no group or other write access. Stop and disable any previous timer instance before enabling another pin. Let an active probe finish.
 
 ```sh
@@ -41,6 +43,40 @@ journalctl -u "sabalanerp-storage-watch@$pin.service"
 Monitor the service for failure and stale results. A successful forecast emits `STORAGE_FORECAST_OK`. Exit 2 with `STORAGE_NEXT_RELEASE_CAPACITY` means at least one filesystem is short. The journal summarizes required, available and missing bytes, local cleanup candidates and qualified retention holds. Candidate counts grant no deletion authority or capacity credit. Inspect private preflight evidence before remediation. A failed or invalid probe means capacity is unknown. `STORAGE_WATCH_BUSY` skips the run when the controller owns the lock. Retry after the operation if a fresh reading is needed. The timer supplies a systemd failure signal and journal record only. Route these through the host's alerting service.
 
 Production forecasts report the root filesystem space available to ordinary writers and the gaps to a 20 GiB floor and a 25 GiB target. The scheduled check exits 2 below 20 GiB even if a small release would fit. A release shortage takes precedence over the floor alert. These are operating targets only. They neither change release admission nor authorize deletions. Investigate held artifacts and verify independent archives before changing retention. Never remove containerd snapshots based solely on a missing image association.
+
+## Scheduled qualified artifact cleanup
+
+The separate management timer runs daily between 03:00 and 04:00 host time. The read-only watch may remain enabled. The manager takes the same nonblocking deployment lock, checks both hosts, and runs local qualified retirement only when production has a forecast shortfall or less than 25 GiB free on root and eligible roles exist. It requires at least two retained checkpoint pairs under the existing verification rules. The backup account receives only forecast requests. Container removal, scanner retirement, volume deletion and backup cleanup are outside this timer. No change to release admission follows from a successful run.
+
+Stage a fresh reviewed bundle as above. Include `deploy/scripts/storage-watch.sh`, `deploy/scripts/storage-manage.sh`, `deploy/scripts/install-storage-management.sh` and both `deploy/systemd/sabalanerp-storage-manage@.*` files. Verify the complete checksum manifest independently before running any bundle code. Disable the previous **management** timer and let its service finish before changing pins. As root, with the verified full commit in `pin`, run
+
+```sh
+cd "/opt/sabalanerp-storage-$pin"
+sh deploy/scripts/install-storage-management.sh "$pin"
+systemctl list-timers "sabalanerp-storage-manage@$pin.timer"
+journalctl -u "sabalanerp-storage-manage@$pin.service"
+```
+
+The persistent timer can run immediately. For an authorized immediate pass use `systemctl start "sabalanerp-storage-manage@$pin.service"`. To disable future runs use `systemctl disable --now "sabalanerp-storage-manage@$pin.timer"`. Leave any in-progress service to finish. Monitor failed or stale results and repeated busy skips. Compare both forecasts in the journal and inspect per-artifact intent and completion receipts in each bundle. The second forecast runs even after a retirement error. Exit 1 indicates an execution or evidence failure. Exit 2 reports a remaining release shortfall or less than 20 GiB free. Escalate unresolved pressure to the operator. Forecast counts and image sizes cannot guarantee the target.
+
+### Releasing a superseded pre-session retry
+
+A missing journal alone always holds the bundle. Only the retry owner can abandon it. Independently confirm the failed transfer or installation stopped before a deployment session started, the application never served, the retry is cancelled, no hold exists, and a verified published main commit supersedes it. Keep this evidence with the operator record. Confirm both Git commits already exist locally. The manager verifies strict ancestry without fetching or moving the checkout. The owner attests the published main identity.
+
+With the deployment lock held, install a fresh root-owned, single-link mode 0400 `retry-released.json` in the exact private `.deploy-state/qualified-erp-<manifestSha256>` directory. Never overwrite evidence or reuse this bundle for a retry. Replace every placeholder with the verified lowercase full hash. Hash the raw files.
+
+```json
+{
+  "format": "sabalan-unused-erp-retry/v1",
+  "decision": "release-never-started-retry",
+  "manifestSha256": "<SHA-256 of release.json>",
+  "planSha256": "<SHA-256 of maintenance-images.json>",
+  "commit": "<candidate Git ID>",
+  "supersedingMain": "<published successor Git ID>"
+}
+```
+
+Only the management service considers this receipt. It checks other manifests, deployment journals including recovery history, saved plans, publication intent, active operations, serving health and protected references. It keeps unused candidates outside the healthy rollback chain. A missing proof or conflicting reference retains the affected artifacts. Exact native tag and archive verification and durable retirement receipts still apply. The unused retry receipts identify the owner's decision by SHA-256.
 
 ## Docker reliability
 

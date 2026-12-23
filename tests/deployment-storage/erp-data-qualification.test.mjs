@@ -122,7 +122,7 @@ async function privateFixture(t, database=databaseName) {
     },
     async $executeRaw(parts, id, checksum, migration_name) {
       assert.match(parts.join('?'), /INSERT INTO public\._prisma_migrations/);
-      state.ledger.push({migration_name,checksum,finished:true,rolled_back:false});
+      state.ledger.push({migration_name,checksum,finished:true,rolled_back:false,applied_steps_count:1,logs:null});
       return 1;
     },
   };
@@ -150,6 +150,9 @@ test('private expansion resumes after lost confirmation without replaying ADD CO
   assert.equal(state.ddl,1);
   assert.equal(state.ledger[1].checksum,sha(sql));
   assert.deepEqual(state.rows,[{id:'old'}]);
+  state.ledger[1].applied_steps_count=0;
+  await assert.rejects(runner.expand(),/ERP_MIGRATION_HISTORY_CHANGED/);
+  assert.equal(state.ddl,1);
 });
 
 function candidateWrite(fixture) {
@@ -177,6 +180,8 @@ test('drained code rollback preserves a candidate write and verifies it through 
   await f.runner.expand();
   const receipt = candidateWrite(f);
   const result = await f.runner.rollback(receipt);
+  const {checkpointCanonicalBytes}=await import('../../deploy/scripts/online-checkpoint-finalization.mjs');
+  assert.equal(result.receiptSha256,sha(checkpointCanonicalBytes(receipt)));
   assert.equal(result.code,f.servingCommit);
   assert.equal(result.productionAdmission,false);
   assert.deepEqual(f.state.rows,[{id:'old'},{id:'new',externalId:'green-only'}]);
@@ -237,7 +242,7 @@ test('changed files and duplicate effects prevent draining a candidate',async t=
   }
 });
 
-for (const outcome of ['confirmed','stale','active']) test(
+for (const outcome of ['confirmed','stale','active','lateDuplicate','lateMutation']) test(
   'private controller reconciles lost publication and requires terminal evidence: '+outcome,async t=>{
   const f = await privateFixture(t);
   const {runPrivateExpansion} = await import('../../deploy/scripts/erp-private-controller.mjs');
@@ -246,8 +251,8 @@ for (const outcome of ['confirmed','stale','active']) test(
   const {checkpointCanonicalBytes} = await import('../../deploy/scripts/online-checkpoint-finalization.mjs');
   const grants = {};
   const launches = [], drains = [], writes = [];
-  for (const key of ['blue','jobs','green']) {
-    const green = key==='green', jobs = key==='jobs';
+  for (const key of ['blue','jobs','green','greenJobs','returnJobs']) {
+    const green = key.startsWith('green'), jobs = key.toLowerCase().endsWith('jobs');
     const scope = {format:'sabalan-online-runtime-scope/v2',runtimeId:sha(key),
       sourceCommit:green?f.candidateCommit:f.servingCommit,releaseId:green?'green':'blue',
       image:'sha256:'+sha(green?'green':'blue'),manifestSha256:sha(green?'green':'blue'),
@@ -264,13 +269,18 @@ for (const outcome of ['confirmed','stale','active']) test(
     async readEpoch() {return structuredClone(epoch);},
     async compareAndSwap(from,to) {
       assert.deepEqual(from,epoch);
+      assert.ok(!drains.includes(from.runtimeId) && !drains.includes(to.runtimeId));
       if (outcome!=='stale') epoch=structuredClone(to);
       if (epoch.version===2) throw Object.assign(Error('lost response'),{code:'PRIVATE_ACK_LOST'});
     },
     spawn(grant,argv) {
       const {scope,sha256} = grant;
       const {runtimeId,image,purpose} = scope;
-      assert.deepEqual(argv.slice(-4),['/app/dist/privateRuntimeEntry.js',purpose,'1','first']);
+      const previous=runtimeId===sha('greenJobs')?'jobs':runtimeId===sha('returnJobs')?'greenJobs':null;
+      if (previous) assert.equal(epoch.version,previous==='jobs'?2:3);
+      if (previous) assert.ok(drains.includes(sha(previous)));
+      assert.deepEqual(argv.slice(-4),['/app/dist/privateRuntimeEntry.js',purpose,'1',
+        previous?sha('closed-'+sha(previous)):'first']);
       const port=5000+launches.push(runtimeId);
       const child=Object.assign(new EventEmitter(),{stdin:new PassThrough(),stdout:new PassThrough(),
         exitCode:null,signalCode:null});
@@ -282,6 +292,7 @@ for (const outcome of ['confirmed','stale','active']) test(
       child.stdin.once('finish',()=>{
         assert.equal(child.stdin.read().toString(),'DRAIN '+sha256+'\n');
         drains.push(runtimeId);
+        if (outcome==='lateMutation' && runtimeId===sha('returnJobs')) f.state.rows.at(-1).hidden='changed';
         emit('DRAINED');
         child.stdout.end();
         child.exitCode=0;
@@ -289,44 +300,154 @@ for (const outcome of ['confirmed','stale','active']) test(
       });
       return child;
     },
+    async verifyActive(grant,child) {
+      assert.equal(child.exitCode,null);
+      assert.ok(launches.includes(grant.scope.runtimeId));
+    },
     async verifyQuiescence(grant) {
       assert.ok(drains.includes(grant.scope.runtimeId));
-      return outcome!=='active';
+      if (outcome==='active') return false;
+      return Buffer.from('closed-'+grant.scope.runtimeId);
     },
     async probe(slot) {return slot.address.port>5000;},
-    async acknowledge(slot) {
+    async verifyBusiness(expected,workerId,running) {
+      assert.deepEqual(expected,epoch);
+      assert.equal(workerId,sha(epoch.version===2?'greenJobs':'returnJobs'));
+      assert.equal(running,!drains.includes(workerId));
+    },
+    async acknowledge(slot,check) {
+      await check('ONLINE_SERVING');
       assert.equal(epoch.runtimeId,grants.green.scope.runtimeId);
       writes.push(slot.runtimeId);
       return candidateWrite(f);
     },
-    async observeWrite(slot,id) {
+    async observeWrite(slot,id,check) {
+      await check('ONLINE_ROLLBACK_PUBLISHING');
       assert.equal(slot.runtimeId,epoch.runtimeId);
-      return {...await f.controller.observeWrite(id),commit:slot.commit};
+      const observed={...await f.controller.observeWrite(id),commit:slot.commit};
+      if (outcome==='lateDuplicate' && drains.includes(sha('returnJobs'))) observed.effects=2;
+      return observed;
     },
   };
   const input={...f.input,host,grants};
   const changed=structuredClone(grants);
   changed.jobs.scope.database.name='qa_application_restored_'+'3'.repeat(32);
   await assert.rejects(runPrivateExpansion({...input,grants:changed}),/ERP_PRIVATE_DATABASE_CHANGED/);
+  await assert.rejects(runPrivateExpansion(input),/ERP_PRIVATE_HANDOFF_REVIEW_REQUIRED/);
+  assert.deepEqual(launches,[]);
+  const review=JSON.stringify({format:'erp-data-review/v2',servingCommit:f.servingCommit,
+    candidateCommit:f.candidateCommit,stage:'expand',supportedClients:'all',writes:'bidirectional',
+    worker:'exclusive-after-publication'});
+  writeFileSync(input.reviewFile,review);
+  input.reviewSha256=sha(review);
   const wrongOid={...input.owner,databaseOid:'444'};
   await assert.rejects(runPrivateExpansion({...input,owner:wrongOid}),/ERP_PRIVATE_CHECKPOINT_SOURCE_CHANGED/);
   assert.deepEqual(launches,[]);
   if (outcome==='stale') {
     await assert.rejects(runPrivateExpansion(input),/ERP_PRIVATE_EPOCH_UNPROVEN/);
     assert.deepEqual(writes,[]);
+    assert.ok(!launches.includes(sha('greenJobs')));
     return;
   }
   if (outcome==='active') {
     await assert.rejects(runPrivateExpansion(input),/ERP_PRIVATE_DRAIN_UNPROVEN/);
-    assert.equal(epoch.version,2);
+    assert.equal(epoch.version,1);
+    return;
+  }
+  if (outcome==='lateMutation') {
+    await assert.rejects(runPrivateExpansion(input),/ERP_ACKNOWLEDGED_ROW_CHANGED/);
+    assert.ok(!drains.includes(sha('blue')));
+    return;
+  }
+  if (outcome==='lateDuplicate') {
+    await assert.rejects(runPrivateExpansion(input),/ERP_PRIVATE_READBACK_CHANGED/);
+    assert.ok(!drains.includes(sha('blue')));
     return;
   }
   const result=await runPrivateExpansion(input);
-  const ids=['blue','jobs','green'].map(key=>sha(key));
+  const ids=['blue','jobs','green','greenJobs','returnJobs'].map(key=>sha(key));
   assert.deepEqual(launches,ids);
   assert.deepEqual(writes,[sha('green')]);
-  assert.deepEqual(drains,[sha('green'),sha('blue'),sha('jobs')]);
+  assert.deepEqual(drains,['jobs','greenJobs','green','returnJobs','blue'].map(key=>sha(key)));
   assert.deepEqual(epoch,{version:3,runtimeId:sha('blue')});
   assert.equal(result.productionAdmission,false);
   assert.equal(result.rollback.code,f.servingCommit);
 });
+
+test('local PostgreSQL commits schema and ledger together, preserving candidate writes across code rollback',
+  {skip:process.env.SABALAN_LOCAL_EXPANSION!=='1'}, async t=>{
+    const {withLocalDatabase}=await import('./local-expansion-postgres.mjs');
+    const {openPrivateExpansion}=await import('../../deploy/scripts/erp-private-expansion.mjs');
+    const {checkpointCanonicalBytes}=await import('../../deploy/scripts/online-checkpoint-finalization.mjs');
+    const {repository,servingCommit,candidateCommit,reviewFile,reviewSha256,controller,owner}=
+      (await privateFixture(t)).input;
+    await withLocalDatabase(t,async ({client,db,identity})=>{
+      Object.assign(owner,identity);
+      const checkpoint=await controller.revalidate();
+      checkpoint.sourceDatabase={name:identity.databaseName,oid:identity.databaseOid,
+        systemIdentifier:identity.systemIdentifier};
+      owner.checkpointSha256=sha(checkpointCanonicalBytes(checkpoint));
+      controller.revalidate=async ()=>checkpoint;
+      const runner=openPrivateExpansion({repository,servingCommit,candidateCommit,reviewFile,reviewSha256,
+        controller,owner,db});
+      const query=(...args)=>client.query(...args);
+      await query(`CREATE TABLE "Orders" (id INTEGER PRIMARY KEY);
+        INSERT INTO "Orders" VALUES (1);
+        CREATE TABLE deployment_operations (id text, "releaseId" text, "targetCommit" text,
+          "leaseToken" text, phase text, "activeKey" text, "leaseExpiresAt" timestamp,
+          "completedAt" timestamp, "checkpointJson" jsonb);
+        CREATE TABLE _prisma_migrations (id text PRIMARY KEY, checksum text, migration_name text,
+          finished_at timestamptz, rolled_back_at timestamptz, logs text, applied_steps_count integer);`);
+      await query(`INSERT INTO deployment_operations VALUES
+        ($1,$2,$3,$4,'ONLINE_EXPANDING','production',now()+interval '5 minutes',null,$5)`,
+        [owner.deploymentId,owner.releaseId,candidateCommit,owner.leaseToken,checkpoint]);
+      await query(`INSERT INTO _prisma_migrations VALUES
+        ('base',$1,'20260101000000_orders',now(),null,null,1)`,[sha('CREATE TABLE "Orders" (id INTEGER PRIMARY KEY);')]);
+      const unchanged=async ()=>{
+        assert.deepEqual((await query('SELECT * FROM "Orders"')).rows,[{id:1}]);
+        assert.deepEqual((await query('SELECT id FROM _prisma_migrations')).rows,[{id:'base'}]);
+      };
+      await query('BEGIN');
+      try {
+        await query('LOCK TABLE "Orders" IN ACCESS SHARE MODE');
+        await assert.rejects(runner.expand(),{code:'55P03',message:/lock timeout/});
+      } finally {
+        await query('ROLLBACK');
+      }
+      await unchanged();
+      await query("ALTER TABLE _prisma_migrations ADD CONSTRAINT block_insert CHECK (id='base')");
+      await assert.rejects(runner.expand(),{code:'23514',constraint:'block_insert'});
+      await unchanged();
+      await query('ALTER TABLE _prisma_migrations DROP CONSTRAINT block_insert');
+      assert.equal((await runner.expand()).applied,true);
+      assert.equal((await runner.expand()).applied,false);
+      assert.deepEqual((await query('SELECT * FROM "Orders"')).rows,[{id:1,externalId:null}]);
+      assert.deepEqual((await query('SELECT checksum FROM _prisma_migrations WHERE migration_name=$1',
+        [migration])).rows,[{checksum:sha(sql)}]);
+      const receipt={id:'2',value:'green-only',dataSha256:sha('2'),fileSha256:sha('file'),jobId:'job-1'};
+      await query('INSERT INTO "Orders" (id,"externalId") VALUES ($1,$2)',[receipt.id,receipt.value]);
+      await query("UPDATE deployment_operations SET phase='ONLINE_ROLLBACK_PUBLISHING'");
+      let active=candidateCommit;
+      controller.observeWrite=async id=>{
+        const {rows}=await query('SELECT id::text FROM "Orders" WHERE id=$1',[id]);
+        return {id:rows[0].id,commit:active,dataSha256:sha(rows[0].id),fileSha256:receipt.fileSha256,
+          jobId:receipt.jobId,effects:1};
+      };
+      controller.drain=async commit=>assert.equal(commit,candidateCommit);
+      controller.publishPrivateCode=async (from,to)=>{
+        assert.equal(from,active);
+        assert.equal(to,servingCommit);
+        active=to;
+      };
+      assert.equal((await runner.rollback(receipt)).productionAdmission,false);
+      assert.equal(active,servingCommit);
+      assert.deepEqual((await query('SELECT * FROM "Orders" WHERE id=2')).rows,[{id:2,externalId:'green-only'}]);
+      await query("UPDATE deployment_operations SET phase='ONLINE_EXPANDING'");
+      await query('UPDATE _prisma_migrations SET checksum=$1 WHERE migration_name=$2',[sha('wrong'),migration]);
+      const attempts=t.mock.method(db,'$transaction');
+      await assert.rejects(runner.expand(),/ERP_MIGRATION_HISTORY_CHANGED/);
+      assert.equal(attempts.mock.callCount(),1);
+      assert.deepEqual((await query('SELECT checksum FROM _prisma_migrations WHERE migration_name=$1',
+        [migration])).rows,[{checksum:sha('wrong')}]);
+    });
+  });

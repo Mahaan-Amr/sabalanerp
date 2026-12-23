@@ -103,3 +103,28 @@ test('a retained row is eligible only with the observed ERP-only serving ingress
   const scannerDependent = {...backend, Config:{...backend.Config, Labels:{'io.sabalan.release.upload-policy':'clamav'}}};
   assert.throws(() => assertRetiredLegacyIngress(scannerDependent,adopted,['clamav']),/ERP_PREVIEW_RETIRED_LEGACY_INGRESS_UNPROVEN/);
 });
+
+test('private staging and adoption leave the standalone recovery endpoint intact', async t => {
+  const {assertErpEdgeRecoveryHandoff} = await import('../../deploy/scripts/erp-protected-routing-owner.mjs');
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const {tmpdir} = await import('node:os');
+  const repository = fs.mkdtempSync(path.join(tmpdir(),'erp-handoff-'));
+  t.after(() => fs.rmSync(repository,{recursive:true,force:true}));
+  const peer = path.join(repository,'deploy/runtime-peer');
+  fs.mkdirSync(peer,{recursive:true});
+  fs.writeFileSync(path.join(peer,'.gitignore'),'owner.sock');
+  const state=path.join(repository,'.deploy-state');
+  fs.mkdirSync(state);
+  assertErpEdgeRecoveryHandoff(repository);
+  for (const prefix of ['runtime-', 'runtime-pending-']) {
+    const pin=path.join(state,prefix+'a'.repeat(64)+'.json');
+    fs.writeFileSync(pin,'unresolved');
+    assert.throws(() => assertErpEdgeRecoveryHandoff(repository),/ERP_EDGE_STANDALONE_RECOVERY_ACTIVE/);
+    fs.unlinkSync(pin);
+  }
+  const endpoint = path.join(peer,'owner.sock');
+  fs.writeFileSync(endpoint,'unresolved');
+  assert.throws(() => assertErpEdgeRecoveryHandoff(repository),/ERP_EDGE_STANDALONE_RECOVERY_ACTIVE/);
+  assert.equal(fs.readFileSync(endpoint,'utf8'),'unresolved');
+});

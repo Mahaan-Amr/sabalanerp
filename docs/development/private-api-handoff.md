@@ -16,3 +16,15 @@ The fixed child command inside each image is
 4. Drain a retired HTTP process with the same protocol after private requests have moved. To return to the retained code, keep the current database, repeat the handoff with a fresh jobs grant and the newest terminal digest, and never reuse an old work namespace.
 
 Treat a failed process, missing frame, mismatched digest, timeout or unknown effect as held. Preserve custody and evidence. Never infer provider success from worker exclusivity, remove the worker record, retry an uncertain effect or start another owner to clear a failure.
+
+## Handoff review and private selector
+
+Serving-only `erp-data-review/v1` remains valid for standalone expansion. The private handoff requires a separately pinned `erp-data-review/v2` with `worker` set to `exclusive-after-publication` and the same exact expansion and compatibility fields. Drain the outgoing owner before each publication. Require durable readback of the new HTTP epoch before starting its jobs.
+
+Prepare a new host-only, mode 0700, persistent directory outside all container mounts under a trusted parent. Under the original exclusive lease, initialize it once with `openPrivateSelector(selectorDirectory, {blue, green, checkpointSha256, reviewSha256}, true)` using the two HTTP runtime IDs. Pass its canonical absolute path as `selectorDirectory` to native transport. Each immutable generation selects the HTTP runtime for this private scenario. The sequence is blue, green, blue. Preserve partial records and stop on uncertainty. The selector does not change public routing.
+
+## Native transport
+
+[runNativePrivateExpansion](../../deploy/scripts/erp-private-transport.mjs) accepts the [private PostgreSQL controller inputs](../operations/erp-data-qualification.md) plus a host-local absolute `coordination` bind source, one internal network ID in `network`, an empty caller-retained Map in `custody` and a `containers` object keyed like the five grants. Supply full immutable container IDs for five distinct, preauthorized, running Linux containers on the local Engine. Each must have label `sabalan.private-handoff=test`, test environment, bounded QA database URL, the same writable coordination bind and no published ports. The host must independently verify the isolated images, mounts, file store, network peers, grant protection and provider settings before invocation. The adapter provisions nothing.
+
+The adapter uses the original Docker exec pipes without a TTY, verifies the active command, native and work records against the supplied grants and checks database-backed readiness over loopback. The host still supplies authenticated probes, the business write and independent readback, lease checks and transitions. Keep the custody Map on failure. Never retry a lost command or infer exit from a disconnected Docker client. A successful result includes the two handoff digests. This protocol has focused simulated evidence only. A real paired-image run, interruption qualification and independent delivery evidence remain outstanding.

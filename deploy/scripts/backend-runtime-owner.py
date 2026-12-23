@@ -532,12 +532,38 @@ def runtime_observation_sql(database, namespace, restricted_serving):
       FROM pg_catalog.pg_control_system() c CROSS JOIN pg_catalog.pg_roles r WHERE r.rolname=current_user"""
 
 
-def verify_standalone(claim):
+NATIVE_SOCKET = '/run/sabalan-postgres'
+
+
+def database_transport(uri, transport):
+    source = urlsplit(uri)
+    query = parse_qsl(source.query, keep_blank_values=True)
+    require(source.scheme in ['postgres', 'postgresql'] and source.hostname and len(source.path) > 1
+            and source.username and not source.fragment
+            and all(key in ['host', 'schema', 'connection_limit', 'pool_timeout', 'application_name'] for key, _ in query))
+    for key, maximum in [('connection_limit', 128), ('pool_timeout', 120)]:
+        values = [value for name, value in query if name == key]
+        require(len(values) == 1 and re.fullmatch(r'[1-9][0-9]*', values[0]) and int(values[0]) <= maximum)
+    require(len([value for name, value in query if name == 'application_name']) <= 1)
+
+    hosts = [value for key, value in query if key == 'host']
+    if transport is None:
+        require(not hosts)
+        return source, query, source.hostname
+    require(transport == 'native-postgres-v1' and hosts == [NATIVE_SOCKET]
+            and source.hostname == 'localhost' and source.port == 5432
+            and source.path == '/sabalanerp' and source.password
+            and [value for key, value in query if key == 'schema'] == ['public'])
+    return source, query, NATIVE_SOCKET
+
+
+def verify_standalone(claim, host='postgres'):
+    require(host in ('postgres', NATIVE_SOCKET))
     birth = claim['guardian']
     require(claim['format'] == 'sabalan-runtime-native/v1' and claim['role'] == 'standalone'
             and claim['phase'] == 'ACTIVE' and not {'onlineScope', 'onlineLocks', 'captureGate'}.intersection(claim)
             and claim['commandSha256'] == hashlib.sha256(encode(['sh', 'scripts/start-backend.sh'])).hexdigest()
-            and claim['connection'] == dict(host='postgres', port=5432, user='sabalan_application_runtime')
+            and claim['connection'] == dict(host=host, port=5432, user='sabalan_application_runtime')
             and claim['initialDatabase']['name'] == 'sabalanerp'
             and re.fullmatch('[a-f0-9]{48}', claim['instanceId'])
             and claim['namespace'] == 'sabalan-rt-' + claim['instanceId']
@@ -546,14 +572,14 @@ def verify_standalone(claim):
             and re.fullmatch('[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}', birth['bootId']))
 
 
-def production_interruption(raw, successor, observation):
+def production_interruption(raw, successor, observation, host='postgres'):
     previous = json.loads(raw)
     reboot = previous['guardian']['bootId'] != successor['guardian']['bootId']
     require(raw == encode(previous) and successor['previousSha256'] == hashlib.sha256(raw).hexdigest()
             and previous['instanceId'] != successor['instanceId']
             and (reboot or previous['guardian']['pidNamespace'] != successor['guardian']['pidNamespace']))
     for claim in (previous, successor):
-        verify_standalone(claim)
+        verify_standalone(claim, host)
         require(claim['initialDatabase'] == dict(name='sabalanerp', oid=observation['sourceOid'])
                 and claim['clusterIdentifier'] == observation['system'] and claim['lock'] == successor['lock'])
     require(observation['visible'] is True and re.fullmatch('[1-9][0-9]*', observation['sourceOid'])
@@ -709,15 +735,10 @@ def run():
             extra_boundaries.append((worker_file, worker_previous, worker_raw))
 
     require(ctypes.CDLL(None, use_errno=True).prctl(36, 1, 0, 0, 0) == 0)  # PR_SET_CHILD_SUBREAPER
-    source = urlsplit(os.environ['DATABASE_URL'])
-    query = parse_qsl(source.query, keep_blank_values=True)
-    require(source.scheme in ['postgres', 'postgresql'] and source.hostname and len(source.path) > 1
-            and source.username and not source.fragment
-            and all(key in ['schema', 'connection_limit', 'pool_timeout', 'application_name'] for key, _ in query))
-    for key, maximum in [('connection_limit', 128), ('pool_timeout', 120)]:
-        values = [value for name, value in query if name == key]
-        require(len(values) == 1 and re.fullmatch(r'[1-9][0-9]*', values[0]) and int(values[0]) <= maximum)
-    require(len([value for name, value in query if name == 'application_name']) <= 1)
+    source, query, host = database_transport(os.environ['DATABASE_URL'], os.environ.get('SABALAN_DATABASE_TRANSPORT'))
+    if host == NATIVE_SOCKET:
+        require(loaded is None and role in ('standalone', 'control')
+                and (unquote(source.username) == 'sabalan_application_runtime') == (role == 'standalone'))
     instance_id = hashlib.sha256(loaded['scope']['runtimeId'].encode('ascii')).hexdigest()[:48] if loaded else secrets.token_hex(24)
     namespace = 'sabalan-rt-' + instance_id  # 59 bytes, below PostgreSQL's 63-byte limit.
     child_env = dict(os.environ)
@@ -734,7 +755,7 @@ def run():
     # namespace-scoped work must remain visible through that rename, including
     # commands still executing against the former database after client death.
     pg_env = {key: value for key, value in os.environ.items() if not key.startswith('PG')}
-    pg_env.update(PGHOST=source.hostname, PGPORT=str(source.port or 5432), PGDATABASE='postgres',
+    pg_env.update(PGHOST=host, PGPORT=str(source.port or 5432), PGDATABASE='postgres',
                   PGUSER=unquote(source.username or ''), PGPASSWORD=unquote(source.password or ''),
                   PGAPPNAME='sabalan-native-runtime-observer', PGCONNECT_TIMEOUT='5',
                   PGOPTIONS='-c statement_timeout=5000 -c lock_timeout=250 -c default_transaction_read_only=on')
@@ -817,7 +838,7 @@ def run():
     record = dict(format='sabalan-runtime-native/v1', phase='ACTIVE', role=role, instanceId=instance_id,
                   namespace=namespace, clusterIdentifier=initial['system'],
                   initialDatabase=dict(name=requested_database, oid=initial['sourceOid']),
-                  connection=dict(host=source.hostname, port=source.port or 5432, user=unquote(source.username)),
+                  connection=dict(host=host, port=source.port or 5432, user=unquote(source.username)),
                   guardian=dict(pid=os.getpid(), bootId=Path('/proc/sys/kernel/random/boot_id').read_text().strip(),
                     pidNamespace=os.readlink('/proc/self/ns/pid'),
                     startTicks=Path('/proc/self/stat').read_text().rsplit(') ', 1)[1].split()[19]),
@@ -828,12 +849,12 @@ def run():
             read_state(directory / receipt_name)[1]).hexdigest()
     if interrupted:
         try:
-            request = production_interruption(previous_raw, record, observation(previous['namespace']))
+            request = production_interruption(previous_raw, record, observation(previous['namespace']), host)
             supervisor, receipt_raw = production_admission(directory, request, record)
             assert_no_online_fleet(directory)
             require(assert_control_lock(directory).st_ino == named.st_ino
                     and read_state(file)[1] == previous_raw
-                    and production_interruption(previous_raw, record, observation(previous['namespace'])) == request)
+                    and production_interruption(previous_raw, record, observation(previous['namespace']), host) == request)
             receipt = directory / ('runtime-interruption-' + previous_sha + '-' + instance_id + '.json')
             write_exclusive(receipt, receipt_raw)
             os.fsync(directory_fd)

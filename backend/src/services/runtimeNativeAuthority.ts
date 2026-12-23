@@ -1,3 +1,4 @@
+import { runtimePostgresHost } from './nativePostgresCli';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
@@ -80,6 +81,17 @@ export function applicationRuntimeDatabaseUrl(environment: NodeJS.ProcessEnv = p
   const configured = authorityKeys.some(key => environment[key] !== undefined);
   const online = loadOnlineRuntimeScope(environment);
   const role = environment.BACKEND_RUNTIME_ROLE || 'standalone';
+  if (environment.SABALAN_DATABASE_TRANSPORT !== undefined
+    || (environment.NODE_ENV === 'production' && environment.DATABASE_URL)) {
+    try {
+      const url = new URL(environment.DATABASE_URL || '');
+      runtimePostgresHost(url, environment.SABALAN_DATABASE_TRANSPORT);
+      if (environment.SABALAN_DATABASE_TRANSPORT !== undefined
+        && (online || !['standalone', 'control'].includes(role) || url.pathname !== '/sabalanerp'
+        || !['postgresql:', 'postgres:'].includes(url.protocol) || !url.username
+        || (decodeURIComponent(url.username) === 'sabalan_application_runtime') !== (role === 'standalone'))) throw failure();
+    } catch { throw failure(); }
+  }
   // Short-lived control commands keep their existing protected FD9/checkpoint
   // admission. They cannot start the application listener (runtimeStartup
   // rejects that role). Their read-only preparation also runs while serving.
@@ -175,7 +187,7 @@ export function applicationRuntimeDatabaseUrl(environment: NodeJS.ProcessEnv = p
     const url = new URL(environment.DATABASE_URL || '');
     if (!['postgresql:', 'postgres:'].includes(url.protocol) || !url.hostname || url.pathname.length < 2
       || url.hash || url.searchParams.has('options')
-      || url.hostname.replace(/^\[|\]$/g, '') !== claim.connection.host
+      || runtimePostgresHost(url, environment.SABALAN_DATABASE_TRANSPORT) !== claim.connection.host
       || Number(url.port || 5432) !== claim.connection.port || decodeURIComponent(url.username) !== claim.connection.user
       || decodeURIComponent(url.pathname.slice(1)) !== claim.initialDatabase.name) throw failure();
     for (const [key, maximum] of [['connection_limit', 128], ['pool_timeout', 120]] as const) {

@@ -63,17 +63,190 @@ class ProductionRecovery(unittest.TestCase):
             gate['name'] = retired.get(gate['name'], gate['name'])
         report = dict(format='sabalan-deployment-report', version=2, mode='RELEASE',
                       applicationTopology='erp-only', gates=gates)
-        observed = dict(release, idle=True, quiet=True, deliveriesClear=True, report=report)
+        observed = dict(release, idle=True, quiet=True, deliveriesClear=True, heldBuyerSms=None, report=report)
         for override in (dict(version='2'), dict(version=1), dict(version=None), dict(format='invalid'),
                          dict(gates=gates[:-1]), dict(gates=gates[:-1]+[gates[0]]),
                          dict(gates=gates[:-1]+[dict(gates[-1], passed=1)])):
             with self.subTest(override=override), self.assertRaises(RuntimeError):
                 host.verify_database(release, dict(observed, report=dict(report, **override)), interrupted=True)
         host.verify_database(release, observed, interrupted=True)
+        for invalid in (False, {}, dict(count=True, sha256='d'*64), dict(count=1, sha256='bad')):
+            with self.subTest(invalid=invalid), self.assertRaises(RuntimeError):
+                host.verify_database(release, dict(observed, heldBuyerSms=invalid), interrupted=True)
         for key in observed:
             with self.subTest(key=key), self.assertRaises(RuntimeError):
                 host.verify_database(release, dict(observed, **{key: False}), interrupted=True)
 
+
+    def test_review_holds_never_grants_recovery(self):
+        release = dict(commit='1'*40, release='build1', system='123', oid='77', operation='deploy-test')
+        image = 'sha256:' + 'b'*64
+        held = dict(count=3, sha256='c'*64)
+        review = host.buyer_sms_review(release, image, held)
+        self.assertEqual(review, dict(release, backendImage=image, heldBuyerSms=held))
+        with self.assertRaises(RuntimeError):
+            host.verify_buyer_sms_review(review, owner.encode(review))
+        approved = dict(review, format='sabalan-buyer-sms-hold/v1',
+                        unknownExcludedFromWorkerAndDirectSend=True, preserveForReconciliation=True)
+        raw = owner.encode(approved)
+        self.assertEqual(host.verify_buyer_sms_review(review, raw), hashlib.sha256(raw).hexdigest())
+        for key in approved:
+            with self.subTest(key=key), self.assertRaises(RuntimeError):
+                host.verify_buyer_sms_review(review, owner.encode(dict(approved, **{key: False})))
+        for change in (None, raw+b' ', owner.encode(dict(approved, heldBuyerSms=dict(held, count=2))),
+                       owner.encode(dict(approved, heldBuyerSms=dict(held, sha256='e'*64)))):
+            with self.assertRaises(RuntimeError):
+                host.verify_buyer_sms_review(review, change)
+
+    def test_empty_hold_set_must_not_consume_a_stale_receipt(self):
+        self.assertIsNone(host.verify_buyer_sms_review(None, None))
+        with self.assertRaises(RuntimeError):
+            host.verify_buyer_sms_review(None, b'{}')
+
+    def test_review_holds_cli_requires_matching_nonempty_observations(self):
+        import contextlib
+        import io
+        import json
+        review = dict(operation='deploy-test', heldBuyerSms=dict(count=1, sha256='d'*64))
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            host.report_holds(review, review)
+        self.assertEqual(json.loads(output.getvalue()), review)
+        for changed in (None, dict(review, operation='deploy-other')):
+            with self.assertRaises(RuntimeError):
+                host.report_holds(review, changed)
+        with self.assertRaises(RuntimeError):
+            host.report_holds(None, None)
+
+    def test_hold_predicate_rejects_one_invalid_intent_among_valid_ones(self):
+        # Exercise the actual eligibility predicate against private rows. SQLite
+        # MIN over IS TRUE bits implements PostgreSQL bool_and for a nonempty set.
+        import sqlite3
+        from contextlib import closing
+        predicate = host.SQL.split('WHEN bool_and(', 1)[1].split(')\n     THEN jsonb_build_object', 1)[0]
+        joins = host.SQL.split('FROM public.dispatch_buyer_sms_intents i', 1)[1].split(
+            "WHERE i.status='UNKNOWN'", 1)[0]
+        query = f"""SELECT min({predicate}) FROM (SELECT 10 AS "startedAt") current_deployment
+                    CROSS JOIN public.dispatch_buyer_sms_intents i {joins} WHERE i.status='UNKNOWN'"""
+        query = query.replace('SELECT FROM', 'SELECT 1 FROM')
+        with closing(sqlite3.connect(':memory:')) as db:
+            db.executescript("""
+                ATTACH ':memory:' AS public;
+                CREATE TABLE public.dispatch_buyer_sms_intents
+                  (id, status, physicalExitId, manualOutageExitId, sessionId, attemptCount,
+                   sentAt, providerMessageId, unknownAt);
+                INSERT INTO public.dispatch_buyer_sms_intents VALUES
+                  ('a','UNKNOWN','p',NULL,'s',1,NULL,NULL,2), ('b','UNKNOWN','q',NULL,'t',2,NULL,NULL,3);
+                CREATE TABLE public.dispatch_confirmation_alerts (id, sessionId, alertType, payload, createdAt);
+                INSERT INTO public.dispatch_confirmation_alerts VALUES
+                  (1,'s','BUYER_EXIT_SMS_UNKNOWN','{"smsIntentId":"a"}',4),
+                  (2,'t','BUYER_EXIT_SMS_UNKNOWN','{"smsIntentId":"b"}',5);
+                CREATE TABLE public.sales_invoice_buyer_confirmations (initialSmsIntentId);
+            """)
+            self.assertEqual(db.execute(query).fetchone(), (1,))
+            changes = [f"UPDATE public.dispatch_buyer_sms_intents SET {value} WHERE id='b'" for value in (
+                "physicalExitId=NULL", "manualOutageExitId='x'", "sessionId=NULL", "attemptCount=0",
+                "sentAt=8", "providerMessageId='x'", "unknownAt=NULL", "unknownAt=10")]
+            changes += [f"UPDATE public.dispatch_confirmation_alerts SET {value} WHERE id=2" for value in (
+                "sessionId='s'", "alertType='wrong'", "payload='{}'", "createdAt=10")]
+            changes.append("INSERT INTO public.sales_invoice_buyer_confirmations VALUES ('b')")
+            for change in changes:
+                with self.subTest(change=change):
+                    db.execute(change)
+                    self.assertEqual(db.execute(query).fetchone(), (0,))
+                    db.rollback()
+
+    def test_only_enrolled_private_fleet_can_arm_without_a_postgres_container(self):
+        files = ','.join('/opt/sabalanerp/docker-compose.' + variant + '.yml'
+                         for variant in ('prod', 'native-postgres', 'host-ingress'))
+        fleet = [dict(Id=str(i)*64, Image='sha256:'+str(i)*64, Config=dict(Labels={
+            'com.docker.compose.project': 'sabalanerp', 'com.docker.compose.service': service,
+            'com.docker.compose.project.config_files': files}),
+            HostConfig=dict(NetworkMode='sabalanerp_app_network', PortBindings={}, PublishAllPorts=False,
+                            Privileged=False),
+            NetworkSettings=dict(Ports={'80/tcp': None}, Networks={'sabalanerp_app_network': {}}),
+            State=dict(Status='running', Health=dict(Status='healthy')))
+            for i, service in enumerate(['backend', 'frontend', 'nginx'], 1)]
+        with self.assertRaises(RuntimeError):
+            host.identities(fleet, False)
+        self.assertEqual(set(host.identities(fleet, False, native=True)), {'backend', 'frontend', 'nginx'})
+        for section, key, change in (
+                ('HostConfig', 'NetworkMode', 'host'), ('HostConfig', 'PublishAllPorts', True),
+                ('HostConfig', 'PortBindings', {'80/tcp': [{}]}),
+                ('NetworkSettings', 'Ports', {'443/tcp': [{}]}),
+                ('NetworkSettings', 'Networks', {'other': {}}),
+                ('Config', 'Labels', dict(fleet[2]['Config']['Labels'], **{
+                    'com.docker.compose.project.config_files': files.split(',')[0]}))):
+            changed = dict(fleet[2], **{section: dict(fleet[2][section], **{key: change})})
+            with self.subTest(key=key), self.assertRaises(RuntimeError):
+                host.identities(fleet[:2] + [changed], True, native=True)
+
+    def test_recovery_requires_same_enrolled_native_services_after_reboot(self):
+        release = dict(system='123', oid='77')
+        policy = dict(format='sabalan-native-recovery/v1', postgresPinSha256='a'*64,
+                      nginxBinarySha256='b'*64, nginxUnitSha256='c'*64, nginxConfigSha256='d'*64,
+                      policySha256='e'*64)
+        pg = dict(database='sabalanerp', databaseOid='77', systemIdentifier='123', pid=71,
+                  imageSha256='a'*64, unit='sabalan-postgres.service',
+                  auth='scram', operator='postgres', peerRole='postgres')
+        def observe(identity, live=policy):
+            return host.native_pin(release, owner.encode(policy), live, identity)
+        pin = dict(release=dict(release, native=observe(pg)), fleet={}, activeSha256='a'*64)
+        reboot = dict(pin, release=dict(release, native=observe(dict(pg, pid=302))))
+        host.verify_authority(reboot, pin, None, None)
+        for key in policy:
+            with self.subTest(key=key), self.assertRaises(RuntimeError):
+                observe(pg, dict(policy, **{key: 'f'*64}))
+        for key in ('database', 'systemIdentifier', 'databaseOid', 'unit', 'auth', 'peerRole'):
+            with self.subTest(key=key), self.assertRaises(RuntimeError):
+                observe(dict(pg, **{key: 'other'}))
+        changed = observe(dict(pg, imageSha256='f'*64))
+        for stale in (dict(release, native=changed), release):
+            with self.assertRaises(RuntimeError):
+                host.verify_authority(dict(pin, release=stale), pin, None, None)
+
+    def test_native_state_never_falls_back_to_container_recovery(self):
+        self.assertFalse(host.native_mode(None, False, False))
+        self.assertTrue(host.native_mode(b'{}', True, True))
+        for args in ((None, True, True), (b'{}', False, True), (None, False, True), (b'{}', True, False)):
+            with self.subTest(args=args), self.assertRaises(RuntimeError):
+                host.native_mode(*args)
+
+    def test_native_containers_cannot_share_authority_or_mount_the_host_policy(self):
+        mounts = {'backend': ['/run/sabalan-postgres'], 'frontend': [], 'nginx': ['/run/sabalan-ingress']}
+        host.verify_private_sources(mounts)
+        for source in ('/', '/etc', '/run', '/run/sabalan-postgres', '/run/sabalan-policy/admitted',
+                       '/etc/sabalan-runtime', '/run/sabalan-ingress', '/var/run/docker.sock'):
+            with self.subTest(source=source), self.assertRaises(RuntimeError):
+                host.verify_private_sources(dict(mounts, frontend=[source]))
+
+    def test_native_ingress_requires_exclusive_live_nginx_listeners(self):
+        def listener(address, port, inode):
+            return f'1: {address}:{port:04X} 0 0A 0 0 0 0 0 {inode}'
+        ports = [listener('00000000', 80, 5), listener('00000000', 443, 7)]
+        host.verify_listeners(ports, {'socket:[5]', 'socket:[7]'})
+        for lines in (ports[:1], ports + [listener('0'*32, 443, 8)], ports + [ports[0]]):
+            with self.assertRaises(RuntimeError):
+                host.verify_listeners(lines, {'socket:[5]', 'socket:[7]'})
+        with self.assertRaises(RuntimeError):
+            host.verify_listeners(ports, {'socket:[5]'})
+
+    def test_hold_needs_both_verified_tls_paths_and_retired_inquiry(self):
+        from unittest.mock import patch
+        def curl(args):
+            url = args[-1]
+            if url.endswith('/healthz'):
+                return b'410' if 'inquiry.' in url else b'200'
+            return b'503'
+        with patch.object(host.subprocess, 'check_output', side_effect=curl) as calls:
+            host.probe_ingress(True)
+            for path in ('/', '/api/ready'):
+                requests = [item.args[0] for item in calls.call_args_list
+                            if item.args[0][-1] == 'https://sabalanerp.com' + path]
+                self.assertEqual({'--unix-socket' in args for args in requests}, {True, False})
+        for failure in (b'200', b'503'):
+            with patch.object(host.subprocess, 'check_output', return_value=failure), self.assertRaises(RuntimeError):
+                host.probe_ingress(True)
 
     def test_inventory_must_be_the_exact_healthy_erp_fleet(self):
         fleet = [dict(Id=str(i)*64, Image='sha256:'+str(i)*64, Config=dict(Labels={

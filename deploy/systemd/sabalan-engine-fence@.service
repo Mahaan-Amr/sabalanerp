@@ -1,0 +1,23 @@
+[Unit]
+Description=Sabalan maintenance-only responder on %i
+Requires=sabalan-engine-fence@%i.socket
+After=sabalan-engine-fence@%i.socket
+StartLimitIntervalSec=0
+
+[Service]
+DynamicUser=yes
+PrivateNetwork=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX
+LoadCredential=operation:/var/lib/sabalan-engine-fence/operation
+LoadCredential=cert.pem:/etc/sabalan-engine-fence/cert.pem
+LoadCredential=key.pem:/etc/sabalan-engine-fence/key.pem
+ExecStart=/usr/bin/python3 -I -B /usr/local/lib/sabalan-engine-fence/engine_fence.py
+Restart=always
+RestartSec=2
+MemoryMax=128M
+LimitNOFILE=1024

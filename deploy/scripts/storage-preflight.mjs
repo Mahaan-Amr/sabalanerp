@@ -108,9 +108,11 @@ export async function storagePreflight(args) {
   }
   const scannerCoordination = values.has('--scanner-coordination-root') ? one('--scanner-coordination-root') : undefined;
   if (scannerCoordination && !qualifiedRepository) throw new Error('STORAGE_QUALIFIED_CONTEXT_INVALID');
+  const manageRetries = process.env.SABALAN_STORAGE_MANAGE === '1' && ['forecast', 'retire'].includes(one('--stage'));
   const adapter = dockerStorageAdapter({
     project, storageRoot, checkpointRoots, documents: values.get('--document') ?? [],
-    journalRoots: values.get('--journal-root') ?? [], readBrowserImages, qualifiedRepository, scannerCoordination,
+    journalRoots: values.get('--journal-root') ?? [], readBrowserImages, qualifiedRepository, manageRetries,
+    scannerCoordination,
     protectedImages: values.get('--protected-image') ?? [], auditPath: one('--audit'), assertLock,
   });
   const mode = one('--mode');
@@ -120,7 +122,7 @@ export async function storagePreflight(args) {
   if (stage && (mode === 'forecast') !== (stage === 'forecast')) throw new Error('STORAGE_STAGE_INVALID');
   if (stage && mode !== 'forecast') {
     if (checkpointRoots.length !== 2) throw new Error('STORAGE_CHECKPOINT_ROOT_REQUIRED');
-    await assertRetainedCheckpointPairs(checkpointRoots[0], checkpointRoots[1]);
+    await assertRetainedCheckpointPairs(checkpointRoots[0], checkpointRoots[1], { minimum: manageRetries ? 2 : 0 });
   }
 
   if (stage === 'retire') {
@@ -265,6 +267,12 @@ function engineStatus() {
 
 async function main(args) {
   if (args[0] === '--watch' && args.length === 1) return watchForecast();
+  if (args[0] === '--manage-plan' && args.length === 1) {
+    const report = watchForecast();
+    if (report.inventory.eligibleQualifiedRoles && (report.headroom.toGoalBytes
+      || report.production.some(row => row.shortfallBytes))) process.exitCode = 3;
+    return report;
+  }
   if (args[0] === '--engine-status' && args.length === 1) return engineStatus();
   if (args[0] === '--verify-backup' && args.length === 4) return verifyBackup(...args.slice(1));
   return storagePreflight(args);

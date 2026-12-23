@@ -39,7 +39,29 @@ backup_known_hosts="$(env_value DEPLOYMENT_BACKUP_KNOWN_HOSTS_FILE)"
 remote_root="$(env_value DEPLOYMENT_REMOTE_MOUNT_HOST)"
 report_root="$(env_value DEPLOYMENT_REPORT_DIR_HOST)"
 case "$report_root" in /*) ;; *) report_root="$repo_root/${report_root#./}" ;; esac
-project="$(docker compose --env-file "$env_file" -f "$repo_root/$compose_file" config --format json | node -e 'let s="";process.stdin.on("data",x=>s+=x);process.stdin.on("end",()=>console.log(JSON.parse(s).name))')"
+native=0
+for marker in /etc/sabalan-postgres /run/sabalan-postgres /var/lib/sabalan-postgres /etc/sabalan-ingress /run/sabalan-ingress /etc/sabalan-runtime/native-recovery.json; do
+  if [ -e "$marker" ] || [ -L "$marker" ]; then native=1; fi
+done
+if [ -n "${SABALAN_DATABASE_TRANSPORT:-}" ] || [ -n "$(env_value SABALAN_DATABASE_TRANSPORT)" ]; then native=1; fi
+if [ "$native" = 1 ]; then
+  [ "$compose_file" = docker-compose.prod.yml ] && [ "$topology" = erp-only ] || exit 1
+  [ "${DEPLOYMENT_STORAGE_STAGE:-maintenance}" = forecast ] || { echo STORAGE_NATIVE_MUTATION_NOT_ADMITTED >&2; exit 1; }
+  for transport in "${SABALAN_DATABASE_TRANSPORT:-}" "$(env_value SABALAN_DATABASE_TRANSPORT)"; do
+    case "$transport" in ''|native-postgres-v1) ;; *) exit 1 ;; esac
+  done
+  observation="$(python3 -IB "$operations_root/deploy/scripts/storage-native.py" "$repo_root" "$env_file")" || exit 1
+  set -f
+  set -- $observation
+  set +f
+  [ "$#" = 3 ] && [ "$1" = /var/lib/sabalan-postgres/data ] || exit 1
+  postgres_root=$1
+  serving_backend=$2
+  serving_frontend=$3
+  project=sabalanerp
+else
+  project="$(docker compose --env-file "$env_file" -f "$repo_root/$compose_file" config --format json | node -e 'let s="";process.stdin.on("data",x=>s+=x);process.stdin.on("end",()=>console.log(JSON.parse(s).name))')"
+fi
 case "$project" in ''|*[!a-z0-9_-]*) echo 'STORAGE_PROJECT_INVALID' >&2; exit 1;; esac
 for value in "$backup_host" "$backup_user" "$operations_user"; do
   case "$value" in ''|-*|*[!a-zA-Z0-9._:-]*) echo 'STORAGE_BACKUP_HOST_INVALID' >&2; exit 1;; esac
@@ -91,7 +113,13 @@ if [ "$compose_file" = docker-compose.prod.yml ] && [ "$topology" = erp-only ] \
   printf '%s\n' "$backup_forecast" | node "$operations_root/deploy/scripts/storage-preflight.mjs" --verify-backup production forecast 0 >/dev/null \
     || { echo 'STORAGE_BACKUP_FORECAST_UNPROVEN' >&2; exit 1; }
 fi
-postgres_root="$(docker volume inspect "${project}_postgres_data" --format '{{.Mountpoint}}')"
+
+# Derive checkpoint scope from the serving backend. The first ERP-only
+# candidate still needs the old database for rollback and its final archive.
+if [ "$native" = 0 ]; then serving_backend="$(docker compose --env-file "$env_file" -f "$repo_root/$compose_file" ps -q backend)"; fi
+serving_topology="$(docker inspect "$serving_backend" | node "$operations_root/deploy/scripts/serving-application-topology.mjs" "$serving_backend" "$native")" || exit 1
+if [ "$native" = 1 ]; then [ "$serving_topology" = erp-only ] || exit 1; fi
+if [ "$native" = 0 ]; then postgres_root="$(docker volume inspect "${project}_postgres_data" --format '{{.Mountpoint}}')"; fi
 set -- --stage "$storage_stage" --repository-root "$repo_root" --postgres-root "$postgres_root" \
   --recovery-root "$recovery_root" --report-root "$report_root"
 if [ "$compose_file" = docker-compose.prod.yml ] && [ "$project" = sabalanerp ]; then
@@ -101,10 +129,6 @@ for volume in backend_storage_contracts backend_storage_hr_hiring backend_storag
   source_root="$(docker volume inspect "${project}_$volume" --format '{{.Mountpoint}}')"
   set -- "$@" --source-root "$source_root"
 done
-# Derive checkpoint scope from the serving backend. The first ERP-only
-# candidate still needs the old database for rollback and its final archive.
-serving_backend="$(docker compose --env-file "$env_file" -f "$repo_root/$compose_file" ps -q backend)"
-serving_topology="$(docker inspect "$serving_backend" | node "$operations_root/deploy/scripts/serving-application-topology.mjs" "$serving_backend")"
 if [ "$serving_topology" = legacy-inquiry ]; then
   inquiry_root="$(docker volume inspect "${project}_inquiry_data" --format '{{.Mountpoint}}')"
   if [ "$topology" = erp-only ]; then
@@ -143,7 +167,11 @@ elif [ "$storage_stage" = forecast ]; then
   # use the installed backend and frontend sizes for both archive and layers.
   forecast_bytes=0
   for service in backend frontend; do
-    running="$(docker compose --env-file "$env_file" -f "$repo_root/$compose_file" ps -q "$service")"
+    if [ "$native" = 1 ]; then
+      case "$service" in backend) running=$serving_backend ;; frontend) running=$serving_frontend ;; esac
+    else
+      running="$(docker compose --env-file "$env_file" -f "$repo_root/$compose_file" ps -q "$service")"
+    fi
     image="$(docker inspect --format '{{.Image}}' "$running")"
     bytes="$(docker image inspect --format '{{.Size}}' "$image")"
     case "$bytes" in ''|*[!0-9]*) echo 'STORAGE_FORECAST_IMAGE_SIZE_INVALID' >&2; exit 1;; esac

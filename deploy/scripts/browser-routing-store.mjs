@@ -126,6 +126,7 @@ export class BrowserRoutingStore {
     const published = entries.filter(name => name.startsWith('published-')).sort();
     if (published.length < this.#maximumObserved) fail('BROWSER_ROUTING_HISTORY_REGRESSED');
     let prior = null, total = 0, rollbackBuildId = null;
+    let rollbackFrom = null;
     const supportPromises = new Map();
     const seenBuildIds = new Set(), seenSlotIds = new Set();
     const retiredFrontends = new Map();
@@ -147,7 +148,9 @@ export class BrowserRoutingStore {
       for (const id of removed) retiredFrontends.set(id,{predecessor:prior.sha256,
         publicationSha256:current.sha256, build:previous.builds.find(build=>build.id===id)});
       assertTransition(previous, record.registry, supportPromises, seenBuildIds, seenSlotIds, removed);
+      rollbackFrom = null;
       if (previous?.format === ERP_ROUTING_FORMAT && previous.current.erp !== record.registry.current.erp) {
+        if (!retirement && record.registry.current.erp === rollbackBuildId) rollbackFrom = prior.sha256;
         rollbackBuildId = previous.current.erp;
         const build = record.registry.builds.find(item => item.id === record.registry.current.erp);
         if (!previous.builds.some(item => item.id === build.id)) {
@@ -157,7 +160,7 @@ export class BrowserRoutingStore {
       prior = current;
     }
     this.#maximumObserved = Math.max(this.#maximumObserved, published.length);
-    return {head: prior, total, supportPromises, seenBuildIds, seenSlotIds, rollbackBuildId,retiredFrontends,promotedFrontends,
+    return {head: prior, rollbackFrom, total, supportPromises, seenBuildIds, seenSlotIds, rollbackBuildId,retiredFrontends,promotedFrontends,
       prepared: entries.filter(name => name.startsWith('.prepared-'))};
   }
 
@@ -165,8 +168,11 @@ export class BrowserRoutingStore {
     return (await this.readPublication()).registry;
   }
 
-  async readPublication() {
-    const {head, rollbackBuildId} = await this.#head();
+  async readPublication({expectedRollbackFrom} = {}) {
+    const {head, rollbackBuildId, rollbackFrom, prepared} = await this.#head();
+    if (expectedRollbackFrom !== undefined && (!rollbackFrom || rollbackFrom !== expectedRollbackFrom || prepared.length)) {
+      fail('BROWSER_ERP_ROLLBACK_NOT_CONFIRMED');
+    }
     if (!head) fail('BROWSER_ROUTING_NOT_PUBLISHED');
     return {generation: head.record.generation, publicationSha256: head.sha256,
       registryIdentity: head.record.registryIdentity, registry: structuredClone(head.record.registry),

@@ -200,7 +200,21 @@ export function verifyErpNativeRehearsalEvidence(decision,raw,artifactRaw) {
   assert.equal(greenBuild,artifact.browserId);
   assert.equal(blue.registry.current.erp,blueBuild);
   assert.notEqual(blueBuild,greenBuild);
+  // A rollback changes only which build serves new tabs and Green's deadline.
+  // Preserve every producer, including older supported builds, across both switches.
+  const retired = (record,id) => {
+    const {retiredAt,supportUntil} = record.registry.builds.find(build=>build.id===id);
+    assert.ok(retiredAt && supportUntil,'ERP_EDGE_QA_RETIRED_BUILD_REQUIRED');
+    return {retiredAt,supportUntil};
+  };
+  const candidate = green.registry.builds.find(build=>build.id===greenBuild);
+  const promotedBuilds = baseline.registry.builds.map(build=>build.id===blueBuild
+    ? {...build,...retired(green,blueBuild)} : build);
+  assert.deepEqual(green.registry.builds,[...promotedBuilds,candidate],'ERP_EDGE_QA_PROMOTION_PRODUCER_CHANGED');
+  assert.deepEqual(blue.registry.builds,[...baseline.registry.builds,{...candidate,...retired(blue,greenBuild)}],
+    'ERP_EDGE_QA_ROLLBACK_PRODUCER_CHANGED');
   for (const record of [baseline,green,blue]) {
+    assert.deepEqual(record.registry.legacy,baseline.registry.legacy,'ERP_EDGE_QA_LEGACY_OWNER_CHANGED');
     for (const carrier of record.registry.builds) {
       const binding = record.registry.apiBindings.find(row=>row.buildId===carrier.id);
       assert.deepEqual(binding,{buildId:carrier.id,browserManifestSha256:carrier.manifestSha256,
@@ -216,7 +230,8 @@ export function verifyErpNativeRehearsalEvidence(decision,raw,artifactRaw) {
   assert.deepEqual(run.invocations,[
     {operation:'promote',predecessor:before.sha256,result:'acknowledgement-lost'},
     {operation:'observe',predecessor:promoted.sha256,result:reconciled.sha256},
-    {operation:'rollback',predecessor:reconciled.sha256,result:rolledBack.sha256},
+    {operation:'rollback',predecessor:reconciled.sha256,result:'acknowledgement-lost'},
+    {operation:'observe-rollback',predecessor:reconciled.sha256,result:rolledBack.sha256},
   ],'ERP_EDGE_QA_PROTECTED_INVOCATIONS_UNPROVEN');
   assertNativeIdentity(run.runtime.before.backend,decision.backendImage,decision.backendCommit);
   assertNativeIdentity(run.runtime.before.postgres,decision.postgresImage,null);
@@ -311,9 +326,9 @@ export function readErpQaRehearsalAuthority(authority,{repository,envFile,artifa
   return rehearsal.decision;
 }
 
-export function loseErpQaPromotionAcknowledgement(authority) {
+export function loseErpQaAcknowledgement(authority,operation) {
   if (!authority) return;
-  assert.equal(authorities.get(authority)?.operation,'promote','ERP_EDGE_QA_REHEARSAL_AUTHORITY_REQUIRED');
+  assert.equal(authorities.get(authority)?.operation,operation,'ERP_EDGE_QA_REHEARSAL_AUTHORITY_REQUIRED');
   throw lost;
 }
 
@@ -381,11 +396,11 @@ async function qualify(args) {
     try {
       const observed = await publishProtectedErpRouting({repository,envFile,operation,artifactManifestFile,artifactManifestSha256,
         expectedPublicationSha256:predecessor,qaAuthority:authority});
-      assert.notEqual(operation,'promote','ERP_EDGE_QA_ACKNOWLEDGEMENT_WAS_NOT_LOST');
+      assert.ok(operation==='observe' || operation==='observe-rollback','ERP_EDGE_QA_ACKNOWLEDGEMENT_WAS_NOT_LOST');
       trace.invocations.push({operation,predecessor,result:observed.publicationSha256});
       return observed;
     } catch (error) {
-      if (operation!=='promote' || error!==lost) throw error;
+      if (!['promote','rollback'].includes(operation) || error!==lost) throw error;
       trace.invocations.push({operation,predecessor,result:'acknowledgement-lost'});
     } finally {authorities.delete(authority);}
   };
@@ -402,6 +417,8 @@ async function qualify(args) {
     trace.business.green = await witness.write(artifact.browserId,promotionMarker(trace));
     await invoke('rollback',promoted.sha256);
     rolledBack = trace.publications.rolledBack = await durableHead();
+    const confirmed = await invoke('observe-rollback',promoted.sha256);
+    assert.equal(confirmed.publicationSha256,rolledBack.sha256,'ERP_EDGE_QA_ROLLBACK_HEAD_CHANGED');
     trace.runtime.rolledBack = runtime();
     trace.tls.rolledBack = witness.browser(blueBuild.id);
     trace.business.blue = await witness.readAfterRollback(blueBuild.id);

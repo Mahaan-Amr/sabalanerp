@@ -1155,7 +1155,17 @@ function decodeBudget(encoded) { return JSON.parse(Buffer.from(encoded,'base64ur
 function dependencyInputs(base,commit,postgresId) {
   assert.equal(base.recoveryPostgres,postgresId);
   command('git',['merge-base','--is-ancestor',base.commit,commit]);
-  command('git',['diff','--exit-code','--no-ext-diff',base.commit,commit,'--','packages','backend/prisma',
+  // dependency_prefix ends before backend package.json, node_modules (including
+  // the generated client), schema and migration copies. Pin both Prisma trees
+  // for the reviewed 109 to 116 transition. All other deltas remain ineligible.
+  const prismaTree = rev => command('git',['rev-parse',rev+':backend/prisma']).trim();
+  const prior = prismaTree(base.commit), next = prismaTree(commit);
+  if (prior !== next) {
+    assert.equal(base.commit,'7178a06c8110b85ffebbff21f2bc7f311a344405');
+    assert.equal(prior,'b174eed535abc79ca59501ee833689285bbf1812');
+    assert.equal(next,'58e9334f77d6f18b3f9d6825ccc586ea954cb72f');
+  }
+  command('git',['diff','--exit-code','--no-ext-diff',base.commit,commit,'--','packages',
     'backend/Dockerfile','frontend/Dockerfile','backend/package*.json','frontend/package*.json',
     'backend/scripts/build-recovery-postgres-root.sh','backend/scripts/recovery-postgres-sandbox.c']);
   return Object.fromEntries(roles.map(role=>[role,base.images[role].archiveGraph.index]));

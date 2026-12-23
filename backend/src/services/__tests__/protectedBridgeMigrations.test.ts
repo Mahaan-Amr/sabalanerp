@@ -5,14 +5,68 @@ import { createHash } from 'node:crypto';
 import test from 'node:test';
 import type { Prisma, PrismaClient } from '@prisma/client';
 import { compileProtectedBridgeMigration, compileProtectedCurrentRelease, planProtectedCurrentRelease,
-  assertProtectedCurrentReleaseRetryEvidence, preflightProtectedCurrentRelease,
+  applyProtectedCurrentRelease, planOfflineAccountingRelease, parseProtectedCurrentReleaseReceipt,
+  assertProtectedCurrentReleaseRetryEvidence,
+  preflightProtectedCurrentRelease,
   protectedCurrentReleaseRuntimeAclProof } from '../protectedBridgeMigrations';
 
-test('preflight rejects incomplete protected history before maintenance in a read-only snapshot', async () => {
+const accountingMigrations = [
+  '20261221155300_customer_advance_movements',
+  '20261221155600_dispatch_invoice_trip',
+  '20261221155700_trip_reservations',
+  '20261221155800_dispatch_settlement',
+  '20261221156300_project_return_delivery',
+  '20261221160000_project_return_postings',
+  '20261221160100_project_return_posting_runtime_permission',
+];
+
+function migrationFiles() {
   const directory = path.resolve(__dirname, '../../../prisma/migrations');
-  const files = new Map(fs.readdirSync(directory, { withFileTypes: true })
+  return new Map(fs.readdirSync(directory, { withFileTypes: true })
     .filter(entry => entry.isDirectory())
-    .map(entry => [entry.name, fs.readFileSync(path.join(directory, entry.name, 'migration.sql'))]));
+    .map(({ name }) => [name, fs.readFileSync(path.join(directory, name, 'migration.sql'))]));
+}
+
+test('the December 21 accounting delta is byte-pinned for offline planning only', async () => {
+  const files = migrationFiles();
+  const applied = new Set([...files.keys()].filter(name => name < '20261221'));
+  assert.throws(() => planProtectedCurrentRelease(files, applied), /CURRENT_RELEASE_SET_UNPROVEN/);
+  const { pending, release } = planOfflineAccountingRelease(files, applied);
+  assert.deepEqual(pending, accountingMigrations);
+  const delta = release.slice(109);
+  assert.deepEqual(delta.map(file => file.statements.length), [14, 6, 2, 3, 1, 4, 1]);
+  assert.ok(delta.flatMap(file => file.statements).every(sql => !/^(?:BEGIN|COMMIT);$/i.test(sql)));
+  assert.deepEqual(delta.map(file => file.tables), [
+    ['accounting_customer_advance_movements'], ['sales_dispatch_invoices'],
+    ['accounting_customer_advance_movements'], ['accounting_commercial_customer_invoices'],
+    ['shipment_quantity_evidence'], ['project_return_postings', 'project_return_credit_reversals'],
+    ['project_return_postings', 'project_return_credit_reversals'],
+  ]);
+  assert.deepEqual(delta.map(file => file.functions), [
+    ['bind_customer_advance_owner', 'verify_customer_advance_designation', 'reject_advance_change'],
+    ['check_sales_invoice_scope'], [], [], [], ['accounting_reject_immutable_change'], [],
+  ]);
+  assert.equal(delta[1].statements[2], 'DROP INDEX sales_dispatch_invoices_active_loading;');
+  for (const name of pending) {
+    const changed = new Map(files).set(name, Buffer.concat([files.get(name)!, Buffer.from(' ')]));
+    assert.throws(() => planOfflineAccountingRelease(changed, applied), /SQL_IDENTITY_MISMATCH/);
+  }
+  const checksum = release[108].sha256;
+  const owner = { deploymentId: 'old', releaseId: 'old', leaseToken: 'lease' };
+  const logs = JSON.stringify({ ...owner, format: 'sabalan-protected-current-release/v1',
+    sqlSha256: checksum, order: 108, catalogSha256: 'a'.repeat(64),
+    releaseSetSha256: '7f954e2ab03186cf9274b1032e4406b83e25b33700e5c6ef69070b638f28b137' });
+  assert.equal(parseProtectedCurrentReleaseReceipt({ checksum, finished: true, logs }, release, 108).logs, logs);
+  const database = {} as PrismaClient;
+  await assert.rejects(preflightProtectedCurrentRelease(database, release, applied), /CURRENT_RELEASE_SET_UNPROVEN/);
+  await assert.rejects(applyProtectedCurrentRelease(database, owner, release, applied), /CURRENT_RELEASE_SET_UNPROVEN/);
+  files.set('20991231000000_unreviewed_migration', Buffer.from('SELECT 1;'));
+  assert.throws(() => planOfflineAccountingRelease(files, applied), /CURRENT_RELEASE_SET_UNPROVEN/);
+});
+
+test('preflight rejects incomplete protected history before maintenance in a read-only snapshot', async () => {
+  const files = migrationFiles();
+  for (const name of accountingMigrations) files.delete(name);
   const { release } = planProtectedCurrentRelease(files, new Set(files.keys()));
   const calls: string[] = [];
   const tx = {
@@ -55,25 +109,27 @@ test('same-operation retry rejects changed quantity, duty, waybill, or pickup ev
 });
 
 test('the protected plan covers the repository migration delta from the December 8 release', () => {
-  const directory = path.resolve(__dirname, '../../../prisma/migrations');
-  const files = new Map(fs.readdirSync(directory, { withFileTypes: true })
-    .filter(entry => entry.isDirectory())
-    .map(({ name }) => [name, fs.readFileSync(path.join(directory, name, 'migration.sql'))]));
+  const files = migrationFiles();
   const applied = new Set([...files.keys()].filter(name => name < '20261209'));
+  for (const name of accountingMigrations) files.delete(name);
   const { pending, release } = planProtectedCurrentRelease(files, applied);
   const performance = '20261214090000_performance_erp_release_identity';
   const historical = '20261214120000_historical_buyer_confirmation';
   const runtimeRead = '20261214121000_historical_buyer_confirmation_runtime_read';
-  assert.deepEqual(pending.slice(-4), [performance, historical, runtimeRead, '20261215120000_customer_allocation_confirmed_plan']);
-  assert.deepEqual(release.at(-1)?.functions, ['require_active_grouped_allocation_child']);
-  assert.match(release.at(-1)!.statements[0], /GROUPED_ALLOCATION_PLAN_INCOMPLETE/);
-  assert.deepEqual(release.slice(-4, -1).map(row => row.tables), [
+  const reusable = '20261217120000_reuse_partner_approved_allocation_pricing';
+  assert.deepEqual(planProtectedCurrentRelease(files, new Set([...files.keys()].filter(name => name !== reusable))).pending, [reusable]);
+  assert.deepEqual(release.at(-1)?.tables, ['partner_allocation_revision_pricing']);
+  assert.match(release.at(-1)!.statements[0], /DROP CONSTRAINT IF EXISTS "partner_allocation_revision_pricing_pricingIntegrityHash_key";$/);
+  assert.deepEqual(pending.slice(-5), [performance, historical, runtimeRead, '20261215120000_customer_allocation_confirmed_plan', reusable]);
+  assert.deepEqual(release.at(-2)?.functions, ['require_active_grouped_allocation_child']);
+  assert.match(release.at(-2)!.statements[0], /GROUPED_ALLOCATION_PLAN_INCOMPLETE/);
+  assert.deepEqual(release.slice(-5, -2).map(row => row.tables), [
     ['performance_promotion_evidence'],
     ['dispatch_delivery_receipts', 'historical_movement_buyer_confirmations'],
     ['historical_movement_buyer_confirmations'],
   ]);
-  assert.ok(release.slice(-4, -1).every(row => row.functions.length === 0));
-  assert.deepEqual(release.at(-2)?.statements, [
+  assert.ok(release.slice(-5, -2).every(row => row.functions.length === 0));
+  assert.deepEqual(release.at(-3)?.statements, [
     'GRANT SELECT ON TABLE public.historical_movement_buyer_confirmations TO sabalan_application_runtime;',
   ]);
   assert.equal(createHash('sha256').update(release.slice(0, 105).map(row => row.sha256).join('\n')).digest('hex'),
@@ -196,6 +252,7 @@ test('the complete current release is admitted only with its reviewed ordered SQ
     '20261214120000_historical_buyer_confirmation',
     '20261214121000_historical_buyer_confirmation_runtime_read',
     '20261215120000_customer_allocation_confirmed_plan',
+    '20261217120000_reuse_partner_approved_allocation_pricing',
   ];
   const files = names.map(name => [name, fs.readFileSync(path.join(directory, name, 'migration.sql'))] as const);
   const release = compileProtectedCurrentRelease(files);
@@ -203,7 +260,7 @@ test('the complete current release is admitted only with its reviewed ordered SQ
   assert.ok(release.every(row => row.statements.length > 0));
   assert.ok(release.flatMap(row => row.statements).every(sql => !/^\s*(?:BEGIN|COMMIT)\s*;?\s*$/i.test(sql)));
   assert.deepEqual(release.slice(54).map(row => row.statements.length),
-    [1, 6, 22, 21, 2, 3, 5, 3, 5, 3, 10, 1, 2, 10, 2, 1, 2, 3, 7, 1, 4, 2, 6, 6, 3, 5, 3, 1, 1, 2, 1, 2, 3, 1, 4, 1, 9, 23, 1, 15, 5, 6, 2, 3, 1, 4, 7, 12, 4, 1, 1, 2, 1, 1]);
+    [1, 6, 22, 21, 2, 3, 5, 3, 5, 3, 10, 1, 2, 10, 2, 1, 2, 3, 7, 1, 4, 2, 6, 6, 3, 5, 3, 1, 1, 2, 1, 2, 3, 1, 4, 1, 9, 23, 1, 15, 5, 6, 2, 3, 1, 4, 7, 12, 4, 1, 1, 2, 1, 1, 1]);
   assert.deepEqual(release[91].tables, [
     'seller_goal_indicators', 'seller_goal_indicator_versions', 'seller_goals', 'seller_goal_revisions',
   ]);
@@ -310,6 +367,41 @@ test('protected migration receipts verify exact ACLs across the dormant to restr
     /RUNTIME_ROLE_UNPROVEN/);
   await assert.rejects(protectedCurrentReleaseRuntimeAclProof(query(false, [...stagedTables, ...routines]), names, legacy),
     /RUNTIME_ACL_DRIFT/);
+
+  const postingNames = new Set([...names, ...accountingMigrations.slice(0, 6)]);
+  const accounting = [
+    table('accounting_customer_advance_movements', ['SELECT', 'INSERT']),
+    routine('bind_customer_advance_owner', false), routine('verify_customer_advance_designation', false),
+    routine('reject_advance_change', false), routine('check_sales_invoice_scope', false),
+    routine('accounting_reject_immutable_change', false),
+  ];
+  const postingTables = (verbs: string[]) =>
+    [table('project_return_postings', verbs), table('project_return_credit_reversals', verbs)];
+  const postingObjects = [...stagedTables, ...routines, ...accounting];
+  assert.ok(await protectedCurrentReleaseRuntimeAclProof(query(true, [...postingObjects, ...postingTables([])]), postingNames, split));
+  await assert.rejects(protectedCurrentReleaseRuntimeAclProof(query(true,
+    [...postingObjects, ...postingTables(['SELECT', 'INSERT'])]), postingNames, split), /RUNTIME_ACL_DRIFT/);
+  for (const changed of [
+    table(accounting[0].name, ['SELECT']), table(accounting[0].name, ['SELECT', 'INSERT', 'UPDATE']),
+    { ...accounting[0], owner: runtime }, { ...accounting[0], columnAcl: true },
+    ...accounting.slice(1).map(fn => routine(fn.name, true)),
+  ]) {
+    const objects = postingObjects.map(object => object.name === changed.name ? changed : object);
+    await assert.rejects(protectedCurrentReleaseRuntimeAclProof(query(true, [...objects, ...postingTables([])]),
+      postingNames, split), /RUNTIME_ACL_DRIFT/);
+  }
+
+  const granted = new Set([...names, ...accountingMigrations]);
+  const appendOnly = postingTables(['INSERT', 'SELECT']);
+  const activePosting = await protectedCurrentReleaseRuntimeAclProof(query(true,
+    [...postingObjects, ...appendOnly]), granted, split);
+  assert.ok(activePosting);
+  assert.deepEqual(await protectedCurrentReleaseRuntimeAclProof(query(false,
+    [...dormantTables, ...routines, ...accounting, ...appendOnly]), granted, legacy), activePosting);
+  for (const verbs of [[], ['SELECT'], ['INSERT', 'SELECT', 'DELETE']]) {
+    await assert.rejects(protectedCurrentReleaseRuntimeAclProof(query(true, [...postingObjects, ...postingTables(verbs)]),
+      granted, split), /RUNTIME_ACL_DRIFT/);
+  }
 
   const [cards, registry] = stagedTables;
   const [membership, init, reserve] = routines;

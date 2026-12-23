@@ -79,6 +79,16 @@ const crmFirstSaleName = '20261213108000_crm_first_sale_profile';
 const deliveryAndTeamRuntimeName = '20261213109000_dispatch_and_team_goal_runtime_permissions';
 const performanceErpReleaseIdentityName = '20261214090000_performance_erp_release_identity';
 const historicalBuyerConfirmationName = '20261214120000_historical_buyer_confirmation';
+const advanceMovementsName = '20261221155300_customer_advance_movements';
+const dispatchTripName = '20261221155600_dispatch_invoice_trip';
+const tripReservationsName = '20261221155700_trip_reservations';
+const dispatchSettlementName = '20261221155800_dispatch_settlement';
+const projectReturnDeliveryName = '20261221156300_project_return_delivery';
+const projectReturnPostingsName = '20261221160000_project_return_postings';
+const projectReturnRuntimeName = '20261221160100_project_return_posting_runtime_permission';
+const advanceMovementsTable = 'accounting_customer_advance_movements';
+const returnPostingTables = ['project_return_postings', 'project_return_credit_reversals'];
+const reusableAllocationPricingName = '20261217120000_reuse_partner_approved_allocation_pricing';
 const customerAllocationPlanName = '20261215120000_customer_allocation_confirmed_plan';
 const historicalBuyerConfirmationRuntimeName = '20261214121000_historical_buyer_confirmation_runtime_read';
 const historicalBuyerConfirmationTable = 'historical_movement_buyer_confirmations';
@@ -90,9 +100,18 @@ const sepidarAdmissionFunctions = ['protect_sepidar_customer_opening_admission',
 const sepidarChequeBatchTables = ['sepidar_cheque_batch_admissions'];
 const sepidarChequeBatchFunctions = ['sepidar_cheque_batch_register', 'sepidar_opening_cheques_runtime_admitted'];
 const nextReleaseCatalog = {
+  [advanceMovementsName]: { tables: [advanceMovementsTable],
+    functions: ['bind_customer_advance_owner', 'verify_customer_advance_designation', 'reject_advance_change'] },
+  [dispatchTripName]: { tables: ['sales_dispatch_invoices'], functions: ['check_sales_invoice_scope'] },
+  [tripReservationsName]: { tables: [advanceMovementsTable], functions: [] },
+  [dispatchSettlementName]: { tables: ['accounting_commercial_customer_invoices'], functions: [] },
+  [projectReturnDeliveryName]: { tables: ['shipment_quantity_evidence'], functions: [] },
+  [projectReturnPostingsName]: { tables: [...returnPostingTables], functions: ['accounting_reject_immutable_change'] },
+  [projectReturnRuntimeName]: { tables: [...returnPostingTables], functions: [] },
   // The native catalog receipt binds both identity columns and the topology constraint.
   [performanceErpReleaseIdentityName]: { tables: ['performance_promotion_evidence'], functions: [] },
   [historicalBuyerConfirmationName]: { tables: ['dispatch_delivery_receipts', historicalBuyerConfirmationTable], functions: [] },
+  [reusableAllocationPricingName]: { tables: ['partner_allocation_revision_pricing'], functions: [] },
   [customerAllocationPlanName]: { tables: ['accounting_settlement_allocations', 'accounting_customer_allocation_intents'], functions: ['require_active_grouped_allocation_child'] },
   [historicalBuyerConfirmationRuntimeName]: { tables: [historicalBuyerConfirmationTable], functions: [] },
   [crmProspectiveContactsName]: {
@@ -356,16 +375,30 @@ const currentRelease = {
   [historicalBuyerConfirmationName]: ['7000c420306d80b4fe8a4f180348659e0e0cd2e8c9475c6212f5897f78aea7f9', 2],
   [historicalBuyerConfirmationRuntimeName]: ['314b7253d339126dc097d03672c198fb2a2e509d058bdc0dd0b0cd42a657f5b1', 1],
   [customerAllocationPlanName]: ['749b8f5036a9961b56abbaade7fd1158caf34f686fd2971de2a5c278119fa151', 1],
+  [reusableAllocationPricingName]: ['45e0b852b88e8371cdac455e8311741c86e285302cb19ac526c1ebe8accbeda9', 1],
+} as const;
+
+// Reviewed SQL identity is not execution authority. Keep #550 out of the
+// protected ledger until native clone, restricted writes, client compatibility
+// and recovery evidence qualify the complete change.
+const offlineAccountingRelease = {
+  [advanceMovementsName]: ['e36ce844dc1acff3c7659f7381f86315d4df5219625865021c419f1e4d9ec5e2', 14],
+  [dispatchTripName]: ['01a1a99063f9b241ed9d5c9b3810db449e7d7f2d850d0d7f5b3ea784a9038139', 6],
+  [tripReservationsName]: ['a7fe924d858e218be20e3c9c5e6036ae105669cf7a69621020486390143c18f4', 2],
+  [dispatchSettlementName]: ['6f74c90513bb5c96cf984ee0c147cc11c76b60f59ee207e37aeea95bb9dff44a', 3],
+  [projectReturnDeliveryName]: ['3ad0e01d54d79859894e825f1a5f981ee3601f27c03c3959cac6d78ab024d5cc', 1],
+  [projectReturnPostingsName]: ['9257a9255420fa89db7b996bf23c4e558fd527c71646b1425dde1a65e69b614e', 4],
+  [projectReturnRuntimeName]: ['68ee73184a2ee3ce9f54f11bee1ec0fcde39b0359cdf18efa6af47de8b590d9f', 1],
 } as const;
 export const protectedCurrentReleaseNames: readonly string[] = Object.freeze(Object.keys(currentRelease));
 // Each release extends the ledger while preserving the prior release-set hashes.
-const protectedReleaseEpochEnds = Object.freeze([12, 22, 24, 25, 35, 36, 37, 38, 41, 42, 43, 44, 45, 46, 47, 48, 49, 54, 65, 67, 69, 72, 76, 83, 86, 87, 90, 91, 92, 104, 105, 107, 108]);
+const protectedReleaseEpochEnds = Object.freeze([12, 22, 24, 25, 35, 36, 37, 38, 41, 42, 43, 44, 45, 46, 47, 48, 49, 54, 65, 67, 69, 72, 76, 83, 86, 87, 90, 91, 92, 104, 105, 107, 108, 109]);
 const wrappedCurrentReleaseMigrations = new Set([
   '20261108000100_start_new_waybill_numbers_at_one', retireAttachmentScanStatusName,
   protectPartnerNumberReservationName, sepidarInvoiceName, projectReturnGuardAdmissionName,
   projectReturnGuardReleaseName, projectReturnVersionImmutabilityName,
   deliveryReceiptsName, deliveryCodesName, deliveryFenceName, crmProspectiveContactsName,
-  crmFollowUpReviewsName, crmFirstSaleName,
+  crmFollowUpReviewsName, crmFirstSaleName, dispatchTripName,
 ]);
 const releaseSetSha256 = (files: CurrentFile[], index: number) => sha(files.slice(0,
   protectedReleaseEpochEnds.find(end => index < end)!).map(file => file.sha256).join('\n'));
@@ -399,9 +432,14 @@ function splitCurrentReleaseSql(sql: string) {
 export function compileProtectedCurrentRelease(files: ReadonlyArray<readonly [string, Buffer]>) {
   const names = protectedCurrentReleaseNames;
   if (names.length !== protectedReleaseEpochEnds.at(-1)) failure('PROTECTED_CURRENT_RELEASE_EPOCH_UNPROVEN');
+  return compileReleaseFiles(files, names, currentRelease);
+}
+
+function compileReleaseFiles(files: ReadonlyArray<readonly [string, Buffer]>, names: readonly string[],
+  manifest: Readonly<Record<string, readonly [string, number]>>) {
   if (files.length !== names.length || files.some(([name], index) => name !== names[index])) failure('PROTECTED_CURRENT_RELEASE_SET_UNPROVEN');
   return files.map(([name, bytes]) => {
-    const [sha256, expectedCount] = currentRelease[name as keyof typeof currentRelease];
+    const [sha256, expectedCount] = manifest[name];
     if (!Buffer.isBuffer(bytes) || sha(bytes) !== sha256) failure('PROTECTED_CURRENT_RELEASE_SQL_IDENTITY_MISMATCH');
     const sql = bytes.toString('utf8');
     let statements = splitCurrentReleaseSql(sql);
@@ -428,6 +466,24 @@ export function compileProtectedCurrentRelease(files: ReadonlyArray<readonly [st
     const functions = [...new Set([...sql.matchAll(/\bCREATE\s+FUNCTION\s+"?([A-Za-z_][A-Za-z_0-9]*)"?/gi)].map(match => match[1]))];
     return { name, sha256, statements, tables, functions };
   });
+}
+
+// The production planner still rejects this pending set. The longer offline
+// plan also fails completedReleasePrefix before preflight or any DDL.
+export function planOfflineAccountingRelease(files: ReadonlyMap<string, Buffer>, applied: ReadonlySet<string>) {
+  const names = Object.keys(offlineAccountingRelease);
+  const historicalFiles = new Map(files);
+  const accounting = compileReleaseFiles(names.map(name => {
+    const bytes = files.get(name);
+    if (!bytes) failure('PROTECTED_CURRENT_RELEASE_SET_UNPROVEN');
+    historicalFiles.delete(name);
+    return [name, bytes] as const;
+  }), names, offlineAccountingRelease);
+  const historical = planProtectedCurrentRelease(historicalFiles, applied);
+  return {
+    pending: [...historical.pending, ...names.filter(name => !applied.has(name))],
+    release: [...historical.release, ...accounting],
+  };
 }
 
 export function planProtectedCurrentRelease(files: ReadonlyMap<string, Buffer>, applied: ReadonlySet<string>) {
@@ -985,6 +1041,7 @@ export async function protectedCurrentReleaseRuntimeAclProof(tx: RuntimeAclCatal
 
   // These migrations grant privileges even when the verified role is dormant.
   const appendOnlyTables = [
+    ...(appliedNames.has(advanceMovementsName) ? [advanceMovementsTable] : []),
     ...(appliedNames.has(stoneReceiptName) ? ['stone_return_receipts'] : []),
     ...(appliedNames.has(stoneDraftName) ? ['stone_return_allocation_drafts', 'stone_return_allocation_draft_rows'] : []),
     ...(appliedNames.has(stoneFinalizationName) ? ['stone_return_finalizations'] : []),
@@ -992,6 +1049,20 @@ export async function protectedCurrentReleaseRuntimeAclProof(tx: RuntimeAclCatal
   ];
   for (const table of appendOnlyTables) tableGrants[table] = ['INSERT', 'SELECT'];
   const dormantGrantTables = new Set(appendOnlyTables);
+  if (appliedNames.has(advanceMovementsName)) {
+    routineDefiners.bind_customer_advance_owner = false;
+    routineDefiners.verify_customer_advance_designation = false;
+    routineDefiners.reject_advance_change = false;
+  }
+  if (appliedNames.has(dispatchTripName)) routineDefiners.check_sales_invoice_scope = false;
+  if (appliedNames.has(projectReturnPostingsName)) {
+    routineDefiners.accounting_reject_immutable_change = false;
+    const granted = appliedNames.has(projectReturnRuntimeName);
+    for (const table of returnPostingTables) {
+      tableGrants[table] = granted ? ['INSERT', 'SELECT'] : [];
+      if (granted) dormantGrantTables.add(table);
+    }
+  }
   if (appliedNames.has(historicalBuyerConfirmationName)) {
     const runtimeRead = appliedNames.has(historicalBuyerConfirmationRuntimeName);
     tableGrants[historicalBuyerConfirmationTable] = runtimeRead ? ['SELECT'] : [];

@@ -1460,15 +1460,61 @@ async function assertAccountingPredecessor(tx: Prisma.TransactionClient) {
   if (!state?.clean) failure('PROTECTED_ACCOUNTING_PREDECESSOR_UNPROVEN');
 }
 
+// The operator verified this predecessor independently on both native clusters.
+// Re-read under the migration transaction so a different history cannot inherit that review.
+const accountingPredecessorHistory = '7826ac877fa40a456bcdb7bc0d515c9b2ca4ff47e6de9c176669607e6e516a71';
+const accountingReleaseDigest = 'f24570908e300567f1f8483ab95e7ecbc58049bdb7e0e8a98c4bf5f07fa31040';
+async function accountingHistory(tx: Prisma.TransactionClient, committed: boolean) {
+  const rows = await tx.$queryRaw<Array<{ name: string; checksum: string; finished: boolean }>>`
+    SELECT migration_name AS name, checksum, finished_at IS NOT NULL AS finished
+    FROM public._prisma_migrations WHERE rolled_back_at IS NULL ORDER BY migration_name COLLATE "C"`;
+  const prior = rows.filter(row => !accountingMigration(row.name));
+  const historySha256 = sha(JSON.stringify(canonical(prior)));
+  if (prior.length !== 548 || historySha256 !== accountingPredecessorHistory) {
+    failure('PROTECTED_ACCOUNTING_PREDECESSOR_HISTORY_CHANGED');
+  }
+  const expected = committed ? Object.entries(offlineAccountingRelease) : [];
+  const delta = rows.filter(row => accountingMigration(row.name));
+  if (delta.length !== expected.length || expected.some(([name, [checksum]], index) =>
+    delta[index].name !== name || delta[index].checksum !== checksum || !delta[index].finished)) {
+    failure('PROTECTED_ACCOUNTING_PARTIAL_EPOCH');
+  }
+  return { rows, historySha256 };
+}
+
+function assertAccountingRelease(files: CurrentFile[]) {
+  if (sha(files.map(file => file.sha256).join('\n')) !== accountingReleaseDigest) {
+    failure('PROTECTED_ACCOUNTING_RELEASE_CHANGED');
+  }
+}
+
+async function verifyAccountingCommit(tx: Prisma.TransactionClient, files: CurrentFile[], owner: Owner) {
+  assertAccountingRelease(files);
+  await accountingHistory(tx, true);
+  const identity = await catalogDatabaseIdentity(tx);
+  const latest = await reviewedLatestCatalogReceipt(tx);
+  if (!latest || latest.migrationName !== projectReturnRuntimeName
+    || latest.receipt.format !== LOGICAL_CATALOG_RECEIPT
+    || latest.receipt.deploymentId !== owner.deploymentId || latest.receipt.releaseId !== owner.releaseId
+    || !sameCatalogDatabase(latest.receipt.catalogDatabase, identity)) {
+    failure('PROTECTED_ACCOUNTING_RECEIPT_GROUP_UNPROVEN');
+  }
+  await verifyReleasePrefix(tx, files, files.length, owner);
+  const digest = await accountingCheckpointDigest(tx, true);
+  const checkpoint = await assertLease(tx, owner);
+  if (checkpoint.accountingRowsSha256 !== digest || !isCatalogDatabaseIdentity(checkpoint.sourceDatabase)
+    || !sameCatalogDatabase(checkpoint.sourceDatabase, identity)) {
+    failure('PROTECTED_ACCOUNTING_CHECKPOINT_SOURCE_MISMATCH');
+  }
+}
+
 /** Collect the actual source-state evidence without admitting any migration.
  * The controller must re-read after drain. No DDL or lease is available here. */
 export async function inspectAccountingSource(database: PrismaClient, files: ReadonlyMap<string, Buffer>) {
   return database.$transaction(async tx => {
     await tx.$executeRaw`SET TRANSACTION READ ONLY`;
     await tx.$executeRaw`SET LOCAL statement_timeout = '15s'`;
-    const rows = await tx.$queryRaw<Array<{ name: string; checksum: string; finished: boolean }>>`
-      SELECT migration_name AS name, checksum, finished_at IS NOT NULL AS finished
-      FROM public._prisma_migrations WHERE rolled_back_at IS NULL ORDER BY migration_name COLLATE "C"`;
+    const { rows, historySha256 } = await accountingHistory(tx, false);
     const applied = new Set<string>();
     for (const row of rows) {
       const bytes = files.get(row.name);
@@ -1478,6 +1524,7 @@ export async function inspectAccountingSource(database: PrismaClient, files: Rea
       applied.add(row.name);
     }
     const { pending, release } = planOfflineAccountingRelease(files, applied);
+    assertAccountingRelease(release);
     if (JSON.stringify(pending) !== JSON.stringify(Object.keys(offlineAccountingRelease))) {
       failure('PROTECTED_ACCOUNTING_PREDECESSOR_UNPROVEN');
     }
@@ -1490,7 +1537,7 @@ export async function inspectAccountingSource(database: PrismaClient, files: Rea
       proofs[name] = await accountingRows(tx, name, false);
     }
     return { format: 'sabalan-accounting-source/v1', releaseAdmission: false,
-      database: await catalogDatabaseIdentity(tx), historySha256: sha(JSON.stringify(canonical(rows))),
+      database: await catalogDatabaseIdentity(tx), historySha256,
       pending, accountingRowsSha256: sha(JSON.stringify(canonical(proofs))), releaseSetSha256: sha(release.map(file => file.sha256).join('\n')), proofs };
   }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, maxWait: 1000, timeout: 60000 });
 }
@@ -1578,8 +1625,10 @@ export async function applyProtectedCurrentRelease(database: PrismaClient, input
       let checkpointChecksum: string | undefined;
       if (accounting) {
         const checkpoint = await assertLease(tx, owner, false); assertBoundary();
-        await tx.$executeRaw`LOCK TABLE public.sales_dispatch_invoices, public.accounting_commercial_customer_invoices,
+        assertAccountingRelease(files);
+        await tx.$executeRaw`LOCK TABLE public._prisma_migrations, public.sales_dispatch_invoices, public.accounting_commercial_customer_invoices,
           public.shipment_quantity_evidence IN SHARE ROW EXCLUSIVE MODE`;
+        await accountingHistory(tx, false);
         await verifyReleasePrefix(tx, files, start, owner);
         await assertAccountingPredecessor(tx);
         checkpointChecksum = checkpoint.checksum as string;
@@ -1592,6 +1641,7 @@ export async function applyProtectedCurrentRelease(database: PrismaClient, input
       }
       for (let index = start; index < end; index++) await applyFile(tx, index);
       if (accounting) {
+        await accountingHistory(tx, true);
         await verifyReleasePrefix(tx, files, end, owner);
         // Keep the verified owner row stable until the atomic commit.
         if (sourceDigest !== await accountingCheckpointDigest(tx, true)) failure('PROTECTED_ACCOUNTING_ROWS_CHANGED');
@@ -1602,6 +1652,16 @@ export async function applyProtectedCurrentRelease(database: PrismaClient, input
       }
     }, { maxWait: 1000, timeout: 180000 });
     start = end;
+  }
+  // A fresh database transaction must see all seven receipts and the same
+  // checkpoint before the controller can advance to MIGRATIONS_APPLIED.
+  if (files.some(file => accountingMigration(file.name))) {
+    assertBoundary();
+    await database.$transaction(async tx => {
+      await assertLease(tx, owner, false); assertBoundary();
+      await verifyAccountingCommit(tx, files, owner);
+      assertBoundary();
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, maxWait: 1000, timeout: 60000 });
   }
   return { appliedCount: files.length - completed, totalCount: files.length };
 }

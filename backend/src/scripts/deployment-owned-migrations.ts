@@ -12,10 +12,11 @@ const required = (key: string) => {
 };
 
 async function main() {
+  const nativeAccounting = process.argv.length === 3 && process.argv[2] === '--apply-native-accounting';
   const verifyCurrent = process.argv.length === 3 && process.argv[2] === '--verify-current';
   const verifyPlan = process.argv.length === 3 && process.argv[2] === '--verify-plan';
   const inspectAccounting = process.argv.length === 3 && process.argv[2] === '--inspect-accounting-source';
-  if (!inspectAccounting && !verifyCurrent && !verifyPlan && process.argv.length !== 2) fail('PROTECTED_MIGRATION_ARGUMENTS_UNSUPPORTED');
+  if (!nativeAccounting && !inspectAccounting && !verifyCurrent && !verifyPlan && process.argv.length !== 2) fail('PROTECTED_MIGRATION_ARGUMENTS_UNSUPPORTED');
   const owner = verifyCurrent || verifyPlan || inspectAccounting ? null : {
     deploymentId: required('DEPLOYMENT_ID'), releaseId: required('DEPLOYMENT_RELEASE_ID'), leaseToken: required('DEPLOYMENT_LEASE_TOKEN'),
   };
@@ -54,6 +55,13 @@ async function main() {
     && process.env.DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY === 'erp-only'
     && migrations.hasPendingAccountingMigration(files, applied)) {
     console.log(JSON.stringify(await migrations.verifyNativeAccountingPlan(prisma, files)));
+    return;
+  }
+  if (nativeAccounting && owner) {
+    const result = await migrations.applyNativeAccountingRelease(prisma, owner, files, applied);
+    await migrations.assertProtectedBridgeMigrationAuthority(prisma, owner);
+    if (result.appliedCount !== 7 || result.totalCount !== 116) fail('PROTECTED_ACCOUNTING_PARTIAL_EPOCH');
+    console.log(JSON.stringify({ protectedMigrationsCompleted: true, pendingCount: result.appliedCount }));
     return;
   }
   const { planProtectedCurrentRelease, applyProtectedCurrentRelease,

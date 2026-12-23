@@ -1,3 +1,4 @@
+import { nativeAccountingAuthority } from './nativeAccountingAuthority';
 import fs from 'node:fs';
 import { protectedMigrationDirectory } from './protectedMigrationDirectory';
 import path from 'node:path';
@@ -478,8 +479,8 @@ function compileReleaseFiles(files: ReadonlyArray<readonly [string, Buffer]>, na
   });
 }
 
-// The production planner still rejects this pending set. The longer offline
-// plan also fails completedReleasePrefix before preflight or any DDL.
+// The ordinary planner rejects this pending set. The native command must
+// additionally bind its exact SQL to the live host and checkpoint.
 export function planOfflineAccountingRelease(files: ReadonlyMap<string, Buffer>, applied: ReadonlySet<string>) {
   const names = Object.keys(offlineAccountingRelease);
   const historicalFiles = new Map(files);
@@ -1378,8 +1379,9 @@ export function assertProtectedCurrentReleaseRetryEvidence(receipt: Partial<Rece
   }
 }
 
-function completedReleasePrefix(files: CurrentFile[], applied: ReadonlySet<string>) {
-  if (files.length !== protectedCurrentReleaseNames.length || files.some((file, index) => file.name !== protectedCurrentReleaseNames[index])) {
+function completedReleasePrefix(files: CurrentFile[], applied: ReadonlySet<string>, native = false) {
+  const expected = native ? [...protectedCurrentReleaseNames, ...Object.keys(offlineAccountingRelease)] : protectedCurrentReleaseNames;
+  if (files.length !== expected.length || files.some((file, index) => file.name !== expected[index])) {
     failure('PROTECTED_CURRENT_RELEASE_SET_UNPROVEN');
   }
   const firstPending = files.findIndex(file => !applied.has(file.name));
@@ -1390,7 +1392,7 @@ function completedReleasePrefix(files: CurrentFile[], applied: ReadonlySet<strin
     const names = Object.keys(offlineAccountingRelease);
     const start = files.findIndex(file => accountingMigration(file.name));
     if (accounting.length !== names.length || !protectedReleaseEpochEnds.includes(start)
-      || !protectedReleaseEpochEnds.includes(start + names.length) || names.some((name, offset) => files[start + offset]?.name !== name)
+      || !native || start !== protectedCurrentReleaseNames.length || start + names.length !== files.length || names.some((name, offset) => files[start + offset]?.name !== name)
       || (completed > start && completed < start + names.length)) failure('PROTECTED_ACCOUNTING_PARTIAL_EPOCH');
   }
   if (files.slice(completed).some(file => applied.has(file.name))) failure('PROTECTED_CURRENT_RELEASE_PARTIAL_HISTORY');
@@ -1565,7 +1567,26 @@ export async function preflightProtectedCurrentRelease(database: PrismaClient, f
  * receipt covers the complete cumulative catalog, including later changes to
  * an earlier table, so an interrupted retry cannot adopt partial schema. */
 export async function applyProtectedCurrentRelease(database: PrismaClient, inputOwner: Owner, files: CurrentFile[], applied: Set<string>) {
-  const completed = completedReleasePrefix(files, applied);
+  return executeRelease(database, inputOwner, files, applied);
+}
+
+// Compile the seven files here. A caller cannot supply different statements
+// with the digest of the reviewed group, or request a partial retry.
+export async function applyNativeAccountingRelease(database: PrismaClient, inputOwner: Owner,
+  sources: ReadonlyMap<string, Buffer>, applied: Set<string>) {
+  const {pending, release} = planOfflineAccountingRelease(sources, applied);
+  assertAccountingRelease(release);
+  if (JSON.stringify(pending) !== JSON.stringify(Object.keys(offlineAccountingRelease))) {
+    failure('PROTECTED_ACCOUNTING_PREDECESSOR_UNPROVEN');
+  }
+  const authority = nativeAccountingAuthority(inputOwner, accountingReleaseDigest);
+  return executeRelease(database, inputOwner, release, applied, authority);
+}
+
+async function executeRelease(database: PrismaClient, inputOwner: Owner, files: CurrentFile[], applied: Set<string>,
+  authority?: ReturnType<typeof nativeAccountingAuthority>) {
+  const completed = completedReleasePrefix(files, applied, !!authority);
+  if (authority && completed !== protectedCurrentReleaseNames.length) failure('PROTECTED_ACCOUNTING_PARTIAL_EPOCH');
   const owner = Object.freeze({ ...inputOwner }), assertBoundary = protectedBoundary(owner);
   assertBoundary();
   if (completed) await database.$transaction(async tx => {
@@ -1635,6 +1656,8 @@ export async function applyProtectedCurrentRelease(database: PrismaClient, input
       let checkpointChecksum: string | undefined;
       if (accounting) {
         const checkpoint = await assertLease(tx, owner, false); assertBoundary();
+        if (!authority) failure('PROTECTED_ACCOUNTING_HOST_REQUIRED');
+        await authority(tx, checkpoint);
         assertAccountingRelease(files);
         await tx.$executeRaw`LOCK TABLE public._prisma_migrations, public.sales_dispatch_invoices, public.accounting_commercial_customer_invoices,
           public.shipment_quantity_evidence IN SHARE ROW EXCLUSIVE MODE`;
@@ -1656,6 +1679,7 @@ export async function applyProtectedCurrentRelease(database: PrismaClient, input
         // Keep the verified owner row stable until the atomic commit.
         if (sourceDigest !== await accountingCheckpointDigest(tx, true)) failure('PROTECTED_ACCOUNTING_ROWS_CHANGED');
         const checkpoint = await assertLease(tx, owner); assertBoundary();
+        await authority!(tx, checkpoint);
         if (checkpoint.accountingRowsSha256 !== sourceDigest || checkpoint.checksum !== checkpointChecksum) {
           failure('PROTECTED_ACCOUNTING_CHECKPOINT_SOURCE_MISMATCH');
         }
@@ -1670,6 +1694,7 @@ export async function applyProtectedCurrentRelease(database: PrismaClient, input
     await database.$transaction(async tx => {
       await assertLease(tx, owner, false); assertBoundary();
       await verifyAccountingCommit(tx, files, owner);
+      await authority!(tx, await assertLease(tx, owner));
       assertBoundary();
     }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, maxWait: 1000, timeout: 60000 });
   }

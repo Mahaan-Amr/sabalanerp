@@ -584,6 +584,7 @@ async function assertLease(tx: Prisma.TransactionClient, owner: Owner, shareLock
     || checkpoint.manifestReadable !== true || typeof checkpoint.checksum !== 'string' || !/^[a-f0-9]{64}$/.test(checkpoint.checksum)) {
     failure('PROTECTED_BRIDGE_CHECKPOINT_LEASE_UNPROVEN');
   }
+  return checkpoint;
 }
 
 export async function catalogProjection(tx: Prisma.TransactionClient, input: {
@@ -974,8 +975,11 @@ export async function captureProtectedCatalogSource(database: PrismaClient, depl
     const physicalColumns = await verifyCatalogReceipt(tx, currentCatalogScope(latest.files, latest.index),
       latest.receipt, latest.migrationName, latest.logs);
     return { format: 'sabalan-protected-catalog-source/v1', deploymentId, database: await catalogDatabaseIdentity(tx),
-      migrationName: latest.migrationName, receiptSha256: catalogHash(latest.logs), physicalColumns };
-  }, { maxWait: 1000, timeout: 30000 });
+      migrationName: latest.migrationName, receiptSha256: catalogHash(latest.logs), physicalColumns,
+      ...(latest.migrationName === reusableAllocationPricingName && {
+        accountingRowsSha256: await accountingCheckpointDigest(tx, false),
+      }) };
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, maxWait: 1000, timeout: 30000 });
 }
 
 export async function verifyProtectedCatalogCheckpointDatabase(database: PrismaClient, source: ProtectedCatalogSource,
@@ -993,6 +997,12 @@ export async function verifyProtectedCatalogCheckpointDatabase(database: PrismaC
         && latest.receipt.catalogDatabase?.systemIdentifier === source.database.systemIdentifier
         ? logicalCatalogHash(projection) : failure('PROTECTED_CATALOG_RESTORE_UNPROVEN');
     if (actual !== latest.receipt.catalogSha256) failure('PROTECTED_CURRENT_RELEASE_SCHEMA_DRIFT');
+    // Older checkpoints predate the row digest. New accounting writes always
+    // require one, and every restore carrying one must match before promotion.
+    if (source.accountingRowsSha256 !== undefined && (latest.migrationName !== reusableAllocationPricingName
+      || source.accountingRowsSha256 !== await accountingCheckpointDigest(tx, false))) {
+      failure('PROTECTED_ACCOUNTING_CHECKPOINT_ROWS_CHANGED');
+    }
     const identity = await catalogDatabaseIdentity(tx);
     if (!options.independentDrill && identity.systemIdentifier !== source.database.systemIdentifier) failure('PROTECTED_CATALOG_RESTORE_UNPROVEN');
     return identity;
@@ -1343,6 +1353,16 @@ async function accountingRows(tx: Prisma.TransactionClient, name: string, after:
   return sha(name + ':' + proof.digest);
 }
 
+// The three row sets predate this epoch. Exclude only the new nullable
+// columns after DDL, with their null values enforced by accountingRows.
+async function accountingCheckpointDigest(tx: Prisma.TransactionClient, after: boolean) {
+  const proofs: Record<string, string> = {};
+  for (const name of [dispatchTripName, dispatchSettlementName, projectReturnDeliveryName]) {
+    proofs[name] = await accountingRows(tx, name, after);
+  }
+  return sha(JSON.stringify(canonical(proofs)));
+}
+
 type RetryProof = { quantityProofSha256: string | null; dutyRows: string | null; sequenceProofSha256: string | null;
   pickupDispatchRows?: string; personalPickupDispatchRows?: string; sepidarSeedSha256?: string; accountingRowsSha256?: string };
 export function assertProtectedCurrentReleaseRetryEvidence(receipt: Partial<ReceiptOwner & RetryProof> | null | undefined,
@@ -1471,7 +1491,7 @@ export async function inspectAccountingSource(database: PrismaClient, files: Rea
     }
     return { format: 'sabalan-accounting-source/v1', releaseAdmission: false,
       database: await catalogDatabaseIdentity(tx), historySha256: sha(JSON.stringify(canonical(rows))),
-      pending, releaseSetSha256: sha(release.map(file => file.sha256).join('\n')), proofs };
+      pending, accountingRowsSha256: sha(JSON.stringify(canonical(proofs))), releaseSetSha256: sha(release.map(file => file.sha256).join('\n')), proofs };
   }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, maxWait: 1000, timeout: 60000 });
 }
 
@@ -1554,18 +1574,31 @@ export async function applyProtectedCurrentRelease(database: PrismaClient, input
         set_config('search_path','public',true)`;
       const [lock] = await tx.$queryRaw<Array<{ owned: boolean }>>`SELECT pg_try_advisory_xact_lock(741936426::bigint) AS owned`;
       if (!lock?.owned) failure('PROTECTED_CURRENT_RELEASE_ALREADY_RUNNING');
+      let sourceDigest: string | undefined;
+      let checkpointChecksum: string | undefined;
       if (accounting) {
-        await assertLease(tx, owner, false); assertBoundary();
+        const checkpoint = await assertLease(tx, owner, false); assertBoundary();
         await tx.$executeRaw`LOCK TABLE public.sales_dispatch_invoices, public.accounting_commercial_customer_invoices,
           public.shipment_quantity_evidence IN SHARE ROW EXCLUSIVE MODE`;
         await verifyReleasePrefix(tx, files, start, owner);
         await assertAccountingPredecessor(tx);
+        checkpointChecksum = checkpoint.checksum as string;
+        sourceDigest = await accountingCheckpointDigest(tx, false);
+        if (checkpoint.accountingRowsSha256 !== sourceDigest
+          || !isCatalogDatabaseIdentity(checkpoint.sourceDatabase)
+          || !sameCatalogDatabase(checkpoint.sourceDatabase, await catalogDatabaseIdentity(tx))) {
+          failure('PROTECTED_ACCOUNTING_CHECKPOINT_SOURCE_MISMATCH');
+        }
       }
       for (let index = start; index < end; index++) await applyFile(tx, index);
       if (accounting) {
         await verifyReleasePrefix(tx, files, end, owner);
         // Keep the verified owner row stable until the atomic commit.
-        await assertLease(tx, owner); assertBoundary();
+        if (sourceDigest !== await accountingCheckpointDigest(tx, true)) failure('PROTECTED_ACCOUNTING_ROWS_CHANGED');
+        const checkpoint = await assertLease(tx, owner); assertBoundary();
+        if (checkpoint.accountingRowsSha256 !== sourceDigest || checkpoint.checksum !== checkpointChecksum) {
+          failure('PROTECTED_ACCOUNTING_CHECKPOINT_SOURCE_MISMATCH');
+        }
       }
     }, { maxWait: 1000, timeout: 180000 });
     start = end;

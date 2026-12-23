@@ -23,6 +23,7 @@ export type ProtectedCatalogSource = {
   migrationName: string;
   receiptSha256: string;
   physicalColumns: PhysicalColumnMap | null;
+  accountingRowsSha256?: string;
 };
 export type ProtectedCatalogRestore = {
   format: 'sabalan-protected-catalog-restore/v1';
@@ -107,6 +108,8 @@ export function parseProtectedCatalogSource(raw: unknown): ProtectedCatalogSourc
   if (!value || value.format !== 'sabalan-protected-catalog-source/v1' || !isCatalogDatabaseIdentity(value.database)
     || !/^[a-zA-Z0-9_-]{1,160}$/.test(value.deploymentId) || !/^\d{14}_[a-zA-Z0-9_]+$/.test(value.migrationName)
     || !hex.test(value.receiptSha256)
+    || (value.accountingRowsSha256 !== undefined && (typeof value.accountingRowsSha256 !== 'string'
+      || !hex.test(value.accountingRowsSha256)))
     || (value.physicalColumns !== null && (!Array.isArray(value.physicalColumns)
       || value.physicalColumns.some(row => !row || typeof row.name !== 'string' || !Array.isArray(row.columns)
         || row.columns.some(column => !column || typeof column.name !== 'string' || !Number.isInteger(column.number)))))) invalid();

@@ -166,6 +166,9 @@ const main = async () => {
     releaseId,
     targetCommit,
     sourceDatabase,
+    ...(protectedCatalogSource?.accountingRowsSha256 && {
+      accountingRowsSha256: protectedCatalogSource.accountingRowsSha256,
+    }),
     createdAt: new Date().toISOString(),
     archivePath: result.destination,
     localPath: result.destination,

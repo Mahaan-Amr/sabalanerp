@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { protectedMigrationDirectory } from '../services/protectedMigrationDirectory';
 import { createHash } from 'node:crypto';
 import { prisma, disconnectDatabase } from '../lib/prisma';
 
@@ -20,7 +21,7 @@ async function main() {
   };
   const migrations = verifyCurrent ? null : await import('../services/protectedBridgeMigrations');
   if (owner && migrations) await migrations.assertProtectedBridgeMigrationAuthority(prisma, owner);
-  const directory = path.resolve(__dirname, '../../prisma/migrations');
+  const directory = protectedMigrationDirectory;
   const files = new Map(fs.readdirSync(directory, { withFileTypes: true }).filter(entry => entry.isDirectory()).map(entry => {
     if (!/^\d{14}_[a-zA-Z0-9_]+$/.test(entry.name)) fail('PROTECTED_MIGRATION_SOURCE_NAME_INVALID');
     return [entry.name, fs.readFileSync(path.join(directory, entry.name, 'migration.sql'))] as const;

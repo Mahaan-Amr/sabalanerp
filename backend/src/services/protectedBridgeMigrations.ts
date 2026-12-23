@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { protectedMigrationDirectory } from './protectedMigrationDirectory';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { Prisma, type PrismaClient } from '@prisma/client';
@@ -400,8 +401,17 @@ const wrappedCurrentReleaseMigrations = new Set([
   deliveryReceiptsName, deliveryCodesName, deliveryFenceName, crmProspectiveContactsName,
   crmFollowUpReviewsName, crmFirstSaleName, dispatchTripName,
 ]);
-const releaseSetSha256 = (files: CurrentFile[], index: number) => sha(files.slice(0,
-  protectedReleaseEpochEnds.find(end => index < end)!).map(file => file.sha256).join('\n'));
+const releaseSetSha256 = (files: CurrentFile[], index: number) => {
+  const end = protectedReleaseEpochEnds.find(bound => index < bound);
+  if (end !== undefined) return sha(files.slice(0, end).map(file => file.sha256).join('\n'));
+  const names = Object.keys(offlineAccountingRelease);
+  const start = protectedReleaseEpochEnds.at(-1)!;
+  if (files.length !== start + names.length || index >= files.length
+    || names.some((name, offset) => files[start + offset].name !== name)) {
+    return failure('PROTECTED_CURRENT_RELEASE_EPOCH_UNPROVEN');
+  }
+  return sha(files.map(file => file.sha256).join('\n'));
+};
 
 /** Split only byte-pinned PostgreSQL source, respecting quoted bodies. */
 function splitCurrentReleaseSql(sql: string) {
@@ -879,21 +889,48 @@ async function catalogDatabaseIdentity(tx: Prisma.TransactionClient) {
   return rows[0];
 }
 
+// Recovery must see the entire last committed group even before this
+// binary can execute a new group. No DDL authority comes from this reader.
+function accountingReceiptGroup() {
+  let first: CatalogReceipt | undefined;
+  return (name: string, receipt: CatalogReceipt) => {
+    if (!accountingMigration(name)) return;
+    if (receipt.format !== LOGICAL_CATALOG_RECEIPT
+      || receipt.deploymentId !== 'deploy-' + receipt.releaseId
+      || (first && (first.format !== LOGICAL_CATALOG_RECEIPT
+        || first.deploymentId !== receipt.deploymentId || first.releaseId !== receipt.releaseId
+        || !sameCatalogDatabase(first.catalogDatabase, receipt.catalogDatabase)))) {
+      failure('PROTECTED_ACCOUNTING_RECEIPT_GROUP_UNPROVEN');
+    }
+    first ??= receipt;
+  };
+}
+
 async function reviewedLatestCatalogReceipt(tx: Prisma.TransactionClient): Promise<LatestCatalogReceipt | undefined> {
+  const accounting = Object.keys(offlineAccountingRelease);
+  const names = [...new Set([...protectedCurrentReleaseNames, ...accounting])];
   const rows = await tx.$queryRaw<Array<CatalogReceiptRow & { migrationName: string }>>(Prisma.sql`
     SELECT migration_name AS "migrationName", checksum, finished_at IS NOT NULL AS finished, logs
     FROM public._prisma_migrations WHERE rolled_back_at IS NULL
-      AND migration_name IN (${Prisma.join(protectedCurrentReleaseNames)})`);
+      AND migration_name IN (${Prisma.join(names)})`);
   if (!rows.length) return undefined;
-  const files = compileProtectedCurrentRelease(protectedCurrentReleaseNames.map(name => [
-    name, fs.readFileSync(path.resolve(__dirname, '../../prisma/migrations', name, 'migration.sql')),
-  ]));
+  const read = (name: string) => [name, fs.readFileSync(path.join(protectedMigrationDirectory, name, 'migration.sql'))] as const;
+  const files = compileProtectedCurrentRelease(protectedCurrentReleaseNames.map(read));
+  const group = rows.filter(row => accountingMigration(row.migrationName));
+  if (group.length) {
+    if (group.length !== accounting.length || rows.length < names.length) failure('PROTECTED_ACCOUNTING_PARTIAL_EPOCH');
+    if (!protectedCurrentReleaseNames.includes(accounting[0])) {
+      files.push(...compileReleaseFiles(accounting.map(read), accounting, offlineAccountingRelease));
+    }
+  }
+  const checkGroup = accountingReceiptGroup();
   const index = rows.length - 1;
   const readback = new Map(rows.map(row => [row.migrationName, row]));
   if (readback.size !== rows.length || !files[index]) failure('PROTECTED_CURRENT_RELEASE_HISTORY_UNPROVEN');
   let latest: LatestCatalogReceipt | undefined;
   for (const [position, file] of files.slice(0, rows.length).entries()) {
     const parsed = parseProtectedCurrentReleaseReceipt(readback.get(file.name), files, position);
+    checkGroup(file.name, parsed.receipt);
     if (position === index) latest = { migrationName: file.name, ...parsed, index, files };
   }
   return latest;
@@ -1337,12 +1374,14 @@ function completedReleasePrefix(files: CurrentFile[], applied: ReadonlySet<strin
 }
 
 async function verifyReleasePrefix(tx: Prisma.TransactionClient, files: CurrentFile[], completed: number, owner: Owner | null) {
+  const checkGroup = accountingReceiptGroup();
   for (const [index, file] of files.slice(0, completed).entries()) {
     const history = await tx.$queryRaw<CatalogReceiptRow[]>`
       SELECT checksum,finished_at AS finished,logs FROM public._prisma_migrations
       WHERE migration_name=${file.name} AND rolled_back_at IS NULL`;
     if (history.length !== 1) failure('PROTECTED_CURRENT_RELEASE_HISTORY_UNPROVEN');
     const { logs, receipt } = parseProtectedCurrentReleaseReceipt(history[0], files, index);
+    checkGroup(file.name, receipt);
     const sameOperation = owner !== null && receipt.deploymentId === owner.deploymentId && receipt.releaseId === owner.releaseId;
     const observed: RetryProof = {
       ...(sameOperation && accountingMigration(file.name) && { accountingRowsSha256: await accountingRows(tx, file.name, true) }),

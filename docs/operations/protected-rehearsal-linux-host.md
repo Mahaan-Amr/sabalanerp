@@ -1,6 +1,12 @@
 # Isolated Linux host for #432 rehearsal
 
-The owner authorized one independent Linux host for the complete production-state-copy rehearsal in #432. This is the sole exception to the local `sabalanerp-local` project rule. The existing six local services, their data, and both #436 checkpoints remain untouched. Issue #439 owns host preparation; #438 reviews the QA controller and backup target, using the unchanged production runner wherever its exact identity and lease gates pass. Neither host provisioning nor a component restore qualifies #432.
+The owner authorized one independent Linux host for the complete production-state-copy rehearsal in #432. This host is the sole exception to the local `sabalanerp-local` project rule. The existing six local services, their data, and both #436 checkpoints remain untouched. Issue #439 owns host preparation; #438 reviews the QA controller and backup target, using the unchanged production runner wherever its exact identity and lease gates pass. Neither host provisioning nor a component restore qualifies #432.
+
+## Native Maintenance topology
+
+The owner authorized the same isolated host for the native PostgreSQL Maintenance transition. For this use, replace the historical six-service inventory in steps 2 and 3 with the exact immutable release and rollback dependencies observed on production. Use the matching native PostgreSQL runtime and private Unix socket, standalone backend with a single worker, all retained browser carriers, ERP routing edge and Nginx. Preserve the previous isolated generation offline. Never run two projects or attach production storage. Keep the existing identity checks, namespace isolation, capacity checks and independent custody controls. Block external delivery and public ingress.
+
+Use the matching verified predecessor checkpoint and sidecar instead of the historical November fixture in step 4. Bind the release and rollback evidence to the exact source, candidate, migration inventory and runtime identities. Keep the original #432 procedure for its historical layout. This scope does not authorize extra product QA or change production gates.
 
 ## Host preparation boundary
 

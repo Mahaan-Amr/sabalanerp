@@ -2,7 +2,7 @@
 
 Use the root `docker:local:*` scripts and `docker:verify` for requested local runtime work. Verify `docker compose -f docker-compose.local.yml ps` or `npm run docker:local:ps` before every Docker action. Use the existing `sabalanerp-local` services for runtime, migrations, integration and visual work. Use isolated data or transactions. Never create a second Compose stack, disposable PostgreSQL container or replacement service when the local project is available.
 
-The isolated native Linux rehearsal for #432 has separate authorization limited to that task. Consult [its procedure](../operations/protected-rehearsal-linux-host.md) before provisioning or use. Preserve the private six-service project identity `sabalanerp`, separate Engine socket, data root, checkout, volumes and loopback ingress. Preserve all six existing local instances, data and #436 C:/D: checkpoints. The exception grants no production admission or general permission for additional environments.
+The same isolated Linux host is authorized for #432 and the protected native Maintenance transition. For Maintenance use the production-matching topology in the procedure. Consult [its procedure](../operations/protected-rehearsal-linux-host.md) before provisioning or use. Preserve the private project identity `sabalanerp`, separate Engine socket, data root, checkout, volumes and loopback ingress. Preserve all six existing local instances, data and #436 C:/D: checkpoints. The exception grants no production admission or general permission for additional environments.
 
 ## Restart after a Docker VM reboot
 

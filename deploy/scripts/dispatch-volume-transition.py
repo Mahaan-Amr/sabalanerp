@@ -99,6 +99,20 @@ def assert_empty_legacy_path(old_id):
 
 
 def database_rows(compose):
+    if Path('/etc/sabalan-postgres/pin.json').exists():
+        require(compose == ['docker','compose','--env-file','/opt/sabalanerp/deploy/.env.prod',
+                            '-f','/opt/sabalanerp/docker-compose.prod.yml'])
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import native_postgres as pg
+        from native_advisory import InheritedHost
+        host = InheritedHost()
+        identity = pg.verify()
+        row = pg.bounded_query([pg.PSQL,'-XwqAt','-v','ON_ERROR_STOP=1','-h',pg.SOCKET,'-p','5432',
+            '-U',identity['operator'],'-d',f"dbname=sabalanerp require_auth=scram-sha-256 passfile={pg.BASE}/pgpass",
+            '-c',"SELECT json_build_object('rows',count(*)) FROM public.dispatch_document_artifacts"])
+        require(type(row['rows']) is int and row['rows'] >= 0 and identity == pg.verify())
+        host.check()
+        return row['rows']
     pgid = command(compose + ['ps', '-q', 'postgres']).strip()
     require(re.fullmatch(r'[a-f0-9]{12,64}', pgid))
     [postgres] = json.loads(command(['docker', 'inspect', pgid]))
@@ -161,7 +175,7 @@ def run():
         assert_volume(name, project, False)
         print('mounted')
         return
-    require(mode != 'verify-mounted')
+    require(mode != 'verify-mounted' and not Path('/etc/sabalan-postgres/pin.json').exists())
     assert_old_layer(old, old_id, old_image, project, running, rows)
     assert_empty_legacy_path(old_id)
     names = command(['docker', 'volume', 'ls', '--format', '{{.Name}}']).splitlines()

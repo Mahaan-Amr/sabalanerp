@@ -1,5 +1,6 @@
 """Package a BuildKit OCI export and qualify the exact Docker-loadable bytes."""
 
+from contextlib import ExitStack
 import hashlib
 import importlib.util
 import io
@@ -48,8 +49,42 @@ def encoded(value):
     return json.dumps(value, separators=(',', ':')).encode()
 
 
-def package_archive(raw, destination, role, browser_id):
-    with tarfile.open(raw, 'r:') as source:
+def dependency_prefix(role, old, fresh):
+    # Pin the split to the unchanged runner instructions. All application
+    # copies come from the new build, including generated packages and Prisma.
+    base, count, boundary = {
+        'backend': (5, 10, ['COPY /opt/recovery-postgres-root /opt/recovery-postgres-root # buildkit',
+                            'COPY /app/package*.json ./ # buildkit']),
+        'frontend': (4, 7, ['COPY /app/node_modules ./node_modules # buildkit',
+                             'COPY /packages/contract-product-graph /packages/contract-product-graph # buildkit']),
+    }[role]
+    def layers(config):
+        assert config['os'] == 'linux' and config['architecture'] == 'amd64'
+        rows = [r for r in config['history'] if not r.get('empty_layer')]
+        assert len(rows) == len(config['rootfs']['diff_ids']) > count
+        return rows
+    prior, current = layers(old), layers(fresh)
+    instructions = [r['created_by'] for r in current[:count+1]]
+    assert instructions == [r['created_by'] for r in prior[:count+1]]
+    assert instructions[count-1:] == boundary
+    new_ids, old_ids = fresh['rootfs']['diff_ids'], old['rootfs']['diff_ids']
+    assert new_ids[:base] == old_ids[:base]
+    new_ids[:count] = old_ids[:count]
+    for dst, src in zip(current[:count], prior[:count], strict=True):
+        dst.clear()
+        dst.update(src)
+    return count
+
+
+def descriptor(data, media_type):
+    return {'size': len(data), 'digest': 'sha256:' + hashlib.sha256(data).hexdigest(), 'mediaType': media_type}
+
+
+def package_archive(raw, destination, role, browser_id, previous=None, pin=None):
+    with ExitStack() as stack:
+        source = stack.enter_context(tarfile.open(raw, 'r:'))
+        extra = {}
+        reused = {}
         [platform] = archive_json(source, 'index.json')['manifests']
         if platform['mediaType'] == index_type:
             [platform] = archive_json(source, blob(platform['digest']))['manifests']
@@ -59,6 +94,27 @@ def package_archive(raw, destination, role, browser_id):
         config_name = blob(manifest['config']['digest'])
         config = archive_json(source, config_name)
         assert config['os'] == 'linux' and config['architecture'] == 'amd64'
+        if previous is not None:
+            base = stack.enter_context(open(previous, 'rb'))
+            assert hashlib.file_digest(base, 'sha256').hexdigest() == pin
+            base.seek(0)
+            prior = stack.enter_context(tarfile.open(fileobj=base, mode='r:'))
+            [index_entry] = archive_json(prior, 'index.json')['manifests']
+            [entry] = archive_json(prior, blob(index_entry['digest']))['manifests']
+            old = archive_json(prior, blob(entry['digest']))
+            old_config = archive_json(prior, blob(old['config']['digest']))
+            for image, cfg in ((old, old_config), (manifest, config)):
+                assert len(image['layers']) == len(cfg['rootfs']['diff_ids'])
+            n = dependency_prefix(role, old_config, config)
+            manifest['layers'][:n] = old['layers'][:n]
+            reused = {blob(row['digest']): prior for row in old['layers'][:n]}
+            cfg = encoded(config)
+            manifest['config'] = descriptor(cfg, manifest['config']['mediaType'])
+            config_name = blob(manifest['config']['digest'])
+            content = encoded(manifest)
+            platform = descriptor(content, manifest_type)
+            manifest_name = blob(platform['digest'])
+            extra = {config_name: cfg, manifest_name: content}
         platform = {**{key: platform[key] for key in ('mediaType', 'digest', 'size')},
                     'platform': {'os': 'linux', 'architecture': 'amd64'}}
         index = encoded({'schemaVersion': 2, 'mediaType': index_type, 'manifests': [platform]})
@@ -76,30 +132,35 @@ def package_archive(raw, destination, role, browser_id):
                 metadata = {'oci-layout': encoded({'imageLayoutVersion': '1.0.0'}),
                             'index.json': encoded({'schemaVersion': 2, 'mediaType': index_type, 'manifests': [named]}),
                             'manifest.json': encoded(docker_manifest(manifest, role, browser_id)), blob(identity): index}
-                for name, data in metadata.items():
+                for name, data in (metadata | extra).items():
                     add(name, io.BytesIO(data), len(data))
-                for name in sorted(members):
-                    entry = source.getmember(name)
+                for name in sorted(members - extra.keys()):
+                    archive = reused.get(name, source)
+                    entry = archive.getmember(name)
                     assert entry.isfile()
-                    with source.extractfile(entry) as data:
+                    with archive.extractfile(entry) as data:
                         add(name, data, entry.size)
             file.flush()
             os.fsync(file.fileno())
         return identity
 
 
-def qualify(archive, image, role, browser_id):
+def qualify(archive, image, role, browser_id, layer_sizes=None):
     spec = importlib.util.spec_from_file_location('maintenance_image_archive',
         Path(__file__).with_name('maintenance-image-archive.py'))
     observer = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(observer)
     before = Path(archive).stat()
-    observed = observer.observe(archive, image, role, measure_expanded=True)
+    observed = observer.observe(archive, image, role, measure_expanded=True, layer_sizes=layer_sizes)
     graph = observed['graph']
     result = {'archiveGraph': graph, 'browser': observed['browser'],
               'uncompressedBytes': graph.pop('uncompressedBytes')}
     with tarfile.open(archive, 'r:') as outer:
         manifest = archive_json(outer, blob(graph['platform']))
+        if layer_sizes is not None:
+            for row, layer in zip(layer_sizes, manifest['layers'], strict=True):
+                assert outer.getmember(blob(layer['digest'])).size == layer['size']
+                row.update(digest=layer['digest'], compressed=layer['size'])
         [descriptor] = archive_json(outer, 'index.json')['manifests']
         assert descriptor == named_index(descriptor['digest'], descriptor['size'], role, browser_id)
         assert descriptor['digest'] == image
@@ -122,9 +183,12 @@ def qualify(archive, image, role, browser_id):
 
 if __name__ == '__main__':
     action, *args = sys.argv[1:]
-    assert len(args) == 4
+    assert len(args) == 4 or (action == "package" and len(args) == 6)
     if action == 'package':
         print(package_archive(*args))
+    elif action == 'measure-install':
+        layers = []
+        print(json.dumps(dict(observed=qualify(*args, layer_sizes=layers), layers=layers)))
     elif action == 'qualified':
         print(json.dumps(qualify(*args)))
     else:

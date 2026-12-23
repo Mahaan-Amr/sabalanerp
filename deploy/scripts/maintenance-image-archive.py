@@ -82,14 +82,14 @@ def browser_identity(files, prefix, role):
     return {'id': build_id, 'nativeBuildId': native, 'manifestSha256': hashlib.sha256(json.dumps(manifest, separators=(',', ':')).encode()).hexdigest()}
 
 
-def observe(archive, image, role, measure_expanded=False):
+def observe(archive, image, role, measure_expanded=False, layer_sizes=None):
     root = Path(__file__).resolve().parents[2]
     spec = importlib.util.spec_from_file_location('maintenance_oci_proof', root / 'scripts/qa/export-current-production-images-439.py')
     exporter = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = exporter
     spec.loader.exec_module(exporter)
     before = Path(archive).stat()
-    graph = exporter.oci_proof(Path(archive), image, allow_config_identity=True, measure_expanded=measure_expanded)
+    graph = exporter.oci_proof(Path(archive), image, allow_config_identity=True, measure_expanded=measure_expanded, layer_sizes=layer_sizes)
     graph.pop('blobs', None)
     browser = browser_from_layers(archive, graph, role)
     after = Path(archive).stat()

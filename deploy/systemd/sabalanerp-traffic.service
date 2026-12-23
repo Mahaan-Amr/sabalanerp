@@ -1,0 +1,21 @@
+[Unit]
+Description=Sample Sabalan host network counters
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+StateDirectory=sabalanerp-traffic
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/sabalanerp-traffic
+UMask=0077
+EnvironmentFile=/etc/sabalanerp-traffic.conf
+ExecStart=/usr/bin/python3 -IB /usr/local/lib/sabalanerp-traffic.py sample --interface ${INTERFACE} --state-dir . --rx-alert-bytes ${RX_ALERT_BYTES} --tx-alert-bytes ${TX_ALERT_BYTES}
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+TimeoutStartSec=15s

@@ -6,6 +6,7 @@ import {createHash,randomUUID} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import {readPinnedContent} from './prebuilt-release-plan.mjs';
 import {erpFrontendService} from './erp-frontend-slots.mjs';
+import * as routing from './browser-release-routing.mjs';
 import {browserRoutingIdentity} from './browser-release-routing.mjs';
 import {manifestFrom} from './qualified-erp-artifacts.mjs';
 import {erpQaActor,erpQaCustomer,erpQaDatabase,erpQaPhone,observeQaErpRuntime,qaPrivateFile,qaRuntimeIdentity} from './erp-edge-qa-runtime.mjs';
@@ -157,6 +158,19 @@ export function verifyErpNativeRehearsalEvidence(decision,raw,artifactRaw) {
   assert.equal(artifact.recoveryPostgres,decision.postgresImage,'ERP_EDGE_QA_CANDIDATE_POSTGRES_CHANGED');
   const graph = artifact.images.frontend.archiveGraph;
   assert.ok([graph.index,graph.config].includes(decision.greenImage),'ERP_EDGE_QA_CANDIDATE_IMAGE_CHANGED');
+  if (decision.api!==undefined || run.api!==undefined) {
+    assert.ok(decision.api && run.api && decision.operation==='promote','ERP_EDGE_QA_API_PROOF_REQUIRED');
+    const api = decision.api;
+    assert.match(api.backendTree,commit);
+    assert.match(api.operationsTree,commit);
+    assert.match(run.api.workerSha256,digest);
+    const backend = artifact.images.backend.archiveGraph;
+    assert.ok([backend.index,backend.config].includes(api.image) && api.image!==decision.backendImage,
+      'ERP_EDGE_QA_API_IMAGE_CHANGED');
+    assert.deepEqual(run.api,{...api,workerSha256:run.api.workerSha256});
+    assertNativeIdentity(run.runtime.before.api,api.image,decision.candidateCommit);
+    assert.notEqual(run.runtime.before.api.id,run.runtime.before.backend.id);
+  }
   const qa = run.qa;
   assert.equal(sha(qa.rawPlan),qa.planSha256,'ERP_EDGE_QA_PLAN_BYTES_CHANGED');
   qa.plan = JSON.parse(qa.rawPlan);
@@ -178,6 +192,7 @@ export function verifyErpNativeRehearsalEvidence(decision,raw,artifactRaw) {
   assert.equal(preview.format,'sabalan-erp-private-preview-observation/v1');
   assert.equal(preview.manifestSha256,decision.artifactManifestSha256);
   for (const field of ['servingCommit','candidateCommit','backendCommit','edgeImage']) assert.equal(preview[field],decision[field]);
+  assert.deepEqual(preview.api,decision.api,'ERP_EDGE_QA_API_CHANGED');
   assert.equal(preview.slot.image,decision.greenImage);
   assert.equal(preview.baseline.frontend.image,decision.blueImage);
   assert.equal(preview.baseline.backend.image,decision.backendImage);
@@ -187,6 +202,7 @@ export function verifyErpNativeRehearsalEvidence(decision,raw,artifactRaw) {
   assert.match(preview.slot.buildId,build);
   const slotService = erpFrontendService(decision.slotId,artifact.browserId);
   assert.equal(slotService,preview.slot.service);
+  if (decision.slotService!==undefined) assert.equal(slotService,decision.slotService,'ERP_EDGE_QA_SLOT_CHANGED');
   const {before,promoted,reconciled,rolledBack} = run.publications;
   assert.equal(before.sha256,preview.publicationSha256,'ERP_EDGE_QA_PREVIEW_PUBLICATION_CHANGED');
   assert.deepEqual(reconciled,promoted,'ERP_EDGE_QA_LOST_ACK_REPLAY_CHANGED');
@@ -197,6 +213,17 @@ export function verifyErpNativeRehearsalEvidence(decision,raw,artifactRaw) {
   assert.equal(blue.previousPublicationSha256,promoted.sha256);
   const blueBuild = baseline.registry.current.erp;
   const greenBuild = green.registry.current.erp;
+  const physical = new Set([slotService]);
+  for (const retained of baseline.registry.builds) {
+    const role = erpFrontendService(retained.slotId,retained.id);
+    assert.ok(!physical.has(role),'ERP_EDGE_QA_SLOT_CHANGED');
+    physical.add(role);
+    if (retained.id===blueBuild) continue;
+    const runtime = run.runtime.before[role];
+    assert.ok(runtime,'ERP_EDGE_QA_RETAINED_RUNTIME_REQUIRED');
+    assert.match(runtime.sourceCommit,commit);
+    assertNativeIdentity(runtime,retained.image,runtime.sourceCommit);
+  }
   assert.equal(greenBuild,artifact.browserId);
   assert.equal(blue.registry.current.erp,blueBuild);
   assert.notEqual(blueBuild,greenBuild);
@@ -217,8 +244,23 @@ export function verifyErpNativeRehearsalEvidence(decision,raw,artifactRaw) {
     assert.deepEqual(record.registry.legacy,baseline.registry.legacy,'ERP_EDGE_QA_LEGACY_OWNER_CHANGED');
     for (const carrier of record.registry.builds) {
       const binding = record.registry.apiBindings.find(row=>row.buildId===carrier.id);
-      assert.deepEqual(binding,{buildId:carrier.id,browserManifestSha256:carrier.manifestSha256,
-        slotId:'backend_single',image:decision.backendImage,manifestSha256:sha(decision.backendImage+':'+decision.backendCommit)});
+      const previous = baseline.registry.apiBindings.find(row=>row.buildId===carrier.id);
+      if (previous && previous.slotId!=='backend_single') {
+        assert.deepEqual(binding,previous,'ERP_EDGE_QA_RETAINED_API_CHANGED');
+        const role = routing.erpApiService(binding);
+        const retained = run.runtime.before[role];
+        const ui = carrier.id===blueBuild ? run.runtime.before.blue
+          : run.runtime.before[erpFrontendService(carrier.slotId,carrier.id)];
+        assertNativeIdentity(retained,binding.image,ui.sourceCommit);
+        assert.equal(binding.manifestSha256,sha(binding.image+':'+ui.sourceCommit));
+        continue;
+      }
+      const paired = carrier.id===greenBuild && decision.api;
+      const expected = paired ? {slotId:routing.erpApiSlot(carrier.id),image:decision.api.image,
+        manifestSha256:sha(decision.api.image+':'+decision.candidateCommit)}
+        : {slotId:'backend_single',image:decision.backendImage,manifestSha256:sha(decision.backendImage+':'+decision.backendCommit)};
+      assert.deepEqual(binding,{buildId:carrier.id,browserManifestSha256:carrier.manifestSha256,...expected},
+        'ERP_EDGE_QA_API_BINDING_CHANGED');
       if (carrier.id===greenBuild) {
         assert.equal(carrier.image,decision.greenImage);
         assert.equal(carrier.slotId,decision.slotId);
@@ -385,11 +427,29 @@ async function qualify(args) {
   };
   const originalServices = {backend:'backend',postgres:'postgres',nginx:'nginx',edge:'erp-release-edge',
     blue:blueService,green:preview.slot.service};
+  if (preview.api) {
+    selected.api=preview.api;
+    originalServices.api=routing.erpApiService({slotId:routing.erpApiSlot(artifact.browserId),buildId:artifact.browserId});
+  }
+  for (const build of baseline.registry.builds) {
+    const role = erpFrontendService(build.slotId,build.id);
+    if (role!==blueService) originalServices[role]=role;
+  }
+  for (const binding of baseline.registry.apiBindings) {
+    if (binding.slotId==='backend_single') continue;
+    const name = routing.erpApiService(binding);
+    originalServices[name]=name;
+  }
   const runtime = () => Object.fromEntries(Object.entries(originalServices).map(([role,service])=>
     [role,qaRuntimeIdentity(qa.service(service))]));
   const trace = {format:evidenceFormat,runId:randomUUID(),repository:destination,preview:previewRaw,
     qa:{rawPlan:qa.rawPlan,planSha256:qa.target.qaPlanSha256,database:qa.identity},
     runtime:{before:runtime()},tls:{before:witness.browser(blueBuild.id)},publications:{before},invocations:[],business:{}};
+  if (preview.api) {
+    const {erpWorkerSha256}=await import('./erp-api-carrier.mjs');
+    const workerSha256=erpWorkerSha256(qa.backend);
+    trace.api={...preview.api,workerSha256};
+  }
   const invoke = async (operation,predecessor) => {
     const authority = {};
     authorities.set(authority,{repository,envFile,artifactManifestFile,decision:Object.freeze(selected),operation});

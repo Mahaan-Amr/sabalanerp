@@ -56,7 +56,9 @@ class QualifiedArchiveTests(unittest.TestCase):
                 reader.blob(layer_descriptor['digest']): compressed,
             }))
             index = reader.package_archive(raw, candidate, 'frontend', browser_id)
-            observed = reader.qualify(candidate, index, 'frontend', browser_id)
+            layers = []
+            observed = reader.qualify(candidate, index, 'frontend', browser_id, layer_sizes=layers)
+            self.assertEqual(layers, [{'diffId': diff_id, 'bytes': len(layer), 'digest': layer_descriptor['digest'], 'compressed': len(compressed)}])
             self.assertEqual(observed['archiveGraph']['config'], config_descriptor['digest'])
             self.assertEqual(observed['archiveGraph']['rootfsDiffIds'], [diff_id])
             self.assertEqual(observed['uncompressedBytes'], len(layer))

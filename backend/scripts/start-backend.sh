@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 case "${BACKEND_RUNTIME_ROLE:-standalone}" in
-  candidate) exec node dist/index.js ;;
+  erp-api|candidate) exec node dist/index.js ;;
   standalone)
     node dist/scripts/recovery-database-preflight.js
     exec node dist/index.js

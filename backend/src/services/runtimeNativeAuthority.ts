@@ -75,21 +75,33 @@ export function assertNativeRuntimeControlBoundary(environment: NodeJS.ProcessEn
 /** Bind the sole application pool before constructing Prisma. The native owner
  * has already published ACTIVE and retains FD9 until native descendants AND
  * tagged SQL finish. This validates that owner, not a serving-role permission.
- * No new serving/control role, migration or online admission is enabled here. */
+ * An ERP API owns its own SQL namespace and lock, never the control lock. */
 export function applicationRuntimeDatabaseUrl(environment: NodeJS.ProcessEnv = process.env,
   expectedCommandSha256?: string): string | undefined {
   const configured = authorityKeys.some(key => environment[key] !== undefined);
   const online = loadOnlineRuntimeScope(environment);
   const role = environment.BACKEND_RUNTIME_ROLE || 'standalone';
+  const api = role === 'erp-api';
+  const rehearsal = api && environment.ERP_API_QA_SHA256 !== undefined;
+  if (api && (online || !configured || environment.NODE_ENV !== 'production'
+    || (rehearsal ? environment.SABALAN_DATABASE_TRANSPORT !== undefined
+      || !/^[a-f0-9]{64}$/.test(environment.ERP_API_QA_SHA256 ?? '')
+      || environment.SMS_IR_API_URL !== 'http://127.0.0.1:9'
+      || !/^qa-disabled-[a-zA-Z0-9]{32,}$/.test(environment.SMS_IR_API_KEY ?? '')
+      : environment.SABALAN_DATABASE_TRANSPORT !== 'native-postgres-v1')
+    || environment.RECOVERY_COORDINATION_DIR !== '/app/recovery-coordination'
+    || !/^[a-z][a-z0-9_-]{7,95}$/.test(environment.ERP_API_BUILD_ID ?? '')
+    || !/^[a-f0-9]{64}$/.test(environment.ERP_API_WORKER_SHA256 ?? ''))) throw failure();
   if (environment.SABALAN_DATABASE_TRANSPORT !== undefined
     || (environment.NODE_ENV === 'production' && environment.DATABASE_URL)) {
     try {
       const url = new URL(environment.DATABASE_URL || '');
       runtimePostgresHost(url, environment.SABALAN_DATABASE_TRANSPORT);
+      if (rehearsal && (url.hostname !== 'postgres' || url.pathname !== '/sabalanerp_qa_road_legacy')) throw failure();
       if (environment.SABALAN_DATABASE_TRANSPORT !== undefined
-        && (online || !['standalone', 'control'].includes(role) || url.pathname !== '/sabalanerp'
+        && (online || !['standalone', 'control', 'erp-api'].includes(role) || url.pathname !== '/sabalanerp'
         || !['postgresql:', 'postgres:'].includes(url.protocol) || !url.username
-        || (decodeURIComponent(url.username) === 'sabalan_application_runtime') !== (role === 'standalone'))) throw failure();
+        || (decodeURIComponent(url.username) === 'sabalan_application_runtime') !== (role === 'standalone' || api))) throw failure();
     } catch { throw failure(); }
   }
   // Short-lived control commands keep their existing protected FD9/checkpoint
@@ -97,9 +109,11 @@ export function applicationRuntimeDatabaseUrl(environment: NodeJS.ProcessEnv = p
   // rejects that role). Their read-only preparation also runs while serving.
   if (!expectedCommandSha256 && !online && !configured && (environment.NODE_ENV !== 'production' || ['candidate', 'control'].includes(role))) return environment.DATABASE_URL;
   try {
-    if (process.platform !== 'linux' || !(online ? ['serving', 'control'] : ['standalone', 'control']).includes(role)
+    if (process.platform !== 'linux' || !(online ? ['serving', 'control'] : ['standalone', 'control', 'erp-api']).includes(role)
       || authorityKeys.some(key => !environment[key]) || environment.BACKEND_CONTROL_LOCK_FD !== '9') throw failure();
-    const directory = online?.scope.nativeDirectory || environment.RECOVERY_COORDINATION_DIR || '/app/recovery-coordination';
+    const coordination = environment.RECOVERY_COORDINATION_DIR || '/app/recovery-coordination';
+    const directory = api ? path.join(coordination,'erp-api',createHash('sha256').update(environment.ERP_API_BUILD_ID!).digest('hex'))
+      : online?.scope.nativeDirectory || coordination;
     const file = path.join(directory, 'deployment-runtime-native.json');
     if (!path.isAbsolute(directory) || environment.BACKEND_NATIVE_AUTHORITY_FILE !== file
       || fs.realpathSync(directory) !== directory || fs.realpathSync(file) !== file) throw failure();
@@ -118,6 +132,8 @@ export function applicationRuntimeDatabaseUrl(environment: NodeJS.ProcessEnv = p
     } finally { fs.closeSync(fd); }
     if (createHash('sha256').update(bytes).digest('hex') !== environment.BACKEND_NATIVE_CLAIM_SHA256) throw failure();
     const claim = JSON.parse(bytes.toString('utf8'));
+    if (api && (claim.buildId !== environment.ERP_API_BUILD_ID || claim.workerSha256 !== environment.ERP_API_WORKER_SHA256
+      || claim.edgeAddress !== environment.ERP_API_EDGE_IPV4 || claim.commit !== environment.APP_COMMIT)) throw failure();
     if (expectedCommandSha256 && claim.commandSha256 !== expectedCommandSha256) throw failure();
     if (claim.format !== 'sabalan-runtime-native/v1' || claim.phase !== 'ACTIVE' || claim.role !== role
       || !/^[a-f0-9]{48}$/.test(claim.instanceId) || claim.namespace !== `sabalan-rt-${claim.instanceId}`

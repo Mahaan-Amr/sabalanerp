@@ -1,17 +1,28 @@
-export type BackendRuntimeRole = 'standalone';
+export type BackendRuntimeRole = 'standalone' | 'erp-api';
 
 export function resolveRuntimeRole(value: string | undefined): BackendRuntimeRole {
+  if (value === 'erp-api') return value;
   if (value === undefined || value === '' || value === 'standalone') return 'standalone';
   throw new Error('BACKEND_RUNTIME_ROLE_INVALID');
 }
 
 export async function startRuntime(role: BackendRuntimeRole, operations: {
+  assertApiOwnership?: () => void;
   assertControlOwnership: () => void;
   initializeRecovery: () => Promise<void>;
   verifyCutover: () => Promise<void>;
   startWorkers: () => void | Promise<void>;
   listen: () => void;
 }) {
+  if (role === 'erp-api') {
+    if (!operations.assertApiOwnership) throw Error('ERP_API_OWNERSHIP_REQUIRED');
+    operations.assertApiOwnership();
+    await operations.verifyCutover();
+    operations.assertApiOwnership();
+    operations.listen();
+    return;
+  }
+  if (role !== 'standalone') throw Error('BACKEND_RUNTIME_ROLE_INVALID');
   operations.assertControlOwnership();
   await operations.initializeRecovery();
   await operations.verifyCutover();

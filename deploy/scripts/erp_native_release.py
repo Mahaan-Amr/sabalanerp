@@ -1,0 +1,308 @@
+"""Protected admission and lease ownership for a native, same-application ERP ingress adoption."""
+import importlib.util
+import select
+import stat
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import sys
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import native_advisory
+import native_postgres as pg
+import native_postgres_transport as transport
+from native_advisory import InheritedHost
+from native_source import _docker
+from docker_engine_controller import require
+
+ROOT = Path('/opt/sabalanerp')
+STATE = ROOT / '.deploy-state'
+
+
+def observer():
+    spec = importlib.util.spec_from_file_location('recovery', HERE / 'same-release-host.py')
+    recovery = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(recovery)
+    return recovery
+
+
+def direct_owner():
+    recovery = observer()
+    recovery.units(True)
+    recovery.verify_peer_names(set(os.listdir(ROOT / 'deploy/runtime-peer')), True)
+    pin, directory, pid = recovery.observe(False)
+    require(set(pin['fleet']) == {'backend', 'frontend', 'nginx'} and 'native' in pin['release'])
+    authority = recovery.authority_file(STATE, pin)
+    require(recovery.readiness(pin, recovery.owner.read_state(authority)[0], os.listdir(directory)) == 'ARMED')
+    require(not (STATE / 'erp-blue-green').exists())
+    return recovery, pin, directory, pid
+
+
+def rollback_image(release, identity):
+    operation = release['operation']
+    require(re.fullmatch(r'deploy-[a-zA-Z0-9_-]{1,43}', operation))
+    require(re.fullmatch(r'[0-9a-f]{40}', release['commit']))
+    require(identity['systemIdentifier'] == release['system'] and identity['databaseOid'] == release['oid'])
+    sql = f"""BEGIN READ ONLY;
+        SET LOCAL search_path=pg_catalog;
+        SET LOCAL statement_timeout='5s';
+        SELECT json_build_object('image',"checkpointJson"->'rollbackReleaseSet'->>'postgres',
+            'bytes',pg_database_size(current_database()))
+        FROM public.deployment_operations
+        WHERE id='{operation}' AND phase='COMPLETED' AND "completedAt" IS NOT NULL AND "activeKey" IS NULL
+          AND "targetCommit"='{release['commit']}' AND "checkpointJson"->>'deploymentId'=id
+          AND "checkpointJson"->>'releaseId'="releaseId"
+          AND "checkpointJson"->>'targetCommit'="targetCommit"
+          AND "checkpointJson"->'sourceDatabase'=jsonb_build_object('name',current_database(),
+              'oid',(SELECT oid::text FROM pg_database WHERE datname=current_database()),
+              'systemIdentifier',(pg_control_system()).system_identifier::text)
+          AND "checkpointJson" @> '{{"localVerified":true,"remoteVerified":true,"restoreVerified":true,"manifestReadable":true}}'::jsonb
+          AND NOT EXISTS (SELECT FROM public.deployment_operations WHERE "activeKey" IS NOT NULL);
+        ROLLBACK;"""
+    result = pg.bounded_query([pg.PSQL, '-XwqAt', '-v', 'ON_ERROR_STOP=1', '-h', pg.SOCKET, '-p', '5432',
+                               '-U', identity['operator'], '-d',
+                               f"dbname=sabalanerp require_auth=scram-sha-256 passfile={pg.BASE}/pgpass",
+                               '-c', sql])
+    image = result['image']
+    require(re.fullmatch(r'sha256:[a-f0-9]{64}', image))
+    require(_docker('image', 'inspect', '--format', '{{.Id}}', image).decode().strip() == image)
+    retired, = json.loads(_docker('inspect', '--type=container', 'sabalanerp-postgres-1'))
+    require(retired['Image'] == image and retired['State']['Status'] == 'exited'
+            and retired['Config']['Labels']['com.docker.compose.project'] == 'sabalanerp'
+            and retired['Config']['Labels']['com.docker.compose.service'] == 'postgres')
+    stat = os.statvfs(pg.DATA)
+    require(result['bytes'] > 0 and stat.f_bavail * stat.f_frsize >= result['bytes'] * 5 // 4 + 536870912)
+    return image
+
+
+def check_direct(expected_arm):
+    host = InheritedHost()
+    recovery, pin, directory, pid = direct_owner()
+    require(re.fullmatch('[a-f0-9]{64}', expected_arm) and recovery.pin_digest(pin) == expected_arm)
+    identity = pg.verify()
+    graph = transport.render_graph(ROOT / 'deploy/.env.prod', identity, ROOT)
+    digest = transport.verify_control_graph(pin['release']['operation'], graph, pin['fleet']['backend']['container'])
+    transport.verify_runtime_login(identity, graph)
+    image = rollback_image(pin['release'], identity)
+    require(identity == pg.verify() and recovery.observe(False) == (pin, directory, pid))
+    host.check()
+    return dict(commit=pin['release']['commit'], arm=expected_arm, postgres=image,
+                backend=pin['fleet']['backend']['image'], frontend=pin['fleet']['frontend']['image'],
+                socketGid=identity['socketGid'], roleDigest=digest.decode().strip())
+
+
+BASE = Path('/var/lib/sabalan-blue-green')
+RELEASE = r'deploy-[0-9]{8}T[0-9]{6}Z-[a-f0-9]{16}-release'
+
+
+def enrollment(mode, bootstrap):
+    host = InheritedHost()
+    recovery = observer()
+    recovery.units(True)
+    recovery.verify_peer_names(set(os.listdir(ROOT / 'deploy/runtime-peer')), True)
+    file = BASE / 'approved-handoff.json'
+    recovery.trusted(file)
+    pg.owned(file, stat.S_ISREG, 0o400)
+    plan = json.loads(file.read_bytes())
+    policy = plan['policy']
+    sha = policy['operations']
+    require(re.fullmatch('[a-f0-9]{40}', sha))
+    stage = BASE / sha
+    operator = BASE / ('operator-' + sha)
+    require(recovery.private_observer_tree(stage) == policy['observerTreeSha256'])
+    if mode == 'preview' and HERE.parents[1] != stage:
+        # A reviewed observer update can follow adoption. Keep the mounted
+        # edge tree pinned separately and verify both trees on every use.
+        rotating = recovery.rotating(recovery.edge_policy())
+        successor = BASE / ('approved-rotation.json' if rotating else 'approved-observer.json')
+        recovery.trusted(successor)
+        pg.owned(successor, stat.S_ISREG, 0o400)
+        receipt = json.loads(successor.read_bytes())
+        require(receipt['edge'] == sha and re.fullmatch('[a-f0-9]{40}', receipt['operations']))
+        require(HERE.parents[1] == BASE / receipt['operations'])
+        require(recovery.private_observer_tree(HERE.parents[1]) == receipt['observerTreeSha256'])
+        require(recovery.installed()['same-release-host.py'] == recovery.file_digest(HERE / 'same-release-host.py'))
+    else:
+        require(HERE.parents[1] in (operator, stage))
+        for name in ('erp_native_release.py','same-release-host.py','erp-protected-routing-owner.mjs'):
+            require((HERE / name).read_bytes() == (stage / 'deploy/scripts' / name).read_bytes())
+    require(mode == 'preview' or policy['bootstrap'] == bootstrap)
+    for name in ('bootstrap','promote'):
+        proof = BASE / ('qualification-' + policy['bootstrap']) / plan[name]
+        require(proof.name == plan[name] and recovery.file_digest(proof) == policy[name])
+    if mode == 'preview':
+        enrolled = recovery.edge_policy()
+        if recovery.rotating(enrolled):
+            require(HERE.parents[1] != stage and policy['format'] == 'sabalan-erp-edge-recovery/v1')
+            require(all(enrolled[key] == policy[key] for key in ('operations','observerTreeSha256','bootstrap','promote')))
+            require(enrolled['observer'] == receipt['operations']
+                    and enrolled['observerSha256'] == receipt['observerTreeSha256'])
+        else:
+            require(enrolled == policy)
+        pin, directory, _ = recovery.observe(False)
+        require('erpEdge' in pin['release'] and recovery.owner.read_state(recovery.authority_file(STATE,pin))[0] == pin)
+        require(recovery.readiness(pin,pin,os.listdir(directory)) == 'ARMED')
+    else:
+        require(recovery.edge_policy() is None)
+        require(re.fullmatch('[a-f0-9]{64}',plan['active']))
+        anchor = recovery.owner.read_state(STATE / ('runtime-' + plan['active'] + '.json'))[0]
+        require(recovery.pin_digest(anchor) == plan['arm'] and anchor['release']['host'] == recovery.installed())
+        if mode in ('prepare','publish'):
+            session = ROOT / 'reports/deploy/active-deployment-session.json'
+            recovery.trusted(session)
+            release_lock('check-edge-gates', json.loads(session.read_bytes())['deploymentId'],
+                         os.environ['SABALAN_EDGE_ADVISORY_PID'], session)
+        else:
+            require(mode == 'verify' and HERE.parents[1] == operator)
+            verified = check_direct(plan['arm'])
+            print(verified['postgres'], verified['socketGid'], sha, verified['commit'], verified['backend'], verified['frontend'])
+    host.check()
+
+
+def pin_roles(operation, backend):
+    from native_provision import _write
+    require(re.fullmatch(RELEASE,operation))
+    host = InheritedHost()
+    recovery, pin, directory, pid = direct_owner()
+    require(pin['fleet']['backend']['container'] == backend)
+    digest = transport.verify_control_graph(pin['release']['operation'], json.load(sys.stdin), backend)
+    require(re.fullmatch(rb'[a-f0-9]{64}\n', digest))
+    require(recovery.observe(False) == (pin, directory, pid))
+    host.check()
+    _write(STATE / ('database-roles-' + operation + '.sha256'), digest, 0o400)
+
+
+def release_lock(action, operation, process, session_file=None):
+    """Keep the original host and PostgreSQL lock owners bound across edge children."""
+    import subprocess
+    import native_postgres as pg
+    from native_lease import holder_sql
+    from native_provision import _write
+    require(re.fullmatch(RELEASE, operation))
+    host = native_advisory.InheritedHost()
+    receipt = host.path.parent / ('edge-advisory-' + operation + '.json')
+    pid = int(process)
+    require(pid > 1)
+    if action == 'hold-edge':
+        require(os.getppid() == pid)
+        parent = os.pidfd_open(pid)
+        try:
+            require(os.getppid() == pid)
+            with native_advisory.NativeAdvisory(host, operation) as guard:
+                session = guard.check()
+                require(os.getppid() == pid)
+                proof = dict(holder=os.getpid(), session=session)
+                _write(receipt, json.dumps(proof).encode(), 0o400)
+                while not select.select([parent], [], [], 5)[0]:
+                    require(os.getppid() == pid and guard.check() == session)
+        finally:
+            os.close(parent)
+        return
+    require(action in ('check-edge', 'check-edge-gates', 'check-edge-rollback', 'check-edge-drain', 'check-edge-quiet'))
+    pg.owned(receipt, stat.S_ISREG, 0o400)
+    proof = json.loads(receipt.read_bytes())
+    require(proof['holder'] == pid)
+    pin, uid, gid = pg.preflight()
+    server = pg.process(uid, gid)
+    condition = holder_sql(operation, pin, proof['session'])
+    if action != 'check-edge':
+        transport.pinned_overlays()
+        session = json.loads(session_file.read_bytes()) if session_file else json.load(sys.stdin)
+        phase = session['phase']
+        allowed = {'check-edge-drain': ('TRAFFIC_BLOCKED','SERVICES_DRAINED','REMOTE_CHECKPOINT_VERIFIED'),
+                   'check-edge-quiet': ('TRAFFIC_BLOCKED','SERVICES_DRAINED'),
+                   'check-edge-gates': ('GATES_PASSED',),
+                   'check-edge-rollback': ('MUTATION_STARTED','MIGRATIONS_APPLIED','RELEASE_STARTED',
+                                           'GATES_PASSED','ROLLBACK_STARTED')}
+        require(phase in allowed[action])
+        release = operation.removeprefix('deploy-')
+        require(session['deploymentId'] == operation and session['releaseId'] == release
+                and session['phase'] == phase
+                and re.fullmatch('[a-f0-9]{64}', session['leaseToken']))
+        digest = hashlib.sha256(session['leaseToken'].encode('ascii')).hexdigest()
+        condition += f""" AND EXISTS (SELECT FROM public.deployment_operations
+            WHERE id='{operation}' AND "releaseId"='{release}' AND phase='{phase}'
+              AND "activeKey"='production' AND "completedAt" IS NULL
+              AND sha256(convert_to("leaseToken",'UTF8'))=decode('{digest}','hex')
+              AND "leaseExpiresAt" > clock_timestamp() AT TIME ZONE 'UTC' + interval '30 seconds')"""
+        if action == 'check-edge-rollback' or phase in ('REMOTE_CHECKPOINT_VERIFIED','GATES_PASSED'):
+            condition += f""" AND EXISTS (SELECT FROM public.deployment_operations
+                WHERE id='{operation}' AND "checkpointJson"->>'deploymentId'=id
+                  AND "checkpointJson"->>'releaseId'="releaseId"
+                  AND "checkpointJson"->>'targetCommit'="targetCommit"
+                  AND "checkpointJson" @> '{{"localVerified":true,"remoteVerified":true,"restoreVerified":true,"manifestReadable":true}}'::jsonb)"""
+    if action in ('check-edge-quiet','check-edge-rollback'):
+        # Unix socket clients have no IP. Exclude only this probe and the
+        # exact advisory holder, and reject other writers or prepared work.
+        condition += f""" AND NOT EXISTS (SELECT FROM pg_prepared_xacts)
+            AND NOT EXISTS (SELECT FROM pg_stat_activity
+                WHERE pid NOT IN (pg_backend_pid(), {proof['session'][0]})
+                  AND backend_type IN ('client backend','logical replication worker','parallel worker','walsender'))
+            AND (SELECT 100.0 * count(*) / current_setting('max_connections')::int
+                 FROM pg_stat_activity) < 85"""
+    sql = 'BEGIN READ ONLY; SELECT (' + condition + '); ROLLBACK;'
+
+    result = subprocess.run([pg.PSQL, '-XwqAt', '-v', 'ON_ERROR_STOP=1', '-h', pg.SOCKET, '-p', '5432',
+                             '-U', pin['operator'], '-d',
+                             f"dbname={pin['database']} require_auth=scram-sha-256 passfile={pg.BASE}/pgpass"],
+                            input=sql.encode('ascii'), capture_output=True, timeout=8, env=pg.ENV)
+    require(result.returncode == 0 and result.stdout == b't\n' and pg.process(uid, gid) == server)
+    if action == 'check-edge-quiet':
+        space = os.statvfs(pg.DATA)
+        size = pg.bounded_query([pg.PSQL,'-XwqAt','-v','ON_ERROR_STOP=1','-h',pg.SOCKET,'-p','5432',
+            '-U',pin['operator'],'-d',f"dbname=sabalanerp require_auth=scram-sha-256 passfile={pg.BASE}/pgpass",
+            '-c',"SELECT json_build_object('bytes',pg_database_size(current_database()))"])['bytes']
+        require(size > 0 and space.f_bavail * space.f_frsize >= size * 5 // 4 + 536870912)
+    os.kill(pid, 0)
+    host.check()
+
+
+
+def read_promotion_state(query, *args):
+    """Run only the release controller's fixed read-only admission queries."""
+    import subprocess
+    host = InheritedHost()
+    fields = {'allocation': (), 'cheque': ('observed', 'deployment_id', 'check_publication'),
+              'admission': ('deployment_id', 'release_id', 'build_commit', 'expected')}[query]
+    source = (HERE / 'deploy.sh').read_bytes()
+    marker = b'read_promotion_state ' + query.encode('ascii') + b' '
+    require(source.count(marker) == 1)
+    expected = source.split(marker)[1].split(b"<<'SQL'\n",1)[1].split(b'\nSQL\n',1)[0] + b'\n'
+    require(len(fields) == len(args) and sys.stdin.buffer.read(len(expected)+1) == expected)
+    identity = pg.verify()
+    cmd = [pg.PSQL,'-XwqAt','-v','ON_ERROR_STOP=1','-h',pg.SOCKET,'-p','5432',
+           '-U',identity['operator'],'-d',f"dbname=sabalanerp require_auth=scram-sha-256 passfile={pg.BASE}/pgpass"]
+    for key, value in zip(fields,args,strict=True):
+        cmd.extend(['-v',key+'='+value])
+    result = subprocess.run(cmd,input=expected,capture_output=True,timeout=12,env=pg.ENV)
+    require(result.returncode == 0 and pg.verify() == identity)
+    host.check()
+    sys.stdout.buffer.write(result.stdout)
+
+
+if __name__ == '__main__':
+    try:
+        require(Path.cwd() == ROOT)
+        if sys.argv[1] == 'direct':
+            proof = check_direct(sys.argv[2])
+            print(json.dumps({k:v for k,v in proof.items() if k != 'roleDigest'}))
+        elif sys.argv[1:] == ['check']:
+            # Observe the armed edge while borrowing the preview caller's FD9.
+            enrollment('preview', '-')
+        elif sys.argv[1] == 'enrollment':
+            require(sys.argv[2] in ('verify','prepare','publish'))
+            enrollment(*sys.argv[2:])
+        elif sys.argv[1] == 'read':
+            read_promotion_state(*sys.argv[2:])
+        elif sys.argv[1] == 'pin':
+            pin_roles(*sys.argv[2:])
+        else:
+            release_lock(*sys.argv[1:])
+    except Exception:
+        tb = sys.exc_info()[2]
+        while tb.tb_next and tb.tb_next.tb_frame.f_code.co_name != 'require':
+            tb = tb.tb_next
+        sys.exit(f'NATIVE_EDGE_SOURCE_UNPROVEN {Path(tb.tb_frame.f_code.co_filename).name}:{tb.tb_lineno}')

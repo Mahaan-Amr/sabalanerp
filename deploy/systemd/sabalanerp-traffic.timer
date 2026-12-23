@@ -1,0 +1,10 @@
+[Unit]
+Description=Sample Sabalan traffic every five minutes
+
+[Timer]
+OnCalendar=*-*-* *:00/5:00
+AccuracySec=5s
+Unit=sabalanerp-traffic.service
+
+[Install]
+WantedBy=timers.target

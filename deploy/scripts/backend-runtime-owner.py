@@ -572,6 +572,62 @@ def verify_standalone(claim, host='postgres'):
             and re.fullmatch('[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}', birth['bootId']))
 
 
+def verify_api_rebind(grant, active, slot, image, hostname):
+    require(isinstance(grant, dict) and re.fullmatch('[a-f0-9]{12}', hostname)
+            and re.fullmatch('[a-f0-9]{64}', grant.get('container', ''))
+            and grant['container'][:12] == hostname
+            and grant == dict(format='sabalan-api-rebind/v1', workerSha256=active, image=image,
+                              service='backend-api-' + slot[:48], container=grant['container']))
+
+
+def api_grant(slot, raw):
+    import socket
+    directory = Path('/run/sabalan-api-grants')
+    require(directory.resolve(strict=True) == directory and os.path.ismount(directory)
+            and os.statvfs(directory).f_flag & os.ST_RDONLY and directory.stat().st_uid == 0
+            and not directory.stat().st_mode & 0o077)
+    active = hashlib.sha256(raw).hexdigest()
+    if active != os.environ['ERP_API_WORKER_SHA256']:
+        grant, _ = read_state(directory / (active + '.json'))
+        verify_api_rebind(grant, active, slot, os.environ['ERP_API_IMAGE'], socket.gethostname())
+    return active
+
+
+def verify_api_rehearsal(environment, uri):
+    require('SABALAN_DATABASE_TRANSPORT' not in environment
+            and re.fullmatch('[a-f0-9]{64}', environment['ERP_API_QA_SHA256'])
+            and environment['SMS_IR_API_URL'] == 'http://127.0.0.1:9'
+            and re.fullmatch('qa-disabled-[A-Za-z0-9]{32,}', environment['SMS_IR_API_KEY']))
+    source, _, host = database_transport(uri, None)
+    require(host == 'postgres' and source.path == '/sabalanerp_qa_road_legacy' and source.port == 5432)
+
+
+def verify_erp_api_worker(raw, expected_sha, observation, rehearsal_user=None):
+    require(raw and hashlib.sha256(raw).hexdigest() == expected_sha)
+    claim = json.loads(raw)
+    if rehearsal_user:
+        require(claim['format'] == 'sabalan-runtime-native/v1' and claim['role'] == 'standalone'
+                and claim['phase'] == 'ACTIVE' and claim['initialDatabase']['name'] == 'sabalanerp_qa_road_legacy'
+                and claim['connection'] == dict(host='postgres', port=5432, user=rehearsal_user)
+                and claim['namespace'] == 'sabalan-rt-' + claim['instanceId']
+                and claim['commandSha256'] == hashlib.sha256(encode(['sh', 'scripts/start-backend.sh'])).hexdigest())
+    else:
+        verify_standalone(claim, NATIVE_SOCKET)
+    require(claim['clusterIdentifier'] == observation['system']
+            and claim['initialDatabase']['oid'] == observation['sourceOid']
+            and observation['prepared'] == 0 and observation['sessions'] > 0)
+
+
+def assert_api_fleet_closed(coordination):
+    fleet = coordination / 'erp-api'
+    if not os.path.lexists(fleet):
+        return
+    require(fleet.resolve(strict=True) == fleet and stat.S_ISDIR(fleet.lstat().st_mode))
+    for slot in fleet.iterdir():
+        require(re.fullmatch('[a-f0-9]{64}', slot.name) and slot.resolve(strict=True) == slot)
+        assert_closed(slot)
+
+
 def production_interruption(raw, successor, observation, host='postgres'):
     previous = json.loads(raw)
     reboot = previous['guardian']['bootId'] != successor['guardian']['bootId']
@@ -642,11 +698,47 @@ def refuse_production_interruption(raw):
     raise RuntimeError('RUNTIME_NATIVE_AUTHORITY_UNPROVEN')
 
 
+def verify_api_restart(previous, successor, quiet):
+    # PID 1 holds the same exclusive slot inode. Its previous PID namespace
+    # must be gone and its entire tagged database workload must have drained.
+    require(previous['role'] == successor['role'] == 'erp-api' and previous['phase'] == 'ACTIVE'
+            and previous['format'] == successor['format'] == 'sabalan-runtime-native/v1'
+            and previous['guardian']['pid'] == successor['guardian']['pid'] == 1
+            and previous['guardian']['bootId'] == successor['guardian']['bootId']
+            and previous['guardian']['pidNamespace'] != successor['guardian']['pidNamespace']
+            and re.fullmatch('[a-f0-9]{48}', previous['instanceId'])
+            and previous['namespace'] == 'sabalan-rt-' + previous['instanceId']
+            and previous['namespace'] != successor['namespace']
+            and quiet['sessions'] == quiet['prepared'] == 0
+            and quiet['system'] == previous['clusterIdentifier']
+            and quiet['sourceOid'] == successor['initialDatabase']['oid']
+            and all(previous[key] == successor[key] for key in (
+                'lock','clusterIdentifier','initialDatabase','workerSha256','commit','buildId',
+                'edgeAddress','connection','commandSha256')))
+
+
 def run():
     require(sys.platform == 'linux' and len(sys.argv) > 1)
     coordination = Path(os.environ.get('RECOVERY_COORDINATION_DIR', '/app/recovery-coordination'))
     loaded = online_scope()
     directory = Path(loaded['scope']['nativeDirectory']) if loaded else coordination
+    api = os.environ.get('BACKEND_RUNTIME_ROLE') == 'erp-api'
+    if api:
+        build = os.environ['ERP_API_BUILD_ID']
+        rehearsal = 'ERP_API_QA_SHA256' in os.environ
+        if rehearsal:
+            verify_api_rehearsal(os.environ, os.environ['DATABASE_URL'])
+        require(not loaded and coordination == Path('/app/recovery-coordination')
+                and os.environ['NODE_ENV'] == 'production' and os.getpid() == 1
+                and (rehearsal or os.environ.get('SABALAN_DATABASE_TRANSPORT') == 'native-postgres-v1')
+                and re.fullmatch('[a-z][a-z0-9_-]{7,95}', build)
+                and sys.argv[1:] == ['sh', 'scripts/start-backend.sh']
+                and re.fullmatch('[a-f0-9]{40}', os.environ['APP_COMMIT'])
+                and Path('/app/.allocation-build-commit').read_text().strip() == os.environ['APP_COMMIT'])
+        directory = coordination / 'erp-api' / hashlib.sha256(build.encode('ascii')).hexdigest()
+        require(os.statvfs(coordination).f_flag & os.ST_RDONLY and not os.statvfs(directory).f_flag & os.ST_RDONLY)
+    else:
+        assert_api_fleet_closed(coordination)
     named = assert_control_lock(directory)
     online_locks = assert_online_locks(loaded) if loaded else None
     if loaded is None:
@@ -670,7 +762,7 @@ def run():
         reconcile_local_reboot(directory, proof)
         return 0
     role = os.environ.get('BACKEND_RUNTIME_ROLE', 'standalone')
-    require(role in (['serving', 'control'] if loaded else ['standalone', 'control']))
+    require(role in (['serving', 'control'] if loaded else ['standalone', 'control', 'erp-api']))
     capture_gate = assert_capture_gate()
     admission = None
     admission_descriptors = dict(private=9, interlock=11, worker=12, gate=10)
@@ -700,10 +792,13 @@ def run():
         previous, previous_raw = assert_closed(directory)
     except RuntimeError:
         # Control and online commands always require native completion.
-        require(loaded is None and role == 'standalone')
+        require(loaded is None and role in ('standalone', 'erp-api'))
         previous, previous_raw = read_state(directory / 'deployment-runtime-native.json')
         require(previous_raw is not None and previous.get('phase') == 'ACTIVE')
-        if os.environ.get('NODE_ENV') == 'production':
+        if api:
+            require(not rehearsal and previous.get('role') == 'erp-api'
+                    and re.fullmatch('sabalan-rt-[a-f0-9]{48}', previous['namespace']))
+        elif os.environ.get('NODE_ENV') == 'production':
             try:
                 production_guard(directory, previous)
             except Exception:
@@ -737,8 +832,8 @@ def run():
     require(ctypes.CDLL(None, use_errno=True).prctl(36, 1, 0, 0, 0) == 0)  # PR_SET_CHILD_SUBREAPER
     source, query, host = database_transport(os.environ['DATABASE_URL'], os.environ.get('SABALAN_DATABASE_TRANSPORT'))
     if host == NATIVE_SOCKET:
-        require(loaded is None and role in ('standalone', 'control')
-                and (unquote(source.username) == 'sabalan_application_runtime') == (role == 'standalone'))
+        require(loaded is None and role in ('standalone', 'control', 'erp-api')
+                and (unquote(source.username) == 'sabalan_application_runtime') == (role in ('standalone', 'erp-api')))
     instance_id = hashlib.sha256(loaded['scope']['runtimeId'].encode('ascii')).hexdigest()[:48] if loaded else secrets.token_hex(24)
     namespace = 'sabalan-rt-' + instance_id  # 59 bytes, below PostgreSQL's 63-byte limit.
     child_env = dict(os.environ)
@@ -760,7 +855,7 @@ def run():
                   PGAPPNAME='sabalan-native-runtime-observer', PGCONNECT_TIMEOUT='5',
                   PGOPTIONS='-c statement_timeout=5000 -c lock_timeout=250 -c default_transaction_read_only=on')
     requested_database = unquote(source.path[1:])
-    restricted_serving = (role == 'standalone' and loaded is None
+    restricted_serving = (role in ('standalone', 'erp-api') and loaded is None
                           and unquote(source.username) == 'sabalan_application_runtime')
 
     def observation(target_namespace=namespace):
@@ -780,6 +875,33 @@ def run():
                                         in (LOCAL_20261117_ACTIVE_SHA, MACOS_20261118_ACTIVE_SHA)):
         local_reboot_advisory = acquire_local_reboot_advisory(pg_env)
     initial = observation()
+    if api:
+        worker_file = coordination / 'deployment-runtime-native.json'
+        worker, worker_raw = read_state(worker_file)
+        active_worker = api_grant(directory.name, worker_raw)
+        verify_erp_api_worker(worker_raw, active_worker, observation(worker['namespace']),
+                              unquote(source.username) if rehearsal else None)
+        child_env['ERP_API_WORKER_SHA256'] = active_worker
+        require(worker['guardian']['bootId'] == Path('/proc/sys/kernel/random/boot_id').read_text().strip())
+        # No worker descriptor is ever acquired or passed into the API.
+        worker_lock = coordination / 'deployment-runtime-control.lock'
+        lock_stat = worker_lock.lstat()
+        require(stat.S_ISREG(lock_stat.st_mode) and lock_stat.st_nlink == 1
+                and worker['lock'] == dict(device=str(lock_stat.st_dev), inode=str(lock_stat.st_ino)))
+        import fcntl
+        import socket
+        def worker_alive():
+            # A replacement guardian can reacquire FD9 before our poll. It
+            # cannot listen on the worker port until all old tagged SQL drains.
+            with socket.create_connection(('backend', 5000), timeout=1):
+                pass
+            with worker_lock.open('rb') as guard:
+                try:
+                    fcntl.flock(guard, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    return read_state(worker_file)[1] == worker_raw
+                return False
+        require(worker_alive())
     # The protected preflight deliberately repairs an interrupted database
     # rename before the application pool opens. The current name may briefly
     # be absent; native ownership and observation remain bound to this cluster.
@@ -844,6 +966,13 @@ def run():
                     startTicks=Path('/proc/self/stat').read_text().rsplit(') ', 1)[1].split()[19]),
                   lock=dict(device=str(named.st_dev), inode=str(named.st_ino)), previousSha256=previous_sha,
                   commandSha256=hashlib.sha256(encode(sys.argv[1:])).hexdigest())
+    if api:
+        record.update(buildId=build, workerSha256=active_worker,
+                      edgeAddress=os.environ['ERP_API_EDGE_IPV4'], commit=os.environ['APP_COMMIT'])
+        if previous and previous['phase'] == 'ACTIVE':
+            verify_api_restart(previous, record, observation(previous['namespace']))
+            require(worker_alive() and read_state(file)[1] == previous_raw
+                    and assert_control_lock(directory).st_ino == named.st_ino)
     if local_abandonment is not None:
         record['localAbandonmentSha256'] = hashlib.sha256(
             read_state(directory / receipt_name)[1]).hexdigest()
@@ -921,10 +1050,12 @@ def run():
             print('LOCAL_COMPOSE_BACKEND_RECOVERED_AFTER_VM_REBOOT', flush=True)
         active_stat = file.lstat()
         cancelled = False
+        worker_lost = False
+        stopping = False
 
         def cancel(_number, _frame):
-            nonlocal cancelled
-            cancelled = True
+            nonlocal cancelled, stopping
+            stopping = cancelled = True
 
         for number in [signal.SIGTERM, signal.SIGINT, signal.SIGHUP, signal.SIGPIPE]:
             signal.signal(number, cancel)
@@ -932,6 +1063,9 @@ def run():
                          BACKEND_NATIVE_AUTHORITY_FILE=str(file),
                          BACKEND_NATIVE_CLAIM_SHA256=hashlib.sha256(active).hexdigest())
         descriptors = [9] + ([10] if capture_gate else []) + ([11] if loaded else []) + ([12] if loaded and loaded['scope']['worker'] else [])
+        if api:
+            require(worker_alive())
+            next_check = time.monotonic() + 1
         child = subprocess.Popen(sys.argv[1:], env=child_env, pass_fds=tuple(descriptors))
         root_pid, root_status, signalled = child.pid, None, set()
         while True:
@@ -944,6 +1078,13 @@ def run():
                     root_status = os.waitstatus_to_exitcode(status)
                     child.returncode = root_status
                 continue
+            if api and not cancelled and time.monotonic() >= next_check:
+                try:
+                    cancelled = not worker_alive()
+                except Exception:
+                    cancelled = True
+                worker_lost = cancelled
+                next_check = time.monotonic() + 1
             if cancelled:
                 for raw in Path('/proc/self/task/' + str(os.getpid()) + '/children').read_text().split():
                     owned = int(raw)
@@ -998,6 +1139,19 @@ def run():
                 os.close(coordination_fd)
         if admission and loaded['scope']['purpose'] == 'capture' and root_status == 0 and not cancelled:
             admission.finish(admission_descriptors, encode(record))
+        if api and worker_lost and root_status == 0 and not rehearsal:
+            # Remain QUIESCENT and visible to the authenticated host observer.
+            # Only restart this same container under its pinned worker or the
+            # exact grant mounted read-only by the original operator.
+            while not stopping:
+                try:
+                    candidate, raw = read_state(worker_file)
+                    verify_standalone(candidate, NATIVE_SOCKET)
+                    api_grant(directory.name, raw)
+                    with socket.create_connection(('backend', 5000), timeout=1):
+                        break
+                except Exception:
+                    time.sleep(1)
         return root_status if 0 <= root_status <= 125 else 125
     except BaseException:
         try:

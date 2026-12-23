@@ -130,6 +130,7 @@ export async function storagePreflight(args) {
     return { ok: true, project, mode, stage, ...await executeStorageCleanup(adapter, { qualifiedOnly: true }) };
   }
 
+  let transferArchiveBytes;
   let requirements = async () => ({ local: [{ phase: 'checkpoint', root: storageRoot, bytes: requiredBytes, purpose: 'checkpoint' }] });
   if (stage) {
     const repository = one('--repository-root');
@@ -144,6 +145,7 @@ export async function storagePreflight(args) {
         archiveBytes: Number(one('--forecast-image-bytes')), installArchiveBytes: Number(one('--forecast-image-bytes')),
         uncompressedBytes: Number(one('--forecast-image-bytes')),
       } : undefined;
+    if (stage === 'transfer') transferArchiveBytes = transfer.archiveBytes;
     requirements = async () => deploymentCapacityRequirements({
       ...await measureDeploymentSources(postgresRoot, sourceRoots, values.has('--retiring-inquiry-root') ? one('--retiring-inquiry-root') : undefined),
       postgresRoot, recoveryRoot, dockerRoot: storageRoot, reportRoot: one('--report-root'), imageRoot, contentRoot,
@@ -165,6 +167,7 @@ export async function storagePreflight(args) {
   const sufficient = tightest.shortfallBytes === 0;
   const result = {
     ok: mode === 'forecast' || sufficient, project, mode, ...(stage ? { stage, remoteRequiredBytes: measured.remoteBytes } : {}),
+    ...(stage === 'transfer' ? { transferArchiveBytes } : {}),
     ...cleanup, requiredBytes: tightest.requiredBytes, availableBytes: tightest.availableBytes, capacityBefore, capacity, sufficient,
   };
   if (mode === 'forecast') return {
@@ -188,6 +191,11 @@ export async function storagePreflight(args) {
 }
 
 function verifyBackup(target, mode, bytes, input = fs.readFileSync(0, 'utf8')) {
+  if (mode === 'plan' && target === 'production') {
+    const forecast = verifyBackup(target,'forecast',bytes,input);
+    if (!forecast.sufficient) throw new Error('STORAGE_BACKUP_CAPACITY_INSUFFICIENT');
+    return forecast;
+  }
   const invalid = new Error('STORAGE_BACKUP_RECEIPT_INVALID');
   let receipt;
   try { receipt = JSON.parse(input); } catch { throw invalid; }

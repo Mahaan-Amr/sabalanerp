@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {execFileSync} from 'node:child_process';
@@ -40,7 +41,7 @@ function nativeImage(container) {
   return JSON.parse(inspect)[0];
 }
 
-function rewriteIngress(template) {
+function rewriteIngress(template,hostIngress) {
   let upstreams = 0;
   const bytes = template.replace(/proxy_pass\s+http:\/\/(?:frontend:3000\/?|backend:5000(?:\/[^;]*)?);/g,() => {
     upstreams++;
@@ -56,14 +57,21 @@ function rewriteIngress(template) {
   assert.equal(upstreams,7,'ERP_EDGE_ERP_ONLY_INGRESS_TEMPLATE_CHANGED');
   assert.ok(bytes.includes('location = /api/crm/follow-ups/attachments/stage') && bytes.includes('client_max_body_size 51m;')
     && bytes.includes('return 410') && bytes.includes('include /etc/nginx/maintenance-check.conf;'),'ERP_EDGE_PROTECTED_INGRESS_TEMPLATE_REQUIRED');
-  return bytes;
+  if (!hostIngress) return bytes;
+  // The host proxy already owns TCP. Apply the private listeners once, after
+  // rewriting the upstreams and restoring location-level WebSocket headers.
+  const rendered = bytes.replaceAll('listen 80;', 'listen 127.0.0.1:80;')
+    .replaceAll('listen 443 ssl;', 'listen unix:/run/sabalan-ingress/upstream.sock ssl;\n  set_real_ip_from unix:;\n  real_ip_header X-Real-IP;');
+  assert.equal(createHash('sha256').update(rendered).digest('hex'),
+    'ae1b27174a252ddf61472bb96154807db67035bfdd42c873e7765bb2df0d580a', 'ERP_EDGE_PRIVATE_INGRESS_CHANGED');
+  return rendered;
 }
 
 async function main() {
   const [mode,repository,envFile,qualificationFile,qualificationSha,backendId,frontendId,deploymentId] = process.argv.slice(2);
   assert.ok(['verify','prepare','publish'].includes(mode) && process.argv.length === (mode === 'publish' ? 10 : 9) && process.platform === 'linux' && process.getuid() === 0);
   assertProtectedLock(repository);
-  assertErpEdgeRecoveryHandoff(repository);
+  const enrollment = assertErpEdgeRecoveryHandoff(repository,mode,qualificationSha);
   const environment = readPinnedContent(envFile,undefined,{maximum:1024 ** 2}).toString();
   const value = key => {
     const entries = [...environment.matchAll(new RegExp('^'+key+'=([a-zA-Z0-9._/-]+)\\r?$','gm'))];
@@ -75,6 +83,7 @@ async function main() {
     verifyProtectedErpTarget(repository,envFile,protectedQaSelectorEnvironment(process.env));
     const sessionFile = path.resolve(repository,value('DEPLOYMENT_REPORT_DIR_HOST'),'active-deployment-session.json');
     await archiveDetachedErpEpoch(repository,sessionFile,{envFile});
+    if (enrollment) process.stdout.write(enrollment);
     return;
   }
   const domain = value('DOMAIN');
@@ -108,7 +117,15 @@ async function main() {
   const selectedTemplate = path.join(repository,'deploy/nginx/conf.d/erp-only.conf.template');
   const qualifiedTemplate = path.join(operationsRoot,'deploy/nginx/conf.d/erp-only.conf.template');
   assert.ok(fs.readFileSync(selectedTemplate).equals(fs.readFileSync(qualifiedTemplate)),'ERP_EDGE_PROTECTED_OPERATION_SOURCE_CHANGED');
-  save(path.join(root,'configuration','erp-edge.conf.template'),rewriteIngress(fs.readFileSync(qualifiedTemplate,'utf8')));
+  const hostIngress = Boolean(fs.lstatSync('/etc/sabalan-postgres/pin.json',{throwIfNoEntry:false}));
+  if (hostIngress) {
+    assert.equal(repository,'/opt/sabalanerp');
+    assert.equal(envFile,repository+'/deploy/.env.prod');
+    assert.equal(domain,'sabalanerp.com');
+    assert.equal(value('INQUIRY_DOMAIN'),'inquiry.sabalanerp.com');
+    assert.ok(fs.lstatSync('/run/sabalan-ingress/upstream.sock').isSocket());
+  }
+  save(path.join(root,'configuration','erp-edge.conf.template'),rewriteIngress(fs.readFileSync(qualifiedTemplate,'utf8'),hostIngress));
   save(path.join(root,'configuration','ingress.json'),JSON.stringify({domain,ingressAddress:decision.nginxAddress,listenAddress:decision.edgeAddress}));
   const exports = {DEPLOYMENT_ERP_EDGE_IMAGE:decision.edgeImage,DEPLOYMENT_ERP_EDGE_ADDRESS:decision.edgeAddress,
     DEPLOYMENT_ERP_EDGE_NGINX_ADDRESS:decision.nginxAddress,DEPLOYMENT_ERP_EDGE_SUBNET:decision.ingressSubnet,

@@ -4,6 +4,14 @@ set -eu
 umask 077
 [ "$(id -u)" = 0 ] && [ "$#" = 1 ] && [ "${#1}" = 40 ] || exit 64
 case "$1" in *[!0-9a-f]*) exit 64 ;; esac
+# Native ERP has a separate low-cost watch. Installing a fresh bundle
+# must not reactivate the unbudgeted automatic retirement timer.
+for marker in /etc/sabalan-postgres /run/sabalan-postgres /var/lib/sabalan-postgres /etc/sabalan-ingress /run/sabalan-ingress /etc/sabalan-runtime/native-recovery.json; do
+  if [ -e "$marker" ] || [ -L "$marker" ]; then
+    echo STORAGE_NATIVE_AUTOMATIC_RETIREMENT_NOT_ADMITTED >&2
+    exit 1
+  fi
+done
 bundle=/opt/sabalanerp-storage-$1
 for dir in /opt "$bundle" /usr/local/lib /etc/systemd/system; do
   [ -d "$dir" ] && [ "$(realpath -e "$dir")" = "$dir" ] || exit 1

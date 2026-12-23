@@ -16,6 +16,11 @@ spec.loader.exec_module(host)
 
 
 class ProductionRecovery(unittest.TestCase):
+    def test_native_observer_pins_the_exact_recovery_query(self):
+        pin = hashlib.sha256(host.SQL.encode()).hexdigest()
+        self.assertIn('"' + pin + '"', (root / 'native_postgres.py').read_text())
+        self.assertEqual(host.NATIVE_OBSERVER, root / 'native_postgres.py')
+
     def setUp(self):
         self.active = dict(format='sabalan-runtime-native/v1', phase='ACTIVE', role='standalone',
                            instanceId='a'*48, namespace='sabalan-rt-'+'a'*48,
@@ -156,9 +161,55 @@ class ProductionRecovery(unittest.TestCase):
                     self.assertEqual(db.execute(query).fetchone(), (0,))
                     db.rollback()
 
+    def test_rotation_keeps_old_arm_after_observer_upgrade(self):
+        pin = dict(release=dict(erpEdge=dict(head='1'*64)), fleet={'frontend': {}}, activeSha256='2'*64)
+        legacy = host.authority_file(root, pin)
+        pin['release']['erpEdge']['policySha256'] = '3'*64
+        self.assertNotEqual(host.authority_file(root, pin), legacy)
+
+    def test_api_grant(self):
+        digest = hashlib.sha256(b'erp_build_1').hexdigest()
+        service = 'backend-api-'+digest[:48]
+        row = dict(image='sha256:'+'1'*64,container='2'*64,slot=digest)
+        pin = dict(fleet={service:row,'backend':{}}, activeSha256='3'*64)
+        grants = host.api_grants(pin)
+        self.assertEqual(grants,[(Path('/var/lib/sabalan-blue-green/api-grants') / digest / ('3'*64+'.json'),
+            dict(format='sabalan-api-rebind/v1',service=service,container='2'*64,
+                 image='sha256:'+'1'*64,workerSha256='3'*64))])
+        row['slot'] = 'a'*64
+        with self.assertRaises(RuntimeError):
+            host.api_grants(pin)
+
+    def test_rotating_fleet(self):
+        edge = dict(operations='a'*40, format='sabalan-erp-edge-recovery/v2')
+        fleet = []
+        for i, role in enumerate(['backend','nginx','erp-release-edge','frontend-green','frontend-staging','frontend'],1):
+            networks = {'sabalanerp_app_network': {}}
+            files = host.NATIVE_COMPOSE
+            if role in ('nginx','erp-release-edge'):
+                base = '/var/lib/sabalan-blue-green/' + edge['operations'] + '/deploy/'
+                files += ',' + base + 'docker-compose.erp-blue-green-edge.yml,' + base + 'docker-compose.erp-native-edge.yml'
+                networks['sabalanerp_erp_edge_ingress'] = {}
+            labels = {'com.docker.compose.project': 'sabalanerp', 'com.docker.compose.service': role,
+                      'com.docker.compose.project.config_files': files}
+            if role.startswith('frontend'):
+                labels['io.sabalan.erp-preview.owner'] = 'b'*64
+                labels.pop('com.docker.compose.project.config_files')
+            fleet.append(dict(Id=str(i)*64, Image='sha256:'+str(i)*64, Config=dict(Labels=labels), Mounts=[],
+                HostConfig=dict(NetworkMode='sabalanerp_app_network', PortBindings={}, PublishAllPorts=False,
+                    Privileged=False, ReadonlyRootfs=True, Memory=768*1024**2),
+                NetworkSettings=dict(Ports={'80/tcp': None}, Networks=networks),
+                State=dict(Status='running', Health=dict(Status='healthy'))))
+        for size in (5,6):
+            self.assertEqual(len(host.identities(fleet[:size],False,native=True,edge=edge)),size)
+        fleet[-1]['HostConfig']['Privileged'] = True
+        with self.assertRaises(RuntimeError):
+            host.identities(fleet,False,native=True,edge=edge)
+
     def test_only_enrolled_private_fleet_can_arm_without_a_postgres_container(self):
-        files = ','.join('/opt/sabalanerp/docker-compose.' + variant + '.yml'
-                         for variant in ('prod', 'native-postgres', 'host-ingress'))
+        files = ('/opt/sabalanerp/docker-compose.prod.yml,'
+                 '/etc/sabalan-runtime/docker-compose.native-postgres.yml,'
+                 '/etc/sabalan-runtime/docker-compose.host-ingress.yml')
         fleet = [dict(Id=str(i)*64, Image='sha256:'+str(i)*64, Config=dict(Labels={
             'com.docker.compose.project': 'sabalanerp', 'com.docker.compose.service': service,
             'com.docker.compose.project.config_files': files}),

@@ -134,6 +134,30 @@ export function openPrivateExpansion({repository,servingCommit,candidateCommit,r
       return {migration,sqlSha256,applied:!applied,productionAdmission:false};
     });
   }
+  // A non-null destination is the durable completion marker. Lock each
+  // source row, recheck the marker and never skip a locked row as "done".
+  async function backfill() {
+    assert.ok(proposal.backfill && type==='TEXT','ERP_BACKFILL_NOT_REVIEWED');
+    assert.equal(await controller.verifyDualWrites?.({servingCommit,candidateCommit,reviewSha256,
+      deploymentId,releaseId,systemIdentifier,checkpointSha256}),true,'ERP_DUAL_WRITES_UNPROVEN');
+    return transaction('ONLINE_EXPANDING',async (tx,applied)=>{
+      assert.ok(applied,'ERP_EXPANSION_MISSING');
+      const rows=await tx.$queryRawUnsafe(`WITH pending AS (
+          SELECT id FROM ONLY public."${table}" WHERE "${column}" IS NULL
+          ORDER BY id LIMIT 200 FOR UPDATE
+        ), changed AS (
+          UPDATE ONLY public."${table}" AS r SET "${column}"=r.id::text
+          FROM pending WHERE r.id=pending.id AND r."${column}" IS NULL
+          RETURNING r.id::text AS source, r."${column}" AS value
+        )
+        SELECT pending.id::text AS source, changed.value FROM pending
+        LEFT JOIN changed ON changed.source=pending.id::text`);
+      assert.ok(rows.length<=200 && rows.every(row=>typeof row.value==='string' && row.value===row.source),
+        'ERP_BACKFILL_WRITE_UNPROVEN');
+      return {updated:rows.length,complete:rows.length===0};
+    });
+  }
+
   // The predecessor need not expose the new column. Compare its public view
   // separately from the entire stored row, including the candidate-only value.
   async function rollback({id,value,dataSha256,fileSha256,jobId}) {
@@ -174,5 +198,5 @@ export function openPrivateExpansion({repository,servingCommit,candidateCommit,r
     const receiptSha256=sha(checkpointCanonicalBytes({id,value,dataSha256,fileSha256,jobId}));
     return {...proposal.rollback,rowSha256:after,receiptSha256,productionAdmission:false};
   }
-  return {expand,rollback,candidateWorkers:proposal.candidateWorkers};
+  return {expand,rollback,...(proposal.backfill ? {backfill} : {}),candidateWorkers:proposal.candidateWorkers};
 }

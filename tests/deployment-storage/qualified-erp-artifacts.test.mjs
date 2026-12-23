@@ -51,7 +51,9 @@ test('a pinned external bundle refuses missing and changed archive or manifest f
   await fs.writeFile(file('frontend.tar'), Buffer.alloc(archive.length, 8));
   await assert.rejects(readQualifiedBundle(directory, pin), /QUALIFIED_ARCHIVE_CHANGED/);
   await fs.writeFile(file('frontend.tar'), archive);
-  assert.deepEqual((await readQualifiedBundle(directory, pin)).raw, manifest);
+  const verified = await readQualifiedBundle(directory, pin);
+  assert.deepEqual(verified.raw, manifest);
+  assert.deepEqual(verified.value, JSON.parse(manifest));
 
   const value = JSON.parse(manifest);
   const planPin = 'f'.repeat(64);

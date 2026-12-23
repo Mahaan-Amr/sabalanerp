@@ -46,11 +46,14 @@ done
 if [ -n "${SABALAN_DATABASE_TRANSPORT:-}" ] || [ -n "$(env_value SABALAN_DATABASE_TRANSPORT)" ]; then native=1; fi
 if [ "$native" = 1 ]; then
   [ "$compose_file" = docker-compose.prod.yml ] && [ "$topology" = erp-only ] || exit 1
-  [ "${DEPLOYMENT_STORAGE_STAGE:-maintenance}" = forecast ] || { echo STORAGE_NATIVE_MUTATION_NOT_ADMITTED >&2; exit 1; }
+  case "${DEPLOYMENT_STORAGE_STAGE:-maintenance}" in
+    forecast|private-frontend-transfer|private-erp-transfer|native-backup|native-build) ;;
+    *) echo STORAGE_NATIVE_MUTATION_NOT_ADMITTED >&2; exit 1 ;;
+  esac
   for transport in "${SABALAN_DATABASE_TRANSPORT:-}" "$(env_value SABALAN_DATABASE_TRANSPORT)"; do
     case "$transport" in ''|native-postgres-v1) ;; *) exit 1 ;; esac
   done
-  observation="$(python3 -IB "$operations_root/deploy/scripts/storage-native.py" "$repo_root" "$env_file")" || exit 1
+  observation="$(python3 -IB "$operations_root/deploy/scripts/storage-native.py" check "$repo_root" "$env_file")" || exit 1
   set -f
   set -- $observation
   set +f
@@ -93,6 +96,17 @@ mount_source="$(findmnt --noheadings --output SOURCE --target "$remote_root")"
 [ "$mount_source" = "$backup_user@$backup_host:/checkpoints" ] || { echo 'STORAGE_BACKUP_MOUNT_IDENTITY_MISMATCH' >&2; exit 1; }
 storage_stage="${DEPLOYMENT_STORAGE_STAGE:-maintenance}"
 case "$storage_stage" in
+  native-backup|native-build)
+    [ "$native" = 1 ] && [ "$topology" = erp-only ] || exit 1
+    [ "$storage_stage" != native-build ] || [ "$required_local" -gt 0 ] || exit 1
+    storage_stage=maintenance
+    storage_mode=plan
+    ;;
+  private-frontend-transfer|private-erp-transfer)
+    [ "$native" = 1 ] && [ "$topology" = erp-only ] || exit 1
+    storage_stage=transfer
+    storage_mode=plan
+    ;;
   maintenance|transfer) storage_mode=apply ;;
   retire) [ "$compose_file" = docker-compose.prod.yml ] && [ "$project" = sabalanerp ] || exit 1; storage_mode=apply ;;
   forecast) storage_mode=forecast ;;
@@ -166,7 +180,21 @@ elif [ "$storage_stage" = forecast ]; then
   # The actual next archive sizes are measured before its transfer. Until then
   # use the installed backend and frontend sizes for both archive and layers.
   forecast_bytes=0
-  for service in backend frontend; do
+  forecast_services='backend frontend'
+  # Only private staging of an exact UI-only descendant reuses the running
+  # backend. This is a forecast, never a transfer plan or release admission.
+  if [ -n "${SABALAN_PREVIEW_FRONTEND_COMMIT:-}" ]; then
+    [ "$native" = 1 ] && [ "$storage_mode" = forecast ] && [ "$topology" = erp-only ] || exit 1
+    serving_commit="$(git -C "$repo_root" --no-replace-objects rev-parse HEAD)"
+    for running in "$serving_backend" "$serving_frontend"; do
+      observed="$(docker inspect --format '{{index .Config.Labels "io.sabalan.performance.source-commit"}}' "$running")"
+      [ "$observed" = "$serving_commit" ] || exit 1
+    done
+    decision="$(node "$operations_root/deploy/scripts/erp-blue-green-candidate.mjs" "$repo_root" "$serving_commit" "$SABALAN_PREVIEW_FRONTEND_COMMIT")"
+    node -e 'if(JSON.parse(process.argv[1]).route!=="blue-green-qualification")process.exit(1)' "$decision"
+    forecast_services=frontend
+  fi
+  for service in $forecast_services; do
     if [ "$native" = 1 ]; then
       case "$service" in backend) running=$serving_backend ;; frontend) running=$serving_frontend ;; esac
     else
@@ -206,7 +234,7 @@ printf '%s\n' "$local_result"
 remote_measured="$(printf '%s\n' "$local_result" | node -e 'let s="";process.stdin.on("data",x=>s+=x);process.stdin.on("end",()=>{const n=JSON.parse(s).remoteRequiredBytes;if(!Number.isSafeInteger(n)||n<0)process.exit(1);console.log(n);});')"
 if [ "$remote_measured" -gt "$required_remote" ]; then required_remote="$remote_measured"; fi
 backup_command=preflight
-[ "$storage_stage" != forecast ] || backup_command=forecast
+[ "$storage_stage" != forecast ] && [ "$storage_mode" != plan ] || backup_command=forecast
 backup_result="$(backup_ssh "$backup_command $required_remote")"
 printf '%s\n' "$backup_result" | node "$operations_root/deploy/scripts/storage-preflight.mjs" \
   --verify-backup "${backup_target:-production}" "$storage_mode" "$required_remote"

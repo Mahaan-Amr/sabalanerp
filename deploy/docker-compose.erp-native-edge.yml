@@ -1,0 +1,22 @@
+# Last overlay, after the host ingress and ERP edge definitions.
+services:
+  nginx:
+    ports: !reset []
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        test "$$DOMAIN" = sabalanerp.com
+        test "$$INQUIRY_DOMAIN" = inquiry.sabalanerp.com
+        test "$$EXPECTED_TOPOLOGY" = erp-only
+        test -d /run/sabalan-ingress
+        template=/etc/nginx/conf.d/erp-edge.conf.template
+        echo 'ae1b27174a252ddf61472bb96154807db67035bfdd42c873e7765bb2df0d580a  /etc/nginx/conf.d/erp-edge.conf.template' | sha256sum -c -
+        sh /etc/nginx/private.sh /etc/nginx/conf.d/erp-only.conf.template > /tmp/private.template
+        sed 's@proxy_pass http://[^;]*;@proxy_pass http://erp-routing-ingress:3199;@' /tmp/private.template > /tmp/expected.template
+        cmp /tmp/expected.template "$$template"
+        envsubst '$$DOMAIN $$INQUIRY_DOMAIN' < "$$template" > /etc/nginx/conf.d/default.conf
+        nginx -t
+        socket=/run/sabalan-ingress/upstream.sock
+        if test -S "$$socket"; then unlink "$$socket"; fi
+        exec nginx -g 'daemon off;'

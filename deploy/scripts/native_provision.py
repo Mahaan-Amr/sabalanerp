@@ -51,7 +51,7 @@ def provision(host, journal, supervisor, pin, image, password):
         raise
 
 UNITS = Path("/etc/systemd/system")
-SCRIPT_SHA = "8df51ea970530e1313c9a2fefc7f90313006e8fa7f82c17516a4c57534b320bc"
+SCRIPT_SHA = "98bfd74257990b6820866546fc17a55824e5ac795e169168556b987b5dd450eb"
 
 
 def _parents():

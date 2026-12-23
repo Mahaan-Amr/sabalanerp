@@ -1323,6 +1323,15 @@ function completedReleasePrefix(files: CurrentFile[], applied: ReadonlySet<strin
   }
   const firstPending = files.findIndex(file => !applied.has(file.name));
   const completed = firstPending < 0 ? files.length : firstPending;
+  // A committed fraction of this schema-only epoch cannot be a legitimate retry.
+  const accounting = files.filter(file => accountingMigration(file.name));
+  if (accounting.length) {
+    const names = Object.keys(offlineAccountingRelease);
+    const start = files.findIndex(file => accountingMigration(file.name));
+    if (accounting.length !== names.length || !protectedReleaseEpochEnds.includes(start)
+      || !protectedReleaseEpochEnds.includes(start + names.length) || names.some((name, offset) => files[start + offset]?.name !== name)
+      || (completed > start && completed < start + names.length)) failure('PROTECTED_ACCOUNTING_PARTIAL_EPOCH');
+  }
   if (files.slice(completed).some(file => applied.has(file.name))) failure('PROTECTED_CURRENT_RELEASE_PARTIAL_HISTORY');
   return completed;
 }
@@ -1418,57 +1427,78 @@ export async function applyProtectedCurrentRelease(database: PrismaClient, input
     await verifyReleasePrefix(tx, files, completed, owner);
     await assertLease(tx, owner, false); assertBoundary();
   }, { maxWait: 1000, timeout: 30000 });
-  for (let index = completed; index < files.length; index++) {
+  const applyFile = async (tx: Prisma.TransactionClient, index: number) => {
     const file = files[index];
+    await assertLease(tx, owner, false); assertBoundary();
+    const existing = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM public._prisma_migrations
+      WHERE migration_name=${file.name} AND rolled_back_at IS NULL`;
+    if (existing.length) failure('PROTECTED_CURRENT_RELEASE_CONCURRENT_HISTORY');
+    const accountingRowsSha256 = accountingMigration(file.name) ? await accountingRows(tx, file.name, false) : undefined;
+    const beforeQuantity = quantityNames.has(file.name) ? await quantityProof(tx, file, true) : null;
+    const beforeDuty = file.name === dutyName ? await dutyProof(tx, false) : null;
+    if (file.name === waybillName) await sequenceProof(tx, false);
+    // PostgreSQL permits use of an added enum label only after its DDL has
+    // committed. Each pinned pickup pair uses the ordinary per-file commits.
+    if (file.name === pickupSourceName) await pickupSourceProof(tx, 'EXTERNAL');
+    if (file.name === personalPickupSourceName) await pickupSourceProof(tx, 'CUSTOMER_PICKUP');
+    const pickupDispatch = file.name === pickupDispatchName;
+    const personalPickupDispatch = file.name === personalPickupDispatchName;
+    const beforePickup = pickupDispatch || personalPickupDispatch ? await pickupDispatchRows(tx) : null;
+    const sepidarSeedSha256 = file.name === sepidarInvoiceName ? await sepidarSeedProof(tx, 'legacy') : undefined;
+    for (const statement of file.statements) { assertBoundary(); await tx.$executeRawUnsafe(statement); }
+    if (accountingRowsSha256 && accountingRowsSha256 !== await accountingRows(tx, file.name, true)) {
+      failure('PROTECTED_ACCOUNTING_ROWS_CHANGED');
+    }
+    if (sepidarSeedSha256 && await sepidarSeedProof(tx, 'invoices') !== sepidarSeedSha256) {
+      failure('PROTECTED_CURRENT_RELEASE_SEPIDAR_BACKFILL_CHANGED');
+    }
+    if (beforeQuantity && beforeQuantity !== await quantityProof(tx, file, false)) failure('PROTECTED_CURRENT_RELEASE_QUANTITY_CHANGED');
+    if (beforeDuty !== null && beforeDuty !== await dutyProof(tx, true)) failure('PROTECTED_CURRENT_RELEASE_DUTY_ROWS_CHANGED');
+    if (beforePickup !== null) {
+      if (beforePickup !== await pickupDispatchRows(tx)) failure('PROTECTED_CURRENT_RELEASE_PICKUP_ROWS_CHANGED');
+      if (pickupDispatch) await assertPickupDispatchSchema(tx);
+    }
+    const sequenceProofSha256 = file.name === waybillName ? await sequenceProof(tx, true) : null;
+    const catalogSha256 = logicalCatalogHash(await catalogProjection(tx, currentCatalogScope(files, index)));
+    const catalogDatabase = await catalogDatabaseIdentity(tx);
+    await assertLease(tx, owner, false); assertBoundary();
+    const receipt = JSON.stringify({ format: LOGICAL_CATALOG_RECEIPT, sqlSha256: file.sha256,
+      releaseSetSha256: releaseSetSha256(files, index), order: index, catalogSha256, catalogDatabase,
+      deploymentId: owner.deploymentId, releaseId: owner.releaseId,
+      quantityProofSha256: beforeQuantity, dutyRows: beforeDuty, sequenceProofSha256,
+      ...(pickupDispatch && { pickupDispatchRows: beforePickup }),
+      ...(personalPickupDispatch && { personalPickupDispatchRows: beforePickup }), sepidarSeedSha256, accountingRowsSha256 });
+    await tx.$executeRaw`INSERT INTO public._prisma_migrations (id,checksum,finished_at,migration_name,logs,started_at,applied_steps_count)
+      VALUES (${randomUUID()},${file.sha256},clock_timestamp(),${file.name},${receipt},clock_timestamp(),1)`;
+    assertBoundary();
+  };
+
+  // Older migrations need individual commits (including enum additions).
+  // This reviewed accounting group has no outside-transaction statements.
+  // Keep the advisory lock through the last receipt, including all ACL changes.
+  for (let start = completed; start < files.length;) {
+    const accounting = accountingMigration(files[start].name);
+    const end = start + (accounting ? Object.keys(offlineAccountingRelease).length : 1);
     assertBoundary();
     await database.$transaction(async tx => {
       await tx.$queryRaw`SELECT set_config('lock_timeout','1000ms',true), set_config('statement_timeout','90000ms',true),
         set_config('search_path','public',true)`;
       const [lock] = await tx.$queryRaw<Array<{ owned: boolean }>>`SELECT pg_try_advisory_xact_lock(741936426::bigint) AS owned`;
       if (!lock?.owned) failure('PROTECTED_CURRENT_RELEASE_ALREADY_RUNNING');
-      await assertLease(tx, owner, false); assertBoundary();
-      const existing = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM public._prisma_migrations
-        WHERE migration_name=${file.name} AND rolled_back_at IS NULL`;
-      if (existing.length) failure('PROTECTED_CURRENT_RELEASE_CONCURRENT_HISTORY');
-      const accountingRowsSha256 = accountingMigration(file.name) ? await accountingRows(tx, file.name, false) : undefined;
-      const beforeQuantity = quantityNames.has(file.name) ? await quantityProof(tx, file, true) : null;
-      const beforeDuty = file.name === dutyName ? await dutyProof(tx, false) : null;
-      if (file.name === waybillName) await sequenceProof(tx, false);
-      // PostgreSQL permits use of an added enum label only after its DDL has
-      // committed. Each pinned pickup pair uses the ordinary per-file commits.
-      if (file.name === pickupSourceName) await pickupSourceProof(tx, 'EXTERNAL');
-      if (file.name === personalPickupSourceName) await pickupSourceProof(tx, 'CUSTOMER_PICKUP');
-      const pickupDispatch = file.name === pickupDispatchName;
-      const personalPickupDispatch = file.name === personalPickupDispatchName;
-      const beforePickup = pickupDispatch || personalPickupDispatch ? await pickupDispatchRows(tx) : null;
-      const sepidarSeedSha256 = file.name === sepidarInvoiceName ? await sepidarSeedProof(tx, 'legacy') : undefined;
-      for (const statement of file.statements) { assertBoundary(); await tx.$executeRawUnsafe(statement); }
-      if (accountingRowsSha256 && accountingRowsSha256 !== await accountingRows(tx, file.name, true)) {
-        failure('PROTECTED_ACCOUNTING_ROWS_CHANGED');
+      if (accounting) {
+        await assertLease(tx, owner, false); assertBoundary();
+        await tx.$executeRaw`LOCK TABLE public.sales_dispatch_invoices, public.accounting_commercial_customer_invoices,
+          public.shipment_quantity_evidence IN SHARE ROW EXCLUSIVE MODE`;
+        await verifyReleasePrefix(tx, files, start, owner);
       }
-      if (sepidarSeedSha256 && await sepidarSeedProof(tx, 'invoices') !== sepidarSeedSha256) {
-        failure('PROTECTED_CURRENT_RELEASE_SEPIDAR_BACKFILL_CHANGED');
+      for (let index = start; index < end; index++) await applyFile(tx, index);
+      if (accounting) {
+        await verifyReleasePrefix(tx, files, end, owner);
+        // Keep the verified owner row stable until the atomic commit.
+        await assertLease(tx, owner); assertBoundary();
       }
-      if (beforeQuantity && beforeQuantity !== await quantityProof(tx, file, false)) failure('PROTECTED_CURRENT_RELEASE_QUANTITY_CHANGED');
-      if (beforeDuty !== null && beforeDuty !== await dutyProof(tx, true)) failure('PROTECTED_CURRENT_RELEASE_DUTY_ROWS_CHANGED');
-      if (beforePickup !== null) {
-        if (beforePickup !== await pickupDispatchRows(tx)) failure('PROTECTED_CURRENT_RELEASE_PICKUP_ROWS_CHANGED');
-        if (pickupDispatch) await assertPickupDispatchSchema(tx);
-      }
-      const sequenceProofSha256 = file.name === waybillName ? await sequenceProof(tx, true) : null;
-      const catalogSha256 = logicalCatalogHash(await catalogProjection(tx, currentCatalogScope(files, index)));
-      const catalogDatabase = await catalogDatabaseIdentity(tx);
-      await assertLease(tx, owner, false); assertBoundary();
-      const receipt = JSON.stringify({ format: LOGICAL_CATALOG_RECEIPT, sqlSha256: file.sha256,
-        releaseSetSha256: releaseSetSha256(files, index), order: index, catalogSha256, catalogDatabase,
-        deploymentId: owner.deploymentId, releaseId: owner.releaseId,
-        quantityProofSha256: beforeQuantity, dutyRows: beforeDuty, sequenceProofSha256,
-        ...(pickupDispatch && { pickupDispatchRows: beforePickup }),
-        ...(personalPickupDispatch && { personalPickupDispatchRows: beforePickup }), sepidarSeedSha256, accountingRowsSha256 });
-      await tx.$executeRaw`INSERT INTO public._prisma_migrations (id,checksum,finished_at,migration_name,logs,started_at,applied_steps_count)
-        VALUES (${randomUUID()},${file.sha256},clock_timestamp(),${file.name},${receipt},clock_timestamp(),1)`;
-      assertBoundary();
     }, { maxWait: 1000, timeout: 180000 });
+    start = end;
   }
   return { appliedCount: files.length - completed, totalCount: files.length };
 }

@@ -53,9 +53,7 @@ async function main() {
     && process.env.DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY === 'erp-only'
     && process.env.DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY === 'erp-only'
     && migrations.hasPendingAccountingMigration(files, applied)) {
-    const source = await migrations.inspectAccountingSource(prisma, files);
-    console.log(JSON.stringify({ protectedMigrationPlanVerified: true, pending: source.pending,
-      historySha256: source.historySha256, releaseSetSha256: source.releaseSetSha256, releaseAdmission: false }));
+    console.log(JSON.stringify(await migrations.verifyNativeAccountingPlan(prisma, files)));
     return;
   }
   const { planProtectedCurrentRelease, applyProtectedCurrentRelease,

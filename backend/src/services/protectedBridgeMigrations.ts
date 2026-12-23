@@ -1514,6 +1514,12 @@ async function verifyAccountingCommit(tx: Prisma.TransactionClient, files: Curre
 
 /** Collect the actual source-state evidence without admitting any migration.
  * The controller must re-read after drain. No DDL or lease is available here. */
+export async function verifyNativeAccountingPlan(database: PrismaClient, files: ReadonlyMap<string, Buffer>) {
+  const source = await inspectAccountingSource(database, files);
+  return { protectedMigrationPlanVerified: true, pending: source.pending,
+    historySha256: source.historySha256, releaseSetSha256: source.releaseSetSha256, releaseAdmission: false };
+}
+
 export async function inspectAccountingSource(database: PrismaClient, files: ReadonlyMap<string, Buffer>) {
   return database.$transaction(async tx => {
     await tx.$executeRaw`SET TRANSACTION READ ONLY`;

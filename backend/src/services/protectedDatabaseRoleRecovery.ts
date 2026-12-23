@@ -750,6 +750,43 @@ export function verifyPromotedProtectedDatabaseRoles(databaseUrl: string, roles:
   });
 }
 
+/** The source remains fenced until the original native advisory owner has
+ * observed this exact staged database and acknowledged the durable journal. */
+async function nativeExchangeOwner(catalog: ProtectedCatalogRestore, staged: string, safety: string) {
+  const operation = catalog.source.deploymentId;
+  if (!/^deploy-[0-9]{8}T[0-9]{6}Z-[a-f0-9]{16}-release$/.test(operation)
+    || operation !== process.env.DEPLOYMENT_ID || process.env.BACKEND_RUNTIME_ROLE !== 'control') {
+    return fail('Native rollback operation mismatch.');
+  }
+  const directory = process.env.RECOVERY_COORDINATION_DIR || '/app/recovery-coordination';
+  const file = path.join(directory, 'pending-restore.json');
+  const raw = await fs.readFile(file);
+  const journal = JSON.parse(raw.toString('utf8'));
+  if (!isDeepStrictEqual(journal.protectedCatalogRestore, catalog)
+    || journal.stagedDatabase !== staged || journal.safetyDatabase !== safety
+    || journal.phase !== 'FILES_PROMOTED' || journal.operationId !== catalog.operationId
+    || journal.checksum !== catalog.checkpointSha256) return fail('Native rollback journal mismatch.');
+  const ack = path.join(directory, `native-rollback-${operation}-ready.json`);
+  for (let attempt = 0; attempt < 120; attempt++) {
+    const stat = await fs.lstat(ack).catch(error => {
+      if (error.code !== 'ENOENT') throw error;
+      return null;
+    });
+    if (!stat) { await new Promise(resolve => setTimeout(resolve, 250)); continue; }
+    if (!stat.isFile() || stat.nlink !== 1 || stat.uid !== 0 || (stat.mode & 0o777) !== 0o400
+      || stat.size > 4096 || await fs.realpath(ack) !== ack) return fail('Invalid native rollback owner file.');
+    const data = JSON.parse(await fs.readFile(ack, 'utf8'));
+    if (!Number.isSafeInteger(data.holder) || data.holder <= 1 || typeof data.birth !== 'string'
+      || !/^\d+\.\d{6}$/.test(data.birth) || data.operation !== operation
+      || data.checksum !== catalog.checkpointSha256 || !isDeepStrictEqual(data.before, catalog.source.database)
+      || !isDeepStrictEqual(data.after, catalog.database)
+      || data.journalSha256 !== createHash('sha256').update(raw).digest('hex')
+      || !(await fs.readFile(file)).equals(raw)) return fail('Native rollback owner binding changed.');
+    return { pid: data.holder as number, birth: data.birth as string, operation };
+  }
+  return fail('Native rollback advisory owner did not acknowledge the exchange.');
+}
+
 /** Switch both database names and connection limits in one PostgreSQL transaction. */
 export async function promoteProtectedDatabaseStage(databaseUrl: string, staged: string, safety: string,
   catalog?: ProtectedCatalogRestore) {
@@ -759,6 +796,9 @@ export async function promoteProtectedDatabaseStage(databaseUrl: string, staged:
     || !current || current === 'postgres' || [staged, safety].includes(current)) {
     return fail('Protected database promotion requires the designated stage and safety databases.');
   }
+  const advisory = catalog?.source.accountingRowsSha256 && !process.env.SYSTEM_RECOVERY_OPERATION_ID
+    && process.env.SABALAN_DATABASE_TRANSPORT === 'native-postgres-v1'
+    ? await nativeExchangeOwner(catalog, staged, safety) : undefined;
   configured.pathname = '/postgres';
   await withTransaction(configured.toString(), 'READ WRITE', async client => {
     const { rows: [ownership] } = await client.query(`
@@ -788,6 +828,17 @@ export async function promoteProtectedDatabaseStage(databaseUrl: string, staged:
       `, [original.systemIdentifier, promoted ? safety : current, original.oid, promoted ? 0 : -1,
         promoted ? current : staged, restored.oid, promoted ? -1 : 0, promoted ? staged : safety]);
       if (pair?.valid !== true) fail('Protected catalog database identity changed during promotion.');
+      if (advisory) {
+        const { rows: [lock] } = await client.query(`
+          SELECT EXISTS (SELECT FROM pg_stat_activity a JOIN pg_locks l USING (pid)
+            WHERE a.pid=$1 AND extract(epoch FROM a.backend_start)=$2::numeric
+              AND a.application_name=$3 AND a.datname='postgres' AND a.usename=current_user
+              AND a.client_addr IS NULL AND l.database=a.datid AND l.locktype='advisory'
+              AND l.granted AND l.mode='ExclusiveLock' AND l.classid=0
+              AND l.objid=741936425 AND l.objsubid=1) AS held
+        `, [advisory.pid, advisory.birth, 'sabalan-lock-' + advisory.operation]);
+        if (lock?.held !== true) fail('Native rollback lost its original advisory holder.');
+      }
     };
     await verifyPair(false);
     const liveName = quoteIdentifier(current);

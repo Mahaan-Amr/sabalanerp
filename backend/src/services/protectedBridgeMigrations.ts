@@ -1363,6 +1363,44 @@ async function verifyReleasePrefix(tx: Prisma.TransactionClient, files: CurrentF
   }
 }
 
+// Use the same predecessor checks for the snapshot and the locked write boundary.
+async function assertAccountingPredecessor(tx: Prisma.TransactionClient) {
+  const [state] = await tx.$queryRaw<{ clean: boolean }[]>`SELECT
+    EXISTS (SELECT FROM pg_catalog.pg_index
+      WHERE indexrelid=to_regclass('public.sales_dispatch_invoices_active_loading')
+        AND indrelid='public.sales_dispatch_invoices'::regclass AND indisvalid AND indisready AND indisunique) AND
+    NOT EXISTS (SELECT FROM public.sales_dispatch_invoices WHERE "voidedAt" IS NULL
+      GROUP BY "loadingId" HAVING count(*) > 1) AND
+    EXISTS (SELECT FROM pg_catalog.pg_constraint WHERE conrelid='public.shipment_quantity_evidence'::regclass
+      AND conname='shipment_quantity_excess_return_links_check' AND contype='c' AND convalidated) AND
+    NOT EXISTS (SELECT FROM public.shipment_quantity_evidence WHERE (
+        "kind"::text <> 'EXCESS_RETURN_FINALIZED'
+        OR (
+          ("sourceKind" = 'SALES_CONTRACT' OR
+            ("sourceKind" = 'PARTNER_CASE' AND coalesce(length(trim("metadata"->>'projectReturnDraftId')), 0) > 0
+             AND coalesce("metadata"->>'disposition', '') IN ('FINAL', 'REDELIVERY')))
+          AND "sourceType" = 'STONE_EXCESS_RETURN_ALLOCATION'
+          AND "sourceVersion" = 1
+          AND length(trim("sourceId")) > 0
+          AND "dispatchEvidenceId" IS NOT NULL
+          AND "guardReturnMovementId" IS NULL
+          AND "returnEvidenceId" IS NULL
+          AND "quantity" > 0
+          AND "effectiveAt" <= "recordedAt"
+          AND coalesce(length(trim("metadata"->>'returnCaseId')), 0) > 0
+          AND coalesce(length(trim("metadata"->>'actorId')), 0) > 0
+        )
+      ) IS FALSE) AND
+    to_regclass('public.accounting_customer_advance_movements') IS NULL AND
+    to_regclass('public.project_return_postings') IS NULL AND
+    to_regclass('public.project_return_credit_reversals') IS NULL AND
+    NOT EXISTS (SELECT FROM pg_catalog.pg_attribute WHERE NOT attisdropped AND
+      ((attrelid='public.sales_dispatch_invoices'::regclass AND attname IN ('queueTurnId','splitFromId'))
+        OR (attrelid='public.accounting_commercial_customer_invoices'::regclass AND attname='dispatchInvoiceId')))
+    AS clean`;
+  if (!state?.clean) failure('PROTECTED_ACCOUNTING_PREDECESSOR_UNPROVEN');
+}
+
 /** Collect the actual source-state evidence without admitting any migration.
  * The controller must re-read after drain. No DDL or lease is available here. */
 export async function inspectAccountingSource(database: PrismaClient, files: ReadonlyMap<string, Buffer>) {
@@ -1387,15 +1425,7 @@ export async function inspectAccountingSource(database: PrismaClient, files: Rea
     const prefix = release.slice(0, protectedCurrentReleaseNames.length);
     if (completedReleasePrefix(prefix, applied) !== prefix.length) failure('PROTECTED_ACCOUNTING_PREDECESSOR_UNPROVEN');
     await verifyReleasePrefix(tx, prefix, prefix.length, null);
-    const [state] = await tx.$queryRaw<{ clean: boolean }[]>`SELECT
-      to_regclass('public.accounting_customer_advance_movements') IS NULL AND
-      to_regclass('public.project_return_postings') IS NULL AND
-      to_regclass('public.project_return_credit_reversals') IS NULL AND
-      NOT EXISTS (SELECT FROM pg_catalog.pg_attribute WHERE NOT attisdropped AND
-        ((attrelid='public.sales_dispatch_invoices'::regclass AND attname IN ('queueTurnId','splitFromId'))
-          OR (attrelid='public.accounting_commercial_customer_invoices'::regclass AND attname='dispatchInvoiceId')))
-      AS clean`;
-    if (!state?.clean) failure('PROTECTED_ACCOUNTING_PREDECESSOR_UNPROVEN');
+    await assertAccountingPredecessor(tx);
     const proofs: Record<string, string> = {};
     for (const name of [dispatchTripName, dispatchSettlementName, projectReturnDeliveryName]) {
       proofs[name] = await accountingRows(tx, name, false);
@@ -1490,6 +1520,7 @@ export async function applyProtectedCurrentRelease(database: PrismaClient, input
         await tx.$executeRaw`LOCK TABLE public.sales_dispatch_invoices, public.accounting_commercial_customer_invoices,
           public.shipment_quantity_evidence IN SHARE ROW EXCLUSIVE MODE`;
         await verifyReleasePrefix(tx, files, start, owner);
+        await assertAccountingPredecessor(tx);
       }
       for (let index = start; index < end; index++) await applyFile(tx, index);
       if (accounting) {

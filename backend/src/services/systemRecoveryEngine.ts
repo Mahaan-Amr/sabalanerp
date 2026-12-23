@@ -1448,7 +1448,11 @@ export const stageAndPromoteRecovery = async (input: {
       `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname IN ('${current.replace(/'/g, "''")}', '${staged.replace(/'/g, "''")}') AND pid <> pg_backend_pid()`,
     );
     if (protectedRoles || dormantRoles || applicationStage) {
-      await promoteProtectedDatabaseStage(process.env.DATABASE_URL || '', stagedDatabase, safetyDatabase);
+      if (catalogSource && input.protectedCatalogRollback && !journal.protectedCatalogRestore) {
+        throw new Error('Protected catalog rollback stage identity is missing.');
+      }
+      await promoteProtectedDatabaseStage(process.env.DATABASE_URL || '', stagedDatabase, safetyDatabase,
+        journal.protectedCatalogRestore);
     } else {
       await psql(process.env.DATABASE_URL || '', 'postgres', `ALTER DATABASE "${current}" RENAME TO "${safety}"`);
       try {

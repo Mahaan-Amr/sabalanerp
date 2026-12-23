@@ -72,6 +72,48 @@ const main = async () => {
     } });
   }
   setRecoveryRuntimeState('MAINTENANCE', metadata.deploymentId, 'Automatic deployment rollback is in progress.');
+  const nativeCatalogRollback = process.env.SABALAN_DATABASE_TRANSPORT === 'native-postgres-v1'
+    && !process.env.SYSTEM_RECOVERY_OPERATION_ID && rawMetadata.accountingRowsSha256 !== undefined;
+  if (nativeCatalogRollback && (!protectedDatabaseRoles || !metadata.sourceDatabase
+    || !/^[a-f0-9]{64}$/.test(rawMetadata.accountingRowsSha256))) {
+    throw new Error('NATIVE_ACCOUNTING_ROLLBACK_SCOPE_UNPROVEN');
+  }
+  const transferRollbackLease = async (stage: import('@prisma/client').PrismaClient) => {
+    if (!protectedDatabaseRoles) throw new Error('NATIVE_ACCOUNTING_ROLE_BOUNDARY_REQUIRED');
+    await protectedDatabaseRoles.assertBoundary();
+    const operation = await prisma.deploymentOperation.findUnique({ where: { id: metadata.deploymentId } });
+    if (!operation || operation.activeKey !== 'production' || operation.phase !== 'ROLLBACK_STARTED'
+      || operation.completedAt || operation.leaseToken !== process.env.DEPLOYMENT_LEASE_TOKEN
+      || operation.releaseId !== rawMetadata.releaseId || operation.targetCommit !== rawMetadata.targetCommit
+      || !operation.checkpointJson || typeof operation.checkpointJson !== 'object'
+      || Array.isArray(operation.checkpointJson)
+      || operation.checkpointJson.checksum !== metadata.checksum
+      || operation.checkpointJson.accountingRowsSha256 !== rawMetadata.accountingRowsSha256
+      || operation.checkpointJson.localVerified !== true || operation.checkpointJson.remoteVerified !== true
+      || operation.checkpointJson.restoreVerified !== true || operation.checkpointJson.manifestReadable !== true) {
+      throw new Error('NATIVE_ACCOUNTING_ROLLBACK_LEASE_CHANGED');
+    }
+    // The dump contains this same operation at SERVICES_DRAINED. Preserve its
+    // identity and token. Never acquire a new lease or clear a competing owner.
+    await stage.$transaction(async tx => {
+      const [scope] = await tx.$queryRaw<{ valid: boolean }[]>`
+        SELECT current_database() ~ '^sabalan_restore_[a-f0-9]{12}$'
+          AND (pg_control_system()).system_identifier::text = ${metadata.sourceDatabase!.systemIdentifier}
+          AND EXISTS (SELECT FROM pg_database WHERE datname=current_database() AND datconnlimit=0
+            AND oid::text <> ${metadata.sourceDatabase!.oid})
+          AND ${operation.leaseExpiresAt}::timestamp > clock_timestamp() AT TIME ZONE 'UTC' + interval '30 seconds' AS valid`;
+      if (!scope?.valid) throw new Error('NATIVE_ACCOUNTING_ROLLBACK_STAGE_UNPROVEN');
+      const changed = await tx.deploymentOperation.updateMany({
+        where: { id: operation.id, activeKey: 'production', phase: 'SERVICES_DRAINED', completedAt: null,
+          owner: operation.owner, releaseId: operation.releaseId, targetCommit: operation.targetCommit,
+          leaseToken: operation.leaseToken, startedAt: operation.startedAt },
+        data: { phase: operation.phase, leaseExpiresAt: operation.leaseExpiresAt, heartbeatAt: operation.heartbeatAt,
+          checkpointJson: operation.checkpointJson as Prisma.InputJsonObject, reportJson: operation.reportJson ?? Prisma.DbNull },
+      });
+      if (changed.count !== 1) throw new Error('NATIVE_ACCOUNTING_ROLLBACK_SOURCE_CHANGED');
+    });
+    await protectedDatabaseRoles.assertBoundary();
+  };
   const result = await stageAndPromoteRecovery({
     operationId: `rollback-${metadata.deploymentId}`,
     sourcePath: metadata.localPath,
@@ -102,7 +144,7 @@ const main = async () => {
           id: metadata.deploymentId, phase: 'ROLLBACK_STARTED', checksum: metadata.checksum });
       },
     },
-    prepareProtectedStage: process.env.SYSTEM_RECOVERY_OPERATION_ID ? async stage => {
+    prepareProtectedStage: nativeCatalogRollback ? transferRollbackLease : process.env.SYSTEM_RECOVERY_OPERATION_ID ? async stage => {
       await protectedDatabaseRoles?.assertBoundary();
       const operation = await prisma.deploymentOperation.findUnique({ where: { id: metadata.deploymentId } });
       if (!operation || operation.activeKey !== 'production' || operation.phase !== 'ROLLBACK_STARTED'

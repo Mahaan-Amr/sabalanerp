@@ -1,3 +1,4 @@
+import type { ProtectedCatalogRestore } from './protectedCatalogPortability';
 import fs from 'node:fs/promises';
 import { createHash, createHmac, pbkdf2Sync, randomBytes, timingSafeEqual } from 'node:crypto';
 import path from 'node:path';
@@ -750,7 +751,8 @@ export function verifyPromotedProtectedDatabaseRoles(databaseUrl: string, roles:
 }
 
 /** Switch both database names and connection limits in one PostgreSQL transaction. */
-export async function promoteProtectedDatabaseStage(databaseUrl: string, staged: string, safety: string) {
+export async function promoteProtectedDatabaseStage(databaseUrl: string, staged: string, safety: string,
+  catalog?: ProtectedCatalogRestore) {
   const configured = new URL(databaseUrl);
   const current = decodeURIComponent(configured.pathname.slice(1));
   if (!/^sabalan_restore_[a-f0-9]{12}$/.test(staged) || !/^sabalan_safety_[a-f0-9]{12}$/.test(safety)
@@ -765,6 +767,29 @@ export async function promoteProtectedDatabaseStage(databaseUrl: string, staged:
       AND (d.datname = $1 OR (d.datname = $2 AND d.datconnlimit = 0))
     `, [current, staged]);
     if (!ownership.admitted) fail('The protected owner or private staged database changed before promotion.');
+    // A verified stage is an object identity, not just a reusable name.
+    // Recheck both objects after ALTER, before committing either rename.
+    const verifyPair = async (promoted: boolean) => {
+      if (!catalog) return;
+      const original = catalog.source.database, restored = catalog.database;
+      if (original.name !== current || restored.name !== current || original.oid === restored.oid
+        || original.systemIdentifier !== restored.systemIdentifier) {
+        fail('The catalog rollback does not identify this source and stage.');
+      }
+      const { rows: [pair] } = await client.query(`
+        SELECT (pg_control_system()).system_identifier::text = $1 AND NOT pg_is_in_recovery()
+          AND EXISTS (SELECT FROM pg_database WHERE datname = $2 AND oid::text = $3
+            AND datdba = (SELECT oid FROM pg_roles WHERE rolname = session_user)
+            AND datconnlimit = $4 AND datallowconn AND NOT datistemplate)
+          AND EXISTS (SELECT FROM pg_database WHERE datname = $5 AND oid::text = $6
+            AND datdba = (SELECT oid FROM pg_roles WHERE rolname = session_user)
+            AND datconnlimit = $7 AND datallowconn AND NOT datistemplate)
+          AND NOT EXISTS (SELECT FROM pg_database WHERE datname = $8) AS valid
+      `, [original.systemIdentifier, promoted ? safety : current, original.oid, promoted ? 0 : -1,
+        promoted ? current : staged, restored.oid, promoted ? -1 : 0, promoted ? staged : safety]);
+      if (pair?.valid !== true) fail('Protected catalog database identity changed during promotion.');
+    };
+    await verifyPair(false);
     const liveName = quoteIdentifier(current);
     const stagedName = quoteIdentifier(staged);
     const safetyName = quoteIdentifier(safety);
@@ -774,6 +799,7 @@ export async function promoteProtectedDatabaseStage(databaseUrl: string, staged:
       ALTER DATABASE ${stagedName} RENAME TO ${liveName};
       ALTER DATABASE ${liveName} CONNECTION LIMIT -1
     `);
+    await verifyPair(true);
   });
 }
 

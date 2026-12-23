@@ -22,7 +22,7 @@ test('a command cannot issue a single invoice across two trips even when both ar
     parts: [{ candidateId: 'first', revisionId: 'ra', state: 'PENDING' },
       { candidateId: 'repeat', revisionId: 'rb', state: 'COMPLETE' }],
     issueWaybill: async id => { calls.push(id); }, issueInvoice: async () => { calls.push('invoice'); },
-  }), /سفر/);
+  }), /به‌روزرسانی.*سفر.*انتخاب/);
   assert.deepEqual(calls, []);
 });
 

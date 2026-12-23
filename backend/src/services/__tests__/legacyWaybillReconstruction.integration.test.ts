@@ -15,7 +15,7 @@ import { classifyLoadingDocumentPart, issueLoadingDocuments } from '../loadingDo
 import { DispatchConfirmationService } from '../dispatchConfirmation';
 import { ProtectedTemplateVault } from '../biometricTemplateVault';
 import { DeterministicBiometricSimulator } from '../biometricSimulator';
-import { PhysicalGateExitService } from '../physicalGateExit';
+import { PhysicalGateExitConflictError, PhysicalGateExitService } from '../physicalGateExit';
 import { closeGuardQueueTurnWithoutLoading, listGuardQueueAdmissionOptions, releaseGuardQueueReservation, reserveGuardQueueTurn, voidGuardQueueTurn } from '../guardDriverQueue';
 import { getDispatchCaseTimeline, listDispatchCases } from '../dispatchCaseTimeline';
 import { readShipmentQuantityProjection } from '../shipmentQuantityProjectionStore';
@@ -264,6 +264,7 @@ async function run(cancellationDocuments: CancellationDocuments) {
     assert.equal((await invoices.list(recoveryContext, secondLoadingId)).recovery?.waybillId, cancelledWaybill.id);
     await assert.rejects(() => recoverLegacyLoadingWaybill(db, { ...recoveryInput, actorId: fixture.actorId }), LoadingCancellationAccountingAccessError);
     await assert.rejects(() => recoverLegacyLoadingWaybill(db, { ...recoveryInput, waybillId: originalWaybill.id }), /صدور مجدد مجاز نیست/);
+    await assert.rejects(() => recoverLegacyLoadingWaybill(db, { ...recoveryInput, queueTurnId: 'stale-trip' }), /صدور مجدد مجاز نیست/);
     const attempts = await Promise.allSettled([
       recoverLegacyLoadingWaybill(db, recoveryInput),
       recoverLegacyLoadingWaybill(db, recoveryInput),
@@ -315,11 +316,15 @@ async function run(cancellationDocuments: CancellationDocuments) {
     const gate = new PhysicalGateExitService(db);
     const exitInput = { authorizationId: confirmation.authorization.id, actorId: guard.id, effectiveAuthority: guardAuthority,
       idempotencyKey: `isolated-exit-${database.runId}`, correlationId: `isolated-exit-${database.runId}` };
-    await assert.rejects(() => gate.recordExit(exitInput), /فاکتور کل بارگیری معتبر نیست/);
+    await assert.rejects(() => gate.recordExit(exitInput), (error: unknown) =>
+      error instanceof PhysicalGateExitConflictError &&
+      error.message === 'خروج مجاز نیست؛ فاکتور سفر معتبر نیست و به اصلاح حسابداری نیاز دارد.');
     const authorizationBeforeRepair = await db.dispatchExitAuthorization.findUniqueOrThrow({ where: { id: exitInput.authorizationId } });
     assert.equal(authorizationBeforeRepair.status, 'ACTIVE');
     await invoices.void(recoveryContext, secondLoadingId, recoveredInvoice.id, 'ارجاع فاکتور به بارنامه جایگزین', true);
-    await assert.rejects(() => gate.recordExit(exitInput), /فاکتور فروش کل بارگیری هنوز صادر نشده است/);
+    await assert.rejects(() => gate.recordExit(exitInput), (error: unknown) =>
+      error instanceof PhysicalGateExitConflictError &&
+      error.message === 'خروج مجاز نیست؛ فاکتور فروش سفر هنوز صادر نشده است.');
     const repairedPart = classifyLoadingDocumentPart(await loadSecond(), false, true);
     assert.equal(repairedPart.state, 'COMPLETE');
     await issueSecond(repairedPart, recoveredInvoice.id);

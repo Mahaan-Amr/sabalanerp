@@ -466,10 +466,8 @@ const issueDispatchDocumentsHandler = (sellerDelegation: boolean) => async (req:
       queueTurnId ? [queueTurnId, recovery?.waybillId, recovery?.invoiceId, recovery?.reason.trim()]
         : recovery ? [recovery.waybillId, recovery.invoiceId, recovery.reason.trim()] : null,
     )).digest('hex') } : undefined;
-    if (command) {
-      const invoice = await invoices.loadingIssueReceipt(context, loadingId, command.id, command.fingerprint);
-      if (invoice) return res.json({ success: true, data: { status: 'ISSUED', commandId, invoice: presentReceipt(invoice) } });
-    }
+    const receipt = await invoices.prepareLoadingIssue(context, loadingId, command);
+    if (receipt) return res.json({ success: true, data: { status: 'ISSUED', commandId, invoice: presentReceipt(receipt) } });
     const invoiceState = await invoices.list(context, loadingId);
     if (invoiceState.invoices.some(invoice => invoice.status === 'INVALIDATED')) {
       throw new LoadingDocumentIssuanceError('فاکتور موجود نامعتبر است؛ ابتدا حسابداری باید آن را تعیین‌تکلیف کند.');
@@ -477,7 +475,7 @@ const issueDispatchDocumentsHandler = (sellerDelegation: boolean) => async (req:
     let recoveredWaybillId: string | undefined;
     if (recovery !== undefined) {
       recoveredWaybillId = await recoverLegacyLoadingWaybill(prisma, {
-        loadingId, actorId: context.actorId, waybillId: recovery.waybillId,
+        loadingId, queueTurnId, actorId: context.actorId, waybillId: recovery.waybillId,
         invoiceId: recovery.invoiceId, reason: recovery.reason, commandId: command?.id,
       });
     }
@@ -636,7 +634,7 @@ router.post('/loadings/:loadingId/print-documents', accountingDispatchView, asyn
     if (queueTurnId !== undefined && (typeof queueTurnId !== 'string' || !queueTurnId.trim())) return res.sendStatus(400);
     const context = { actorId: req.user!.id, workspace: 'accounting' as const, queueTurnId };
     const invoices = createSalesInvoiceService(prisma);
-    const state = await invoices.list(context, loadingId);
+    const state = await invoices.list(context, loadingId, 'print');
     const issued = state.invoices.filter(invoice => invoice.status === 'ISSUED');
     if (issued.length !== 1) throw new SalesInvoiceError('برای چاپ همه اسناد، ابتدا فاکتور فروش معتبر صادر کنید.');
     const revisions = await prisma.logisticsAllocationRevision.findMany({ where: { loadingId, queueTurnId: issued[0].queueTurnId ?? undefined },

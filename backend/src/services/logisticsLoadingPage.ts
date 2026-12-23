@@ -1,6 +1,5 @@
 import { LogisticsLoadingStatus, Prisma } from '@prisma/client';
 
-const pageSize = 40;
 type Counts = Record<LogisticsLoadingStatus | 'ALL', number>;
 
 const compact = (value: Prisma.Sql) => Prisma.sql`regexp_replace(
@@ -46,7 +45,9 @@ function searchPredicate(search: string) {
 }
 
 export async function loadingPage(database: Prisma.TransactionClient, access: Prisma.Sql,
-  input: { page: number; status?: LogisticsLoadingStatus; projectId?: string; search: string }) {
+  input: { page?: number; status?: LogisticsLoadingStatus; projectId?: string; search: string }) {
+  // Supported earlier browsers filter the latest 100 locally and omit page.
+  const pageSize = input.page === undefined ? 100 : 40;
   const status = input.status ?? 'ALL';
   const totalColumn = {
     ALL: Prisma.sql`"ALL"`, DRAFT: Prisma.sql`"DRAFT"`,
@@ -68,7 +69,7 @@ export async function loadingPage(database: Prisma.TransactionClient, access: Pr
         (count(*) FILTER (WHERE status = 'CANCELLED'))::int AS "CANCELLED"
       FROM matches
     ), bounds AS (
-      SELECT *, least(${input.page}, greatest(1, ceil(${totalColumn}::numeric / ${pageSize})))::int AS page
+      SELECT *, least(${input.page ?? 1}, greatest(1, ceil(${totalColumn}::numeric / ${pageSize})))::int AS page
       FROM counts
     )
     SELECT bounds.*, ARRAY(

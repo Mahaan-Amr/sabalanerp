@@ -1527,7 +1527,7 @@ export async function readLegacyLoadingRecovery(tx: Tx, loadingId: string, cutov
 }
 
 export const recoverLegacyLoadingWaybill = (prisma: Database, input: {
-  loadingId: string; waybillId: string; invoiceId: string; reason: string; actorId: string; commandId?: string;
+  loadingId: string; queueTurnId?: string; waybillId: string; invoiceId: string; reason: string; actorId: string; commandId?: string;
 }) => serializable(prisma, async tx => {
   const reason = typeof input.reason === 'string' ? input.reason.trim() : '';
   if (reason.length < 3 || reason.length > 2000) {
@@ -1560,7 +1560,8 @@ export const recoverLegacyLoadingWaybill = (prisma: Database, input: {
     where: { id: 'customer-shipment-statements' }, select: { id: true },
   });
   const target = gate && control && await readLegacyLoadingRecovery(tx, input.loadingId, gate.cutoverAt);
-  if (!target || target.waybill.id !== input.waybillId || target.invoice.id !== input.invoiceId) {
+  if (!target || target.waybill.id !== input.waybillId || target.invoice.id !== input.invoiceId ||
+      (input.queueTurnId !== undefined && target.revision.queueTurnId !== input.queueTurnId)) {
     throw new DispatchAllocationConflictError('وضعیت اسناد بارگیری تغییر کرده یا صدور مجدد مجاز نیست. اسناد را به‌روزرسانی کنید.');
   }
   const { candidate, revision, waybill, invoice } = target;

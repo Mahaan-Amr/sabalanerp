@@ -58,3 +58,57 @@ export function clearOtherActorLoadingIssues(actorId?: string) {
     // There is no recoverable command in an inaccessible or malformed record.
   }
 }
+
+export const tripIssueKey = (loadingId: string, queueTurnId: string) => JSON.stringify([loadingId, queueTurnId]);
+
+// A pre-upgrade command must keep its original fingerprint. Never append a trip.
+export function legacyRetryCommand(
+  actorId: string, loadingId: string, command: LoadingIssueRequest, receiptMissing: boolean,
+  rows: readonly { loadingId: string; queueTurnId?: string }[],
+) {
+  const turn = rows[0]?.queueTurnId;
+  if (!receiptMissing || !turn || rows.some(row => row.loadingId !== loadingId || row.queueTurnId !== turn)) return;
+  const stored = storedLoadingIssue(actorId, loadingId);
+  if (!stored || stored.id !== command.id || stored.recovery?.reason !== command.recovery?.reason ||
+      stored.recovery?.invoiceId !== command.recovery?.invoiceId || stored.recovery?.waybillId !== command.recovery?.waybillId) return;
+  return stored;
+}
+
+
+export function pendingIssuesForTrip(actorId: string, loadingId: string, queueTurnId?: string) {
+  return {
+    receiptOnly: storedLoadingIssue(actorId, loadingId),
+    tripCommand: queueTurnId ? storedLoadingIssue(actorId, tripIssueKey(loadingId, queueTurnId)) : undefined,
+  };
+}
+
+export function loadingIssueAction(actorId: string, loadingId: string, queueTurnId: string, command: LoadingIssueRequest) {
+  const { receiptOnly, tripCommand } = pendingIssuesForTrip(actorId, loadingId, queueTurnId);
+  if (receiptOnly) return { kind: 'receipt', storageId: loadingId, command: receiptOnly } as const;
+  const storageId = tripIssueKey(loadingId, queueTurnId);
+  if (tripCommand && tripCommand.id !== command.id) {
+    return { kind: 'receipt', storageId, command: tripCommand } as const;
+  }
+  return { kind: 'issue', storageId, queueTurnId, command: tripCommand ?? command } as const;
+}
+
+export function issuedInvoice(command: LoadingIssueRequest, receipt: unknown) {
+  const result = receipt as {
+    commandId?: unknown; status?: unknown; invoice?: { id?: unknown; number?: unknown };
+  } | undefined;
+  if (result?.commandId !== command.id || result.status !== 'ISSUED' ||
+      typeof result.invoice?.id !== 'string' || !result.invoice.id ||
+      typeof result.invoice.number !== 'string' || !result.invoice.number) {
+    throw new Error('Invalid dispatch issue receipt');
+  }
+  return { id: result.invoice.id, number: result.invoice.number };
+}
+
+export async function readLoadingIssueReceipt(
+  api: { getLoadingDocumentIssueReceipt(loadingId: string, commandId: string): Promise<{ data: { data?: unknown } }> },
+  loadingId: string,
+  command: LoadingIssueRequest,
+) {
+  const response = await api.getLoadingDocumentIssueReceipt(loadingId, command.id);
+  return issuedInvoice(command, response.data.data);
+}

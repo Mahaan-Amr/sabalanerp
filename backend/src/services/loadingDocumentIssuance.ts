@@ -8,6 +8,8 @@ export type LoadingDocumentPart = {
   reason?: string;
 };
 
+export const selectDispatchTrip = 'صفحه را به‌روزرسانی کنید و سفر موردنظر را انتخاب کنید.';
+
 export class LoadingDocumentIssuanceError extends Error {}
 
 export function classifyLoadingDocumentPart(revision: {
@@ -44,9 +46,9 @@ export async function issueLoadingDocuments<Receipt>(input: {
   issueInvoice(idempotencyKey: string): Promise<Receipt>;
 }) {
   if (!input.parts.length) throw new LoadingDocumentIssuanceError('تخصیص نهایی رانندگان برای این بارگیری پیدا نشد.');
+  if (input.parts.length !== 1) throw new LoadingDocumentIssuanceError(selectDispatchTrip);
   const blocked = input.parts.find(part => part.state === 'BLOCKED');
   if (blocked) throw new LoadingDocumentIssuanceError(blocked.reason || 'اسناد بارگیری آماده صدور نیستند؛ وضعیت هر راننده را بررسی کنید.');
-  if (input.parts.length !== 1) throw new LoadingDocumentIssuanceError('برای صدور فاکتور یک سفر را انتخاب کنید.');
   const parts = input.parts;
   for (const part of parts) {
     if (part.state === 'PENDING') await input.issueWaybill(part.candidateId, `loading-document:${part.revisionId}`);

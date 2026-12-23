@@ -17,7 +17,7 @@ import { verifyDispatchArtifactStorageUnderLock } from "../dispatchDocuments/art
 import type { DispatchArtifactStorage } from "../dispatchDocuments/ports";
 import { DispatchDocumentIntegrityError } from "../dispatchDocuments/service";
 import { allocationPricingIntegrityVerifier } from "../dispatchDocuments/prismaSourceReader";
-import { classifyLoadingDocumentPart } from "../loadingDocumentIssuance";
+import { classifyLoadingDocumentPart, selectDispatchTrip } from "../loadingDocumentIssuance";
 import { isRetryableDispatchTransactionError, readLegacyLoadingRecovery } from "../dispatchAllocation";
 import {
   bytesHash,
@@ -98,6 +98,23 @@ async function findLoadingIssueReceipt(
   });
   return row?.result as { invoice: InvoiceReceipt; fingerprint: string } | undefined;
 }
+async function readLoadingReceipt(tx: Prisma.TransactionClient, ctx: InvoiceContext, loadingId: string,
+  id: string, fingerprint?: string) {
+  const previous = await findLoadingIssueReceipt(tx, ctx, loadingId, id);
+  if (previous && fingerprint !== undefined && previous.fingerprint !== fingerprint) {
+    throw new SalesInvoiceError('شناسه فرمان با درخواست قبلی مطابقت ندارد.', 409);
+  }
+  return previous?.invoice;
+}
+
+async function requireLoadingTrip(tx: Prisma.TransactionClient, loadingId: string, queueTurnId?: string) {
+  const trips = await tx.logisticsAllocationRevision.findMany({
+    where: { loadingId, queueTurnId }, distinct: ['queueTurnId'], select: { queueTurnId: true },
+  });
+  if (trips.length !== 1) throw new SalesInvoiceError(selectDispatchTrip, 409);
+  return trips[0].queueTurnId;
+}
+
 const lock = async (tx: Prisma.TransactionClient, loadingId: string) => {
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`SALES_INVOICE:${loadingId}`}))`;
 };
@@ -348,16 +365,23 @@ export function createSalesInvoiceService(
         await auditSalesInvoice(tx, id, 'RESERVATION', result, ctx.actorId);
         return result;
       }),
+    prepareLoadingIssue: async (ctx: InvoiceContext, loadingId: string, command?: LoadingIssueCommand) =>
+      transaction(db, async tx => {
+        await authorize(tx, ctx, loadingId, true);
+        // Old tabs can still retrieve a completed whole-loading command after a split.
+        if (command) {
+          const receipt = await readLoadingReceipt(tx, ctx, loadingId, command.id, command.fingerprint);
+          if (receipt) return receipt;
+        }
+        await requireLoadingTrip(tx, loadingId, ctx.queueTurnId);
+        return undefined;
+      }),
     loadingIssueReceipt: async (ctx: InvoiceContext, loadingId: string, id: string, fingerprint?: string) =>
       transaction(db, async (tx) => {
         await authorize(tx, ctx, loadingId, true);
-        const previous = await findLoadingIssueReceipt(tx, ctx, loadingId, id);
-        if (previous && fingerprint !== undefined && previous.fingerprint !== fingerprint) {
-          throw new SalesInvoiceError('شناسه فرمان با درخواست قبلی مطابقت ندارد.', 409);
-        }
-        return previous?.invoice;
+        return readLoadingReceipt(tx, ctx, loadingId, id, fingerprint);
       }),
-    list: async (ctx: InvoiceContext, loadingId: string) =>
+    list: async (ctx: InvoiceContext, loadingId: string, purpose?: "print") =>
       transaction(db, async (tx) => {
         const role = await authorize(tx, ctx, loadingId);
         const rows = await tx.salesDispatchInvoice.findMany({
@@ -380,6 +404,10 @@ export function createSalesInvoiceService(
             } },
           },
         });
+        // A historical whole-loading invoice is still printable as a complete bundle.
+        if (purpose === "print" && (ctx.queueTurnId || !rows.some(row => !row.voidedAt && row.queueTurnId === null))) {
+          await requireLoadingTrip(tx, loadingId, ctx.queueTurnId);
+        }
         const check = async (turn: string | null) => {
           try {
             const source = await readInvoiceSource(tx, loadingId, turn);
@@ -515,11 +543,7 @@ export function createSalesInvoiceService(
           });
           if (historical?.queueTurnId === null) return { id: historical.id, number: historical.number.toString() };
         }
-        const trips = await tx.logisticsAllocationRevision.findMany({
-          where: { loadingId, queueTurnId: ctx.queueTurnId }, distinct: ['queueTurnId'], select: { queueTurnId: true },
-        });
-        if (trips.length !== 1) throw new SalesInvoiceError('برای صدور فاکتور یک سفر معتبر را انتخاب کنید.', 409);
-        const queueTurnId = trips[0].queueTurnId;
+        const queueTurnId = await requireLoadingTrip(tx, loadingId, ctx.queueTurnId);
         if (ctx.requireDispatchDocumentGate) {
           const gate = await loadShipmentStatementRuntimeStateUnderLock(tx);
           if (!gate) throw new SalesInvoiceError('وضعیت گذار اسناد قابل بررسی نیست.');

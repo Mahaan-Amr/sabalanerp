@@ -1218,8 +1218,8 @@ router.post('/projects/:projectId/draft', canEdit, canCreateLoadings, async (req
 router.get('/loadings', canView, canViewLoadings, async (req: any, res: Response) => {
   try {
     const status = req.query.status ? String(req.query.status) : undefined;
-    const page = Number(req.query.page ?? 1);
-    if (!Number.isSafeInteger(page) || page < 1 ||
+    const page = req.query.page === undefined ? undefined : Number(req.query.page);
+    if ((page !== undefined && (!Number.isSafeInteger(page) || page < 1)) ||
         (status && !Object.values(LogisticsLoadingStatus).includes(status as LogisticsLoadingStatus))) {
       return res.status(400).json({ success: false, error: 'Invalid loading page or status' });
     }

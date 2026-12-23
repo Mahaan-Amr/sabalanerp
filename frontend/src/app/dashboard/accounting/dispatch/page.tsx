@@ -40,8 +40,8 @@ import { useAuth } from "@/contexts/AuthContext";
 import { useWorkspace, WORKSPACES } from "@/contexts/WorkspaceContext";
 import { useActorScopedHttp } from "@/hooks/useActorScopedHttp";
 import { createDispatchRegistryReads } from "@/features/accounting/dispatchRegistryReads";
-import { clearOtherActorLoadingIssues, forgetLoadingIssue, rememberLoadingIssue, storedLoadingIssue,
-  type LoadingIssueRequest } from "@/features/accounting/pendingLoadingIssue";
+import { clearOtherActorLoadingIssues, forgetLoadingIssue, rememberLoadingIssue, loadingIssueAction, pendingIssuesForTrip,
+  issuedInvoice, readLoadingIssueReceipt, legacyRetryCommand, tripIssueKey, type LoadingIssueRequest } from "@/features/accounting/pendingLoadingIssue";
 
 type DispatchNotice = { kind: "success" | "error"; text: string };
 type LoadingIssueScope = { queueTurnId?: string; storageId: string; actorId: string; loadingId: string; key: string; registryScope: number };
@@ -485,9 +485,13 @@ function AccountingDispatchWorkspace({ actorId, managerial }: { actorId: string;
     groupSnapshot.current = { rows: group, version: previousGroup.version + 1 };
   }
   const queueTurnId = selectedCandidate?.queueTurnId;
-  const storageId = queueTurnId ? JSON.stringify([loadingId, queueTurnId]) : loadingId;
+  const storageId = queueTurnId ? tripIssueKey(loadingId, queueTurnId) : loadingId;
+  const legacyIssue = loadingId ? loadingIssues[loadingIssueKey(actorId, loadingId)] : undefined;
+  const checkingLegacy = legacyIssue && !(legacyIssue.status === "confirmed" && legacyIssue.read === "ready");
+  const activeStorage = checkingLegacy ? loadingId : storageId;
   const issueScope: LoadingIssueScope | null = loadingId
-    ? { actorId, loadingId, queueTurnId, storageId, key: loadingIssueKey(actorId, storageId), registryScope: registry.currentScope() }
+    ? { actorId, loadingId, queueTurnId: checkingLegacy ? undefined : queueTurnId, storageId: activeStorage,
+        key: loadingIssueKey(actorId, activeStorage), registryScope: registry.currentScope() }
     : null;
   const issue = issueScope ? loadingIssues[issueScope.key] : undefined;
   const isCurrentIssue = (scope: LoadingIssueScope) =>
@@ -565,23 +569,16 @@ function AccountingDispatchWorkspace({ actorId, managerial }: { actorId: string;
       groupReads.current.delete(scope.key);
     }
   };
-  const confirmIssueReceipt = (scope: LoadingIssueScope, command: LoadingIssueRequest, result?: {
-    commandId?: unknown; status?: unknown; invoice?: { id?: unknown; number?: unknown };
-  }) => {
-    if (result?.commandId !== command.id || result.status !== "ISSUED" ||
-        typeof result.invoice?.id !== "string" || typeof result.invoice?.number !== "string") {
-      throw new Error("Invalid dispatch issue receipt");
-    }
+  const confirmIssueReceipt = (scope: LoadingIssueScope, command: LoadingIssueRequest, invoice: { id: string; number: string }) => {
     if (isCurrentIssue(scope)) {
       forgetLoadingIssue(scope.actorId, scope.storageId, command.id);
-      void readIssueGroup(scope, { status: "confirmed", invoice: { id: result.invoice.id, number: result.invoice.number } });
+      void readIssueGroup(scope, { status: "confirmed", invoice });
     }
   };
   const readIssueReceipt = async (scope: LoadingIssueScope, command: LoadingIssueRequest) => {
     if (!isCurrentIssue(scope)) return;
     try {
-      const response = await accountingAPI.getLoadingDocumentIssueReceipt(scope.loadingId, command.id);
-      confirmIssueReceipt(scope, command, response.data.data);
+      confirmIssueReceipt(scope, command, await readLoadingIssueReceipt(accountingAPI, scope.loadingId, command));
     } catch (error) {
       if (dispatchAccessDenied(error)) {
         if (lostDispatchIdentity(error)) discardIdentity();
@@ -589,17 +586,35 @@ function AccountingDispatchWorkspace({ actorId, managerial }: { actorId: string;
         setDispatchNotice(dispatchDeniedNotice);
         return;
       }
-      setIssue(scope, { status: "unknown", command, receiptMissing: errorCode(error) === "LOADING_ISSUE_RECEIPT_MISSING" });
+      let receiptMissing = errorStatus(error) === 404 && errorCode(error) === "LOADING_ISSUE_RECEIPT_MISSING";
+      if (receiptMissing && !scope.queueTurnId) {
+        try {
+          const rows = await refreshCandidateGroup(scope.loadingId);
+          if (!isCurrentIssue(scope)) return;
+          receiptMissing = !!legacyRetryCommand(scope.actorId, scope.loadingId, command, true, rows);
+        } catch (refreshError) {
+          if (lostDispatchIdentity(refreshError)) discardIdentity();
+          else if (dispatchAccessDenied(refreshError)) clearIssueGroup(scope);
+          receiptMissing = false;
+        }
+      }
+      setIssue(scope, { status: "unknown", command, receiptMissing });
     }
   };
-  const handleIssue = async (scope: LoadingIssueScope, command: LoadingIssueRequest, receiptOnly = false) => {
+  const handleIssue = async (scope: LoadingIssueScope, command: LoadingIssueRequest, receiptOnly = false): Promise<void> => {
     if (dispatchPendingRef.current || !isCurrentIssue(scope)) return;
-    if (!receiptOnly) {
-      const previous = storedLoadingIssue(scope.actorId, scope.storageId);
-      if (previous && previous.id !== command.id) {
-        setIssue(scope, { status: "unknown", command: previous, receiptMissing: false });
-        return;
+    if (!receiptOnly && !scope.queueTurnId) {
+      if (scope.key !== issueScope?.key || issue?.status !== "unknown" || scope.storageId !== scope.loadingId) return;
+      const original = legacyRetryCommand(scope.actorId, scope.loadingId, issue.command, issue.receiptMissing, group);
+      if (!original) return handleIssue(scope, issue.command, true);
+      command = original;
+    } else if (!receiptOnly && scope.queueTurnId) {
+      const action = loadingIssueAction(scope.actorId, scope.loadingId, scope.queueTurnId, command);
+      if (action.kind === "receipt") {
+        return handleIssue({ ...scope, storageId: action.storageId, key: loadingIssueKey(scope.actorId, action.storageId),
+          queueTurnId: action.storageId === scope.loadingId ? undefined : scope.queueTurnId }, action.command, true);
       }
+      command = action.command;
       rememberLoadingIssue(scope.actorId, scope.storageId, command);
     }
     dispatchPendingRef.current = true;
@@ -612,16 +627,18 @@ function AccountingDispatchWorkspace({ actorId, managerial }: { actorId: string;
       }
       try {
         const response = await accountingAPI.issueLoadingDocuments(scope.loadingId, command.id, command.recovery, scope.queueTurnId);
-        confirmIssueReceipt(scope, command, response.data.data);
+        confirmIssueReceipt(scope, command, issuedInvoice(command, response.data.data));
       } catch (error) {
         const status = errorStatus(error);
         if (dispatchAccessDenied(error)) {
           if (lostDispatchIdentity(error)) discardIdentity();
           else {
-            if (isCurrentIssue(scope)) forgetLoadingIssue(scope.actorId, scope.storageId, command.id);
+            if (scope.queueTurnId && isCurrentIssue(scope)) forgetLoadingIssue(scope.actorId, scope.storageId, command.id);
             clearIssueGroup(scope);
           }
           setDispatchNotice(dispatchDeniedNotice);
+        } else if (!scope.queueTurnId && status && status >= 400 && status < 500 && status !== 408) {
+          setIssue(scope, { status: "unknown", command, receiptMissing: false });
         } else if (status && status >= 400 && status < 500 && status !== 408) {
           if (!isCurrentIssue(scope)) return;
           forgetLoadingIssue(scope.actorId, scope.storageId, command.id);
@@ -644,14 +661,15 @@ function AccountingDispatchWorkspace({ actorId, managerial }: { actorId: string;
     setDetailCandidateId(id);
     const selected = dispatchCandidates.find(candidate => candidate.id === id);
     if (selected?.loadingId) {
-      const selectedStorage = selected.queueTurnId ? JSON.stringify([selected.loadingId, selected.queueTurnId]) : selected.loadingId;
-      const command = storedLoadingIssue(actorId, selectedStorage);
-      if (command) {
-        const key = loadingIssueKey(actorId, selectedStorage);
+      const pending = pendingIssuesForTrip(actorId, selected.loadingId, selected.queueTurnId);
+      const restore = (storage: string, command: LoadingIssueRequest) => {
+        const key = loadingIssueKey(actorId, storage);
         setLoadingIssues(current => current[key] ? current : {
           ...current, [key]: { status: "unknown", command, receiptMissing: false },
         });
-      }
+      };
+      if (pending.receiptOnly) restore(selected.loadingId, pending.receiptOnly);
+      if (pending.tripCommand) restore(tripIssueKey(selected.loadingId, selected.queueTurnId), pending.tripCommand);
     }
   };
   const pickupVerification = (id: string, command: "send" | "verify") => runDispatch(
@@ -1116,12 +1134,19 @@ function AccountingDispatchWorkspace({ actorId, managerial }: { actorId: string;
           {detail === undefined && <ErpLoading />}
           {detail === null && <ErpInlineState kind="stale" title="جزئیات قیمت این پرونده در دسترس نیست؛ پیش از تصمیم اطلاعات حسابداری را بررسی کنید."
             action={{ label: "تلاش دوباره", onClick: () => retryDetail(attempt => attempt + 1) }} />}
-          {issue?.status === "confirmed" && <ErpInlineState kind="success"
+          {legacyIssue?.status === "confirmed" && <ErpInlineState kind="success"
+            title={<span>رسید فرمان قبلی بارگیری یافت شد. شمارهٔ فاکتور <bdi>{legacyIssue.invoice.number}</bdi> است. اسناد هر سفر را جداگانه بررسی کنید.</span>} />}
+          {!queueTurnId && !legacyIssue && <ErpInlineState kind="stale" title="برای صدور، فهرست را به‌روز کنید و سفر را انتخاب کنید." />}
+          {issueScope?.queueTurnId && issue?.status === "confirmed" && <ErpInlineState kind="success"
             title={<span>بارنامه و فاکتور سفر صادر شدند. <bdi>{issue.invoice.number}</bdi></span>} />}
           {issueScope && (issue?.status === "confirmed" || issue?.status === "rejected") && issue.read === "failed" &&
             <ErpInlineState kind="stale" title="وضعیت بارگیری به‌روز نشد."
               action={{ label: "تلاش دوباره برای خواندن وضعیت بارگیری", onClick: () => void readIssueGroup(issueScope, issue) }} />}
-          {issueScope && issue?.status === "unknown" && <ErpInlineState kind="stale" title="نتیجهٔ فرمان صدور هنوز مشخص نیست."
+          {issueScope && issue?.status === "unknown" && <ErpInlineState kind="stale" title={issueScope.queueTurnId
+            ? "نتیجهٔ فرمان صدور هنوز مشخص نیست."
+            : issue.receiptMissing
+              ? "رسید پیدا نشد. فقط همان فرمان قبلی بارگیری تک‌سفره را با اطلاعات قبلی ادامه دهید."
+              : "نتیجهٔ فرمان قبلی کل بارگیری مشخص نیست. رسید را بررسی کنید. اگر بارگیری چند سفر دارد یا ادامهٔ فرمان ممکن نیست، برای تطبیق اسناد با پشتیبانی تماس بگیرید."}
             action={{ label: "بررسی دوبارهٔ رسید صدور", onClick: () => void handleIssue(issueScope, issue.command, true) }}
             actions={issue.receiptMissing && canManageLoadingInvoices(issueScope.loadingId) ? [{
               label: "ادامهٔ همان فرمان صدور", onClick: () => void handleIssue(issueScope, issue.command),
@@ -1134,9 +1159,9 @@ function AccountingDispatchWorkspace({ actorId, managerial }: { actorId: string;
               !candidate.waybills?.some((waybill: any) =>
                 ['ISSUED', 'EXIT_RECORDED'].includes(waybill.status) && (waybill.legacyReconstruction || waybill.hasWaybillArtifact)))
               ? 'فایل بارنامه موجود نیست؛ برای بارنامه قدیمی، صدور اسناد نسخه بازسازی‌شده را ایجاد می‌کند.' : undefined}
-            groupedIssueBlocked={dispatchPending || issue?.status === "unknown" ||
+            groupedIssueBlocked={!issueScope?.queueTurnId || dispatchPending || issue?.status === "unknown" ||
               ((issue?.status === "confirmed" || issue?.status === "rejected") && (issue.read === "pending" || issue.read === "failed"))}
-            confirmedInvoiceId={issue?.status === "confirmed" ? issue.invoice.id : undefined}
+            confirmedInvoiceId={issueScope?.queueTurnId && issue?.status === "confirmed" ? issue.invoice.id : undefined}
             onIssueAll={async recovery => {
               if (issueScope) await handleIssue(issueScope, { id: crypto.randomUUID(), recovery });
             }}

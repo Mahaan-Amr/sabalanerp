@@ -42,6 +42,17 @@ async function main() {
     }
     applied.add(row.name);
   }
+  if (!nativeAccounting && applied.size === files.size
+    && process.env.SABALAN_DATABASE_TRANSPORT === 'native-postgres-v1'
+    && process.env.BACKEND_RUNTIME_ROLE === 'control') {
+    const reader = migrations ?? await import('../services/protectedBridgeMigrations');
+    await reader.verifyCompletedAccountingRelease(prisma, files, applied);
+    if (owner) await reader.assertProtectedBridgeMigrationAuthority(prisma, owner);
+    console.log(JSON.stringify(verifyCurrent ? { protectedMigrationLedgerCurrent: true, appliedCount: applied.size }
+      : verifyPlan ? { protectedMigrationPlanVerified: true, pending: [] }
+        : { protectedMigrationsCompleted: true, pendingCount: 0 }));
+    return;
+  }
   if (!migrations) {
     if ([...files.keys()].some(name => !applied.has(name))) fail('PROTECTED_MIGRATION_CURRENT_LEDGER_INCOMPLETE');
     console.log(JSON.stringify({ protectedMigrationLedgerCurrent: true, appliedCount: applied.size }));

@@ -380,9 +380,8 @@ const currentRelease = {
   [reusableAllocationPricingName]: ['45e0b852b88e8371cdac455e8311741c86e285302cb19ac526c1ebe8accbeda9', 1],
 } as const;
 
-// Reviewed SQL identity is not execution authority. Keep #550 out of the
-// protected ledger until native clone, restricted writes, client compatibility
-// and recovery evidence qualify the complete change.
+// Keep the seven changes out of the generic planner. Only the dedicated
+// native Maintenance command can admit them as a single transaction.
 const offlineAccountingRelease = {
   [advanceMovementsName]: ['e36ce844dc1acff3c7659f7381f86315d4df5219625865021c419f1e4d9ec5e2', 14],
   [dispatchTripName]: ['01a1a99063f9b241ed9d5c9b3810db449e7d7f2d850d0d7f5b3ea784a9038139', 6],
@@ -1551,6 +1550,22 @@ export async function inspectAccountingSource(database: PrismaClient, files: Rea
     return { format: 'sabalan-accounting-source/v1', releaseAdmission: false,
       database: await catalogDatabaseIdentity(tx), historySha256,
       pending, accountingRowsSha256: sha(JSON.stringify(canonical(proofs))), releaseSetSha256: sha(release.map(file => file.sha256).join('\n')), proofs };
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, maxWait: 1000, timeout: 60000 });
+}
+
+// After a successful release the latest catalog is receipt 116. Comparing
+// the changed schema to receipt 109 would incorrectly block later preflights.
+export async function verifyCompletedAccountingRelease(database: PrismaClient,
+  sources: ReadonlyMap<string, Buffer>, applied: ReadonlySet<string>) {
+  const {pending, release} = planOfflineAccountingRelease(sources, applied);
+  assertAccountingRelease(release);
+  if (pending.length || completedReleasePrefix(release, applied, true) !== release.length) {
+    failure('PROTECTED_ACCOUNTING_PARTIAL_EPOCH');
+  }
+  await database.$transaction(async tx => {
+    await tx.$executeRaw`SET TRANSACTION READ ONLY`;
+    await accountingHistory(tx, true);
+    await verifyReleasePrefix(tx, release, release.length, null);
   }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, maxWait: 1000, timeout: 60000 });
 }
 

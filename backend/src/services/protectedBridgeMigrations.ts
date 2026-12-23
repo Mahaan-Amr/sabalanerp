@@ -496,6 +496,10 @@ export function planOfflineAccountingRelease(files: ReadonlyMap<string, Buffer>,
   };
 }
 
+export function hasPendingAccountingMigration(files: ReadonlyMap<string, Buffer>, applied: ReadonlySet<string>) {
+  return Object.keys(offlineAccountingRelease).some(name => files.has(name) && !applied.has(name));
+}
+
 export function planProtectedCurrentRelease(files: ReadonlyMap<string, Buffer>, applied: ReadonlySet<string>) {
   const pending = [...files.keys()].filter(name => !applied.has(name)).sort((a, b) => a.localeCompare(b));
   if (pending.some(name => !protectedCurrentReleaseNames.includes(name))) failure('PROTECTED_CURRENT_RELEASE_SET_UNPROVEN');

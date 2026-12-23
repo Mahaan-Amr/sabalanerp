@@ -46,6 +46,18 @@ async function main() {
     console.log(JSON.stringify({ protectedMigrationLedgerCurrent: true, appliedCount: applied.size }));
     return;
   }
+  // Native accounting has a stricter, read-only plan. The mutation command
+  // must still establish independent release authority after checkpointing.
+  if (verifyPlan && process.env.SABALAN_DATABASE_TRANSPORT === 'native-postgres-v1'
+    && process.env.BACKEND_RUNTIME_ROLE === 'control' && process.env.DEPLOYMENT_MODE === 'release'
+    && process.env.DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY === 'erp-only'
+    && process.env.DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY === 'erp-only'
+    && migrations.hasPendingAccountingMigration(files, applied)) {
+    const source = await migrations.inspectAccountingSource(prisma, files);
+    console.log(JSON.stringify({ protectedMigrationPlanVerified: true, pending: source.pending,
+      historySha256: source.historySha256, releaseSetSha256: source.releaseSetSha256, releaseAdmission: false }));
+    return;
+  }
   const { planProtectedCurrentRelease, applyProtectedCurrentRelease,
     assertProtectedBridgeMigrationAuthority } = migrations;
   // The entire pinned current release is compiled before the first DDL.

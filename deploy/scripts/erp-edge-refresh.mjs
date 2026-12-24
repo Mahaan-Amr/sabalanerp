@@ -45,9 +45,14 @@ export function firstPairedRefresh(adoption,head,decision) {
 
 export async function verifyRefreshQualification(plan,adoption) {
   const {verifyErpNativeQualification}=await import('./erp-edge-native-qualification.mjs');
-  const decision=verifyErpNativeQualification({file:root+'/qualifications/'+plan.operations+'.json',
+  const split=plan.format==='sabalan-erp-edge-refresh-review/v2';
+  const candidate=split?plan.candidate:plan.operations;
+  assert.match(candidate,/^[a-f0-9]{40}$/);
+  if (split) assert.notEqual(candidate,plan.operations);
+  else assert.ok(!Object.hasOwn(plan,'candidate'));
+  const decision=verifyErpNativeQualification({file:root+'/qualifications/'+candidate+'.json',
     sha256:plan.qualification,repository:'/opt/sabalanerp',operation:'promote'});
-  assert.equal(decision.candidateCommit,plan.operations);
+  assert.equal(decision.candidateCommit,candidate);
   assert.equal(decision.artifactManifestSha256,plan.manifest);
   assert.equal(decision.backendCommit,adoption.commit);
   for (const key of ['backendImage','edgeImage']) assert.equal(decision[key],adoption[key]);
@@ -58,5 +63,7 @@ export async function verifyRefreshQualification(plan,adoption) {
   assert.equal(head.publicationSha256,plan.head);
   assert.equal(head.registry.builds.find(b=>b.id===head.registry.current.erp).image,decision.blueImage);
   assert.deepEqual(erpFrontendRotationPlan(head),{service:decision.slotService,retire:null});
-  return firstPairedRefresh(adoption,head,decision);
+  const first=firstPairedRefresh(adoption,head,decision);
+  if (split) assert.ok(first);
+  return first;
 }

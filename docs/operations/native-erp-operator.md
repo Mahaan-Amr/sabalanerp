@@ -98,6 +98,29 @@ attempt across promotion and return. A missing owner or uncertain delivery block
    with the same worker image, database and native identity. Use root-owned, single-link mode 0400
    files, strict directories, exclusive writes and durable file and directory sync. Hash exact bytes.
 
+## First pair with an independent operator
+
+When the browser commit retains the original deployment sources, operate from the
+separately published refresh checkout. Pin its exact stage and clean Git identity.
+Use a distinct reviewed operator from the one already mounted at adoption. Keep
+the candidate checkout at `operator-<candidate>` for independent verification.
+The serving repository must contain the candidate objects and stay on Blue.
+The operator checkout must retain the serving backend and frontend trees.
+
+Use `sabalan-erp-edge-refresh-review/v2` with the v1 fields and exactly one
+additional field, `candidate`, holding the Green application commit. Bind
+`operations`, `treeSha256`, the maintenance selection and the refreshed mount
+to the refresh operator. Store the paired qualification by candidate commit.
+The application manifest, recovery qualification map, preview and publication
+all use that same application identity. Keep both checkouts through return.
+Invoke the supervised commands below from `operator-<operations>`.
+
+The split requires an unrotated recovery policy, generation one, the original
+worker and the same-runtime first-pair decision. Require all ordinary protected
+refresh and return evidence. A failed refresh that leaves the old mount in
+place cannot enroll the new candidate. Existing v1 reviews retain their
+single-commit interpretation.
+
 ## Commands
 
 As root invoke `/usr/bin/python3 -IB /var/lib/sabalan-blue-green/operator-<commit>/deploy/scripts/erp_release_operator.py release <digest>`.

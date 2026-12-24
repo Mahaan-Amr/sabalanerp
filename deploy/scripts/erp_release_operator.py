@@ -46,18 +46,33 @@ def next_action(action, heads, initial, expected):
     return 'observe-rollback' if len(heads) == 3 else 'observe'
 
 
+def candidate_commit(plan):
+    operator = plan['operations']
+    require(re.fullmatch('[a-f0-9]{40}', operator))
+    if plan.get('format') == 'sabalan-erp-edge-refresh-review/v2':
+        require(set(plan) == {'format', 'operations', 'candidate', 'treeSha256', 'arm', 'head',
+                              'qualification', 'manifest', 'maintenancePlan'})
+        candidate = plan['candidate']
+        require(re.fullmatch('[a-f0-9]{40}', candidate) and candidate != operator)
+        return candidate
+    require('candidate' not in plan and plan.get('format', 'sabalan-erp-edge-refresh-review/v1') ==
+            'sabalan-erp-edge-refresh-review/v1')
+    return operator
+
+
 def successor_policy(prior, plan, mounted, active=None):
-    commit = plan['operations']
+    operator = plan['operations']
+    commit = candidate_commit(plan)
     if prior['format'] == 'sabalan-erp-edge-recovery/v2':
         require(mounted == prior['mounted'] and prior['mountedSha256'] == prior['observerSha256'] == plan['treeSha256'])
         require(commit not in prior['qualifications'])
         retained = {k:v for k,v in prior['qualifications'].items() if active is None or k in active}
         require(len(retained) < 3)
         return dict(prior, qualifications={**retained, commit:plan['qualification']})
-    require(prior['format'] == 'sabalan-erp-edge-recovery/v1' and mounted in (prior['operations'], commit))
-    return dict(prior, format='sabalan-erp-edge-recovery/v2', observer=commit, observerSha256=plan['treeSha256'],
-                mounted=mounted, mountedSha256=plan['treeSha256'] if mounted == commit else prior['observerTreeSha256'],
-                qualifications={commit: plan['qualification']} if mounted == commit else {})
+    require(prior['format'] == 'sabalan-erp-edge-recovery/v1' and mounted in (prior['operations'], operator))
+    return dict(prior, format='sabalan-erp-edge-recovery/v2', observer=operator, observerSha256=plan['treeSha256'],
+                mounted=mounted, mountedSha256=plan['treeSha256'] if mounted == operator else prior['observerTreeSha256'],
+                qualifications={commit: plan['qualification']} if mounted == operator else {})
 
 
 HERE = Path(__file__).resolve().parent
@@ -237,16 +252,25 @@ def heads(host, plan, build):
     return transition_heads(rows, build)
 
 
-def checked_source(commit, decision):
+def checked_source(operator, decision, plan):
+    commit = candidate_commit(plan)
+    require(plan['operations'] == operator and decision['candidateCommit'] == commit)
     def git(repo, *args):
         return subprocess.check_output(['/usr/bin/git', '--no-replace-objects', *args], cwd=repo,
                                        env=ENV, timeout=30, text=True).strip()
-    require(CHECKOUT == BASE / ('operator-' + commit))
-    require(git(CHECKOUT, 'rev-parse', 'HEAD') == commit)
-    require(not git(CHECKOUT, 'status', '--porcelain', '--untracked-files=all', '--ignore-submodules=none'))
-    require(not git(CHECKOUT, 'ls-tree', commit, '--', 'apps/sabalan-inquiry'))
-    for repo in (ROOT, CHECKOUT):
+    require(CHECKOUT == BASE / ('operator-' + operator))
+    candidate = BASE / ('operator-' + commit)
+    for repo, identity in ((CHECKOUT, operator), (candidate, commit)):
+        require(repo.resolve(strict=True) == repo and git(repo, 'rev-parse', 'HEAD') == identity)
+        require(not git(repo, 'status', '--porcelain', '--untracked-files=all', '--ignore-submodules=none'))
+        require(not git(repo, 'ls-tree', identity, '--', 'apps/sabalan-inquiry'))
+    for repo in (ROOT, candidate):
         require(git(repo, 'rev-parse', commit + '^{tree}') == decision['candidateTree'])
+    if operator != commit:
+        require(decision['servingCommit'] == decision['backendCommit'])
+        for path in ('backend', 'frontend'):
+            require(git(CHECKOUT, 'rev-parse', operator + ':' + path) ==
+                    git(ROOT, 'rev-parse', decision['servingCommit'] + ':' + path))
     route = json.loads(subprocess.check_output(['/usr/bin/node', HERE / 'erp-blue-green-candidate.mjs',
                        ROOT, decision['servingCommit'], commit, decision['backendCommit']], env=ENV, timeout=40))
     if route['route'] != 'versioned-api-qualification':
@@ -258,6 +282,8 @@ def checked_source(commit, decision):
             print('DEFERRED_PROTECTED_MAINTENANCE_REQUIRED', flush=True)
             raise ValueError('ERP_NATIVE_APPLICATION_MAINTENANCE_UNPROVEN')
     require(all(route[k] == decision['api'][k] for k in ('operationsTree', 'backendTree')))
+    if operator != commit:
+        require(route['route'] == 'versioned-api-qualification' and route.get('reason') == 'same-runtime-first-pair')
     if route.get('reason') == 'same-runtime-first-pair':
         return 'same-runtime-first-pair'
     return route['route']
@@ -316,7 +342,7 @@ def monitor_promotion(host, lock, plan, qualification, artifact, decision, stage
                 host.check_recovery_state(STATE, ROOT / 'reports/deploy')
                 require(heads(host, plan, artifact['browserId']) == current)
                 verify_return(host, lock, promoted, artifact, current)
-                checked_source(plan['operations'], decision)
+                checked_source(plan['operations'], decision, plan)
                 route(host, lock, 'return', promoted, plan, qualification, artifact, decision, stage)
                 raise ValueError('ERP_RELEASE_HEALTH_RETURNED')
             require(result == promoted)
@@ -333,13 +359,13 @@ def route(host, lock, action, expected, plan, qualification, artifact, decision,
     history = heads(host, plan, build)
     operation = next_action(action, history, plan['head'], expected)
     if operation == 'promote':
-        print('PREPARE_API', plan['operations'], flush=True)
+        print('PREPARE_API', candidate_commit(plan), flush=True)
         try:
             result = run(lock, '/usr/bin/node', stage / 'erp-blue-green-preview.mjs', 'prepare-api', ROOT,
                          ENV_FILE, str(qualification)+'.artifact', plan['manifest'], decision['slotService'],
                          env=ENV, stdout=subprocess.PIPE, check=True)
             preview = json.loads(result.stdout)
-            require(preview['api'] == decision['api'] and preview['candidateCommit'] == plan['operations']
+            require(preview['api'] == decision['api'] and preview['candidateCommit'] == candidate_commit(plan)
                     and preview['publicationSha256'] == plan['head'] and preview['slot']['buildId'] == build)
         finally:
             # Even an interrupted launch can leave a qualified private browser.
@@ -514,12 +540,17 @@ def supervise(action, digest, expected):
                  'erp_preview_capacity.py', 'erp-frontend-observation.cjs',
                  'erp-api-carrier.mjs', 'erp-preview-carriers.mjs'):
         require(host.file_digest(stage / name) == host.file_digest(HERE / name))
-    qualification = EDGE / 'qualifications' / (commit + '.json')
+    candidate = candidate_commit(plan)
+    if candidate != commit:
+        for path in (BASE / commit).rglob('*'):
+            if path.is_file():
+                require(host.file_digest(path) == host.file_digest(CHECKOUT / path.relative_to(BASE / commit)))
+    qualification = EDGE / 'qualifications' / (candidate + '.json')
     decision = reviewed(host, qualification, plan['qualification'])
     artifact = reviewed(host, Path(str(qualification) + '.artifact'), plan['manifest'])
-    require(decision['candidateCommit'] == artifact['commit'] == commit)
+    require(decision['candidateCommit'] == artifact['commit'] == candidate)
     require(decision['artifactManifestSha256'] == plan['manifest'] and decision['slotService'] in host.BROWSER_SERVICES)
-    source_route = checked_source(commit, decision)
+    source_route = checked_source(commit, decision, plan)
     run(lock, '/usr/bin/node', CHECKOUT / 'scripts/deployment-storage.mjs', '--engine-idle', ROOT,
         env=ENV, check=True)
     archive = BASE / ('operation-' + digest)
@@ -527,7 +558,10 @@ def supervise(action, digest, expected):
     refresh_exit = None
     if not os.path.lexists(anchor):
         require(action == 'release')
-        require(refresh.review(review)[0] == plan)
+        checked, _, first_pair = refresh.review(review)
+        require(checked == plan)
+        if candidate != commit:
+            require(first_pair and source_route == 'same-runtime-first-pair')
         # Resolve the staged dependency graph before taking the maintenance boundary.
         subprocess.run(['/usr/bin/node', '--input-type=module', '-e',
                         "await import('./erp-blue-green-preview.mjs');await import('./erp-edge-refresh.mjs');"],
@@ -541,6 +575,10 @@ def supervise(action, digest, expected):
         require(status == 'ARMED' and host.pin_digest(prior) == plan['arm'])
         require(prior['release']['heldBuyerSms'] == dict(count=3, sha256=request['heldSha256']))
         policy = host.edge_policy()
+        if candidate != commit:
+            require(policy['format'] == 'sabalan-erp-edge-recovery/v1' and policy['operations'] != commit)
+            selection = reviewed(host, maintenance, plan['maintenancePlan'], maximum=8 * 1024**2)
+            require(selection['operations']['commit'] == commit and selection['applicationCommit'] == decision['servingCommit'])
         if host.rotating(policy):
             require(source_route in ('paired-ui-qualification', 'same-runtime-first-pair'))
             successor = successor_policy(policy, plan, policy['mounted'], active_commits(host, policy, prior))
@@ -604,7 +642,7 @@ def supervise(action, digest, expected):
         verify_return(host, lock, expected, artifact, history)
     require(refresh_exit in (None, 0))
     if action != 'rearm':
-        checked_source(commit, decision)
+        checked_source(commit, decision, plan)
         route(host, lock, action, expected, plan, qualification, artifact, decision, stage)
     lock.check()
 

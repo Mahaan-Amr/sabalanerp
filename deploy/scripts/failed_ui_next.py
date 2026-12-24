@@ -207,7 +207,7 @@ def validate_closure(root, shutdown, original, freeze_pin, freeze):
     require(graph['rows']==stopped['rows'] and stopped['engineExit']==receipt['engineExit']
             and stopped['postgresStopSha256']==receipt['postgresStopSha256'])
     review = root/'failed-closure-review'
-    operator = '5abd6b9b61e5e6b1cc3d6936bd9c225c7cc3105ddf0ba04bbb033e3fc0638e8b'
+    operator = '23a35bbb754ff2ae45bd72b9c209a879a00b8fa22e260f029a2110a9faa3d7ea'
     raw(review/'failed_ui_closure.py',operator)
     keeper = read(folder/'ready.json',receipt['keeper'])
     require(keeper['launcher']==144156 and keeper['custody']==CUSTODY and keeper['mount']=='mnt:[4026532939]'

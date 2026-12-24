@@ -72,6 +72,36 @@ directory. Keep provenance and original paths in the independent inventory.
   and checks the live head under the pinned namespace before claims and
   shutdown. A mismatch stops the workflow.
 
+## Required WSL process graph for transport.json
+
+The earlier generic chain assumption is invalid here. Pin eight clients
+in clients keyed by PID string, including both Relays. Require birth,
+parent (integer), comm, exe and command (SHA-256 of raw cmdline) on each.
+All eight run as UID 0 in PID namespace 4026532850. Both Relay processes
+use /init in mount 4026532848 and network 4026531833. The other six use
+mount 4026532939 and network 4026532866. Both ssh.exe clients use /init.
+Read the exact executable paths for ssh and sshfs from their live records.
+
+| PID | Birth | Parent | comm |
+| --- | --- | --- | --- |
+| 156742 | 2882861 | 156740 | Relay(156744) |
+| 156744 | 2882861 | 156742 | sshfs |
+| 156746 | 2882864 | 156742 | ssh |
+| 156747 | 2882864 | 156746 | ssh.exe |
+| 161454 | 2902032 | 161452 | Relay(161456) |
+| 161456 | 2902032 | 161454 | sshfs |
+| 161458 | 2902034 | 161454 | ssh |
+| 161459 | 2902035 | 161458 | ssh.exe |
+
+Also supply ancestors keyed by 156740 and 161452 as strings, with actual
+birth, comm, exe, command, integer uid, mount and net namespace numbers.
+No invented identities. Each live tree has its own pidfds including its
+outer parent. The two outer parents are observation-only. The check
+requires exactly the listed children across every thread of the eight
+clients, repeats before each unmount and waits for natural disappearance
+of all four group members after their final private unmount. No signal is
+sent. Keep actual process observations in transport-processes.json.
+
 ## Protected archive
 
 Use failed-ui-preservation.ps1 with the unchanged SuccessorVault.cs and

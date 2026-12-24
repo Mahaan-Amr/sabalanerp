@@ -511,7 +511,65 @@ def inventory(plan, running):
 
 TRANSPORT = BASE/'failed-transport-once'
 ORDER = (1483,1455,1454,1388)
-GROUPS = {1455:(161456,161458,161459),1388:(156744,156746,156747)}
+GROUPS = {1455:(161456,161458,161459,161454),1388:(156744,156746,156747,156742)}
+# PID -> (start ticks, direct parent, comm). Relay processes remain outside the private mount.
+TRANSPORT_TREE = {
+    156742:(2882861,156740,'Relay(156744)'),
+    156744:(2882861,156742,'sshfs'),
+    156746:(2882864,156742,'ssh'),
+    156747:(2882864,156746,'ssh.exe'),
+    161454:(2902032,161452,'Relay(161456)'),
+    161456:(2902032,161454,'sshfs'),
+    161458:(2902034,161454,'ssh'),
+    161459:(2902035,161458,'ssh.exe'),
+}
+RELAYS = {156742,161454}
+ANCESTORS = {156740,161452}
+
+
+def topology(g):
+    require(set(g['clients'])==set(map(str,TRANSPORT_TREE)))
+    require(set(g['ancestors'])==set(map(str,ANCESTORS)))
+    for pid,(birth,parent,comm) in TRANSPORT_TREE.items():
+        spec = g['clients'][str(pid)]
+        require(str(spec['birth'])==str(birth) and spec['parent']==parent and spec['comm']==comm)
+        digest(spec['command'])
+        if pid in RELAYS or comm=='ssh.exe':
+            require(spec['exe']=='/init')
+    for pid in ANCESTORS:
+        spec = g['ancestors'][str(pid)]
+        require(re.fullmatch('[1-9][0-9]*',str(spec['birth'])) and type(spec['uid']) is int
+                and type(spec['mount']) is type(spec['net']) is int and spec['exe'].startswith('/'))
+        digest(spec['command'])
+
+
+def process_tree(g, clients, handles):
+    topology(g)
+    for pid in TRANSPORT_TREE.keys()-clients:
+        require(select.select([handles[pid]],[],[],0)[0] and not proc(pid).exists())
+    parents = {TRANSPORT_TREE[pid][1] for pid in clients} & ANCESTORS
+    for pid in clients | parents:
+        p = proc(pid)
+        require(not select.select([handles[pid]],[],[],0)[0])
+        fields = (p/'stat').read_text().rsplit(')',1)[1].split()
+        if pid in parents:
+            r = g['ancestors'][str(pid)]
+            mount,net,uid = r['mount'],r['net'],r['uid']
+        else:
+            r = g['clients'][str(pid)]
+            mount,net = (4026532848,4026531833) if pid in RELAYS else (MNT,NET)
+            uid = 0
+            require(int(fields[1])==TRANSPORT_TREE[pid][1])
+            children = set()
+            for task in (p/'task').iterdir():
+                require([(task/'ns'/k).stat().st_ino for k in ('mnt','net','pid')]==[mount,net,4026532850])
+                children.update(map(int,(task/'children').read_text().split()))
+            require(children=={child for child in clients if TRANSPORT_TREE[child][1]==pid})
+        require(fields[19]==str(r['birth']) and (p/'comm').read_text().strip()==r['comm'])
+        require(p.stat().st_uid==uid and os.readlink(p/'exe')==r['exe']
+                and sha((p/'cmdline').read_bytes())==r['command'])
+        require([(p/'ns'/k).stat().st_ino for k in ('mnt','net','pid')]==[mount,net,4026532850])
+        require(not select.select([handles[pid]],[],[],0)[0])
 
 
 def transport_record(pin, freeze, closure_pin):
@@ -519,6 +577,7 @@ def transport_record(pin, freeze, closure_pin):
     result = read(TRANSPORT/'retired.json',pin)
     g = report('transport',result['authorization'],'failed-ui-decision/v1')
     after_support(g['issuedAt'])
+    topology(g)
     require(g['action']=='transport' and g['closure']==closure_pin and g['previous'] is None
             and g['generation']==GEN and g['engineId']==ENGINE and g['custody']==CUSTODY
             and g['startup']==START and g['daemon']==DAEMON and g['operatorSha256']==sha(Path(__file__).read_bytes())
@@ -565,14 +624,7 @@ def transport_save(name, **fields):
 def drained(rows, pg, clients, handles, g):
     scan(rows,pg)
     require(not proc(418646).exists() and not proc(155881).exists())
-    for pid in clients:
-        p = proc(pid)
-        r = g['clients'][str(pid)]
-        require(not select.select([handles[pid]],[],[],0)[0])
-        live(pid,r['birth'],r['exe'],r['command'])
-        require((p/'comm').read_text().strip()==r['comm'])
-        if pid in (161456,156744):
-            require(str(r['birth'])==('2902032' if pid==161456 else '2882861') and r['comm']=='sshfs')
+    process_tree(g,clients,handles)
     for p in Path('/proc').glob('[0-9]*'):
         try:
             ns = (p/'ns/mnt').stat().st_ino
@@ -604,12 +656,10 @@ def retire(g, token, c, start, guard, handles, freeze):
     require(pins(rows)==pg['rows'])
     views = sorted(s for s in rows.values() if s.split()[-3]=='fuse.sshfs')
     require(g['views']==transport_rows(freeze,views))
-    clients = {pid for group in GROUPS.values() for pid in group}
-    require(set(g['clients'])==set(map(str,clients)))
-    fds = {pid:os.pidfd_open(pid) for pid in clients}
-    for team in GROUPS.values():
-        for parent,child in zip(team,team[1:]):
-            require((proc(child)/'stat').read_text().rsplit(')',1)[1].split()[1]==str(parent))
+    topology(g)
+    clients = set(TRANSPORT_TREE)
+    fds = {pid:os.pidfd_open(pid) for pid in clients | ANCESTORS}
+    process_tree(g,clients,fds)
     for path in (REMOTE,REMOTE/'inquiry-retirement'):
         st = path.lstat()
         require(st.st_dev==201 and stat.S_ISDIR(st.st_mode) and st.st_uid==0 and st.st_mode & 0o700==0o700
@@ -644,6 +694,8 @@ def retire(g, token, c, start, guard, handles, freeze):
     fence()
     idle(pg,c)
     fence()
+    process_tree(g,clients,fds)
+    fresh(g)
     TRANSPORT.mkdir(mode=0o700)
     T['sync'](BASE)
     try:
@@ -653,6 +705,7 @@ def retire(g, token, c, start, guard, handles, freeze):
         for n in ORDER:
             fence()
             path = target(n)
+            process_tree(g,clients,fds)
             require(mounts()==rows)
             fresh(g)
             # UMOUNT_NOFOLLOW only. Never force, detach lazily, remount or signal a client.

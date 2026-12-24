@@ -68,7 +68,7 @@ function Save-Private([string]$Name,[byte[]]$Data) {
     $file=Join-Path $directory $Name
     $s=[IO.FileSystemAclExtensions]::Create([IO.FileInfo]::new($file),[IO.FileMode]::CreateNew,
         [Security.AccessControl.FileSystemRights]::FullControl,[IO.FileShare]::None,65536,
-        [IO.FileOptions]::None,(New-Security ([Security.AccessControl.FileSecurity]::new())))
+        [IO.FileOptions]::None,(New-VaultSecurity ([Security.AccessControl.FileSecurity]::new())))
     try {$s.Write($Data,0,$Data.Length);$s.Flush($true)} finally {$s.Dispose()}
     $pin=Hash $Data
     Require ((Hash (Load-Private $file)) -ceq $pin)

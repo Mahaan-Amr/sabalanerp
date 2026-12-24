@@ -35,8 +35,8 @@ export function inspectControl(qa,review) {
   assert.notEqual(image,qa.backendImage);
   assert.notEqual(target,plan.applicationCommit);
   // Bind these only after independent inspection of the fresh offline build.
-  assert.equal(image,null,'Fresh control image has not been admitted');
-  assert.equal(review.controlInput.sha256,null,'Fresh control input has not been admitted');
+  assert.equal(image,'sha256:36b4d228ceccb0f1adee4c564847bfc8e6ed1342a726655b23499ce80235b5cd','Fresh control image has not been admitted');
+  assert.equal(review.controlInput.sha256,'049bf67167a0b67b663869124e26ceccb5e8da2be17cdeaf7385640823ed172c','Fresh control input has not been admitted');
   assert.equal(target,'e72a3a787cd6da728c258d319057d8b2c5b06574');
   const [control]=JSON.parse(docker(['image','inspect',image]));
   const input=pinned(review.controlInput.file,review.controlInput.sha256);

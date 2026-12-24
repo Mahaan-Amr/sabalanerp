@@ -51,6 +51,9 @@ proven budget for a full additional archive and restore workspace. Obtain
 additional protected capacity and remeasure. Treat compressed size as
 unknown until independent readback. Never count future deletion as free.
 
+The [UI preservation assessment](isolated-ui-preservation.md) records the
+later physical estimate and the limits of the existing backup accounts.
+
 ## Required inputs from the UI owner
 
 Follow [sequential custody](frozen-blue-qa-prefix.md#sequential-custody).

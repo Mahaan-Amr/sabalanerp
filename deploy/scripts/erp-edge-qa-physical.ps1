@@ -1,7 +1,8 @@
 # Read-only Windows observation. Does not create, mount, resize or detach storage.
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{64}$')][string]$QaPlanSha256,
+    [Parameter(Mandatory,ParameterSetName='Observed')][ValidatePattern('^[0-9a-f]{64}$')][string]$QaPlanSha256,
+    [Parameter(Mandatory,ParameterSetName='Allocation')][switch]$AllocationOnly,
     [Parameter(Mandatory)][ValidateSet('ui','api')][string]$Witness,
     [string]$BackingFile
 )
@@ -43,9 +44,17 @@ if ($BackingFile) {
 }
 $c = [int64](Get-PSDrive -Name C).Free
 $d = [int64](Get-PSDrive -Name D).Free
+if ($PSCmdlet.ParameterSetName -eq 'Allocation') {
+    if (!$backing -or $Witness -cne 'ui') {throw 'QA_ALLOCATION'}
+    [ordered]@{
+        backing=$backing; observedAt=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+        cFree=$c; dFree=$d; sufficient=($c -ge 4GB -and $d -ge 4GB)
+    } | ConvertTo-Json -Compress -Depth 4
+    return
+}
 [ordered]@{
     format='sabalan-qa-physical/v1'; qaPlanSha256=$QaPlanSha256; witness=$Witness
     observedAt=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-    cFree=$c; dFree=$d; cReserve=4GB; dReserve=5GB; backing=$backing
-    sufficient=($c -ge 4GB -and $d -ge 5GB)
+    cFree=$c; dFree=$d; cReserve=4GB; dReserve=3GB; backing=$backing
+    sufficient=($c -ge 4GB -and $d -ge 4GB)
 } | ConvertTo-Json -Compress -Depth 4

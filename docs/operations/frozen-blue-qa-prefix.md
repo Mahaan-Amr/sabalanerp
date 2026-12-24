@@ -56,8 +56,9 @@ Verify the full operator worktree separately.
 ## Host preparation
 
 Before provisioning, budget each previously retained generation at its real
-allocated size. Leave 4 GiB on Windows C and 5 GiB on D for the independent
-Green build. The optional C backing file must already have been separately
+allocated size. This procedure begins after handoff of the completed Green
+build. Leave 4 GiB on Windows C and 3 GiB on D plus at least 1 GiB for guest
+workspace on D. The optional C backing file must already have been separately
 admitted, fully allocated and mounted privately. The observer never creates
 a file or attaches a device. Under the user's Windows profile, use an exclusive
 `sabalanerp-qa-<32 lowercase hex digits>\data.ext4` path. Both directory
@@ -105,10 +106,52 @@ node "$operator/deploy/scripts/erp-edge-qa-host.mjs" prepare "$inputs_file" "$in
 
 Budget frontend archives and layers for UI, both application roles for API.
 Include staged archives, content storage, unpacked layers, load workspace,
-the 2 GiB preview reserve, and four checkpoint allocations per generation.
+the 2 GiB preview reserve, four checkpoint allocations and one additional
+independent Inquiry retirement package per generation. Load the qualified
+control image before measuring free space. Charge its actual retained layers.
 For planning before the database grows, use at least 160 MiB per checkpoint
 or the live requirement if larger. This is separate from the mandatory fresh
 capacity and recovery gates. A forecast never creates a database operation.
+
+## Private UI Engine
+
+After explicit handoff, run `erp-edge-qa-allocate.ps1` with `-Manifest`,
+`-ManifestSha256` and `-Handoff green-finished-ui-approved`. It only
+allocates a new 11 GiB Windows file. Pin the returned JSON under private
+custody. Seal the prior service and Engine identities under the original
+lock. Check the absence of live work, stop only those verified services
+cleanly, and verify quiescence, clean exits and shutdown of the exact
+prior daemon. Preserve the SSHFS anchor and every original filesystem.
+
+Run `python3 -IB erp_edge_qa_ui.py` with the allocation file, allocation
+pin, Green manifest pin, previous plan file and previous plan pin, in a
+private unshared mount namespace cloned from that read-only SSHFS anchor
+inside the existing QA network namespace. The supervisor holds the
+generation lock. It refuses existing daemons and nonzero backing data.
+It never detaches a device or deletes a failed claim. Preserve partial
+state on error. Keep it running and enter its recorded daemon namespace
+only after checking the PID birth, mount, network and socket identities.
+The new Engine starts empty. Before provisioning, verify its fresh ID,
+isolated root, native snapshotter and absence of containers.
+
+## Synthetic Maintenance handoff
+
+Keep FD9 continuously from initialization through Maintenance. For each
+authorized stage after successful prefix readback, create a fresh physical
+observation and a new stage review. Never reuse the initial local plan as
+stage capacity evidence. The separate owner rechecks its operator digest,
+prior operations, target, Inquiry receipt and archive before taking a lease.
+
+```sh
+node "$operator/deploy/scripts/erp-edge-qa-host.mjs" stage-review \
+  "$stage" "$initial_review" "$initial_sha256" "$prefix_sha256" \
+  "$control_commit" "$control_image" "$maintenance_operator_sha256" \
+  "$physical_file" "$physical_sha256"
+```
+
+The output contains the review path and pin. The command does not start
+Maintenance or confer release authority. Hand each separately reviewed
+file to the private controller in order, current, accounting, then reader.
 
 ## Sequential custody
 

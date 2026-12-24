@@ -10,6 +10,7 @@ import {erpQaDatabase,nativeEnvironment,observeQaPrefixTarget,qaPrivateFile} fro
 import {assertBackupRetentionCapabilities,readOriginalBackupRetentionSettings} from './backup-retention-host.mjs';
 import {assertRetainedCheckpointPairs} from '../../scripts/deployment-storage.mjs';
 import {witnessForecast} from './erp-edge-qa-capacity.mjs';
+import {manifestFrom} from './qualified-erp-artifacts.mjs';
 import {inspect,pinOperator,write} from './erp-edge-qa-initialize.mjs';
 
 const repository = '/opt/sabalanerp';
@@ -42,7 +43,7 @@ function backup(settings,command) {
     {env,timeout:75000,maxBuffer:1024**2,stdio:['ignore','pipe','pipe']});
 }
 
-async function capacity(qa,review,settings,reports) {
+async function capacity(qa,review,settings,reports,controlImage) {
   phase='storage-roots';
   const volume = suffix=>{
     const name='sabalanerp_'+suffix;
@@ -64,32 +65,89 @@ async function capacity(qa,review,settings,reports) {
   const docs=['deployment-checkpoint.json','pending-restore.json','customer-allocation-active-retention.json']
     .map(name=>path.join(coordination,name));
   for (const file of [session,...docs,path.join(coordination,'runtime-recovery-closed.json'),
-    path.join(repository,'.deploy-state/erp-blue-green'),path.join(reports,'prefix-started.json')]) {
+    path.join(repository,'.deploy-state/erp-blue-green'),...(controlImage?[]:[path.join(reports,'prefix-started.json')])]) {
     assert.equal(fs.lstatSync(file,{throwIfNoEntry:false}),undefined);
   }
   assert.ok(node('backup-retention-host.mjs',['--inspect',review.envFile]).inspected);
   phase='retained-pairs';
   await assertRetainedCheckpointPairs(recovery+'/packages',remoteRoot,{minimum:2});
-  const args=['--mode','plan','--stage','maintenance','--project','sabalanerp','--lock-fd','9',
+  const mode=controlImage?'forecast':'plan',stage=controlImage?'forecast':'maintenance';
+  const args=['--mode',mode,'--stage',stage,'--project','sabalanerp','--lock-fd','9',
     '--lock-file',repository+'/.deploy-state/deployment.lock','--storage-root',root,'--required-bytes','0',
     '--repository-root',repository,'--postgres-root',volume('postgres_data'),'--recovery-root',recovery,
     '--report-root',reports,'--journal-root',reports,'--audit',reports+'/storage-cleanup-local.jsonl',
     '--checkpoint-root',recovery+'/packages','--checkpoint-root',remoteRoot,
     '--protected-image',qa.backendImage,'--protected-image',qa.postgres.Image];
+  if (controlImage) {
+    const {file,sha256}=review.manifest;
+    const manifest=manifestFrom(qaPrivateFile(file,sha256,65536),sha256);
+    const roles=review.witness==='ui'?['frontend']:['frontend','backend'];
+    const bytes=roles.reduce((sum,key)=>sum+manifest.images[key].archiveGraph.archiveBytes,0);
+    args.push('--protected-image',controlImage,'--forecast-image-bytes',String(bytes));
+  }
   for (const doc of [...docs,session]) args.push('--document',doc);
   for (const name of ['backend_storage_contracts','backend_storage_hr_hiring','backend_storage_accounting_contracts',
     'backend_storage_dispatch_documents','backend_storage_support_tickets','backend_storage_performance_exports',
     'backend_uploads','recovery_coordination']) args.push('--source-root',volume(name));
   phase='local-plan';
   const local=node('storage-preflight.mjs',args);
-  assert.ok(local.ok && local.stage==='maintenance' && local.sufficient && local.mode==='plan');
+  assert.ok(local.ok && local.stage===stage && local.sufficient && local.mode===mode);
   phase='physical-plan';
-  const witness=witnessForecast(review,local);
+  const witness=witnessForecast(review,local,{transferIncluded:Boolean(controlImage)});
   phase='independent-forecast';
   assertBackupRetentionCapabilities(backup(settings,'compatibility'),settings.storageRoot);
   const bytes=String(witness.remoteRequiredBytes);
   const remote=node('storage-preflight.mjs',['--verify-backup','qa','forecast',bytes],backup(settings,'forecast '+bytes));
   return {local,remote,witness};
+}
+
+// Produce a fresh review for the separate synthetic Maintenance owner.
+// Never invoke a stage, acquire a lease or change the sealed initializer review.
+async function stageReview(args) {
+  phase='stage-input';
+  assert.equal(args.length,9);
+  const [stage,initialReviewFile,initialPin,prefixPin,target,image,operatorSha256,file,sha256]=args;
+  assert.ok(['current','accounting','reader'].includes(stage));
+  for (const pin of [initialPin,prefixPin,operatorSha256,sha256]) assert.match(pin,digest);
+  assert.match(target,/^[a-f0-9]{40}$/);
+  assert.match(image,/^sha256:[a-f0-9]{64}$/);
+  const initial=JSON.parse(qaPrivateFile(initialReviewFile,initialPin,65536));
+  assert.equal(initial.format,'sabalan-qa-prefix-review/v1');
+  const qa=inspect(initial);
+  const settings=readOriginalBackupRetentionSettings(qaPrivateFile(initial.envFile,qa.plan.environmentSha256,1024**2));
+  const reports=settings.setting('DEPLOYMENT_REPORT_DIR_HOST');
+  const directory=fs.lstatSync(reports);
+  assert.ok(directory.isDirectory() && directory.uid===0 && (directory.mode&0o077)===0 && fs.realpathSync(reports)===reports);
+  const prefixFile=path.join(reports,'prefix-439.json');
+  const prefix=JSON.parse(qaPrivateFile(prefixFile,prefixPin,65536));
+  assert.equal(prefix.format,'sabalan-qa-seeded-prefix/v1');
+  assert.equal(prefix.reviewSha256,initialPin);
+  assert.equal(prefix.completed,439);
+  assert.equal(prefix.operations,0);
+  assert.equal(prefix.releaseAdmission,false);
+  for (const key of ['witness','qaPlanSha256','engineId','system','oid','postgresId','operatorSha256','volumeIdentity']) {
+    assert.equal(prefix[key],initial[key]);
+  }
+  assert.notEqual(image,qa.backendImage);
+  assert.notEqual(target,qa.plan.applicationCommit);
+  const [control]=JSON.parse(qa.docker(['image','inspect',image]));
+  assert.equal(control.Id,image);
+  assert.equal(control.Config.Labels['io.sabalan.performance.source-commit'],target);
+  assert.deepEqual(Object.keys(control.Config.Volumes??{}),[]);
+  const result=await capacity(qa,{...initial,physical:{file,sha256}},settings,reports,image);
+  assert.ok(!result.witness.estimate && result.witness.sufficient && result.remote.sufficient);
+  inspect(initial);
+  const dir=fs.mkdtempSync(path.join(reports,'stage-'+stage+'-'));
+  const operation='deploy-'+new Date().toISOString().replace(/[-:]|\.\d{3}/g,'')+'-'+randomBytes(8).toString('hex')+'-release';
+  const review={format:'sabalan-synthetic-stage-review/v1',stage,operation,target,image,prefixFile,prefixPin,
+    initialReviewFile,operatorSha256,capacity:{}};
+  for (const [key,value] of Object.entries(result)) {
+    const name=path.join(dir,key+'.json');
+    review.capacity[key]={file:name,sha256:write(name,value)};
+  }
+  assertProtectedLock(repository);
+  const reviewFile=path.join(dir,'review.json');
+  console.log(JSON.stringify({reviewFile,reviewSha256:write(reviewFile,review),operation,releaseAdmission:false}));
 }
 
 function inputs(args) {
@@ -117,6 +175,7 @@ function inputs(args) {
 }
 
 async function prepare(mode,file,pin) {
+  if (mode==='stage-review') return stageReview(process.argv.slice(3));
   if (mode==='inputs') return inputs(process.argv.slice(3));
   assert.equal(process.argv.length,5);
   assert.ok(['forecast','prepare'].includes(mode));

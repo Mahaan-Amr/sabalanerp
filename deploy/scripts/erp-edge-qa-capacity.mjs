@@ -26,7 +26,7 @@ export function physicalObservation(input) {
   const age = Date.now()-checked(proof.observedAt);
   assert.ok(age>=0 && age<15*60*1000);
   assert.equal(proof.cReserve,4*GiB);
-  assert.equal(proof.dReserve,5*GiB);
+  assert.equal(proof.dReserve,3*GiB);
   assert.ok(proof.sufficient===true && checked(proof.cFree)>=proof.cReserve && checked(proof.dFree)>=proof.dReserve);
   const root = '/var/lib/docker';
   const mounts = fs.readFileSync('/proc/self/mountinfo','utf8').trim().split('\n')
@@ -55,7 +55,7 @@ export function physicalObservation(input) {
 
 // Measure the transfer like qualified-erp-artifacts: archive, installed
 // content, expanded layers, load workspace and the post-install preview reserve.
-export function witnessForecast(input,local) {
+export function witnessForecast(input,local,{transferIncluded=false}={}) {
   const {proof,onLoop,root,device} = physicalObservation(input);
   const {file,sha256} = input.manifest;
   assert.match(sha256,/^[a-f0-9]{64}$/);
@@ -87,12 +87,16 @@ export function witnessForecast(input,local) {
   // The freshly initialized data volume is smaller than the seeded cluster.
   // Round the measured 156,939,204-byte Blue estimate up for planning only.
   const checkpoint = Math.max(160*1024**2,checked(local.remoteRequiredBytes));
-  // Four independent captures: current, accounting, reader and adoption.
+  // Four independent captures plus the separate synthetic Inquiry package.
   // Reserve room for earlier points even when retention could reclaim them.
-  const history = 4*checkpoint;
-  const enginePeak = checked(archive+expanded+(stateOnEngine?staging:0)+history+
-    Math.max(2*GiB,archive+GiB,gate(root)));
-  const dPeak = checked((onLoop?gate('/'):enginePeak)+(stateOnEngine?0:staging));
+  const history = 5*checkpoint;
+  const install=archive+expanded+(stateOnEngine?staging:0);
+  // Stage forecasts already include the Green transfer. Compare full peaks
+  // instead of charging the same transfer against both sides of the sum.
+  const enginePeak = checked(history+Math.max(install+Math.max(2*GiB,archive+GiB),
+    (transferIncluded?0:install)+gate(root)));
+  const dPeak = checked(onLoop?Math.max(gate('/')+(stateOnEngine||transferIncluded?0:staging),
+    GiB+(stateOnEngine?0:staging)):enginePeak);
   const dUsable = checked(proof.dFree-proof.dReserve);
   const engineFree = available(root);
   const stateFree = available(state);

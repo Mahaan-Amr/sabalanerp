@@ -3,26 +3,31 @@
 This is a source comparison for the release owner. It confers no authority to deploy,
 change a host, replay a controller invocation or switch public traffic.
 
-## Direct personnel and socket release
+## Shared release baseline
 
-The shared release owner controls main and both hosts until explicit handoff. Use protected
-direct Maintenance for the two fixes in `8754990af82c5a30072e595544694f82915df9f6`
-(tree `10d4076e6fbe21171251463006014a688c7aea44`). The personnel monitoring fix and
-session-scoped socket recovery touch seven files relative to `b3a29e1f`. The Prisma
-tree is unchanged. The candidate contains 555 migration directories. The direct guard
-requires 555 completed, checksum-matched entries and zero pending migrations. Recheck
-the live ledger under lock. No attendance migration or proxy change belongs in this update.
+The owner selected the local integration commit `9d4fc865c7b1d24c193b5a476c90d675fa128596`
+(tree `a04ef90bc1e1844ee3eedd839a5fefca80a3aa9a`). It joins `b1ad5204` and `30813b47`.
+The Blue-Green integration branch includes this commit. Keep its extra deployment code
+out of the shared application candidate until separately reviewed. The shared release
+owner controls main and both hosts through explicit handoff.
 
-The private guard at `2e349999` checks the exact clean application checkout, predecessor,
-catalog, worker, archived holds and two-host capacity. It imports observation libraries
-from the pinned `ff8e9a30` checkout. It cannot start Maintenance or admit a switch.
-Its inherited accounting and edge entry points are historical. Never invoke the former
-seven-migration grant. Keep the application, guard and Blue-Green trees separate.
+The candidate includes the attendance reader proxy and one Prisma migration relative
+to the earlier 555-entry catalog. `20261223080000_attendance_reader_diagnostics` adds
+three nullable observations to attendance terminals. Reconcile the actual predecessor
+by migration name and checksum. The expected terminal ledger has 556 completed entries,
+zero pending or unfinished entries and a verified catalog receipt. Apply the change
+only through protected Maintenance. Neither an exact directory count nor successful
+source integration establishes the live database state.
 
-Static merge-tree comparisons of `0991b307` against each of `8754990a` and `2e349999`
-had no text conflicts. Neither merged tree satisfies the guard's exact candidate scope.
-Retain the private source, archives, holds and recovery points. Do not merge the private
-controller wholesale or substitute this branch for the pinned observation libraries.
+The earlier `8754990a` candidate and `2e349999` guard cover the former zero-delta scope.
+The direct control mode in `9d4fc865` still enforces 555 entries and forbids DDL. It cannot
+apply this migration. The separate attendance bridge at `f0957f63` introduces a dedicated
+reader command. It is a dependency to reconcile with the release owner before freezing
+the actual source and operator, not an approved runtime. Require a reviewed target,
+exact migration bytes, original lease, fresh checkpoint and independent readback,
+operation-bound grant, verified cumulative receipt and immutable return path. Never
+reuse the seven-migration accounting grant. Keep direct control selectors, grant
+digests and the read-only grant mount out of serving processes.
 
 ## Controller boundaries
 
@@ -33,12 +38,13 @@ controller wholesale or substitute this branch for the pinned observation librar
 | `native_postgres.py` and `same-release-host.py` | Keep each approved observation SQL and its exact digest together. Verify the installed observer and its complete authority before any transition. | The earlier rollback reports, recovery enrollment and observer installation receipts. Never transplant a digest to bless a different query. |
 | Worker and delivery | Keep one original standalone worker. Require the exact three held SMS and exclusions throughout. API-only carriers cannot take worker ownership. | A different worker or database requires fresh protected transfer evidence. Never recreate a missing receipt or mark uncertain delivery complete. |
 
-## Independent attendance proxy requirement
+## Attendance proxy and paired APIs
 
-The later `b1ad5204` includes the attendance diagnostics migration and a browser proxy
-change. The Blue-Green branch carries only the proxy behavior and related cases from
-that revision. Qualify reader routing separately for future edge activation. It is
-outside the direct release's build, migration scope and gates.
+The proxy bytes match the shared baseline. The direct application update does not
+activate the edge. For the later paired release, preserve the current API selection
+for unversioned reader requests through promotion and return. The operator reads
+`GET /api/health` through public ingress and verifies the pinned destination before
+return. Both status and database must report `OK`. Health checks never send punches.
 
 Only ERP requests without a build selector use the current API for the exact readiness,
 health and authenticated reader request shapes in the edge proxy. The token format is
@@ -71,8 +77,10 @@ Unknown work stays held. Follow the shared release's realtime recovery procedure
 3. Freeze the separately reviewed published edge source and immutable artifacts. Require
    the protected locks, public 503 fence, verified drain, fresh encrypted checkpoint,
    independent full readback, exact rollback set and all applicable gates for adoption.
-   The archived edge supplies no live authority. The v1 refresh expects an enrolled edge,
-   original frontend and verified `frontend-green` carrier. A bare adoption is insufficient.
+   The archived edge supplies no live authority. For a first pair the v1 refresh requires
+   the exact generation-one adoption head, original Blue, single backend, Nginx and
+   edge, with Green qualified and still unoccupied. Later v1 heads retain the existing
+   Green requirement. A missing retained producer is never evidence of a fresh adoption.
 4. Require the exact supported browser/API pairings, original worker and delivery
    exclusions, socket fence and journal evidence, public health readback and return with
    current writes retained. Record the reviewed automatic return decision and separate

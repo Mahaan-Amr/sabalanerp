@@ -46,6 +46,13 @@ function envOf(row) {
   return env;
 }
 
+export function assertServingContext(row) {
+  const control=['SABALAN_DIRECT_TARGET','DEPLOYMENT_ACCOUNTING_GRANT_SHA256'];
+  assert.ok(!row.Config.Env.some(line=>control.includes(line.split('=',1)[0]))
+    && !row.Mounts.some(m=>m.Destination==='/run/sabalan-native-accounting.json'),
+    'ERP_API_MAINTENANCE_CONTEXT');
+}
+
 function volumeFor(row,writable=true) {
   const matches=row.Mounts.filter(m=>m.Destination===coordination);
   assert.ok(matches.length===1 && matches[0].Type==='volume' && matches[0].RW===writable
@@ -68,6 +75,7 @@ function verifyGuardian(row,claim,directory) {
 }
 
 export function erpWorkerSha256(backend) {
+  assertServingContext(backend);
   const raw=readClaim(volumeFor(backend)+'/deployment-runtime-native.json');
   const claim=JSON.parse(raw);
   assert.ok(claim.format==='sabalan-runtime-native/v1' && claim.role==='standalone' && claim.phase==='ACTIVE'
@@ -80,6 +88,7 @@ export function erpWorkerSha256(backend) {
 
 export function verifyErpApiCarrier({row,binding,workerSha256,edgeAddress,interrupted=false,rebinding=false,returnSource,qaPlanSha256}) {
   const {Config:config,HostConfig:host,State:state}=row;
+  assertServingContext(row);
   const labels=config.Labels, env=envOf(row);
   const commit=labels['io.sabalan.performance.source-commit'];
   const buildId=binding.buildId;
@@ -126,6 +135,7 @@ export function erpApiCompose({plan,backend,environment,qaPlanSha256}) {
   assert.ok(Object.keys(environment).every(key=>/^(?:PERFORMANCE_(?:RELEASE|RUNTIME)_[A-Z_]+|DEPLOYMENT_(?:BACKEND_IMAGE|FRONTEND_IMAGE|RELEASE_ID)|APP_VERSION)$/.test(key))
     && environment.PERFORMANCE_RELEASE_COMMIT===plan.commit && environment.DEPLOYMENT_BACKEND_IMAGE===plan.image,
     'ERP_API_RELEASE_IDENTITY_REQUIRED');
+  assertServingContext(backend);
   const source=envOf(backend);
   assert.ok(!source.DEPLOYMENT_LEASE_TOKEN && !Object.keys(source).some(key=>/^(?:BACKEND_(?:ONLINE|NATIVE|CONTROL)|ERP_API_|LOCAL_NATIVE_)/.test(key)));
   const env={...source,...environment,APP_COMMIT:plan.commit,ERP_API_IMAGE:plan.image,

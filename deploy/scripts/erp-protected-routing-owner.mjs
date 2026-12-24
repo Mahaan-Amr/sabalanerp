@@ -473,6 +473,10 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
   function publicGet(host,resource) {
     return native(repository,'curl',[...publicCurl,'--noproxy','*','--fail','--max-time','10','--silent','--show-error','https://'+host+resource]);
   }
+  function verifyReaderHealth(raw) {
+    const health = JSON.parse(raw);
+    assert.ok(health.status === 'OK' && health.database === 'OK','ERP_ROUTING_READER_HEALTH_UNPROVEN');
+  }
   function verifyReturnDestination(head,id) {
     const build=head.registry.builds.find(item=>item.id===id);
     assert.ok(build && head.rollbackBuildId===id && id!==returnSource);
@@ -485,6 +489,7 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
       '--header','x-deployment-id: '+id,'http://erp-routing-ingress:3199'+resource]);
     assert.ok(probe('/login').includes('dpl='+id));
     assert.deepEqual(JSON.parse(probe('/api/ready')),readyFor(head.registry,id));
+    verifyReaderHealth(probe('/api/health'));
   }
   const readBack = async (build,receipt) => {
     const publication = online ? await new BrowserRoutingStore({directory:routingDirectory}).readPublication() : null;
@@ -502,6 +507,9 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
     }
     if (online) {
       assert.equal(publication.registry.current.erp,build.id);
+      // Exercise the same unversioned GET used by attendance terminals. A
+      // health check must never submit a heartbeat or a punch on their behalf.
+      verifyReaderHealth(publicGet(domain,'/api/health'));
       verifyErpBrowserReadback(probes,(resource,id)=>execFileSync('/usr/bin/curl',[
         '--disable',...publicCurl,'--noproxy','*','--globoff','--fail','--max-time','10','--silent','--show-error',
         ...(id?['--header','x-deployment-id: '+id]:[]),'https://'+domain+resource],

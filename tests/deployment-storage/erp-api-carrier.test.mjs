@@ -56,6 +56,15 @@ test('operator starts a private API with a read-only grant and shared business f
   assert.ok(service.volumes.some(m=>m.target==='/app/uploads'&&!m.read_only));
   assert.ok(!service.volumes.some(m=>m.target==='/run/sabalan-runtime'));
   assert.throws(()=>erpApiCompose({plan,backend,environment:{BACKEND_CONTROL_LOCK_FD:'9'}}));
+  const composeAgain=()=>erpApiCompose({plan,backend,environment:{PERFORMANCE_RELEASE_COMMIT:commit,
+    DEPLOYMENT_BACKEND_IMAGE:image}});
+  for (const key of ['SABALAN_DIRECT_TARGET','DEPLOYMENT_ACCOUNTING_GRANT_SHA256']) {
+    backend.Config.Env.push(key+'=');
+    assert.throws(composeAgain,/ERP_API_MAINTENANCE_CONTEXT/);
+    backend.Config.Env.pop();
+  }
+  backend.Mounts.push({Destination:'/run/sabalan-native-accounting.json'});
+  assert.throws(composeAgain,/ERP_API_MAINTENANCE_CONTEXT/);
 });
 
 test('API preparation derives performance identity from both candidate images and the measured carrier graph',async()=>{

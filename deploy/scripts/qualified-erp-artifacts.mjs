@@ -946,6 +946,9 @@ async function eligibleFrontendRelease(repository,value,pin) {
     return null;
   }
   if (value.commit !== decision.candidateCommit || pin !== decision.artifactManifestSha256) return null;
+  // A UI-only diff can still have a qualified, distinct API owner. Never
+  // transfer only its browser or bypass the supervised return policy.
+  assert.ok(!decision.api,'QUALIFIED_ERP_PAIRED_OPERATOR_REQUIRED');
   const store = new BrowserRoutingStore({directory:path.join(state,'publications')});
   const publication = await store.readPublication();
   const serving = publication.registry.builds.find(build => build.id === publication.registry.current.erp);

@@ -90,10 +90,29 @@ def freeze(pin):
         check(lock.resolve()==lock and lock.stat().st_ino==401362 and (owner/'fd/9').samefile(lock))
         check(re.search(r'FLOCK\s+ADVISORY\s+WRITE\s+155881\s+07:02:401362 0 EOF', (owner/'fdinfo/9').read_text()))
         remote = Path('/srv/sabalanerp-qa/remote')
+        plan = read(reports.parent/'bootstrap-target.json', f['planSha256'])
+        check(plan['backupHost'] != plan['productionBackupHost'])
+        source = 'sabalan-qa-backup@'+plan['backupHost']+':/checkpoints'
+        check(re.fullmatch(r'sabalan-qa-backup@[A-Za-z0-9.-]+:/checkpoints', source))
+        check(f['remoteDevice'] not in (177, 200))
+        for pid in ('self', str(f['lockPid']), '144310'):
+            lines = (Path('/proc')/pid/'mountinfo').read_text().splitlines()
+            mounts = [r.split() for r in lines if r.split()[4] == str(remote)]
+            check(len(mounts) == 1)
+            row = mounts[0]
+            check(int(row[0]) == f['remoteMountId'] and row[2] == '0:'+str(f['remoteDevice']))
+            check(row[3] == '/' and {'rw','nosuid','nodev','noexec'} <= set(row[5].split(',')))
+            check(row[-3:-1] == ['fuse.sshfs',source])
+            check({'default_permissions','allow_other','rw'} <= set(row[-1].split(',')))
+            for old_id, dev in [('1266','0:177'),('1388','0:200'),('1454','0:200')]:
+                saved = [r.split() for r in lines if r.split()[0]==old_id]
+                check(len(saved)==1 and saved[0][2]==dev and saved[0][-3:-1]==['fuse.sshfs',source])
+                check('ro' in saved[0][5].split(',') and saved[0][4]!=str(remote))
+        check(remote.stat().st_ino==1 and remote.stat().st_mode & 0o777==0o700)
         for path in (remote,remote/'inquiry-retirement'):
             st = path.lstat()
             check(stat.S_ISDIR(st.st_mode) and st.st_uid == 0 and st.st_mode & 0o700 == 0o700)
-            check(st.st_dev == f['remoteDevice'] and os.statvfs(path).f_flag & os.ST_RDONLY)
+            check(st.st_dev == f['remoteDevice'] and not (os.statvfs(path).f_flag & os.ST_RDONLY))
     guard()
     check(f['format'] == 'held-ui-empty-engine-freeze/v1' and f['releaseAdmission'] is False
           and f['seedAuthorized'] is False and f['independentReview'] is True)

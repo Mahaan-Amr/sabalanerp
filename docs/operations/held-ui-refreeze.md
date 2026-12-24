@@ -11,7 +11,15 @@ observations, prepare a separate freeze-2.json beside the original. Use
 the same format, updated issuedAt, deadline, operatorSha256, launchFile
 and launchSha256. Bind previousFreeze to the first freeze digest. Include
 lockPid 155881, lockBirth as the string 2872890 and remoteDevice as the
-integer st_dev of the read-only mapped QA checkpoint view. End validity
+integer st_dev of the dedicated QA checkpoint transport. Add remoteMountId
+from the actual shared mount table. Keep the two mapped read-only views
+and original mount parked unchanged. The restricted checkpoint account
+needs its own writable QA-only SSHFS view for actual protected checkpoints.
+The separate stat probe must still use its read-only container bind.
+Require the same pinned SSH host key, matching complete contents, the
+original remote role, SFTP readback and all protected host storage gates.
+Stage the current verifier as held_ui_refreeze_transport.py without
+overwriting the earlier unexecuted read-only verifier. End validity
 within both the physical observation and freeze windows.
 
 Run the staged held_ui_refreeze.py using python3 -IB in the same private

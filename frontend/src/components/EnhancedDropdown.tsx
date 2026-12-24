@@ -124,7 +124,7 @@ export default function EnhancedDropdown({
   const selectedOption = options.find((option) => option.value === value);
   const displayValue = selectedOption ? selectedOption.label : '';
 
-  const updatePortalPosition = () => {
+  const updatePortalPosition = React.useCallback(() => {
     if (!dropdownRef.current) {
       return;
     }
@@ -144,7 +144,9 @@ export default function EnhancedDropdown({
     const viewportBottom = viewportTop + (viewport?.height ?? window.innerHeight) / zoom;
     const viewportLeft = (viewport?.offsetLeft ?? 0) / zoom;
     const viewportWidth = (viewport?.width ?? window.innerWidth) / zoom;
-    const dropdownWidth = Math.min(rect.width / zoom, Math.max(0, viewportWidth - 16));
+    // Give narrow glass fields room for readable options without resizing the form.
+    const preferredWidth = glass ? Math.max(rect.width / zoom, searchable ? 320 : 224) : rect.width / zoom;
+    const dropdownWidth = Math.min(preferredWidth, Math.max(0, viewportWidth - 16));
     const searchHeight = searchable ? 68 : 0;
     const minOptionsHeight = 120;
     const requiredHeight = Math.min(maxHeight, searchHeight + minOptionsHeight);
@@ -154,7 +156,10 @@ export default function EnhancedDropdown({
     const openAbove = spaceBelow < requiredHeight && spaceAbove > spaceBelow;
 
     let top = openAbove ? rect.top / zoom - Math.min(maxHeight, spaceAbove) - 8 : rect.bottom / zoom + 8;
-    const left = Math.max(viewportLeft + 8, Math.min(rect.left / zoom, viewportLeft + viewportWidth - dropdownWidth - 8));
+    const anchorLeft = getComputedStyle(dropdownRef.current).direction === 'rtl'
+      ? rect.right / zoom - dropdownWidth
+      : rect.left / zoom;
+    const left = Math.max(viewportLeft + 8, Math.min(anchorLeft, viewportLeft + viewportWidth - dropdownWidth - 8));
 
     const availableHeight = Math.max(0, Math.min(maxHeight, openAbove ? spaceAbove : spaceBelow));
     const optionsMaxHeight = Math.max(0, availableHeight - searchHeight);
@@ -168,7 +173,7 @@ export default function EnhancedDropdown({
       maxHeight: availableHeight,
       optionsMaxHeight
     });
-  };
+  }, [glass, maxHeight, searchable]);
 
   useEffect(() => {
     if (!isOpen) {
@@ -211,7 +216,7 @@ export default function EnhancedDropdown({
       viewport?.removeEventListener('resize', handleResize);
       viewport?.removeEventListener('scroll', handleScroll);
     };
-  }, [isOpen, maxHeight, searchable]);
+  }, [isOpen, searchable, updatePortalPosition]);
 
   useEffect(() => {
     if (!isOpen || !searchable) return;
@@ -267,9 +272,9 @@ export default function EnhancedDropdown({
   const renderOptionLabel = ({ icon: Icon, label }: DropdownOption) => Icon ? (
     <span className="flex min-w-0 items-center gap-2 text-start">
       <span aria-hidden="true"><Icon className="size-4 shrink-0" /></span>
-      <span className="break-words">{label}</span>
+      <span className="min-w-0 [overflow-wrap:anywhere]">{label}</span>
     </span>
-  ) : <span>{label}</span>;
+  ) : <span className="min-w-0 [overflow-wrap:anywhere]">{label}</span>;
 
   const renderOptions = () => {
     if (loading) {
@@ -299,7 +304,8 @@ export default function EnhancedDropdown({
             tabIndex={-1}
             role="option"
             aria-selected={value === option.value}
-            className={`flex min-h-10 w-full cursor-pointer items-center justify-between rounded-lg px-3 py-2 text-sm transition-colors ${
+            data-highlighted={highlightedIndex === index || undefined}
+            className={`flex min-h-10 w-full cursor-pointer items-center justify-between gap-2 text-start rounded-lg px-3 py-2 text-sm transition-colors ${
               option.disabled
                 ? 'cursor-not-allowed sds-text-muted opacity-60 '
                 : highlightedIndex === index
@@ -308,7 +314,7 @@ export default function EnhancedDropdown({
             }`}
           >
             {renderOptionLabel(option)}
-            {value === option.value && <FaCheck className="text-[var(--sds-accent)] text-sm" />}
+            {value === option.value && <FaCheck className="shrink-0 text-[var(--sds-accent)] text-sm" />}
           </ErpPressable>
         ))}
 
@@ -335,7 +341,8 @@ export default function EnhancedDropdown({
                   tabIndex={-1}
                   role="option"
                   aria-selected={value === option.value}
-                  className={`flex min-h-10 w-full cursor-pointer items-center justify-between rounded-lg px-3 py-2 text-sm transition-colors ${
+                  data-highlighted={highlightedIndex === globalIndex || undefined}
+                  className={`flex min-h-10 w-full cursor-pointer items-center justify-between gap-2 text-start rounded-lg px-3 py-2 text-sm transition-colors ${
                     option.disabled
                       ? 'cursor-not-allowed sds-text-muted opacity-60 '
                       : highlightedIndex === globalIndex
@@ -344,7 +351,7 @@ export default function EnhancedDropdown({
                   }`}
                 >
                   {renderOptionLabel(option)}
-                  {value === option.value && <FaCheck className="text-[var(--sds-accent)] text-sm" />}
+                  {value === option.value && <FaCheck className="shrink-0 text-[var(--sds-accent)] text-sm" />}
                 </ErpPressable>
               );
             })}
@@ -464,7 +471,7 @@ export default function EnhancedDropdown({
             )}
 
             <div
-              className="space-y-0.5 overflow-y-auto overscroll-contain"
+              className="min-h-0 space-y-0.5 overflow-x-hidden overflow-y-auto overscroll-contain"
               style={{ maxHeight: `${portalPosition.optionsMaxHeight}px` }}
               onWheelCapture={(e) => e.stopPropagation()}
             >

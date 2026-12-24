@@ -1,3 +1,4 @@
+import { DispatchIssueTime } from "./DispatchIssueTime";
 import { ErpBadge, type ErpColumn, type ErpFilter, type ErpTone } from "@/components/erp";
 import { dispatchCaseReference, dispatchDriverName } from "@/features/dispatch-case/dispatchCasePresentation";
 import { operationalStatusLabel } from "@/features/dispatch/operationalStatusPresentation";
@@ -21,8 +22,9 @@ export type DispatchTableCandidate = SepidarInvoiceOwner & {
   contractNumbers?: string[];
   partnerCaseNumber?: string | null;
   lines?: { contractNumber?: string | null }[];
-  waybills?: { id: string; number: string; status: string }[];
+  waybills?: { id: string; number: string; status: string; issuedAt?: string }[];
   currentSalesInvoice?: {
+    issuedAt?: string;
     number: string;
   } | null;
 };
@@ -97,12 +99,14 @@ export function dispatchTableColumns(showHistoricalWaybills: boolean): ErpColumn
     { id: "status", header: "وضعیت", mobilePlacement: "header", sortValue: row => row.statuses.map(candidateStatusLabel).join("، "),
       cell: row => <div className="flex flex-wrap gap-1">{row.statuses.map(status =>
         <ErpBadge key={status} tone={statusTone(status)}><span className="whitespace-nowrap">{candidateStatusLabel(status)}</span></ErpBadge>)}</div> },
-    showHistoricalWaybills ? { id: "waybill", header: "بارنامه", sortValue: row => shownWaybills(row).map(waybill => waybill.number).join("، "),
+    { id: "waybill", header: "بارنامه", sortValue: row => shownWaybills(row).map(waybill => waybill.number).join("، "),
       cell: row => shownWaybills(row).length ? <ul className="space-y-1">{shownWaybills(row).map(waybill =>
         <li key={waybill.id}><bdi>{waybill.number.replace(/[0-9]/g, digit => "۰۱۲۳۴۵۶۷۸۹"[Number(digit)])}</bdi>
-          {waybill.status === "VOIDED" && <span className="ms-1 text-xs sds-text-secondary">باطل‌شده</span>}</li>)}</ul> : "—" }
-      : { id: "sales-invoice", header: "شماره فاکتور فروش", sortValue: row => row.owner.currentSalesInvoice?.number,
-          cell: row => <bdi>{row.owner.currentSalesInvoice?.number.replace(/[0-9]/g, digit => "۰۱۲۳۴۵۶۷۸۹"[Number(digit)]) ?? "—"}</bdi> },
+          {waybill.status === "VOIDED" && <span className="ms-1 text-xs sds-text-secondary">باطل‌شده</span>}
+          <DispatchIssueTime issuedAt={waybill.issuedAt} /></li>)}</ul> : "—" },
+    { id: "sales-invoice", header: "شماره فاکتور فروش", sortValue: row => row.owner.currentSalesInvoice?.number,
+      cell: row => <><bdi>{row.owner.currentSalesInvoice?.number.replace(/[0-9]/g, digit => "۰۱۲۳۴۵۶۷۸۹"[Number(digit)]) ?? "—"}</bdi>
+        <DispatchIssueTime issuedAt={row.owner.currentSalesInvoice?.issuedAt} /></> },
   ];
 }
 

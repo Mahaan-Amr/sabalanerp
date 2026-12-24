@@ -7,8 +7,20 @@ import { useErpGlassMaterial } from './ErpPresentation';
 const optionSelector = ':scope > button:is([aria-pressed], [aria-checked], [aria-selected])';
 const activeSelector = ':scope > button:is([aria-pressed=true], [aria-checked=true], [aria-selected=true])';
 
-function lensOrigin(root: HTMLDivElement, width: number) {
-  return getComputedStyle(root).direction === 'rtl' ? width - root.clientWidth : 0;
+// Measure from the layer's anchored edge. Both it and the buttons scroll
+// together, even when WebKit reports a negative scrollLeft on an RTL rail.
+function measureTrack(root: HTMLDivElement, layer: HTMLElement) {
+  const rtl = getComputedStyle(root).direction === 'rtl';
+  const bounds = layer.getBoundingClientRect();
+  const scale = root.getBoundingClientRect().width / root.offsetWidth || 1;
+  const options = Array.from(root.querySelectorAll<HTMLButtonElement>(optionSelector), button => {
+    const rect = button.getBoundingClientRect();
+    const left = (rect.left - (rtl ? bounds.right : bounds.left)) / scale;
+    return { button, left, top: (rect.top - bounds.top) / scale, width: rect.width / scale, height: rect.height / scale };
+  });
+  const min = Math.min(...options.map(option => option.left));
+  const max = Math.max(...options.map(option => option.left + option.width));
+  return { options, min, max, rtl, scale };
 }
 
 export function ErpSelectionTrack({ children, className, compact, ...props }: React.ComponentPropsWithoutRef<'div'> & { compact?: boolean }) {
@@ -31,10 +43,19 @@ export function ErpSelectionTrack({ children, className, compact, ...props }: Re
       delete root.dataset.lensReady;
       return;
     }
-    root.style.setProperty('--lens-left', `${active.offsetLeft + lensOrigin(root, active.offsetWidth)}px`);
-    root.style.setProperty('--lens-top', `${active.offsetTop}px`);
-    root.style.setProperty('--lens-width', `${active.offsetWidth}px`);
-    root.style.setProperty('--lens-height', `${active.offsetHeight}px`);
+    const layer = indicator.parentElement;
+    if (!layer) return;
+    const { options, min, max, rtl } = measureTrack(root, layer);
+    const box = options.find(option => option.button === active);
+    if (!box?.width || !box.height) {
+      delete root.dataset.lensReady;
+      return;
+    }
+    root.style.setProperty('--lens-rail-width', `${Math.max(root.clientWidth, rtl ? -min : max)}px`);
+    root.style.setProperty('--lens-left', `${box.left + (rtl ? box.width : 0)}px`);
+    root.style.setProperty('--lens-top', `${box.top}px`);
+    root.style.setProperty('--lens-width', `${box.width}px`);
+    root.style.setProperty('--lens-height', `${box.height}px`);
     root.dataset.lensReady = '';
   }, []);
 
@@ -106,15 +127,16 @@ export function ErpSelectionTrack({ children, className, compact, ...props }: Re
       const root = event.currentTarget;
       const active = root.querySelector<HTMLButtonElement>(activeSelector);
       if (active && active.contains(event.target as Node) && !active.disabled) {
-        const options = Array.from(root.querySelectorAll<HTMLButtonElement>(optionSelector));
-        const width = active.offsetWidth;
-        const origin = lensOrigin(root, width);
-        const left = active.offsetLeft;
+        const layer = lens.current?.parentElement;
+        if (!layer) return;
+        const { options, min, max, rtl, scale } = measureTrack(root, layer);
+        const box = options.find(option => option.button === active);
+        if (!box) return;
+        const { left, width } = box;
+        const origin = rtl ? width : 0;
         drag.current = {
-          id: event.pointerId, x: event.clientX, left, origin,
-          scale: root.getBoundingClientRect().width / root.offsetWidth || 1,
-          min: Math.min(...options.map(option => option.offsetLeft)),
-          max: Math.max(...options.map(option => option.offsetLeft + option.offsetWidth)) - width,
+          id: event.pointerId, x: event.clientX, left, origin, scale,
+          min, max: max - width,
           position: left + origin, frame: null, active: false,
         };
       }

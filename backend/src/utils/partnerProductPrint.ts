@@ -85,6 +85,22 @@ export function partnerPhysicalPrintDetails(productRowId: string, graphValue: un
       area: area || new D(length).mul(width).mul(count).toFixed() });
   };
   const packing = object(snapshot.packingPlan), consumed = array(packing.consumedSources);
+  const smart = object(legacy.smartCutPlan);
+  const smartTotalLength = positive(smart.sourceLengthConsumedM);
+  const smartArea = positive(smart.consumedAreaSqm);
+  const addMotherStone = (width?: string, count?: string, length?: string, area?: string) => {
+    if (!width || !count) return;
+    if (row.productType === 'longitudinal') {
+      // The base-material quantity includes unused width across all source pieces.
+      // Neither finished length nor billable cut metres measures that stock.
+      const material = array(snapshot.pricingLines).find(line => line.lineId === 'base-material');
+      area = positive(material?.quantity) || smartArea;
+      if (area) length = new D(area).div(new D(width).mul(count)).toFixed();
+      else if (smartTotalLength) length = new D(smartTotalLength).div(count).toFixed();
+      else length = positive(array(packing.placements)[0]?.lengthMeters) || length || details.length;
+    }
+    addSource(String(row.contractualTitle || ''), length, width, count, area);
+  };
   const sourceRows = array(snapshot.sourceRows);
   if (sourceRows.length) {
     for (const source of sourceRows) {
@@ -93,15 +109,12 @@ export function partnerPhysicalPrintDetails(productRowId: string, graphValue: un
       if (consumedCount) addSource(String(row.contractualTitle || ''), decimal(source.lengthMeters), decimal(source.widthMeters), String(consumedCount));
     }
   } else {
-    const motherWidth = decimal(snapshot.motherWidthMeters) || decimal(facts.motherWidthMeters);
+    const motherWidth = positive(snapshot.motherWidthMeters) || positive(facts.motherWidthMeters);
     const motherLength = decimal(snapshot.motherLengthMeters) || decimal(facts.motherLengthMeters);
     const count = consumed.length ? String(consumed.length) : positive(snapshot.sourcePiecesConsumed);
-    // Longitudinal policy explicitly consumes sources of its requested length;
-    // stair/slab use their recorded mother/source length instead.
-    const sourceLength = motherLength || (row.productType === 'longitudinal' ? details.length : undefined);
     if (!array(graph.allocations).some(item => item.targetProductRowId === productRowId) &&
         (row.productType === 'stair' || row.productType === 'slab' || (motherWidth && details.width && new D(motherWidth).gt(details.width))))
-      addSource(String(row.contractualTitle || ''), sourceLength, motherWidth, count);
+      addMotherStone(motherWidth, count, motherLength);
   }
   // Historical remainder consumption must come from its actual source stock.
   const stocks = [...array(graph.sourceBatches).flatMap(batch => array(batch.initialRemainders)),
@@ -111,13 +124,13 @@ export function partnerPhysicalPrintDetails(productRowId: string, graphValue: un
     if (source) addSource(String(row.contractualTitle || ''), decimal(source.lengthMeters), decimal(source.widthMeters), decimal(allocation.consumedSourcePieces));
   }
   if (!details.sources.length) {
-    const smart = object(legacy.smartCutPlan), stair = object(object(legacy.meta).stair);
+    const stair = object(object(legacy.meta).stair);
     const count = positive(smart.sourceBandsNeeded) || positive(stair.baseStoneQuantity);
     const widthCm = positive(smart.sourceWidthCm) || positive(legacy.originalWidth);
     const length = positive(object(stair.standardLength).meters) || positive(legacy.originalLength) ||
-      (count && positive(smart.sourceLengthConsumedM) ? new D(String(smart.sourceLengthConsumedM)).div(count).toFixed() : undefined);
-    if (count && widthCm && length) addSource(String(row.contractualTitle || ''), length, new D(widthCm).div(100).toFixed(), count,
-      positive(smart.consumedAreaSqm) || positive(stair.pricingSquareMeters));
+      (count && smartTotalLength ? new D(smartTotalLength).div(count).toFixed() : undefined);
+    if (widthCm) addMotherStone(new D(widthCm).div(100).toFixed(), count, length,
+      smartArea || positive(stair.pricingSquareMeters));
   }
   const addOperation = (id: string, name: string, category: string, quantity?: string, unit?: string, selectedEdges?: string, operationCode?: string) => {
     if (details.operations.some(item => item.id === id)) return;

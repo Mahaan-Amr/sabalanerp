@@ -1,5 +1,6 @@
 'use client';
 import { useCallback, useEffect, useState } from 'react';
+import type { ReaderHealth } from './ReaderHealth';
 import api from '@/lib/api';
 import AttendanceAbsenceCases from './AttendanceAbsenceCases';
 import { ErpButton, ErpCard, ErpEmptyState, ErpSegmentedControl, ErpSkeleton, ErpCheckbox, ErpField, ErpInlineState, ErpSelect, ErpSheet, ErpStatus, ErpTextarea } from '@/components/erp';
@@ -10,7 +11,7 @@ import { estimateScanClock, type ClockSample } from './clockEstimate';
 import { AuditedAttendanceCorrection, type CorrectionTarget } from './AuditedAttendanceCorrection';
 
 type Mapping = { id: string; personnelId: string | null; deviceCode: string; ignored: boolean; initialState: string; nameSnapshot: string | null };
-type Terminal = { id: string; name: string; mode: string; activatedAt: string | null; lastSeenAt: string | null; lastReadAt: string | null; mappings: Mapping[] };
+type Terminal = { health?: ReaderHealth; id: string; name: string; mode: string; activatedAt: string | null; lastSeenAt: string | null; lastReadAt: string | null; mappings: Mapping[] };
 type Interval = { id: string; enteredAt: string | null; exitedAt: string | null; exitUnknown: boolean; unknownExitConfirmed?: boolean; exitSource?: string | null; hasConflict?: boolean; handoverRequired?: boolean; revision: number; confirmedRevision: number; attendanceRecord: { personnelId: string | null } };
 type Punch = { id: string; personnelId: string | null; occurredAt: string; correctedOccurredAt: string | null; receivedAt: string; status: string; reason: string | null; deviceCode: string; nameSnapshot: string | null };
 type PendingCase =
@@ -95,10 +96,11 @@ export function PersonnelDeviceStatus({ state, personnelId, today, hasMovement, 
       const raw = scan?.latestScanAt;
       const corrected = scan?.latestCorrectedScanAt;
       const estimate = estimateScanClock(raw, state?.clockSamples.find(s => s.terminalId === t.id));
-      const connected = t.lastSeenAt && t.lastReadAt && Date.now() - Math.min(Date.parse(t.lastSeenAt), Date.parse(t.lastReadAt)) < 10000;
+      const health = t.health;
       return <div key={m.id} className="flex flex-wrap items-center gap-2 text-xs sds-text-secondary">
         <span>کد {m.deviceCode}</span><ErpStatus label={t.mode === 'SHADOW' ? 'مقایسه‌ای · ثبت خودکار غیرفعال' : t.mode === 'ACTIVE' ? 'ثبت خودکار' : 'دریافت متوقف'} tone={t.mode === 'ACTIVE' ? 'success' : 'info'} />
-        {!connected && <ErpStatus label="قطع یا تأخیر ارتباط" tone="warning" />}
+        {!health?.reading && <ErpStatus label={!health ? 'وضعیت نامشخص' : health.online ? 'خواندن دستگاه ناموفق است' : 'پیام خوانشگر به سرور نمی‌رسد'} tone="warning" />}
+        {health?.clockWarning && <ErpStatus label="اختلاف ساعت دستگاه" tone="warning" />}
         {today && <span>آخرین اسکن امروز: <bdi>{stamp(corrected || estimate?.at || raw)}</bdi>{corrected || estimate ? ' · با جبران ساعت' : raw ? ' · ساعت خام دستگاه' : ''}</span>}
         {today && !hasMovement && <ErpStatus label={m.initialState === 'INSIDE' ? 'داخل · وضعیت اولیه' : m.initialState === 'OUTSIDE' ? 'بیرون · وضعیت اولیه' : 'وضعیت اولیه نامعلوم'} tone={m.initialState === 'UNKNOWN' ? 'warning' : 'neutral'} />}
         {today && !hasMovement && state?.capabilities.manage && m.initialState === 'UNKNOWN' && t.mode === 'SHADOW' && !t.activatedAt && <ErpButton label="تعیین وضعیت اولیه" onClick={() => onInitial(m)} />}

@@ -1,3 +1,5 @@
+import { invoiceMeasurementRow, invoiceQuantity } from './measurementDisplay';
+import { countedMeasurements } from './countedMeasurements';
 import { Prisma } from '@prisma/client';
 import { canonicalHash, CustomerContractOutputSchema, type CustomerContractOutput } from '@sabalanerp/partner-sales-contracts';
 import {
@@ -54,7 +56,7 @@ export function projectPartnerCustomerDispatchInvoice(
   };
 }
 
-const partnerCustomerPdfLayoutVersion = 2;
+const partnerCustomerPdfLayoutVersion = 5;
 export type PartnerCustomerInvoiceSnapshot = ReturnType<typeof projectPartnerCustomerDispatchInvoice> & { pdfLayoutVersion?: number };
 
 export function partnerCustomerInvoiceDisplayData(snapshot: PartnerCustomerInvoiceSnapshot) {
@@ -64,7 +66,7 @@ export function partnerCustomerInvoiceDisplayData(snapshot: PartnerCustomerInvoi
     ['خریدار', snapshot.customer.displayName, snapshot.customer.phone, snapshot.customer.address ?? ''],
   ];
   const rows = snapshot.rows.map((row, index) => [
-    printDigits(String(index + 1)), row.productCode, row.description, printDigits(row.quantity),
+    printDigits(String(index + 1)), row.productCode, row.description, printDigits(invoiceQuantity(row.quantity, row.unit)),
     shipmentUnitLabel(row.unit), money(new Decimal(row.rate)), money(new Decimal(row.gross)),
   ]);
   const totals = [snapshot.grossRials, snapshot.discountRials, snapshot.netRials].map(value => money(new Decimal(value)));
@@ -97,12 +99,14 @@ export function renderPartnerCustomerDispatchInvoice(snapshot: PartnerCustomerIn
   display.groups.forEach((group, index) => {
     const line = lines[index];
     const product = retailRows.get(line.productRowId)?.product;
-    group.rows[0] = {
+    group.rows[0] = invoiceMeasurementRow({
       ...group.rows[0],
-      ...loadedProductMeasurements(line, product && { length: line.length, width: line.width, count: product.count ?? '' },
+      ...loadedProductMeasurements(line, product && { length: line.length, width: line.width, count: product.count ?? '',
+        productType: product.productType },
         issued.print?.loadedPieceCounts?.[line.key]),
+      ...countedMeasurements(line, [], product),
       rate: money(new Decimal(snapshot.rows[index].rate)),
-    };
+    });
   });
   const parties = shipmentParties(snapshot.customer.displayName, [{
     contractNumber: snapshot.contractNumber, project: snapshot.project?.title ?? '',
@@ -126,7 +130,10 @@ export async function readPartnerCustomerInvoicePresentationPdf(db: InvoiceSourc
   const snapshot = document.snapshot as unknown as PartnerCustomerInvoiceSnapshot;
   if (snapshot?.schemaVersion !== 1 || snapshot.number !== document.number.toString()) return null;
   if (snapshot.pdfLayoutVersion === partnerCustomerPdfLayoutVersion) return Buffer.from(document.pdf);
-  if (snapshot.pdfLayoutVersion !== undefined) return null;
+  if ([2, 3, 4].includes(snapshot.pdfLayoutVersion ?? 0)) {
+    if (!snapshot.rows.some(row => ['متر طول', 'متر مربع'].includes(shipmentUnitLabel(row.unit)) ||
+        (snapshot.pdfLayoutVersion !== 4 && shipmentUnitLabel(row.unit) === 'عدد'))) return Buffer.from(document.pdf);
+  } else if (snapshot.pdfLayoutVersion !== undefined) return null;
   const issued = invoice.snapshot as unknown as IssuedInvoiceSnapshot;
   if (issued?.schemaVersion !== 1 || snapshot.loadingNumber !== issued.loadingNumber || snapshot.issuedAt !== issued.issuedAt) return null;
   const { number, issuedAt, replacesNumber, pdfLayoutVersion, documentStatus, ...source } = issued;

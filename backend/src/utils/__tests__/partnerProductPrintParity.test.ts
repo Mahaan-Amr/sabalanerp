@@ -140,3 +140,35 @@ test('catalog identity enrichment returns only codes and keeps historical codes 
   assert.doesNotMatch(JSON.stringify([...codes]) + JSON.stringify(physical), /PRIVATE_/);
   assert.ok(queries.every(query => JSON.stringify(query).includes('"select":{"id":true,"code":true}')));
 });
+
+test('Partner longitudinal print separates ordered length from stock consumed across source pieces', () => {
+  for (const [width, length, count, area, expectedLength] of [
+    ['0.2', '18.75', 1, '3.75', '9.375'],
+    ['0.12', '30', 1, '4', '10'],
+    ['0.2', '18.75', 1, '7.5', '18.75'],
+    ['0.2', '2', 3, '2.4', '2'],
+  ] as const) {
+    const row = { productRowId: 'stone', productType: 'longitudinal', commercial: {
+      requestedWidthMeters: width, requestedLengthMeters: length, calculationSnapshot: {
+        motherWidthMeters: '0.4', sourcePiecesConsumed: count,
+        pricingLines: [{ lineId: 'base-material', quantity: area }],
+      },
+    } };
+    const physical = partnerPhysicalPrintDetails('stone', { rows: [row] })!;
+    assert.equal(physical.length, length);
+    assert.deepEqual(physical.sources.map(source => [source.length, source.width, source.count, source.area]),
+      [[expectedLength, '0.4', String(count), area]]);
+  }
+});
+
+test('historical Partner smart cuts recover stock length from consumed area without a saved length', () => {
+  const row = { productRowId: 'legacy', productType: 'longitudinal', commercial: {
+    requestedLengthMeters: '18.75', requestedWidthMeters: '0.2',
+    legacySnapshot: { originalLength: 18.75, smartCutPlan: {
+      sourceWidthCm: 40, sourceBandsNeeded: 1, consumedAreaSqm: 3.75,
+    } },
+  } };
+  const stock = partnerPhysicalPrintDetails('legacy', { rows: [row] })!.sources[0];
+  assert.equal(stock.length, '9.375');
+  assert.equal(stock.area, '3.75');
+});

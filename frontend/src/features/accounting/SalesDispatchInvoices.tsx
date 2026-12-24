@@ -1,5 +1,6 @@
 "use client";
 
+import { DispatchIssueTime } from "./DispatchIssueTime";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { TripReservation } from './TripReservation';
 import api from "@/lib/api";
@@ -21,6 +22,7 @@ import { buyerConfirmationPresentation } from "./buyerConfirmationPresentation";
 
 type Invoice = {
   queueTurnId?: string | null;
+  issuedAt?: string;
   id: string;
   number: string;
   status: "ISSUED" | "VOIDED" | "INVALIDATED";
@@ -323,6 +325,7 @@ export default function SalesDispatchInvoices({
               : invoice.status === "VOIDED"
                 ? "باطل‌شده"
                 : "نامعتبر؛ ابطال ثبت نشده است"}
+            <DispatchIssueTime issuedAt={invoice.issuedAt} />
           </p>
           {invoice.status !== "ISSUED" && (
             <p className="text-sm sds-text-secondary">

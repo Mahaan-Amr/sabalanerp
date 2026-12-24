@@ -900,7 +900,7 @@ router.get('/dispatch-candidates', accountingDispatchView, async (req: AuthReque
       } });
       const currentInvoices = await tx.salesDispatchInvoice.findMany({
         where: { loadingId: { in: [...new Set(candidates.map(candidate => candidate.allocationRevision.loadingId))] }, voidedAt: null },
-        select: { loadingId: true, queueTurnId: true, id: true, number: true, buyerConfirmation: {
+        select: { loadingId: true, queueTurnId: true, id: true, number: true, issuedAt: true, buyerConfirmation: {
           select: { decidedAt: true, discrepancy: true, linkExpiresAt: true, initialSmsIntent: { select: { status: true } } },
         } },
       });
@@ -911,8 +911,8 @@ router.get('/dispatch-candidates', accountingDispatchView, async (req: AuthReque
         if (waybills.some(waybill => waybill.status === 'ISSUED')) pendingExitLoadingIds.add(allocationRevision.loadingId).add(allocationRevision.queueTurnId);
       }
       const buyerLinksRetired = await dispatchDeliveryReceiptsAreActive(tx);
-      const currentInvoiceByLoading = new Map(currentInvoices.map(({ id, number, loadingId, queueTurnId, buyerConfirmation }) => [
-        queueTurnId ?? loadingId, { id, number: number.toString(), ...(restrictedLoadingIds.has(loadingId) ? {} : {
+      const currentInvoiceByLoading = new Map(currentInvoices.map(({ id, number, loadingId, queueTurnId, issuedAt, buyerConfirmation }) => [
+        queueTurnId ?? loadingId, { id, number: number.toString(), issuedAt, ...(restrictedLoadingIds.has(loadingId) ? {} : {
           buyerConfirmation: buyerConfirmation ? {
             decidedAt: buyerConfirmation.decidedAt,
             hasDiscrepancy: Boolean(buyerConfirmation.discrepancy),

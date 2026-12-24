@@ -1,5 +1,6 @@
 'use client';
 import { useCallback, useEffect, useState } from 'react';
+import { ReaderStatus, type ReaderHealth } from './ReaderHealth';
 import api from '@/lib/api';
 import AttendanceAbsenceCases from './AttendanceAbsenceCases';
 import { estimateScanClock, type ClockSample } from './clockEstimate';
@@ -9,13 +10,13 @@ import { ErpButton, ErpCard, ErpCheckbox, ErpField, ErpInput, ErpInlineState, Er
 type Interval = { id: string; enteredAt: string; exitedAt: string | null; exitUnknown: boolean; revision: number; confirmedRevision: number; attendanceRecord: { personnelFirstName: string; personnelLastName: string } };
 type Punch = { id: string; terminalId: string; deviceCode: string; nameSnapshot: string | null; occurredAt: string; receivedAt: string; verifyMode: number; status: string; reason: string | null; direction: string | null };
 type Mapping = { id: string; deviceCode: string; nameSnapshot: string | null; ignored: boolean; initialState: string; personnelId: string | null };
-type Terminal = { id: string; name: string; mode: string; activatedAt: string | null; lastSeenAt: string | null; lastReadAt: string | null; lastReceivedAt: string | null; mappings: Mapping[] };
+type Terminal = { health?: ReaderHealth; id: string; name: string; mode: string; activatedAt: string | null; lastSeenAt: string | null; lastReadAt: string | null; lastReceivedAt: string | null; mappings: Mapping[] };
 type State = { clockSamples?: ClockSample[]; initialReview?: InitialReview | null; capabilities: { manage: boolean; review: boolean }; terminals: Terminal[]; punches: Punch[]; intervals: Interval[]; reviewCount: number; pendingIntervalsCount: number; personnel: { id: string; firstName: string; lastName: string }[]; assignees: { userId: string; user: { firstName: string; lastName: string } }[]; handovers: { id: string; reason: string; assigneeId: string; createdAt: string }[]; rosterIds?: string[] };
 const labels: Record<string, string> = { REVIEW: 'نیازمند بررسی', UNMATCHED: 'نیازمند تطبیق', DUPLICATE: 'تکرار احتمالی', APPLIED: 'ثبت سیستمی', LINKED: 'شاهد ثبت دستی', CONFIRMED: 'تأییدشده', BEFORE_START: 'پیش از شروع', IGNORED: 'کنارگذاشته‌شده', DISMISSED: 'رسیدگی‌شده', ACTIVE: 'ثبت خودکار فعال', PAUSED: 'متوقف', SHADOW: 'دریافت مقایسه‌ای' };
 const stamp = (v: string | null) => v ? new Date(v).toLocaleString('fa-IR', { timeZone: 'Asia/Tehran' }) : 'هنوز دریافت نشده';
 
 export function AttendanceDeviceBanner() {
-  const [data, setData] = useState<{ pending: number; disconnected: boolean } | null>(null);
+  const [data, setData] = useState<{ pending: number; disconnected: boolean; readerOffline?: boolean; readFailed?: boolean; clockWarning?: boolean } | null>(null);
   useEffect(() => {
     let active = true;
     let timer: ReturnType<typeof setTimeout>;
@@ -26,7 +27,12 @@ export function AttendanceDeviceBanner() {
     void load(); return () => { active = false; clearTimeout(timer); };
   }, []);
   if (!data) return null;
-  return <ErpSection title="بررسی حضور‌وغیاب دستگاه"><div className="flex flex-wrap items-center justify-between gap-3"><ErpStatus tone={data.pending || data.disconnected ? 'warning' : 'success'} label={`${data.pending.toLocaleString('fa-IR')} مورد نیازمند رسیدگی${data.disconnected ? ' · ارتباط دریافت‌کننده قطع یا با تأخیر است' : ''}`} /><ErpButton className="max-w-full whitespace-normal" href="/dashboard/security/attendance#device-attendance" label="بررسی حضور‌وغیاب" variant="solid" /></div></ErpSection>;
+  return <ErpSection title="بررسی حضور‌وغیاب دستگاه"><div className="flex flex-wrap items-center justify-between gap-3"><ErpStatus tone={data.pending ? 'warning' : 'success'} label={`${data.pending.toLocaleString('fa-IR')} مورد نیازمند رسیدگی`} />
+    {data.readerOffline && <ErpStatus tone="warning" label="پیام خوانشگر به سرور نمی‌رسد" />}
+    {data.readFailed && <ErpStatus tone="warning" label="خواندن دستگاه ناموفق است" />}
+    {data.clockWarning && <ErpStatus tone="warning" label="اختلاف ساعت دستگاه" />}
+    {data.disconnected && !data.readerOffline && !data.readFailed && <ErpStatus tone="warning" label="قطع یا تأخیر ارتباط" />}
+    <ErpButton className="max-w-full whitespace-normal" href="/dashboard/security/attendance#device-attendance" label="بررسی حضور‌وغیاب" variant="solid" /></div></ErpSection>;
 }
 
 export default function AttendanceDevicePanel({ onChange }: { onChange?: () => void }) {
@@ -53,7 +59,12 @@ export default function AttendanceDevicePanel({ onChange }: { onChange?: () => v
     let timer: ReturnType<typeof setTimeout>;
     const poll = async () => {
       try { const r = await api.get('/attendance-device/state', { params: { cursor: cursor || undefined, status: showAll ? 'all' : undefined, intervalCursor: intervalCursor || undefined } }); if (active) { setState(r.data.data); setError(''); } }
-      catch (e: any) { if (active) setError(e.response?.data?.error || 'دریافت اطلاعات دستگاه ناموفق بود.'); }
+      catch (e: any) {
+        if (active) {
+          setState(previous => previous && ({ ...previous, terminals: previous.terminals.map(t => ({ ...t, health: undefined })) }));
+          setError(e.response?.data?.error || 'دریافت اطلاعات دستگاه ناموفق بود.');
+        }
+      }
       finally { if (active) timer = setTimeout(poll, 1500); }
     };
     void poll(); return () => { active = false; clearTimeout(timer); };
@@ -82,7 +93,13 @@ export default function AttendanceDevicePanel({ onChange }: { onChange?: () => v
       {(state.pendingIntervalsCount > 0 || state.reviewCount > 0) && <ErpInlineState kind="stale" title={`موارد نیازمند رسیدگی · ${state.pendingIntervalsCount.toLocaleString('fa-IR')} بازه نیازمند بررسی و ${state.reviewCount.toLocaleString('fa-IR')} تردد مبهم`} />}
       <div className="flex flex-wrap gap-2">{state.capabilities.manage && <ErpButton className="max-w-full whitespace-normal" label="افزودن دستگاه" onClick={() => open('create', '', 'افزودن دستگاه')} />}</div>
       {state.capabilities.manage && state.initialReview && <InitialAttendanceReview terminals={state.terminals} review={state.initialReview} rosterIds={state.rosterIds || []} clockSamples={state.clockSamples || []} onSaved={load} />}
-      {state.terminals.map(t => <ErpCard key={t.id}><div className="space-y-3"><div className="flex flex-wrap items-center gap-3"><strong>{t.name}</strong><ErpStatus label={labels[t.mode]} tone={t.mode === 'ACTIVE' ? 'success' : 'warning'} /><ErpStatus label={t.lastSeenAt && t.lastReadAt && Date.now() - Math.min(new Date(t.lastSeenAt).getTime(), new Date(t.lastReadAt).getTime()) < 10000 ? 'دریافت‌کننده متصل' : 'قطع یا تأخیر ارتباط'} tone={t.lastSeenAt && t.lastReadAt && Date.now() - Math.min(new Date(t.lastSeenAt).getTime(), new Date(t.lastReadAt).getTime()) < 10000 ? 'success' : 'warning'} /></div><p className="text-sm sds-text-secondary">آخرین ارتباط: {stamp(t.lastSeenAt)} · آخرین دریافت تردد: {stamp(t.lastReceivedAt)}</p>
+      {state.terminals.map(t => <ErpCard key={t.id}><div className="space-y-3"><div className="flex flex-wrap items-center gap-3"><strong>{t.name}</strong><ErpStatus label={labels[t.mode]} tone={t.mode === 'ACTIVE' ? 'success' : 'warning'} /></div>
+        <ReaderStatus health={t.health} />
+        <div className="flex flex-wrap gap-x-5 gap-y-1 text-sm sds-text-secondary">
+          <span>آخرین پیام خوانشگر · <bdi>{stamp(t.lastSeenAt)}</bdi></span>
+          <span>آخرین خواندن موفق · <bdi>{stamp(t.lastReadAt)}</bdi></span>
+          <span>آخرین دریافت تردد · <bdi>{stamp(t.lastReceivedAt)}</bdi></span>
+        </div>
         {state.capabilities.manage && <><p className="text-sm sds-text-muted">شناسه دریافت‌کننده: <bdi className="break-all">{t.id}</bdi></p><div className="flex flex-wrap gap-2"><ErpButton className="max-w-full whitespace-normal" label="افزودن یا تغییر اتصال فرد" onClick={() => open('mapping', t.id, 'اتصال فرد به دستگاه')} />{['SHADOW', 'ACTIVE', 'PAUSED'].filter(m => m !== t.mode).map(mode => <ErpButton className="max-w-full whitespace-normal" key={mode} label={labels[mode]} tone={mode === 'PAUSED' ? 'warning' : 'primary'} onClick={() => open('mode', t.id, labels[mode], mode)} />)}</div><div className="space-y-2">{t.mappings.map(m => <div key={m.id} className="flex flex-wrap items-center justify-between gap-2 border-b sds-divider py-2"><span>کد {m.deviceCode} · {m.ignored ? 'عمداً کنارگذاشته‌شده' : m.nameSnapshot} · {m.initialState === 'UNKNOWN' ? 'وضعیت اولیه نامعلوم' : m.initialState === 'INSIDE' ? 'اولیه: داخل' : 'اولیه: بیرون'}{!m.ignored && !state.rosterIds?.includes(m.personnelId || '') ? ' · ثبت خودکار غیرفعال؛ عضو فهرست گارد نیست' : ''}</span><div className="flex flex-wrap gap-2">{!m.ignored && !state.rosterIds?.includes(m.personnelId || '') && <ErpButton className="max-w-full whitespace-normal" label="افزودن صریح به فهرست گارد" disabled={busy} onClick={async () => { setBusy(true); try { await api.post('/security/attendance-roster', { personnelId: m.personnelId, effectiveDate: new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Tehran' }) }); await load(); } catch (e: any) { setError(e.response?.data?.error || 'افزودن به فهرست ناموفق بود.'); } finally { setBusy(false); } }} />}<ErpButton className="max-w-full whitespace-normal" label="قطع اتصال" tone="warning" onClick={() => open('end', m.id, 'قطع ثبت خودکار این فرد')} /></div></div>)}</div></>}
       </div></ErpCard>)}
       {state.capabilities.review && state.intervals.filter(i => !i.enteredAt || i.exitUnknown).map(i => <ErpCard key={i.id}><p>{i.attendanceRecord.personnelFirstName} {i.attendanceRecord.personnelLastName} · {stamp(i.enteredAt)} تا {i.exitUnknown ? 'خروج با ساعت نامعلوم' : i.exitedAt ? stamp(i.exitedAt) : 'باز'} · نیازمند رسیدگی در جزئیات پرسنل</p></ErpCard>)}

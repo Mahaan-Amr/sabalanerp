@@ -254,6 +254,7 @@ import { canonicalProductSavePricing } from '@/features/contract-creation/utils/
 import {
   getDeliverableProductEntries,
   getDeliveryTargetAmount as getContractDeliveryTargetAmount,
+  roundDeliveryMetres,
   getSchedulableServiceEntries,
   reconcileDeliveryProductReferences
 } from '@/features/contract-creation/utils/deliveryScheduleController';
@@ -630,6 +631,8 @@ interface CreateContractWizardProps {
   replacementWizardData?: ContractWizardData;
   firstSaleCustomer?: FirstSaleCustomer;
   initialContractStatus?: string | null;
+  legacySavedVersionAt?: string;
+  savedCreditPromise?: { customerId: string; date: string };
   correctionExpiresAt?: string | null;
   glassEdit?: boolean;
   editNotice?: React.ReactNode;
@@ -663,6 +666,8 @@ export default function CreateContractWizard({
   replacementWizardData,
   firstSaleCustomer,
   initialContractStatus = null,
+  legacySavedVersionAt,
+  savedCreditPromise,
   correctionExpiresAt = null,
   glassEdit = false,
   editNotice,
@@ -5720,12 +5725,13 @@ const getLayerEdgeDemands = (_part: StairStepperPart, draft: StairPartDraftV2): 
               const productIndex = wizardData.products.findIndex((product) => product.rowId === dp.productRowId);
               if (productIndex < 0) return;
               const current = remainingByProductIndex.get(productIndex) || 0;
-              remainingByProductIndex.set(productIndex, current - (dp.amount ?? dp.quantity ?? 0));
+              const left = current - (dp.amount ?? dp.quantity ?? 0);
+              remainingByProductIndex.set(productIndex, dp.unit === 'meter' ? roundDeliveryMetres(left) : left);
             });
           });
 
           remainingByProductIndex.forEach((remaining, productIndex) => {
-            if (remaining < -0.01 && !newErrors.deliveries) {
+            if (remaining < (getDeliveryUnit(wizardData.products[productIndex]) === 'meter' ? 0 : -0.01) && !newErrors.deliveries) {
               const product = wizardData.products[productIndex];
               newErrors.deliveries = `مقدار تحویل برای محصول "${product.stoneName || product.product?.namePersian || 'نامشخص'}" بیشتر از مقدار کل است`;
             }
@@ -5733,7 +5739,7 @@ const getLayerEdgeDemands = (_part: StairStepperPart, draft: StairPartDraftV2): 
 
           const undistributedProducts: string[] = [];
           remainingByProductIndex.forEach((remaining, productIndex) => {
-            if (remaining > 0.01) {
+            if (remaining > (getDeliveryUnit(wizardData.products[productIndex]) === 'meter' ? 0 : 0.01)) {
               const product = wizardData.products[productIndex];
               undistributedProducts.push(
                 `"${product.stoneName || product.product?.namePersian || 'نامشخص'}" (${formatDisplayNumber(remaining)} ${getDeliveryUnitLabel(getDeliveryUnit(product))} باقی مانده)`
@@ -6244,7 +6250,9 @@ const getLayerEdgeDemands = (_part: StairStepperPart, draft: StairPartDraftV2): 
   });
   const operationMinimumState = useMemo(() => contractOperationMinimumState(wizardData.products, wizardData.serviceRows || [], subServices, stoneFinishings),
     [wizardData.products, wizardData.serviceRows, subServices, stoneFinishings]);
-  const handleWizardSubmit = () => {
+  const [chooseCancellation, setChooseCancellation] = useState(false);
+  const handleWizardSubmit = (choice?: 'saved' | 'edited') => {
+    setChooseCancellation(false);
     if (isContractCreationComplete) {
       router.push('/dashboard/sales/contracts?created=1');
       return;
@@ -6263,7 +6271,17 @@ const getLayerEdgeDemands = (_part: StairStepperPart, draft: StairPartDraftV2): 
       setErrors({ general: operationMinimumState.error || deficits.map(operationMinimumMessage).join('\n') });
       return;
     }
-    contractSubmission.handleCreateContract();
+    if (isContractEditMode && legacySavedVersionAt && wizardData.signature?.cancellationPending) {
+      if (!choice) {
+        setChooseCancellation(true);
+        return;
+      }
+      if (choice === 'saved') {
+        void contractSubmission.handleCreateContract(legacySavedVersionAt);
+        return;
+      }
+    } else if (choice) return;
+    void contractSubmission.handleCreateContract();
   };
 
   const resetStairConfigurationSession = () => {
@@ -6368,6 +6386,18 @@ const getLayerEdgeDemands = (_part: StairStepperPart, draft: StairPartDraftV2): 
           ? 'قرارداد همکاری در فروش'
           : 'ایجاد قرارداد'}
     >
+      <ErpNeumorphicDialog open={chooseCancellation} onClose={() => setChooseCancellation(false)}
+        labelledBy="legacy-cancel-title" className="w-full max-w-lg overflow-auto p-5">
+        <h3 id="legacy-cancel-title" className="font-bold">لغو قرارداد {wizardData.contractNumber}</h3>
+        <p className="my-4">اگر فقط نسخه ثبت‌شده را لغو کنید، ویرایش‌های ذخیره‌نشده این فرم کنار گذاشته می‌شوند. اقلام، برنامه‌های تحویل و پرداخت و سوابق مالی و عملیاتی حفظ می‌شوند.</p>
+        <div className="flex flex-wrap gap-2">
+          <ErpButton label="بازگشت" variant="outline" onClick={() => setChooseCancellation(false)} />
+          <ErpButton label="ثبت ویرایش‌ها و لغو" variant="outline" disabled={navigationPending}
+            onClick={() => handleWizardSubmit('edited')} />
+          <ErpButton label="فقط لغو نسخه ثبت‌شده" tone="danger" disabled={navigationPending}
+            onClick={() => handleWizardSubmit('saved')} />
+        </div>
+      </ErpNeumorphicDialog>
       <ContractReactivation target={reactivationTarget} onClose={() => setReactivationTarget(null)}
         onReactivated={() => window.location.assign(`/dashboard/sales/contracts/${wizardData.signature?.contractId}/edit`)} />
       {editNotice}
@@ -6460,7 +6490,7 @@ const getLayerEdgeDemands = (_part: StairStepperPart, draft: StairPartDraftV2): 
           navigation={{
             onPrevious: goToPreviousStep,
             onNext: goToNextStep,
-            onSubmit: handleWizardSubmit,
+            onSubmit: () => handleWizardSubmit(),
             loading: navigationPending,
             canGoNext: currentStep !== 2 || !customerId || customerSelectionAuthorized,
             canGoPrevious: visibleCurrentStep > 1,
@@ -11098,6 +11128,8 @@ const getLayerEdgeDemands = (_part: StairStepperPart, draft: StairPartDraftV2): 
             allowSpecialCustomerCredit={wizardData.customer?.trustCategory === 'SPECIAL' || (isContractEditMode && paymentHandlers.paymentEntryForm.method === 'SPECIAL_CUSTOMER_CREDIT')}
             contractId={contractId}
             existingContract={isContractEditMode}
+            savedCreditDate={isContractEditMode && savedCreditPromise && savedCreditPromise.customerId === wizardData.customerId
+              ? savedCreditPromise.date : undefined}
             isOpen={paymentHandlers.showPaymentEntryModal}
             onClose={paymentHandlers.handleClosePaymentEntryModal}
             form={paymentHandlers.paymentEntryForm}

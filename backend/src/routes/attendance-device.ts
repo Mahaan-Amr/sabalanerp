@@ -1,3 +1,4 @@
+import { connectionFailure, readerHealth, readerObservations } from '../services/attendanceReaderHealth';
 import { actionableAttendanceIntervals, overlappingAttendanceIds } from '../services/attendanceReviewScope';
 import { DAY_ROLLOVER_SOURCE, isUnknownExitConfirmed, onlyDeferredUnknownTimes } from '../services/attendanceDayBoundary';
 import { confirmFactualAbsence, unresolvedAbsenceDays } from '../services/attendanceAbsenceDecision';
@@ -58,7 +59,7 @@ router.post('/connector/:terminalId/punches', respond(async (req, res) => {
   const credential = Buffer.from(tokenHash(token));
   const punches = req.body.punches;
   const now = new Date();
-  let clockAllowed = true;
+  let clockAllowed = req.body.clockCheck == null;
   let sorted: Parameters<typeof ingestPunches>[2] = [];
   const accepted: Awaited<ReturnType<typeof ingestPunches>> = [];
   let mode: string | undefined;
@@ -77,15 +78,16 @@ router.post('/connector/:terminalId/punches', respond(async (req, res) => {
         if (!Array.isArray(punches) || punches.length > 100) throw new AttendanceDeviceError('حداکثر ۱۰۰ رویداد در هر درخواست مجاز است.');
         punches.forEach(punch => validatePunch(punch, now, 300000));
         sorted = [...punches].sort((a, b) => Date.parse(a.occurredAt) - Date.parse(b.occurredAt));
-        try { await recordDeviceClockSample(db, terminal.id, terminal.createdBy, req.body.clockSample, now); }
+        try { if (clockAllowed) await recordDeviceClockSample(db, terminal.id, terminal.createdBy, req.body.clockSample, now); }
         catch (error) { if (!(error instanceof AttendanceDeviceError)) throw error; clockAllowed = false; }
       }
       const batch = await ingestPunches(db, terminal, sorted.slice(offset, offset + chunkSize), now, clockAllowed);
       if (offset === 0) await db.attendanceTerminal.update({
         where: { id: terminal.id },
-        data: { lastSeenAt: now, ...(req.body.readOk === true ? { lastReadAt: now } : {}),
+        data: { ...readerObservations(req.body, punches.length, now), lastSeenAt: now, ...(req.body.readOk === true ? { lastReadAt: now } : {}),
           ...(batch.length ? { lastReceivedAt: now } : {}),
-          lastError: req.body.readOk === true ? null : 'خواندن دستگاه تأیید نشده است' },
+          lastError: req.body.readOk === true ? null
+            : req.body.connectFailed === true ? connectionFailure : 'خواندن دستگاه تأیید نشده است' },
       });
       return { batch, mode: terminal.mode };
     }, deadline);
@@ -99,11 +101,16 @@ router.get('/summary', protect, attendanceDeviceView, async (_req, res) => {
   try {
     const overlaps = await overlappingAttendanceIds(prisma);
     const [terminals, review, pending] = await Promise.all([
-      prisma.attendanceTerminal.findMany({ select: { lastSeenAt: true, lastReadAt: true } }),
+      prisma.attendanceTerminal.findMany({ select: { lastSeenAt: true, lastReadAt: true, lastError: true, readerPendingCount: true, readerClockOffsetMs: true, readerClockMeasuredAt: true } }),
       prisma.attendancePunch.count({ where: { status: { in: ['REVIEW', 'DUPLICATE'] } } }),
       prisma.attendanceInterval.count({ where: actionableAttendanceIntervals(prisma.attendanceInterval.fields.revision, overlaps, parseSecurityBusinessDate()) }),
     ]);
-    res.json({ success: true, data: { pending: review + pending, disconnected: terminals.some(t => !t.lastSeenAt || !t.lastReadAt || Date.now() - Math.min(t.lastSeenAt.getTime(), t.lastReadAt.getTime()) >= 10000) } });
+    const health = terminals.map(t => readerHealth(t));
+    res.json({ success: true, data: {
+      pending: review + pending, disconnected: health.some(t => !t.reading),
+      readerOffline: health.some(t => !t.online), readFailed: health.some(t => t.online && !t.reading),
+      clockWarning: health.some(t => t.clockWarning),
+    } });
   } catch { res.status(500).json({ success: false, error: 'دریافت خلاصه ناموفق بود.' }); }
 });
 router.get('/state', protect, attendanceDeviceView, async (req: AuthRequest, res) => {
@@ -173,7 +180,7 @@ router.get('/state', protect, attendanceDeviceView, async (req: AuthRequest, res
     const pendingIntervalsCount = await prisma.attendanceInterval.count({ where: actionable });
     const rosterDate = parseSecurityBusinessDate();
     const roster = capabilities.manage ? await prisma.securityAttendanceRosterMembership.findMany({ where: { effectiveFrom: { lte: rosterDate }, OR: [{ effectiveTo: null }, { effectiveTo: { gt: rosterDate } }] }, select: { personnelId: true } }) : [];
-    res.json({ success: true, data: { personPending, clockSamples, initialReview, pendingIntervalsCount, rosterIds: roster.map(r => r.personnelId), capabilities, terminals: terminals.map(safeTerminal), punches, intervals: pending.map(i => ({ ...i, unknownExitConfirmed: isUnknownExitConfirmed(i), hasConflict: overlaps.includes(i.id), handoverRequired: overlaps.includes(i.id) || !onlyDeferredUnknownTimes([i], securityDateKeyFromInstant(new Date())) })), reviewCount, personnel, assignees, handovers } });
+    res.json({ success: true, data: { personPending, clockSamples, initialReview, pendingIntervalsCount, rosterIds: roster.map(r => r.personnelId), capabilities, terminals: terminals.map(t => ({ ...safeTerminal(t), health: readerHealth(t) })), punches, intervals: pending.map(i => ({ ...i, unknownExitConfirmed: isUnknownExitConfirmed(i), hasConflict: overlaps.includes(i.id), handoverRequired: overlaps.includes(i.id) || !onlyDeferredUnknownTimes([i], securityDateKeyFromInstant(new Date())) })), reviewCount, personnel, assignees, handovers } });
   } catch { res.status(500).json({ success: false, error: 'دریافت وضعیت دستگاه ناموفق بود.' }); }
 });
 router.get('/absence-cases', protect, attendanceDeviceReview, async (req: AuthRequest, res) => {

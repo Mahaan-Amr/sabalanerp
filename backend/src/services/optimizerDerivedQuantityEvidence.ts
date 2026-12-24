@@ -58,7 +58,7 @@ export type OptimizerDerivedQuantityEvidence = {
   };
   canonicalGraph: { requestedLengthMeters: string };
   persistedDeliveries: {
-    rows: readonly { deliveryId: string; deliveryProductId: string; rawQuantity: string; quantity: string }[];
+    rows: readonly { deliveryId: string; deliveryProductId?: string; deliveryProductIds?: string[]; rawQuantity: string; quantity: string }[];
     totalQuantity: string;
   };
   wizardDelivery: {
@@ -69,10 +69,11 @@ export type OptimizerDerivedQuantityEvidence = {
   compatibility: {
     policy:
       | 'CONTRACT_PRODUCT_GRAPH_V1_SCALE_TWO_PERSISTENCE'
-      | 'CONTRACT_PRODUCT_GRAPH_V2_SCALE_THREE_PERSISTENCE';
+      | 'CONTRACT_PRODUCT_GRAPH_V2_SCALE_THREE_PERSISTENCE'
+      | 'LONGITUDINAL_CENTIMETRES_V1';
     graphSchemaVersion: 1;
     rounding: 'ROUND_HALF_UP';
-    sealedScale: 3;
+    sealedScale: 2 | 3;
     persistedScale: 2 | 3;
     producer: 'LEGACY_MIGRATION' | 'CANONICAL_WIZARD_SAVE';
     producerVersion: 0 | 1;
@@ -80,7 +81,7 @@ export type OptimizerDerivedQuantityEvidence = {
     rawOptimizerQuantity: string;
     rawProductionQuantity: string;
     rawCanonicalGraphQuantity?: string;
-    sourceTransformation?: 'ROUND_HALF_UP_SCALE_THREE';
+    sourceTransformation?: 'ROUND_HALF_UP_SCALE_THREE' | 'ROUND_HALF_UP_SCALE_TWO';
     commercialEquivalences?: readonly {
       leftSource: 'OPTIMIZER_PRODUCTION' | 'PRODUCT_GRAPH' | 'WIZARD_DELIVERY' | 'INVOICE';
       rightSource: 'OPTIMIZER_TOTAL';
@@ -89,7 +90,7 @@ export type OptimizerDerivedQuantityEvidence = {
       comparableLeft: string;
       comparableRight: string;
       rawDifference: string;
-      rule: 'ROUND_HALF_UP_SCALE_THREE';
+      rule: 'ROUND_HALF_UP_SCALE_THREE' | 'ROUND_HALF_UP_SCALE_TWO';
     }[];
     commercialQuantityPolicy: ReturnType<typeof resolveCommercialQuantityPolicy>;
     rawPersistedDeliveryTotal: string;
@@ -100,6 +101,7 @@ export type OptimizerDerivedQuantityEvidence = {
 };
 
 export type OptimizerDerivedQuantityInput = {
+  centimetres?: boolean;
   graphSchemaVersion: number;
   roundingPolicy: string;
   producer: 'LEGACY_MIGRATION' | 'CANONICAL_WIZARD_SAVE' | null;
@@ -113,6 +115,7 @@ export type OptimizerDerivedQuantityInput = {
   productSnapshot: UnknownRecord;
   graphRequestedLengthMeters: unknown;
   persistedDeliveries: unknown;
+  deliveryGroup?: { productRowIds: string[]; deliveryProductIds: string[]; metres: string };
   wizardDeliveries: unknown;
 };
 
@@ -179,7 +182,7 @@ const commerciallyEqual = (left: Prisma.Decimal, right: Prisma.Decimal, scale: n
   commercialComparable(left, scale).eq(commercialComparable(right, scale));
 
 const optimizerQuantityPolicy = (input: Pick<OptimizerDerivedQuantityInput,
-  'graphSchemaVersion' | 'roundingPolicy' | 'producer' | 'producerVersion' | 'graphAuditCommandId'>) => {
+  'centimetres' | 'graphSchemaVersion' | 'roundingPolicy' | 'producer' | 'producerVersion' | 'graphAuditCommandId'>) => {
   const hasRecordedProducer = Boolean(input.graphAuditCommandId) &&
     (input.producerVersion === 0 || input.producerVersion === 1);
   if (hasRecordedProducer &&
@@ -208,13 +211,14 @@ const optimizerQuantityPolicy = (input: Pick<OptimizerDerivedQuantityInput,
       graphSchemaVersion: input.graphSchemaVersion,
       roundingPolicy: input.roundingPolicy,
       productFamily: 'longitudinal',
+      centimetres: input.centimetres,
     });
     return {
-      policy: 'CONTRACT_PRODUCT_GRAPH_V2_SCALE_THREE_PERSISTENCE' as const,
+      policy: input.centimetres ? 'LONGITUDINAL_CENTIMETRES_V1' as const : 'CONTRACT_PRODUCT_GRAPH_V2_SCALE_THREE_PERSISTENCE' as const,
       graphSchemaVersion: 1 as const,
       sourceScale: undefined,
-      persistedScale: 3 as const,
-      sealedScale: commercialQuantityPolicy.billableQuantity.scale as 3,
+      persistedScale: input.centimetres ? 2 as const : 3 as const,
+      sealedScale: commercialQuantityPolicy.billableQuantity.scale as 2 | 3,
       commercialQuantityPolicy,
       producer: input.producer,
       producerVersion: input.producerVersion as 0 | 1,
@@ -296,12 +300,13 @@ const reconcileOptimizerDerivedLongitudinalQuantityInternal = (
   }
 
   const graphQuantity = positive(input.graphRequestedLengthMeters, `Product ${input.productRowId} canonical graph length`, policy.sourceScale);
-  let sourceTransformation: 'ROUND_HALF_UP_SCALE_THREE' | undefined;
+  const comparisonRule = policy.sealedScale === 2 ? 'ROUND_HALF_UP_SCALE_TWO' : 'ROUND_HALF_UP_SCALE_THREE';
+  let sourceTransformation: typeof comparisonRule | undefined;
   if (!commerciallyEqual(graphQuantity, planQuantity, policy.sealedScale)) {
     throw new ApprovedPricingEvidenceError(`Product ${input.productRowId} canonical graph quantity conflicts with optimizer plan`);
   }
   if (!graphQuantity.eq(planQuantity)) {
-    sourceTransformation = 'ROUND_HALF_UP_SCALE_THREE';
+    sourceTransformation = comparisonRule;
   }
 
   type CommercialEquivalence = NonNullable<
@@ -321,7 +326,7 @@ const reconcileOptimizerDerivedLongitudinalQuantityInternal = (
       comparableLeft: commercialComparable(left, policy.sealedScale).toFixed(policy.sealedScale),
       comparableRight: commercialComparable(planQuantity, policy.sealedScale).toFixed(policy.sealedScale),
       rawDifference: left.minus(planQuantity).toString(),
-      rule: 'ROUND_HALF_UP_SCALE_THREE',
+      rule: comparisonRule,
     });
   };
   recordCommercialEquivalence('OPTIMIZER_PRODUCTION', productionQuantity);
@@ -330,13 +335,28 @@ const reconcileOptimizerDerivedLongitudinalQuantityInternal = (
   if (!Array.isArray(input.persistedDeliveries) || input.persistedDeliveries.length === 0) {
     throw new ApprovedPricingEvidenceError(`Product ${input.productRowId} persisted Delivery evidence is missing`);
   }
-  const persistedRows: { deliveryId: string; deliveryProductId: string; rawQuantity: string; quantity: string }[] = [];
+  const persistedRows: { deliveryId: string; deliveryProductId?: string; deliveryProductIds?: string[]; rawQuantity: string; quantity: string }[] = [];
   const persistedKeys = new Set<string>();
   let persistedTotal = new Prisma.Decimal(0);
   for (const [deliveryIndex, rawDelivery] of input.persistedDeliveries.entries()) {
     const delivery = record(rawDelivery, `Persisted Delivery ${deliveryIndex}`);
     const deliveryId = requiredString(delivery.id, `Persisted Delivery ${deliveryIndex} identity`);
     if (!Array.isArray(delivery.products)) throw new ApprovedPricingEvidenceError(`Persisted Delivery ${deliveryId} products are missing`);
+    const group = input.deliveryGroup;
+    if (group) {
+      const members = delivery.products.map(p => record(p, 'Grouped delivery product'))
+        .filter(p => group.deliveryProductIds.includes(String(p.id)));
+      if (input.producer !== 'LEGACY_MIGRATION' || input.persistedDeliveries.length !== 1 || delivery.status === 'CANCELLED'
+        || !group.productRowIds.includes(input.productRowId) || members.length !== group.productRowIds.length
+        || members.length !== group.deliveryProductIds.length || members.some(p => p.productRowId != null
+          || p.productId !== input.productId || p.deliveryId !== deliveryId || !decimal(p.quantity, 'Delivery metres').eq(group.metres))) {
+        throw new ApprovedPricingEvidenceError('Delivery group conflicts with frozen schedule');
+      }
+      persistedTotal = positive(group.metres, 'Grouped delivery metres', policy.persistedScale);
+      persistedRows.push({ deliveryId, deliveryProductIds: group.deliveryProductIds,
+        rawQuantity: group.metres, quantity: fixedQuantity(persistedTotal) });
+      continue;
+    }
     for (const [productIndex, rawProduct] of delivery.products.entries()) {
       const product = record(rawProduct, `Persisted Delivery ${deliveryId} product ${productIndex}`);
       if (product.productRowId !== input.productRowId) continue;
@@ -423,7 +443,7 @@ const reconcileOptimizerDerivedLongitudinalQuantityInternal = (
     });
   }
 
-  if (!persistedTotal.eq(persistedComparableQuantity)) {
+  if (!persistedTotal.eq(persistedComparableQuantity) || (policy.sealedScale === 2 && !persistedTotal.eq(commercialComparable(planQuantity, 2)))) {
     throw new ApprovedPricingEvidenceError(`Product ${input.productRowId} persisted Delivery quantity conflicts`);
   }
 
@@ -441,7 +461,7 @@ const reconcileOptimizerDerivedLongitudinalQuantityInternal = (
     productRowId: input.productRowId,
     rawContractItemQuantity: fixedQuantity(new Prisma.Decimal(0)),
     ...(invoiceQuantity === undefined ? {} : { rawInvoiceItemQuantity: fixedQuantity(invoiceQuantity) }),
-    sealedQuantity: fixedQuantity(planQuantity),
+    sealedQuantity: commercialComparable(planQuantity, policy.sealedScale).toFixed(policy.sealedScale),
     unit: 'meter',
     optimizerPlan: {
       totalRequestedLengthMeters: fixedQuantity(planQuantity),
@@ -469,7 +489,7 @@ const reconcileOptimizerDerivedLongitudinalQuantityInternal = (
       ...(sourceTransformation ? { sourceTransformation } : {}),
       ...(commercialEquivalences.length > 0 ? { commercialEquivalences } : {}),
       rawPersistedDeliveryTotal: persistedTotal.toString(),
-      sealedQuantity: fixedQuantity(planQuantity),
+      sealedQuantity: commercialComparable(planQuantity, policy.sealedScale).toFixed(policy.sealedScale),
       persistedComparableQuantity: persistedComparableQuantity.toFixed(policy.persistedScale),
       persistedDifference: persistedTotal.minus(planQuantity).toString(),
     },
@@ -538,6 +558,7 @@ const rawQuantityReviewEvidence = (input: OptimizerDerivedQuantityInput, conflic
   const provenPolicy = provenHistoricalPersistencePolicy(input);
   const deliveryScale = provenPolicy?.persistedScale ?? null;
   const commercialScale = provenPolicy?.sealedScale ?? null;
+  const comparisonRule = commercialScale === 2 ? 'ROUND_HALF_UP_SCALE_TWO' : 'ROUND_HALF_UP_SCALE_THREE';
   const persistedRows: Array<{ deliveryId: string; deliveryProductId: string; rawQuantity: string; transformedQuantity?: string }> = [];
   if (Array.isArray(input.persistedDeliveries)) {
     for (const rawDelivery of input.persistedDeliveries) {
@@ -620,7 +641,7 @@ const rawQuantityReviewEvidence = (input: OptimizerDerivedQuantityInput, conflic
       rightSource: 'OPTIMIZER_TOTAL',
       unit: 'meter',
       basis: 'HISTORICAL_TRANSFORMED',
-      rule: 'ROUND_HALF_UP_SCALE_THREE',
+      rule: comparisonRule,
       leftComparableValue: transformedProductionQuantity,
       rightComparableValue: transformedOptimizerQuantity,
     }, exactDifference(transformedProductionQuantity, transformedOptimizerQuantity));
@@ -633,7 +654,7 @@ const rawQuantityReviewEvidence = (input: OptimizerDerivedQuantityInput, conflic
       rightSource: 'OPTIMIZER_TOTAL',
       unit: 'meter',
       basis: 'HISTORICAL_TRANSFORMED',
-      rule: 'ROUND_HALF_UP_SCALE_THREE',
+      rule: comparisonRule,
       leftComparableValue: transformedCanonicalGraphQuantity,
       rightComparableValue: graphComparableOptimizerQuantity,
     }, exactDifference(transformedCanonicalGraphQuantity, graphComparableOptimizerQuantity));
@@ -661,7 +682,7 @@ const rawQuantityReviewEvidence = (input: OptimizerDerivedQuantityInput, conflic
       rightSource: 'OPTIMIZER_TOTAL',
       unit: 'meter',
       basis: 'HISTORICAL_TRANSFORMED',
-      rule: 'ROUND_HALF_UP_SCALE_THREE',
+      rule: comparisonRule,
       leftComparableValue: transformedInvoiceItemQuantity,
       rightComparableValue: transformedOptimizerQuantity,
     }, exactDifference(transformedInvoiceItemQuantity, transformedOptimizerQuantity));
@@ -679,17 +700,17 @@ const rawQuantityReviewEvidence = (input: OptimizerDerivedQuantityInput, conflic
     rawContractItemQuantity: String(input.rawContractItemQuantity ?? ''),
     rawInvoiceItemQuantity,
     transformedInvoiceItemQuantity,
-    invoiceComparisonRule: provenPolicy ? 'ROUND_HALF_UP_SCALE_THREE' : undefined,
+    invoiceComparisonRule: provenPolicy ? comparisonRule : undefined,
     rawOptimizerQuantity,
     transformedOptimizerQuantity,
-    optimizerComparisonRule: provenPolicy ? 'ROUND_HALF_UP_SCALE_THREE' : undefined,
+    optimizerComparisonRule: provenPolicy ? comparisonRule : undefined,
     rawProductionQuantity,
     transformedProductionQuantity,
-    productionComparisonRule: provenPolicy ? 'ROUND_HALF_UP_SCALE_THREE' : undefined,
+    productionComparisonRule: provenPolicy ? comparisonRule : undefined,
     rawProductionPieces: Array.isArray(plan?.productionPieces) ? plan.productionPieces : [],
     rawCanonicalGraphQuantity,
     transformedCanonicalGraphQuantity,
-    graphComparisonRule: provenPolicy ? 'ROUND_HALF_UP_SCALE_THREE' : undefined,
+    graphComparisonRule: provenPolicy ? comparisonRule : undefined,
     rawPersistedDeliveryRows: persistedRows,
     rawPersistedDeliveryTotal,
     transformedPersistedDeliveryTotal,

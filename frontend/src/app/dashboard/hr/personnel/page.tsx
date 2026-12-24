@@ -7,7 +7,7 @@ import {
   ErpCheckbox,
   ErpField,
   ErpPressable,
-  ErpSearchableSelect, ErpSelect,
+  ErpSearchableSelect,
   ErpSheet,
   ErpTextarea,
   ErpListContent,
@@ -111,7 +111,7 @@ export default function HrPersonnelPage() {
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
-  const { socket, connected, sessionReady } = useSocket();
+  const { socket, sessionReady } = useSocket();
   const { user } = useAuth();
   const currentUserId = user?.id || "";
   const listState = useMemo(
@@ -164,7 +164,9 @@ export default function HrPersonnelPage() {
   const [assignment, setAssignment] = useState(blankAssignment);
   const [evaluablePersonnelIds, setEvaluablePersonnelIds] = useState<string[]>([]);
   const [endDates, setEndDates] = useState<Record<string, string>>({});
-  const [actionPermissions, setActionPermissions] = useState<string[]>([]);
+  // Unknown authority disables actions without treating a failed read as revocation.
+  const [resolvedPermissions, setActionPermissions] = useState<string[] | null>(null);
+  const actionPermissions = resolvedPermissions ?? [];
   const [canEditPersonnel, setCanEditPersonnel] = useState(false);
   const [canLinkUserAccounts, setCanLinkUserAccounts] = useState(false);
   const [meta, setMeta] = useState({ page: 1, total: 0, totalPages: 1 });
@@ -197,6 +199,12 @@ export default function HrPersonnelPage() {
   const load = useCallback(async (mode: "full" | "check-access" = "full") => {
     const sequence = ++loadSequence.current;
     const needsReference = mode === "full" && !referenceLoaded.current;
+    function disableActions(status?: number) {
+      setActionPermissions(status === 403 || status === 404 ? [] : null);
+      setEvaluablePersonnelIds([]);
+      setCanEditPersonnel(false);
+      setCanLinkUserAccounts(false);
+    }
     function applyAccess(authority: any) {
       setActionPermissions(authority.actionPermissionCodes || []);
       const personnelAccess = (authority.effectiveAccess?.features || [])
@@ -296,10 +304,7 @@ export default function HrPersonnelPage() {
           }
         }
       } else {
-        setActionPermissions([]);
-        setEvaluablePersonnelIds([]);
-        setCanEditPersonnel(false);
-        setCanLinkUserAccounts(false);
+        disableActions(authorityResult.status === "rejected" ? authorityResult.reason?.response?.status : undefined);
         setRows(people.data.data.map((person: any) => ({ ...person, performanceBadge: null })));
       }
       if (
@@ -320,24 +325,26 @@ export default function HrPersonnelPage() {
       }
     } catch (err) {
       if (sequence !== loadSequence.current) return;
-      if ([401, 403].includes(Number((err as any)?.response?.status))) {
+      const status = Number((err as any)?.response?.status);
+      if (status === 401 || status === 403) {
         setRows([]);
         setFoundation({ positions: [], availableUsers: [] });
-        setActionPermissions([]);
-        setCanEditPersonnel(false);
-        setCanLinkUserAccounts(false);
+        disableActions();
         scheduleSequence.current++;
         setScheduleLoading(false);
         setScheduleData(null);
         setScheduleDirty(false);
         setForm(blankPerson());
-        if (currentUserId) {
+        // Session continuation restores owner-scoped drafts after reauthentication.
+        if (status === 403 && currentUserId) {
           window.sessionStorage.removeItem(exceptionalPersonnelDraftKey(currentUserId));
           clearPersonnelScheduleDrafts(currentUserId);
         }
         lastSuccessfulView.current = false;
         referenceLoaded.current = false;
-        replaceListState({ focus: "", panel: "" });
+        if (status === 403) replaceListState({ focus: "", panel: "" });
+      } else if (mode === "check-access") {
+        disableActions(status);
       }
       setError(apiError(err));
     } finally {
@@ -414,12 +421,13 @@ export default function HrPersonnelPage() {
       }
     } catch (err) {
       if (sequence !== scheduleSequence.current) return;
-      const unavailable = [401, 403, 404].includes(Number((err as any)?.response?.status));
-      if (unavailable || !editingSchedule.current) setScheduleData(null);
+      const status = Number((err as any)?.response?.status);
+      const revoked = status === 403 || status === 404;
+      if (status === 401 || revoked || !editingSchedule.current) setScheduleData(null);
+      if (status === 401 || revoked) setScheduleDirty(false);
       setError(apiError(err));
-      if (unavailable) {
+      if (revoked) {
         if (currentUserId) window.sessionStorage.removeItem(personnelScheduleDraftKey(currentUserId, expanded));
-        setScheduleDirty(false);
         replaceListState({ panel: "", focus: "" });
       }
     } finally {
@@ -435,6 +443,7 @@ export default function HrPersonnelPage() {
     // Invalidation hints may have been missed while the transport was down.
     socket?.on("connect", refresh);
     socket?.on("hr.personnel.changed", refresh);
+    if (socket?.connected) refresh();
     window.addEventListener("hr.personnel.changed", refresh);
     return () => {
       socket?.off("connect", refresh);
@@ -464,11 +473,11 @@ export default function HrPersonnelPage() {
     }
   }, [currentUserId, hint, refreshing, scheduleDirty, exceptionalDirty, load, loadSchedule, refreshPersonnel]);
   useEffect(() => {
-    if (!lastSuccessfulView.current || !showExceptionalForm || canCreateExceptionalPersonnel) return;
+    if (resolvedPermissions === null || !showExceptionalForm || canCreateExceptionalPersonnel) return;
     setForm(blankPerson());
     if (currentUserId) window.sessionStorage.removeItem(exceptionalPersonnelDraftKey(currentUserId));
     replaceListState({ panel: "" });
-  }, [canCreateExceptionalPersonnel, currentUserId, replaceListState, showExceptionalForm]);
+  }, [canCreateExceptionalPersonnel, currentUserId, replaceListState, resolvedPermissions, showExceptionalForm]);
   useEffect(() => {
     if (!showExceptionalForm || !canCreateExceptionalPersonnel) return;
     if (!currentUserId) return;
@@ -557,9 +566,14 @@ export default function HrPersonnelPage() {
     router.push(`${pathname}?${query}`, { scroll: false });
   };
   useEffect(() => {
-    if (!sessionReady || connected || !currentUserId || refreshing || hint !== "idle" || scheduleDirty || exceptionalDirty) return;
-    return watchPersonnelCatchUp(socket, refreshPersonnel);
-  }, [socket, connected, sessionReady, currentUserId, refreshing, hint, scheduleDirty, exceptionalDirty, refreshPersonnel]);
+    if (!sessionReady || !currentUserId || refreshing) return;
+    if (scheduleDirty || exceptionalDirty) {
+      if (resolvedPermissions === null) return watchPersonnelCatchUp(() => load("check-access"));
+      return;
+    }
+    if (hint !== "idle") return;
+    return watchPersonnelCatchUp(refreshPersonnel);
+  }, [sessionReady, currentUserId, refreshing, hint, scheduleDirty, exceptionalDirty, resolvedPermissions, load, refreshPersonnel]);
   useEffect(() => {
     if (!exceptionalDirty) return;
     if (currentUserId) window.sessionStorage.setItem(exceptionalPersonnelDraftKey(currentUserId), JSON.stringify(form));
@@ -695,6 +709,7 @@ export default function HrPersonnelPage() {
           onClose={closeExceptionalRegistration}
           dismissible={!saving}
           title="ثبت استثنایی پرسنل"
+          size="wide"
           presentation="modal"
         >
           <p className="mb-4 text-sm text-[var(--sds-text-secondary)]">
@@ -740,14 +755,13 @@ export default function HrPersonnelPage() {
                 />
               </ErpField>
               <ErpField label="وضعیت شروع" required>
-                <ErpSelect
-
+                <ErpSearchableSelect aria-label="وضعیت شروع" searchable={false}
                   value={form.status}
                   onChange={(e) => setForm({ ...form, status: e.target.value })}
                 >
                   <option value="ACTIVE">فعال</option>
                   <option value="PLANNED">برنامه‌ریزی‌شده</option>
-                </ErpSelect>
+                </ErpSearchableSelect>
               </ErpField>
               <ErpField label="تاریخ شروع" required>
                 <HrPersianCalendar
@@ -757,7 +771,7 @@ export default function HrPersonnelPage() {
                   }
                 />
               </ErpField>
-              <ErpField label="جایگاه اصلی" required>
+              <ErpField label="جایگاه اصلی" required className={canLinkUserAccounts ? undefined : "md:col-span-2"}>
                 <ErpSearchableSelect aria-label="جایگاه اصلی"
 
                   value={form.positionId}
@@ -797,16 +811,15 @@ export default function HrPersonnelPage() {
                 </ErpSearchableSelect>
               </ErpField>}
               <ErpCheckbox
-                  className="self-end rounded-xl border border-[var(--sds-border-default)] px-3 py-2.5 dark:border-[var(--sds-border-strong)]"
+                  className="self-end rounded-xl border border-[var(--sds-border-default)] px-3 py-2.5 xl:col-span-2 dark:border-[var(--sds-border-strong)]"
                   label="نام‌های مشابه را بررسی کرده‌ام"
                   checked={form.confirmDuplicate}
                   onChange={(e) =>
                     setForm({ ...form, confirmDuplicate: e.target.checked })
                   }
               />
-              <ErpField label="منبع ثبت استثنایی" required>
-                <ErpSelect
-
+              <ErpField label="منبع ثبت استثنایی" required className="xl:col-span-2">
+                <ErpSearchableSelect aria-label="منبع ثبت استثنایی" searchable={false}
                   value={form.sourceCategory}
                   onChange={(e) =>
                     setForm({ ...form, sourceCategory: e.target.value })
@@ -818,9 +831,9 @@ export default function HrPersonnelPage() {
                   <option value="ORGANIZATIONAL_TRANSFER">
                     انتقال سازمانی
                   </option>
-                </ErpSelect>
+                </ErpSearchableSelect>
               </ErpField>
-              <div className="md:col-span-2 xl:col-span-3">
+              <div className="md:col-span-2 xl:col-span-4">
                 <ErpField
                   label="دلیل ثبت استثنایی"
                   required
@@ -1160,6 +1173,9 @@ function PersonnelProfile(props: any) {
               {canAccessVehicleOperations && <ErpButton label="صلاحیت رانندگی" icon={FaUserPlus} variant="outline" href={`/dashboard/hr/personnel/${person.id}/driver-eligibility`} />}
             </div>
             {person.archivedAt && <p className="text-xs text-[var(--sds-text-secondary)]">بایگانی‌شده در {dateTimeFa(person.archivedAt)} توسط {person.archivedByDisplayName || 'کاربر نامشخص'} · دلیل: {person.archiveReason || 'ثبت نشده'}</p>}
+            {!relationship?.hiringApplication && person.hrPersonnelAudits?.[0]?.eventType === 'DIRECT_HIRE_REGISTERED'
+              && person.hrPersonnelAudits[0].payloadJson?.relationshipId === relationship?.id
+              && <p className="text-xs font-bold sds-text-secondary">استخدام مستقیم همزمان با ایجاد حساب کاربری</p>}
             {!relationship?.hiringApplication && person.hrPersonnelAudits?.[0]?.eventType === 'EXCEPTIONAL_PERSONNEL_REGISTERED' && <p className="text-xs font-bold text-[var(--sds-warning)]">ثبت استثنایی · {person.hrPersonnelAudits[0].reason}</p>}
             </>}
             {tab === 'employment' && <>
@@ -1444,8 +1460,7 @@ function AssignmentForm({
       <p className="mb-3 font-bold">تخصیص ثانویه یا سرپرستی موقت</p>
       <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4">
         <ErpField label="نوع" required>
-          <ErpSelect
-
+          <ErpSearchableSelect aria-label="نوع" searchable={false}
             value={assignment.type}
             onChange={(e) =>
               setAssignment({ ...assignment, type: e.target.value })
@@ -1456,7 +1471,7 @@ function AssignmentForm({
             </option>
             <option value="SECONDARY">ثانویه (مصرف ظرفیت)</option>
             <option value="ACTING">سرپرستی موقت (بدون مصرف ظرفیت)</option>
-          </ErpSelect>
+          </ErpSearchableSelect>
         </ErpField>
         <ErpField label="جایگاه" required>
           <ErpSearchableSelect aria-label="جایگاه"

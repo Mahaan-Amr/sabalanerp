@@ -183,6 +183,10 @@ _Avoid_: معتبرماندن تأیید نسخه قبلی برای نسخه ا�
 اصلاح توافق فروش همکار به مشتری، شامل هر تغییر واقعی در اطلاعات مرحله انتخاب محصول یا در برنامه تحویل مشتری و برنامه پرداخت مشتری به همکار، که با ذخیره تغییر آن را تا تأیید دوباره همکار در وضعیت یادداشت نگه می‌دارد و تأیید فروش و پذیرش مشتری را برای نسخه تازه از ابتدا لازم می‌کند، حتی اگر پاسخ کامل سبلان دریافت شده باشد؛ سابقه نسخه‌ها و تأییدهای قبلی حفظ می‌شود. بازشدن مجوز و بازگرداندن بدون تغییر، صرف مذاکره مجدد قیمت خرید همکار از سبلان یا تغییر صرف شرایط پرداخت همکار به سبلان، توافق مشتری و پذیرش آن را تغییر نمی‌دهد.
 _Avoid_: معتبرماندن تأییدهای نسخه قبلی برای توافق تازه مشتری، یکی‌دانستن مذاکره قیمت خرید با ویرایش توافق مشتری، لغو قرارداد، یا حذف سابقه
 
+**پذیرش قیمت‌های سبلان توسط فروشنده همکار**:
+قبول پیشنهاد معتبر خرید از سبلان که تکمیل قبلی قرارداد و تأییدهای معتبر توافق بدون تغییر مشتری را حفظ می‌کند. اگر این پذیرش آخرین شرط قطعیت باشد، تعهد خرید همکار همان‌زمان ثبت می‌شود و قرارداد برای بررسی حسابداری در دسترس قرار می‌گیرد. تحویل یا پرداخت ناقص همچنان نیازمند تکمیل است.
+_Avoid_: ثبت دوباره یادداشت یا صدور PDF برای قطعی‌شدن، تأیید خودکار توافق تغییرکرده، یا یکی‌دانستن پذیرش قیمت با تأیید مالی
+
 **رد قیمت پیشنهادی سبلان توسط فروشنده همکار**:
 نپذیرفتن قیمت یک ردیف توسط فروشنده همکار، با ثبت دلیل و درخواست پیشنهاد تازه برای همان ردیف در همان پرونده؛ تکرار رد، پیشنهاد و پذیرش قیمت خرید بدون تغییر توافق مشتری، پذیرش مشتری را بی‌اعتبار نمی‌کند. دلیل رد متعلق به همان نوبت مذاکره است و در وظیفه قیمت‌گذاری متناظر برای پاسخ‌دهنده سبلان قابل مشاهده است.
 _Avoid_: رد قرارداد مشتری، لغو پرونده، رد اطلاعات محصول توسط سبلان، یا گم‌شدن دلیل رد میان نوبت‌های پیشنهاد قیمت
@@ -3969,6 +3973,10 @@ _Avoid_: استخدام و متقاضیان, a disconnected applicant list, copy
 The post-conversion workforce view presented under `پرسنل و روابط استخدامی`, containing enduring Personnel identity and effective-dated Employment Relationships and Assignments, with a permanent link to the originating Candidate Recruitment Case when one exists.
 _Avoid_: پرسنل و استخدام, treating Personnel and an employment period as one record, losing recruitment provenance
 
+**Direct Hire**:
+An authorized manager creates a new User and linked Personnel with an initial Employment Relationship and Primary Assignment together, without a Candidate Recruitment Case. The system records the manager, time and Direct Hire origin.
+_Avoid_: automatic Personnel creation for every User, classifying a new hire as a historical correction, inventing recruitment evidence
+
 **Exceptional Personnel Registration**:
 A reasoned, audited creation of Personnel and initial employment foundation by an assigned Human Resources Manager for data migration, historical correction, or organizational transfer when no ordinary Candidate Recruitment Case applies.
 _Avoid_: a routine shortcut around recruitment controls, an unlabeled direct hire, generic HR edit permission, unaudited manual creation
@@ -5516,8 +5524,8 @@ The encrypted PNG captured with one enrolled finger and permanently attached to 
 _Avoid_: calling the image a template, attaching it to a User account, placing image bytes in logs or JSON evidence, or silently deleting it when an enrollment is deactivated
 
 **Internal Driver Biometric Fallback**:
-The controlled alternate confirmation path made eligible by a reported scanner or connector failure or by three failed live fingerprint attempts in the current waybill-confirmation session. Accounting initiates it without a waiting period, but success requires driver OTP, approval by a different Guard supervisor, a mandatory reason, device or error context, and a manager alert.
-_Avoid_: offering fallback before qualifying evidence, letting one user approve both sides, treating OTP alone as sufficient, or hiding fallback use as an ordinary fingerprint success
+Accounting may start driver OTP after a qualifying sensor error or two consecutive valid non-matches in the same session. ADMIN or effective COMPANY_MANAGER authority permits immediate fallback with the authority recorded in the audit chain. Verification of the enrolled driver’s OTP issues the exit authorization under ADR-0145 and ADR-0161.
+_Avoid_: granting immediate fallback to every MANAGER, recording a fictitious failure, or treating OTP delivery as verification
 
 **Simulated Biometric Device Gate**:
 The pre-hardware acceptance gate in which the device-neutral connector simulator proves the complete internal-driver dispatch journey and deterministic success, poor-quality, non-match, wrong-driver, three-failure fallback-eligibility, unavailable-device, disconnect, timeout, recovery, retry-idempotency, void, revocation, and exit-concurrency scenarios. The gate requires all automated tests and one hundred consecutive simulated end-to-end cycles to pass with no critical or high-severity defect, unexplained evidence difference, reconciliation difference, raw fingerprint persistence, or secret exposure, while producing the required transaction-bound evidence, audit events, alerts, and authorization outcomes.
@@ -5528,7 +5536,7 @@ The pre-pilot acceptance gate in which the exact purchased BioMini Slim 2, produ
 _Avoid_: accepting a vendor demonstration, changing thresholds after results are known, averaging away one unusable driver, treating fallback as device success, bulk purchasing before acceptance, or using hardware without confirmed production and support rights
 
 **Dispatch Dual Control**:
-The transaction-level rule that two distinct authenticated users must complete the two approval sides of a biometric fallback or Manual Outage Exit. Global `ADMIN` and `MANAGER` users may act in either capacity across all five dispatch workspaces, while a workspace administrator may act only for that workspace; broad privileged access never turns a two-person exception into self-approval.
+The transaction-level rule that two distinct authenticated users must complete the two approval sides of a Manual Outage Exit. Accounting driver OTP follows ADR-0145. Global `ADMIN` and `MANAGER` users may act in either capacity across all five dispatch workspaces, while a workspace administrator may act only for that workspace; broad privileged access never turns a two-person exception into self-approval.
 _Avoid_: equating access with self-approval, bypassing actor separation for privileged users, or granting a workspace administrator authority outside that workspace
 
 **Dispatch Workspace Authority**:
@@ -5540,8 +5548,8 @@ The authority of a global Manager or Admin to carry out Logistics, Guard, and di
 _Avoid_: granting authority over unrelated accounting work, claiming another user's confirmation, or treating workspace ownership as a transaction requirement
 
 **External Driver Waybill Confirmation**:
-The confirmation of one exact Accounting Dispatch Waybill by an External Driver Identity through the same live biometric workflow as an internal driver, using an independent non-personnel biometric enrollment. A qualifying biometric failure permits the same controlled OTP and separate Guard approval fallback, with its mandatory exception reason; admission-time evidence alone grants no confirmation authority.
-_Avoid_: reusing Guard admission as confirmation, accepting OTP without qualifying biometric failure and separate Guard approval, creating Personnel for biometric enrollment, or combining evidence from different sessions
+The confirmation of one exact Accounting Dispatch Waybill by an External Driver Identity through the same live biometric workflow as an internal driver, using an independent non-personnel biometric enrollment. The same Accounting OTP fallback and audited company management exception apply as for internal drivers; admission-time evidence alone grants no confirmation authority.
+_Avoid_: reusing Guard admission as confirmation, starting ordinary fallback without qualifying failure or authorized exception, creating Personnel for biometric enrollment, or combining evidence from different sessions
 
 **Dispatch Exit Authorization**:
 The single-use authority created by a successful driver confirmation for one Accounting Dispatch Waybill, valid for 12 hours by default, with lifecycle `ACTIVE` to terminal `CONSUMED`, `EXPIRED`, or `REVOKED`; every reconfirmation creates a new authorization. Accounting or Guard may revoke it for a recorded operational or identity concern without changing a correct waybill, while incorrect waybill facts require voiding and replacement.

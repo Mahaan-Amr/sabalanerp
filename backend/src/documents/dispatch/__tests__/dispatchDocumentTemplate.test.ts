@@ -112,6 +112,20 @@ assert.ok(measuredWaybill.includes('<td>۱</td><td>۰٫۴</td><td>۱۰۴</td><td
 assert.ok(measuredWaybill.includes('<td>—</td><td>۰٫۴</td><td>—</td><td>۷۶</td><td>۳۰٫۴</td>'));
 assert.ok(measuredWaybill.includes('<td>—</td><td>۰٫۴</td><td>۸۰</td><td>۷۶٫۲</td><td>۳۰٫۴۸</td>'));
 assert.doesNotMatch(measuredWaybill, /<td>(۷۵۰|۳۷۵)<\/td>|مبلغ کل|نرخ - ریال/);
+// The partner contract's total length must not become the length of one
+// piece. Both allocation units describe the same 230 m of 15 cm stone.
+const partnerLongitudinal = renderDispatchDocumentHtml({
+  ...common, kind: 'WAYBILL',
+  print: { loadingNumber: 'L-0042', contacts: [], rows: {
+    stone: [{ code: '', description: 'طولی گرانیت', category: 'محصول', productType: 'longitudinal',
+      length: '۱٬۳۳۳٫۳۳۳۳', width: '۰٫۱۵', count: '', linearMeasurement: '', squareMeasurement: '۲۰۰' }],
+  } },
+  payload: { sourceKind: 'PARTNER_CASE', allocationRevisionId: 'revision', caseNumber: 'P',
+    deliveryReference: 'تحویل', lines: [{ productRowId: 'stone', label: 'طولی گرانیت', unit: 'm2', quantity: '34.500' }] },
+});
+assert.ok(partnerLongitudinal.includes('<td>—</td><td>۰٫۱۵</td><td>—</td><td>۲۳۰</td><td>۳۴٫۵</td>'));
+assert.doesNotMatch(partnerLongitudinal, /۱٬۳۳۳٫۳۳۳۳/);
+
 const reconstructedInput: DispatchDocumentRenderData = { ...common, kind: 'WAYBILL', reconstructionLabel: 'LEGACY_RECONSTRUCTED',
   payload: { allocationRevisionId: 'revision', contracts: [] } };
 const reconstructed = renderDispatchDocumentHtml(reconstructedInput);

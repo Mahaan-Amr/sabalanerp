@@ -1,3 +1,6 @@
+import { loadHrAuthorizationSnapshot } from '../services/hrAuthorizationService';
+import { evaluateHrAuthorization } from '../services/hrAuthorizationPolicy';
+import { DuplicatePersonnelError, PersonnelRegistrationError, registerPersonnel } from '../services/hrPersonnelRegistration';
 import { assertPersonnelIdentityVersion, correctPersonnelIdentity, personnelIdentityVersion, PersonnelIdentityError } from '../services/hrPersonnelIdentity';
 import { publishRealtime } from '../services/realtimePublisher';
 import { prisma } from '../lib/prisma';
@@ -16,6 +19,25 @@ import { assertUserCanBeDeleted, collectUserDeletionBlockers, UserDeletionPolicy
 import { canAssignSystemRole } from '../services/userRoleAdministrationPolicy';
 
 const router = express.Router();
+// Match both HR exceptional registration and user-account linking authority.
+async function canRegisterPersonnel(userId: string) {
+  const at = new Date();
+  const snapshot = await loadHrAuthorizationSnapshot(prisma, userId, at);
+  return evaluateHrAuthorization(snapshot, {
+    workspaceLevel: 'VIEW', feature: { code: 'PERSONNEL', level: 'VIEW' },
+    actionPermissionCodes: ['ARCHIVE_RECRUITMENT_CASE'],
+  }, at).allowed && evaluateHrAuthorization(snapshot, {
+    workspaceLevel: 'ADMIN', feature: { code: 'USER_ADMINISTRATION', level: 'ADMIN' },
+    systemRoles: ['ADMIN', 'MANAGER'],
+  }, at).allowed;
+}
+
+router.get('/personnel-registration/access', protect, authorize('ADMIN', 'MANAGER'), async (req: AuthRequest, res, next) => {
+  try {
+    res.json({ success: true, data: { allowed: await canRegisterPersonnel(req.user!.id) } });
+  } catch (error) { next(error); }
+});
+
 const CUID_REGEX = /^c[a-z0-9]{24}$/;
 const FEATURE_EXCEPTION_PERMISSION_LEVELS = [
   FEATURE_PERMISSIONS.VIEW,
@@ -172,7 +194,7 @@ router.post('/', protect, authorize('ADMIN', 'MANAGER'), [
     .custom((value) => CUID_REGEX.test(value))
     .withMessage('Invalid department ID'),
   body('isActive').optional().isBoolean(),
-  body('personnelMode').optional().isIn(['none', 'existing', 'auto']),
+  body('personnelMode').optional().isString().isIn(['none', 'existing', 'create', 'auto']),
   body('personnelId').optional({ values: 'falsy' }).isString(),
   body('workspacePermissions').optional().isArray(),
   body('workspacePermissions.*.workspace')
@@ -251,6 +273,21 @@ router.post('/', protect, authorize('ADMIN', 'MANAGER'), [
 
     if (personnelMode === 'existing' && !personnelId) {
       return res.status(400).json({ success: false, error: 'برای اتصال حساب، انتخاب پرسنل موجود الزامی است.' });
+    }
+
+    const creatingPersonnel = personnelMode === 'create';
+    const registration = req.body.newPersonnel;
+    const registrationKind = registration?.kind === undefined ? 'EXCEPTIONAL' : registration.kind;
+    if (creatingPersonnel) {
+      if (!await canRegisterPersonnel(req.user!.id)) {
+        return res.status(403).json({ success: false, error: 'مجوز ثبت و اتصال پرونده پرسنلی را ندارید.' });
+      }
+      if (personnelId || !registration || !['ACTIVE', 'PLANNED'].includes(registration.status)
+          || !['EXCEPTIONAL', 'DIRECT_HIRE'].includes(registrationKind)
+          || typeof registration.effectiveFrom !== 'string' || typeof registration.positionId !== 'string'
+          || (registrationKind === 'EXCEPTIONAL' && (typeof registration.reason !== 'string' || typeof registration.sourceCategory !== 'string'))) {
+        return res.status(400).json({ success: false, error: 'اطلاعات ثبت همزمان پرونده پرسنلی معتبر نیست.' });
+      }
     }
 
     const normalizedWorkspacePermissions = Array.from(
@@ -343,9 +380,23 @@ router.post('/', protect, authorize('ADMIN', 'MANAGER'), [
     const creationActor = await prisma.user.findUniqueOrThrow({ where: { id: req.user!.id }, select: { firstName: true, lastName: true, username: true } });
 
     const user = await prisma.$transaction(async (tx) => {
-      const linkedPersonnelId = personnelMode === 'existing' || personnelId
-        ? await resolveExistingPersonnelLink(tx, { personnelId })
-        : null;
+      let linkedPersonnelId: string | null = null;
+      if (creatingPersonnel) {
+        const personnel = await registerPersonnel(tx, {
+          firstName, lastName,
+          nationalCode: registration.nationalCode,
+          employeeNumber: registration.employeeNumber,
+          status: registration.status,
+          effectiveFrom: registration.effectiveFrom,
+          positionId: registration.positionId,
+          sourceCategory: registration.sourceCategory,
+          reason: registration.reason,
+          confirmDuplicate: registration.confirmDuplicate,
+        }, req.user!.id, { departmentId: departmentId || null, kind: registrationKind });
+        linkedPersonnelId = personnel.id;
+      } else if (personnelMode === 'existing' || personnelId) {
+        linkedPersonnelId = await resolveExistingPersonnelLink(tx, { personnelId });
+      }
 
       const createdUser = await tx.user.create({
         data: {
@@ -427,13 +478,24 @@ router.post('/', protect, authorize('ADMIN', 'MANAGER'), [
           featurePermissions: normalizedFeaturePermissions.length
         }
       };
-    });
+    }, creatingPersonnel ? { isolationLevel: Prisma.TransactionIsolationLevel.Serializable } : undefined);
 
+    if (creatingPersonnel) publishRealtime('hr.personnel.changed', {});
     res.status(201).json({
       success: true,
       data: user
     });
   } catch (error: any) {
+    if (req.body.personnelMode === 'create') {
+      if (error instanceof DuplicatePersonnelError) {
+        return res.status(409).json({ success: false, code: 'DUPLICATE_PERSONNEL_CONFIRMATION_REQUIRED', error: error.message, duplicate: error.duplicate });
+      }
+      if (error.code === 'P2002') return res.status(409).json({ success: false, error: 'کد ملی، شماره پرسنلی یا شناسه حساب تکراری است. پرونده‌های موجود را بررسی کنید.' });
+      if (error.code === 'P2034') return res.status(409).json({ success: false, error: 'اطلاعات همزمان تغییر کرد. دوباره تلاش کنید.' });
+      if (error instanceof PersonnelRegistrationError) {
+        return res.status(400).json({ success: false, error: error.message });
+      }
+    }
     console.error('Create user error:', error);
     res.status(error.message?.includes('پرسنل') ? 409 : 500).json({
       success: false,

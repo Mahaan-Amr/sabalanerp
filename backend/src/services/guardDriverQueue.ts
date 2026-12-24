@@ -504,12 +504,12 @@ export const listGuardQueueAdmissionOptions = async (prisma: PrismaClient, actor
   const openTurns = await prisma.guardDriverQueueTurn.findMany({ where: { status: { in: openQueueStatuses } }, select: {
     internalDriverId: true, externalDriverId: true, companyVehicleId: true, externalVehicleId: true,
   } });
-  const usedInternalDrivers = openTurns.flatMap((turn) => turn.internalDriverId ? [turn.internalDriverId] : []);
+  const usedInternalDrivers = new Set(openTurns.map(turn => turn.internalDriverId));
   const usedExternalDrivers = openTurns.flatMap((turn) => turn.externalDriverId ? [turn.externalDriverId] : []);
   const usedCompanyVehicles = openTurns.flatMap((turn) => turn.companyVehicleId ? [turn.companyVehicleId] : []);
   const usedExternalVehicles = openTurns.flatMap((turn) => turn.externalVehicleId ? [turn.externalVehicleId] : []);
   const [internalDrivers, externalDrivers, externalVehicles] = await Promise.all([
-    prisma.internalDriverProfile.findMany({ where: { id: { notIn: usedInternalDrivers } }, include: {
+    prisma.internalDriverProfile.findMany({ where: { status: { not: 'ARCHIVED' }, personnel: { archivedAt: null } }, include: {
       personnel: { include: { hrEmploymentRelationships: { orderBy: { effectiveFrom: 'desc' } } } },
       eligibilityPeriods: { orderBy: { effectiveFrom: 'desc' } },
       vehicleAssignments: { orderBy: { effectiveFrom: 'desc' }, include: { vehicle: { include: { plates: { orderBy: { effectiveFrom: 'desc' } } } } } },
@@ -523,6 +523,9 @@ export const listGuardQueueAdmissionOptions = async (prisma: PrismaClient, actor
       documents: { orderBy: { recordedAt: 'desc' } }, plates: { orderBy: { effectiveFrom: 'desc' } },
     }, orderBy: { createdAt: 'asc' } }),
   ]);
+  const unavailableInternalDrivers: Array<{
+    driverId: string; driverName: string; fleetCode?: string; blockers: string[]; licenceExpiresAt?: Date;
+  }> = [];
   const internalAssignments = internalDrivers.flatMap((driver) => {
     const eligibility = driver.eligibilityPeriods.find((period) => period.effectiveFrom <= at && (!period.effectiveTo || period.effectiveTo > at));
     const employment = driver.personnel.hrEmploymentRelationships.find((item) => item.status === 'ACTIVE' && item.effectiveFrom <= at && (!item.effectiveTo || item.effectiveTo > at));
@@ -534,10 +537,22 @@ export const listGuardQueueAdmissionOptions = async (prisma: PrismaClient, actor
       licenceClass: driver.licenceClass, licenceExpiresAt: driver.licenceExpiresAt, assignmentActive: Boolean(assignment),
       assignedVehicleActive: assignment ? assignment.vehicle.status === 'ACTIVE' : null, assignedVehicleHasCurrentPlate: assignment ? Boolean(plate) : null,
     }, at);
-    if (readiness.status !== 'READY' || !assignment || !plate || usedCompanyVehicles.includes(assignment.vehicleId)) return [];
+    const driverName = `${driver.personnel.firstName} ${driver.personnel.lastName}`.trim();
+    // Guard needs an operational referral, without personnel or employment details.
+    const blockers = new Set<string>(readiness.blockers.map(reason =>
+      reason === 'PERSONNEL_INACTIVE' || reason === 'EMPLOYMENT_INACTIVE' ? 'HR_REVIEW' : reason));
+    if (usedInternalDrivers.has(driver.id)) blockers.add('DRIVER_IN_QUEUE');
+    else if (assignment && usedCompanyVehicles.includes(assignment.vehicleId)) blockers.add('VEHICLE_IN_QUEUE');
+    if (readiness.status !== 'READY' || !assignment || !plate || blockers.size) {
+      unavailableInternalDrivers.push({
+        driverId: driver.id, driverName, fleetCode: assignment?.vehicle.fleetCode, blockers: [...blockers],
+        ...(blockers.has('LICENCE_EXPIRED') && driver.licenceExpiresAt && { licenceExpiresAt: driver.licenceExpiresAt }),
+      });
+      return [];
+    }
     return [{
       driverId: driver.id, vehicleId: assignment.vehicleId, assignmentId: assignment.id,
-      driverName: `${driver.personnel.firstName} ${driver.personnel.lastName}`.trim(), vehicleType: assignment.vehicle.vehicleType,
+      driverName, vehicleType: assignment.vehicle.vehicleType,
       fleetCode: assignment.vehicle.fleetCode, plate: plate.plate,
     }];
   });
@@ -565,6 +580,6 @@ export const listGuardQueueAdmissionOptions = async (prisma: PrismaClient, actor
     for (const driver of internalAssignments) internal.push({ ...driver, ...await blockOptions(`INTERNAL:${driver.driverId}`) });
     const external: Array<(typeof readyExternalDrivers)[number] & Awaited<ReturnType<typeof blockOptions>>> = [];
     for (const driver of readyExternalDrivers) external.push({ ...driver, ...await blockOptions(`EXTERNAL:${driver.id}`) });
-    return { internalAssignments: internal, externalDrivers: external, externalVehicles: readyExternalVehicles };
+    return { internalAssignments: internal, unavailableInternalDrivers, externalDrivers: external, externalVehicles: readyExternalVehicles };
   });
 };

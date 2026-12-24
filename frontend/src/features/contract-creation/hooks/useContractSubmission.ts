@@ -117,7 +117,33 @@ export const useContractSubmission = (options: UseContractSubmissionOptions) => 
     }, 1_000);
   }, [router]);
 
-  const handleCreateContract = useCallback(async () => {
+  const handleCreateContract = useCallback(async (cancelSavedVersionAt?: string) => {
+    if (cancelSavedVersionAt) {
+      if (mode !== 'edit' || !contractId || !editSession || !wizardData.signature?.cancellationPending) return;
+      setErrors({});
+      setIsSubmitting(true);
+      setLoading(true);
+      try {
+        const response = await salesAPI.updateContract(contractId, { cancelContract: true, cancelSavedVersionAt }, editSession);
+        if (!response.data.success) throw { response };
+        clearContractSubmissionDiagnostic();
+        await finalizeSuccessfulContractCommit({
+          contractId, finalizeRecovery: onCommitted, justCreated: false, navigate: replaceCommittedRoute
+        });
+      } catch (error) {
+        const message = onEditSessionFailure?.(error);
+        setGeneralErrorKind?.(message ? 'stale' : getSalesOperationalErrorKind(error));
+        setErrors({ general: message || getSalesOperationalErrorMessage(error, {
+          failedAction: 'لغو نسخه ثبت‌شده قرارداد',
+          nextStep: 'وضعیت قرارداد و مجوز اصلاح را بررسی کنید.',
+          preserveInput: true, uncertainMutation: true
+        }) });
+      } finally {
+        setIsSubmitting(false);
+        setLoading(false);
+      }
+      return;
+    }
     setGeneralErrorKind?.('error');
     if (discountValidationError) {
       setErrors({ discount: discountValidationError });

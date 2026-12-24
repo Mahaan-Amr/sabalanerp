@@ -56,18 +56,6 @@ export function partnerLoadingProject(loading: PartnerLoadingRead) {
   };
 }
 
-const quantityScale = 30;
-const scale = BigInt("1".padEnd(quantityScale + 1, "0"));
-const zero = BigInt(0);
-
-function quantityAtoms(value: string) {
-  const [integer, fraction = ""] = parseCanonicalDecimal(value.trim() || "0").split(".");
-  if (integer.startsWith("-") || integer.length > 15 || fraction.length > quantityScale) {
-    throw new RangeError("Invalid loading quantity.");
-  }
-  return BigInt(integer) * scale + BigInt(fraction.padEnd(quantityScale, "0"));
-}
-
 export function partnerAreaCalculation(input: PartnerAreaCalculation): PartnerAreaCalculation {
   return {
     khatRas: parseCanonicalDecimal(input.khatRas.trim() || "0"),
@@ -77,42 +65,4 @@ export function partnerAreaCalculation(input: PartnerAreaCalculation): PartnerAr
   };
 }
 
-export function partnerWizardQuantity(line: PartnerAreaCalculation & {
-  mode: "linear" | "direct";
-  quantity: string;
-}, widthMeters?: string): string | null {
-  try {
-    let atoms: bigint;
-    if (line.mode === "linear") {
-      const length = quantityAtoms(line.khatRas);
-      const count = quantityAtoms(line.pieceCount);
-      const linear = length * count + (quantityAtoms(line.plus) - quantityAtoms(line.minus)) * scale;
-      if (widthMeters) {
-        if (linear === zero && length === zero && count === zero) return "0";
-        const width = quantityAtoms(widthMeters);
-        if (width <= zero || length <= zero || count <= zero || count % scale !== zero) return null;
-        const area = linear * width;
-        if (area % (scale * scale) !== zero) return null;
-        atoms = area / (scale * scale);
-      } else {
-        if (linear % scale !== zero) return null;
-        atoms = linear / scale;
-      }
-    } else {
-      atoms = quantityAtoms(line.quantity);
-    }
-    if (atoms <= zero) return "0";
-    const fraction = String(atoms % scale).padStart(quantityScale, "0").replace(/0+$/, "");
-    return fraction ? `${atoms / scale}.${fraction}` : String(atoms / scale);
-  } catch {
-    return null;
-  }
-}
-
-export function exceedsPartnerLoadingQuantity(amounts: string[], remaining: string) {
-  try {
-    return amounts.reduce((sum, value) => sum + quantityAtoms(value), zero) > quantityAtoms(remaining);
-  } catch {
-    return true;
-  }
-}
+export { loadingQuantity as partnerWizardQuantity, exceedsLoadingQuantity as exceedsPartnerLoadingQuantity } from "./loadingQuantity";

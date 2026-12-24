@@ -30,6 +30,15 @@ matching the final controller, three held messages and no live edge. The personn
 owner reported ten minutes without errors or restarts. Four upgrades and 48 protected
 reads cannot establish authenticated catch-up in the same session.
 
+The staged reader and the installed direct reader must agree on all 6,867 bytes of
+the native SQL statement. Its SHA-256 is
+`b6f3c3df1a11773d167809fc59dd6a78904d7f62eba4f2862d9113f6f55ab078`.
+The original historical predicates stay inside that read-only statement.
+The edge rejects any cross-commit rollback row. Leave adjudication of such
+history with the original protected controller. Check both direct file hashes
+before borrowing the ARMED authority. Keep the two installed files intact during
+adoption and subsequent policy rotation.
+
 The first native-backup plan after handoff was short by 2,170,650,216 bytes on
 production. The separate backup forecast was sufficient. Repeat both checks before
 acting. The isolated host verified the receipt-bound application archives, all 61

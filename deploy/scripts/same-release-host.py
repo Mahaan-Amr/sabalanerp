@@ -229,11 +229,17 @@ def require_normal(names, state):
     require(datetime.fromisoformat(state['updatedAt'].replace('Z', '+00:00')).tzinfo is not None)
 
 
+# Keep the read-only statement byte-identical to the installed direct observer.
+# Historical rows selected by it never grant cross-release authority here.
 SQL = """SELECT json_build_object(
  'system', (SELECT system_identifier::text FROM pg_control_system()),
  'oid', (SELECT oid::text FROM pg_database WHERE datname=current_database()),
  'operation', id, 'commit', "targetCommit", 'release', "releaseId",
  'rollbacks', (SELECT json_agg(json_build_object('id',r.id,'release',r."releaseId",
+   'target',r."targetCommit",'source',r."checkpointJson"->'sourceDatabase',
+   'finalized', EXISTS(SELECT FROM public.recovery_operations x WHERE x.id='rollback-'||r.id
+          AND x.source='RESTORED' AND x.status='COMPLETED'
+          AND x."encryptedSha256"=r."checkpointJson"->>'checksum'),
    'checksum',r."checkpointJson"->>'checksum')) FROM public.deployment_operations r
    WHERE r.phase='ROLLED_BACK' AND r."startedAt">current_deployment."completedAt"),
  'idle', phase='COMPLETED' AND "completedAt" IS NOT NULL AND NOT pg_is_in_recovery()
@@ -298,7 +304,15 @@ SQL = """SELECT json_build_object(
    WHERE later.id<>current_deployment.id AND later."startedAt">=current_deployment."startedAt"
    AND (later.phase IN ('ABORTED','ROLLED_BACK') AND later."activeKey" IS NULL AND later."completedAt" IS NOT NULL
         AND later."startedAt">current_deployment."completedAt"
-        AND later."targetCommit"=current_deployment."targetCommit"
+        AND (later."targetCommit"=current_deployment."targetCommit" OR
+             (current_deployment."targetCommit"='b3a29e1f2b24c0119cf0275d1064ea3ec21e9a62'
+              AND later.phase='ROLLED_BACK' AND later."targetCommit"='f0957f6366df809c5e1ef52571d3385f98a383c9'
+              AND later."checkpointJson"->>'directCatalogReceiptSha256' ~ '^[0-9a-f]{64}$'
+              AND NOT (later."checkpointJson" ? 'accountingRowsSha256')) OR
+             (current_deployment.id='deploy-20261220T122714Z-95d9eebdbf44f607-release'
+              AND current_deployment."targetCommit"='7178a06c8110b85ffebbff21f2bc7f311a344405'
+              AND later.phase='ROLLED_BACK' AND later."targetCommit"='b3a29e1f2b24c0119cf0275d1064ea3ec21e9a62'
+              AND later."checkpointJson"->>'accountingRowsSha256' ~ '^[0-9a-f]{64}$'))
         AND ((later.phase='ABORTED' AND later."reportJson" IS NULL)
              OR (later.phase='ROLLED_BACK' AND later.id='deploy-'||later."releaseId"
                  AND later."checkpointJson"->>'checksum' ~ '^[0-9a-f]{64}$'))
@@ -558,6 +572,13 @@ def check_recovery_state(state, reports):
 def authority_file(state, pin, pending=False):
     # Never overwrite or reinterpret a direct release's armed/pending proof.
     prefix = 'runtime-pending-' if pending else 'runtime-'
+    # Retain the predecessor's separate namespace. The completed reader release
+    # uses the ordinary direct authority until it receives an edge head.
+    if ('erpEdge' not in pin['release'] and 'native' in pin['release']
+            and pin['release']['commit'] == 'b3a29e1f2b24c0119cf0275d1064ea3ec21e9a62'
+            and pin['release']['host']['same-release-host.py'] ==
+                '767405f9f653b8e66d84800f97be81521a7cde89eb8146e8289306297ccc74b3'):
+        prefix += 'direct-reader-' + pin['release']['host']['same-release-host.py'] + '-'
     if 'erpEdge' in pin['release']:
         head = pin['release']['erpEdge']['head']
         require(re.fullmatch('[a-f0-9]{64}', head))
@@ -654,6 +675,9 @@ def collect(interrupted, *, listening, rebinding=False, returning=None):
     release['operation'] = database['operation']
     verify_database(release, database, interrupted)
     for row in database['rollbacks'] or []:
+        # Only the installed direct controller owns prior database exchanges,
+        # their archived receipts and their separate incident hold authorities.
+        require(row['target'] == release['commit'])
         require(re.fullmatch('deploy-[a-zA-Z0-9_-]{1,43}',row['id']))
         report = root / 'reports/deploy' / (row['id'] + '.rollback.json')
         trusted(report)

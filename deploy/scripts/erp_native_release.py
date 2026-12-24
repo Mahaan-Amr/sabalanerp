@@ -20,6 +20,22 @@ from docker_engine_controller import require
 
 ROOT = Path('/opt/sabalanerp')
 STATE = ROOT / '.deploy-state'
+DIRECT_PAIR = {
+    'same-release-host.py': '767405f9f653b8e66d84800f97be81521a7cde89eb8146e8289306297ccc74b3',
+    'native_postgres.py': '68e7de55e867b68778bbfc6d9b6f5049fcd77a8fcae00633cf32be5d1563a01b',
+}
+
+
+def paired_direct(recovery):
+    """Recognize only the complete reviewed host pair, never a mixed observer."""
+    installed = recovery.installed()
+    if installed['same-release-host.py'] != DIRECT_PAIR['same-release-host.py']:
+        return False
+    require(all(installed[k] == v for k, v in DIRECT_PAIR.items()))
+    require(recovery.file_digest(HERE / 'native_postgres.py') == DIRECT_PAIR['native_postgres.py'])
+    require(hashlib.sha256(recovery.SQL.encode()).hexdigest() ==
+            'b6f3c3df1a11773d167809fc59dd6a78904d7f62eba4f2862d9113f6f55ab078')
+    return True
 
 
 def observer():
@@ -31,6 +47,7 @@ def observer():
 
 def direct_owner():
     recovery = observer()
+    require(paired_direct(recovery))
     recovery.units(True)
     recovery.verify_peer_names(set(os.listdir(ROOT / 'deploy/runtime-peer')), True)
     pin, directory, pid = recovery.observe(False)
@@ -147,7 +164,8 @@ def enrollment(mode, bootstrap):
         require(receipt['edge'] == sha and re.fullmatch('[a-f0-9]{40}', receipt['operations']))
         require(HERE.parents[1] == BASE / receipt['operations'])
         require(recovery.private_observer_tree(HERE.parents[1]) == receipt['observerTreeSha256'])
-        require(recovery.installed()['same-release-host.py'] == recovery.file_digest(HERE / 'same-release-host.py'))
+        require(paired_direct(recovery) or
+                recovery.installed()['same-release-host.py'] == recovery.file_digest(HERE / 'same-release-host.py'))
     else:
         require(HERE.parents[1] in (operator, stage))
         for name in ('erp_native_release.py','same-release-host.py','erp-protected-routing-owner.mjs'):

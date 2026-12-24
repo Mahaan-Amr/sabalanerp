@@ -115,7 +115,14 @@ def rotation_approval(host, policy):
 
 def install(host, prior, policy, stage, archive):
     """Replace only the explicitly reviewed observer files, retaining each predecessor byte."""
+    import erp_native_release as release
     files = {name: (stage / name).read_bytes() for name in ('native_postgres.py', 'native_postgres_transport.py', 'same-release-host.py')}
+    if prior['release']['host']['same-release-host.py'] == release.DIRECT_PAIR['same-release-host.py']:
+        require(release.paired_direct(host))
+        require(host.file_digest(stage / 'native_postgres_transport.py') == prior['release']['host']['native_postgres_transport.py'])
+        # This generation already has a v2-capable host. Rotate only the edge
+        # policy, leaving the direct observer and its SQL reader in custody.
+        files = {}
     files['erp-edge.json'] = host.owner.encode(policy)
     for name, digest in prior['release']['host'].items():
         target = RUNTIME / name
@@ -141,6 +148,7 @@ def install(host, prior, policy, stage, archive):
     spec = importlib.util.spec_from_file_location('installed', RUNTIME / 'same-release-host.py')
     installed = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(installed)
+    require(installed.SQL == host.SQL)
     return installed
 
 
@@ -423,6 +431,7 @@ def adopt(host, lock, digest):
     spec = importlib.util.spec_from_file_location('installed', RUNTIME / 'same-release-host.py')
     installed = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(installed)
+    require(installed.SQL == host.SQL and release.paired_direct(host))
     require(observe(installed, lock)[0] == prior)
     receipt = STATE / ('buyer-sms-hold-' + old['operation'] + '.json')
     approved, raw = host.owner.read_state(receipt)

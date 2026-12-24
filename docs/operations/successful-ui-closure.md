@@ -1,0 +1,197 @@
+# Protected closure of successful UI 9a9b
+
+This [operator](../../deploy/scripts/successful_ui_closure.py) targets only
+`ui-9a9bac9b5b2740488a7a0c3dcd03832f` in the pinned QA boot. Publishing it
+grants no action. The historical 64cb shutdown, rollback, safety database,
+original vault, incident holds and both generation lock custodians remain
+untouched. No lock is reopened or duplicated. Do not start API, release
+custody, reclaim a source, retry a claim or clear a hold.
+
+## Required state and trust
+
+Apply [protected isolated host controls](protected-rehearsal-linux-host.md).
+Obtain separate shutdown authority and a protected writer-free window
+after successful qualification, promotion, verified rollback and complete
+journal closure. Preserve the authenticated socket evidence. The owner
+of the running workload must separately quiesce application services,
+workers, writers and the deployment controller. Keep all evidence.
+This tool only accepts healthy PostgreSQL as the sole running container.
+Any other container must be independently identified and cleanly exited.
+It cannot retire FD9. Both deployment lock files must have no holder,
+no open descriptor and their original inodes. Never kill a custodian or
+release a lock to make these checks pass. Resolve any mismatch separately.
+
+Use the actual V2 startup, predecessor and renewed freeze chain. Keep
+original files and independently check the LF operator bytes including
+held_ui_transfer.py, the boot routines, both freeze scripts and their
+admissions. Provision no invented records. The old transfer library is
+loaded solely for its pinned read-only checks and directory sync helper.
+No earlier shutdown routine is invoked. Existing receiver 143730 FD4
+and passive escrow 142890 FD11 must remain parked with the generation
+flock. The actual launcher 144156 birth 2722403 FD5 must still be waiting
+on daemon 144310 birth 2741345. Require mnt:[4026532939], net:[4026532866],
+Engine 7cadb6b8-bed9-4603-9856-17fed9f6b1dc and exactly loop2 backed by
+the 11 GiB successor file with WSL inode 1970324838631720.
+
+Let BASE be /srv/sabalanerp-qa followed by the successor generation.
+Use IN = BASE/closure-review, OUT = BASE/closure-once, outside the image.
+Keep originals under the 64cb synthetic directory and its vault-review
+and generation-transfer-once directories. IN is new, root 0700 on 8:112.
+Stage only reviewed root 0400 single-link files, no symlinks. Use exact
+LF bytes with independent lowercase SHA-256 pins, integer epoch
+milliseconds and unambiguous UTF-8 JSON. Reviews are at most 64 KiB.
+OUT must not exist. Keep terminal, supervisor, logs, cwd and all input
+and output channels off the disk. Use a durable independent root process
+in the sabalanerp-qa distro, mount 4026532848, network 4026531833 and
+PID namespace 4026532850. No new namespace may be cloned from the target.
+Require x86-64 Linux, Python 3.12 with pidfds, setns with pidfd, syncfs,
+mount_setattr and ordinary util-linux umount. No package installation.
+
+### V2 and renewed preclaim freeze
+
+The V2 start authorization is vault-review/start-v2.json. The startup
+receipt remains generation-transfer-once/start.json. Use the reviewed
+operator held_ui_successor_v2.py at
+4c01274898529dc205b9e7e02116ba7bf6fda3ee9cd27cb8a6f031c513e8ac88.
+Keep the original boot library. Preserve vault-review/freeze.json at
+e82ee8981299f56638d39758dc6c82b97cc83b97100ff9b3c9af09880b8efdec.
+The required freeze pin in closure.json is the independent digest of
+vault-review/freeze-2.json from the e5c82cb6 procedure. Its previousFreeze
+must bind the first review and its operatorSha256 must equal
+88f1a4c9c3a562ea5474c3ddc59e11fba79b8e800d8c4efbb278ccd2ee78944f.
+Keep both scripts at their original names in the prior synthetic root.
+Retain the two distinct launches and all reviews. Check that the mapped
+remote still matches remoteDevice and is root-readable and read-only.
+The historic lock owner 155881 birth 2872890 must have exited naturally
+before admission. Deployment inode 401362 stays in the image. No signal,
+credential or mount change is authorized for those prerequisites.
+
+## Inputs from the independent coordinator
+
+Each stage has a distinct IN/<stage>.json with format
+`successful-ui-closure/v1`, action equal to stage, generation, engineId,
+startup and daemon (exact original file pins), custody, operatorSha256,
+fresh random nonce (64 hex), previous, issuedAt, deadline within 15
+minutes, localSix, capacity, recoveryPoints and closure (file pins).
+Require independentReview, exclusiveWindow, holdsPreserved,
+referenceAware and twoRecoveryPoints true. Set releaseAdmission,
+releaseGeneration and replay false. Grants come from the independent
+reviewer via a separate trusted channel. The tool neither creates grants
+nor authenticates that channel. Before any Docker action confirm all
+six local services with the repository command and recheck both storage
+hosts, workload ownership, leases, incident references and holds.
+
+* Supply <stage>-localSix.json, <stage>-capacity.json and
+  <stage>-recoveryPoints.json. Use formats successor-localSix/v1,
+  successor-capacity/v1 and successor-recoveryPoints/v1. Require
+  sixHealthy and unchanged, bothHosts and sufficient and referenceAware,
+  twoVerified and offsite and holdsPreserved respectively.
+* Use one original closure.json, format successor-closure/v1, for all
+  stages. Require engineId, freeze (renewed file pin), manifestSha256,
+  bootstrapSha256, promoteSha256, uiPlanSha256, deploymentLockInode,
+  runtimeLockInode, ledgerSha256 and operationsSha256. Require
+  bootstrapVerified, promotionVerified, rollbackVerified, journalClosed,
+  noActiveOperation, noActiveLease, noUnresolvedClaim, noOutstandingHold,
+  fd9Closed, writersFenced, rollbackHealthy and holdsPreserved true.
+  Include independent evidence for every conclusion, including complete
+  terminal operations, protected rollback and both closed locks. The
+  live read-only transaction requires 556 completed migrations, terminal
+  COMPLETED or ROLLED_BACK operations without active keys, no competing
+  sessions, advisory locks, prepared transactions or replication slots.
+  Digest C-sorted migration_name:checksum and id:phase respectively as
+  LF-joined UTF-8 lines without final LF. Compare to the approved ledger
+  and immutable journal history, never simply bless current output.
+* All four summaries require generation, observedAt before admission and
+  less than 15 minutes old, independentReview true, releaseAdmission
+  false and evidence array of distinct {name,sha256} raw files in IN
+  up to 32 MiB each. At least two for capacity and recoveryPoints, one
+  otherwise. Prepare all work to fit the shared closure freshness window.
+* Stage bootstrap.json and e18dd4579e0454de7827dcf6c210cc04d2129a76.json
+  and append .run, .artifact and .sha256 to each for the six sidecars.
+  Preserve exact originals, including the LF after each digest. The
+  recorded destination plan may differ from the provisioning plan.
+* postgres.json uses successor-postgres/v1, generation, engineId,
+  independentReview true, releaseAdmission false, daemonCommand
+  (raw cmdline SHA-256), socket [device,inode], postgresId, startedAt
+  (exact Docker State.StartedAt), host pid, birth, mountNamespace
+  (numeric PG namespace inode), mountinfoSha256 (raw PG mountinfo),
+  containers keyed by full ID with name, image and restarts, and rows.
+  Every rows map uses decimal mount IDs as strings and SHA-256 of exact
+  individual mountinfo lines excluding LF. Capture the full launcher
+  view. Verify PG identity, privileges, isolation and all peers first.
+
+## One keeper, four approvals
+
+After explicit permission only, from IN use the command form
+`/usr/bin/python3 -IB "$PWD/successful_ui_closure.py" <keeper-pin>`.
+No live agent may run it merely to obtain evidence. Each WAITING line
+contains the next stage and exact preceding receipt digest. Verify all
+state independently before providing that stage's grant pin plus LF
+on the same process's private stdin. Never prequeue or automate replies.
+
+1. keeper has previous null, postgres pin, keeperOnly true and
+   shutdownAuthorized and detachAuthorized false. The independent keeper
+   joins only the pinned launcher's existing mount and network namespaces
+   via pidfd, rechecks identities and exclusively claims OUT. Verify
+   ready.json, process identity, namespaces and continued escrow.
+2. shutdown binds previous = ready.json digest, same postgres pin,
+   keeperVerified and postgresStopAuthorized true, engineStopAuthorized
+   false. The tool issues one unbounded graceful stop to that PostgreSQL
+   ID and checks exit, process disappearance, shutdown log, pidfile and
+   inventory. No signal escalation. Review postgresStop.json.
+3. engine binds previous = postgresStop.json digest, same postgres pin,
+   keeperVerified, postgresCleanVerified and engineStopAuthorized true,
+   mountinfoSha256 over the keeper's complete current mountinfo with LF.
+   Only dockerd receives SIGTERM by verified pidfd. The keeper waits
+   for dockerd and launcher disappearance plus the original zero exit
+   receipt with cleanShutdownProven false. It must now be alone in the
+   mount namespace. No shell, observer or transport may occupy it.
+4. detach binds previous = stopped.json digest, engineExit and
+   postgresStop pins, privateMountsApproved, cleanExitVerified,
+   detachAuthorized and noForeignViews true. Pin mountGraph.json in
+   mountGraph. Use successor-mountGraph/v1, generation, engineId,
+   independentReview true, releaseAdmission false, stopped (previous),
+   rows from independent reread matching stopped.json, order (numeric
+   child-first exact mount IDs, image root last), and private (only
+   shared loop2 IDs mapped to the approved resulting line digests
+   after removal of the single shared tag). Review every propagation
+   peer. Keep hidden anchor mounts and SSHFS views. No wildcard, lazy,
+   forced or recursive unmount. If a target is unsupported, stop.
+   After syncfs and normal unmount, the keeper checks holders and views,
+   detaches only the verified loop2 descriptor and hashes the entire
+   detached source. Wait for normal keeper exit.
+
+A refusal or interruption after entry parks the keeper. Preserve
+hold.json if created, all processes, locks, storage and all evidence.
+Loss of stdin, a timeout or a missing output is a stop. Never replay.
+Before proceeding confirm no remaining namespace reference, loop or
+keeper, no hold and no unexplained state. No assertion here supersedes
+a failed, unavailable or stale observation.
+
+## Independent stop certificate
+
+Use the separate preservation operator at cb7a13f4. Independently
+validate all events, summaries and underlying pins. For the inventory
+use startup.json (original generation-transfer-once/start.json),
+engineExit.json (its engine-exit.json), daemon.json, IN/closure.json,
+IN/mountGraph.json, OUT/postgresStop.json, OUT/detachment.json and the
+exact detach-recoveryPoints.json bytes named recoveryPoints.json.
+Include all source grants, decisions, sidecars, both freezes, history
+and other recovery records with an unambiguous restore mapping.
+Retain OUT intact for the API operator.
+
+A separate reviewer must issue ui-stop.json in held-api-ui-stop/v1
+only after successful physical verification. Bind startup, engineExit,
+daemon, generation, engineId, source, sourceInode, device, mount,
+launcherPid, launcherBirth, daemonPid, daemonBirth and generationFd
+using original values and types. Bind rawBytes and rawSha256 from the
+independently checked offline disk. Bind mountGraphSha256,
+postgresStopSha256, detachmentSha256, closureSha256, recoveryPointsSha256,
+bootstrapSha256, promoteSha256, uiPlanSha256 and manifestSha256.
+Require observedAt, independentReview, postgresClean, engineStopped,
+cleanShutdown, unmounted, detached, noActiveOperation, noUnresolvedClaim,
+noOutstandingHold, noActiveLease, journalClosed, fd9Closed and
+holdsPreserved true for flags, releaseAdmission false. The technical
+detachment record has independentReview false and cannot substitute for
+this decision. Preserve both archives and all earlier holds. Separate
+offsite recovery and independent mandate release still gate API.

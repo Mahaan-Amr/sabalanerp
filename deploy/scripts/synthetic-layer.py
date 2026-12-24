@@ -14,7 +14,7 @@ def require(condition):
 def verify(raw, rows):
     directories = {"app", "app/dist", "app/dist/scripts", "app/dist/services"}
     expected = {"app/" + row["file"]: row for row in rows}
-    require(len(expected) == len(rows) == 10 and len(raw) == 316928)
+    require(len(expected) == len(rows) == 10 and len(raw) == 320000)
     seen = set()
     total = 0
     with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as layer:
@@ -31,10 +31,10 @@ def verify(raw, rows):
             data = layer.extractfile(member).read()
             require(len(data) == member.size and hashlib.sha256(data).hexdigest() == row["sha256"])
             total += member.size
-        require(not expected and total == 305695)
+        require(not expected and total == 308543)
         require(len(raw) - layer.offset >= 1024 and not any(raw[layer.offset:]))
     return {"layerBytes": len(raw), "payloadBytes": total, "files": len(rows)}
 
 
 if __name__ == "__main__":
-    print(json.dumps(verify(sys.stdin.buffer.read(316929), json.loads(sys.argv[1]))))
+    print(json.dumps(verify(sys.stdin.buffer.read(320001), json.loads(sys.argv[1]))))

@@ -13,16 +13,15 @@ import {readPinnedContent} from './prebuilt-release-plan.mjs';
 import {inspect,pinOperator,write} from './erp-edge-qa-initialize.mjs';
 import {nativeEnvironment,observeQaSeedPrefix,qaPrivateFile} from './erp-edge-qa-runtime.mjs';
 import {physicalObservation} from './erp-edge-qa-capacity.mjs';
-import {controlEnvironment,inspectControl,maintenancePin,socketView,inspectInterrupted,sameCustody} from './synthetic-maintenance-target.mjs';
+import {controlEnvironment,inspectControl,maintenancePin,socketView} from './synthetic-maintenance-target.mjs';
 import {verifyRemoteStat} from './synthetic-remote-stat.mjs';
 import {assertStageCapacity} from './synthetic-maintenance-capacity.mjs';
 
 const root='/opt/sabalanerp', here=path.dirname(fileURLToPath(import.meta.url));
-const target='ff3f768a0d8649584eba98e3a086e6a3eb6f1474';
+const target='e72a3a787cd6da728c258d319057d8b2c5b06574';
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
 const digest=/^[a-f0-9]{64}$/;
-let recovery=false;
-const lock=()=>recovery?sameCustody():assertProtectedLock(root);
+const lock=()=>assertProtectedLock(root);
 const source=name=>sha(readPinnedContent(path.join(here,name)));
 const read=(file,pin)=>{
   assert.match(pin,digest);
@@ -88,7 +87,7 @@ function dependencies(qa,initial,launch) {
   const dir=reports[0][1], stat=fs.lstatSync(dir);
   assert.ok(dir.startsWith('/srv/sabalanerp-qa/') && stat.isDirectory() && stat.uid===0 && !(stat.mode&0o077));
   assert.equal(fs.realpathSync(dir),dir);
-  const reserved=recovery?['synthetic-postplan']:['prefix-started.json','prefix-439.json','prefix-acl.json','synthetic-handoff'];
+  const reserved=['prefix-started.json','prefix-439.json','prefix-acl.json','synthetic-handoff'];
   for(const name of ['active-deployment.jsonl','active-deployment-session.json',...reserved])
     absent(path.join(dir,name));
   absent('/var/lib/docker/volumes/sabalanerp_recovery_coordination/_data/inquiry-retirement.json');
@@ -192,19 +191,8 @@ async function run(file,pin) {
   process.umask(0o077);
   lock();
   const launch=read(file,pin);
-  const observationOnly=launch.format==='sabalan-synthetic-postplan-stat/v1';
-  recovery=observationOnly || launch.format==='sabalan-synthetic-postplan/v1';
-  if(recovery) {
-    sameCustody();
-    assert.equal(source('synthetic-prelease.py'),launch.custodySha256);
-    assert.equal(launch.recovery,'deploy-20261224T130756Z-696bfdc7a5133b65-release');
-    assert.equal(fs.readFileSync('/proc/'+process.ppid+'/comm','utf8').trim(),'python3');
-    assert.match(fs.readFileSync('/proc/'+process.ppid+'/fdinfo/9','utf8'),
-      /^lock:\s+\d+:\s+FLOCK\s+ADVISORY\s+WRITE\s+70336\s+07:02:156487\s+0\s+EOF$/m);
-  } else {
-    assert.equal(launch.format,'sabalan-synthetic-handoff/v1');
-    assert.equal(launch.recovery,undefined);
-  }
+  assert.equal(launch.format,'sabalan-synthetic-handoff/v1');
+  assert.equal(launch.recovery,undefined);
   const {initialReviewFile,initialPin,image,controlInput,operatorSha256}=launch;
   const initial=read(initialReviewFile,initialPin);
   assert.equal(initial.format,'sabalan-qa-prefix-review/v1');
@@ -220,35 +208,20 @@ async function run(file,pin) {
   };
   verify();
   phase='dependencies';
-  const qaStart=recovery?observeQaSeedPrefix(root,initial.envFile,true):inspect(initial);
-  if(!recovery) physicalObservation(initial);
+  const qaStart=inspect(initial);
+  physicalObservation(initial);
   await assertProtectedErpRemoteMount('/srv/sabalanerp-qa/remote',qaStart.plan.backupHost,true);
   const {dir:reports,probe}=dependencies(qaStart,initial,launch);
-  let interrupted;
-  if(recovery) {
-    phase='prior-custody';
-    interrupted=await inspectInterrupted(launch,reports);
-  } else {
-    assert.equal(qaStart.sql("BEGIN READ ONLY; SELECT count(*) FROM pg_class WHERE relnamespace='public'::regnamespace; ROLLBACK;"),'0');
-    phase='preflight';
-    await assertStageCapacity(qaStart,initial,reports,image,'current');
-    inspect(initial);
-  }
+  assert.equal(qaStart.sql("BEGIN READ ONLY; SELECT count(*) FROM pg_class WHERE relnamespace='public'::regnamespace; ROLLBACK;"),'0');
+  phase='preflight';
+  await assertStageCapacity(qaStart,initial,reports,image,'current');
+  inspect(initial);
   verify();
   probe();
-  let mount;
-  const priorOperations=['deploy-20261224T125711Z-50766431b61164e1-release',launch.recovery];
-  if(recovery) {
-    phase='remote-stat';
-    mount=verifyRemoteStat(qaStart,image,priorOperations);
-    assert.deepEqual(await inspectInterrupted(launch,reports),interrupted);
-  }
+  phase='remote-stat';
+  const mount=verifyRemoteStat(qaStart,image,[]);
   verify();
-  if(observationOnly) {
-    emit({code:'REMOTE_STAT_VERIFIED',location:'synthetic-remote-stat.mjs:verifyRemoteStat',releaseAdmission:false});
-    return;
-  }
-  const dir=path.join(reports,recovery?'synthetic-postplan':'synthetic-handoff');
+  const dir=path.join(reports,'synthetic-handoff');
   const save=(name,value)=>{
     lock();
     const file=path.join(dir,name+'.json');
@@ -256,28 +229,19 @@ async function run(file,pin) {
   };
   phase='claim';
   fs.mkdirSync(dir,{mode:0o700});
-  const claim=save('claim',{launchSha256:pin,initialPin,system:initial.system,oid:initial.oid,interrupted});
+  const claim=save('claim',{launchSha256:pin,initialPin,system:initial.system,oid:initial.oid});
   const prefixFile=path.join(reports,'prefix-439.json');
-  let prefixPin;
-  if(recovery) {
-    prefixPin=interrupted.prefixPin;
-  } else {
-    phase='initialize';
-    const prefix=child(process.execPath,[path.join(here,'erp-edge-qa-initialize.mjs'),initialReviewFile,initialPin]);
-    assert.equal(prefix.format,'sabalan-qa-seeded-prefix/v1');
-    assert.equal(prefix.releaseAdmission,false);
-    prefixPin=prefix.sha256;
-  }
+  phase='initialize';
+  const prefix=child(process.execPath,[path.join(here,'erp-edge-qa-initialize.mjs'),initialReviewFile,initialPin]);
+  assert.equal(prefix.format,'sabalan-qa-seeded-prefix/v1');
+  assert.equal(prefix.releaseAdmission,false);
+  const prefixPin=prefix.sha256;
   const proof=read(prefixFile,prefixPin);
   assert.equal(proof.reviewSha256,initialPin);
   assert.equal(proof.completed,439);
   assert.equal(proof.operations,0);
   emit({phase:'prefix',prefixFile,prefixPin,releaseAdmission:false});
   const seen=new Set([initial.physical.sha256]), stages=[];
-  if(recovery) {
-    seen.add(interrupted.previousPhysical);
-    seen.add(interrupted.planPhysical);
-  }
   const channel=createInterface({input:process.stdin,terminal:false});
   try {
     const lines=channel[Symbol.asyncIterator]();
@@ -295,7 +259,6 @@ async function run(file,pin) {
         for(const [key,value] of Object.entries(rows)) capacity[key]=save(stage+'-'+key,value);
       });
       const operation='deploy-'+new Date().toISOString().replace(/[-:]|\.\d{3}/g,'')+'-'+randomBytes(8).toString('hex')+'-release';
-      if(recovery) assert.ok(!priorOperations.includes(operation));
       const review=save(stage+'-review',{format:'sabalan-synthetic-stage-review/v1',stage,operation,
         target,image,controlInput,layer:launch.layer,operatorSha256,initialReviewFile,prefixFile,prefixPin,
         physical:observation,capacity,claim});
@@ -305,11 +268,9 @@ async function run(file,pin) {
       verify();
       read(review.file,review.sha256);
       physicalObservation({...initial,physical:observation});
-      if(recovery && stage==='current') {
+      if(stage==='current') {
         phase='remote-readback';
-        assert.deepEqual(verifyRemoteStat(qa,image,[...priorOperations,operation]),mount);
-        phase='postplan-readback';
-        assert.deepEqual(await inspectInterrupted(launch,reports),interrupted);
+        assert.deepEqual(verifyRemoteStat(qa,image,[operation]),mount);
       }
       phase=stage+'-execute';
       let sealed;

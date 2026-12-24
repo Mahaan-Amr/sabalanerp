@@ -34,9 +34,10 @@ export function inspectControl(qa,review) {
   const proof={applicationCommit:plan.applicationCommit,backendImage:qa.backendImage};
   assert.notEqual(image,qa.backendImage);
   assert.notEqual(target,plan.applicationCommit);
-  assert.equal(image,'sha256:969583fe9b44fa9fa92fad6ac9ea7fff965b207bf85884f1b92011110f1655c7');
-  assert.equal(review.controlInput.sha256,'47b9c040fca95d2d347149083b12037be9edf71ae3611fad8f38d440168ef0e9');
-  assert.equal(target,'ff3f768a0d8649584eba98e3a086e6a3eb6f1474');
+  // Bind these only after independent inspection of the fresh offline build.
+  assert.equal(image,null,'Fresh control image has not been admitted');
+  assert.equal(review.controlInput.sha256,null,'Fresh control input has not been admitted');
+  assert.equal(target,'e72a3a787cd6da728c258d319057d8b2c5b06574');
   const [control]=JSON.parse(docker(['image','inspect',image]));
   const input=pinned(review.controlInput.file,review.controlInput.sha256);
   assert.equal(input.format,'sabalan-synthetic-control-input/v1');
@@ -45,6 +46,7 @@ export function inspectControl(qa,review) {
   assert.equal(input.image,proof.backendImage);
   assert.equal(input.releaseAdmission,false);
   assert.equal(input.files.length,10);
+  assert.equal(input.payloadSha256,'ba22f06c6b670f8af2c8595ff31f2c855131fab17af3f4351b655e29ad00c355');
   assert.equal(sha(JSON.stringify(input.files)),input.payloadSha256);
   const [blue]=JSON.parse(docker(['image','inspect',proof.backendImage]));
   assert.equal(control.Id,image);
@@ -57,11 +59,11 @@ export function inspectControl(qa,review) {
   // Engine Size can be compressed. The installed diffID commits to the raw tar.
   assert.match(review.layer.sha256,digest);
   const bytes=qaPrivateFile(review.layer.file,review.layer.sha256,1024**2);
-  const raw=bytes[0]===31 && bytes[1]===139 ? gunzipSync(bytes,{maxOutputLength:316928}) : bytes;
+  const raw=bytes[0]===31 && bytes[1]===139 ? gunzipSync(bytes,{maxOutputLength:320000}) : bytes;
   assert.equal('sha256:'+sha(raw),control.RootFS.Layers.at(-1));
   const measured=JSON.parse(execFileSync('python3',['-I','-B',fileURLToPath(new URL('./synthetic-layer.py',import.meta.url)),
     JSON.stringify(input.files)],{input:raw,env:nativeEnvironment,stdio:['pipe','pipe','pipe'],timeout:10000}));
-  assert.deepEqual(measured,{layerBytes:316928,payloadBytes:input.payloadBytes,files:10});
+  assert.deepEqual(measured,{layerBytes:320000,payloadBytes:input.payloadBytes,files:10});
   assert.equal(control.Config.Labels['io.sabalan.performance.source-commit'],target);
   assert.equal(Object.keys(control.Config.Volumes??{}).length,0);
   return input;
@@ -170,7 +172,7 @@ async function observe(reviewFile,reviewPin,mode,inspection) {
     }
   }
   const witness=pinned(review.capacity.witness.file,review.capacity.witness.sha256);
-  assert.equal(witness.rawControlLayerBytes,316928);
+  assert.equal(witness.rawControlLayerBytes,320000);
   assert.equal(witness.physicalSha256,review.physical.sha256);
   assert.ok(witness.sufficient && !witness.estimate);
   for(const key of ['local','remote','forecast']) {

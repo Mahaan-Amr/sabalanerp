@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 /** Read-only stage storage gates derived from the prefix owner at ae800605. */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -42,6 +43,17 @@ function backup(settings,command) {
 }
 
 export async function assertStageCapacity(qa,review,reports,image,stage,collect) {
+  return capacity(qa,review,reports,image,stage,collect);
+}
+
+export async function rollbackCapacity(qa,review,reports,image,rawBytes) {
+  assert.equal(qa.plan.engineId,'4887ff3b-4889-48d0-9c36-44efbf456917');
+  assert.equal(review.witness,'ui');
+  assert.ok(Number.isSafeInteger(rawBytes) && rawBytes>=389746 && rawBytes<=1048576);
+  return capacity(qa,review,reports,image,'rollback',undefined,rawBytes);
+}
+
+async function capacity(qa,review,reports,image,stage,collect,rollbackBytes=0) {
   assertProtectedLock(repository);
   assert.equal(qa.target.qaPlanSha256,review.qaPlanSha256);
   const settings=readOriginalBackupRetentionSettings(qaPrivateFile(review.envFile,qa.plan.environmentSha256,1024**2));
@@ -64,8 +76,15 @@ export async function assertStageCapacity(qa,review,reports,image,stage,collect)
   const session=path.join(reports,'active-deployment-session.json');
   const docs=['deployment-checkpoint.json','pending-restore.json','customer-allocation-active-retention.json']
     .map(name=>path.join(coordination,name));
-  for (const file of [session,...docs.slice(1),path.join(coordination,'runtime-recovery-closed.json'),
-    path.join(repository,'.deploy-state/erp-blue-green'),path.join(coordination,'deployment-maintenance.json')]) {
+  const marker=path.join(coordination,'deployment-maintenance.json');
+  if(rollbackBytes){
+    for(const [file,expected] of [[session,'667894dd6c891a02f63d0d3758e5d5536211f281cec93dc2e8787b5a6595e790'],
+      [marker,'86333a25c41970f6995bf3d62aa9897006cfd8ab0034515b0d65d8265289620b'],
+      [docs[0],'12797d575ecc67f7cb309cb8f5baa881a928beafdd30d27bfed349b0b9bde882']])
+      assert.equal(createHash('sha256').update(fs.readFileSync(file)).digest('hex'),expected);
+  }
+  for (const file of [...(rollbackBytes?[]:[session,marker]),...docs.slice(1),path.join(coordination,'runtime-recovery-closed.json'),
+    path.join(repository,'.deploy-state/erp-blue-green')]) {
     assert.equal(fs.lstatSync(file,{throwIfNoEntry:false}),undefined);
   }
   if(stage==='current') assert.equal(fs.lstatSync(docs[0],{throwIfNoEntry:false}),undefined);
@@ -82,6 +101,7 @@ export async function assertStageCapacity(qa,review,reports,image,stage,collect)
   for (const name of ['backend_storage_contracts','backend_storage_hr_hiring','backend_storage_accounting_contracts',
     'backend_storage_dispatch_documents','backend_storage_support_tickets','backend_storage_performance_exports',
     'backend_uploads','recovery_coordination']) args.push('--source-root',volume(name));
+  if(rollbackBytes) args.push('--protected-image','sha256:969583fe9b44fa9fa92fad6ac9ea7fff965b207bf85884f1b92011110f1655c7');
   const local=node('storage-preflight.mjs',args);
   assert.ok(local.ok && local.stage==='maintenance' && local.sufficient && local.mode==='plan');
   // The maintenance plan is an independent gate. Only the forecast already
@@ -98,7 +118,7 @@ export async function assertStageCapacity(qa,review,reports,image,stage,collect)
   assertBackupRetentionCapabilities(backup(settings,'compatibility'),settings.storageRoot);
   assert.ok(witness.sufficient && !witness.estimate);
   // Keep the full verified raw COPY tar in addition to the five packages.
-  const extra=316928+(stage==='current' ? 1024**2 : 0);
+  const extra=316928+rollbackBytes+(stage==='current' ? 1024**2 : 0);
   witness.rawControlLayerBytes=316928;
   witness.extraBytes=extra;
   assert.ok(witness.engineFree>=witness.enginePeak+extra

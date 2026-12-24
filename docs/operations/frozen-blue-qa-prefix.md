@@ -155,6 +155,10 @@ file to the private controller in order, current, accounting, then reader.
 
 ## Sequential custody
 
+For the second Engine use the [API generation handoff](isolated-api-generation.md).
+Its allocation and startup are separate from the UI supervisor and require
+the preserved UI decisions and a reviewed shutdown and recovery record.
+
 Direct the UI recorder output to a fresh root-only directory under
 `/srv/sabalanerp-qa/` outside the disposable mount. Keep the two original
 decisions, `bootstrap.json` and `<candidate-commit>.json`, with each

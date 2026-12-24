@@ -67,10 +67,11 @@ First file `receive.json` includes the following additional fields.
   verified fresh review and actual Windows vault client. These pins,
   DPAPI access, source integrity and remote state are coordinator evidence.
   The Linux receiver cannot independently observe those Windows operations.
-* blue, greenManifest, originalPlanSha256, controlCommit, controlPayload,
-  hostSha256, launcherSha256 and backingBytes use the separate pins and
-  budget below. Check the host and launcher against the final published
-  fresh handoff independently. They may change before admission.
+* blue, greenManifest, originalPlanSha256, controlCommit, controlPayload
+  and backingBytes use the separate pins and budget below. The required
+  vaultClientSha256 is c683c50abb0c3c77899a74f113ea34dde30595bcd8d3ca6ba9ce1024559e5159
+  at 12181886. Host and launcher pins are deferred to the mandatory
+  [post-provisioning freeze](held-ui-successor.md).
 
 Keep S/generation-transfer-once and every partial artifact. Never replay.
 Verify ready.json, receiver birth, command, FD, live lock inode, paused
@@ -81,16 +82,16 @@ bothDescriptionsVerified=true. Transmit its independently checked hash
 plus LF through the still-open private input within the deadline. The
 receiver seals custody.json or hold.json and parks, retaining custody.
 
-### Future startup interlock
+### Independent startup interlock
 
-No Engine can start with this transfer alone. Keep the existing startup
-flock checks. A future separately reviewed owner must verify custody.json,
+No Engine can start with this transfer alone. The separate
+[inherited startup](held-ui-successor.md) verifies custody.json,
 both actual FDs and a new explicit prior-generation disposition and release
 of the old ownership mandate. Bind the reservation once to the actual new
 allocator-generated suffix, fresh disk receipt, new plan and fresh host
 pins. A successor must acquire the same open description by pidfd and
 prove the lock before any owner can relinquish its role. No unlock and
-relock interval is acceptable. The current UI startup opens a separate
+relock interval is acceptable. The original UI startup opens a separate
 description and will refuse while escrow is held. Do not use it as an
 inherited-lock launcher. This proposal grants no such startup or authority.
 If an actual exit of the old supervisor is required, the parked version

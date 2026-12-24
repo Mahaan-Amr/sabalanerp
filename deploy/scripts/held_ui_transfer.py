@@ -145,7 +145,7 @@ def locked(path, info):
                     info.read_text(), re.M))
 
 
-def held(handle):
+def held(handle, *, reclaimed=False):
     check(not select.select([handle], [], [], 0)[0])
     ready = obj(OUT/'transfer-ready.json', READY)
     check(ready['pid'] == 142890 and ready['generationFd'] == 11 and ready['operatorSha256'] == V2)
@@ -174,9 +174,12 @@ def held(handle):
                       ('holder-exited','eab092365f031b2f2e88b299874fb85f55906178e7b547775c318350c21e6d86'),
                       ('offline-fence','e8cfaa2b38580e3ba3dea3b714a8b79624d6a376ee887fe5816d707c4717b08a')]:
         check(obj(OUT/(name+'.json'), pin)['operation'] == OP)
-    st = SOURCE.lstat()
-    check(SOURCE.resolve() == SOURCE and stat.S_ISREG(st.st_mode) and st.st_nlink == 1
-          and st.st_ino == 4503599627403882 and st.st_size == SIZE)
+    if reclaimed:
+        check(not os.path.lexists(SOURCE))
+    else:
+        st = SOURCE.lstat()
+        check(SOURCE.resolve() == SOURCE and stat.S_ISREG(st.st_mode) and st.st_nlink == 1
+              and st.st_ino == 4503599627403882 and st.st_size == SIZE)
     check(not any(p.read_text().strip() == str(SOURCE) for p in Path('/sys/class/block').glob('loop*/loop/backing_file')))
     for p in Path('/proc').glob('[0-9]*'):
         try:
@@ -235,8 +238,8 @@ def receive(pin):
     check(g['blue'] == BLUE and g['greenManifest'] == GREEN and g['controlCommit'] == CONTROL
           and g['controlPayload'] == PAYLOAD)
     check(re.fullmatch('[a-f0-9]{64}', g['reservation']) and g['reservation'] != g['nonce'])
-    for k in ('hostSha256', 'launcherSha256', 'vaultClientSha256', 'referenceReviewSha256'):
-        check(re.fullmatch('[a-f0-9]{64}', g[k]))
+    check(g['vaultClientSha256'] == 'c683c50abb0c3c77899a74f113ea34dde30595bcd8d3ca6ba9ce1024559e5159')
+    check(re.fullmatch('[a-f0-9]{64}', g['referenceReviewSha256']))
     check(g['backingBytes'] == SIZE and g['originalPlanSha256'] ==
           '33a788b2be6cd2b85d0f4049302f477a84778114d7ad36e73b8a50c3b1abdad0')
     receipt = vault(g['vault'])

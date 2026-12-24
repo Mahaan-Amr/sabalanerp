@@ -30,6 +30,10 @@ COORD = Path('/var/lib/docker/volumes/sabalanerp_recovery_coordination/_data')
 LOCKS = {401362: STATE/'deployment.lock', 528372: COORD/'deployment-runtime-control.lock'}
 OUTER = [4026532848,4026531833,4026532850]
 INNER = [4026532939,4026532866,4026532850]
+ANCHOR = [4026533176,4026532866,4026532850]
+ANCHOR_INFO = 'c841cff3e8c229cd866fe60b55470b4eabde0d827b6860d9055ecf933dbec6f7'
+ANCHOR_VIEWS = {1678:'/usr/local/bin',1694:'/opt/sabalanerp',1695:'/var/lib/docker',
+                1823:'/opt/sabalan-edge-5dfbcca6',1769:'/opt/sabalan-edge-a4a703b8'}
 PROC = Path('/proc')
 ME = PROC/'self'
 
@@ -151,7 +155,8 @@ def process(stage, refs, handles):
     pid,birth,ppid,command,source = TARGETS[stage]
     row = refs[stage]
     p,parent = PROC/str(pid),PROC/str(ppid)
-    for n,path,spaces in ((pid,p,INNER),(ppid,parent,OUTER)):
+    spaces_for_target = ANCHOR if stage=='anchor' else INNER
+    for n,path,spaces in ((pid,p,spaces_for_target),(ppid,parent,OUTER)):
         alive(handles[n])
         fields = (path/'stat').read_text().rsplit(')',1)[1].split()
         require(int(fields[19])==birth and path.stat().st_uid==0 and ns(path)==spaces)
@@ -203,6 +208,71 @@ def process(stage, refs, handles):
                 require(stat.S_ISFIFO(st.st_mode) and link==f'pipe:[{st.st_ino}]')
     alive(handles[ppid])
     alive(handles[pid])
+
+
+def anchor_review(m,c):
+    # The independent post-drain observation is part of the pinned anchor state.
+    row = m.read(IN/'anchor-view.json',c['anchorView'])
+    require(row['format']=='failed-ui-anchor-view/v1' and row['generation']==m.GEN and row['boot']==m.BOOT
+            and row['pid']==418646 and row['birth']==3447168 and row['namespaces']==ANCHOR
+            and row['mountinfoSha256']==ANCHOR_INFO and row['releaseAdmission'] is False
+            and row['observedAt']<=c['observedAt'] and 0<=m.now()-row['observedAt']<900000)
+    m.after_support(row['observedAt'])
+    m.yes(row,'independentReview','postDrain','soleTask','noReferences','noPendingTransfers','noSharedPeers')
+    m.raw(IN/'anchor-mountinfo',ANCHOR_INFO,16*1024**2)
+
+
+def anchor_scan(m,rows,pg,handle):
+    # Equivalent to closure.scan(rows,pg) while the one known extra view is live.
+    alive(handle)
+    require(m.mounts()==rows and pg['mountNamespace'] not in (m.MNT,ANCHOR[0]))
+    peers = {t.split(':')[1] for line in rows.values() if line.split()[2]=='7:2'
+             for t in m.tags(line) if t.startswith('shared:')}
+    views,references,members = {m.MNT:rows.values()},set(),[]
+    for p in PROC.glob('[0-9]*'):
+        try:
+            space = (p/'ns/mnt').stat().st_ino
+            require((space==ANCHOR[0])==(p.name=='418646'))
+            if space==ANCHOR[0]:
+                require(ns(p)==ANCHOR and sha((p/'mountinfo').read_bytes())==ANCHOR_INFO)
+            if space not in views:
+                views[space] = (p/'mountinfo').read_text().splitlines()
+            for task in (p/'task').iterdir():
+                try:
+                    require((task/'ns/mnt').stat().st_ino==space)
+                    if space==ANCHOR[0]:
+                        members.append((p.name,task.name))
+                    for fd in (task/'fd').iterdir():
+                        try:
+                            if match:=re.fullmatch(r'mnt:\[(\d+)\]',os.readlink(fd)):
+                                references.add(int(match[1]))
+                        except (FileNotFoundError,ProcessLookupError):
+                            require(not os.path.lexists(fd))
+                except (FileNotFoundError,ProcessLookupError):
+                    require(not task.exists())
+        except (FileNotFoundError,ProcessLookupError):
+            require(not p.exists())
+    require(members==[('418646','418646')] and pg['mountNamespace'] in views)
+    found = []
+    for space,lines in views.items():
+        if space in (pg['mountNamespace'],ANCHOR[0]):
+            pin = ANCHOR_INFO if space==ANCHOR[0] else pg['mountinfoSha256']
+            require(sha(('\n'.join(lines)+'\n').encode())==pin)
+        for line in lines:
+            fields = line.split()
+            if ' - nsfs ' in line and (match:=re.fullmatch(r'/?mnt:\[(\d+)\]',fields[3])):
+                references.add(int(match[1]))
+            if space in (m.MNT,pg['mountNamespace']):
+                continue
+            require(not fields[4].startswith(str(m.MOUNT))
+                    and not any(t.partition(':')[2] in peers for t in m.tags(line)))
+            if fields[2]=='7:2':
+                require(space==ANCHOR[0])
+                found.append((int(fields[0]),fields[4]))
+    require(sorted(found)==sorted(ANCHOR_VIEWS.items()) and references<=views.keys()
+            and not references.intersection((m.MNT,ANCHOR[0])))
+    require(ns(PROC/'418646')==ANCHOR and sha((PROC/'418646/mountinfo').read_bytes())==ANCHOR_INFO)
+    alive(handle)
 
 
 def lock_scan(held,returned_ofd):
@@ -453,8 +523,10 @@ def run():
                 and c['fd9Closed'] is False and c['deploymentLockInode']==401362 and c['runtimeLockInode']==528372)
         m.yes(c,'rollbackVerified','journalClosed','noActiveOperation','noActiveLease','noUnresolvedClaim',
               'noOutstandingHold','writersFenced','rollbackHealthy','holdsPreserved','independentReview')
+        if stage=='anchor':
+            anchor_review(m,c)
         pg = m.read(IN/(stage+'-postgres.json'),request['postgres'])
-        require(pg['mountNamespace'] not in (4026532848,4026532942,m.MNT) and type(pg['pid']) is int and pg['pid']>1)
+        require(pg['mountNamespace'] not in (4026532848,4026532942,m.MNT,ANCHOR[0]) and type(pg['pid']) is int and pg['pid']>1)
         require(pg['generation']==m.GEN and pg['engineId']==m.ENGINE and pg['independentReview'] is True
                 and pg['format']=='failed-ui-postgres/v1' and pg['releaseAdmission'] is False)
         refs = m.read(IN/(stage+'-custodians.json'),request['custodians'])
@@ -514,7 +586,11 @@ def run():
         m.engine(start,pg,engines)
         m.live_history(c)
         m.edge_views(rows,pg)
-        m.scan(rows,pg)
+        if stage=='anchor' and not done:
+            process(stage,refs,people)
+            anchor_scan(m,rows,pg,target_fd)
+        else:
+            m.scan(rows,pg)
         lock_scan(not (done and stage=='holder'),returned(m,refs))
         for role in refs:
             if done and role==stage:

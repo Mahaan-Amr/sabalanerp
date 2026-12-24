@@ -1,6 +1,7 @@
 "use client";
 import { LoadingDriverPicker, type LoadingDriver } from "@/features/logistics/LoadingDriverPicker";
-import { exceedsPartnerLoadingQuantity, partnerAreaCalculation, partnerLoadingProject, partnerWizardQuantity, type PartnerLoadingRead } from "@/features/logistics/partnerLoadingWizard";
+import { exceedsLoadingQuantity, loadingQuantity, normalizeLoadingMetres, sumLoadingQuantities } from "@/features/logistics/loadingQuantity";
+import { partnerAreaCalculation, partnerLoadingProject, partnerWizardQuantity, type PartnerLoadingRead } from "@/features/logistics/partnerLoadingWizard";
 import {
   ErpCheckboxControl,
   ErpField,
@@ -215,7 +216,7 @@ const lineFromLoadingLine = (line: any): DraftLine => {
       sourceSnapshot.contractedQuantity ||
       line.sourceContractItem?.quantity ||
       0,
-    remainingQuantity: sourceSnapshot.remainingQuantity || line.quantity,
+    remainingQuantity: sourceSnapshot.remainingQuantityExact ?? sourceSnapshot.remainingQuantity ?? line.quantity,
     unit: line.unit,
     unitLabel: unitLabels[line.unit] || "واحد ثبت‌شده",
     productSnapshot,
@@ -466,7 +467,7 @@ export default function NewLoadingPage() {
         if (!lineKey) continue;
         restoredInputs[allocation.queueTurnId][lineKey] = {
           mode: "direct",
-          quantity: String(line.quantity),
+          quantity: isLinearUnit(line.unit) ? normalizeLoadingMetres(String(line.quantity)) : String(line.quantity),
         };
       }
     }
@@ -684,15 +685,28 @@ export default function NewLoadingPage() {
     setLines((current) => [...current, lineFromSource(source)]);
   };
 
-  const calculateLineQuantity = (line: DraftLine) => {
-    if (line.mode === "linear") {
-      const khatRas = Number(line.khatRas || 0);
-      const pieceCount = Number(line.pieceCount || 0);
-      const plus = Number(line.plus || 0);
-      const minus = Number(line.minus || 0);
-      return Math.max(0, khatRas * pieceCount + plus - minus);
+  const ordinaryQuantity = (line: DraftLine) => {
+    const value = loadingQuantity(line);
+    if (value === null || !isLinearUnit(line.source.unit)) return value;
+    const rounded = normalizeLoadingMetres(value);
+    return value !== "0" && rounded === "0" ? null : rounded;
+  };
+  const calculateLineQuantity = (line: DraftLine) => Number(ordinaryQuantity(line));
+
+  const liveBalances = useMemo(() => {
+    const balances = new Map<string, string>();
+    for (const group of remaining?.groups || []) {
+      for (const row of group.sources || []) {
+        balances.set(row.contractItemId, String(row.remainingQuantityExact ?? row.remainingQuantity));
+      }
     }
-    return Number(line.quantity || 0);
+    return balances;
+  }, [remaining]);
+
+  const remainingFor = (line: DraftLine) => {
+    const value = liveBalances.get(line.source.contractItemId)
+      ?? String(line.source.remainingQuantityExact ?? line.source.remainingQuantity);
+    return !partnerDraft && isLinearUnit(line.source.unit) ? normalizeLoadingMetres(value) : value;
   };
 
   const lineWithDriverInput = (
@@ -711,11 +725,14 @@ export default function NewLoadingPage() {
     return partnerDraft ? Number(partnerWizardQuantity(input, line.source.areaWidthMeters)) : calculateLineQuantity(input);
   };
 
-  const calculateTotalLineQuantity = (line: DraftLine) =>
-    selectedDriverIds.reduce(
-      (sum, id) => sum + calculateDriverLineQuantity(id, line),
-      0,
-    );
+  const driverAmounts = (line: DraftLine) => selectedDriverIds.map(id =>
+    partnerDraft ? partnerWizardQuantity(lineWithDriverInput(id, line), line.source.areaWidthMeters)
+      : ordinaryQuantity(lineWithDriverInput(id, line)));
+
+  const totalQuantityText = (line: DraftLine) =>
+    sumLoadingQuantities(driverAmounts(line).map(amount => amount ?? "0"));
+
+  const calculateTotalLineQuantity = (line: DraftLine) => Number(totalQuantityText(line));
 
   const driverCarriesAny = (driverIdValue: string) =>
     lines.some((line) => calculateDriverLineQuantity(driverIdValue, line) > 0);
@@ -738,7 +755,7 @@ export default function NewLoadingPage() {
   const fillLineWithRemaining = (line: DraftLine) => {
     updateLine(line.key, {
       mode: "direct",
-      quantity: String(line.source.remainingQuantity || ""),
+      quantity: remainingFor(line),
       khatRas: "",
       pieceCount: "",
       plus: "0",
@@ -751,8 +768,8 @@ export default function NewLoadingPage() {
     notes,
     lines: lines.map((line) => {
       const quantity = selectedDriverIds.length
-        ? calculateTotalLineQuantity(line)
-        : calculateLineQuantity(line);
+        ? totalQuantityText(line)
+        : ordinaryQuantity(line) ?? "0";
       return {
         sourceContractItemId: line.source.contractItemId,
         unit: line.source.unit,
@@ -783,7 +800,7 @@ export default function NewLoadingPage() {
         return {
           sourceContractItemId: line.source.contractItemId,
           unit: line.source.unit,
-          quantity: calculateLineQuantity(driverLine),
+          quantity: ordinaryQuantity(driverLine),
           khatRas: driverLine.mode === "linear" ? driverLine.khatRas : null,
           pieceCount:
             driverLine.mode === "linear" ? driverLine.pieceCount : null,
@@ -804,6 +821,10 @@ export default function NewLoadingPage() {
     }));
 
   const saveDraft = async (lockOwned = false) => {
+    if (!partnerDraft && invalidQuantities) {
+      setError("مقدار بارگیری را به‌صورت عدد معتبر وارد کنید.");
+      return false;
+    }
     const savingVersion = editVersion.current;
     if (!draft?.id) return false;
     if (!lockOwned && mutationLock.current) return false;
@@ -956,17 +977,18 @@ export default function NewLoadingPage() {
     }
   };
 
-  const exceedsPartnerRemaining = Boolean(partnerDraft && lines.some(line => exceedsPartnerLoadingQuantity(
-    selectedDriverIds.map(id => partnerWizardQuantity(lineWithDriverInput(id, line), line.source.areaWidthMeters) ?? "0"),
-    line.source.remainingQuantity,
-  )));
-  const invalidPartnerQuantities = Boolean(partnerDraft && selectedDriverIds.some(id => lines.some(line =>
-    partnerWizardQuantity(lineWithDriverInput(id, line), line.source.areaWidthMeters) === null)));
+  const invalidQuantities = lines.some(line => driverAmounts(line).includes(null));
+  const overLimit = lines.find(line => exceedsLoadingQuantity(
+    driverAmounts(line).map(amount => amount ?? "0"), remainingFor(line),
+  ));
+  const balanceError = overLimit && (partnerDraft
+    ? "مقدار بارگیری از مانده تحویل بیشتر است."
+    : `قرارداد ${overLimit.source.contractNumber}، ${overLimit.groupDisplayName} — مقدار درخواستی ${totalQuantityText(overLimit)} از ماندهٔ قابل بارگیری ${remainingFor(overLimit)} ${overLimit.source.unitLabel} بیشتر است.`);
   const hasValidLineQuantities =
     lines.length > 0 &&
     selectedDriverIds.length > 0 &&
-    !exceedsPartnerRemaining &&
-    !invalidPartnerQuantities &&
+    !(partnerDraft && balanceError) &&
+    !invalidQuantities &&
     lines.every((line) => calculateTotalLineQuantity(line) > 0) &&
     selectedDriverIds.every((id) => driverCarriesAny(id));
   const blockers = useMemo(() => {
@@ -982,10 +1004,10 @@ export default function NewLoadingPage() {
       items.push("جمع مقدار هر ردیف بین رانندگان باید بیشتر از صفر باشد.");
     if (selectedDriverIds.some((id) => !driverCarriesAny(id)))
       items.push("هر راننده انتخاب‌شده باید حداقل یک مقدار مثبت حمل کند.");
-    if (exceedsPartnerRemaining) items.push("مقدار بارگیری از مانده تحویل بیشتر است.");
-    if (invalidPartnerQuantities) items.push("مقدار بارگیری را به‌صورت عدد معتبر وارد کنید.");
+    if (balanceError) items.push(balanceError);
+    if (invalidQuantities) items.push("مقدار بارگیری را به‌صورت عدد معتبر وارد کنید.");
     return items;
-  }, [draft, lines, selectedDriverIds, driverLineInputs, exceedsPartnerRemaining, invalidPartnerQuantities]);
+  }, [draft, lines, selectedDriverIds, driverLineInputs, balanceError, invalidQuantities]);
 
   const canEnterStep = (target: WizardStep) => {
     if (target === "customer") return true;
@@ -1037,6 +1059,8 @@ export default function NewLoadingPage() {
           return;
         }
       }
+      setMessage("");
+      if (!partnerDraft) await loadRemaining(draft.projectId).catch(() => undefined);
       setError(userFacingError(err, "نهایی‌سازی ناموفق بود."));
     } finally {
       mutationLock.current = false;
@@ -1057,10 +1081,9 @@ export default function NewLoadingPage() {
       setError("حداقل یک ردیف از قراردادها را انتخاب کنید.");
       return;
     }
-    if (step === "quantities" && !hasValidLineQuantities) {
-      setError(exceedsPartnerRemaining ? "مقدار بارگیری از مانده تحویل بیشتر است."
-        : invalidPartnerQuantities ? "مقدار بارگیری را به‌صورت عدد معتبر وارد کنید."
-          : "مقدار همه ردیف‌ها باید بیشتر از صفر باشد.");
+    if (step === "quantities" && (!hasValidLineQuantities || balanceError)) {
+      setError(balanceError || (invalidQuantities ? "مقدار بارگیری را به‌صورت عدد معتبر وارد کنید."
+          : "مقدار همه ردیف‌ها باید بیشتر از صفر باشد."));
       return;
     }
     if (step === "driver" && !selectedDriverIds.length) {
@@ -1318,7 +1341,7 @@ export default function NewLoadingPage() {
                               <td className="px-3 py-4 text-center">
                                 <ErpBadge tone="success">
                                   <span className="whitespace-nowrap">
-                                    {numberFa(source.remainingQuantity)}{" "}{source.unitLabel}
+                                    {numberFa(source.remainingQuantity, !partnerDraft && isLinearUnit(source.unit) ? 2 : 3)}{" "}{source.unitLabel}
                                   </span>
                                 </ErpBadge>
                               </td>
@@ -1350,7 +1373,7 @@ export default function NewLoadingPage() {
             قرارداد {line.source.contractNumber}
           </p>
           <p className="mt-1 text-xs text-[var(--sds-text-secondary)]">
-            مانده قابل بارگیری: {numberFa(line.source.remainingQuantity)}{" "}
+            مانده قابل بارگیری: {numberFa(remainingFor(line))}{" "}
             {line.source.unitLabel}
           </p>
         </div>
@@ -1454,7 +1477,7 @@ export default function NewLoadingPage() {
               قرارداد {line.source.contractNumber}
             </p>
             <p className="mt-1 text-xs text-[var(--sds-text-secondary)]">
-              مانده قابل بارگیری: {numberFa(line.source.remainingQuantity)}{" "}
+              مانده قابل بارگیری: {numberFa(remainingFor(line))}{" "}
               {line.source.unitLabel}
             </p>
           </div>
@@ -1471,6 +1494,16 @@ export default function NewLoadingPage() {
           </ErpBadge>
         </div>
         <LoadingProductDetails snapshot={line.source.productSnapshot} />
+        {!partnerDraft && overLimit === line && (
+          <ErpInlineState kind="stale" title={balanceError || ""}
+            action={selectedDriverIds.length === 1 && Number(remainingFor(line)) > 0 ? {
+              label: "استفاده از کل مانده",
+              onClick: () => {
+                update({ mode: "direct", quantity: remainingFor(line) });
+                setError("");
+              },
+            } : undefined} />
+        )}
         {(isLinearUnit(line.source.unit) || areaWidthMeters) && (
           <div className="mt-3">
             <ErpSegmentedControl<QuantityMode>
@@ -1522,6 +1555,12 @@ export default function NewLoadingPage() {
               <ErpInput
                 inputMode="decimal"
                 value={driverLine.quantity}
+                onBlur={() => {
+                  if (!partnerDraft && isLinearUnit(line.source.unit) && driverLine.quantity.trim()) {
+                    const value = ordinaryQuantity(driverLine);
+                    if (value !== null && value !== driverLine.quantity) update({ quantity: value });
+                  }
+                }}
                 onChange={(event) => update({ quantity: event.target.value })}
               />
             </ErpField>

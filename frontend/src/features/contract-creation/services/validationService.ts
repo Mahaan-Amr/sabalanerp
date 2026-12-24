@@ -6,6 +6,8 @@ import { sumNumericValues, toFiniteNumber } from '@/lib/numberFormat';
 import {
   getDeliverableProductEntries,
   getDeliveryTargetAmount,
+  getDeliveryUnit,
+  roundDeliveryMetres,
   isDeliveryItemForProduct,
   reconcileDeliveryProductReferences
 } from '../utils/deliveryScheduleController';
@@ -95,7 +97,7 @@ export const validateDelivery = (
           .filter((item) => isDeliveryItemForProduct(item, product, productIndex))
           .reduce((sum, p) => sum + toFiniteNumber(p.amount ?? p.quantity), 0);
         
-        if (totalDelivered > getDeliveryTargetAmount(product)) {
+        if ((getDeliveryUnit(product) === 'meter' ? roundDeliveryMetres(totalDelivered) : totalDelivered) > getDeliveryTargetAmount(product)) {
           errors.push(`مقدار تحویل «${product.stoneName}» از مقدار محصول بیشتر است؛ مقدار را به ${getDeliveryTargetAmount(product).toLocaleString('fa-IR')} یا کمتر کاهش دهید.`);
         }
       }
@@ -255,6 +257,9 @@ export const validateWizardStep = (
               deliveredQuantities[key] = 0;
             }
             deliveredQuantities[key] += toFiniteNumber(dp.amount ?? dp.quantity);
+            if (dp.rowType !== 'service' && dp.unit === 'meter') {
+              deliveredQuantities[key] = roundDeliveryMetres(deliveredQuantities[key]);
+            }
           });
         });
         

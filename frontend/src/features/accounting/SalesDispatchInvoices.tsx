@@ -1,5 +1,6 @@
 "use client";
 
+import { DispatchIssueTime } from "./DispatchIssueTime";
 import { useCallback, useEffect, useRef, useState } from "react";
 import api from "@/lib/api";
 import { FaBan, FaDownload, FaEye, FaFileInvoice, FaPrint, FaSync } from "react-icons/fa";
@@ -19,6 +20,7 @@ import { normalizeDigits } from "@/lib/numberFormat";
 import { buyerConfirmationPresentation } from "./buyerConfirmationPresentation";
 
 type Invoice = {
+  issuedAt?: string;
   id: string;
   number: string;
   status: "ISSUED" | "VOIDED" | "INVALIDATED";
@@ -318,6 +320,7 @@ export default function SalesDispatchInvoices({
               : invoice.status === "VOIDED"
                 ? "باطل‌شده"
                 : "نامعتبر؛ ابطال ثبت نشده است"}
+            <DispatchIssueTime issuedAt={invoice.issuedAt} />
           </p>
           {invoice.status !== "ISSUED" && (
             <p className="text-sm sds-text-secondary">

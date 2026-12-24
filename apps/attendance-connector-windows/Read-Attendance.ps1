@@ -41,6 +41,7 @@ $sdk = $null
 $connected = $false
 $clockSample = $null
 $clockReadAt = [DateTime]::MinValue
+$deliveryFailed = $false
 function Measure-DeviceClock {
   [int]$y=0; [int]$mo=0; [int]$d=0; [int]$h=0; [int]$mi=0; [int]$s=0
   $before = [DateTime]::UtcNow
@@ -61,7 +62,7 @@ function Measure-DeviceClock {
   $erpMinusWindows = ($erpTime-$erpBefore.AddTicks([long](($erpAfter-$erpBefore).Ticks/2))).TotalMilliseconds
   $offset = [Math]::Round($erpMinusWindows-$deviceMinusWindows)
   $uncertainty = [Math]::Ceiling(($watch.Elapsed.TotalMilliseconds+$erpWatch.Elapsed.TotalMilliseconds)/2+1000)
-  if ([Math]::Abs($offset) -gt 300000 -or $uncertainty -gt 15000) { return $null }
+  if ($uncertainty -gt 15000) { return $null }
   return @{ offsetMs=$offset; uncertaintyMs=$uncertainty; measuredAt=$erpTime.ToString('o') }
 }
 try {
@@ -75,11 +76,12 @@ try {
   $queueDurable = $true
   while ($true) {
     $readOk = $false
+    $connectFailed = $false
     try {
       if (-not $connected) {
         if ($settings.CommunicationKey) { if (-not $sdk.SetCommPassword([int]$settings.CommunicationKey)) { throw 'SDK communication authentication failed.' } }
         $connected = $sdk.Connect_Net([string]$settings.DeviceAddress, [int]$settings.DevicePort)
-        if (-not $connected) { throw 'Terminal connection failed.' }
+        if (-not $connected) { $connectFailed = $true; throw 'Terminal connection failed.' }
       }
       if (([DateTime]::UtcNow-$clockReadAt).TotalSeconds -ge 60) {
         $clockSample = $null
@@ -117,18 +119,28 @@ try {
       }
       # Drain at most 100 scans before reading the device again, acknowledging at most 20 at a time.
       # Empty batches are authenticated heartbeats. Persist before sending and after each ACK.
+      # A future-dated punch can be rejected. Report the fault separately so
+      # the health signal and queue size still reach ERP while the batch stays on disk.
+      $probeFirst = $pending.Count -gt 0 -and ($deliveryFailed -or ($clockSample -and [Math]::Abs($clockSample.offsetMs) -gt 300000))
       for ($sent = 0; $sent -lt 5; $sent++) {
         $batchSize = [Math]::Min(20, $pending.Count)
+        if ($probeFirst -and $sent -eq 0) { $batchSize = 0 }
         $batch = @($pending.GetRange(0, $batchSize).ToArray())
-        $body = @{ punches = $batch; readOk = $readOk }
-        if ($clockSample -and ([DateTime]::UtcNow-$clockReadAt).TotalSeconds -lt 90) { $body.clockSample = $clockSample }
+        # Snapshot before ACK. The next heartbeat confirms the durable post-ACK queue.
+        $body = @{ punches = $batch; readOk = $readOk; connectFailed = $connectFailed; pendingCount = $pending.Count }
+        if ($clockSample -and ([DateTime]::UtcNow-$clockReadAt).TotalSeconds -lt 90) {
+          # Large discrepancies are diagnostic only. Never use them to correct punches.
+          if ([Math]::Abs($clockSample.offsetMs) -le 300000) { $body.clockSample = $clockSample }
+          else { $body.clockCheck = $clockSample }
+        }
         $payload = $body | ConvertTo-Json -Depth 5 -Compress
         $result = Invoke-RestMethod -Uri ($settings.ErpUrl.TrimEnd('/') + '/api/attendance-device/connector/' + $settings.TerminalId + '/punches') -Method Post -ContentType 'application/json' -Headers @{ Authorization = 'Bearer ' + $settings.Token } -Body ([Text.Encoding]::UTF8.GetBytes($payload)) -TimeoutSec 10
         if (-not $result.success -or @($result.data.accepted).Count -ne $batch.Count) { throw 'Batch not fully acknowledged.' }
         if ($batch.Count -gt 0) { $pending.RemoveRange(0,$batch.Count); Save-Queue }
-        if ($pending.Count -eq 0) { break }
+        $deliveryFailed = $false
+        if ($batch.Count -eq 0 -and $pending.Count -eq 0) { break }
       }
-    } catch { Write-Warning 'ERP delivery unavailable; queue retained for retry.' }
+    } catch { $deliveryFailed = $true; Write-Warning 'ERP delivery unavailable; queue retained for retry.' }
     Start-Sleep -Milliseconds 1000
   }
 } finally {

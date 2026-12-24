@@ -1,3 +1,4 @@
+import { dependentStairWitness, reconcileAreaLength } from '../legacyLoadingEvidence';
 import { exactQuantityText } from '../exactQuantity';
 import {
   ApprovedPricingVersionOrigin,
@@ -235,10 +236,18 @@ export const bindLegacyRowsToMigratedGraph = (input: {
     input.snapshotItems.length !== input.graphRows.length || input.currentItems.length !== input.graphRows.length) {
     throw new ApprovedPricingEvidenceError('Legacy row identity migration cannot reconcile product, item, and graph row counts');
   }
+  const byId = new Map(input.currentItems.map(item => [item.id, item]));
+  if (byId.size !== products.length || new Set(input.snapshotItems.map(item => item.id)).size !== products.length) {
+    throw new ApprovedPricingEvidenceError('Duplicate legacy contract item identity');
+  }
   const assignments = input.graphRows.map((graphRow, ordinal) => {
     const product = products[ordinal]!;
     const snapshotItem = input.snapshotItems[ordinal]!;
-    const currentItem = input.currentItems[ordinal]!;
+    // Prisma does not guarantee relation order. Only the frozen item id links to a live row.
+    const currentItem = byId.get(snapshotItem.id);
+    if (!currentItem || (currentItem.productRowId && currentItem.productRowId !== graphRow.productRowId)) {
+      throw new ApprovedPricingEvidenceError('Live contract item conflicts with migrated graph identity');
+    }
     const productId = String(product!.productId ?? product!.id ?? '');
     const rawProductRowId = product!.rowId ?? product!.productRowId;
     const rawSnapshotRowId = snapshotItem.productRowId;
@@ -272,8 +281,8 @@ export const bindLegacyRowsToMigratedGraph = (input: {
       ...item,
       productRowId: input.graphRows[ordinal]!.productRowId,
     })),
-    currentItems: input.currentItems.map((item, ordinal) => ({
-      ...item,
+    currentItems: assignments.map(({ contractItemId }, ordinal) => ({
+      ...byId.get(contractItemId)!,
       productRowId: input.graphRows[ordinal]!.productRowId,
     })),
     assignments,
@@ -288,6 +297,7 @@ export const bindFrozenRowsToPostSnapshotCanonicalGraph = (input: {
     catalogProductId: string;
     productType: string;
     legacySnapshot: unknown;
+    approvedTotal?: string | null;
   }[];
 }) => {
   const data = optionalRecord(input.contractData);
@@ -297,7 +307,13 @@ export const bindFrozenRowsToPostSnapshotCanonicalGraph = (input: {
     throw new ApprovedPricingEvidenceError('Frozen row identity recovery cannot reconcile product, item, and graph row counts');
   }
   const usedRows = new Set<string>();
-  const assignments = input.snapshotItems.map((item, ordinal) => {
+  const stable = input.graphRows.every(row => row.approvedTotal != null)
+    && input.snapshotItems.every(item => item.productRowId)
+    && products.every(product => product?.rowId)
+    && new Set(input.snapshotItems.map(item => item.productRowId)).size === products.length;
+  const assignments = products.map((entry, ordinal) => {
+    const item = stable ? input.snapshotItems.find(row => row.productRowId === entry!.rowId) : input.snapshotItems[ordinal];
+    if (!item) throw new ApprovedPricingEvidenceError('Frozen product identity conflicts with invoice rows');
     const product = products[ordinal]!;
     const productId = String(product.productId ?? product.id ?? '');
     const productType = String(product.productType ?? item.productType ?? '');
@@ -307,16 +323,28 @@ export const bindFrozenRowsToPostSnapshotCanonicalGraph = (input: {
     const rawTotal = product.totalPrice;
     const matches = input.graphRows.filter(row => {
       const legacy = optionalRecord(row.legacySnapshot);
-      if (!legacy || usedRows.has(row.productRowId)) return false;
+      if (!legacy || usedRows.has(row.productRowId) || (stable && row.productRowId !== item.productRowId)) return false;
       try {
+        // Stable ids bind the row independently of legacy two-place storage.
+        // Require an exact commercial witness here and full invoice reconciliation in the sealer.
+        const total = new Prisma.Decimal(String(rawTotal ?? ''));
+        const matchesTotal = (value: unknown) => {
+          const amount = new Prisma.Decimal(String(value ?? ''));
+          if (amount.eq(total)) return true;
+          if (!stable || row.approvedTotal == null) return false;
+          const approved = new Prisma.Decimal(row.approvedTotal);
+          return total.toDecimalPlaces(0, Prisma.Decimal.ROUND_HALF_UP).eq(approved)
+            && amount.toDecimalPlaces(0, Prisma.Decimal.ROUND_HALF_UP).eq(approved)
+            && total.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP).eq(amount.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP));
+        };
         return row.catalogProductId === productId && row.productType === productType &&
           String(item.productId ?? '') === productId &&
           new Prisma.Decimal(String(item.quantity ?? '')).eq(String(rawQuantity ?? '')) &&
-          new Prisma.Decimal(String(item.totalPrice ?? '')).eq(String(rawTotal ?? '')) &&
+          matchesTotal(item.totalPrice) &&
           String(legacy.productId ?? optionalRecord(legacy.product)?.id ?? '') === productId &&
           String(legacy.productType ?? '') === productType &&
           new Prisma.Decimal(String(legacy.quantity ?? '')).eq(String(rawQuantity ?? '')) &&
-          new Prisma.Decimal(String(legacy.totalPrice ?? '')).eq(String(rawTotal ?? ''));
+          matchesTotal(legacy.totalPrice);
       } catch {
         return false;
       }
@@ -333,7 +361,8 @@ export const bindFrozenRowsToPostSnapshotCanonicalGraph = (input: {
       rawProductSnapshotRowId: product.rowId == null && product.productRowId == null
         ? null
         : String(product.rowId ?? product.productRowId),
-      rule: 'FROZEN_ITEM_AND_PRODUCT_UNIQUE_COMMERCIAL_TUPLE_V1' as const,
+      rule: stable ? 'FROZEN_STABLE_ROW_AND_COMMERCIAL_WITNESS_V1' as const
+        : 'FROZEN_ITEM_AND_PRODUCT_UNIQUE_COMMERCIAL_TUPLE_V1' as const,
     };
   });
   const assignmentByItem = new Map(assignments.map(assignment => [assignment.contractItemId, assignment]));
@@ -461,6 +490,7 @@ export const reconstructLegacyV1Pricing = (input: {
   productRowId: string;
   productSnapshot: Record<string, any>;
   rawTotalAmountToman: string;
+  dependentStair?: ReturnType<typeof dependentStairWitness>;
 }) => {
   const product = input.productSnapshot;
   const currency = String(product.currency ?? '').trim().toLowerCase();
@@ -471,7 +501,7 @@ export const reconstructLegacyV1Pricing = (input: {
     : product.isCut === false ? new Prisma.Decimal(0) : (() => { throw new ApprovedPricingEvidenceError(`Product ${input.productRowId} legacy cutting evidence is incomplete`); })();
   const stair = optionalRecord(optionalRecord(product.meta)?.stair);
   const isLegacyStair = String(product.productType ?? '').toLowerCase() === 'stair';
-  if (isLegacyStair) legacyMoney(stair?.baseStoneQuantity, `Product ${input.productRowId} legacy stair base-stone quantity`);
+  if (isLegacyStair && !input.dependentStair) legacyMoney(stair?.baseStoneQuantity, `Product ${input.productRowId} legacy stair base-stone quantity`);
   const stairTools = isLegacyStair && Array.isArray(optionalRecord(product.meta)?.tools)
     ? optionalRecord(product.meta)!.tools as unknown[]
     : [];
@@ -586,6 +616,7 @@ export const resolveLegacyV1PricingProjection = (input: {
   productRowId: string;
   productSnapshot: Record<string, any> | null;
   pricing: ProjectedLegacyV1Pricing;
+  dependentStair?: ReturnType<typeof dependentStairWitness>;
 }) => {
   const projectedTotal = new Prisma.Decimal(input.pricing.totalAmountToman ?? 0);
   const requiresPricingReconstruction = input.pricing.baseAmountToman == null || !projectedTotal.isInteger();
@@ -613,6 +644,7 @@ export const resolveLegacyV1PricingProjection = (input: {
   const reconstructed = reconstructLegacyV1Pricing({
     productRowId: input.productRowId,
     productSnapshot: input.productSnapshot,
+    dependentStair: input.dependentStair,
     rawTotalAmountToman: snapshotRawTotal?.toString() ?? String(input.pricing.totalAmountToman ?? ''),
   });
   if (snapshotRawTotal != null && !requiresPricingReconstruction) {
@@ -711,6 +743,7 @@ const mapVersion = (version: PersistedVersion): ApprovedPricingVersionRecord => 
 });
 
 export class PrismaApprovedPricingRepository implements ApprovedPricingRepository {
+  protected readonly recoverLegacyLoadingRows: boolean = false;
   constructor(private readonly tx: Prisma.TransactionClient, private readonly auditContext?: ApprovedPricingAuditContext) {}
 
   async readApprovalLeaf(financialRecordId: string) {
@@ -879,6 +912,7 @@ export class PrismaApprovedPricingRepository implements ApprovedPricingRepositor
       }
       const monetaryNormalizations: Array<NonNullable<NonNullable<NonNullable<ApprovedPricingSource['contract']['productGraph']>['compatibility']>['monetaryNormalizations']>[number]> = [];
       const legacyQuantityNormalizations: Array<NonNullable<NonNullable<NonNullable<ApprovedPricingSource['contract']['productGraph']>['compatibility']>['legacyQuantityNormalizations']>[number]> = [];
+      const recovery: Record<string, unknown>[] = [];
       const graphRows = projection.products.map((row, ordinal) => {
         const canonicalRow = graph.rows.find(item => item.productRowId === row.productRowId);
         const productSnapshot = Array.isArray(rawProducts) ? optionalRecord(rawProducts[ordinal]) : null;
@@ -887,7 +921,11 @@ export class PrismaApprovedPricingRepository implements ApprovedPricingRepositor
           totalAmountToman: row.totalAmountToman ?? null,
           pricingComponents: row.pricingComponents,
         };
+        const dependentStair = this.recoverLegacyLoadingRows && hasMatchingLegacyMigration && productSnapshot && Array.isArray(rawProducts)
+          ? dependentStairWitness(contract.contractNumber, rawProducts, productSnapshot, row.productRowId) : undefined;
+        if (dependentStair) recovery.push(dependentStair);
         const resolvedPricing = resolveLegacyV1PricingProjection({
+          dependentStair,
           canReconstructLegacyV1,
           canonicalWriterV2MoneyProvenance,
           productRowId: row.productRowId,
@@ -1064,24 +1102,56 @@ export class PrismaApprovedPricingRepository implements ApprovedPricingRepositor
             catalogProductId: row.catalogProductId,
             productType: row.productType,
             legacySnapshot: optionalRecord(row.commercial)?.legacySnapshot,
+            approvedTotal: this.recoverLegacyLoadingRows
+              ? graphRows.find(r => r.productRowId === row.productRowId)?.totalAmountToman : undefined,
           })),
         });
         effectiveContractData = binding.contractData;
         effectiveSnapshotItems = binding.snapshotItems as typeof snapshotItems;
         effectiveCurrentItems = binding.snapshotItems as typeof currentItems;
         compatibility = { ...resolvedGraph.compatibility, rowIdentityAssignments: binding.assignments };
-      } else if (!recoveredMissingAccountingRows && identityCompatibility && (snapshotItems.some(item => !item.productRowId) ||
+      } else if (!recoveredMissingAccountingRows && identityCompatibility && (
+        (this.recoverLegacyLoadingRows && contract.contractNumber === '100162') || snapshotItems.some(item => !item.productRowId) ||
         currentItems.some(item => !item.productRowId) || snapshotProductsMissingRowIdentity)) {
+        const corrected = this.recoverLegacyLoadingRows && contract.contractNumber === '100162'
+          && hasMatchingLegacyMigration && currentItems.length === 1 && snapshotItems.length === 1
+          && currentItems[0].id !== snapshotItems[0].id && leaf.invoiceItems.length === 1
+          && leaf.invoiceItems[0].contractItemId === snapshotItems[0].id;
+        // The approved item id remains the immutable source. Only its live foreign
+        // key and operational row identity follow the resolved sales edit.
+        let bindingData = snapshot.contractData;
+        if (corrected) {
+          const prior = snapshot.contractData.products[0];
+          const live = optionalRecord(contract.contractData)?.products?.[0];
+          if (!prior?.rowId || !live?.rowId || live.rowId !== graphRows[0]?.productRowId
+            || prior.productId !== live.productId || prior.productId !== currentItems[0].productId) {
+            throw new ApprovedPricingEvidenceError('Unverified corrected row identity');
+          }
+          bindingData = { ...snapshot.contractData, products: [{ ...prior, rowId: live.rowId }] };
+        }
         const binding = bindLegacyRowsToMigratedGraph({
-          contractData: snapshot.contractData,
+          contractData: bindingData,
           snapshotItems,
-          currentItems,
+          currentItems: corrected ? [{ ...currentItems[0], id: snapshotItems[0].id }] : currentItems,
           graphRows,
         });
         effectiveContractData = binding.contractData;
         effectiveSnapshotItems = binding.snapshotItems as typeof snapshotItems;
         effectiveCurrentItems = binding.currentItems as typeof currentItems;
         compatibility = { ...identityCompatibility, rowIdentityAssignments: binding.assignments };
+        if (corrected) {
+          const priorRowId = snapshot.contractData.products[0].rowId;
+          binding.assignments[0].rawProductSnapshotRowId = priorRowId;
+          recovery.push({ rule: 'RESOLVED_SINGLE_ROW_CORRECTION', priorRowId,
+            rowId: graphRows[0].productRowId, sourceItemId: snapshotItems[0].id, liveItemId: currentItems[0].id });
+          // The migration above reconciles the product identities. Bind the frozen
+          // invoice item to the live item using the standard stable-row proof.
+          compatibility.liveContractItemRebindings = rebindFrozenContractItemIdentities({
+            snapshotItems: effectiveSnapshotItems,
+            liveItems: [{ ...currentItems[0], productRowId: graphRows[0].productRowId }],
+            invoiceItems: leaf.invoiceItems,
+          }).rebindings;
+        }
       }
       if (canReconstructLegacyV1 && optionalRecord(optionalRecord(effectiveContractData)?.discount)?.enabled !== true) {
         const eligibility = reconstructLegacyV1DiscountEligibility({
@@ -1147,6 +1217,7 @@ export class PrismaApprovedPricingRepository implements ApprovedPricingRepositor
           stairLayerPricingRecoveries,
         };
       }
+      if (compatibility && recovery.length) compatibility.loadingRecovery = recovery;
       productGraph = {
         schemaVersion: Number(graphState.schemaVersion),
         roundingPolicy: graph.calculationPolicy.rounding,
@@ -1159,7 +1230,7 @@ export class PrismaApprovedPricingRepository implements ApprovedPricingRepositor
         rows: graphRows,
       };
     }
-    return {
+    const source: ApprovedPricingSource = {
       leaf: effectiveLeaf,
       contract: {
         id: String(snapshot.id),
@@ -1172,6 +1243,11 @@ export class PrismaApprovedPricingRepository implements ApprovedPricingRepositor
         productGraph,
       },
     };
+    if (this.recoverLegacyLoadingRows && contract.contractNumber === '100249'
+      && productGraph?.compatibility && productGraph.quantityPolicyProvenance?.producer === 'CANONICAL_WIZARD_SAVE') {
+      productGraph.compatibility.loadingRecovery = [reconcileAreaLength(source, graphState.graph)];
+    }
+    return source;
   }
 
   async nextVersionNumber(contractId: string) {

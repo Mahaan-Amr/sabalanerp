@@ -186,7 +186,7 @@ export function PartnerContractWizard({ draft, onChange, recovery, submission, n
   const [actionPending, setActionPending] = useState(false);
   const [rejectTarget, setRejectTarget] = useState<PartnerRetailRow['inquiryRow']>();
   const [rejectReason, setRejectReason] = useState('');
-  const [pricingDecision, setPricingDecision] = useState<'accepted' | 'rejected'>();
+  const [pricingDecision, setPricingDecision] = useState<'accepted' | 'committed' | 'incomplete' | 'rejected'>();
   const initialPricingFlight = useRef(false);
   const initialPricingAttempt = useRef<string>();
   const recoveryFlight = useRef(false);
@@ -380,25 +380,36 @@ export function PartnerContractWizard({ draft, onChange, recovery, submission, n
   };
   const acceptPrices = async () => {
     if (disabled || !pricingReady) return;
-    // A completed preparation must still agree with the edited graph before accepting prices.
-    const invalid = (draft.intent.preparationCompleted || draft.intent.deliveries.length || draft.intent.customerPaymentPlan.installments.length)
-      ? ['delivery', 'payment'].map(id => ({ step: id as PartnerWizardDraft['step'], failure: validateWizardStep(id as PartnerWizardDraft['step'], draft) })).find(item => item.failure)
-      : undefined;
-    if (invalid) {
-      onChange({ ...draft, step: invalid.step, intent: { ...draft.intent, preparationCompleted: false } });
-      setError(invalid.failure); return;
+    if (!summary.valid) { setError(summary.message); return; }
+    if (summary.loss && !draft.intent.belowCostConfirmed) {
+      setError('زیان فروش را بررسی و تأیید کنید.'); return;
     }
+    // A resumed wizard checkpoint can predate the last completed Case revision.
+    // Revalidate the actual plans before carrying completion into the price revision.
+    const previous = result.case;
+    const wasPrepared = draft.intent.preparationCompleted || previous?.preparationCompleted === true ||
+      (previous?.preparationCompleted === undefined && Boolean(previous?.customerContractNumber));
+    const missing = visibleSteps.find(step => validateWizardStep(step.id, draft));
+    const complete = Boolean(wasPrepared && !missing);
     setActionPending(true); setError(null);
     try {
-      const intent = currentIntent(Boolean(draft.intent.preparationCompleted), true);
+      const intent = currentIntent(complete, true);
       await submission.submit(intent);
       const saved = submission.getSnapshot();
       if (saved.phase === 'created' && saved.case?.pricingState === 'READY_TO_FINALIZE') {
-        onChange({ ...draft, intent }); setPricingDecision('accepted');
+        if (!complete) {
+          const step = missing?.id ?? 'confirmation';
+          onChange({ ...draft, step, intent });
+          setPricingDecision('incomplete');
+        } else {
+          onChange({ ...draft, intent });
+          setPricingDecision(previous?.state === 'DRAFT' && saved.case.state === 'COMMITTED' ? 'committed' : 'accepted');
+        }
       }
     } finally { setActionPending(false); }
   };
   const openDecisionContract = async () => {
+    if (pricingDecision === 'incomplete') { setPricingDecision(undefined); return; }
     const caseId = submission.getSnapshot().case?.owner.caseId;
     if (!caseId || actionPending) return;
     setActionPending(true);
@@ -503,7 +514,7 @@ export function PartnerContractWizard({ draft, onChange, recovery, submission, n
   >
     <div className="min-w-0 space-y-4" aria-label="ایجاد پرونده فروش همکار">
       <h2 ref={heading} tabIndex={-1} className={['date', 'customer', 'project', 'products'].includes(draft.step) ? 'sr-only' : 'text-lg font-bold'}>{visibleSteps[stepIndex]?.label}</h2>
-      {draft.intent.preparationCompleted && <ErpInlineState kind="success" title="اطلاعات قرارداد تکمیل شده است؛ تغییرات این مرحله با «ثبت یادداشت قرارداد» ذخیره می‌شود." />}
+      {draft.step !== 'pricing' && draft.intent.preparationCompleted && <ErpInlineState kind="success" title="اطلاعات قرارداد تکمیل شده است؛ تغییرات این مرحله با «ثبت یادداشت قرارداد» ذخیره می‌شود." />}
       <ErpSheet open={commitOpen} onClose={() => { if (!actionPending) setCommitOpen(false); }} presentation="modal" pending={actionPending}
         title="نهایی‌سازی خرید از سبلان و ایجاد قرارداد مشتری"
         footer={<ErpButton label="پذیرش مبلغ خرید و نهایی‌سازی" disabled={disabled || !pricingReady || !summary.valid || summary.wholesale === undefined} onClick={() => void commit()} />}>
@@ -523,11 +534,15 @@ export function PartnerContractWizard({ draft, onChange, recovery, submission, n
       </ErpSheet>
       <ErpSheet open={Boolean(pricingDecision)} presentation="modal" pending={actionPending}
         onClose={() => void openDecisionContract()}
-        title={pricingDecision === 'accepted' ? 'پذیرش قیمت‌های سبلان ثبت شد' : 'رد پیشنهاد قیمت ثبت شد'}
-        footer={<ErpButton label="مشاهده قرارداد" disabled={actionPending} onClick={() => void openDecisionContract()} />}>
-        <ErpInlineState kind="success" title={pricingDecision === 'accepted'
-          ? 'قیمت‌های پیشنهادی سبلان با موفقیت پذیرفته شدند.'
-          : 'پیشنهاد قیمت رد شد و درخواست پیشنهاد مجدد برای سبلان ارسال شد.'} />
+        title={pricingDecision !== 'rejected' ? 'پذیرش قیمت‌های سبلان ثبت شد' : 'رد پیشنهاد قیمت ثبت شد'}
+        footer={<ErpButton label={pricingDecision === 'incomplete' ? 'ادامه تکمیل قرارداد' : 'مشاهده قرارداد'} disabled={actionPending} onClick={() => void openDecisionContract()} />}>
+        <ErpInlineState kind="success" title={pricingDecision === 'rejected'
+          ? 'پیشنهاد قیمت رد شد و درخواست پیشنهاد مجدد برای سبلان ارسال شد.'
+          : pricingDecision === 'incomplete'
+            ? 'قیمت‌ها پذیرفته شدند. اطلاعات باقی‌مانده را تکمیل کنید.'
+            : pricingDecision === 'committed'
+              ? 'قیمت‌ها پذیرفته شدند و قرارداد قطعی شد.'
+              : 'قیمت‌ها پذیرفته شدند. نیازی به ثبت دوباره یادداشت قرارداد نیست.'} />
         {error && <ErpInlineState kind="error" title={error} />}
       </ErpSheet>
       <fieldset disabled={disabled} className="min-w-0 space-y-4">
@@ -575,7 +590,7 @@ export function PartnerContractWizard({ draft, onChange, recovery, submission, n
           })}
           {pricingReady && !pricesAlreadyAccepted && <ErpButton label={'پذیرش قیمت‌ها'} disabled={disabled} onClick={() => void acceptPrices()} />}
           {result.case && (pricingReady
-            ? <ErpInlineState kind="success" title={pricesAlreadyAccepted ? "قیمت‌های سبلان پذیرفته شده است؛ می‌توانید مراحل قرارداد را ادامه دهید." : "قیمت همه محصولات دریافت شده است؛ می‌توانید قیمت‌ها را بپذیرید یا مراحل پیش‌نویس را ادامه دهید."} />
+            ? <ErpInlineState kind="success" title={pricesAlreadyAccepted ? "قیمت‌های سبلان پذیرفته شده است." : "قیمت همه محصولات دریافت شده است؛ می‌توانید قیمت‌ها را بپذیرید یا مراحل پیش‌نویس را ادامه دهید."} />
             : <ErpInlineState kind="empty" title={rejectedRows.length ? 'دلیل رد را بررسی و همان محصول را ویرایش کنید؛ قیمت ردیف‌های دیگر حفظ می‌شود.'
               : expiredRows.length ? 'اعتبار برخی قیمت‌ها پایان یافته است؛ همان ردیف‌ها را دوباره استعلام کنید.'
                 : 'در انتظار پاسخ سبلان؛ می‌توانید مراحل تحویل و پرداخت را ادامه دهید.'} />)}

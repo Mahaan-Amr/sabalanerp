@@ -27,7 +27,7 @@ import { isCommerciallyFinal, commercialDeadlinePassed } from '../services/ordin
 import { authorizePartnerLoading, PartnerLoadingCommandError } from '../services/partnerSales/fulfillment/loadingAuthority';
 import { readPartnerLoadingSnapshot } from '../services/partnerSales/authorization/readSnapshot';
 import { expandPersianSearchTokenVariants, normalizePersianSearchTokens } from '../services/crmCustomerSearch';
-import { calculateLogisticsLinearQuantity } from '../services/logisticsLineQuantity';
+import { calculateLogisticsLinearQuantity, normalizeLoadingQuantity } from '../services/logisticsLineQuantity';
 import { inferLogisticsContractUnit, resolveLogisticsContractRow } from '../services/logisticsContractRow';
 import { readShipmentQuantityProjection } from '../services/shipmentQuantityProjectionStore';
 import { PhysicalGateExitConflictError, PhysicalGateExitService, PhysicalGateExitValidationError } from '../services/physicalGateExit';
@@ -458,11 +458,11 @@ const buildRemainingForProject = async (projectId: string) => {
       if (!balance || balance.health !== 'CURRENT' || !balance.quantities || !balance.canAuthorizeLoading) return;
       const snapshot = productSnapshotFor(contract, item);
       const unit = balance.unit;
-      const contractedQuantity = new ExactQuantityDecimal(balance.quantities.contracted).toNumber();
-      const remainingQuantity = new ExactQuantityDecimal(balance.quantities.availableToLoad).toNumber();
+      const contractedQuantity = new ExactQuantityDecimal(balance.quantities.contracted);
+      const remainingQuantity = normalizeLoadingQuantity(balance.quantities.availableToLoad, unit);
       const finalizedLoadedQuantity = new ExactQuantityDecimal(balance.quantities.finalizedReserved)
-        .plus(balance.quantities.physicallyDispatched).toNumber();
-      snapshot.quantity = contractedQuantity;
+        .plus(balance.quantities.physicallyDispatched);
+      snapshot.quantity = contractedQuantity.toNumber();
       snapshot.unit = unit;
       const groupKey = productGroupKey(item, snapshot);
 
@@ -475,17 +475,17 @@ const buildRemainingForProject = async (projectId: string) => {
           productType: item.productType,
           displayName: snapshot.name,
           productSnapshot: snapshot,
-          contractedTotal: 0,
-          finalizedLoadedTotal: 0,
-          remainingTotal: 0,
+          contractedTotal: new ExactQuantityDecimal(0),
+          finalizedLoadedTotal: new ExactQuantityDecimal(0),
+          remainingTotal: new ExactQuantityDecimal(0),
           sources: []
         });
       }
 
       const group = groups.get(groupKey);
-      group.contractedTotal += contractedQuantity;
-      group.finalizedLoadedTotal += finalizedLoadedQuantity;
-      group.remainingTotal += remainingQuantity;
+      group.contractedTotal = group.contractedTotal.plus(contractedQuantity);
+      group.finalizedLoadedTotal = group.finalizedLoadedTotal.plus(finalizedLoadedQuantity);
+      group.remainingTotal = group.remainingTotal.plus(remainingQuantity);
       group.sources.push({
         contractId: contract.id,
         contractNumber: contract.contractNumber,
@@ -496,9 +496,10 @@ const buildRemainingForProject = async (projectId: string) => {
         productType: item.productType,
         unit,
         unitLabel: unitLabel(unit),
-        contractedQuantity,
-        finalizedLoadedQuantity,
-        remainingQuantity,
+        contractedQuantity: contractedQuantity.toNumber(),
+        finalizedLoadedQuantity: finalizedLoadedQuantity.toNumber(),
+        remainingQuantity: remainingQuantity.toNumber(),
+        remainingQuantityExact: remainingQuantity.toFixed(),
         productSnapshot: snapshot
       });
     });
@@ -595,7 +596,7 @@ const loadableProjectsForCustomer = async (customerId: string, projectId?: strin
       loadableProjects.push({
         project,
         remainingCount: remaining.groups.length,
-        remainingTotal: remaining.groups.reduce((sum: number, group: any) => sum + toNumber(group.remainingTotal), 0)
+        remainingTotal: remaining.groups.reduce((sum, group) => sum.plus(group.remainingTotal), new ExactQuantityDecimal(0)).toNumber()
       });
     }
   }
@@ -740,9 +741,13 @@ const linePayloadToCreate = async (line: any) => {
   const pieceCount = line.pieceCount === undefined || line.pieceCount === null || line.pieceCount === '' ? null : decimalInput(line.pieceCount);
   const plus = decimalInput(line.plus || 0);
   const minus = decimalInput(line.minus || 0);
-  const calculated = khatRas !== null && pieceCount !== null
+  const rawQuantity = khatRas !== null && pieceCount !== null
     ? calculateLogisticsLinearQuantity(khatRas, pieceCount, plus, minus)
     : decimalInput(line.quantity);
+  const calculated = normalizeLoadingQuantity(rawQuantity, unit);
+  if (rawQuantity.gt(0) && calculated.isZero()) {
+    throw new DispatchAllocationValidationError('مقدار بارگیری پس از گرد کردن به دو رقم اعشار باید بیشتر از صفر باشد.');
+  }
   const productSnapshot = productSnapshotFor(sourceItem.contract, sourceItem);
   const projection = await readShipmentQuantityProjection(prisma, { contractId: sourceItem.contractId });
   const balance = projection.rows.find(row => row.contractItemId === sourceItem.id && row.productRowId === sourceItem.productRowId);
@@ -772,7 +777,8 @@ const linePayloadToCreate = async (line: any) => {
       productRowId: sourceItem.productRowId,
       groupKey: productGroupKey(sourceItem, productSnapshot),
       contractedQuantity: productSnapshot.quantity,
-      remainingQuantity: new ExactQuantityDecimal(balance.quantities.availableToLoad).toNumber()
+      remainingQuantityExact: normalizeLoadingQuantity(balance.quantities.availableToLoad, unit).toFixed(),
+      remainingQuantity: normalizeLoadingQuantity(balance.quantities.availableToLoad, unit).toNumber()
     },
     calculationSnapshot: {
       formula: khatRas !== null && pieceCount !== null ? 'khatRas * pieceCount + plus - minus' : 'direct',
@@ -780,6 +786,7 @@ const linePayloadToCreate = async (line: any) => {
       pieceCount: pieceCount?.toFixed() ?? null,
       plus: plus.toFixed(),
       minus: minus.toFixed(),
+      ...(!rawQuantity.eq(calculated) && { beforeRounding: rawQuantity.toFixed() }),
       calculatedQuantity: exactQuantityText(calculated),
       unit
     },

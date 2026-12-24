@@ -76,7 +76,8 @@ const evidenceFor = <T>(facts: readonly T[], key: (fact: T) => string) => {
 
 function reportRow({ projection, evidence, ...row }: RowSource, filters: LogisticsReportFilters): LogisticsReportRow {
   const q = projection?.health === 'CURRENT' || projection?.lastVerifiedAt ? projection.quantities : null;
-  const balance = q && row.contract.active ? atoms(q.contracted) - atoms(q.physicallyDispatched) : null;
+  // Remaining includes reservations, but excludes explicitly closed quantities.
+  const balance = q && row.contract.active ? atoms(q.availableToLoad) + atoms(q.finalizedReserved) : null;
   const reserved = q && balance !== null ? atoms(q.finalizedReserved) : null;
   const period = filters.from || filters.to ? evidence.filter(event => exitKinds.has(event.kind) && inPeriod(event, filters)) : [];
   return { ...row, unit: canonicalUnit(row.unit), health: projection?.health === 'CURRENT' && q ? 'current' : 'review',

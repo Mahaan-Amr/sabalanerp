@@ -1,3 +1,5 @@
+import { countedMeasurements, type CountedMeasurements } from './countedMeasurements';
+import { partnerLoadedPieceCount } from '../partnerSales/fulfillment/allocationDraft';
 import { readDispatchCommercialPricing } from '../dispatchCommercialPricing';
 import { Prisma } from "@prisma/client";
 import { canonicalHash } from "@sabalanerp/partner-sales-contracts";
@@ -106,6 +108,7 @@ export type InvoiceSource = {
     contacts: DispatchContractContact[];
     rows: Record<string, DispatchProductPrintRow[]>;
     contractedGross: Record<string, string>;
+    countedMeasurements?: Record<string, CountedMeasurements>;
     loadedPieceCounts?: Record<string, string>;
   };
 };
@@ -234,6 +237,7 @@ async function buildInvoiceSource(
   const print = includePrint ? { contacts: new Map<string, DispatchContractContact>(),
     rows: Object.create(null) as Record<string, DispatchProductPrintRow[]>,
     contractedGross: Object.create(null) as Record<string, string>,
+    countedMeasurements: Object.create(null) as Record<string, CountedMeasurements>,
     loadedPieceCounts: Object.create(null) as Record<string, string> } : undefined;
   if (print && !issued) {
     const contractIds = revisions.flatMap(revision => revision.lines.flatMap(
@@ -332,6 +336,8 @@ async function buildInvoiceSource(
           const saved = commercial.content.lines.find(source => source.allocationRevisionLineId === line.key);
           if (saved?.productSnapshot) {
             const rows = createDispatchProductRows({ products: [saved.productSnapshot] }, { currency: priced.currency })(line.productRowId);
+            const measurements = countedMeasurements({ unit: line.unit, quantity: line.quantity }, rows, record(saved.productSnapshot));
+            if (measurements) print.countedMeasurements[line.key] = measurements;
             // Saved product geometry can be used; frozen commercial amounts are the currency source.
             print.rows[line.key] = rows.map(({ rate: _rate, total: _total, ...physical }) => ({ ...physical, rate: '', total: '' }));
           }
@@ -494,9 +500,8 @@ async function buildInvoiceSource(
       if (issued && !(product.productRowId || product.rowId))
         throw new SalesInvoiceError('جزئیات محصول تاریخی موجود نیست.');
       if (print) {
-        if (typeof lineSnapshot.loadedPieceCount === 'string') {
-          print.loadedPieceCounts[line.allocationRevisionLineId] = lineSnapshot.loadedPieceCount;
-        }
+        const pieceCount = partner ? partnerLoadedPieceCount(lineSnapshot, line, product.widthMeters) : lineSnapshot.loadedPieceCount;
+        if (typeof pieceCount === 'string') print.loadedPieceCounts[line.allocationRevisionLineId] = pieceCount;
         let projectRows = contractRows.get(contractId);
         if (partner) {
           projectRows = createDispatchProductRows({ products: [{ ...product,
@@ -679,6 +684,8 @@ async function buildInvoiceSource(
         const serviceBasis = basis || (projection.serviceBasis ? {
           ...projection.serviceBasis, afterQuantity: line.quantity,
         } : undefined);
+        const measurements = countedMeasurements(line, print.rows[line.key], projection.product, serviceBasis);
+        if (measurements) print.countedMeasurements[line.key] = measurements;
         print.rows[line.key] = projectLoadedServiceRows(
           projectLoadedMaterialRows(print.rows[line.key], projection.product, line, basis), projection.product, serviceBasis,
         );

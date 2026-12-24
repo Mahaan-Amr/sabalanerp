@@ -7,7 +7,8 @@ import {
   FaCheck,
   FaEye,
 } from 'react-icons/fa';
-import { authAPI, usersAPI, departmentsAPI, personnelAPI } from '@/lib/api';
+import NewUserPersonnelFields from '@/features/hr/NewUserPersonnelFields';
+import { type NewUserPersonnel, authAPI, usersAPI, departmentsAPI, personnelAPI } from '@/lib/api';
 
 interface Department {
   id: string;
@@ -197,7 +198,13 @@ export default function CreateUserPage() {
   });
 
   const [workspacePermissions, setWorkspacePermissions] = useState<WorkspacePermission[]>([]);
-  const [personnelMode, setPersonnelMode] = useState<'none' | 'existing'>('none');
+  const [personnelMode, setPersonnelMode] = useState<'none' | 'existing' | 'create'>('none');
+  const [registrationAccess, setRegistrationAccess] = useState<'loading' | 'allowed' | 'denied' | 'error'>('loading');
+  const [duplicate, setDuplicate] = useState<string | null>(null);
+  const [registration, setRegistration] = useState<NewUserPersonnel>({
+    kind: 'DIRECT_HIRE', nationalCode: '', employeeNumber: '', positionId: '', effectiveFrom: '', status: 'ACTIVE',
+    sourceCategory: '', reason: '', confirmDuplicate: false,
+  });
   const [selectedPersonnelId, setSelectedPersonnelId] = useState('');
   const [selectedPresetId, setSelectedPresetId] = useState<string | null>(null);
   const selectedPreset = PERMISSION_PRESETS.find(item => item.id === selectedPresetId) || null;
@@ -214,6 +221,15 @@ export default function CreateUserPage() {
     fetchPersonnel();
     fetchCurrentUser();
   }, []);
+
+  useEffect(() => {
+    if (registrationAccess !== 'loading') return;
+    let active = true;
+    usersAPI.getPersonnelRegistrationAccess().then(({ data }) => {
+      if (active) setRegistrationAccess(data.data.allowed ? 'allowed' : 'denied');
+    }).catch(() => { if (active) setRegistrationAccess('error'); });
+    return () => { active = false; };
+  }, [registrationAccess]);
 
   const fetchCurrentUser = async () => {
     try {
@@ -239,6 +255,10 @@ export default function CreateUserPage() {
 
   const handleInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const { name, value, type } = e.target;
+    if (name === 'firstName' || name === 'lastName') {
+      setDuplicate(null);
+      setRegistration(prev => ({ ...prev, confirmDuplicate: false }));
+    }
     setFormData(prev => ({
       ...prev,
       [name]: type === 'checkbox' ? (e.target as HTMLInputElement).checked : value
@@ -348,6 +368,24 @@ export default function CreateUserPage() {
       setError('برای اتصال به پرسنل موجود، یک پرسنل را انتخاب کنید');
       return false;
     }
+    if (personnelMode === 'create') {
+      if (!registration.positionId || !registration.effectiveFrom) {
+        setError('جایگاه اصلی و تاریخ شروع را مشخص کنید.');
+        return false;
+      }
+      if (registration.kind === 'EXCEPTIONAL' && !registration.sourceCategory) {
+        setError('منبع ثبت استثنایی را مشخص کنید.');
+        return false;
+      }
+      if (registration.kind === 'EXCEPTIONAL' && registration.reason.trim().length < 10) {
+        setError('دلیل ثبت استثنایی باید حداقل ۱۰ نویسه باشد.');
+        return false;
+      }
+      if (duplicate && !registration.confirmDuplicate) {
+        setError('پرونده هم‌نام را بررسی کنید یا اتصال به پرسنل موجود را انتخاب کنید.');
+        return false;
+      }
+    }
     return true;
   };
 
@@ -375,6 +413,9 @@ export default function CreateUserPage() {
         departmentId: formData.departmentId,
         isActive: formData.isActive,
         personnelMode,
+        newPersonnel: personnelMode !== 'create' ? undefined : registration.kind === 'DIRECT_HIRE'
+          ? { ...registration, sourceCategory: '', reason: '' }
+          : registration,
         personnelId: personnelMode === 'existing' ? selectedPersonnelId : undefined,
         workspacePermissions
       });
@@ -384,11 +425,16 @@ export default function CreateUserPage() {
         const permissionCount = userResponse.data.data.permissionSummary?.workspacePermissions || workspacePermissions.length;
         setSuccess({
           userId: createdUserId,
-          message: `کاربر با موفقیت ایجاد شد${permissionCount > 0 ? ` و ${permissionCount} دسترسی فضای کاری ثبت شد` : ''}.`,
+          message: `${personnelMode === 'create' ? 'حساب کاربری و پرونده پرسنلی ایجاد و به هم متصل شدند' : 'کاربر با موفقیت ایجاد شد'}${permissionCount > 0 ? ` و ${permissionCount} دسترسی فضای کاری ثبت شد` : ''}.`,
         });
       }
     } catch (error: any) {
-      console.error('Error creating user:', error);
+      const response = error.response?.data;
+      if (response?.code === 'DUPLICATE_PERSONNEL_CONFIRMATION_REQUIRED' && response.duplicate) {
+        const { firstName, lastName, employeeNumber } = response.duplicate;
+        setDuplicate([firstName, lastName, employeeNumber].filter(Boolean).join(' '));
+        setRegistration(prev => ({ ...prev, confirmDuplicate: false }));
+      }
       const details = error.response?.data?.details;
       const detailMessage = Array.isArray(details) && details.length > 0
         ? details[0].msg
@@ -431,15 +477,26 @@ export default function CreateUserPage() {
         </ErpSection>
 
         <ErpSection title="پرسنل مرتبط" description="حساب کاربری هویت ورود است؛ پرونده پرسنلی معنای سازمانی مستقل خود را حفظ می‌کند.">
-          <ErpSegmentedControl value={personnelMode} onChange={(value) => setPersonnelMode(value as 'none' | 'existing')} options={[{ value: 'none', label: 'بدون اتصال پرسنلی' }, { value: 'existing', label: 'اتصال به پرسنل موجود' }]} />
+          {registrationAccess === 'error' && <ErpInlineState kind="stale" title="بررسی مجوز ایجاد پرونده پرسنلی انجام نشد."
+            action={{ label: 'تلاش دوباره', onClick: () => setRegistrationAccess('loading') }} />}
+          <ErpSegmentedControl<typeof personnelMode> value={personnelMode} onChange={setPersonnelMode} options={[
+            { value: 'none', label: 'بدون اتصال پرسنلی' },
+            { value: 'existing', label: 'اتصال به پرسنل موجود' },
+            ...(registrationAccess === 'allowed' ? [{ value: 'create' as const, label: 'ایجاد همزمان پرونده پرسنلی' }] : []),
+          ]} />
+          {personnelMode === 'create' && <NewUserPersonnelFields value={registration} duplicate={duplicate}
+            onChange={changes => setRegistration(prev => ({ ...prev, ...changes }))} />}
           {personnelMode === 'existing' && <div className="mt-4"><ErpField label="پرسنل موجود" required><ErpSearchableSelect aria-label="پرسنل موجود" value={selectedPersonnelId} onChange={(event) => setSelectedPersonnelId(event.target.value)}><option value="">انتخاب پرسنل</option>{personnel.filter((person) => !person.user || person.id === selectedPersonnelId).map((person) => <option key={person.id} value={person.id}>{person.firstName} {person.lastName} - {person.department?.namePersian || 'بدون بخش'}{person.user ? ' (متصل)' : ''}</option>)}</ErpSearchableSelect></ErpField></div>}
         </ErpSection>
 
         <ErpSection title="بازبینی نهایی">
+          {personnelMode === 'create' && <p className="mb-3 text-sm font-semibold">
+            {registration.kind === 'DIRECT_HIRE' ? 'استخدام مستقیم نیروی جدید' : 'ثبت استثنایی پرسنل'} همراه با ایجاد حساب کاربری
+          </p>}
           <div className="grid gap-4 md:grid-cols-2"><ErpCard className="space-y-2 p-4"><h3 className="font-semibold">کاربر</h3><p>{formData.firstName || 'نام'} {formData.lastName || 'نام خانوادگی'}</p><p className="text-sm text-[var(--sds-text-secondary)]">{formData.email || 'ایمیل وارد نشده'} · نقش {formData.role}</p>{selectedPreset && selectedPreset.recommendedRole !== formData.role && <ErpInlineState kind="stale" title={`نقش پیشنهادی الگو: ${selectedPreset.recommendedRole}`} />}</ErpCard><ErpCard className="p-4"><h3 className="mb-3 font-semibold">دسترسی‌ها</h3>{workspacePermissions.length ? <div className="flex flex-wrap gap-2">{workspacePermissions.map((permission) => <ErpBadge key={permission.workspace} tone="info">{getWorkspacePermissionLabel(permission)}</ErpBadge>)}</div> : <ErpInlineState kind="stale" title="هیچ دسترسی فضای کاری انتخاب نشده است" />}</ErpCard></div>
         </ErpSection>
 
-        <div className="flex flex-wrap justify-end gap-3"><ErpButton label="انصراف" href="/dashboard/hr/users" variant="outline" /><ErpButton type="submit" label={loading ? 'در حال ایجاد...' : 'ایجاد کاربر'} icon={FaUserPlus} disabled={loading} /></div>
+        <div className="flex flex-wrap justify-end gap-3"><ErpButton label="انصراف" href="/dashboard/hr/users" variant="outline" /><ErpButton type="submit" label={loading ? 'در حال ایجاد...' : personnelMode === 'create' ? 'ایجاد کاربر و پرونده پرسنلی' : 'ایجاد کاربر'} icon={FaUserPlus} disabled={loading} /></div>
       </form>
     </ErpPage>
   );

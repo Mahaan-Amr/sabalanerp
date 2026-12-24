@@ -7,7 +7,7 @@ import type { PaymentEntryMethod } from '../../types/contract.types';
 import { ContractPaymentMethodSelect } from './ContractPaymentMethodSelect';
 
 export function ContractPaymentInstallmentFields({ method, amount, date, amountLabel = 'مبلغ (تومان)',
-  dateLabel = 'تاریخ پرداخت', disabledAmount = false, disabled = false, existingContract = false, allowCustomerBalance = false, allowSellerCredit = false, sellerCreditLabel, methodError, amountError, dateError,
+  dateLocked = false, dateLabel = 'تاریخ پرداخت', disabledAmount = false, disabled = false, existingContract = false, allowCustomerBalance = false, allowSellerCredit = false, sellerCreditLabel, methodError, amountError, dateError,
   dateFormat = 'jalali', allowSpecialCustomerCredit = false, onMethodChange, onAmountChange, onDateChange }: {
   method: PaymentEntryMethod | undefined;
   amount: string;
@@ -15,6 +15,7 @@ export function ContractPaymentInstallmentFields({ method, amount, date, amountL
   dateFormat?: 'jalali' | 'gregorian';
   amountLabel?: string;
   dateLabel?: string;
+  dateLocked?: boolean;
   disabledAmount?: boolean;
   disabled?: boolean;
   existingContract?: boolean;
@@ -35,7 +36,7 @@ export function ContractPaymentInstallmentFields({ method, amount, date, amountL
     <ErpField className="[&>label]:mb-0" label={amountLabel} error={amountError}><ErpRialInput className="h-12" dir="ltr" value={amount}
       disabled={disabled || disabledAmount} onValueChange={onAmountChange} /></ErpField>
     <ErpField className="[&>label]:mb-0" label={dateLabel} error={dateError}><PersianCalendarComponent valueFormat={dateFormat} value={date}
-      onChange={onDateChange} className="w-full [&>button]:h-12" disablePastDates disabled={disabled} /></ErpField>
+      onChange={onDateChange} className="w-full [&>button]:h-12" disablePastDates disabled={disabled || dateLocked} /></ErpField>
     {method === 'CUSTOMER_BALANCE' && <div className="sm:col-span-3"><ErpInlineState kind="stale"
       title="در صورت مغایرت مانده مشتری با حسابداری، قرارداد منقضی می‌شود." /></div>}
   </div>;

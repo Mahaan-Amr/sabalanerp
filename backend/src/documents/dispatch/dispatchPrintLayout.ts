@@ -18,8 +18,13 @@ export const shipmentSignature = '<section class="signature">امضای تحوی
 
 export type BuyerDeliveryPrintStatus = { confirmed: number; total: number };
 
+const issueClock = new Intl.DateTimeFormat('fa-IR', {
+  timeZone: 'Asia/Tehran', hourCycle: 'h23', hour: '2-digit', minute: '2-digit',
+});
+export const formatIssueTime = (issuedAt: string) => issueClock.format(new Date(issuedAt));
+
 export function shipmentHeader(input: {
-  title: string; number: string; numberLabel: string; loadingNumber: string; date: string; logo?: string; sellerBrand?: string;
+  title: string; number: string; numberLabel: string; loadingNumber: string; date: string; issuedAt?: string; logo?: string; sellerBrand?: string;
   sepidarInvoiceNumbers?: readonly string[];
   buyerDelivery?: BuyerDeliveryPrintStatus;
 }) {
@@ -40,6 +45,7 @@ export function shipmentHeader(input: {
     ${firstSepidarNumbers.length ? `<div class="sepidar-numbers">${field(sepidarLabel, firstSepidarNumbers.map(ltr).join('، '))}</div>` : ''}
     ${input.loadingNumber ? field('شماره بارگیری', ltr(input.loadingNumber)) : ''}
     ${field('تاریخ صدور', escapePrint(input.date))}
+    ${input.issuedAt ? field('ساعت صدور', ltr(formatIssueTime(input.issuedAt))) : ''}
     ${deliveryText ? field('تأیید خریدار', escapePrint(deliveryText)) : ''}</div></header>
     ${moreSepidarNumbers.length ? `<section class="sepidar-numbers sepidar-continuation">${field(
       firstSepidarNumbers.length ? `${sepidarLabel} (ادامه)` : sepidarLabel, moreSepidarNumbers.map(ltr).join('، '),
@@ -129,7 +135,7 @@ const units = new Map([
   ['meter', 'متر طول'], ['m', 'متر طول'], ['linearmeter', 'متر طول'], ['متر', 'متر طول'],
   ['squaremeter', 'متر مربع'], ['squaremeters', 'متر مربع'], ['m2', 'متر مربع'], ['m²', 'متر مربع'],
   ['مترمربع', 'متر مربع'], ['cm', 'سانتی‌متر'], ['mm', 'میلی‌متر'],
-  ['count', 'عدد'], ['piece', 'عدد'], ['pcs', 'عدد'], ['physicalpiece', 'عدد'],
+  ['count', 'عدد'], ['number', 'عدد'], ['تعداد', 'عدد'], ['piece', 'عدد'], ['pcs', 'عدد'], ['physicalpiece', 'عدد'],
   ['ton', 'تن'], ['kg', 'کیلوگرم'], ['kilogram', 'کیلوگرم'], ['set', 'دستگاه'],
 ]);
 
@@ -164,18 +170,33 @@ const positiveMeasurement = (value: string | undefined) => {
 };
 
 export function loadedProductMeasurements(
-  line: { quantity: string; unit: string; length?: string; width?: string },
-  saved?: Pick<ShipmentPrintRow, 'length' | 'width' | 'count'>,
+  line: { quantity: string; unit: string; length?: string; width?: string; label?: string },
+  saved?: Pick<ShipmentPrintRow, 'length' | 'width' | 'count' | 'productType'> & { description?: string },
   pieceCount?: string,
 ) {
   const loaded = shipmentQuantity(line.quantity, line.unit);
   const width = saved?.width || line.width || '';
   const length = saved?.length || line.length || '';
-  if (shipmentUnitLabel(line.unit) !== 'متر طول') return { length, width, ...loaded };
-
-  const meters = new Decimal(line.quantity);
-  // The print row has already converted catalog dimensions to metres.
+  const unit = shipmentUnitLabel(line.unit);
   const widthMeters = positiveMeasurement(saved?.width) ?? positiveMeasurement(line.width);
+  const areaBased = unit === 'متر مربع';
+  if (areaBased) {
+    // Older frozen print rows predate productType. Only an explicit longitudinal
+    // title can identify those rows, never area and width alone (e.g. slabs).
+    const longitudinal = saved?.productType
+      ? saved.productType === 'longitudinal'
+      : [saved?.description, line.label].some(title => /^(?:سنگ\s+)?طولی(?:\s|$)/u.test(title?.trim() ?? ''));
+    if (!longitudinal) return { length, width, ...loaded };
+    if (!widthMeters) return { ...loaded, length: '', width, count: pieceCount ?? '' };
+  } else if (unit !== 'متر طول') return { length, width, ...loaded };
+
+  const quantity = new Decimal(line.quantity);
+  // Normalize only the quantity basis. Both sellers use the same fixed-piece
+  // and bulk rules below. Never round a length before checking the count.
+  const meters = areaBased && widthMeters ? quantity.div(widthMeters) : quantity;
+  // A directly entered area can have a repeating quotient. Preserve the
+  // recorded area instead of multiplying the rounded display length back.
+  const linear = areaBased && meters.decimalPlaces() > 30 ? meters.toDecimalPlaces(4) : meters;
   // A counted contract row has a unit length. An uncounted longitudinal
   // row can put its total contracted metres in the same length field.
   const fixedLength = positiveMeasurement(saved?.count) ? positiveMeasurement(length) : undefined;
@@ -184,11 +205,12 @@ export function loadedProductMeasurements(
   return {
     ...loaded,
     length: fixedLength && count && fixedLength.times(count).eq(meters) ? length : '',
-    width,
+    width: areaBased && widthMeters ? widthMeters.toFixed().replace('.', '٫') : width,
     count,
-    // Loaded linear metres already include every piece: for fixed lengths
-    // this is (piece length × count) × width, with no second multiplier.
-    squareMeasurement: widthMeters ? meters.times(widthMeters).toFixed().replace('.', '٫') : '',
+    linearMeasurement: areaBased ? linear.toFixed().replace('.', '٫') : loaded.linearMeasurement,
+    // Loaded linear metres already include every piece. Never multiply by
+    // the count again or change the approved area of a square-metre line.
+    squareMeasurement: (areaBased ? quantity : widthMeters && meters.times(widthMeters))?.toFixed().replace('.', '٫') ?? '',
   };
 }
 

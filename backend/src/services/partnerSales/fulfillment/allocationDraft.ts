@@ -41,6 +41,13 @@ function verifyAreaCalculation(value: unknown, width: string | undefined, quanti
   return { khatRas, pieceCount, plus, minus };
 }
 
+// Only carry counts consistent with the final allocation. For area orders
+// the draft records (khatRas × pieces + plus − minus) × width.
+export function partnerLoadedPieceCount(snapshot: Record<string, unknown>, line: { unit: string; quantity: string }, width?: string) {
+  if (isAreaUnit(line.unit)) return verifyAreaCalculation(snapshot.areaCalculation, width, line.quantity)?.pieceCount;
+  return typeof snapshot.loadedPieceCount === 'string' ? snapshot.loadedPieceCount : undefined;
+}
+
 /** Draft quantities are intent, not a stock reservation. The canonical
  * finalizer must recheck the selected delivery and the aggregate ledger. */
 export async function buildPartnerAllocationDraftRows(tx: Prisma.TransactionClient, source: PartnerLoadingSource, lines: unknown):

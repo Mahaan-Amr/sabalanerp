@@ -42,8 +42,25 @@ test('real HTTP: browser authority, terminal-scoped machine credential, replay a
     const second = (await (await call('/terminals', { name: `${key}-other` }, undefined, cookie)).json() as { data: any }).data; terminals.push(second.id);
     assert.equal((await call(`/connector/${second.id}/punches`, { punches: [] }, terminal.token)).status, 401);
     assert.equal((await call(`/connector/${terminal.id}/punches`, { punches: [] }, undefined, cookie)).status, 401);
+    const readerPath = `/connector/${terminal.id}/punches`;
+    const getHealth = async () => {
+      const result = await (await call('/state', undefined, undefined, cookie)).json() as { data: any };
+      return result.data.terminals.find((t: any) => t.id === terminal.id).health;
+    };
+    const clockCheck = { offsetMs: 66 * 86400000, measuredAt: new Date().toISOString(), uncertaintyMs: 1000 };
+    assert.equal((await call(readerPath, { punches: [], readOk: true, pendingCount: 33, clockCheck }, terminal.token)).status, 200);
+    assert.deepEqual(await getHealth(), { online: true, reading: true, connectFailed: false, pendingCount: 33, offsetMs: clockCheck.offsetMs, clockWarning: true });
+    const summary = async () => ((await (await call('/summary', undefined, undefined, cookie)).json()) as { data: any }).data;
+    assert.equal((await summary()).clockWarning, true);
+    assert.equal(await prisma.attendanceDeviceAudit.count({ where: { terminalId: terminal.id, action: 'CLOCK_MEASURED' } }), 0);
+    const future = { deviceCode: 'QA', occurredAt: new Date(Date.now() + 86400000).toISOString(), verifyMode: 1, inOutRaw: 255 };
+    assert.equal((await call(readerPath, { punches: [future], readOk: true, pendingCount: 33 }, terminal.token)).status, 400);
+    assert.equal((await getHealth()).pendingCount, 33, 'rejected batch cannot clear the heartbeat snapshot');
+    assert.equal((await call(readerPath, { punches: [], readOk: false, connectFailed: true, pendingCount: 0 }, terminal.token)).status, 200);
+    assert.deepEqual(await getHealth(), { online: true, reading: false, connectFailed: true, pendingCount: 0, offsetMs: null, clockWarning: false });
     const payload = { punches: [{ deviceCode: 'QA1', occurredAt: new Date(Date.now() - 5000).toISOString(), verifyMode: 1, inOutRaw: 255 }], readOk: true };
     const first = await call(`/connector/${terminal.id}/punches`, payload, terminal.token); assert.equal(first.status, 200);
+    assert.equal((await getHealth()).pendingCount, null);
     const replay = await call(`/connector/${terminal.id}/punches`, payload, terminal.token); assert.equal(replay.status, 200);
     assert.equal(await prisma.attendancePunch.count({ where: { terminalId: terminal.id } }), 1);
     const backlog = {

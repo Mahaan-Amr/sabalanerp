@@ -2436,7 +2436,7 @@ function historicalDispatchRate(value: string, unit: string) {
 
 /** Dispatch uses the same saved measurement and service rows as contract print. */
 export type DispatchProductPrintRow = Pick<FlatProductRow, 'code' | 'description' | 'category' |
-  'length' | 'width' | 'count' | 'linearMeasurement' | 'squareMeasurement' | 'rate' | 'total'>;
+  'length' | 'width' | 'count' | 'linearMeasurement' | 'squareMeasurement' | 'rate' | 'total'> & { productType?: string };
 
 export function createDispatchProductRows(contractData: unknown, options: {
   currency?: string;
@@ -2456,12 +2456,15 @@ export function createDispatchProductRows(contractData: unknown, options: {
       : buildFlatProductRows([product, ...children], [], currency, 0, undefined,
           { showTotals: false, accountingDetail: true, moneyFractionDigits: 12 });
     return rows.map(({ code, description, category, length, width, count, linearMeasurement, squareMeasurement, rate, total,
-      dispatchHistoricalRate, dispatchHistoricalRateUnit }) => {
+      dispatchHistoricalRate, dispatchHistoricalRateUnit }, index) => {
+      const productType = options.partnerDetails?.productType || product.productTypeCode;
+      if (index === 0 && productType === 'longitudinal' && options.partnerDetails?.width) width = options.partnerDetails.width;
       if (dispatchHistoricalRate !== undefined) rate = dispatchHistoricalRate === null
         ? 'نامشخص' : historicalDispatchRate(dispatchHistoricalRate, dispatchHistoricalRateUnit || '');
       const rateUnit = squareMeasurement ? 'متر مربع' : linearMeasurement ? 'متر طول' : '';
       const displayRate = category === 'برش' && rate && rateUnit && !rate.includes(' / ') ? `${rate} / ${rateUnit}` : rate;
-      return { code, description, category, length, width, count, linearMeasurement, squareMeasurement, rate: displayRate, total };
+      return { code, description, category, length, width, count, linearMeasurement, squareMeasurement, rate: displayRate, total,
+        ...(index === 0 && productType ? { productType } : {}) };
     });
   };
 }

@@ -96,6 +96,8 @@ export type ApprovedPricingSource = {
           | 'AUDITED_GRAPH_DISCOUNT_ELIGIBILITY_RECOVERY';
         migrationAuditCommandId?: string;
         snapshotOriginallyMissing: boolean;
+        loadingRecovery?: readonly Record<string, unknown>[];
+        deliveryGroups?: readonly { productRowIds: string[]; deliveryProductIds: string[]; metres: string }[];
         rowIdentityAssignments?: readonly {
           contractItemId: string;
           productRowId: string;
@@ -103,6 +105,7 @@ export type ApprovedPricingSource = {
           rawProductSnapshotRowId: string | null;
           rule:
             | 'MIGRATED_GRAPH_ORDINAL_PRODUCT_IDENTITY_V1'
+            | 'FROZEN_STABLE_ROW_AND_COMMERCIAL_WITNESS_V1'
             | 'FROZEN_ITEM_AND_PRODUCT_UNIQUE_COMMERCIAL_TUPLE_V1';
         }[];
         monetaryNormalizations?: readonly {

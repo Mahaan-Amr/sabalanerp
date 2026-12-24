@@ -1,3 +1,4 @@
+import { usesCentimetrePolicy } from './contractMetres';
 import { observeInteractiveWrite } from '../middleware/writeRequestObserver';
 import { reconcilePartnerFinancialRealization } from './partnerSales/accounting/commercialRealization';
 import { readPartnerInvoiceSource } from './partnerSales/accounting/invoiceSource';
@@ -1125,6 +1126,7 @@ const buildAccountingQuantityPresentations = async (contract: Prisma.SalesContra
     }
     try {
       const evidence = reconcileOptimizerDerivedLongitudinalQuantity({
+        centimetres: usesCentimetrePolicy(data),
         graphSchemaVersion,
         roundingPolicy,
         producer: quantityPolicyProvenance?.producer ?? null,

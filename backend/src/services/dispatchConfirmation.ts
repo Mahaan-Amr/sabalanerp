@@ -1,3 +1,4 @@
+import { companyManagementAuthority } from './companyManagementAuthority';
 import { authorizeSellerDispatch, closeSellerDispatchDuties, hasOpenSellerDispatchDuty, readSellerDispatchLoading } from './sellerDispatchWork';
 import { assertDispatchCommercialPricingCurrent } from './dispatchCommercialPricing';
 import { readAccountingDispatchContinuity } from './accountingDispatchContinuity';
@@ -603,22 +604,35 @@ export class DispatchConfirmationService {
 
   async beginInternalFallback(input: { sessionId: string; actorId: string }) {
     const session = await this.activeSession(input.sessionId, input.actorId);
-    if (session.method !== `${session.driverSource}_BIOMETRIC` || !session.fallbackEligibleAt) throw new DispatchConfirmationConflictError('A qualifying biometric failure is required.');
-    const subject = await this.sessionSubject(session);
-    const enrollment = await this.prisma.driverBiometricEnrollment.findFirst({ where: { ...subject.where, status: 'ACTIVE' }, select: { id: true } });
-    if (!enrollment) throw new DispatchConfirmationConflictError('The protected enrollment is unavailable.');
+    if (session.method !== `${session.driverSource}_BIOMETRIC`) throw new DispatchConfirmationConflictError('A qualifying biometric failure is required.');
+    if (session.accountingActorId !== input.actorId)
+      throw new DispatchConfirmationConflictError('از همان حساب کاربری حسابداری که نوبت را آغاز کرده ادامه دهید.');
     const method = session.driverSource === GuardDriverSource.INTERNAL ? 'INTERNAL_FALLBACK' : 'EXTERNAL_FALLBACK';
     await this.prisma.$transaction(async (tx) => {
       await assertCanonicalDispatchCommandAllowed(tx);
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`DISPATCH_CONFIRMATION:${session.id}`}))`;
       const at = this.now();
+      const current = await tx.dispatchConfirmationSession.findUniqueOrThrow({
+        where: { id: session.id }, select: { fallbackEligibleAt: true, fallbackFailure: true },
+      });
+      let authority: 'ADMIN' | 'COMPANY_MANAGER' | null = null;
+      if (!current.fallbackEligibleAt) {
+        const actor = await tx.user.findFirst({
+          where: { id: input.actorId, isActive: true, erasedAt: null }, select: { id: true, role: true },
+        });
+        authority = actor && await companyManagementAuthority(tx, actor, at);
+        if (!authority) throw new DispatchConfirmationConflictError('A qualifying biometric failure is required.');
+      }
+      const subject = await this.sessionSubject(session, tx);
+      const enrollment = await tx.driverBiometricEnrollment.findFirst({ where: { ...subject.where, status: 'ACTIVE' }, select: { id: true } });
+      if (!enrollment) throw new DispatchConfirmationConflictError('The protected enrollment is unavailable.');
       const changed = await tx.dispatchConfirmationSession.updateMany({
-        where: { id: session.id, status: 'ACTIVE', method: session.method, expiresAt: { gt: at } },
+        where: { id: session.id, accountingActorId: input.actorId, status: 'ACTIVE', method: session.method, expiresAt: { gt: at } },
         data: { method },
       });
       if (!changed.count) throw new DispatchConfirmationConflictError('The confirmation session is not active.');
       await appendAudit(tx, { aggregateType: 'DISPATCH_CONFIRMATION_SESSION', aggregateId: session.id, eventType: 'FALLBACK_STARTED',
-        payload: { failure: session.fallbackFailure }, actorId: input.actorId, at });
+        payload: { failure: current.fallbackFailure, ...(authority ? { authority } : {}) }, actorId: input.actorId, at });
     });
     await this.createOtp(session);
     return { sessionId: session.id, method };

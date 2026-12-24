@@ -250,8 +250,28 @@
   box-shadow: inset 0 1px 0 var(--sds-glass-rim), var(--sds-shadow-raised);
 }
 
-[data-erp-dropdown-material="glass"] [role="option"] {
+/* Let the list scroll inside the available space, keeping search visible. */
+.enhanced-dropdown-portal[role="listbox"][data-erp-dropdown-material="glass"]:is(:not([popover]), :popover-open) {
+  display: flex;
+  flex-direction: column;
+}
+
+.enhanced-dropdown-portal[data-erp-dropdown-material="glass"] .sds-dropdown-search {
+  flex: none;
+}
+
+/* Dialog buttons inherit a glass capsule. Options share the menu surface. */
+.enhanced-dropdown-portal[data-erp-dropdown-material="glass"] .sds-action[role="option"] {
   min-block-size: var(--sds-control-height);
+  border-radius: var(--sds-radius-control);
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+  overflow: hidden;
+}
+
+.enhanced-dropdown-portal[data-erp-dropdown-material="glass"] .sds-action[role="option"]:enabled:is(:hover, [data-highlighted], [aria-selected="true"]) {
+  background: var(--sds-accent-soft);
 }
 
 /* Keep action targets at least 44px throughout the glass menu's entrance. */
@@ -1859,14 +1879,17 @@
 /* Transformed glass layers must never expand a horizontally scrollable RTL rail. */
 .sds-glass-choice-layer {
   position: absolute;
-  inset: 0;
+  inset-block: 0;
+  inset-inline-start: 0;
+  inline-size: var(--lens-rail-width, 100%);
   overflow: clip;
   border-radius: inherit;
   pointer-events: none;
   z-index: 0;
 }
 
-.sds-glass-choice-front { z-index: 2; }
+.sds-glass-choice-front { z-index: 2; visibility: hidden; }
+.sds-glass-choice[data-lens-ready] > .sds-glass-choice-front { visibility: visible; }
 
 .sds-glass-choice-lens {
   position: absolute;
@@ -1878,7 +1901,7 @@
   transform: translate3d(var(--lens-left, 0px), var(--lens-top, 0px), 0);
   border-radius: 999px;
   pointer-events: none;
-  background: var(--sds-glass-action-light), var(--sds-glass-lens-fill);
+  background: var(--sds-glass-action-light), color-mix(in srgb, var(--sds-glass-lens-fill) 76%, transparent);
   box-shadow: var(--sds-glass-lens-shadow);
   transition: transform 340ms var(--sds-glass-ease), width 340ms var(--sds-glass-ease),
     height 340ms var(--sds-glass-ease), scale 180ms var(--sds-glass-ease);
@@ -1960,11 +1983,18 @@
     height 340ms var(--sds-glass-ease), opacity 120ms var(--sds-glass-ease), scale 180ms var(--sds-glass-ease);
   border-radius: 999px;
   pointer-events: none;
-  opacity: 0;
-  background: linear-gradient(90deg, var(--sds-glass-sheen), transparent 12px, transparent calc(100% - 12px), var(--sds-glass-sheen));
-  -webkit-backdrop-filter: var(--erp-dropdown-refraction, blur(1px));
-  backdrop-filter: var(--erp-dropdown-refraction, blur(1px));
-  mask: linear-gradient(90deg, black, transparent 10px, transparent calc(100% - 10px), black);
+  /* A continuous bevel also works in WebKit without SVG backdrop displacement. */
+  opacity: 0.72;
+  box-sizing: border-box;
+  padding: min(6px, calc(var(--lens-height, 0px) / 6));
+  background: linear-gradient(155deg, var(--sds-glass-sheen), transparent 40% 62%, var(--sds-glass-rim));
+  box-shadow: inset 0 0 0 1px var(--sds-glass-rim), inset 0 1px 2px var(--sds-glass-sheen);
+  -webkit-backdrop-filter: saturate(1.55) contrast(1.18) blur(1.2px);
+  backdrop-filter: var(--erp-dropdown-refraction, saturate(1.55) contrast(1.18) blur(1.2px));
+  -webkit-mask: linear-gradient(black 0 0) content-box, linear-gradient(black 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(black 0 0) content-box, linear-gradient(black 0 0);
+  mask-composite: exclude;
 }
 
 .sds-glass-choice[data-lens-ready]:is([data-dragging], [data-sliding]) > .sds-glass-choice-layer > .sds-glass-choice-optics {
@@ -2008,6 +2038,7 @@
 
 @media (prefers-reduced-transparency: reduce) {
   [data-erp-material="glass"] { --sds-glass-switch-travel: var(--sds-glass-lens-fill); }
+  .sds-glass-choice-lens { background: var(--sds-glass-lens-fill); }
 }
 
 [data-erp-material="glass"].stair-v2-modal :is(.stair-v2-type-selector, .stair-v2-body) {

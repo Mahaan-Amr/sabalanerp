@@ -1,0 +1,5 @@
+# Allow authorized Direct Hire during User creation
+
+This partially amends [ADR-0027](0027-require-hire-conversion-for-routine-personnel-creation.md). Hire Conversion remains the ordinary path from a Candidate Recruitment Case. A manager creating an account for a new worker can explicitly choose simultaneous Personnel creation and Direct Hire without a Candidate Recruitment Case or interviews. The manager must have the same authority as for Exceptional Personnel Registration with account linking, including User Administration and system role checks.
+
+The HR writer creates Personnel, the initial Employment Relationship and the Primary Assignment in the same transaction as the linked User and permissions. Identity checks, duplicate review, effective dates, position capacity and supervision still apply. The system records DIRECT_HIRE_REGISTERED with the actor, timestamp, relationship and assignment context. This path produces no recruitment approvals or interview evidence. Exceptional Personnel Registration still requires its source and reason. Ordinary account creation defaults to no Personnel link.

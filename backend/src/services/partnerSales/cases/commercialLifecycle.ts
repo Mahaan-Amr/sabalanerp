@@ -284,9 +284,12 @@ async function readPartnerCommercialDetailsInternal(tx: Tx, caseId: string,
   }
   const validPricing = root.pricingState === 'READY_TO_FINALIZE' && (final || await currentPricingEvidenceIsValid(tx,
     { caseId, revision: root.headRevision, integrityHash: root.integrityHash }, accountingSnapshot ? 'SHARE' : 'UPDATE'));
+  // Accepted pricing can precede completion. Only a recorded commitment and
+  // signed commercial revision can be presented as final or block further editing.
+  const statusPricing = validPricing && (!salesApproved || !customerAccepted || (final && root.state === 'COMMITTED'));
   const expired = contract.status === 'EXPIRED' || partnerDeadlinePassed(contract);
   if (navigationOnly) return { actorId: root.profile.userId,
-    editingStatus: partnerCommercialEditStatus({ salesApproved, customerAccepted, pricingAccepted: validPricing,
+    editingStatus: partnerCommercialEditStatus({ salesApproved, customerAccepted, pricingAccepted: statusPricing,
       edited: contract.commercialRevision > 1, expired, cancelled: ['CANCELLED', 'VOIDED'].includes(root.state) }),
     expiresAt: contract.commercialExpiresAt?.toISOString() ?? null,
     firstFinancialRecordAt: contract.firstFinancialRecordAt?.toISOString() ?? null };
@@ -294,7 +297,7 @@ async function readPartnerCommercialDetailsInternal(tx: Tx, caseId: string,
   const inquiry = validPricing ? 'ACCEPTED' : response === 'EXPIRED' || response === 'REJECTED'
     || root.pricingState === 'INCOMPLETE' || root.pricingState === 'EXPIRED' ? 'CORRECTION_REQUIRED' : priceRejection ? 'REJECTED' : 'WAITING';
   const commercial: PartnerCommercialState = { version: 1, revision: contract.commercialRevision,
-    status: partnerCommercialStatus({ salesApproved, customerAccepted, pricingAccepted: validPricing,
+    status: partnerCommercialStatus({ salesApproved, customerAccepted, pricingAccepted: statusPricing,
       pricingReceived: presentation?.complete ?? response === 'READY', inquiryWaiting: presentation?.resubmittedWaiting,
       edited: contract.commercialRevision > 1,
       expired,

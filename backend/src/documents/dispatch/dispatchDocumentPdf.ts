@@ -1,5 +1,5 @@
 import {
-  printSection, shipmentHeader, shipmentHtml, shipmentItemTable, shipmentParties,
+  formatIssueTime, printSection, shipmentHeader, shipmentHtml, shipmentItemTable, shipmentParties,
   loadedProductMeasurements, shipmentSignature, shipmentTable, shipmentTerms, shipmentUnitLabel,
   type BuyerDeliveryPrintStatus,
 } from './dispatchPrintLayout';
@@ -200,7 +200,8 @@ const renderHeader = (input: DispatchDocumentRenderData, assets: DispatchDocumen
   <header class="document-header">
     ${input.kind !== 'WAYBILL' ? `<img class="brand-logo" src="${escapeHtml(assets.logoDataUri)}" alt="نشان رسمی سبلان" />` : ''}
     <div class="title-block"><div class="brand-name">صنایع سنگ سبلان</div><h1>${title}</h1></div>
-    <dl class="document-identity"><div><dt>شماره محموله</dt><dd>${escapeHtml(number)}</dd></div><div><dt>تاریخ صدور</dt><dd>${escapeHtml(formatIssuedAt(input.issuedAt))}</dd></div></dl>
+    <dl class="document-identity"><div><dt>شماره محموله</dt><dd>${escapeHtml(number)}</dd></div><div><dt>تاریخ صدور</dt><dd>${escapeHtml(formatIssuedAt(input.issuedAt))}</dd></div>
+      ${input.kind === 'WAYBILL' ? `<div><dt>ساعت صدور</dt><dd>${formatIssueTime(input.issuedAt)}</dd></div>` : ''}</dl>
   </header>
   <section class="shipment-identity">
     <div><span>مشتری</span><strong>${escapeHtml(input.customerName)}</strong></div>
@@ -303,7 +304,7 @@ function renderShipmentWaybill(input: Extract<DispatchDocumentRenderData, { kind
     ? group(`پرونده ${input.payload.caseNumber} · ${input.payload.deliveryReference}`, input.payload.lines)
     : input.payload.contracts.flatMap(contract => group(`قرارداد ${contract.contractNumber}`, contract.lines, contract.contractId));
   return shipmentHtml(title, shipmentHeader({ title, number: input.waybillNumber, numberLabel: 'شماره بارنامه',
-    loadingNumber: print.loadingNumber, date: formatIssuedAt(input.issuedAt), logo: assets.logoDataUri,
+    loadingNumber: print.loadingNumber, date: formatIssuedAt(input.issuedAt), issuedAt: input.issuedAt, logo: assets.logoDataUri,
     buyerDelivery: input.buyerDelivery })
     + (input.voided ? printSection('وضعیت بارنامه', '<p>باطل‌شده</p>') : '')
     + (input.reconstructionLabel === 'LEGACY_RECONSTRUCTED' ? printSection('نسخه بازسازی‌شده', '') : '')

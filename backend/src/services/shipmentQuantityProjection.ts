@@ -1,3 +1,4 @@
+import closures from './shipmentRemainderClosures.json';
 import { parseExactQuantityAtoms, formatExactQuantityAtoms } from './exactQuantity';
 
 export type ShipmentProjectionHealth =
@@ -75,6 +76,7 @@ export interface ShipmentProjectionRow {
   readonly cutoff: string;
   readonly lastVerifiedAt: string | null;
   readonly sourceEvidenceIds: readonly string[];
+  readonly remainderClosure?: { readonly id: string; readonly metres: string; readonly reason: string };
 }
 
 export interface ShipmentQuantityProjection {
@@ -168,6 +170,31 @@ export const projectPartnerShipmentQuantities = (
   item => ({ sourceKind: item.sourceKind, caseId: item.caseId, internalRecordId: item.internalRecordId,
     lineageId: item.lineageId, productRowId: item.productRowId, unit: item.unit }),
   item => [item.sourceKind, item.caseId, item.internalRecordId, item.lineageId, item.productRowId, item.unit].join('\u001f'), options);
+
+// A release can carry an explicit, evidence-bound decision to close a historical
+// balance. Never infer a waiver from its size. Any release, return, correction,
+// new price or allocation invalidates the match. The final gate exit is allowed.
+function matchingRemainderClosure<T extends PhysicalRowIdentity>(
+  events: readonly QuantityEvidenceFor<T>[], remaining: bigint, cutoff: string,
+) {
+  if (remaining <= 0n || remaining >= parseExactQuantityAtoms('0.01') || events[0].unit !== 'meter'
+      || !('contractItemId' in events[0])) return;
+  const price = events.filter(event => event.kind === 'CONTRACTED_SET');
+  const allocations = events.filter(event => event.kind === 'ALLOCATION_FINALIZED');
+  const exits = events.filter(event => event.kind === 'PHYSICAL_EXIT');
+  if (price.length !== 1 || price[0].sourceType !== 'APPROVED_PRICING_QUANTITY'
+      || events.length !== 1 + allocations.length + exits.length
+      || allocations.some(row => row.sourceType !== 'LOGISTICS_ALLOCATION_REVISION')
+      || exits.some(exit => exit.sourceType !== 'GUARD_PHYSICAL_EXIT' || !allocations.some(row =>
+        row.sourceId === exit.metadata?.allocationLineId && row.quantity === exit.quantity))
+      || new Set(exits.map(exit => exit.metadata?.allocationLineId)).size !== exits.length) return;
+  const decision = closures.find(entry => entry.effectiveAt <= cutoff && entry.pricingRowId === price[0].sourceId
+    && parseExactQuantityAtoms(entry.metres) === remaining
+    && entry.allocationHashes.length === allocations.length
+    && entry.allocationHashes.every(hash => allocations.some(row => row.integrityHash === hash))
+    && exits.some(exit => exit.integrityHash === entry.firstExitHash));
+  if (decision) return { id: decision.id, metres: decision.metres, reason: decision.reason };
+}
 
 function projectPhysicalQuantities<T extends PhysicalRowIdentity>(
   allEvidence: readonly QuantityEvidenceFor<T>[], identityFor: (item: T) => T,
@@ -319,11 +346,13 @@ function projectPhysicalQuantities<T extends PhysicalRowIdentity>(
 
     const finalHealth = health as ShipmentProjectionHealth;
     const verified = lastVerified.get(key);
+    const available = contracted === null ? 0n : contracted - reserved - dispatched;
+    const closure = finalHealth === 'CURRENT' ? matchingRemainderClosure(events, available, cutoff) : undefined;
     const computed = contracted === null ? null : {
       contracted: formatShipmentQuantity(contracted),
       finalizedReserved: formatShipmentQuantity(reserved),
       physicallyDispatched: formatShipmentQuantity(dispatched),
-      availableToLoad: formatShipmentQuantity(contracted - reserved - dispatched),
+      availableToLoad: formatShipmentQuantity(closure ? 0n : available),
       ...(excessRetired > 0n ? {
         approvedGrossContracted: formatShipmentQuantity(contracted + excessRetired),
         excessRetired: formatShipmentQuantity(excessRetired),
@@ -340,7 +369,8 @@ function projectPhysicalQuantities<T extends PhysicalRowIdentity>(
       canAuthorizeLoading: finalHealth === 'CURRENT' && quantities !== null && parseShipmentQuantityToScaledInteger(quantities.availableToLoad) >= 0n,
       cutoff,
       lastVerifiedAt: finalHealth !== 'CURRENT' && verified ? verified.verifiedAt : finalHealth === 'CURRENT' ? cutoff : null,
-      sourceEvidenceIds: events.map((item) => item.id),
+      ...(closure ? { remainderClosure: closure } : {}),
+      sourceEvidenceIds: events.map((item) => item.id).concat(closure ? [`remainder-closure:${closure.id}`] : []),
     };
   }).sort((left, right) => rowKey(left).localeCompare(rowKey(right)));
 

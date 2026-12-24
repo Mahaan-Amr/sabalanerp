@@ -179,6 +179,9 @@ For a new decision use the next unused four-digit number above the current maxim
 - [0155 · شمارش بارگیری یکتا در تحلیل دوره‌ای فروشندگان](0155-count-unique-seller-loadings-within-each-report-window.md)
 - [0156 · Separate same-release recovery from deployment](0156-separate-same-release-recovery-from-deployment.md)
 - [0157 · Make direct development and release the default](0157-make-direct-development-and-release-the-default.md)
+- [0159 · Allow authorized Direct Hire during User creation](0159-allow-authorized-direct-hire-with-account-creation.md)
+- [0160 · Preserve completed Partner preparation when accepting prices](0160-preserve-partner-preparation-on-price-acceptance.md)
+- [0161 · Allow company management to start driver OTP directly](0161-allow-company-management-driver-otp.md)
 
 ## Historical decisions
 

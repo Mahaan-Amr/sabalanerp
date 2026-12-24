@@ -13467,7 +13467,10 @@ model CrmCustomerRetainedHistory {
 
 // Machine credentials identify only this terminal, never a human Guard session.
 model AttendanceTerminal {
-  lastReadAt DateTime?
+  lastReadAt             DateTime?
+  readerPendingCount     Int?
+  readerClockOffsetMs    Float?
+  readerClockMeasuredAt  DateTime?
   id             String                      @id @default(cuid())
   name           String
   tokenHash      String

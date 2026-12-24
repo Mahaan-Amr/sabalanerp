@@ -157,7 +157,18 @@ test('three physical slots rotate repeatedly after native expiry while preservin
   let now = originalNow();
   Date.now = () => now;
   try {
-    await exerciseCutover(async (_,res) => {res.end('backend');}, async (request,_,blueId,greenId,{
+    const punches='/api/attendance-device/connector/terminal_1/punches';
+    const credentials={authorization:'Bearer '+'a'.repeat(64)};
+    const heartbeat=JSON.stringify({punches:[],readOk:false,pendingCount:0});
+    const batch=JSON.stringify({punches:[{deviceCode:'QA',occurredAt:'2026-12-23T06:00:00Z',verifyMode:1,inOutRaw:255}],readOk:true,pendingCount:1});
+    await exerciseCutover(async (req,res) => {
+      if(req.url===punches) {
+        assert.equal(req.headers.authorization,credentials.authorization);
+        const chunks=[]; for await(const chunk of req) chunks.push(chunk);
+        return res.end(JSON.stringify([req.headers['x-deployment-id'],Buffer.concat(chunks).toString()]));
+      }
+      res.end('backend');
+    }, async (request,_,blueId,greenId,{
       store,reader,edge,backend,blue:blueActor,green:greenActor,slot,first,second,journals,directory,temp,
     }) => {
       const blue = blueActor.build, green = greenActor.build;
@@ -211,6 +222,22 @@ test('three physical slots rotate repeatedly after native expiry while preservin
       assert.equal(await request('/',blueId),'blue');
       assert.equal(await request('/',undefined,undefined,200,{rsc:'1'}),'blue');
       now += BROWSER_SUPPORT_MS + 61000;
+      const checkReader=async current=>{
+        assert.equal(await request('/api/health'),'backend');
+        for (const payload of [heartbeat,batch]) {
+          assert.deepEqual(JSON.parse(await request(punches,undefined,payload,200,credentials)),[current,payload]);
+        }
+      };
+      await checkReader(staging.id);
+      await request('/api/health',blueId,undefined,409);
+      await request(punches,undefined,'{}',409,{authorization:'Bearer malformed'});
+      await request(punches,blueId,'{}',409,credentials);
+      await request(punches,undefined,'{}',409);
+      await request(punches,undefined,undefined,409,credentials);
+      await request('/api/health',undefined,'{}',409,credentials);
+      for(const target of [punches+'?extra=1',punches+'/','/api/attendance-device/terminals']) {
+        await request(target,undefined,'{}',409,credentials);
+      }
       const eligible = erpFrontendRotationPlan(await reader.readPublication());
       assert.equal(eligible.service,'frontend');
       assert.equal(eligible.retire.id,blueId);
@@ -225,6 +252,7 @@ test('three physical slots rotate repeatedly after native expiry while preservin
       await assert.rejects(retire([blueId],third),error=>error.code==='COMMON_EDGE_BUILD_PENDING'&&error.counts.api===1);
       await journals.api.complete(intent,'UPSTREAM_ENDED');
       const withoutBlue = await retire([blueId],third);
+      await checkReader(staging.id);
       assert.equal(await request('/'),'staging');
       assert.equal(await request('/api/ready'),'backend');
       assert.equal(JSON.parse(await request('/api/ready',undefined,'draft',409)).error,'API_LEGACY_MANUAL_SAVE_REQUIRED');
@@ -252,10 +280,12 @@ test('three physical slots rotate repeatedly after native expiry while preservin
       await assert.rejects(store.promoteErpFrontend({...blueNext,slotId:blue.slotId},backend,withoutBlue.publicationSha256),/SLOT_ID_REUSED/);
       const rollback = await store.rollbackErpFrontend(withoutBlue.publicationSha256);
       assert.equal(await request('/'),'green');
+      await checkReader(green.id);
       const fourth = await store.promoteErpFrontend(blueNext,backend,rollback.publicationSha256);
       assert.equal(await request('/'),'blue_next');
       assert.equal(await request('/',staging.id),'staging');
       now += BROWSER_SUPPORT_MS + 61000;
+      await checkReader(blueNext.id);
       const withoutStaging = await retire([staging.id],fourth);
       assert.equal(JSON.parse(await request('/api/write',staging.id,'draft',409)).error,'API_BUILD_REFRESH_REQUIRED');
       await stagingActor.close();
@@ -264,6 +294,7 @@ test('three physical slots rotate repeatedly after native expiry while preservin
       const withoutGreen = await retire([green.id],fifth);
       await greenActor.close();
       assert.equal(await request('/'),'staging_next');
+      await checkReader(stagingNext.id);
       assert.deepEqual((await snapshot()).qualified.eligible.map(task=>task.release.pin).sort(),[greenPack.pin,stagingPack.pin].sort());
       extraHolds = [green.image];
       containers = [{Image:staging.image,Config:{Labels:{'com.docker.compose.project':'foreign'}}}];

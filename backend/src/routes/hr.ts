@@ -1,3 +1,7 @@
+import {
+  createInitialPerformanceResponsibility, DuplicatePersonnelError, nullableText, overlaps, parseDate,
+  performanceAllocation, positionInclude, registerPersonnel, textValue, validateAssignment,
+} from '../services/hrPersonnelRegistration';
 import { reportWriteRequestFailure } from '../middleware/writeRequestObserver';
 import { saveRestPolicy, assignRestPolicy } from '../services/attendanceRestPolicy';
 import { correctPersonnelIdentity, identityUserSelect, personnelIdentityVersion, PersonnelIdentityError } from '../services/hrPersonnelIdentity';
@@ -105,7 +109,6 @@ router.use((req: WorkspaceRequest, res, next) => {
 const viewAccess: express.RequestHandler = (_req, _res, next) => next();
 const editAccess: express.RequestHandler = (_req, _res, next) => next();
 const adminAccess: express.RequestHandler = (_req, _res, next) => next();
-const EXCEPTIONAL_PERSONNEL_SOURCES = new Set(['DATA_MIGRATION', 'HISTORICAL_CORRECTION', 'ORGANIZATIONAL_TRANSFER']);
 
 const requireHrActionPermission = (actionPermissionCode: string) => async (
   req: WorkspaceRequest,
@@ -158,8 +161,6 @@ const requireSystemAdmin = (req: WorkspaceRequest, res: Response, next: express.
   next();
 };
 
-const textValue = (value: unknown) => String(value ?? '').trim();
-const nullableText = (value: unknown) => textValue(value) || null;
 const jsonValue = (value: unknown) => JSON.parse(JSON.stringify(value)) as Prisma.InputJsonValue;
 const jsonContainsExactValue = (value: unknown, expected: string): boolean => {
   if (value === expected) return true;
@@ -172,18 +173,7 @@ const foundationHistoryDelta = (value: unknown) => {
   const allowed = ['isActive', 'type', 'parentId', 'jobId', 'organizationalUnitId', 'workplaceId', 'costCenterId', 'supervisorPositionId'];
   return Object.fromEntries(Object.entries(value).filter(([key]) => allowed.includes(key)));
 };
-const parseDate = (value: unknown, label: string) => {
-  const parsed = new Date(String(value || ''));
-  if (Number.isNaN(parsed.getTime())) throw new Error(`${label} معتبر نیست.`);
-  return parsed;
-};
 const optionalDate = (value: unknown, label: string) => value ? parseDate(value, label) : null;
-const isValidIranianNationalCode = (value: string) => {
-  if (!/^\d{10}$/.test(value) || /^(\d)\1{9}$/.test(value)) return false;
-  const check = Number(value[9]);
-  const remainder = value.slice(0, 9).split('').reduce((sum, digit, index) => sum + Number(digit) * (10 - index), 0) % 11;
-  return check === (remainder < 2 ? remainder : 11 - remainder);
-};
 const actorId = (req: WorkspaceRequest) => req.user!.id;
 const badRequest = (res: Response, error: unknown) => res.status(400).json({ success: false, error: error instanceof Error ? error.message : 'اطلاعات واردشده معتبر نیست.' });
 const handleError = (res: Response, error: unknown, context: string) => {
@@ -201,22 +191,6 @@ const handleError = (res: Response, error: unknown, context: string) => {
   }
   return badRequest(res, error);
 };
-
-const overlaps = (from: Date, to: Date | null) => ({
-  effectiveFrom: { lte: to || new Date('9999-12-31T23:59:59.999Z') },
-  OR: [{ effectiveTo: null }, { effectiveTo: { gte: from } }]
-});
-
-const positionInclude = {
-  job: true,
-  organizationalUnit: true,
-  workplace: true,
-  costCenter: true,
-  supervisorPosition: { select: { id: true, code: true, title: true } },
-  capacityChanges: { orderBy: { effectiveAt: 'asc' as const } },
-  recruitmentRequests: { orderBy: { effectiveFrom: 'asc' as const } },
-  _count: { select: { subordinatePositions: true } }
-} as const;
 
 const assignmentInclude = {
   position: { include: positionInclude },
@@ -237,35 +211,6 @@ const assignmentInclude = {
     } } },
   },
 } as const;
-
-const performanceAllocation = (value: unknown) => {
-  const normalized = normalizeApplicantDigits(String(value ?? '')).trim();
-  if (!/^\d+(?:\.\d{1,2})?$/.test(normalized)) throw new Error('درصد تخصیص عملکرد باید با حداکثر دو رقم اعشار وارد شود.');
-  const allocation = new Prisma.Decimal(normalized);
-  if (allocation.lte(0) || allocation.gt(100)) throw new Error('درصد تخصیص عملکرد باید بیشتر از صفر و حداکثر صد باشد.');
-  return allocation;
-};
-
-const createInitialPerformanceResponsibility = async (client: Prisma.TransactionClient, input: {
-  assignmentId: string;
-  supervisorAssignmentId: string | null;
-  effectiveFrom: Date;
-  effectiveTo: Date | null;
-  allocationPercent: Prisma.Decimal;
-  reason: string;
-  actorUserId: string;
-}) => {
-  if (!input.supervisorAssignmentId) return null;
-  return client.hrAssignmentPerformanceResponsibility.create({ data: {
-    employmentAssignmentId: input.assignmentId,
-    supervisorAssignmentId: input.supervisorAssignmentId,
-    effectiveFrom: input.effectiveFrom,
-    effectiveTo: input.effectiveTo,
-    allocationPercent: input.allocationPercent,
-    reason: input.reason,
-    createdBy: input.actorUserId,
-  } });
-};
 
 const personnelInclude = {
   user: { select: { id: true, username: true, email: true, isActive: true } },
@@ -295,8 +240,11 @@ const personnelListInclude = {
       hiringApplication: { select: { id: true, stage: true, outcome: true, convertedAt: true, activatedAt: true } }
     }
   },
-  hrPersonnelAudits: { orderBy: { createdAt: 'desc' as const }, take: 1 }
-} as const;
+  hrPersonnelAudits: {
+    where: { eventType: { in: ['EXCEPTIONAL_PERSONNEL_REGISTERED', 'DIRECT_HIRE_REGISTERED'] } },
+    orderBy: { createdAt: 'desc' as const }, take: 1,
+  }
+} satisfies Prisma.PersonnelInclude;
 
 const assertActiveReference = async (client: any, model: 'hrOrganizationalUnit' | 'hrWorkplace' | 'hrCostCenter' | 'hrJob', id: string | null, label: string, at = new Date()) => {
   if (!id) return;
@@ -328,119 +276,6 @@ const assertNoPositionCycle = async (client: any, positionId: string, supervisor
     const versions = parent ? await client.hrFoundationLifecycleVersion.findMany({ where: { entityType: 'POSITION', entityId: parent.id }, select: { effectiveFrom: true, afterJson: true, version: true } }) : [];
     cursor = parent ? projectEffectiveFoundation(parent, versions, at).supervisorPositionId || null : null;
   }
-};
-
-const validateAssignment = async (client: any, input: {
-  relationshipId: string;
-  positionId: string;
-  type: 'PRIMARY' | 'SECONDARY' | 'ACTING';
-  effectiveFrom: Date;
-  effectiveTo: Date | null;
-  responsibleSupervisorAssignmentId?: string | null;
-  excludeAssignmentId?: string;
-}) => {
-  if (input.effectiveTo && input.effectiveTo < input.effectiveFrom) throw new Error('پایان تخصیص نمی‌تواند پیش از شروع آن باشد.');
-  const relationship = await client.hrEmploymentRelationship.findUnique({ where: { id: input.relationshipId }, include: { hiringApplication: { select: { convertedAt: true } } } });
-  if (!relationship) throw new Error('رابطه استخدامی پیدا نشد.');
-  if (input.effectiveFrom < relationship.effectiveFrom || (relationship.effectiveTo && (!input.effectiveTo || input.effectiveTo > relationship.effectiveTo))) {
-    throw new Error('بازه تخصیص باید کاملاً داخل بازه رابطه استخدامی باشد.');
-  }
-  const position = await client.hrPosition.findUnique({ where: { id: input.positionId }, include: positionInclude });
-  const positionLifecycle = position ? await client.hrFoundationLifecycleVersion.findMany({
-    where: { entityType: 'POSITION', entityId: input.positionId },
-    select: { status: true, effectiveFrom: true, version: true, afterJson: true },
-  }) : [];
-  if (!position || !resolveFoundationStatus({ baseActive: position.isActive, at: input.effectiveFrom, versions: positionLifecycle })) throw new Error('جایگاه پیدا نشد یا غیرفعال است.');
-  const lifecycleCheckpoints = [input.effectiveFrom, ...positionLifecycle
-    .map((version: { effectiveFrom: Date }) => version.effectiveFrom)
-    .filter((effectiveFrom: Date) => effectiveFrom >= input.effectiveFrom && (!input.effectiveTo || effectiveFrom <= input.effectiveTo))];
-  if (lifecycleCheckpoints.some((checkpoint) => !resolveFoundationStatus({ baseActive: position.isActive, at: checkpoint, versions: positionLifecycle }))) {
-    throw new Error('بازه تخصیص با دوره غیرفعال جایگاه هم‌پوشانی دارد.');
-  }
-
-  if (input.type === 'PRIMARY') {
-    const primaryOverlap = await client.hrEmploymentAssignment.findFirst({
-      where: {
-        employmentRelationshipId: input.relationshipId,
-        type: 'PRIMARY',
-        ...(input.excludeAssignmentId ? { id: { not: input.excludeAssignmentId } } : {}),
-        ...overlaps(input.effectiveFrom, input.effectiveTo)
-      }
-    });
-    if (primaryOverlap) throw new Error('در هر لحظه فقط یک تخصیص اصلی برای فرد مجاز است.');
-  }
-
-  if (input.type !== 'ACTING') {
-    const occupiedAssignments = await client.hrEmploymentAssignment.findMany({
-      where: {
-        positionId: input.positionId,
-        type: { in: ['PRIMARY', 'SECONDARY'] },
-        ...(input.excludeAssignmentId ? { id: { not: input.excludeAssignmentId } } : {}),
-        employmentRelationship: { status: { in: ['PLANNED', 'ACTIVE', 'SUSPENDED'] } },
-        ...overlaps(input.effectiveFrom, input.effectiveTo)
-      },
-      select: {
-        id: true, type: true, effectiveFrom: true, effectiveTo: true,
-        employmentRelationship: { select: { status: true, hiringApplication: { select: { convertedAt: true } } } },
-      },
-    });
-    const commitments: CapacityAssignment[] = occupiedAssignments
-      .filter((assignment: any) => !input.effectiveTo || assignment.effectiveFrom <= input.effectiveTo)
-      .map((assignment: any) => ({
-        id: assignment.id,
-        type: assignment.type,
-        relationshipStatus: assignment.employmentRelationship.status,
-        effectiveFrom: assignment.effectiveFrom,
-        effectiveTo: assignment.effectiveTo,
-        hireConvertedAt: assignment.employmentRelationship.hiringApplication?.convertedAt ?? null,
-      }));
-    const candidate: CapacityAssignment = {
-      id: input.excludeAssignmentId || 'candidate',
-      type: input.type,
-      relationshipStatus: relationship.status,
-      effectiveFrom: input.effectiveFrom,
-      effectiveTo: input.effectiveTo,
-      hireConvertedAt: relationship.hiringApplication?.convertedAt ?? null,
-    };
-    const withinRequestedRange = (value: Date) => value >= input.effectiveFrom && (!input.effectiveTo || value <= input.effectiveTo);
-    const checkpoints = [
-      input.effectiveFrom,
-      ...commitments.map((assignment) => assignment.effectiveFrom).filter(withinRequestedRange),
-      ...position.capacityChanges.map((change: { effectiveAt: Date }) => change.effectiveAt).filter(withinRequestedRange),
-    ];
-    const violatesCapacity = checkpoints.some((checkpoint) => {
-      const breakdown = reconcilePositionCapacity({ capacity: capacityAt(position.capacity, position.capacityChanges, checkpoint), active: true, at: checkpoint, assignments: [...commitments, candidate] });
-      return breakdown.inUse + breakdown.reservedForStart > breakdown.capacity;
-    });
-    if (violatesCapacity) throw new Error('ظرفیت این جایگاه در بازه انتخاب‌شده تکمیل است.');
-  }
-
-  let supervisorAssignmentId = input.responsibleSupervisorAssignmentId || null;
-  if (position.supervisorPositionId) {
-    const candidates = await client.hrEmploymentAssignment.findMany({
-      where: {
-        positionId: position.supervisorPositionId,
-        effectiveFrom: { lte: input.effectiveFrom },
-        OR: input.effectiveTo
-          ? [{ effectiveTo: null }, { effectiveTo: { gte: input.effectiveTo } }]
-          : [{ effectiveTo: null }],
-        employmentRelationship: {
-          status: { in: ['PLANNED', 'ACTIVE', 'SUSPENDED', 'ENDED'] },
-          effectiveFrom: { lte: input.effectiveFrom },
-          OR: input.effectiveTo ? [{ effectiveTo: null }, { effectiveTo: { gte: input.effectiveTo } }] : [{ effectiveTo: null }],
-        }
-      },
-      select: { id: true }
-    });
-    if (candidates.length === 1 && !supervisorAssignmentId) supervisorAssignmentId = candidates[0].id;
-    if (candidates.length > 1 && !supervisorAssignmentId) supervisorAssignmentId = null;
-    if (supervisorAssignmentId && !candidates.some((candidate: { id: string }) => candidate.id === supervisorAssignmentId)) {
-      throw new Error('سرپرست انتخاب‌شده در جایگاه سرپرستی و کل بازه مسئولیت فعال نیست.');
-    }
-  } else if (supervisorAssignmentId) {
-    throw new Error('برای جایگاه بدون خط گزارش‌دهی نمی‌توان سرپرست مسئول انتخاب کرد.');
-  }
-  return { position, supervisorAssignmentId };
 };
 
 const foundationData = async (now = new Date()) => {
@@ -1862,51 +1697,15 @@ router.get('/personnel/:id/work-schedule', viewAccess, async (req: WorkspaceRequ
 
 router.post('/personnel/exceptional', editAccess, requireHrManagerAuthority, requireUserAdministrationForPersonnelLink, async (req: WorkspaceRequest, res) => {
   try {
-    const firstName = textValue(req.body.firstName); const lastName = textValue(req.body.lastName);
-    if (!firstName || !lastName) throw new Error('نام و نام خانوادگی الزامی است.');
-    const sourceCategory = textValue(req.body.sourceCategory);
-    const reason = textValue(req.body.reason);
-    if (!EXCEPTIONAL_PERSONNEL_SOURCES.has(sourceCategory)) throw new Error('دسته منبع ثبت استثنایی معتبر نیست.');
-    if (reason.length < 10) throw new Error('دلیل ثبت استثنایی باید روشن و حداقل ۱۰ نویسه باشد.');
-    const nationalCode = nullableText(normalizeApplicantDigits(req.body.nationalCode));
-    if (nationalCode && !isValidIranianNationalCode(nationalCode)) throw new Error('کد ملی معتبر نیست.');
-    const duplicate = await prisma.personnel.findFirst({ where: { firstName: { equals: firstName, mode: 'insensitive' }, lastName: { equals: lastName, mode: 'insensitive' } }, select: { id: true, firstName: true, lastName: true, employeeNumber: true } });
-    if (duplicate && !req.body.confirmDuplicate) return res.status(409).json({ success: false, code: 'DUPLICATE_PERSONNEL_CONFIRMATION_REQUIRED', error: 'فردی با نام مشابه وجود دارد؛ پرونده موجود را بررسی کنید و فقط در صورت تفاوت واقعی ثبت را تأیید کنید.', duplicate });
-    const effectiveFrom = parseDate(req.body.effectiveFrom, 'تاریخ شروع');
-    const status = req.body.status === 'PLANNED' ? 'PLANNED' : 'ACTIVE';
-    if (status === 'ACTIVE' && effectiveFrom > new Date()) throw new Error('استخدام با تاریخ شروع آینده باید برنامه‌ریزی‌شده باشد.');
-    const positionId = textValue(req.body.positionId); if (!positionId) throw new Error('تخصیص اصلی اولیه الزامی است.');
-    const allocation = performanceAllocation(req.body.performanceAllocationPercent ?? '100');
-    const performanceContextReason = textValue(req.body.performanceContextReason) || 'ثبت خودکار همراه تخصیص سازمانی';
     const result = await prisma.$transaction(async (tx) => {
-      const personnel = await tx.personnel.create({ data: { firstName, lastName, nationalCode, employeeNumber: nullableText(normalizeApplicantDigits(req.body.employeeNumber)), isActive: status === 'ACTIVE' } });
-      if (req.body.userId) {
-        const user = await tx.user.findUnique({ where: { id: textValue(req.body.userId) }, select: { personnelId: true } });
-        if (!user || user.personnelId) throw new Error('کاربر انتخاب‌شده پیدا نشد یا قبلاً به پرسنل متصل است.');
-        await tx.user.update({ where: { id: textValue(req.body.userId) }, data: { personnelId: personnel.id } });
-      }
-      const relationship = await tx.hrEmploymentRelationship.create({ data: { personnelId: personnel.id, status, effectiveFrom, originalStartDate: effectiveFrom, startDateVerified: true, createdBy: actorId(req) } });
-      const validated = await validateAssignment(tx, { relationshipId: relationship.id, positionId, type: 'PRIMARY', effectiveFrom, effectiveTo: null, responsibleSupervisorAssignmentId: nullableText(req.body.responsibleSupervisorAssignmentId) });
-      const assignment = await tx.hrEmploymentAssignment.create({ data: { employmentRelationshipId: relationship.id, positionId, type: 'PRIMARY', effectiveFrom, organizationalUnitId: validated.position.organizationalUnitId, workplaceId: validated.position.workplaceId, costCenterId: validated.position.costCenterId, responsibleSupervisorAssignmentId: validated.supervisorAssignmentId, performanceAllocationPercent: allocation, createdBy: actorId(req) } });
-      await createInitialPerformanceResponsibility(tx, { assignmentId: assignment.id, supervisorAssignmentId: validated.supervisorAssignmentId, effectiveFrom, effectiveTo: null, allocationPercent: allocation, reason: performanceContextReason, actorUserId: actorId(req) });
-      await tx.hrPersonnelAudit.create({ data: {
-        personnelId: personnel.id,
-        actorUserId: actorId(req),
-        eventType: 'EXCEPTIONAL_PERSONNEL_REGISTERED',
-        sourceCategory,
-        reason,
-        payloadJson: {
-          relationshipId: relationship.id,
-          positionId,
-          status,
-          effectiveFrom: effectiveFrom.toISOString(),
-          linkedUser: Boolean(req.body.userId)
-        }
-      } });
+      const personnel = await registerPersonnel(tx, req.body, actorId(req));
       return tx.personnel.findUniqueOrThrow({ where: { id: personnel.id }, include: personnelInclude });
     }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
     res.status(201).json({ success: true, data: result });
-  } catch (error) { handleError(res, error, 'Create exceptional HR personnel'); }
+  } catch (error) {
+    if (error instanceof DuplicatePersonnelError) return res.status(409).json({ success: false, code: 'DUPLICATE_PERSONNEL_CONFIRMATION_REQUIRED', error: error.message, duplicate: error.duplicate });
+    handleError(res, error, 'Create exceptional HR personnel');
+  }
 });
 
 router.get('/personnel/:id/identity', viewAccess, async (req: WorkspaceRequest, res) => {

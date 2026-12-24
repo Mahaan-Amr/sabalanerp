@@ -5,6 +5,7 @@ import { assertDispatchCommercialPricingCurrent, bindDispatchCommercialPricing, 
 import { personalPickupDisplayContext, releaseLoadingDraftReservations } from './personalLoadingPickup';
 import { LOADING_CANCELLATION_DUTY } from './crossWorkspaceDutyAdapters/loadingCancellationDutyCode';
 import { exactQuantityText, ExactQuantityDecimal } from './exactQuantity';
+import { normalizeLoadingQuantity } from './logisticsLineQuantity';
 import { assertPartnerCommercialDispatchEligible } from './partnerSales/fulfillment/commercialSettlement';
 import { createHash } from 'node:crypto';
 import { assertOrdinaryContractsDispatchEligible } from './ordinaryContractDispatchEligibility';
@@ -853,10 +854,14 @@ export const saveCanonicalAllocationDraft = async (prisma: Database, input: {
     if (!item) throw new DispatchAllocationValidationError(`Contract row ${line.sourceContractItemId} was not found.`);
     if (item.contract.customerId !== loading.customerId) throw new DispatchAllocationValidationError('Allocation rows must belong to the loading customer.');
     if (!item.productRowId) throw new DispatchAllocationConflictError('Allocation rows require a stable productRowId.');
+    const unit = required(line.unit || 'count', 'unit');
+    const raw = quantity(line.quantity);
+    const normalized = normalizeLoadingQuantity(raw, unit);
+    if (!normalized.gt(0)) throw new DispatchAllocationValidationError('مقدار بارگیری پس از گرد کردن باید بیشتر از صفر باشد.');
     return {
       sourceContractId: item.contractId, sourceContractItemId: item.id, productRowId: item.productRowId,
-      productId: item.productId, quantity: quantity(line.quantity), unit: required(line.unit || 'count', 'unit'),
-      snapshot: json({ contractNumber: item.contract.contractNumber, contractItemId: item.id, productRowId: item.productRowId,
+      productId: item.productId, quantity: normalized, unit,
+      snapshot: json({ ...(!normalized.eq(raw) && { beforeRounding: raw.toFixed() }), contractNumber: item.contract.contractNumber, contractItemId: item.id, productRowId: item.productRowId,
         productId: item.productId, productName: item.product.namePersian || item.product.name, ...loadedPieceEvidence(line) }),
     };
   });
@@ -1213,13 +1218,38 @@ export const finalizeCanonicalLoadingAllocations = async (prisma: Database, inpu
   }
   const requested = new Map<string, { amount: Prisma.Decimal; unit: string }>();
   for (const line of refreshedDrafts.flatMap((draft) => draft.lines)) {
+    if (!normalizeLoadingQuantity(line.quantity, line.unit).eq(line.quantity)) {
+      throw new DispatchAllocationConflictError('پیش‌نویس قدیمی است. مقدار متری را با دو رقم اعشار بازبینی و ذخیره کنید.');
+    }
     const current = requested.get(line.sourceContractItemId);
+    if (current && current.unit !== line.unit) throw new DispatchAllocationConflictError('واحد تخصیص رانندگان برای یک ردیف متفاوت است.');
     requested.set(line.sourceContractItemId, { amount: (current?.amount || new ExactQuantityDecimal(0)).add(line.quantity), unit: line.unit });
   }
   for (const [itemId, total] of requested) {
     const balance = available.get(itemId);
-    if (!balance || balance.unit !== total.unit || total.amount.gt(balance.amount)) {
-      throw new DispatchAllocationConflictError(`Allocation exceeds the authoritative available balance for row ${itemId}.`);
+    if (!balance || balance.unit !== total.unit) {
+      throw new DispatchAllocationConflictError('ردیف قرارداد یا واحد بارگیری با ماندهٔ معتبر هم‌خوانی ندارد. اطلاعات قرارداد را تازه‌سازی کنید.');
+    }
+    const availableForLoading = normalizeLoadingQuantity(balance.amount, balance.unit);
+    if (total.amount.gt(availableForLoading)) {
+      const unit = ({ meter: 'متر طول', squareMeter: 'متر مربع', count: 'عدد' } as Record<string, string>)[balance.unit] || '';
+      throw new DispatchAllocationConflictError(
+        `مقدار درخواستی ${total.amount.toFixed()} از ماندهٔ قابل بارگیری ${availableForLoading.toFixed()} ${unit} بیشتر است. مقدار ردیف را بررسی کنید.`,
+      );
+    }
+    // A legacy balance can lie between centimetres. On full consumption preserve the
+    // exact locked balance in the evidence and keep the operator's rounded value.
+    if (total.amount.eq(availableForLoading) && !balance.amount.eq(total.amount)) {
+      const closing = refreshedDrafts.flatMap(draft => draft.lines)
+        .filter(line => line.sourceContractItemId === itemId)
+        .sort((a, b) => b.quantity.cmp(a.quantity))[0];
+      const adjustment = balance.amount.minus(total.amount);
+      closing.snapshot = {
+        ...(closing.snapshot as Prisma.JsonObject),
+        loadingMetres: closing.quantity.toFixed(),
+        balanceAdjustmentMetres: adjustment.toFixed(),
+      };
+      closing.quantity = new ExactQuantityDecimal(closing.quantity).plus(adjustment);
     }
   }
   const now = new Date();

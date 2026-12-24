@@ -448,6 +448,16 @@ async function run() {
         const issued = await service.issue(ctx, loading.id, "material-100413");
         const download = await service.download(ctx, loading.id, issued.id);
         const html = Buffer.from(download.bytes).toString();
+        if (['full', 'partial', 'successive', 'remainder'].includes(scenario)) {
+          const products = [...html.matchAll(/<tr class="product">([\s\S]*?)<\/tr>/g)]
+            .map(row => [...row[1].matchAll(/<td[^>]*>(.*?)<\/td>/g)].map(cell => cell[1]));
+          const areas = scenario === 'full' ? ['۲۱٫۶', '۴۲']
+            : scenario === 'partial' ? ['۱۶٫۸', '۱۲٫۶'] : ['۰٫۲۴', '۰٫۴۲'];
+          assert.deepEqual(products.map(row => row[8]).sort(), areas.sort(), 'loaded finished area per counted product');
+          const frozen = (await tx.salesDispatchInvoice.findUniqueOrThrow({ where: { id: issued.id } })).snapshot as any;
+          assert.deepEqual([frozen.grossAmount, frozen.discountAmount, frozen.netAmount],
+            ['25.000000000000', '5.000000000000', '20.000000000000']);
+        }
         const sourceRows = [...html.matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/g)].map(match => match[1]).filter(row => row.includes('سنگ مصرفی'));
         if (!['legacy-cut', 'slab-rates'].includes(scenario)) assert.equal(sourceRows.length, 2);
         if (scenario === 'legacy-cut' || scenario === 'slab-rates') {

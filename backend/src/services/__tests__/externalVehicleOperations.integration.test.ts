@@ -120,9 +120,30 @@ test('external biometrics issues authorization and exit rejects a loading withou
   assert.equal((await f.tx.guardDriverQueueTurn.findUniqueOrThrow({ where: { id: turn.id } })).status, 'LOADING_FINALIZED');
 }));
 
+for (const authority of ['ADMIN', 'COMPANY_MANAGER']) {
+  test(`${authority} can start driver OTP without recording a biometric failure or issuing a permit`, () => fixture(async f => {
+    await f.assign(); await f.enroll(); const { bill } = await f.waybill();
+    const session = await f.service.startSession({ waybillId: bill.id, actorId: f.actor.id, workstationId: 'TEST' });
+    if (authority === 'COMPANY_MANAGER') {
+      await f.tx.user.update({ where: { id: f.actor.id }, data: { role: 'MANAGER' } });
+      await f.tx.hrHiringAuthority.create({ data: { userId: f.actor.id, authority, createdBy: f.actor.id } });
+    }
+    await f.service.beginInternalFallback({ sessionId: session.id, actorId: f.actor.id });
+    const audit = await f.tx.dispatchLifecycleAudit.findFirstOrThrow({ where: { aggregateId: session.id, eventType: 'FALLBACK_STARTED' } });
+    assert.equal(audit.payload.authority, authority);
+    const saved = await f.tx.dispatchConfirmationSession.findUniqueOrThrow({ where: { id: session.id } });
+    assert.equal(saved.method, 'EXTERNAL_FALLBACK');
+    assert.equal(saved.fallbackEligibleAt, null);
+    assert.equal(saved.fallbackFailure, null);
+    assert.equal(f.messages.length, 1);
+    assert.equal(await f.tx.dispatchExitAuthorization.count({ where: { sessionId: session.id } }), 0);
+  }));
+}
+
 test('external fallback issues one audited exit permit when Accounting verifies the OTP', () => fixture(async f => {
   await f.assign(); await f.enroll(); const { turn, bill } = await f.waybill();
   const session = await f.service.startSession({ waybillId: bill.id, actorId: f.actor.id, workstationId: 'TEST' });
+  await f.tx.user.update({ where: { id: f.actor.id }, data: { role: 'MANAGER' } });
   await assert.rejects(() => f.service.beginInternalFallback({ sessionId: session.id, actorId: f.actor.id }), /qualifying/);
   const first = await f.service.verifyInternalBiometric({ sessionId: session.id, actorId: f.actor.id, scenario: 'NON_MATCH' });
   assert.equal(first.fallbackEligible, false);

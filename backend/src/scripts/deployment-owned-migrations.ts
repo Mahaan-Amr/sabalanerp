@@ -1,3 +1,4 @@
+import { directMaintenance } from '../services/directMaintenanceCatalog';
 import fs from 'node:fs';
 import path from 'node:path';
 import { protectedMigrationDirectory } from '../services/protectedMigrationDirectory';
@@ -17,6 +18,10 @@ async function main() {
   const verifyPlan = process.argv.length === 3 && process.argv[2] === '--verify-plan';
   const inspectAccounting = process.argv.length === 3 && process.argv[2] === '--inspect-accounting-source';
   if (!nativeAccounting && !inspectAccounting && !verifyCurrent && !verifyPlan && process.argv.length !== 2) fail('PROTECTED_MIGRATION_ARGUMENTS_UNSUPPORTED');
+  // This private route has no DDL mode, even if a different catalog appears
+  // between the check and the owned invocation.
+  const direct = directMaintenance(process.env.DEPLOYMENT_TARGET_COMMIT);
+  if (direct && (nativeAccounting || inspectAccounting)) fail('DIRECT_DDL_FORBIDDEN');
   const owner = verifyCurrent || verifyPlan || inspectAccounting ? null : {
     deploymentId: required('DEPLOYMENT_ID'), releaseId: required('DEPLOYMENT_RELEASE_ID'), leaseToken: required('DEPLOYMENT_LEASE_TOKEN'),
   };
@@ -42,6 +47,7 @@ async function main() {
     }
     applied.add(row.name);
   }
+  if (direct && (files.size !== 555 || applied.size !== 555)) fail('DIRECT_CATALOG_CHANGED');
   if (!nativeAccounting && applied.size === files.size
     && process.env.SABALAN_DATABASE_TRANSPORT === 'native-postgres-v1'
     && process.env.BACKEND_RUNTIME_ROLE === 'control') {

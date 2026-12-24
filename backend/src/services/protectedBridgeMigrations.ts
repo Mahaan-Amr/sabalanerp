@@ -1482,6 +1482,35 @@ async function verifyReleasePrefix(tx: Prisma.TransactionClient, files: CurrentF
   }
 }
 
+// Admission only. No pending SQL or grant is issued by this verifier.
+export async function inspectFailedSyntheticPrefix(database: PrismaClient, owner: Owner) {
+  const identity=syntheticIdentity();
+  if (identity?.stage !== 'current' || identity.operation !== owner.deploymentId
+    || process.argv[1] !== '/app/dist/scripts/deployment-seed-rollback.js') failure('SYNTHETIC_ROLLBACK_SCOPE');
+  const files=compileProtectedCurrentRelease(protectedCurrentReleaseNames.map(name =>
+    [name,fs.readFileSync(path.join(protectedMigrationDirectory,name,'migration.sql'))] as const));
+  await database.$transaction(async tx=>{
+    await tx.$executeRaw`SET TRANSACTION READ ONLY`;
+    const rows=await tx.$queryRaw<{name:string;checksum:string;logs:string|null;finished:boolean}[]>`
+      SELECT migration_name AS name,checksum,logs,finished_at IS NOT NULL AND rolled_back_at IS NULL AS finished
+      FROM public._prisma_migrations ORDER BY migration_name COLLATE "C"`;
+    if (rows.length!==452 || !rows.every(r=>r.finished) || new Set(rows.map(r=>r.name)).size!==452
+      || sha(rows.slice(0,439).map(r=>r.name+':'+r.checksum).join('\n'))!==seedDigest
+      || completedReleasePrefix(files,new Set(rows.map(row=>row.name)))!==13) failure('SYNTHETIC_ROLLBACK_HISTORY');
+    for(let i=0;i<13;i++) {
+      const row=rows.find(entry=>entry.name===files[i].name);
+      const {receipt,logs}=parseProtectedCurrentReleaseReceipt(row,files,i);
+      if(receipt.deploymentId!==owner.deploymentId || receipt.releaseId!==owner.releaseId
+        || receipt.format!==LOGICAL_CATALOG_RECEIPT || !sameCatalogDatabase(receipt.catalogDatabase,{
+          name:identity.database,oid:identity.oid,systemIdentifier:identity.system})
+        || (i===10 && sha(logs)!=='f1a9521f1c320d02126d3068240c03146e80b6b680ddb1bb11df8dbe98c332a7')
+        || (i===12 && sha(logs)!=='e111c81c25b892e3cdd15d3d34e6dd56d78dc54fefcbf5a470d4eb2aeef2ea05'))
+        failure('SYNTHETIC_ROLLBACK_RECEIPT');
+    }
+    await verifyReleasePrefix(tx,files,13,owner);
+  },{isolationLevel:Prisma.TransactionIsolationLevel.RepeatableRead,timeout:60000});
+}
+
 // Use the same predecessor checks for the snapshot and the locked write boundary.
 async function assertAccountingPredecessor(tx: Prisma.TransactionClient) {
   const [state] = await tx.$queryRaw<{ clean: boolean }[]>`SELECT

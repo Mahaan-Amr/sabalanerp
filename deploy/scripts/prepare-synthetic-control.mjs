@@ -12,8 +12,8 @@ const root=fileURLToPath(new URL('../../',import.meta.url));
 const blue='f0957f6366df809c5e1ef52571d3385f98a383c9';
 const git=(...args)=>execFileSync('git',['--no-lazy-fetch','--no-replace-objects',...args],{cwd:root,encoding:'utf8'}).trim();
 const sha=data=>createHash('sha256').update(data).digest('hex');
-const sources=['scripts/deployment-checkpoint','scripts/deployment-synthetic-migrations','services/directMaintenanceCatalog',
-  'services/nativeAccountingAuthority','services/protectedBridgeMigrations','services/runtimeNativeAuthority',
+const sources=['scripts/deployment-checkpoint','scripts/deployment-seed-rollback','scripts/deployment-synthetic-migrations','services/directMaintenanceCatalog',
+  'services/nativeAccountingAuthority','services/protectedBridgeMigrations','services/protectedDatabaseRoleRecovery','services/runtimeNativeAuthority',
   'services/syntheticInquiryRetirement','services/syntheticMaintenanceIdentity','services/systemRecoveryEngine'];
 const [target,image,destination]=process.argv.slice(2);
 assert.equal(process.platform,'linux');

@@ -1244,6 +1244,7 @@ export const stageAndPromoteRecovery = async (input: {
   applyMigrations?: boolean;
   preservePackage?: boolean;
   prepareProtectedStage?: (client: PrismaClient) => Promise<void>;
+  seedExchange?: Parameters<typeof promoteProtectedDatabaseStage>[4];
   protectedDatabaseRoles?: ProtectedDatabaseRoleRecovery & { assertBoundary(): Promise<void> };
   protectedCatalogRollback?: {
     deploymentId: string;
@@ -1258,6 +1259,11 @@ export const stageAndPromoteRecovery = async (input: {
   assertIndependentDrillBoundary?: () => Promise<void>;
   onProgress: (progress: number) => Promise<void>;
 }) => {
+  if (input.seedExchange && (process.argv[1] !== '/app/dist/scripts/deployment-seed-rollback.js'
+    || !process.env.SYNTHETIC_ROLLBACK_AUTHORIZATION || !input.protectedDatabaseRoles || !input.prepareProtectedStage
+    || input.protectedCatalogRollback || input.protectedCatalogDrill || input.applyMigrations !== false || !input.preservePackage)) {
+    throw new Error('SYNTHETIC_STAGE_UNPROVEN');
+  }
   if (input.protectedDatabaseRoles && input.applicationRecoveryRoles) {
     throw new Error('Application recovery and checkpoint recovery scopes are mutually exclusive.');
   }
@@ -1483,7 +1489,7 @@ export const stageAndPromoteRecovery = async (input: {
     const current = config.database.replace(/"/g, '""');
     const staged = stagedDatabase.replace(/"/g, '""');
     const safety = safetyDatabase.replace(/"/g, '""');
-    await psql(
+    if (!input.seedExchange) await psql(
       process.env.DATABASE_URL || '',
       'postgres',
       `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname IN ('${current.replace(/'/g, "''")}', '${staged.replace(/'/g, "''")}') AND pid <> pg_backend_pid()`,
@@ -1493,7 +1499,7 @@ export const stageAndPromoteRecovery = async (input: {
         throw new Error('Protected catalog rollback stage identity is missing.');
       }
       await promoteProtectedDatabaseStage(process.env.DATABASE_URL || '', stagedDatabase, safetyDatabase,
-        journal.protectedCatalogRestore);
+        journal.protectedCatalogRestore, input.seedExchange);
     } else {
       await psql(process.env.DATABASE_URL || '', 'postgres', `ALTER DATABASE "${current}" RENAME TO "${safety}"`);
       try {
@@ -1507,12 +1513,14 @@ export const stageAndPromoteRecovery = async (input: {
     await writeRestoreJournal(journal);
     if (input.packageType === 'SANITIZED_TEST') {
       await fs.promises.writeFile(SANITIZED_MARKER_PATH, JSON.stringify({ operationId: input.operationId, restoredAt: new Date().toISOString() }), { mode: 0o600 });
-    } else {
+    } else if (!input.seedExchange) {
       await fs.promises.rm(SANITIZED_MARKER_PATH, { force: true });
     }
     await input.onProgress(90);
     return { promoted: true, journal, verifyPromotedRoles, verifyPromotedProtectedCatalog };
   } catch (error) {
+    // Keep an ambiguous or failed isolated exchange for the recovery owner.
+    if (input.seedExchange) throw error;
     const currentJournal = fs.existsSync(RESTORE_JOURNAL_PATH)
       ? JSON.parse(await fs.promises.readFile(RESTORE_JOURNAL_PATH, 'utf8')) as RestoreJournal
       : journal;
@@ -1567,7 +1575,7 @@ export const stageAndPromoteRecovery = async (input: {
     throw error;
   } finally {
     await applicationStage?.cleanup();
-    await fs.promises.rm(jobRoot, { recursive: true, force: true });
+    if (!input.seedExchange) await fs.promises.rm(jobRoot, { recursive: true, force: true });
   }
 };
 

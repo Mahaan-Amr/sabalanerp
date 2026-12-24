@@ -790,7 +790,10 @@ async function nativeExchangeOwner(catalog: ProtectedCatalogRestore, staged: str
 
 /** Switch both database names and connection limits in one PostgreSQL transaction. */
 export async function promoteProtectedDatabaseStage(databaseUrl: string, staged: string, safety: string,
-  catalog?: ProtectedCatalogRestore) {
+  catalog?: ProtectedCatalogRestore,
+    seedGuard?: (client: Client, staged: string, safety: string, promoted: boolean) => Promise<void>) {
+  if (seedGuard && (catalog || process.argv[1] !== '/app/dist/scripts/deployment-seed-rollback.js'
+    || !process.env.SYNTHETIC_ROLLBACK_AUTHORIZATION)) return fail('Invalid seed exchange.');
   const configured = new URL(databaseUrl);
   const current = decodeURIComponent(configured.pathname.slice(1));
   if (!/^sabalan_restore_[a-f0-9]{12}$/.test(staged) || !/^sabalan_safety_[a-f0-9]{12}$/.test(safety)
@@ -844,6 +847,7 @@ export async function promoteProtectedDatabaseStage(databaseUrl: string, staged:
       }
     };
     await verifyPair(false);
+    await seedGuard?.(client, staged, safety, false);
     const liveName = quoteIdentifier(current);
     const stagedName = quoteIdentifier(staged);
     const safetyName = quoteIdentifier(safety);
@@ -854,6 +858,7 @@ export async function promoteProtectedDatabaseStage(databaseUrl: string, staged:
       ALTER DATABASE ${liveName} CONNECTION LIMIT -1
     `);
     await verifyPair(true);
+    await seedGuard?.(client, staged, safety, true);
   });
 }
 

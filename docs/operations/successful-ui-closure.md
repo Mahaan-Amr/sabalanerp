@@ -128,7 +128,7 @@ hosts, workload ownership, leases, incident references and holds.
   Include independent evidence for every conclusion, including complete
   terminal operations, protected rollback and both closed locks. The
   live read-only transaction requires 556 completed migrations, terminal
-  COMPLETED or ROLLED_BACK operations without active keys, no competing
+  COMPLETED or ROLLED_BACK for ordinary operations, no active keys, no competing
   sessions, advisory locks, prepared transactions or replication slots.
   Digest C-sorted migration_name:checksum and id:phase respectively as
   LF-joined UTF-8 lines without final LF. Compare to the approved ledger
@@ -227,3 +227,22 @@ holdsPreserved true for flags, releaseAdmission false. The technical
 detachment record has independentReview false and cannot substitute for
 this decision. Preserve both archives and all earlier holds. Separate
 offsite recovery and independent mandate release still gate API.
+
+## The four sealed 9a9b operations
+
+Keep all four synthetic IDs in the approved operationsSha256. Only the exact
+three migration seals and one runtime permission seal listed in SYNTHETIC
+are exceptions to the ordinary phase list. Every row still needs a completion
+time and a null active key. The operator reads the original complete.json,
+its three referenced seals and the runtime terminal readback under
+synthetic/reports. Preserve their original root ownership, single links,
+0400 permissions and bytes. Include these files in the independent inventory.
+
+One read-only PostgreSQL snapshot verifies every ID and phase, target,
+release, PostgreSQL JSONB text hashes for report and checkpoint, ciphertext
+checksum, migration ownership counts 109/7/1 and the original 439 digest.
+It recomputes the role controller's ordered history digest from all 556
+ledger rows, including raw logs, and the original three seal reports.
+Only complete, terminal and history SHA-256 values enter syntheticLineage
+in postgresStop.json. The API verifier must consume this updated operator
+and chain. Do not edit any operation or generate replacement evidence.

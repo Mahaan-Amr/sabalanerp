@@ -423,26 +423,117 @@ def no_deployment_owner(c):
             require(not p.exists())
 
 
+MIGRATION_TARGET = 'e72a3a787cd6da728c258d319057d8b2c5b06574'
+RUNTIME_TARGET = 'cf716d5dfdf5d8e040cd33af98de490115e0ebcb'
+HANDOFF = '082bdd44dca914ba54f5105a84b324f7c20312aaa503785afcb5c7086fa1e188'
+TERMINAL = 'e6dbc8f75a97660f959c0693cf0f564be24ccce111a4af9efc8c3e13e4ce542a'
+# Ordered immutable operation ID, PostgreSQL report JSONB text hash,
+# ciphertext checksum and PostgreSQL checkpoint JSONB text hash.
+SYNTHETIC = (
+    ('deploy-20261224T164046Z-25a04e7fd8a7dd56-release',
+     '639239f1112bb057a322add2247f73d6b755d1ed93e0a37497df869dae52ee68',
+     'be410066410a85863c9d64576f1c2cb2cf9731993d06b61eabe75c3dcf8dbad6',
+     '538f6a0d45918678e48152f4d0a5a58210535f27ed407e0d43e9db54efc395a9'),
+    ('deploy-20261224T164520Z-823e9ccdf9bfad73-release',
+     '028477359de88fbc8a4f0e5abb7634f43a1bbaa95589b5996e9239a3537ac370',
+     '6d50b2faec0e4c06d8226714cd6088644f94a1a7834f740046135de906cf14d2',
+     'ed5c30cc19526e94cd662a7b243fc134d11531c467aa3d48030891420a5bb859'),
+    ('deploy-20261224T164846Z-9f026e867f9deeaa-release',
+     '331d8c4f8377dd5c655cc2dcaf50b7066cf9cc512c15419a4c89dc7fddc59418',
+     '4ed41f8692a99b7903391d776d7783a5b3c31e21d13787abe5203c047a63e958',
+     '3c3fcfbc871183be9e48817cfea4bf679d1a9f5ef0cac9e89bf542f4daeb5e99'),
+    ('deploy-20261224T173658Z-a42f4088d1fc5cd9-release',
+     '01539a480f79e1a80b086c2c3a26fa47a3d81024ec16687d2a2b594f8981379f',
+     '9704f705d74b85094086c89b5bfaf94c467244112067f0cea390fc184089134c',
+     'b58b483c7284acee4a5a96c362bc0753da10cdb644ba94129896d30a5064fb85'),
+)
+
+
+def verify_lineage(snapshot):
+    require(snapshot['ok'] is True)
+    reports = BASE/'synthetic/reports'
+    folder = reports/'synthetic-handoff'
+    complete = read(folder/'complete.json', HANDOFF)
+    terminal = read(reports/(SYNTHETIC[-1][0]+'-terminal-readback.json'), TERMINAL)
+    require(complete['releaseAdmission'] is False and len(complete['stages']) == 3)
+    require(terminal['mode']=='seal' and terminal['readback'] is True and terminal['adoption'] is False
+            and terminal['releaseAdmission'] is False and terminal['phase']=='SYNTHETIC_RUNTIME_VERIFIED'
+            and terminal['operation']==SYNTHETIC[-1][0])
+    records = snapshot['records']
+    require(len(records)==4)
+    seals = []
+    for index, (op, report_pin, checksum, checkpoint_pin) in enumerate(SYNTHETIC):
+        item = records[index]
+        require(item['pins']==[report_pin, checksum, checkpoint_pin])
+        seal = item['seal']
+        require(seal['id']==op and seal['releaseId']==op[7:] and seal['done'] is True)
+        if index==3:
+            require(seal['phase']==terminal['phase'] and seal['target']==RUNTIME_TARGET
+                    and seal['report']=={'syntheticRuntime':terminal['receipt']})
+            break
+        stage = ('current','accounting','reader')[index]
+        entry = complete['stages'][index]
+        file = folder/(stage+'-seal.json')
+        require(entry['operation']==op and entry['seal']['file']==str(file))
+        report_row = seal['report']
+        require(seal['target']==MIGRATION_TARGET and seal['phase']=='SYNTHETIC_MIGRATIONS_VERIFIED'
+                and report_row['stage']==stage and report_row['verifiedCount']==(548,555,556)[index]
+                and report_row['releaseAdmission'] is False and report_row['prefixPin']==complete['prefixPin']
+                and report_row['reviewPin']==entry['review']['sha256']
+                and read(file,entry['seal']['sha256'])==dict(report_row, phase=seal['phase']))
+        seals.append(seal)
+    rows = snapshot['rows']
+    require(len(rows)==556 and len({row['name'] for row in rows})==556 and all(r['done'] is True for r in rows))
+    require(sha('\n'.join(r['name']+':'+r['checksum'] for r in rows[:439]).encode()) ==
+            '6af61eefc035a0e625ddffb53a005ea581082bcf47650582539d55fe974bdd60')
+    counts = [0,0,0]
+    for row in rows[439:]:
+        receipt = json.loads(row['logs'], object_pairs_hook=unique)
+        [owner] = [i for i,s in enumerate(seals) if receipt['deploymentId']==s['id']
+                   and receipt['releaseId']==s['releaseId']]
+        counts[owner] += 1
+    require(counts==[109,7,1])
+    # Mirror deployment-synthetic-acl.ts history(), retaining original log bytes
+    # and PostgreSQL JSONB key order. No report, SQL text or log is printed.
+    history = sha(json.dumps(dict(seals=seals,rows=rows),ensure_ascii=False,separators=(',',':')).encode())
+    require(history==terminal['history']==terminal['receipt']['history'])
+    return dict(complete=HANDOFF,terminal=TERMINAL,history=history)
+
+
 def idle(plan, closure):
     inventory(plan, True)
     p = proc(plan['pid'])
     require(os.readlink(p/'exe') == '/usr/local/bin/postgres' and p.stat().st_uid == 70
             and (p/'stat').read_text().rsplit(')',1)[1].split()[19] == str(plan['birth'])
             and (p/'ns/mnt').stat().st_ino == plan['mountNamespace'])
-    sql = """BEGIN READ ONLY;
-    SELECT current_database()='sabalanerp_qa_road_legacy'
+    ids = ','.join("'"+r[0]+"'" for r in SYNTHETIC)
+    sql = """BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+    SELECT json_build_object('ok', current_database()='sabalanerp_qa_road_legacy'
     AND NOT EXISTS(SELECT FROM pg_stat_activity WHERE datname IS NOT NULL AND pid<>pg_backend_pid())
     AND NOT EXISTS(SELECT FROM pg_locks WHERE locktype='advisory')
     AND NOT EXISTS(SELECT FROM pg_prepared_xacts) AND NOT EXISTS(SELECT FROM pg_replication_slots)
     AND (SELECT count(*)=556 AND bool_and(finished_at IS NOT NULL AND rolled_back_at IS NULL)
         AND encode(sha256(convert_to(string_agg(migration_name||':'||checksum,chr(10)
         ORDER BY migration_name COLLATE "C"),'UTF8')),'hex')='%s' FROM public._prisma_migrations)
-    AND (SELECT count(*)>0 AND bool_and(phase IN ('ROLLED_BACK','COMPLETED') AND "activeKey" IS NULL
-        AND "completedAt" IS NOT NULL) AND encode(sha256(convert_to(string_agg(id||':'||phase,chr(10)
-        ORDER BY id COLLATE "C"),'UTF8')),'hex')='%s' FROM public.deployment_operations);
-    ROLLBACK;""" % (digest(closure['ledgerSha256']), digest(closure['operationsSha256']))
-    require(docker('exec',plan['postgresId'],'psql','-XAtq','-v','ON_ERROR_STOP=1','-U',
-                   'sabalan_qa_control','-d','sabalanerp_qa_road_legacy','-c',sql).stdout.strip() == b't')
+    AND (SELECT count(*) FILTER (WHERE id IN (%s))=4
+        AND bool_and(("activeKey" IS NULL AND "completedAt" IS NOT NULL AND
+          (id IN (%s) OR phase IN ('ROLLED_BACK','COMPLETED'))) IS TRUE)
+        AND encode(sha256(convert_to(string_agg(id||':'||phase,chr(10)
+        ORDER BY id COLLATE "C"),'UTF8')),'hex')='%s' FROM public.deployment_operations),
+    'records',(SELECT json_agg(json_build_object(
+        'pins',json_build_array(encode(sha256(convert_to("reportJson"::text,'UTF8')),'hex'),
+            "checkpointJson"->>'checksum',encode(sha256(convert_to("checkpointJson"::text,'UTF8')),'hex')),
+        'seal',json_build_object('id',id,'releaseId',"releaseId",'phase',phase,'report',"reportJson",
+            'target',"targetCommit",'done',"completedAt" IS NOT NULL AND "activeKey" IS NULL))
+        ORDER BY "startedAt") FROM public.deployment_operations WHERE id IN (%s)),
+    'rows',(SELECT json_agg(json_build_object('name',migration_name,'checksum',checksum,
+        'done',finished_at IS NOT NULL AND rolled_back_at IS NULL,'logs',logs)
+        ORDER BY migration_name COLLATE "C") FROM public._prisma_migrations));
+    ROLLBACK;""" % (digest(closure['ledgerSha256']),ids,ids,digest(closure['operationsSha256']),ids)
+    data = docker('exec',plan['postgresId'],'psql','-XAtq','-v','ON_ERROR_STOP=1','-U',
+                  'sabalan_qa_control','-d','sabalanerp_qa_road_legacy','-c',sql).stdout
+    return verify_lineage(json.loads(data,object_pairs_hook=unique))
+
 
 def mounts():
     lines = (ME/'mountinfo').read_text().splitlines()
@@ -660,7 +751,7 @@ def supervisor(grant, token, c, start, guard, handles, views):
     scan(rows, pg)
     no_deployment_owner(c)
     independent_transports()
-    idle(pg,c)
+    lineage = idle(pg,c)
     pgfd = os.pidfd_open(pg['pid'])
     require((proc(pg['pid'])/'stat').read_text().rsplit(')',1)[1].split()[19] == str(pg['birth']))
     cid = pg['postgresId']
@@ -679,7 +770,8 @@ def supervisor(grant, token, c, start, guard, handles, views):
     require(b'database system is shut down' in logs.stdout+logs.stderr
             and not os.path.lexists(PGDATA/'postmaster.pid'))
     stopped = save('postgresStop.json', postgresId=cid, finishedAt=finished, exitCode=0, postgresClean=True,
-                   ledgerSha256=c['ledgerSha256'], operationsSha256=c['operationsSha256'], authorization=approval)
+                   ledgerSha256=c['ledgerSha256'], operationsSha256=c['operationsSha256'], authorization=approval,
+                   syntheticLineage=lineage)
     stop, engine_pin = next_grant('engine',stopped)
     require(stop['closure']==go['closure'] and stop['postgres']==go['postgres'])
     yes(stop,'postgresCleanVerified','engineStopAuthorized','keeperVerified')

@@ -15,15 +15,15 @@ Keep vault-review/freeze.json at
 e82ee8981299f56638d39758dc6c82b97cc83b97100ff9b3c9af09880b8efdec and
 the original held_ui_freeze.py. Bind freeze to the separately supplied
 exact pin of vault-review/freeze-2.json. Require previousFreeze to match
-the first review. Bind freezeOperatorSha256 to held_ui_refreeze.py at
-88f1a4c9c3a562ea5474c3ddc59e11fba79b8e800d8c4efbb278ccd2ee78944f.
-Use the renewal contract from e5c82cb6. Preserve both grants, original
+the first review. Bind freezeOperatorSha256 to held_ui_refreeze_transport.py at
+4dad85d9984669992feb7df3a911eaf082456bfce361d864b29460718c7733f8.
+Use the renewal contract from a2f23d35. Preserve both grants, original
 and renewed launch evidence and operator files.
 
 The archived UI requires the original closure-review and closure-once
 trees on the QA root outside its detached image. Preserve the exact
 successful_ui_closure.py at
-e764fd723207756634a07545f0dca064b9d28555669913871ae63ad2fe8a425b.
+10ebeeb7bade52ecc8a67bc07c60ad6e36c9021ecbe51828d52ccf91c94b2ab7.
 Its four authorizations and corresponding receipts must match in order.
 Require no hold, normal keeper exit, the original successful launcher
 exit and the complete unmount history. Bind exact copies of closure.json,
@@ -33,13 +33,37 @@ directory. The independent shutdown review must cross-check the actual
 raw image digest and all receipt pins before archive and readback.
 The earlier V1-only API operator cannot admit this generation.
 
+### Protected checkpoint transport
+
+Only the original freeze.json precedes freeze-2.json. Do not insert
+an intermediate review. Preserve the successor synthetic/bootstrap-target.json
+on the private QA root with its original pin. Use the actual remoteDevice
+and remoteMountId from the final renewal. Keep read-only SSHFS mounts
+1266 (0:177), 1388 and 1454 (0:200) parked. The sole active checkpoint
+view at /srv/sabalanerp-qa/remote must be a different dedicated writable
+QA-only SSHFS mount, nosuid,nodev,noexec, default_permissions,allow_other.
+The pinned QA source must differ from production. The separate stat
+probe retains its read-only container bind. Preserve the original
+transport evidence, SSH host identity and independent SFTP readback.
+Neither closure nor API needs to write to the checkpoint transport.
+
+Verify transport processes are outside the successor mount namespace
+before admission. An occupant can prevent an exclusive post-exit scan.
+Do not terminate it, change permissions, move or disconnect a mount.
+Escalate a conflict before shutdown. The keeper binds four exact private
+mountinfo lines in ready.json checkpointViews and checks continuity
+through detach. All four IDs stay outside the unmount order. The API
+operator rechecks that evidence against stopped.json and mountGraph.json
+after normal keeper exit. These checks cover the historic UI namespace.
+They do not change the separate API anchor requirements.
+
 ## Trust and files
 
 Use the reviewed Git blobs with LF bytes. Verify the entire checkout and toolchain independently. The operator checks these pins.
 
 | Purpose | SHA-256 |
 |---|---|
-| Linux entry `held_api_successor.py` | `2e5ad834c01234f153072b3adcc05186097dc62ac8826f72b2665232faea7aab` |
+| Linux entry `held_api_successor.py` | `bd6bb6fdd1feaeb7787ce3b4e46cf0493dea2f1a20b2c060bc53da013f046b09` |
 | Offline verifier `held-api-evidence.mjs` | `79e319252572811089119e82c3c1203c5b9e81c6c515ce062c41ae202ac1d1d0` |
 | Windows observer `held-api-physical.ps1` | `e222ab43b9d9dbb73fa19b6e9c53555326f1f019bc00889d144b281b0c8697ef` |
 | Existing API allocator | `4275859e7b392460f10b56c76a72faa4245594117f1d11958b4b15bef7ab443b` |

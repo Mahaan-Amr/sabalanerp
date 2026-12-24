@@ -139,9 +139,31 @@ START = '481e4dfdd2e8772b8079c7f0ace331286a556fb7ca542cfa1bc4de773eec2857'
 DAEMON = '006cb4fc4ee8e4fe86ce36f9f5861847db8780769bbff5bccd6af5230dd010b1'
 ENGINE = '7cadb6b8-bed9-4603-9856-17fed9f6b1dc'
 OPERATOR = '4c01274898529dc205b9e7e02116ba7bf6fda3ee9cd27cb8a6f031c513e8ac88'
-REFREEZER = '88f1a4c9c3a562ea5474c3ddc59e11fba79b8e800d8c4efbb278ccd2ee78944f'
+REFREEZER = '4dad85d9984669992feb7df3a911eaf082456bfce361d864b29460718c7733f8'
 PRIOR_FREEZE = 'e82ee8981299f56638d39758dc6c82b97cc83b97100ff9b3c9af09880b8efdec'
 FREEZER = '5ecf8d7dfd12d55c06e5a7d3ecf50ca83a2a5e5787564e69fc263d24d27aac29'
+
+
+def transport_rows(freeze, lines):
+    plan = json.loads(raw(ROOT/GEN/'synthetic/bootstrap-target.json',freeze['planSha256'],16*1024**2),
+                      object_pairs_hook=unique)
+    require(plan['engineId']==ENGINE and plan['backupHost']!=plan['productionBackupHost'])
+    source = 'sabalan-qa-backup@'+plan['backupHost']+':/checkpoints'
+    require(re.fullmatch(r'sabalan-qa-backup@[A-Za-z0-9.-]+:/checkpoints', source))
+    writer = str(freeze['remoteMountId'])
+    devices = {'1266':'0:177','1388':'0:200','1454':'0:200',writer:'0:'+str(freeze['remoteDevice'])}
+    require(len(lines)==len(devices)==4 and {s.split()[0] for s in lines}==devices.keys())
+    for line in lines:
+        row = line.split()
+        require(row[2]==devices[row[0]] and row[-3:-1]==['fuse.sshfs',source])
+        options = set(row[5].split(','))
+        if row[0]==writer:
+            require(row[3]=='/' and row[4]==str(REMOTE) and 'ro' not in options
+                    and {'rw','nosuid','nodev','noexec'} <= options
+                    and {'default_permissions','allow_other','rw'} <= set(row[-1].split(',')))
+        else:
+            require('ro' in options and 'rw' not in options and row[4]!=str(REMOTE))
+    return {s.split()[0]:sha(s.encode()) for s in lines}
 
 
 def renewed(t, pin):
@@ -149,7 +171,7 @@ def renewed(t, pin):
     next_row = t['obj'](VAULT/'freeze-2.json', digest(pin))
     require(first['operatorSha256'] == FREEZER and next_row['operatorSha256'] == REFREEZER)
     raw(S/'held_ui_freeze.py', FREEZER)
-    raw(S/'held_ui_refreeze.py', REFREEZER)
+    raw(S/'held_ui_refreeze_transport.py', REFREEZER)
     for row in (first, next_row):
         require(row['format']=='held-ui-empty-engine-freeze/v1' and row['independentReview'] is True
                 and row['seedAuthorized'] is False and row['generation']==GEN and row['engineId']==ENGINE
@@ -162,10 +184,13 @@ def renewed(t, pin):
     for k in ('reservation','planSha256','image','controlInputSha256','layerSha256',
               'scripts','hostSha256','launcherSha256','windowsSha256'):
         require(first[k] == next_row[k])
+    require(next_row['remoteDevice']>0 and next_row['remoteDevice'] not in (177,200)
+            and type(next_row['remoteMountId']) is int and next_row['remoteMountId']>0
+            and next_row['remoteMountId'] not in (1266,1388,1454))
     return next_row
 
 
-def validate_closure(root, shutdown, original, freeze_pin):
+def validate_closure(root, shutdown, original, freeze_pin, freeze):
     folder = root/'closure-once'
     require(not os.path.lexists(folder/'hold.json'))
     receipt = read(folder/'detachment.json',shutdown['detachmentSha256'])
@@ -190,7 +215,7 @@ def validate_closure(root, shutdown, original, freeze_pin):
     require(graph['rows']==stopped['rows'] and stopped['engineExit']==receipt['engineExit']
             and stopped['postgresStopSha256']==receipt['postgresStopSha256'])
     review = root/'closure-review'
-    operator = 'e764fd723207756634a07545f0dca064b9d28555669913871ae63ad2fe8a425b'
+    operator = '10ebeeb7bade52ecc8a67bc07c60ad6e36c9021ecbe51828d52ccf91c94b2ab7'
     raw(review/'successful_ui_closure.py',operator)
     keeper = read(folder/'ready.json',receipt['keeper'])
     require(keeper['launcher']==144156 and keeper['custody']==CUSTODY and keeper['mount']=='mnt:[4026532939]'
@@ -210,7 +235,10 @@ def validate_closure(root, shutdown, original, freeze_pin):
         previous_time = record['observedAt']
     require(permit['mountGraph']==receipt['mountGraphSha256'] and permit['recoveryPoints']==receipt['recoveryPointsSha256']
             and permit['engineExit']==receipt['engineExit'] and permit['postgresStop']==receipt['postgresStopSha256'])
+    views = transport_rows(freeze,keeper['checkpointViews'])
+    require(all(graph['rows'][k]==v for k,v in views.items()))
     order = graph['order']
+    require(not set(map(int,views)) & set(order))
     files = [('private-',n) for n in order if str(n) in graph['private']] + [('unmounted-',n) for n in order]
     require(order and len(files)==len(receipt['history']))
     for (prefix,n), pin in zip(files, receipt['history']):
@@ -271,7 +299,7 @@ def stopped(t,g,mandate,api):
     api['preserved'](proof,handoff.parent,read)
     require(proof['generation'] == gen and proof['rawSha256'] != t['RAW'])
     shutdown = report('ui-stop',proof['shutdownSha256'],'held-api-ui-stop/v1')
-    validate_closure(root,shutdown,original,mandate['freeze'])
+    validate_closure(root,shutdown,original,mandate['freeze'],freeze)
     archive = report('ui-archive',mandate['archiveRecord'],'held-api-ui-archive/v1')
     restore = report('ui-readback',mandate['readback'],'held-api-ui-readback/v1')
     witness = report('ui-evidence',g['evidence'],'held-api-evidence/v1')

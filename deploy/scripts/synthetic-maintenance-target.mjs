@@ -1,6 +1,7 @@
 /** Private child of erp_native_release. Observe only, never issue SQL or release authority. */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import {gunzipSync} from 'node:zlib';
 import path from 'node:path';
 import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
@@ -19,17 +20,125 @@ function pinned(file,pin) {
   return JSON.parse(qaPrivateFile(file,pin,16*1024**2));
 }
 
+export function maintenancePin() {
+  const files=['erp_native_release.py','synthetic_maintenance.py','synthetic-maintenance-target.mjs',
+    'native_checkpoint.py','erp-edge-qa-runtime.mjs','protected-erp-target.mjs',
+    'erp-edge-qa-capacity.mjs','prepare-synthetic-control.mjs','synthetic-maintenance-capacity.mjs','backup-retention-host.mjs','synthetic-layer.py'];
+  const sources=files.map(name=>name+':'+sha(readPinnedContent(fileURLToPath(new URL(name,import.meta.url)))));
+  return sha(sources.join('\n'));
+}
+
+export function inspectControl(qa,review) {
+  const {image,target}=review;
+  const {docker,plan}=qa;
+  const proof={applicationCommit:plan.applicationCommit,backendImage:qa.backendImage};
+  assert.notEqual(image,qa.backendImage);
+  assert.notEqual(target,plan.applicationCommit);
+  assert.equal(image,'sha256:969583fe9b44fa9fa92fad6ac9ea7fff965b207bf85884f1b92011110f1655c7');
+  assert.equal(review.controlInput.sha256,'47b9c040fca95d2d347149083b12037be9edf71ae3611fad8f38d440168ef0e9');
+  assert.equal(target,'ff3f768a0d8649584eba98e3a086e6a3eb6f1474');
+  const [control]=JSON.parse(docker(['image','inspect',image]));
+  const input=pinned(review.controlInput.file,review.controlInput.sha256);
+  assert.equal(input.format,'sabalan-synthetic-control-input/v1');
+  assert.equal(input.target,target);
+  assert.equal(input.blue,proof.applicationCommit);
+  assert.equal(input.image,proof.backendImage);
+  assert.equal(input.releaseAdmission,false);
+  assert.equal(input.files.length,10);
+  assert.equal(sha(JSON.stringify(input.files)),input.payloadSha256);
+  const [blue]=JSON.parse(docker(['image','inspect',proof.backendImage]));
+  assert.equal(control.Id,image);
+  assert.deepEqual(control.Config.Entrypoint,['/bin/false']);
+  assert.equal(control.Config.Labels['io.sabalan.synthetic.blue'],proof.backendImage);
+  assert.equal(control.Config.Labels['io.sabalan.synthetic.payload'],input.payloadSha256);
+  assert.equal(control.Config.Labels['io.sabalan.performance.source-hash'],input.sourceHash);
+  assert.equal(control.RootFS.Layers.length,blue.RootFS.Layers.length+1);
+  assert.deepEqual(control.RootFS.Layers.slice(0,-1),blue.RootFS.Layers);
+  // Engine Size can be compressed. The installed diffID commits to the raw tar.
+  assert.match(review.layer.sha256,digest);
+  const bytes=qaPrivateFile(review.layer.file,review.layer.sha256,1024**2);
+  const raw=bytes[0]===31 && bytes[1]===139 ? gunzipSync(bytes,{maxOutputLength:316928}) : bytes;
+  assert.equal('sha256:'+sha(raw),control.RootFS.Layers.at(-1));
+  const measured=JSON.parse(execFileSync('python3',['-I','-B',fileURLToPath(new URL('./synthetic-layer.py',import.meta.url)),
+    JSON.stringify(input.files)],{input:raw,env:nativeEnvironment,stdio:['pipe','pipe','pipe'],timeout:10000}));
+  assert.deepEqual(measured,{layerBytes:316928,payloadBytes:input.payloadBytes,files:10});
+  assert.equal(control.Config.Labels['io.sabalan.performance.source-commit'],target);
+  assert.equal(Object.keys(control.Config.Volumes??{}).length,0);
+  return input;
+}
+
+export function controlEnvironment(qa,initial,raw) {
+  const {plan,docker,postgres:pg}=qa;
+  const result={};
+  // The parent receives the rendered control environment only on its private descriptor.
+  const environment={};
+  for (const line of raw.split(/\r?\n/)) {
+    if(!line || line.startsWith('#')) continue;
+    const i=line.indexOf('='), key=line.slice(0,i);
+    assert.ok(i>0 && !Object.hasOwn(environment,key));
+    let value=line.slice(i+1);
+    if(/^(['"]).*\1$/.test(value)) value=value.slice(1,-1);
+    environment[key]=value;
+  }
+  const rendered=JSON.parse(execFileSync('docker',['compose','--profile','deployment','-p','sabalanerp',
+    '--env-file',initial.envFile,'-f',path.join(root,'docker-compose.rehearsal.yml'),'config','--format','json'],
+    {cwd:root,env:{...nativeEnvironment,...environment,DEPLOYMENT_QA_REHEARSAL_PLAN_SHA256:initial.qaPlanSha256,
+      DEPLOYMENT_APPLICATION_TOPOLOGY:'erp-only'},encoding:'utf8',stdio:['ignore','pipe','ignore']}));
+  validateQaRenderedConfig(rendered,initial.qaPlanSha256);
+  validateQaRenderedMounts(rendered,{qaRoot:plan.qaRoot,repositoryRoot:root,environment});
+  const service=rendered.services.deployment;
+  assert.equal(service.image,qa.backendImage);
+  result.mounts=service.volumes.map(v=>{
+    if(v.type==='bind') return {source:v.source,target:v.target,type:'bind',ro:!!v.read_only};
+    const name=rendered.volumes[v.source].name ?? 'sabalanerp_'+v.source;
+    assert.equal(name,'sabalanerp_'+v.source);
+    const [vol]=JSON.parse(docker(['volume','inspect',name]));
+    assert.ok(vol.Driver==='local' && !Object.keys(vol.Options??{}).length
+      && vol.Mountpoint==='/var/lib/docker/volumes/'+name+'/_data');
+    return {source:name,target:v.target,type:'volume',ro:!!v.read_only};
+  });
+  result.settings=Object.fromEntries(['FRONTEND','NGINX','POSTGRES','CLAMAV'].map(k=>[k,environment['DEPLOYMENT_'+k+'_IMAGE']]));
+  assert.equal(service.environment.SMS_IR_API_URL,'http://127.0.0.1:9');
+  assert.match(service.environment.SMS_IR_API_KEY,/^qa-disabled-[a-zA-Z0-9]{32,}$/);
+  const uri=new URL(service.environment.DATABASE_URL);
+  assert.equal(uri.hostname,'postgres');
+  assert.equal(uri.pathname,'/'+erpQaDatabase);
+  assert.equal(uri.username,'sabalan_qa_control');
+  assert.match(uri.password,/^[a-zA-Z0-9_-]{43}$/);
+  assert.ok(pg.Config.Env.includes('POSTGRES_PASSWORD='+uri.password));
+  uri.hostname='localhost';
+  uri.searchParams.set('host','/run/sabalan-postgres');
+  result.blueUrl=service.environment.DATABASE_URL;
+  result.blueNetwork=initial.networkId;
+  result.environment={...service.environment,DATABASE_URL:uri.href};
+  for (const key of ['FRONTEND','NGINX','POSTGRES','CLAMAV']) {
+    const expected=result.settings[key];
+    if(key==='CLAMAV' && !expected) continue;
+    assert.match(expected,/^sha256:[a-f0-9]{64}$/);
+    const [row]=JSON.parse(docker(['image','inspect',expected]));
+    assert.equal(row.Id,expected);
+  }
+  result.envFile=initial.envFile;
+  result.envPin=plan.environmentSha256;
+  return result;
+}
+
 async function observe(reviewFile,reviewPin,mode) {
   assertProtectedLock(root);
   assert.ok(['identity','grant','checkpoint','check'].includes(mode));
   const review=pinned(reviewFile,reviewPin);
   assert.equal(review.format,'sabalan-synthetic-stage-review/v1');
-  const files=['erp_native_release.py','synthetic_maintenance.py','synthetic-maintenance-target.mjs',
-    'native_checkpoint.py','erp-edge-qa-runtime.mjs','protected-erp-target.mjs',
-    'erp-edge-qa-capacity.mjs','prepare-synthetic-control.mjs','synthetic-maintenance-capacity.mjs','backup-retention-host.mjs'];
-  const sources=files.map(name=>name+':'+sha(readPinnedContent(fileURLToPath(new URL(name,import.meta.url)))));
-  assert.equal(sha(sources.join('\n')),review.operatorSha256);
+  assert.equal(maintenancePin(),review.operatorSha256);
   const {stage,operation,target,image,prefixFile,prefixPin}=review;
+  const claim=pinned(review.claim.file,review.claim.sha256);
+  const witness=pinned(review.capacity.witness.file,review.capacity.witness.sha256);
+  assert.equal(witness.rawControlLayerBytes,316928);
+  assert.equal(witness.physicalSha256,review.physical.sha256);
+  assert.ok(witness.sufficient && !witness.estimate);
+  for(const key of ['local','remote','forecast']) {
+    const row=pinned(review.capacity[key].file,review.capacity[key].sha256);
+    assert.ok(row.ok && row.sufficient);
+  }
   assert.ok(['current','accounting','reader'].includes(stage));
   assert.match(operation,/^deploy-\d{8}T\d{6}Z-[a-f0-9]{16}-release$/);
   assert.match(target,/^[a-f0-9]{40}$/);
@@ -39,6 +148,12 @@ async function observe(reviewFile,reviewPin,mode) {
   assert.equal(initial.format,'sabalan-qa-prefix-review/v1');
   assert.equal(proof.format,'sabalan-qa-seeded-prefix/v1');
   assert.equal(proof.completed,439);
+  assert.equal(claim.initialPin,proof.reviewSha256);
+  assert.equal(claim.system,proof.system);
+  assert.equal(claim.oid,proof.oid);
+  assert.equal(witness.qaPlanSha256,proof.qaPlanSha256);
+  assert.equal(witness.manifestSha256,initial.manifest.sha256);
+  assert.equal(witness.witness,initial.witness);
   assert.equal(proof.witness,initial.witness);
   assert.equal(proof.forecastSha256,initial.capacity.witness.sha256);
   const original=pinned(initial.capacity.witness.file,proof.forecastSha256);
@@ -64,28 +179,7 @@ async function observe(reviewFile,reviewPin,mode) {
   assert.equal(qa.backendImage,proof.backendImage);
   assert.equal(qa.identity.systemIdentifier,proof.system);
   assert.equal(proof.database,erpQaDatabase);
-  assert.notEqual(image,qa.backendImage);
-  assert.notEqual(target,plan.applicationCommit);
-  const [control]=JSON.parse(docker(['image','inspect',image]));
-  const input=pinned(review.controlInput.file,review.controlInput.sha256);
-  assert.equal(input.format,'sabalan-synthetic-control-input/v1');
-  assert.equal(input.target,target);
-  assert.equal(input.blue,proof.applicationCommit);
-  assert.equal(input.image,proof.backendImage);
-  assert.equal(input.releaseAdmission,false);
-  assert.equal(input.files.length,10);
-  assert.equal(sha(JSON.stringify(input.files)),input.payloadSha256);
-  const [blue]=JSON.parse(docker(['image','inspect',proof.backendImage]));
-  assert.equal(control.Id,image);
-  assert.deepEqual(control.Config.Entrypoint,['/bin/false']);
-  assert.equal(control.Config.Labels['io.sabalan.synthetic.blue'],proof.backendImage);
-  assert.equal(control.Config.Labels['io.sabalan.synthetic.payload'],input.payloadSha256);
-  assert.equal(control.Config.Labels['io.sabalan.performance.source-hash'],input.sourceHash);
-  assert.equal(control.RootFS.Layers.length,blue.RootFS.Layers.length+1);
-  assert.deepEqual(control.RootFS.Layers.slice(0,-1),blue.RootFS.Layers);
-  assert.ok(control.Size>blue.Size && control.Size-blue.Size>=input.payloadBytes);
-  assert.equal(control.Config.Labels['io.sabalan.performance.source-commit'],target);
-  assert.equal(Object.keys(control.Config.Volumes??{}).length,0);
+  const input=inspectControl(qa,review);
   const [bridge]=JSON.parse(docker(['network','inspect','sabalanerp_app_network']));
   assert.ok(bridge.Internal && bridge.Id===initial.networkId && bridge.Driver==='bridge');
   assert.deepEqual(Object.keys(bridge.Containers),[pg.Id]);
@@ -182,56 +276,7 @@ async function observe(reviewFile,reviewPin,mode) {
   binding.socket=socket;
   const result={binding,dir,postgresPid:pg.State.Pid,socket};
   if(mode==='identity') {
-    // The parent receives the rendered control environment only on its private descriptor.
-    const environment={};
-    for (const line of raw.split(/\r?\n/)) {
-      if(!line || line.startsWith('#')) continue;
-      const i=line.indexOf('='), key=line.slice(0,i);
-      assert.ok(i>0 && !Object.hasOwn(environment,key));
-      let value=line.slice(i+1);
-      if(/^(['"]).*\1$/.test(value)) value=value.slice(1,-1);
-      environment[key]=value;
-    }
-    const rendered=JSON.parse(execFileSync('docker',['compose','--profile','deployment','-p','sabalanerp',
-      '--env-file',initial.envFile,'-f',path.join(root,'docker-compose.rehearsal.yml'),'config','--format','json'],
-      {cwd:root,env:{...nativeEnvironment,...environment,DEPLOYMENT_QA_REHEARSAL_PLAN_SHA256:proof.qaPlanSha256,
-        DEPLOYMENT_APPLICATION_TOPOLOGY:'erp-only'},encoding:'utf8',stdio:['ignore','pipe','ignore']}));
-    validateQaRenderedConfig(rendered,proof.qaPlanSha256);
-    validateQaRenderedMounts(rendered,{qaRoot:plan.qaRoot,repositoryRoot:root,environment});
-    const service=rendered.services.deployment;
-    assert.equal(service.image,qa.backendImage);
-    result.mounts=service.volumes.map(v=>{
-      if(v.type==='bind') return {source:v.source,target:v.target,type:'bind',ro:!!v.read_only};
-      const name=rendered.volumes[v.source].name ?? 'sabalanerp_'+v.source;
-      assert.equal(name,'sabalanerp_'+v.source);
-      const [vol]=JSON.parse(docker(['volume','inspect',name]));
-      assert.ok(vol.Driver==='local' && !Object.keys(vol.Options??{}).length
-        && vol.Mountpoint==='/var/lib/docker/volumes/'+name+'/_data');
-      return {source:name,target:v.target,type:'volume',ro:!!v.read_only};
-    });
-    result.settings=Object.fromEntries(['FRONTEND','NGINX','POSTGRES','CLAMAV'].map(k=>[k,environment['DEPLOYMENT_'+k+'_IMAGE']]));
-    assert.equal(service.environment.SMS_IR_API_URL,'http://127.0.0.1:9');
-    assert.match(service.environment.SMS_IR_API_KEY,/^qa-disabled-[a-zA-Z0-9]{32,}$/);
-    const uri=new URL(service.environment.DATABASE_URL);
-    assert.equal(uri.hostname,'postgres');
-    assert.equal(uri.pathname,'/'+erpQaDatabase);
-    assert.equal(uri.username,'sabalan_qa_control');
-    assert.match(uri.password,/^[a-zA-Z0-9_-]{43}$/);
-    assert.ok(pg.Config.Env.includes('POSTGRES_PASSWORD='+uri.password));
-    uri.hostname='localhost';
-    uri.searchParams.set('host','/run/sabalan-postgres');
-    result.blueUrl=service.environment.DATABASE_URL;
-    result.blueNetwork=bridge.Id;
-    result.environment={...service.environment,DATABASE_URL:uri.href};
-    for (const key of ['FRONTEND','NGINX','POSTGRES','CLAMAV']) {
-      const expected=result.settings[key];
-      if(key==='CLAMAV' && !expected) continue;
-      assert.match(expected,/^sha256:[a-f0-9]{64}$/);
-      const [row]=JSON.parse(docker(['image','inspect',expected]));
-      assert.equal(row.Id,expected);
-    }
-    result.envFile=initial.envFile;
-    result.envPin=plan.environmentSha256;
+    Object.assign(result,controlEnvironment(qa,initial,raw));
   }
   if(mode==='grant'||mode==='checkpoint') {
     assert.equal(live.active,1);
@@ -258,5 +303,7 @@ async function observe(reviewFile,reviewPin,mode) {
   assert.ok(Number.isInteger(pipe) && pipe>2 && pipe!==9 && fs.fstatSync(pipe).isFile());
   fs.writeFileSync(pipe,JSON.stringify(result));
 }
-try {assert.equal(process.argv.length,5);await observe(...process.argv.slice(2));}
-catch {console.error('SYNTHETIC_MAINTENANCE_TARGET_UNPROVEN');process.exitCode=1;}
+if(path.resolve(process.argv[1]??'')===fileURLToPath(import.meta.url)) {
+  try {assert.equal(process.argv.length,5);await observe(...process.argv.slice(2));}
+  catch {console.error('SYNTHETIC_MAINTENANCE_TARGET_UNPROVEN');process.exitCode=1;}
+}

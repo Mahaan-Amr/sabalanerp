@@ -9,7 +9,8 @@ contract. Its production pins, source data and commands are ineligible.
 
 ## Boundary with Blue-Green
 
-The Blue-Green initializer at `da098abb` owns empty-cluster admission, the
+Use the [one-shot FD9 launcher](synthetic-fd9-handoff.md) for this operator.
+The Blue-Green initializer at `ae800605` owns empty-cluster admission, the
 first 439 SQL migrations, role provisioning, the one-time seed and its readback.
 Its `erp-edge-qa-initialize.mjs` returns the SHA-256 of `prefix-439.json`.
 Keep the reviewed prefix input, `prefix-started.json`, `prefix-acl.json` and
@@ -30,7 +31,7 @@ application start belongs to these operations.
 
 Keep `/opt/sabalanerp` on clean frozen Blue. Run the separate private controller
 from that working directory under the same QA selector and inherited FD9.
-Its entry point is `erp_native_release.py synthetic-stage <review-file> <sha256>`.
+The launcher alone calls `erp_native_release.py synthetic-stage <review-file> <sha256>`.
 The plan file and pin use `DEPLOYMENT_QA_REHEARSAL_PLAN_FILE` and
 `DEPLOYMENT_QA_REHEARSAL_PLAN_SHA256`. Keep the stage review outside the
 checkout under `/srv/sabalanerp-qa/` as a root-owned, single-link 0400 file.
@@ -46,13 +47,15 @@ Each stage needs an independently reviewed file and new operation ID.
 | `initialReviewFile` | Original initializer review, hashed against `reviewSha256` inside the report |
 | `physical` | Fresh `file` and `sha256` from the Blue-Green physical observer for the same UI or API witness. The controller measures both hosts again and checks the paired Green manifest pinned by the original review. |
 | `controlInput` | Root-owned 0400 `file` and `sha256` of the private offline build input described below. |
+| `layer` | Original top layer file and SHA-256, bound to the installed diffID |
+| `claim` and `capacity` | Launcher claim and independent stage reports with their hashes |
 | `operatorSha256` | SHA-256 of LF-joined `filename:sha256` entries in the order below with no trailing LF |
 
 Pin the exact deployed bytes of `erp_native_release.py`, `synthetic_maintenance.py`,
 `synthetic-maintenance-target.mjs`, `native_checkpoint.py`,
 `erp-edge-qa-runtime.mjs`, `protected-erp-target.mjs`,
 `erp-edge-qa-capacity.mjs`, `prepare-synthetic-control.mjs`,
-`synthetic-maintenance-capacity.mjs` and `backup-retention-host.mjs` in that order.
+`synthetic-maintenance-capacity.mjs`, `backup-retention-host.mjs` and `synthetic-layer.py` in that order.
 The entire operator tree and build still require the protected handoff.
 
 Before provisioning, confirm the QA-only SSHFS mount, original backup owner,
@@ -61,7 +64,10 @@ control image and QA-only keys. The private control commands require a read-only
 bind of the original Postgres Unix socket directory and no network. The final
 unchanged Blue verifier uses the pinned internal QA bridge with no published ports.
 
-## One-layer control build
+## Original one-layer control build
+
+The following describes provenance at ff3f768a. The existing pinned image
+and input are required for this host-only derivative. Do not rebuild them.
 
 Use an authorized offline Linux builder with the exact installed frozen backend
 image already present, the clean private commit with LF files, Node, and the

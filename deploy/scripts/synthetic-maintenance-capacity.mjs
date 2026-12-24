@@ -1,4 +1,4 @@
-/** Read-only stage storage gates derived from the prefix owner at da098abb. */
+/** Read-only stage storage gates derived from the prefix owner at ae800605. */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -8,6 +8,7 @@ import {assertProtectedLock} from './erp-protected-routing-owner.mjs';
 import {nativeEnvironment,qaPrivateFile} from './erp-edge-qa-runtime.mjs';
 import {assertBackupRetentionCapabilities,readOriginalBackupRetentionSettings} from './backup-retention-host.mjs';
 import {assertRetainedCheckpointPairs} from '../../scripts/deployment-storage.mjs';
+import {manifestFrom} from './qualified-erp-artifacts.mjs';
 import {witnessForecast} from './erp-edge-qa-capacity.mjs';
 
 
@@ -40,7 +41,7 @@ function backup(settings,command) {
     {env,timeout:75000,maxBuffer:1024**2,stdio:['ignore','pipe','pipe']});
 }
 
-export async function assertStageCapacity(qa,review,reports,image,stage) {
+export async function assertStageCapacity(qa,review,reports,image,stage,collect) {
   assertProtectedLock(repository);
   assert.equal(qa.target.qaPlanSha256,review.qaPlanSha256);
   const settings=readOriginalBackupRetentionSettings(qaPrivateFile(review.envFile,qa.plan.environmentSha256,1024**2));
@@ -83,15 +84,30 @@ export async function assertStageCapacity(qa,review,reports,image,stage) {
     'backend_uploads','recovery_coordination']) args.push('--source-root',volume(name));
   const local=node('storage-preflight.mjs',args);
   assert.ok(local.ok && local.stage==='maintenance' && local.sufficient && local.mode==='plan');
-  const witness=witnessForecast(review,local);
+  // The maintenance plan is an independent gate. Only the forecast already
+  // includes Green, so account for its transfer exactly once in the peak.
+  const {file,sha256}=review.manifest;
+  const manifest=manifestFrom(qaPrivateFile(file,sha256,65536),sha256);
+  const roles=review.witness==='ui'?['frontend']:['frontend','backend'];
+  const bytesGreen=roles.reduce((n,key)=>n+manifest.images[key].archiveGraph.archiveBytes,0);
+  const forecast=node('storage-preflight.mjs',['--mode','forecast','--stage','forecast',...args.slice(4),
+    '--forecast-image-bytes',String(bytesGreen)]);
+  assert.ok(forecast.ok && forecast.stage==='forecast' && forecast.sufficient && forecast.mode==='forecast');
+  const witness=witnessForecast(review,{...forecast,capacity:[...forecast.capacity,...local.capacity],
+    remoteRequiredBytes:Math.max(local.remoteRequiredBytes,forecast.remoteRequiredBytes)},{transferIncluded:true});
   assertBackupRetentionCapabilities(backup(settings,'compatibility'),settings.storageRoot);
   assert.ok(witness.sufficient && !witness.estimate);
-  const extra=stage==='current' ? witness.history/4+1024**2 : 0;
+  // Keep the full verified raw COPY tar in addition to the five packages.
+  const extra=316928+(stage==='current' ? 1024**2 : 0);
+  witness.rawControlLayerBytes=316928;
+  witness.extraBytes=extra;
   assert.ok(witness.engineFree>=witness.enginePeak+extra
+    && (!witness.stateOnEngine || witness.stateFree>=witness.enginePeak+extra)
     && witness.dUsable>=witness.dPeak+(witness.onLoop?0:extra));
   const bytes=String(witness.remoteRequiredBytes+extra);
   const remote=node('storage-preflight.mjs',['--verify-backup','qa','forecast',bytes],backup(settings,'forecast '+bytes));
   assert.ok(remote.sufficient && remote.requiredBytes>=Number(bytes));
   assertProtectedLock(repository);
+  collect?.({local,forecast,witness,remote});
   return [local,remote];
 }

@@ -204,6 +204,26 @@ def validate_closure(root, shutdown, original, freeze_pin, freeze):
         require(receipt[key] == shutdown[key])
     pg = read(folder/'postgresStop.json',receipt['postgresStopSha256'])
     require(pg['postgresClean'] is True and pg['exitCode']==0 and pg['engineId']==ENGINE)
+    # Original UI files remain under custody outside the detached image.
+    require(root==ROOT/GEN and pg['generation']==GEN and pg['releaseAdmission'] is False)
+    reports = root/'synthetic/reports'
+    complete = '082bdd44dca914ba54f5105a84b324f7c20312aaa503785afcb5c7086fa1e188'
+    terminal = 'e6dbc8f75a97660f959c0693cf0f564be24ccce111a4af9efc8c3e13e4ce542a'
+    folder_seals = reports/'synthetic-handoff'
+    handoff = read(folder_seals/'complete.json',complete)
+    require(handoff['releaseAdmission'] is False and len(handoff['stages'])==3)
+    for name,stage in zip(('current','accounting','reader'),handoff['stages']):
+        file = folder_seals/(name+'-seal.json')
+        require(stage['seal']['file']==str(file))
+        seal = read(file,stage['seal']['sha256'])
+        require(seal['phase']=='SYNTHETIC_MIGRATIONS_VERIFIED' and seal['stage']==name
+                and seal['releaseAdmission'] is False and seal['prefixPin']==handoff['prefixPin'])
+    operation = 'deploy-20261224T173658Z-a42f4088d1fc5cd9-release'
+    result = read(reports/(operation+'-terminal-readback.json'),terminal)
+    require(result['phase']=='SYNTHETIC_RUNTIME_VERIFIED' and result['operation']==operation
+            and result['readback'] is True and result['adoption'] is False and result['releaseAdmission'] is False
+            and result['receipt']['history']==digest(result['history']))
+    require(pg['syntheticLineage']==dict(complete=complete,terminal=terminal,history=result['history']))
     closure = report('closure',receipt['closureSha256'],'successor-closure/v1')
     require(closure['freeze']==freeze_pin and closure['generation']==GEN and closure['engineId']==ENGINE
             and closure['operationsSha256']==pg['operationsSha256'] and closure['ledgerSha256']==pg['ledgerSha256'])
@@ -217,7 +237,7 @@ def validate_closure(root, shutdown, original, freeze_pin, freeze):
     require(graph['rows']==stopped['rows'] and stopped['engineExit']==receipt['engineExit']
             and stopped['postgresStopSha256']==receipt['postgresStopSha256'])
     review = root/'closure-review'
-    operator = '16617e9ace7154b6c5befab9f44ee92085c171b025bf3802ebb396fcc801299d'
+    operator = 'e3f7c68ea121c40cea54d69075279178c12cc8bf0a1fd2ccc876a68178205f57'
     raw(review/'successful_ui_closure.py',operator)
     keeper = read(folder/'ready.json',receipt['keeper'])
     require(keeper['launcher']==144156 and keeper['custody']==CUSTODY and keeper['mount']=='mnt:[4026532939]'

@@ -23,7 +23,7 @@ and renewed launch evidence and operator files.
 The archived UI requires the original closure-review and closure-once
 trees on the QA root outside its detached image. Preserve the exact
 successful_ui_closure.py at
-16617e9ace7154b6c5befab9f44ee92085c171b025bf3802ebb396fcc801299d.
+e3f7c68ea121c40cea54d69075279178c12cc8bf0a1fd2ccc876a68178205f57.
 Its four authorizations and corresponding receipts must match in order.
 Require no hold, normal keeper exit, the original successful launcher
 exit and the complete unmount history. Bind exact copies of closure.json,
@@ -116,3 +116,12 @@ As root, cwd BASE, invoke `python3 -IB /srv/sabalanerp-qa/api-admission/held_api
 The new operator checks both owners again, duplicates only receiver FD4 through the supported kernel API and verifies the same underlying lock. It exclusively creates BASE/start-once and syncs intent before attaching anything. It retains all original API disk, namespace, mount, capacity and supervisor checks. Preserve every partial claim or failure. Never retry a consumed attempt or infer clean shutdown from exit. Separately verify fresh daemon birth, device, empty Engine, isolation and real image IDs after startup. All provisioning, freeze, initialization, execution and qualification steps still require their own admission. Keep the original API recorder and pair verification gates. There is no production or routing permission.
 
 The successor stop and vault certificate formats above are proposed handoff inputs for the corresponding owners. No such observations are known in this checkout. If real record paths, schema, boot, custody, allocation, capacity or operator bytes differ, stop for a reviewed integration update. Never backfill evidence or adapt a previous generation's approval.
+
+Keep the original 9a9b synthetic/reports/synthetic-handoff/complete.json,
+the referenced current, accounting and reader seal files and the runtime
+terminal-readback.json under their original names outside the detached disk.
+Preserve private modes and include them in the independent inventory.
+API admission reopens these pinned records and compares syntheticLineage
+in the chained postgresStop.json against both file digests and the ordered
+ledger history verified before shutdown. No synthetic status can authorize
+a release or substitute for the ordinary promotion and rollback evidence.

@@ -9,7 +9,7 @@ export const currentDigest = '7f954e2ab03186cf9274b1032e4406b83e25b33700e5c6ef69
 const mount = '/run/sabalan-synthetic-maintenance.json';
 const fail = (): never => { throw new Error('SYNTHETIC_MAINTENANCE_IDENTITY_UNPROVEN'); };
 type Binding = {
-  stage: 'current' | 'accounting' | 'reader'; system: string; oid: string; plan: string;
+  stage: 'current' | 'accounting' | 'reader' | 'runtime'; system: string; oid: string; plan: string;
   database: string; operation: string; image: string; previous: string; target: string;
   payload: string; socket: string[]; prefixPin: string; reviewPin: string; postgres: string; owner: string; format: string; blue: string; delivery: string;
 };
@@ -34,7 +34,7 @@ export function syntheticIdentity(env: NodeJS.ProcessEnv = process.env): Binding
     || !/^qa-disabled-[a-zA-Z0-9]{32,}$/.test(env.SMS_IR_API_KEY ?? '')
     || env.SYSTEM_RECOVERY_OPERATION_ID || env.DEPLOYMENT_INITIAL_SCHEMA_BOOTSTRAP === 'true'
     || (process.argv[1]?.endsWith('/deployment-control.js') && !['prepare','acquire','heartbeat','transition','maintenance-on'].includes(process.argv[2]))
-    || !/^\/app\/dist(?:-cutover\/src)?\/scripts\/deployment-(?:synthetic-migrations|checkpoint|control|rollback|retention-local)\.js$/.test(process.argv[1])) fail();
+    || !/^\/app\/dist(?:-cutover\/src)?\/scripts\/deployment-(?:synthetic-acl|synthetic-migrations|checkpoint|control|rollback|retention-local)\.js$/.test(process.argv[1])) fail();
   const mounts = fs.readFileSync('/proc/self/mountinfo','utf8').split('\n').map(s => s.split(' '));
   for (const path of [mount, '/run/sabalan-postgres']) {
     const rows = mounts.filter(row => row[4] === path);
@@ -54,7 +54,9 @@ export function syntheticIdentity(env: NodeJS.ProcessEnv = process.env): Binding
     if (!socket.isSocket() || JSON.stringify(x.socket) !== JSON.stringify([String(socket.dev),String(socket.ino)])) fail();
     const url = new URL(env.DATABASE_URL || '');
     if (x.format !== 'sabalan-synthetic-maintenance/v1' || x.blue !== frozenBlue || x.plan !== env.SABALAN_QA_PLAN_SHA256
-      || !['current','accounting','reader'].includes(x.stage)
+      || !['current','accounting','reader','runtime'].includes(x.stage)
+      || (x.stage === 'runtime' ? !/\/deployment-(?:synthetic-acl|checkpoint|control|retention-local)\.js$/.test(process.argv[1])
+        : process.argv[1]?.endsWith('/deployment-synthetic-acl.js'))
       || x.database !== syntheticDatabase || url.pathname !== '/' + syntheticDatabase
       || x.owner !== 'sabalan_qa_control' || decodeURIComponent(url.username) !== x.owner
       || ![x.system,x.oid].every(s => typeof s === 'string' && /^[1-9]\d*$/.test(s))
@@ -70,7 +72,7 @@ export function syntheticIdentity(env: NodeJS.ProcessEnv = process.env): Binding
     const payload = ['.allocation-build-commit', ...['scripts/deployment-checkpoint','scripts/deployment-synthetic-migrations',
       'services/directMaintenanceCatalog','services/nativeAccountingAuthority','services/protectedBridgeMigrations',
       'services/runtimeNativeAuthority','services/syntheticInquiryRetirement','services/syntheticMaintenanceIdentity',
-      'services/systemRecoveryEngine'].map(name=>'dist/'+name+'.js')].map(file => {
+      'services/systemRecoveryEngine','services/protectedDatabaseRoleRecovery','scripts/deployment-synthetic-acl'].map(name=>'dist/'+name+'.js')].map(file => {
         const bytes = fs.readFileSync('/app/' + file);
         return { file, bytes:bytes.length, sha256:createHash('sha256').update(bytes).digest('hex') };
       });

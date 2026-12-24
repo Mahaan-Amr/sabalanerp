@@ -43,7 +43,7 @@ async function main() {
   assertRuntimeControlOwnership();
   const identity = syntheticIdentity();
   const mode = process.argv[2];
-  check(identity && process.argv.length === 3 && ['--plan','--apply','--readback','--seal'].includes(mode), 'SYNTHETIC_ARGUMENTS');
+  check(identity && identity.stage !== 'runtime' && process.argv.length === 3 && ['--plan','--apply','--readback','--seal'].includes(mode), 'SYNTHETIC_ARGUMENTS');
   const { stage } = identity;
   check(directMaintenance(identity.target) === (stage === 'reader'), 'SYNTHETIC_DIRECT_CONTEXT');
   const { full, throughAccounting, throughCurrent, prefix } = sources();

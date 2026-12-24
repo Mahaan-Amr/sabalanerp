@@ -63,6 +63,9 @@ def observed(script, command, **options):
                 envelope = archive._parse(last)
                 if envelope.get('ok') is False:
                     value = envelope.get('code')
+                    line = envelope.get('line')
+                    if script == 'synthetic-acl' and isinstance(line, str) and re.fullmatch('[1-9][0-9]{0,3}', line):
+                        print('SYNTHETIC_LOCATION:deployment-synthetic-acl.js:' + line, file=sys.stderr)
                     code = value if isinstance(value, str) and value in allowed else 'CONTROL_CODE_UNLISTED'
         except (ValueError, TypeError, IndexError, AttributeError, RuntimeError):
             pass
@@ -76,16 +79,26 @@ def observed(script, command, **options):
 
 
 class Stage:
-    def __init__(self, host, review, pin):
+    def __init__(self, host, review, pin, runtime=False):
         require(type(host) is InheritedHost and re.fullmatch('[a-f0-9]{64}', pin))
         self.host, self.review, self.pin = host, review, pin
         self.selector = {**ENV, **{key: os.environ[key] for key in
                          ('DEPLOYMENT_QA_REHEARSAL_PLAN_FILE', 'DEPLOYMENT_QA_REHEARSAL_PLAN_SHA256')}}
         if 'WSL_INTEROP' in os.environ:
             self.selector['WSL_INTEROP'] = os.environ['WSL_INTEROP']
+        if runtime:
+            digest = os.environ['SABALAN_QA_ACL_BUILD_SHA256']
+            require(re.fullmatch('[a-f0-9]{64}', digest))
+            self.selector['SABALAN_QA_ACL_BUILD_SHA256'] = digest
+            spec = read(Path(review), 0o400)
+            require(sha(spec) == pin)
+            raw = read(Path(archive._parse(spec)['buildFile']), 0o400)
+            require(sha(raw) == digest)
+            self.build = archive._parse(raw)
         self.live = self.observe('identity')
         self.binding = self.live['binding']
         self.stage = self.binding['stage']
+        require(runtime == (self.stage == 'runtime'))
         self.operation = self.binding['operation']
         self.release = self.operation.removeprefix('deploy-')
         self.directory = Path(self.live['dir'])
@@ -100,6 +113,11 @@ class Stage:
         self.advisory = None
         self.grant_sha = None
         self.lock_identity = None
+        if runtime:
+            for suffix in ('-inspect.json','-verify.json','-apply.json','-seal.json','-restore.json',
+                           '-verify-restore.json','-original-roles.json','-expected-roles.json',
+                           '-terminal-readback.json','.session.json','.blue-plan.json'):
+                require(not os.path.lexists(self.directory / (self.operation + suffix)))
         for path in [self.identity, self.grant, self.directory / 'active-deployment-session.json',
                      self.directory / 'active-deployment.jsonl', COORD / 'deployment-maintenance.json',
                      self.directory / (self.operation + '.journal.jsonl')]:
@@ -226,7 +244,10 @@ class Stage:
     def control(self, script, *args, phase=None):
         self.check()
         b = self.binding
-        require(script in ('control', 'retention-local', 'checkpoint', 'synthetic-migrations'))
+        require(script in ('control','retention-local','checkpoint',
+                           'synthetic-acl' if self.stage == 'runtime' else 'synthetic-migrations'))
+        if self.stage == 'runtime':
+            self.observe('check')
         env = dict(self.live['environment'])
         require(env['BACKEND_RUNTIME_ROLE'] == 'control' and env['SABALAN_BACKUP_TARGET'] == 'qa'
                 and env['SABALAN_QA_PLAN_SHA256'] == b['plan'] and env['NODE_ENV'] == 'production'
@@ -260,6 +281,10 @@ class Stage:
                         (',readonly' if mount['ro'] else '')])
         cmd.extend(['--mount', f'type=bind,source={self.socket},target=/run/sabalan-postgres,readonly',
                     '--mount', f'type=bind,source={self.identity},target=/run/sabalan-synthetic-maintenance.json,readonly'])
+        if script == 'synthetic-acl':
+            require(sha(read(self.decision_dir / 'approval.json', 0o400)) == self.decision_pin)
+            env['SABALAN_QA_ACL_APPROVAL'] = self.decision_pin
+            cmd.extend(['--mount', f'type=bind,source={self.decision_dir},target=/run/sabalan-qa-acl,readonly'])
         if script == 'synthetic-migrations' and args in (('--apply',), ('--seal',)):
             require(self.grant_sha and sha(read(self.grant, 0o400)) == self.grant_sha)
             env['DEPLOYMENT_ACCOUNTING_GRANT_SHA256'] = self.grant_sha
@@ -300,8 +325,9 @@ exec node "$@"'''
         cmd.extend([self.binding['previous'], '/app/dist/scripts/deployment-owned-migrations.js', '--verify-plan'])
         result = observed('owned-migrations', cmd, env={**ENV, **env}, cwd=ROOT, stdin=subprocess.DEVNULL,
                           stdout=subprocess.PIPE, timeout=180)
-        require(archive._parse(result.stdout) == {'protectedMigrationPlanVerified': True, 'pending': []})
-        _write(self.directory / (self.operation + '.blue-plan.json'), result.stdout, 0o400)
+        output = result.stdout.splitlines()[-1] if self.stage == 'runtime' else result.stdout
+        require(archive._parse(output) == {'protectedMigrationPlanVerified': True, 'pending': []})
+        _write(self.directory / (self.operation + '.blue-plan.json'), output, 0o400)
         self.check()
 
     def retention_gate(self, step):
@@ -322,9 +348,84 @@ exec node "$@"'''
     def advance(self, phase):
         self.control('control', 'transition', phase=phase)
 
+    def decision(self, choices, detail):
+        # The FD9 owner delivers an independently reviewed digest via a private pipe.
+        import time
+        print(json.dumps(dict(waiting=choices, operation=self.operation, detail=detail,
+                              releaseAdmission=False)), flush=True)
+        deadline = time.monotonic() + 900
+        while time.monotonic() < deadline:
+            self.check()
+            if select.select([0], [], [], 30)[0]:
+                line = os.read(0, 100).decode('ascii')
+                require(re.fullmatch(r'(inspect|apply|seal|restore) [0-9a-f]{64}\n', line))
+                mode, pin = line.strip().split()
+                require(mode in choices)
+                folder = self.directory / (self.operation + '-' + mode)
+                info = folder.lstat()
+                require(folder.resolve(strict=True) == folder and stat.S_ISDIR(info.st_mode)
+                        and not info.st_uid and stat.S_IMODE(info.st_mode) == 0o700)
+                raw = read(folder / 'approval.json', 0o400)
+                require(sha(raw) == pin)
+                approval = archive._parse(raw)
+                require(approval['mode'] == mode and approval['operation'] == self.operation
+                        and approval['binding'] == self.binding_sha
+                        and (approval['advisoryPid'], approval['advisoryBirth']) == self.lock_identity
+                        and all(approval[key] == self.build[key] for key in ('generation','freeze','engine')))
+                self.decision_dir, self.decision_pin = folder, pin
+                self.control('control', 'heartbeat')
+                return mode
+            self.control('control', 'heartbeat')
+        require(False)
+
+    def runtime_acl(self, cp):
+        def command(name):
+            self.observe('check')
+            raw = self.control('synthetic-acl', name).splitlines()[-1] + b'\n'
+            result = archive._parse(raw)
+            require(result['approval'] == self.decision_pin and result['mode'] == name
+                    and result['operation'] == self.operation and result['releaseAdmission'] is False
+                    and result['adoption'] is False)
+            _write(self.directory / (self.operation + '-' + name + '.json'), raw, 0o400)
+            return result
+        require(self.stage == 'runtime' and cp['independentRestoreVerified'] is False)
+        [before] = [c['sha256'] for c in cp['manifest']['components']
+                    if c['path'] == 'database/protected-role-acls.json']
+        self.decision(['inspect'], dict(binding=self.binding_sha, delivery=self.binding['delivery'],
+                      advisoryPid=self.lock_identity[0], advisoryBirth=self.lock_identity[1],
+                      metadata=sha(archive._canonical(cp)), checksum=cp['checksum'], before=before))
+        preview = command('inspect')
+        self.decision(['apply'], preview)
+        verified = command('verify')
+        require(all(verified[k] == preview[k] for k in ('history','delta','before','expected')))
+        require(self.checkpoint('checkpoint') == cp)
+        self.control('control','heartbeat')
+        self.advance('MUTATION_STARTED')
+        require(self.checkpoint('grant') == cp)
+        applied = command('apply')
+        require(applied['readback'] is True)
+        choice = self.decision(['seal','restore'], applied)
+        require(self.checkpoint('grant') == cp)
+        if choice == 'seal':
+            self.frozen_plan()
+        if choice == 'restore':
+            command('verify-restore')
+            self.advance('ROLLBACK_STARTED')
+        final = command(choice)
+        require(final['readback'] is True and not os.path.lexists(COORD / 'deployment-maintenance.json')
+                and not os.path.lexists(self.directory / 'active-deployment-session.json'))
+        terminal = self.observe('sealed' if choice == 'seal' else 'restored')['terminal']
+        require(terminal['checkpoint'] == cp['checksum'] and terminal['proof']['syntheticRuntime'] == applied['receipt'])
+        if choice == 'restore':
+            require(terminal['proof']['syntheticRuntimeRestore'] == final['receipt'])
+        final['phase'] = terminal['phase']
+        _write(self.directory / (self.operation + '-terminal-readback.json'), archive._canonical(final), 0o400)
+        return final
+
     def run(self):
-        plan = archive._parse(self.control('synthetic-migrations', '--plan'))
-        require(plan['stage'] == self.stage and plan['releaseAdmission'] is False)
+        if self.stage != 'runtime':
+            plan = archive._parse(self.control('synthetic-migrations', '--plan'))
+            require(plan['stage'] == self.stage and plan['releaseAdmission'] is False)
         self.observe('check')
         for name in ('active-deployment-session.json', 'active-deployment.jsonl'):
             require(not os.path.lexists(self.directory / name))
@@ -348,6 +449,8 @@ exec node "$@"'''
         self.retention_gate('AFTER_CHECKPOINT')
         self.control('control', 'heartbeat')
         checked = self.checkpoint('checkpoint')
+        if self.stage == 'runtime':
+            return self.runtime_acl(checked)
         self.control('control', 'heartbeat')
         self.advance('MUTATION_STARTED')
         self.bind_accounting_command(checked, plan)

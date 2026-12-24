@@ -11,13 +11,22 @@ export class NotificationCatchup {
     if (this.stopped) return Promise.resolve();
     this.dirty = true;
     if (!this.running) {
-      const run = async () => {
-        while (this.dirty && !this.stopped) { this.dirty = false; await this.read(); }
-      };
-      const current = Promise.resolve().then(run);
-      this.running = current;
-      void current.then(() => { if (this.running === current) this.running = null; },
-        () => { if (this.running === current) this.running = null; });
+      this.running = Promise.resolve().then(async () => {
+        try {
+          while (this.dirty && !this.stopped) {
+            this.dirty = false;
+            try {
+              await this.read();
+            } catch (error) {
+              // A reconnect may have queued a fresh read while the old one failed.
+              if (!this.dirty || this.stopped) throw error;
+            }
+          }
+        } finally {
+          // Release the slot before settling so a late hint always starts a new read.
+          this.running = null;
+        }
+      });
     }
     return this.running;
   }

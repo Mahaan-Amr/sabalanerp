@@ -68,6 +68,78 @@ def yes(row,*keys):
     require(all(row[k] is True for k in keys))
 
 
+# Retain held_ui_transfer.held's original reclaimed-source and history checks.
+# Its pre-start empty-host assertion is applied by the post-detach operators.
+def detached_history(t,handle):
+    check,locked,raw,obj = require,t['locked'],t['raw'],t['obj']
+    OUT,READY,V2,OP,HOLDER,S = (t[k] for k in ('OUT','READY','V2','OP','HOLDER','S'))
+    DETACHED,OLD,SIZE,RAW,SOURCE = (t[k] for k in ('DETACHED','OLD','SIZE','RAW','SOURCE'))
+    check(not select.select([handle], [], [], 0)[0])
+    ready = obj(OUT/'transfer-ready.json', READY)
+    check(ready['pid'] == 142890 and ready['generationFd'] == 11 and ready['operatorSha256'] == V2)
+    check(ready['operation'] == OP and (HOLDER/'stat').read_text().rsplit(')', 1)[1].split()[19] == ready['birth'])
+    check(HOLDER.stat().st_uid == 0 and os.readlink(HOLDER/'exe') == '/usr/bin/python3.12')
+    check(sha((HOLDER/'cmdline').read_bytes()) == ready['commandSha256'])
+    check([(HOLDER/'ns'/k).stat().st_ino for k in ('mnt','net','pid')] == [4026532942,4026532866,4026532850])
+    check(not (HOLDER/'task/142890/children').read_text().strip() and not (HOLDER/'fd/9').exists())
+    check((HOLDER/'syscall').read_text().split()[0] == '34')  # x86_64 pause
+    locked(HOLDER/'fd/11', HOLDER/'fdinfo/11')
+    check(not os.path.lexists(OUT/'hold.json') and not Path('/proc/70336').exists())
+    raw(S/'held_ui_quiescence_v2.py', V2)
+    check(len(list(OUT.glob('unmounted-*.json'))) == 15)
+    for key in (1229,1228,1226,1357,1356,1355,1351,1335,1275,1187,1186,1185,833,832,830):
+        f = OUT/('unmounted-'+str(key)+'.json')
+        row = obj(f, sha(f.read_bytes()))
+        check(row['operation'] == OP and row['mountId'] == key)
+    detached = obj(OUT/'detached.json', DETACHED)
+    check(detached['operation'] == OP and detached['generation'] == OLD and detached['outcome'] == 'rolled-back')
+    check(detached['authorization'] == ready['authorization'] and detached['rawBytes'] == SIZE
+          and detached['rawSha256'] == RAW and detached['custodyReleased'] is False)
+    for k in ('engineStopped','unmounted','detached','cleanShutdown','generationHeld','holdsPreserved'):
+        check(detached[k] is True)
+    for name, pin in [('postgres',ready['stoppedSha256']),('isolated-1335',ready['isolatedSha256'][0]),
+                      ('isolated-1185',ready['isolatedSha256'][1]),
+                      ('holder-exited','eab092365f031b2f2e88b299874fb85f55906178e7b547775c318350c21e6d86'),
+                      ('offline-fence','e8cfaa2b38580e3ba3dea3b714a8b79624d6a376ee887fe5816d707c4717b08a')]:
+        check(obj(OUT/(name+'.json'), pin)['operation'] == OP)
+    check(not os.path.lexists(SOURCE))
+    check(not any(p.read_text().strip()==str(SOURCE) for p in Path('/sys/class/block').glob('loop*/loop/backing_file')))
+
+
+
+def engine_members(pg, running=True):
+    # The independent snapshot covers the private daemon, its containerd and the
+    # one remaining PostgreSQL shim. No peer can disappear except the stopped shim.
+    expected = pg['engineMembers'] if pg else {}
+    if pg:
+        require(sorted(r['comm'] for r in expected.values())==['containerd','containerd-shim','dockerd'])
+        require(expected['144310']['comm']=='dockerd' and expected['144310']['parent']==144156
+                and expected['144310']['birth']==2741345 and expected['144310']['command']==pg['daemonCommand'])
+        if not running:
+            expected = {k:v for k,v in expected.items() if v['comm']!='containerd-shim'}
+    actual = {}
+    for p in Path('/proc').glob('[0-9]*'):
+        try:
+            name = (p/'comm').read_text().strip()
+            exe = os.readlink(p/'exe') if (p/'exe').is_symlink() else ''
+            if not any(n in ('dockerd','containerd') or n.startswith('containerd-shim')
+                       for n in (name,Path(exe).name)):
+                continue
+            fields = (p/'stat').read_text().rsplit(')',1)[1].split()
+            require(p.stat().st_uid==0 and fields[0]!='Z' and exe.startswith('/') and not exe.endswith(' (deleted)'))
+            require([(p/'ns'/k).stat().st_ino for k in ('mnt','net','pid')]==[MNT,NET,4026532850])
+            cmd = (p/'cmdline').read_bytes()
+            if name=='containerd-shim':
+                require(pg and pg['postgresId'].encode() in cmd.split(b'\0')
+                        and (proc(pg['pid'])/'stat').read_text().rsplit(')',1)[1].split()[1]==p.name)
+            actual[p.name] = dict(comm=name,exe=exe,birth=int(fields[19]),parent=int(fields[1]),command=sha(cmd))
+        except (FileNotFoundError,ProcessLookupError):
+            require(not p.exists())
+    require(actual==expected)
+    if pg:
+        require(next(r['parent'] for r in actual.values() if r['comm']=='containerd')==144310)
+
+
 def escrow(t):
     custody = t['obj'](UI/'custody.json',CUSTODY)
     accept = t['obj'](VAULT/'accept.json',custody['authorization'])
@@ -105,9 +177,9 @@ def escrow(t):
             require([(p/'ns'/k).stat().st_ino for k in ('mnt','net','pid')] == [mnt,net,4026532850])
             t['locked'](p/'fd'/str(fd), p/'fdinfo'/str(fd))
         t['inventory'](receive['offlineEvidenceSha256'])
+        detached_history(t,holder)
 
     guard()
-    t['held'](holder,reclaimed=True)
     return custody,receiver,holder,guard
 
 
@@ -492,7 +564,8 @@ def wait(handle, pid):
     require(False)
 
 
-def engine(start, plan, handles):
+def engine(start, plan, handles, running=True):
+    engine_members(plan, running)
     require(not select.select(list(handles.values()), [], [], 0)[0])
     require(not os.path.lexists(UI/'engine-exit.json'))
     live(144156, 2722403, '/usr/bin/python3.12', start['commandSha256'])
@@ -685,6 +758,8 @@ def retire(g, token, c, start, guard, handles, freeze):
     require(len(set(g['observations'].values()))==6)
     pg = report('transport-postgres',g['postgres'],'failed-ui-postgres/v1')
     require(pg['generation']==GEN and pg['engineId']==ENGINE and pg['independentReview'] is True)
+    require(pg['mountNamespace'] not in (4026532848,4026532942,MNT) and type(pg['pid']) is int and pg['pid']>1)
+    require((BASE/'filesystem').stat().st_dev==DEV and Path('/var/lib/docker').samefile(MOUNT/'docker'))
     rows = mounts()
     require(pins(rows)==pg['rows'])
     views = sorted(s for s in rows.values() if s.split()[-3]=='fuse.sshfs')
@@ -1219,7 +1294,7 @@ def supervisor(grant, token, c, start, guard, handles, views):
     require(stop['closure']==go['closure'] and stop['postgres']==go['postgres'])
     yes(stop,'postgresCleanVerified','engineStopAuthorized','keeperVerified')
     guard()
-    engine(start,pg,handles)
+    engine(start,pg,handles,running=False)
     require(inventory(pg,False)==finished)
     no_deployment_owner(c)
     after = mounts()
@@ -1234,6 +1309,7 @@ def supervisor(grant, token, c, start, guard, handles, views):
     signal.pidfd_send_signal(handles[144310],signal.SIGTERM)
     wait(handles[144310],144310)
     wait(handles[144156],144156)
+    engine_members(None)
     guard()
     exit_file = UI/'engine-exit.json'
     exit_pin = sha(exit_file.read_bytes())
@@ -1253,6 +1329,7 @@ def supervisor(grant, token, c, start, guard, handles, views):
     yes(plan,'independentReview')
     def fence():
         guard()
+        engine_members(None)
         raw(exit_file,exit_pin)
         require(not proc(144156).exists() and not proc(144310).exists())
         fresh(auth)
@@ -1265,6 +1342,7 @@ def supervisor(grant, token, c, start, guard, handles, views):
     save('detach-intent.json', authorization=det, stopped=stopped_pin, mountGraphSha256=auth['mountGraph'])
     raw_pin, history = detach(auth,plan,fence)
     keeper_guard()
+    engine_members(None)
     require(checkpoint_views(T['obj'](VAULT/'freeze-2.json', c['freeze']),[ME])==views)
     require(not proc(144156).exists() and not proc(144310).exists())
     receipt = save('detachment.json', authorization=det, keeper=ready, postgresStopSha256=stopped, engineExit=exit_pin,

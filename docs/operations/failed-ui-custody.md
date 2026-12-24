@@ -179,3 +179,34 @@ NEXT_UI_REVIEW_ONLY gives no authority for allocation, Engine startup,
 seed or grants. New credentials and identity, fresh 439 and 117 receipts,
 independent post-556 ACL review including sub_services and any real
 stone_finishings path, and a new qualification are separate gates.
+
+## Live generation and old escrow
+
+The transfer operator's original empty-host rule applies after detachment
+and before another Engine can start. During 9a9b duty and closure the old
+64cb disk must still be absent and unattached. Verify the pinned transfer,
+all fifteen unmounts, previous identities, incident records, archive and
+custody through the active escrow verifier. Never run the transfer again.
+
+Before admission, add engineMembers to each independently pinned PostgreSQL
+snapshot for end of duty, transport and keeper. Map decimal PID strings to
+exact objects with comm, exe (absolute readlink), birth and parent (integers),
+and command (SHA-256 of cmdline including its final NUL). Require the single
+original dockerd 144310, its containerd child and one containerd-shim whose
+argv contains the full PostgreSQL container ID and which parents its PID.
+All three must be root in mount 4026532939, network 4026532866 and PID
+4026532850. Verify these observations after drain before any admission.
+A different topology blocks the operation. Only the PostgreSQL shim leaves
+on clean PostgreSQL shutdown. Require the exact remaining pair before Engine
+stop, then no Engine processes through detach. Preserve original mount peer,
+propagation, namespace descriptor, Docker inventory and disk checks.
+
+Review inputs, historical copies and generation custody are on the original
+private filesystem shared with the outer namespace. Resolve the Docker graph,
+deployment and runtime locks, publication and journal paths only after joining
+both original launcher namespaces. Never substitute paths in the default
+namespace. The new operator digest must be reviewed independently for every
+decision, including transport. The retained-source and disposed-source probes
+keep the original empty-host transfer check after detach. Pin the new probe,
+Windows disposition and subsequent acceptance as one chain. No old decisions
+or receipts are rewritten. Preserve the separate end-of-duty evidence too.

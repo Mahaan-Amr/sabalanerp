@@ -26,8 +26,17 @@ test('classifies the exact source pair, including removed paths and retired pred
     const retained = inspectPairedUiCandidate(repository,paired,ui);
     assert.equal(retained.route,'paired-ui-qualification');
     assert.equal(retained.backendTree,git('rev-parse',paired+':backend'));
+    const first = inspectVersionedCandidate(repository,paired,ui,paired);
+    assert.equal(first.route,'versioned-api-qualification');
+    assert.equal(first.productionAdmission,false);
+    assert.equal(first.workerOwner,paired);
+    assert.equal(first.backendTree,retained.backendTree);
+    assert.equal(first.operationsTree,retained.operationsTree);
+    assert.equal(first.rollback.effects,'retain-current');
+    assert.equal(inspectVersionedCandidate(repository,paired,ui,base).route,'protected-maintenance');
     assert.equal(inspectPairedUiCandidate(repository,base,ui).route,'protected-maintenance');
     const schema = await commit('backend/prisma/schema.prisma', 'changed\n');
+    assert.equal(inspectVersionedCandidate(repository,ui,schema,ui).route,'protected-maintenance');
     assert.equal(inspectVersionedCandidate(repository, ui, schema, base).route, 'protected-maintenance');
     assert.throws(() => inspectVersionedCandidate(repository, ui, schema, 'HEAD'));
     assert.equal(inspectBlueGreenCandidate(repository, ui, schema).route, 'protected-maintenance');

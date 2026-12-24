@@ -60,6 +60,13 @@ export function inspectVersionedCandidate(repository, servingCommit, candidateCo
   const identity = {servingCommit, candidateCommit, backendCommit, productionAdmission:false};
   const maintenance = reason => ({...identity, route:'protected-maintenance', reason});
   const browser = inspectBlueGreenCandidate(repository, servingCommit, candidateCommit);
+  // The first paired slot after same-release adoption can reuse the reviewed
+  // standalone runtime sources. A split predecessor must use its own proof.
+  if (servingCommit === backendCommit && browser.route === 'blue-green-qualification') {
+    const pair = inspectPairedUiCandidate(repository, servingCommit, candidateCommit);
+    if (pair.route !== 'paired-ui-qualification') return maintenance(pair.reason);
+    return versioned('same-runtime-first-pair', pair.backendTree, pair.operationsTree);
+  }
   const api = inspectBlueGreenCandidate(repository, backendCommit, candidateCommit);
   if (browser.reason !== 'runtime-or-shared-input-changed' || api.reason !== browser.reason) {
     return maintenance('unsupported-version-pair');
@@ -98,12 +105,15 @@ export function inspectVersionedCandidate(repository, servingCommit, candidateCo
     reads.delete(file);
   }
   if (reads.size) return maintenance('incomplete-api-pair');
-  return {...identity,route:'versioned-api-qualification',reason:'logistics-read-compatibility',
-    backendTree:tree(candidateCommit,'backend'),operationsTree:tree(candidateCommit,'deploy'),
+  return versioned('logistics-read-compatibility',tree(candidateCommit,'backend'),tree(candidateCommit,'deploy'));
+
+  function versioned(reason,backendTree,operationsTree) {
+    return {...identity,route:'versioned-api-qualification',reason,backendTree,operationsTree,
     schema:'unchanged',files:'unchanged',writes:'unchanged',workerOwner:backendCommit,
     rollback:{code:backendCommit,browser:servingCommit,database:'retain-current',files:'retain-current',effects:'retain-current'},
     requiredEvidence:['review-exact-operations-and-runtime-trees','prove-supported-browser-api-and-socket-pairings',
       'prove-one-fenced-owner-and-inert-candidate','verify-checkpoint-ledger-and-current-write-return']};
+  }
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

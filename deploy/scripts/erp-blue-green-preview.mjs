@@ -380,7 +380,7 @@ async function preview(mode, repository, envFile, manifestFile, pin, selectedSer
     const previousApi = publication?.registry.apiBindings.find(row=>row.buildId===serving?.id);
     const followup = previousApi && previousApi.slotId!=='backend_single';
     const versioned = followup ? inspectPairedUiCandidate(repository,servingCommit,manifest.commit)
-      : route.route!=='blue-green-qualification'
+      : prepareApi || (mode==='observe' && current[candidateApi]) || route.route!=='blue-green-qualification'
         ? inspectVersionedCandidate(repository,servingCommit,manifest.commit,baselineCommit) : null;
     if (versioned) {
       assert.ok(publication && candidateApi && versioned.route===(followup?'paired-ui-qualification':'versioned-api-qualification'),

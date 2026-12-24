@@ -56,15 +56,23 @@ operator held_ui_successor_v2.py at
 Keep the original boot library. Preserve vault-review/freeze.json at
 e82ee8981299f56638d39758dc6c82b97cc83b97100ff9b3c9af09880b8efdec.
 The required freeze pin in closure.json is the independent digest of
-vault-review/freeze-2.json from the a2f23d35 procedure. Its previousFreeze
+vault-review/freeze-2.json from the cd4a9c94 procedure. Its previousFreeze
 must bind the first review and its operatorSha256 must equal
-4dad85d9984669992feb7df3a911eaf082456bfce361d864b29460718c7733f8.
-Keep held_ui_freeze.py and stage the a2f23d35 verifier blob only as
-held_ui_refreeze_transport.py in the prior synthetic root. Preserve any
+980dbc419556ab4ee80ec27cf50934f68ba950ca732afec2348dd44c1108e4a8.
+Keep held_ui_freeze.py and stage the cd4a9c94 verifier blob only as
+held_ui_refreeze_final.py in the prior synthetic root. Preserve any
 earlier unexecuted file. Retain the distinct launches and all reviews.
 The historic lock owner 155881 birth 2872890 must have exited naturally
 before admission. Deployment inode 401362 stays in the image. No signal,
 credential or mount change is authorized for those prerequisites.
+
+The sole issued renewal is freeze-2.json with exact SHA-256
+bb26cec71bc816990c01078b900262de3c55d1c9d0bc77ffe98139b87dc7e11f.
+Its previousFreeze points directly to the original freeze.json. Neither
+unexecuted draft is accepted. The final verifier checks separate fresh
+synthetic business login files against their respective private reviews.
+Preserve those private files in their original custody. Do not copy
+credentials into the shutdown or API evidence.
 
 ### Protected checkpoint transport
 

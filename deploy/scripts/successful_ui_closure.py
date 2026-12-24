@@ -133,7 +133,8 @@ ME = Path('/proc/self')
 LIB = ctypes.CDLL(None, use_errno=True)
 
 
-REFREEZER = '4dad85d9984669992feb7df3a911eaf082456bfce361d864b29460718c7733f8'
+REFREEZER = '980dbc419556ab4ee80ec27cf50934f68ba950ca732afec2348dd44c1108e4a8'
+ISSUED_FREEZE = 'bb26cec71bc816990c01078b900262de3c55d1c9d0bc77ffe98139b87dc7e11f'
 PRIOR_FREEZE = 'e82ee8981299f56638d39758dc6c82b97cc83b97100ff9b3c9af09880b8efdec'
 FREEZER = '5ecf8d7dfd12d55c06e5a7d3ecf50ca83a2a5e5787564e69fc263d24d27aac29'
 
@@ -162,10 +163,11 @@ def transport_rows(freeze, lines):
 
 def renewed(t, pin):
     first = t['obj'](VAULT/'freeze.json', PRIOR_FREEZE)
-    next_row = t['obj'](VAULT/'freeze-2.json', digest(pin))
+    require(digest(pin) == ISSUED_FREEZE)
+    next_row = t['obj'](VAULT/'freeze-2.json', ISSUED_FREEZE)
     require(first['operatorSha256'] == FREEZER and next_row['operatorSha256'] == REFREEZER)
     raw(S/'held_ui_freeze.py', FREEZER)
-    raw(S/'held_ui_refreeze_transport.py', REFREEZER)
+    raw(S/'held_ui_refreeze_final.py', REFREEZER)
     for row in (first, next_row):
         require(row['format']=='held-ui-empty-engine-freeze/v1' and row['independentReview'] is True
                 and row['seedAuthorized'] is False and row['generation']==GEN and row['engineId']==ENGINE

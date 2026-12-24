@@ -72,11 +72,11 @@ HASH = '[a-f0-9]{64}'
 ENV = dict(PATH='/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin', LC_ALL='C', HOME='/root')
 
 
-def reviewed(host, path, digest):
+def reviewed(host, path, digest, *, maximum=65536):
     import native_postgres as pg
     require(re.fullmatch(HASH, digest) and path.is_absolute())
     pg.owned(path, stat.S_ISREG, 0o400)
-    require(path.stat().st_size <= 65536 and host.file_digest(path) == digest)
+    require(0 < path.stat().st_size <= maximum and host.file_digest(path) == digest)
     return json.loads(path.read_bytes())
 
 
@@ -414,7 +414,9 @@ def adopt(host, lock, digest):
                    cwd=stage / 'deploy/scripts', env=ENV, check=True, timeout=60)
     maintenance = Path(request['maintenancePlanFile'])
     host.trusted(maintenance)
-    plan = reviewed(host, maintenance, request['maintenancePlan'])
+    # The Maintenance selector carries the full operations file map. Match
+    # its 8 MiB bound only for this attestation, keeping review files small.
+    plan = reviewed(host, maintenance, request['maintenancePlan'], maximum=8 * 1024**2)
     require(plan['operations']['commit'] == commit and plan['inquirySourceCommit'] is None)
     require(not os.path.lexists(EDGE) and host.edge_policy() is None)
     direct = release.check_direct(handoff['arm'])

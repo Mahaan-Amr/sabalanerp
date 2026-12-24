@@ -27,7 +27,7 @@ import {
   invoiceSourceHash,
   type InvoiceSource,
 } from "./source";
-import { renderSalesInvoicePdf, salesInvoicePdfLayoutVersion, type IssuedInvoiceSnapshot } from "./render";
+import { hasCountedProducts, renderSalesInvoicePdf, salesInvoicePdfLayoutVersion, type IssuedInvoiceSnapshot } from "./render";
 import { dispatchDeliveryReceiptsAreActive } from "../dispatchDeliveryReceipts";
 import { resendBuyerInvoiceCodeByInvoice } from "./buyerConfirmation";
 import { issuePartnerCustomerDispatchInvoice } from "./partnerCustomerInvoice";
@@ -780,9 +780,20 @@ export function createSalesInvoiceService(
           pdfLayoutVersion: _layout, documentStatus: _status, ...issuedSource } = snapshot;
         if (invoiceSourceHash(issuedSource) !== invoice.sourceHash)
           throw new SalesInvoiceError('نسخه ذخیره‌شده فاکتور با شاهد صدور مطابقت ندارد.');
-        const refreshTemplate = !original && snapshot.pdfLayoutVersion !== salesInvoicePdfLayoutVersion;
-        const print = refreshTemplate && !snapshot.areaCorrection
-          ? (await readIssuedInvoicePrint(tx, snapshot)) ?? snapshot.print : snapshot.print;
+        let print = snapshot.print;
+        // Version 6 already froze all measurement inputs. Reformat those without reloading prices.
+        if (!original && !snapshot.areaCorrection && snapshot.pdfLayoutVersion !== salesInvoicePdfLayoutVersion &&
+            snapshot.pdfLayoutVersion !== 6) {
+          if (snapshot.pdfLayoutVersion === 5) {
+            // Only quantity cells changed since v5. Keep the issued monetary breakdown intact.
+            if (print && hasCountedProducts(snapshot)) {
+              const refreshed = await readIssuedInvoicePrint(tx, snapshot);
+              if (refreshed?.countedMeasurements) print = { ...print, countedMeasurements: refreshed.countedMeasurements };
+            }
+          } else {
+            print = (await readIssuedInvoicePrint(tx, snapshot)) ?? print;
+          }
+        }
         const sepidarInvoiceNumbers = original ? [] : await readSepidarInvoiceNumbers(tx, loadingId);
         const buyerDelivery = original ? undefined : await readBuyerDeliveryPrintStatus(tx,
           snapshot.evidence?.map(item => item.waybillId) ?? []);

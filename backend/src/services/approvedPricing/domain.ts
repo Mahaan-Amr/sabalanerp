@@ -1,6 +1,7 @@
+import { usesCentimetrePolicy } from '../contractMetres';
 import { createHash, randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
-import { roundContractPayableTotal, verifyContractMonetaryRounding } from '@sabalanerp/contract-product-graph';
+import { LONGITUDINAL_METRE_POLICY, longitudinalMetres, roundContractPayableTotal, verifyContractMonetaryRounding } from '@sabalanerp/contract-product-graph';
 import { isValidFinanciallyApprovedInvoice } from '../accountingStatus';
 import { slabAccountingQuantity } from './slabAccountingQuantity';
 import { exactQuantityText } from '../exactQuantity';
@@ -256,6 +257,7 @@ const destinationEvidence = (data: Record<string, unknown>) => {
 };
 
 const projectApprovedPricingRows = (input: {
+  centimetres: boolean;
   graphRows: readonly ApprovedPricingGraphRowSource[];
   itemByRow: ReadonlyMap<string | null, ApprovedPricingSource['contract']['items'][number]>;
   snapshotByRow: ReadonlyMap<string, Record<string, unknown>>;
@@ -306,7 +308,12 @@ const projectApprovedPricingRows = (input: {
       throw new ApprovedPricingEvidenceError(`Product ${graphRow.productRowId} contract item quantity conflicts with snapshot`);
     }
     const canonicalQuantity = quantityPolicy?.canonical(graphRow, `Canonical row ${graphRow.productRowId}`);
-    if (canonicalQuantity !== undefined && canonicalQuantity !== contracted.quantity) {
+    const comparableMetres = input.centimetres && graphRow.productType === 'longitudinal' && canonicalQuantity !== undefined;
+    if (comparableMetres && snapshotItemQuantity !== quantity(graphRow.requestedQuantity, 'Canonical piece count')) {
+      throw new ApprovedPricingEvidenceError('Canonical piece count conflicts with contract snapshot');
+    }
+    if (canonicalQuantity !== undefined && canonicalQuantity !== contracted.quantity &&
+        !(comparableMetres && longitudinalMetres(canonicalQuantity) === longitudinalMetres(contracted.quantity))) {
       const { length, lengthUnit, originalLength } = snapshot;
       const { requestedLengthMeters, requestedQuantity } = graphRow;
       // Reproduce the numeric display conversion exactly and independently bind
@@ -328,6 +335,17 @@ const projectApprovedPricingRows = (input: {
         reconciledQuantityMetres: canonicalQuantity,
       });
       contracted = { unit: contracted.unit, quantity: canonicalQuantity };
+    }
+    if (input.centimetres && graphRow.productType === 'longitudinal') {
+      const normalized = longitudinalMetres(contracted.quantity);
+      if (normalized === '0') throw new ApprovedPricingEvidenceError('Metres round to zero for a positive contract row');
+      longitudinalLengthConversionEvidence.push({
+        rule: LONGITUDINAL_METRE_POLICY, productRowId: graphRow.productRowId,
+        rawQuantityMetres: quantityEvidence?.compatibility.rawOptimizerQuantity ?? contracted.quantity,
+        reconciledQuantityMetres: normalized,
+      });
+      // Preserve the established decimal encoding used by evidence hashes.
+      contracted = { unit: 'meter', quantity: exactQuantityText(normalized) };
     }
     const base = money(graphRow.baseAmountToman, `Product ${graphRow.productRowId} base amount`);
     const total = money(graphRow.totalAmountToman, `Product ${graphRow.productRowId} all-in amount`);
@@ -636,6 +654,7 @@ export const buildApprovedPricingVersion = (
     const invoiceItem = sourceItem ? invoiceByContractItem.get(sourceItem.id) : null;
     if (!sourceItem || !snapshot || !invoiceItem) throw new ApprovedPricingEvidenceError(`Product ${graphRow.productRowId} quantity sources are incomplete`);
     const evidence = reconcileOptimizerDerivedLongitudinalQuantity({
+      centimetres: usesCentimetrePolicy(data),
       graphSchemaVersion: graph.schemaVersion,
       roundingPolicy: graph.roundingPolicy,
       producer: graph.quantityPolicyProvenance?.producer ?? null,
@@ -649,6 +668,7 @@ export const buildApprovedPricingVersion = (
       productSnapshot: snapshot,
       graphRequestedLengthMeters: graphRow.requestedLengthMeters,
       persistedDeliveries: financialSnapshot.deliveries,
+      deliveryGroup: graph.compatibility?.deliveryGroups?.find(group => group.productRowIds.includes(graphRow.productRowId)),
       wizardDeliveries: data.deliveries,
     });
     if (evidence) quantityNormalizations.push(evidence);
@@ -691,6 +711,7 @@ export const buildApprovedPricingVersion = (
   }
 
   const { rows, selectedEligibleBase, gross, slabQuantityEvidence, longitudinalLengthConversionEvidence } = projectApprovedPricingRows({
+    centimetres: usesCentimetrePolicy(data),
     graphRows: selectedGraphRows,
     itemByRow,
     snapshotByRow,
@@ -787,6 +808,12 @@ export const buildApprovedPricingVersion = (
     const sourceItem = source.contract.items.find(item => item.id === invoiceItem.contractItemId);
     const pricingRow = rowByItem.get(invoiceItem.contractItemId ?? '');
     if (!sourceItem || !pricingRow) throw new ApprovedPricingEvidenceError('Approved invoice item has no sealed pricing row');
+    if (usesCentimetrePolicy(data) && pricingRow.unit === 'meter') {
+      const witnesses = record(financialSnapshot.longitudinalMetresByRow, 'Invoice metre quantities');
+      if (witnesses[pricingRow.productRowId] !== longitudinalMetres(pricingRow.contractedQuantity)) {
+        throw new ApprovedPricingEvidenceError('Invoice metres conflict with approved contract quantity');
+      }
+    }
     if (!quantityEvidenceByRow.has(pricingRow.productRowId) &&
       quantity(invoiceItem.quantity, `Invoice item ${invoiceItem.id} quantity`) !== quantity(sourceItem.quantity, `Contract item ${sourceItem.id} quantity`)) {
       throw new ApprovedPricingEvidenceError('Approved invoice item quantity conflicts with source snapshot');

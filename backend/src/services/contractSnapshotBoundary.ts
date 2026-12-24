@@ -1,3 +1,5 @@
+import { accountingMetreWitnesses } from './contractMetres';
+
 type SnapshotRecord = Record<string, unknown>;
 
 export type ContractPrimaryContactSnapshot = {
@@ -130,5 +132,6 @@ export const buildAccountingContractSourceSnapshot = <T extends SnapshotRecord>(
   const { partnerCaseId, ...withoutNullPartnerOwner } = withoutGraphAuditHistory;
   const source = partnerCaseId === null ? withoutNullPartnerOwner : withoutGraphAuditHistory;
 
-  return { ...source, customer: frozenCustomer, contractData };
+  const metres = accountingMetreWitnesses(contractData);
+  return { ...source, customer: frozenCustomer, contractData, ...(metres && { longitudinalMetresByRow: metres }) };
 };

@@ -1,3 +1,5 @@
+import { invoiceMeasurementRow, invoiceQuantity } from './measurementDisplay';
+import { countedMeasurements } from './countedMeasurements';
 import { Prisma } from '@prisma/client';
 import {
   escapePrint, loadedProductMeasurements, parsePrintNumber, printDigits, printSection, shipmentHeader, shipmentHtml, shipmentItemTable,
@@ -18,7 +20,7 @@ export type IssuedInvoiceSnapshot = InvoiceSource & {
   pdfLayoutVersion?: number;
   documentStatus?: "VOIDED" | "INVALIDATED";
 };
-export const salesInvoicePdfLayoutVersion = 4;
+export const salesInvoicePdfLayoutVersion = 7;
 
 export const renderSalesInvoicePdf = (snapshot: IssuedInvoiceSnapshot, reason?: string,
   sepidarInvoiceNumbers?: readonly string[], buyerDelivery?: BuyerDeliveryPrintStatus) =>
@@ -31,12 +33,18 @@ export const renderSalesInvoiceHtmlPdf = (htmlContent: string) =>
     displayHeaderFooter: false,
   });
 
+export const hasCountedProducts = (snapshot: IssuedInvoiceSnapshot) =>
+  snapshot.lines.some(line => shipmentUnitLabel(line.unit) === 'عدد');
+
 export async function readSalesInvoicePresentationPdf(invoice: {
   pdf: Uint8Array; pdfSha256: string; snapshot: Prisma.JsonValue; sourceHash: string;
 }, sepidarInvoiceNumbers: readonly string[]) {
   if (bytesHash(invoice.pdf) !== invoice.pdfSha256) return null;
   const snapshot = invoice.snapshot as unknown as IssuedInvoiceSnapshot;
-  if (snapshot.pdfLayoutVersion !== 3 && !sepidarInvoiceNumbers.length) return Buffer.from(invoice.pdf);
+  const legacyCount = [4, 5].includes(snapshot.pdfLayoutVersion ?? 0) && hasCountedProducts(snapshot);
+  const legacyMeasurements = (snapshot.pdfLayoutVersion ?? 0) < salesInvoicePdfLayoutVersion &&
+    snapshot.lines.some(line => ['متر طول', 'متر مربع'].includes(shipmentUnitLabel(line.unit)));
+  if (snapshot.pdfLayoutVersion !== 3 && !legacyMeasurements && !legacyCount && !sepidarInvoiceNumbers.length) return Buffer.from(invoice.pdf);
   const { number, issuedAt, replacesNumber, pdfLayoutVersion, documentStatus, ...source } = snapshot;
   if (invoiceSourceHash(source) !== invoice.sourceHash) return null;
   return renderSalesInvoicePdf({ ...snapshot, pdfLayoutVersion: salesInvoicePdfLayoutVersion }, undefined, sepidarInvoiceNumbers);
@@ -94,6 +102,7 @@ export function salesInvoiceDisplayData(snapshot: Pick<IssuedInvoiceSnapshot,
       code: saved?.code && saved.code !== '—' ? saved.code : line.code,
       description: saved?.description || line.label, category: saved?.category || 'محصول',
       ...loadedProductMeasurements(line, saved, snapshot.print?.loadedPieceCounts?.[line.key]),
+      ...(snapshot.print?.countedMeasurements?.[line.key] ?? countedMeasurements(line, savedRows)),
       index: String(index + 1),
       rate: saved?.rate ? rialRate(saved.rate, multiplier)
         : services.length || new Decimal(line.quantity).isZero() ? ''
@@ -105,7 +114,7 @@ export function salesInvoiceDisplayData(snapshot: Pick<IssuedInvoiceSnapshot,
     })), ...legacyDetails];
     return {
       reference: `قرارداد ${line.contractNumber}${line.contractRowNumber ? ` · ردیف قرارداد ${line.contractRowNumber}` : ''}`,
-      rows,
+      rows: rows.map(invoiceMeasurementRow),
     };
   });
   const transport = snapshot.drivers.map(driver => {
@@ -114,11 +123,11 @@ export function salesInvoiceDisplayData(snapshot: Pick<IssuedInvoiceSnapshot,
     for (const { line } of assigned) totals.set(line.unit, (totals.get(line.unit) || new Decimal(0)).plus(line.quantity));
     return [driver.name, driver.plate, invoiceNumber(driver.waybillNumber), [
       `ردیف‌ها: ${assigned.map(({ index }) => invoiceNumber(String(index + 1))).join('، ')}`,
-      ...[...totals].map(([unit, quantity]) => `${printDigits(quantity.toFixed())} ${shipmentUnitLabel(unit)}`),
+      ...[...totals].map(([unit, quantity]) => `${printDigits(invoiceQuantity(quantity.toFixed(), unit))} ${shipmentUnitLabel(unit)}`),
     ].join(' · ')];
   });
   return {
-    date,
+    date, issuedAt: snapshot.issuedAt,
     groups,
     transport,
     amountInWords: `${rialsInWords(new Decimal(snapshot.netAmount).mul(multiplier).toFixed(0))} ریال`,
@@ -143,13 +152,13 @@ export function renderSalesInvoice(snapshot: IssuedInvoiceSnapshot, voidReason?:
 
 export function renderSalesInvoiceDocument(
   snapshot: Pick<IssuedInvoiceSnapshot, 'number' | 'loadingNumber' | 'replacesNumber' | 'documentStatus'>,
-  { date, groups, transport, totals, amountInWords }: ReturnType<typeof salesInvoiceDisplayData>,
+  { date, issuedAt, groups, transport, totals, amountInWords }: ReturnType<typeof salesInvoiceDisplayData>,
   options: { parties: string; terms: string; sellerBrand?: string; historicalNotice?: boolean;
     sepidarInvoiceNumbers?: readonly string[]; buyerDelivery?: BuyerDeliveryPrintStatus }, voidReason?: string,
 ) {
   const title = 'صورتحساب فروش کالا و خدمات';
   return shipmentHtml(title,
-    shipmentHeader({ title, number: snapshot.number, numberLabel: 'شماره فاکتور', loadingNumber: snapshot.loadingNumber, date,
+    shipmentHeader({ title, number: snapshot.number, numberLabel: 'شماره فاکتور', loadingNumber: snapshot.loadingNumber, date, issuedAt,
       sellerBrand: options.sellerBrand, sepidarInvoiceNumbers: options.sepidarInvoiceNumbers, buyerDelivery: options.buyerDelivery })
     + (voidReason || snapshot.replacesNumber ? printSection('وضعیت فاکتور',
       `<p class="note">${voidReason ? `${snapshot.documentStatus === "INVALIDATED" ? "نامعتبر" : "باطل‌شده"} · ${escapePrint(voidReason)}` : ''}${snapshot.replacesNumber ? ` · جایگزین فاکتور ${escapePrint(invoiceNumber(snapshot.replacesNumber))}` : ''}</p>`) : '')

@@ -4,7 +4,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { FinancialTrendChart, FinancialTrendPlot } from '@/components/reporting/FinancialTrendChart';
 import { YAxis } from 'recharts';
-import { AccountingFinancialTrend } from '../AccountingFinancialTrend';
+import { AccountingFinancialTrend, AccountingFinancialTrendView, FinancialTrendReport } from '../AccountingFinancialTrend';
 import { ErpSegmentedControl } from '@/components/erp';
 import type { FinancialTrendState } from '../accountingFinancialTrendState';
 
@@ -50,8 +50,13 @@ test('trend presentation exposes range switching, Toman values, and every point 
   );
   assert.match(html, /role="group"/);
   assert.match(html, /تومان/);
-  assert.equal((html.match(/href="\/(?:invoices|payments|receivables)\?date=/g) || []).length, 6);
-  assert.match(html, /date=1405-05-02/);
+  assert.match(html, /مشاهده گزارش کامل/);
+  assert.doesNotMatch(html, /جزئیات و پیگیری مبالغ/);
+  const report = renderToStaticMarkup(<FinancialTrendReport points={state.data!.points} />);
+  for (const row of state.data!.points) {
+    for (const href of Object.values(row.destinations)) assert.ok(report.includes(`href="${href}"`));
+  }
+  assert.match(report, /۱٬۰۰۰٬۰۰۰/);
 });
 
 test('a visible chart is labeled as prior evidence while the dashboard checks for changes', () => {
@@ -60,13 +65,14 @@ test('a visible chart is labeled as prior evidence while the dashboard checks fo
       points: [point('1405-05-01', true)] } }}
     onRangeChange={() => undefined} onRetry={() => undefined} />);
   assert.match(html, /نمایش قبلی روند مالی است؛ تغییرات در حال بررسی است/);
-  assert.match(html, /href="\/invoices\?date=1405-05-01"/);
+  assert.match(html, /مشاهده گزارش کامل/);
 });
 
 test('range control forwards the selected production range', () => {
   let selected = '';
   const state: FinancialTrendState = { status: 'loading', data: null };
-  const tree = AccountingFinancialTrend({
+  const tree = AccountingFinancialTrendView({
+    report: null, onReportChange: () => undefined,
     range: '1m',
     state,
     onRangeChange: (range) => { selected = range; },
@@ -97,7 +103,9 @@ test('daily trend lets the value axis size itself to full compact Persian labels
       points: [point('1405-05-01', true)],
     },
   };
-  const tree = AccountingFinancialTrend({
+  let selected: unknown;
+  const tree = AccountingFinancialTrendView({
+    report: null, onReportChange: report => { selected = report; },
     range: '1m',
     state,
     onRangeChange: () => undefined,
@@ -105,7 +113,11 @@ test('daily trend lets the value axis size itself to full compact Persian labels
   }) as React.ReactElement;
   const visit = (node: React.ReactNode): React.ReactElement | null => {
     if (!React.isValidElement(node)) return null;
-    if (node.type === FinancialTrendChart) return visit(FinancialTrendPlot({ ...(node.props as Parameters<typeof FinancialTrendPlot>[0]), gradientId: 'test-trend' }));
+    if (node.type === FinancialTrendChart) {
+      const plot = node.props as Parameters<typeof FinancialTrendPlot>[0];
+      plot.onSelect?.(plot.points[0]);
+      return visit(FinancialTrendPlot({ ...plot, gradientId: 'test-trend' }));
+    }
     if (node.type === YAxis) return node;
     for (const child of React.Children.toArray((node.props as { children?: React.ReactNode }).children)) {
       const match = visit(child);
@@ -115,6 +127,7 @@ test('daily trend lets the value axis size itself to full compact Persian labels
   };
 
   const axis = visit(tree);
+  assert.deepEqual(selected, { periodKey: '1405-05-01' });
   assert.ok(axis);
   assert.equal((axis.props as { width?: number | 'auto' }).width, 'auto');
 });

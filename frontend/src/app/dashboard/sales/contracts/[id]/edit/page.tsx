@@ -28,6 +28,10 @@ const CreateContractWizardClient = dynamic(
 interface ContractForEdit extends ContractLifecyclePresentation {
   id: string;
   status: string;
+  updatedAt: string;
+  customerCreditCustomerId?: string | null;
+  customerCreditAmountRials?: string | number;
+  customerCreditPromisedDate?: string | null;
   isInactive?: boolean;
   accountingEditLocked?: boolean;
   canOpenCorrectionEdit?: boolean;
@@ -215,6 +219,12 @@ export default function SalesContractEditPage() {
       )}
       contractId={contract.id}
       initialContractStatus={contract.status}
+      savedCreditPromise={contract.customerCreditCustomerId && contract.customerCreditPromisedDate &&
+        Number(contract.customerCreditAmountRials) > 0 ? {
+          customerId: contract.customerCreditCustomerId,
+          date: PersianCalendar.toPersian(contract.customerCreditPromisedDate.slice(0, 10))
+        } : undefined}
+      legacySavedVersionAt={contract.commercialFlowVersion === 0 ? contract.updatedAt : undefined}
       correctionExpiresAt={contract.activeCorrectionRequest?.dueAt}
       initialWizardData={{
         ...contract.contractData,

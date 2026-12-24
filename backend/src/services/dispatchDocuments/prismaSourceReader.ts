@@ -1,3 +1,4 @@
+import { partnerLoadedPieceCount } from '../partnerSales/fulfillment/allocationDraft';
 import { createDispatchProductRows } from '../../utils/printTemplate';
 import { partnerPhysicalPrintDetails } from '../../utils/partnerProductPrint';
 import { readDispatchContractPrintSources } from './contractPrintSource';
@@ -62,10 +63,16 @@ const sourceFrom = async (tx: Tx, candidateId: string, identity: PrimaryBundleId
       : undefined;
     if (contract) print.contacts.push(contract.contact);
     const revisionNumber = candidate.allocationRevision.partnerCaseRevision;
-    const frozen = frozenPrint || revisionNumber == null ? null : await tx.partnerCaseRevision.findUnique({
+    const needsGeometry = !frozenPrint || pricedAllocation.lines.some(line =>
+      !frozenPrint.rows[line.productRowId]?.[0]?.productType);
+    const frozen = !needsGeometry || revisionNumber == null ? null : await tx.partnerCaseRevision.findUnique({
       where: { caseId_revision: { caseId: pricedAllocation.pricingVersions[0].caseId, revision: revisionNumber } },
       select: { graph: true, integrityHash: true },
     });
+    // Supplement older print snapshots from their verified revision without
+    // changing the stored evidence, contacts or service rows.
+    const presentation = frozenPrint ? { ...frozenPrint, rows: { ...frozenPrint.rows },
+      loadedPieceCounts: { ...frozenPrint.loadedPieceCounts } } : print;
     const lines = pricedAllocation.lines.map(line => {
       const sourceLine = candidate.allocationRevision.lines.find(item => item.id === line.allocationRevisionLineId);
       if (!sourceLine) throw new DispatchDocumentConflictError('Priced allocation line is absent from its allocation revision.');
@@ -73,9 +80,19 @@ const sourceFrom = async (tx: Tx, candidateId: string, identity: PrimaryBundleId
       const nestedRow = record(snapshot.row);
       if (frozen && frozen.integrityHash === candidate.allocationRevision.partnerIntegrityHash) {
         const details = partnerPhysicalPrintDetails(line.productRowId, frozen.graph);
-        print.rows[line.productRowId] = physicalRows(createDispatchProductRows({ products: [{
-          productRowId: line.productRowId, stoneName: nestedRow.description || snapshot.label,
-        }] }, { partnerDetails: details })(line.productRowId));
+        const saved = frozenPrint?.rows[line.productRowId];
+        if (saved?.length) {
+          if (!saved[0].productType && details?.productType) {
+            presentation.rows[line.productRowId] = [{ ...saved[0], productType: details.productType,
+              width: details.width || saved[0].width }, ...saved.slice(1)];
+          }
+        } else {
+          presentation.rows[line.productRowId] = physicalRows(createDispatchProductRows({ products: [{
+            productRowId: line.productRowId, stoneName: nestedRow.description || snapshot.label,
+          }] }, { partnerDetails: details })(line.productRowId));
+        }
+        const count = partnerLoadedPieceCount(snapshot, line, details?.width);
+        if (count) (presentation.loadedPieceCounts ??= Object.create(null))[line.productRowId] = count;
       }
       return { productRowId: line.productRowId,
         label: String(nestedRow.description || snapshot.description || snapshot.label || line.productRowId),
@@ -103,7 +120,7 @@ const sourceFrom = async (tx: Tx, candidateId: string, identity: PrimaryBundleId
       waybill: { ...base, kind: 'WAYBILL' as const,
         customerName: String(customer.companyName || customer.name || 'نام مشتری ثبت نشده'),
         projectOrDestination: String(loading.destination || project.address || project.name || ''),
-        templateVersion: waybillTemplateVersion, driverName, print: frozenPrint ?? print, documentId: identity.waybillDocumentId,
+        templateVersion: waybillTemplateVersion, driverName, print: presentation, documentId: identity.waybillDocumentId,
         payload: { ...shared, allocationRevisionId: candidate.allocationRevisionId,
           lines: lines.map(({ grossAmount: _gross, allocatedDiscount: _discount, netAmount: _net, ...line }) => line) } },
       statement: { ...base, kind: 'STATEMENT' as const, documentId: identity.statementDocumentId,

@@ -30,6 +30,7 @@ interface PaymentEntryModalProps {
   onContinueNationalCodeConflict?: () => void;
   disabledAmount?: boolean;
   existingContract?: boolean;
+  savedCreditDate?: string;
   allowCustomerBalance?: boolean;
   dateFormat?: 'jalali' | 'gregorian';
   requireMethodSelection?: boolean;
@@ -55,6 +56,7 @@ export const PaymentEntryModal: React.FC<PaymentEntryModalProps> = ({
   onContinueNationalCodeConflict,
   disabledAmount = false,
   existingContract = false,
+  savedCreditDate,
   allowCustomerBalance = false,
   dateFormat = 'jalali',
   requireMethodSelection = false,
@@ -88,6 +90,9 @@ export const PaymentEntryModal: React.FC<PaymentEntryModalProps> = ({
   if (!isOpen) return null;
 
   const method = form.method ?? (requireMethodSelection ? undefined : 'CASH_CARD');
+  const promiseDate = method === 'SPECIAL_CUSTOMER_CREDIT' ? savedCreditDate : undefined;
+  const restorePromise = promiseDate && form.paymentDate !== promiseDate
+    ? () => onFormChange({ paymentDate: promiseDate }) : undefined;
   const isCheck = method === 'CHECK';
   const isCustomerBalance = method === 'CUSTOMER_BALANCE';
 
@@ -98,11 +103,11 @@ export const PaymentEntryModal: React.FC<PaymentEntryModalProps> = ({
       view="main"
       onClose={onClose}
       closeVariant="outline"
-      primaryLabel={nationalCodeConflict ? 'ادامه بدون تغییر اطلاعات مشتری' : 'ذخیره'}
+      primaryLabel={restorePromise ? 'بازگرداندن وعده ثبت‌شده' : nationalCodeConflict ? 'ادامه بدون تغییر اطلاعات مشتری' : 'ذخیره'}
       pending={false}
-      onPrimary={nationalCodeConflict && onContinueNationalCodeConflict
+      onPrimary={restorePromise ?? (nationalCodeConflict && onContinueNationalCodeConflict
         ? onContinueNationalCodeConflict
-        : onSave}
+        : onSave)}
     >
         <div className="mx-auto w-full max-w-3xl px-0 py-0">
           <div className="space-y-3">
@@ -110,6 +115,7 @@ export const PaymentEntryModal: React.FC<PaymentEntryModalProps> = ({
               allowSpecialCustomerCredit={customerCredit?.trustCategory === 'SPECIAL' || (existingContract && allowSpecialCustomerCredit && form.method === 'SPECIAL_CUSTOMER_CREDIT')}
               allowSellerCredit={allowSellerCredit && !!balance} sellerCreditLabel={balance ? `مانده: ${Number(balance.availableRials).toLocaleString('fa-IR')} ریال` : 'در حال دریافت مانده'}
               existingContract={existingContract} allowCustomerBalance={allowCustomerBalance}
+              dateLocked={Boolean(promiseDate)}
               date={form.paymentDate ?? ''}
               amountLabel={isCustomerBalance ? 'مبلغ مانده مشتری (تومان)' : isCheck ? 'مبلغ چک (تومان)' : 'مبلغ (تومان)'}
               dateLabel={method === 'SELLER_CREDIT' || method === 'SPECIAL_CUSTOMER_CREDIT' ? 'تاریخ وعده پرداخت مشتری' : isCustomerBalance ? 'تاریخ استفاده از مانده' : isCheck ? 'تاریخ سررسید چک' : 'تاریخ پرداخت'}
@@ -118,6 +124,9 @@ export const PaymentEntryModal: React.FC<PaymentEntryModalProps> = ({
               onMethodChange={value => onFormChange({ method: value })}
               onAmountChange={value => onFormChange({ amount: Number(value || 0) })}
               onDateChange={value => onFormChange({ paymentDate: value })} />
+
+            {promiseDate && <ErpInlineState kind={restorePromise ? 'stale' : 'empty'}
+              title={`وعده ثبت‌شده مشتری ${promiseDate} است. برای تغییر آن از بخش «مجوز ارسال و ضمانت فروشنده» در صفحه قرارداد درخواست بدهید.`} />}
 
             {(isCheck || showNationalCode) && <ContractPaymentCheckFields dateFormat={dateFormat} showCheckFields={isCheck}
               nationalCodeRequired={nationalCodeRequired} showNationalCode={showNationalCode}

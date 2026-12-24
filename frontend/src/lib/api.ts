@@ -411,7 +411,20 @@ export const shipmentStatementOperationsAPI = {
 };
 
 // Users API
+export type NewUserPersonnel = {
+  kind: 'DIRECT_HIRE' | 'EXCEPTIONAL';
+  nationalCode: string;
+  employeeNumber: string;
+  positionId: string;
+  effectiveFrom: string;
+  status: 'ACTIVE' | 'PLANNED';
+  sourceCategory: string;
+  reason: string;
+  confirmDuplicate: boolean;
+};
+
 export const usersAPI = {
+  getPersonnelRegistrationAccess: () => api.get('/users/personnel-registration/access'),
   getUsers: (page = 1, limit = 10, filters: { search?: string; departmentId?: string; role?: string; status?: string } = {}) => {
     const params = new URLSearchParams({ page: String(page), limit: String(limit) });
     Object.entries(filters).forEach(([key, value]) => { if (value) params.set(key, value); });
@@ -430,7 +443,8 @@ export const usersAPI = {
     role?: string;
     departmentId?: string;
     isActive?: boolean;
-    personnelMode?: 'none' | 'existing';
+    personnelMode?: 'none' | 'existing' | 'create';
+    newPersonnel?: NewUserPersonnel;
     personnelId?: string;
     workspacePermissions?: Array<{
       workspace: string;
@@ -1756,6 +1770,9 @@ export type GuardAdmissionBlockingExit = {
 };
 
 export type GuardAdmissionOptions = {
+  unavailableInternalDrivers?: {
+    driverId: string; driverName: string; fleetCode?: string; blockers: string[]; licenceExpiresAt?: string;
+  }[];
   internalAssignments: {
     assignmentId: string; driverId: string; driverName: string; fleetCode: string; plate: string;
     blockingExits: GuardAdmissionBlockingExit[]; deliveryBlocked?: boolean;

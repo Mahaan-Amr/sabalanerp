@@ -182,6 +182,9 @@ For a new decision use the next unused four-digit number above the current maxim
 - [0157 · Make direct development and release the default](0157-make-direct-development-and-release-the-default.md)
 - [0158 · 0158 Allow authorized users to perform customer finance operations directly](0158-customer-finance-direct-access.md)
 - [0159 · Settle dispatched sales from explicitly designated customer advances](0159-settle-dispatch-from-designated-customer-advances.md)
+- [0160 · Preserve completed Partner preparation when accepting prices](0160-preserve-partner-preparation-on-price-acceptance.md)
+- [0161 · Allow company management to start driver OTP directly](0161-allow-company-management-driver-otp.md)
+- [0162 · Allow authorized Direct Hire during User creation](0162-allow-authorized-direct-hire-with-account-creation.md)
 
 ## Historical decisions
 

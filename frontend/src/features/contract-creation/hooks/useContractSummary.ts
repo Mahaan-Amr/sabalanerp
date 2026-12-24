@@ -1,6 +1,7 @@
 ﻿// useContractSummary Hook
 // Provides contract summary computations including products, services, and totals
 
+import { longitudinalMetres } from '@sabalanerp/contract-product-graph';
 import { useMemo } from 'react';
 import type { ContractProduct, ContractServiceRow, StairStepperPart } from '../types/contract.types';
 import { formatDisplayNumber, formatSquareMeters, formatPrice, sumNumericValues, toFiniteNumber } from '@/lib/numberFormat';
@@ -170,7 +171,7 @@ export const useContractSummary = (
           ? product.cuttingBreakdown
           : [{
               type: product.cutType || 'longitudinal',
-              meters: (product.lengthUnit === 'm' ? product.length : (product.length || 0) / 100) * (product.quantity || 1),
+              meters: Number(longitudinalMetres(product.length || 0, product.quantity || 1, product.lengthUnit === 'm' ? 'm' : 'cm')),
               rate: product.cuttingCostPerMeter || 0,
               cost: product.cuttingCost || 0
             }];
@@ -213,7 +214,7 @@ export const useContractSummary = (
           type: 'cut',
           productName: `${productLabel} (باقی‌مانده)`,
           description: partition.cutType === 'cross' ? 'برش عرضی باقی‌مانده' : 'برش طولی باقی‌مانده',
-          amountLabel: `${formatDisplayNumber(partition.length * (partition.quantity || 1))} متر`,
+          amountLabel: `${formatDisplayNumber(Number(longitudinalMetres(partition.length, partition.quantity || 1)))} متر`,
           cost: toFiniteNumber(partition.cuttingCost),
           meta: {
             rateLabel: partition.cuttingCostPerMeter ? `${formatPrice(partition.cuttingCostPerMeter, 'تومان')}/متر` : undefined

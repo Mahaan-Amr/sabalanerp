@@ -7,7 +7,7 @@ import {
   ErpCheckbox,
   ErpField,
   ErpPressable,
-  ErpSearchableSelect, ErpSelect,
+  ErpSearchableSelect,
   ErpSheet,
   ErpTextarea,
   ErpListContent,
@@ -695,6 +695,7 @@ export default function HrPersonnelPage() {
           onClose={closeExceptionalRegistration}
           dismissible={!saving}
           title="ثبت استثنایی پرسنل"
+          size="wide"
           presentation="modal"
         >
           <p className="mb-4 text-sm text-[var(--sds-text-secondary)]">
@@ -740,14 +741,13 @@ export default function HrPersonnelPage() {
                 />
               </ErpField>
               <ErpField label="وضعیت شروع" required>
-                <ErpSelect
-
+                <ErpSearchableSelect aria-label="وضعیت شروع" searchable={false}
                   value={form.status}
                   onChange={(e) => setForm({ ...form, status: e.target.value })}
                 >
                   <option value="ACTIVE">فعال</option>
                   <option value="PLANNED">برنامه‌ریزی‌شده</option>
-                </ErpSelect>
+                </ErpSearchableSelect>
               </ErpField>
               <ErpField label="تاریخ شروع" required>
                 <HrPersianCalendar
@@ -757,7 +757,7 @@ export default function HrPersonnelPage() {
                   }
                 />
               </ErpField>
-              <ErpField label="جایگاه اصلی" required>
+              <ErpField label="جایگاه اصلی" required className={canLinkUserAccounts ? undefined : "md:col-span-2"}>
                 <ErpSearchableSelect aria-label="جایگاه اصلی"
 
                   value={form.positionId}
@@ -797,16 +797,15 @@ export default function HrPersonnelPage() {
                 </ErpSearchableSelect>
               </ErpField>}
               <ErpCheckbox
-                  className="self-end rounded-xl border border-[var(--sds-border-default)] px-3 py-2.5 dark:border-[var(--sds-border-strong)]"
+                  className="self-end rounded-xl border border-[var(--sds-border-default)] px-3 py-2.5 xl:col-span-2 dark:border-[var(--sds-border-strong)]"
                   label="نام‌های مشابه را بررسی کرده‌ام"
                   checked={form.confirmDuplicate}
                   onChange={(e) =>
                     setForm({ ...form, confirmDuplicate: e.target.checked })
                   }
               />
-              <ErpField label="منبع ثبت استثنایی" required>
-                <ErpSelect
-
+              <ErpField label="منبع ثبت استثنایی" required className="xl:col-span-2">
+                <ErpSearchableSelect aria-label="منبع ثبت استثنایی" searchable={false}
                   value={form.sourceCategory}
                   onChange={(e) =>
                     setForm({ ...form, sourceCategory: e.target.value })
@@ -818,9 +817,9 @@ export default function HrPersonnelPage() {
                   <option value="ORGANIZATIONAL_TRANSFER">
                     انتقال سازمانی
                   </option>
-                </ErpSelect>
+                </ErpSearchableSelect>
               </ErpField>
-              <div className="md:col-span-2 xl:col-span-3">
+              <div className="md:col-span-2 xl:col-span-4">
                 <ErpField
                   label="دلیل ثبت استثنایی"
                   required
@@ -1160,6 +1159,9 @@ function PersonnelProfile(props: any) {
               {canAccessVehicleOperations && <ErpButton label="صلاحیت رانندگی" icon={FaUserPlus} variant="outline" href={`/dashboard/hr/personnel/${person.id}/driver-eligibility`} />}
             </div>
             {person.archivedAt && <p className="text-xs text-[var(--sds-text-secondary)]">بایگانی‌شده در {dateTimeFa(person.archivedAt)} توسط {person.archivedByDisplayName || 'کاربر نامشخص'} · دلیل: {person.archiveReason || 'ثبت نشده'}</p>}
+            {!relationship?.hiringApplication && person.hrPersonnelAudits?.[0]?.eventType === 'DIRECT_HIRE_REGISTERED'
+              && person.hrPersonnelAudits[0].payloadJson?.relationshipId === relationship?.id
+              && <p className="text-xs font-bold sds-text-secondary">استخدام مستقیم همزمان با ایجاد حساب کاربری</p>}
             {!relationship?.hiringApplication && person.hrPersonnelAudits?.[0]?.eventType === 'EXCEPTIONAL_PERSONNEL_REGISTERED' && <p className="text-xs font-bold text-[var(--sds-warning)]">ثبت استثنایی · {person.hrPersonnelAudits[0].reason}</p>}
             </>}
             {tab === 'employment' && <>
@@ -1444,8 +1446,7 @@ function AssignmentForm({
       <p className="mb-3 font-bold">تخصیص ثانویه یا سرپرستی موقت</p>
       <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4">
         <ErpField label="نوع" required>
-          <ErpSelect
-
+          <ErpSearchableSelect aria-label="نوع" searchable={false}
             value={assignment.type}
             onChange={(e) =>
               setAssignment({ ...assignment, type: e.target.value })
@@ -1456,7 +1457,7 @@ function AssignmentForm({
             </option>
             <option value="SECONDARY">ثانویه (مصرف ظرفیت)</option>
             <option value="ACTING">سرپرستی موقت (بدون مصرف ظرفیت)</option>
-          </ErpSelect>
+          </ErpSearchableSelect>
         </ErpField>
         <ErpField label="جایگاه" required>
           <ErpSearchableSelect aria-label="جایگاه"

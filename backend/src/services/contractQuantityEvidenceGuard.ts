@@ -1,3 +1,4 @@
+import { usesCentimetrePolicy } from './contractMetres';
 import { Prisma } from '@prisma/client';
 import { parseCanonicalProductGraph, projectCanonicalProductGraph } from '@sabalanerp/contract-product-graph';
 import { CustomerContractOutputSchema } from '@sabalanerp/partner-sales-contracts';
@@ -107,6 +108,7 @@ export const assertContractQuantityEvidenceReadyForFinalization = async (
       throw new ApprovedPricingEvidenceError(`Product ${productRowId || item.id} quantity sources are incomplete at finalization boundary`);
     }
     const reconciled = reconcileOptimizerDerivedLongitudinalQuantity({
+      centimetres: usesCentimetrePolicy(contractData),
       graphSchemaVersion: graph.schemaVersion,
       roundingPolicy: graph.calculationPolicy.rounding,
       producer: provenance?.producer ?? null,

@@ -1,3 +1,4 @@
+import { normalizeDeliveryMetres } from './deliveryScheduleController';
 import type { ContractWizardData } from '../types/contract.types';
 
 export const CONTRACT_DRAFT_STORAGE_KEY = 'contractWizardAutosaveDraft';
@@ -41,6 +42,9 @@ export const createContractAutosaveDraft = (
   now = Date.now()
 ): ContractAutosaveDraft => ({
   ...draft,
+  wizardData: draft.wizardData.deliveries
+    ? { ...draft.wizardData, deliveries: normalizeDeliveryMetres(draft.wizardData.deliveries) }
+    : draft.wizardData,
   version: CONTRACT_DRAFT_VERSION,
   updatedAt: now
 });

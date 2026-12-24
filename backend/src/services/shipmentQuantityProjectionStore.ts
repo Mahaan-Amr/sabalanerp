@@ -1,3 +1,5 @@
+import { longitudinalMetres } from '@sabalanerp/contract-product-graph';
+import { usesCentimetrePolicy } from './contractMetres';
 import { parseCanonicalProductGraph, projectCanonicalProductGraph } from '@sabalanerp/contract-product-graph';
 import {
   canonicalOptimizerDerivedLengthWitness, optimizerQuantityPolicyProvenanceFromAudit,
@@ -51,12 +53,15 @@ const inferUnit = (item: { productType: string | null }, snapshot: Record<string
   return 'count';
 };
 
-export const deriveContractedQuantity = (item: { quantity: Prisma.Decimal; productType: string | null }, snapshot: Record<string, any>, unit: string) => {
+export const deriveContractedQuantity = (item: { quantity: Prisma.Decimal; productType: string | null }, snapshot: Record<string, any>, unit: string, centimetres = false) => {
   if (unit === 'meter') {
     const rawLength = new ExactQuantityDecimal(String(snapshot.length ?? snapshot.actualLength ?? snapshot.actualLengthMeters ?? 0));
     const length = snapshot.lengthUnit === 'cm' ? rawLength.div(100) : rawLength;
     const count = new ExactQuantityDecimal(String(snapshot.quantity ?? 1));
-    if (length.gt(0) && count.gt(0)) return exactShipmentQuantity(length.mul(count));
+    if (length.gt(0) && count.gt(0)) {
+      const total = length.mul(count);
+      return exactShipmentQuantity(centimetres ? longitudinalMetres(total.toFixed()) : total);
+    }
   }
   if (unit === 'squareMeter' && new ExactQuantityDecimal(String(snapshot.squareMeters ?? 0)).gt(0)) return exactShipmentQuantity(snapshot.squareMeters);
   if (['squareMeter', 'ton'].includes(unit) && new ExactQuantityDecimal(String(snapshot.preparedQuantity ?? 0)).gt(0)) return exactShipmentQuantity(snapshot.preparedQuantity);
@@ -159,7 +164,7 @@ const evidenceMetadataWriteOrder: Record<string, readonly string[]> = {
   FINALIZED_LOADING_CANCELLATION: ['loadingId', 'revisionId', 'revisionLineId'],
   ACCOUNTING_CANDIDATE_DISPOSITION: ['revisionId', 'candidateId', 'revisionLineId'],
   FINANCIALLY_APPROVED_CONTRACT_QUANTITY_VERSION: [
-    'financialRecordId', 'financiallyApprovedAt', 'capturedAtCutover', 'quantityEvidenceOrigin', 'approvedPricingRowId',
+    'financialRecordId', 'financiallyApprovedAt', 'capturedAtCutover', 'resolvedCaptureId', 'quantityEvidenceOrigin', 'approvedPricingRowId',
   ],
   CONTRACT_QUANTITY_VERSION_CAPTURE_CONFLICT: ['financialRecordId', 'financiallyApprovedAt', 'reason'],
 };
@@ -340,7 +345,7 @@ const buildContractRowQuantityEvidence = (
       ...common, kind: 'CONTRACTED_SET' as const,
       quantity: approvedPricingRow
         ? exactShipmentQuantity(approvedPricingRow.contractedQuantity)
-        : resolveCommercialMeters?.(snapshot) ?? deriveContractedQuantity(item, snapshot, unit),
+        : resolveCommercialMeters?.(snapshot) ?? deriveContractedQuantity(item, snapshot, unit, usesCentimetrePolicy(contract.contractData)),
       sourceType: 'FINANCIALLY_APPROVED_CONTRACT_QUANTITY_VERSION',
       metadata: {
         ...policy.successMetadata,
@@ -371,7 +376,8 @@ const persistedContractQuantityEvidence = (item: Omit<ShipmentQuantityEvidence, 
 
 export const captureContractQuantityVersionAtFinancialApproval = async (
   tx: Prisma.TransactionClient,
-  approval: { contractId: string; financialRecordId: string; approvedAt: Date },
+  approval: { contractId: string; financialRecordId: string; approvedAt: Date;
+    repair?: { recordedAt: Date; conflicts: ReadonlyMap<string, string> } },
 ) => {
   const contract = await tx.salesContract.findUnique({ where: { id: approval.contractId }, include: { items: { where: { retiredAt: null } } } });
   if (!contract) throw new Error('Financially approved contract not found for shipment quantity capture');
@@ -384,9 +390,14 @@ export const captureContractQuantityVersionAtFinancialApproval = async (
   const approvedAt = approval.approvedAt.toISOString();
   const metadata = { financialRecordId: approval.financialRecordId, financiallyApprovedAt: approvedAt };
   const versions = contract.items.map((item) => buildContractRowQuantityEvidence(contract, item, {
-    effectiveAt: approvedAt, recordedAt: approvedAt, sourceId: `${approval.financialRecordId}:${item.id}`, sourceVersion: 1,
-    successMetadata: metadata, conflictMetadata: metadata,
+    effectiveAt: approvedAt, recordedAt: approval.repair?.recordedAt.toISOString() ?? approvedAt, sourceId: `${approval.financialRecordId}:${item.id}`, sourceVersion: 1,
+    successMetadata: approval.repair?.conflicts.has(item.id)
+      ? { ...metadata, resolvedCaptureId: approval.repair.conflicts.get(item.id) } : metadata,
+    conflictMetadata: metadata,
   }, pricingRows.get(item.id)));
+  if (approval.repair && versions.some(row => row.kind !== 'CONTRACTED_SET' || !pricingRows.has(row.contractItemId))) {
+    throw new Error('Shipment repair requires verified pricing for every row');
+  }
   await assertExcessRetirementAllowsApproval(tx, approval, pricingVersion.id, versions);
   if (versions.length > 0) await tx.shipmentQuantityEvidence.createMany({
     data: versions.map(persistedContractQuantityEvidence),
@@ -494,6 +505,7 @@ async function readCommercialOptimizerMeters(tx: Prisma.TransactionClient, contr
       graphAuditCommandId: audit.commandId, graphAuditCommand: audit.command,
     });
     const evidence = reconcileOptimizerDerivedLongitudinalQuantity({
+      centimetres: usesCentimetrePolicy(contractData),
       graphSchemaVersion: graph.schemaVersion, roundingPolicy: graph.calculationPolicy.rounding,
       producer: provenance?.producer ?? null, producerVersion: provenance?.producerVersion ?? null,
       graphAuditCommandId: provenance?.graphAuditCommandId ?? null, productRowId: row.productRowId,
@@ -593,7 +605,28 @@ const readShipmentQuantityFacts = async (
       evidence.push({ ...event, integrityHash: shipmentQuantityEvidenceIntegrityHash(event) });
     }
   }
+  // An immutable failed capture remains visible until an explicit, verified replacement
+  // for the same invoice and item exists. Never suppress other conflicts or bad hashes.
+  const resolvedCaptures = new Set<string>();
+  for (const capture of persisted) {
+    const metadata = asRecord(capture.metadata);
+    if (capture.kind !== 'CONTRACTED_SET' || capture.sourceType !== 'FINANCIALLY_APPROVED_CONTRACT_QUANTITY_VERSION'
+      || !metadata.resolvedCaptureId || (options.cutoff && capture.recordedAt.toISOString() > options.cutoff)) continue;
+    const failed = persisted.find(entry => entry.id === metadata.resolvedCaptureId);
+    const version = approvedPricingVersions.find(entry => entry.contractId === capture.contractId
+      && entry.sourceFinancialRecordId === metadata.financialRecordId && entry.id !== options.excludedApprovedPricingVersionId);
+    const price = version?.rows.find(row => row.id === metadata.approvedPricingRowId);
+    if (failed?.kind === 'EVIDENCE_CONFLICT' && failed.sourceType === 'CONTRACT_QUANTITY_VERSION_CAPTURE_CONFLICT'
+      && failed.contractId === capture.contractId && failed.contractItemId === capture.contractItemId
+      && failed.sourceId === capture.sourceId && failed.recordedAt <= capture.recordedAt
+      && capture.sourceId === `${metadata.financialRecordId}:${capture.contractItemId}`
+      && price && approvedPricingOperationalContractItemId(price) === capture.contractItemId
+      && price.productRowId === capture.productRowId && price.unit === capture.unit
+      && price.contractedQuantity.eq(capture.quantity) && shipmentQuantityEvidenceHashMatches(mapPersistedEvidence(capture))
+      && shipmentQuantityEvidenceHashMatches(mapPersistedEvidence(failed))) resolvedCaptures.add(failed.id);
+  }
   for (const persistedItem of persisted) {
+    if (resolvedCaptures.has(persistedItem.id)) continue;
     // Approved-pricing rows are the canonical immutable quantity authority. Older capture rows may
     // contain the legacy zero sentinel and must not supersede that authority at a later cutover time.
     if (isPersistedContractQuantitySupersededByApprovedPricing(persistedItem, approvedPricingContractItems)) continue;

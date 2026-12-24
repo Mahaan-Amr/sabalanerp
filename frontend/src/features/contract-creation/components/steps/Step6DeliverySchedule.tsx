@@ -13,6 +13,7 @@ import {
   getDefaultProjectManagerName,
   getDeliverableProductEntries,
   getDeliveryTargetAmount,
+  roundDeliveryMetres,
   getDeliveryUnit,
   getDeliveryUnitLabel,
   getSchedulableServiceEntries,
@@ -259,7 +260,8 @@ export const Step6DeliverySchedule: React.FC<Step6DeliveryScheduleProps> = ({
                         const deliveryUnit = getDeliveryUnit(product);
                         const contractQty = getDeliveryTargetAmount(product);
                         const alreadyAssigned = getTotalDeliveredForProduct(productIndex, index);
-                        const maxForThisDelivery = Math.max(0, contractQty - alreadyAssigned);
+                        const available = contractQty - alreadyAssigned;
+                        const maxForThisDelivery = Math.max(0, deliveryUnit === 'meter' ? roundDeliveryMetres(available) : available);
                         const currentDeliveryProduct = delivery.products?.find((item) => isDeliveryItemForProduct(item, product, productIndex));
                         const currentQty = currentDeliveryProduct?.amount ?? currentDeliveryProduct?.quantity ?? 0;
                         const remaining = maxForThisDelivery;

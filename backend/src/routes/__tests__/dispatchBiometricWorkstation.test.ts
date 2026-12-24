@@ -71,7 +71,7 @@ test('dispatch rejects an unregistered station without issuing a challenge or gr
   let workstationId = 'UNKNOWN-TEST';
   stub(prisma.dispatchConfirmationSession, 'findUnique', async () => ({
     id: sessionId, status: 'ACTIVE', driverSource: 'INTERNAL', method: 'INTERNAL_BIOMETRIC',
-    driverId, workstationId, waybillIntegrityHash: integrityHash, expiresAt, fallbackEligibleAt: null,
+    accountingActorId: actorId, driverId, workstationId, waybillIntegrityHash: integrityHash, expiresAt, fallbackEligibleAt: null,
     waybill: { status: 'ISSUED', integrityHash },
   }));
   const personnelId = 'personnel-test';
@@ -115,7 +115,19 @@ test('dispatch rejects an unregistered station without issuing a challenge or gr
   });
   assert.equal(challengeWrites.mock.callCount(), 0);
 
+  const transaction = prisma.$transaction;
+  Reflect.set(prisma, '$transaction', async (run: (tx: object) => Promise<unknown>) => run({
+    $executeRaw: async () => 1,
+    dispatchCutoverControl: { findUnique: async () => null },
+    dispatchConfirmationSession: { findUniqueOrThrow: async () => ({ fallbackEligibleAt: null }) },
+    user: { findFirst: async () => ({ id: actorId, role: 'USER' }) },
+    hrBusinessAuthorityGrant: { findFirst: async () => null },
+    hrNamedResponsibility: { findFirst: async () => null },
+    hrHiringAuthority: { findFirst: async () => null },
+  }));
+  context.after(() => { Reflect.set(prisma, '$transaction', transaction); });
   const fallbackDenied = await post('/fallback');
+  Reflect.set(prisma, '$transaction', transaction);
   assert.equal(fallbackDenied.status, 409);
   assert.deepEqual(await fallbackDenied.json(), {
     success: false,

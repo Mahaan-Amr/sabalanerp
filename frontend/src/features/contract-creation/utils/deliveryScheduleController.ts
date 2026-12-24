@@ -1,5 +1,18 @@
+import { longitudinalMetres } from '@sabalanerp/contract-product-graph';
 import type { ContractProduct, ContractServiceRow, ContractWizardData, DeliveryProductItem, DeliverySchedule } from '../types/contract.types';
 import { getPreparedQuantity, getPreparedUnitDeliveryValue, isPreparedProductType } from './preparedProductUtils';
+
+export const roundDeliveryMetres = (value: number) =>
+  Number.isFinite(value) ? Number(longitudinalMetres(value)) : value;
+
+export const normalizeDeliveryMetres = (deliveries: DeliverySchedule[]) => deliveries.map(delivery => ({
+  ...delivery,
+  products: (delivery.products || []).map(item => {
+    if (item.rowType === 'service' || item.unit !== 'meter') return item;
+    const quantity = roundDeliveryMetres(item.amount ?? item.quantity);
+    return { ...item, amount: quantity, quantity };
+  }),
+}));
 
 export type DeliveryUnit = NonNullable<DeliveryProductItem['unit']>;
 
@@ -300,7 +313,7 @@ export const reconcileDeliveryProductReferences = (
     });
   }
 
-  return { deliveries: reconciledDeliveries, conflicts };
+  return { deliveries: normalizeDeliveryMetres(reconciledDeliveries), conflicts };
 };
 
 export const removeInvalidDeliveryProductReference = (
@@ -326,7 +339,7 @@ export const setDeliveryProductAmount = (
 
   const current = delivery.products || [];
   const unit = getDeliveryUnit(product);
-  const normalizedQuantity = Math.max(0, quantity);
+  const normalizedQuantity = Math.max(0, unit === 'meter' ? roundDeliveryMetres(quantity) : quantity);
   const hasExisting = current.some((item) => isDeliveryItemForProduct(item, product, productIndex));
   let nextProducts: DeliveryProductItem[];
 
@@ -386,9 +399,16 @@ export const getDeliveryTargetAmount = (product: ContractProduct): number => {
   const unit = getDeliveryUnit(product);
   if (isPreparedProductType(product.productType)) return getPreparedQuantity(product);
   if (unit === 'meter') {
-    const lengthM = product.lengthUnit === 'm' ? product.length : (product.length || 0) / 100;
-    const quantity = Number(product.quantity) || 0;
-    return lengthM * (quantity > 0 ? quantity : 1);
+    if (product.smartCutDerivedQuantity && product.smartCutPlan?.totalRequestedLengthM) {
+      return roundDeliveryMetres(product.smartCutPlan.totalRequestedLengthM);
+    }
+    const count = Number(product.quantity) || 1;
+    const length = Number(product.length) || 0;
+    const original = product.originalLength;
+    if (product.lengthUnit === 'cm' && typeof original === 'number' && original * 100 === length) {
+      return Number(longitudinalMetres(original, count > 0 ? count : 1));
+    }
+    return Number(longitudinalMetres(length, count > 0 ? count : 1, product.lengthUnit === 'm' ? 'm' : 'cm'));
   }
   if (unit === 'squareMeter') return product.squareMeters || 0;
   return product.quantity || 0;

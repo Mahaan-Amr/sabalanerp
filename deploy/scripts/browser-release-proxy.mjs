@@ -113,11 +113,16 @@ function createReleaseProxy({loadRegistry,slotEndpoints=[],resolveEndpoint,endpo
       generation=registry.generation;
       registryIdentity=nextIdentity;
       const resource=api ? nativeResourceIdentity(request.url,url,method,request.headers['x-deployment-id']) : null;
-      // The unversioned health probe is read-only and uses the one unchanged
-      // ERP backend. Other uninstrumented requests keep their original owner.
-      const readiness=api && registry.erpOnly && resource.deploymentId===undefined && request.url==='/api/ready'
-        && (method==='GET' || method==='HEAD');
-      const selection=api ? selectApiRelease(registry,readiness ? registry.current : resource.deploymentId) : selectBrowserRelease(registry,{application,
+      // The single-backend ERP registry also serves the Windows attendance reader.
+      // It samples /api/health and posts even empty batches independently of UI builds.
+      // Match the raw target exactly. The backend authenticates the per-terminal token.
+      const useCurrent=api && registry.erpOnly && resource.deploymentId===undefined && (
+        (request.url==='/api/ready' && (method==='GET' || method==='HEAD')) ||
+        (request.url==='/api/health' && method==='GET') ||
+        (method==='POST' && /^\/api\/attendance-device\/connector\/[A-Za-z0-9_-]{1,128}\/punches$/.test(request.url)
+          && /^Bearer [a-f0-9]{64}$/.test(request.headers.authorization ?? ''))
+      );
+      const selection=api ? selectApiRelease(registry,useCurrent ? registry.current : resource.deploymentId) : selectBrowserRelease(registry,{application,
         deploymentId:request.headers['x-deployment-id'],
         assetDeploymentId:url.pathname.startsWith('/_next/static/') ? singleQuery(url,'dpl'):null,
         assetPath:url.pathname.startsWith('/_next/static/') ? normalizedPath:null,

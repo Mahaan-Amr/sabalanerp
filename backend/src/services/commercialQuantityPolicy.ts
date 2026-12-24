@@ -7,7 +7,7 @@ export type CommercialMeasurementUnit = 'count' | 'meter' | 'squareMeter' | 'ton
 export type CommercialProductFamily = 'longitudinal' | 'stair' | 'slab' | 'prepared' | 'volumetric';
 
 export type CommercialQuantityPolicy = Readonly<{
-  version: typeof COMMERCIAL_QUANTITY_POLICY_VERSION;
+  version: typeof COMMERCIAL_QUANTITY_POLICY_VERSION | 'commercial-longitudinal-cm-v1';
   productFamily: CommercialProductFamily;
   pieceCount: { role: 'PIECE_COUNT'; unit: 'count'; scale: 0 };
   measuredQuantity: { role: 'MEASURED_QUANTITY'; unit: CommercialMeasurementUnit; scale: number };
@@ -47,6 +47,7 @@ export const resolveCommercialQuantityPolicy = (input: {
   roundingPolicy: string;
   productFamily: string;
   commercialUnit?: string;
+  centimetres?: boolean;
 }): CommercialQuantityPolicy => {
   if (input.graphSchemaVersion !== 1 || !['rounding-v1', 'rounding-v2'].includes(input.roundingPolicy)) {
     throw new ApprovedPricingEvidenceError(
@@ -68,9 +69,13 @@ export const resolveCommercialQuantityPolicy = (input: {
     : FAMILY_POLICY[productFamily];
   if (!family) throw new ApprovedPricingEvidenceError(`Commercial quantity policy is missing for ${input.productFamily}`);
   return {
-    version: COMMERCIAL_QUANTITY_POLICY_VERSION,
+    version: input.centimetres && productFamily === 'longitudinal' ? 'commercial-longitudinal-cm-v1' : COMMERCIAL_QUANTITY_POLICY_VERSION,
     productFamily,
     ...family,
+    ...(input.centimetres && productFamily === 'longitudinal' ? {
+      measuredQuantity: { ...family.measuredQuantity, scale: 2 },
+      billableQuantity: { ...family.billableQuantity, scale: 2 },
+    } : {}),
     historicalPolicySelector: {
       graphSchemaVersion: 1,
       roundingPolicy: input.roundingPolicy as 'rounding-v1' | 'rounding-v2',

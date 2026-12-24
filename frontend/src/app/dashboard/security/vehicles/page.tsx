@@ -17,6 +17,7 @@ import {
   ErpBadge,
   ErpButton,
   ErpCard,
+  ErpDisclosure,
   ErpEmptyState,
   ErpInlineState,
   ErpField,
@@ -47,6 +48,7 @@ import CanonicalQueueHistory, { canonicalQueueStatusLabel } from "./CanonicalQue
 import GuardInvoiceNumbers from "./GuardInvoiceNumbers";
 import GuardDriverPhone from "./GuardDriverPhone";
 import { userFacingError } from "@/features/dispatch/userFacingError";
+import { readinessBlockerLabel } from "@/features/dispatch-master-data/readinessPresentation";
 import CompanyPlateFields from "@/features/dispatch-master-data/CompanyPlateFields";
 import {
   completeCompanyPlate,
@@ -58,6 +60,26 @@ import { normalizeDigits } from "@/lib/numberFormat";
 
 const labelClass = erpFieldLabelClassName;
 const emptyAdmissionOptions: GuardAdmissionOptions = { internalAssignments: [], externalDrivers: [], externalVehicles: [] };
+
+type UnavailableDriver = NonNullable<GuardAdmissionOptions["unavailableInternalDrivers"]>[number];
+
+function followUpReason(reason: string, driver: UnavailableDriver) {
+  switch (reason) {
+    case "DRIVER_IN_QUEUE": return "راننده نوبت باز دارد؛ صف رانندگان حاضر را بررسی کنید";
+    case "VEHICLE_IN_QUEUE": return "خودرو نوبت باز دارد؛ صف رانندگان حاضر را بررسی کنید";
+    case "HR_REVIEW": return "وضعیت راننده نیاز به بررسی منابع انسانی دارد";
+    case "ELIGIBILITY_INACTIVE": return "مجوز رانندگی فعال نیست؛ پیگیری با منابع انسانی";
+    case "LICENCE_EXPIRED":
+      if (driver.licenceExpiresAt) {
+        const date = new Date(driver.licenceExpiresAt).toLocaleDateString("fa-IR", { dateStyle: "long", timeZone: "Asia/Tehran" });
+        return `گواهینامه در ${date} منقضی شده؛ پیگیری تمدید با عملیات خودرو`;
+      }
+  }
+  return `${readinessBlockerLabel(reason)}؛ پیگیری با عملیات خودرو`;
+}
+
+const driverSummary = (driver: UnavailableDriver) =>
+  [driver.driverName, driver.fleetCode && `خودروی ${driver.fleetCode}`].filter(Boolean).join(" · ");
 
 const formatBlockingExits = (exits: GuardAdmissionBlockingExit[] = []) => exits.length
   ? `خروج تعیین‌تکلیف‌نشده · ${exits.map(exit => new Date(exit.occurredAt).toLocaleString("fa-IR", {
@@ -216,6 +238,7 @@ function SecurityVehicleWorkspace({ actorId, canViewQueue, canEditQueue, permiss
   const [pickupVehicleType, setPickupVehicleType] = useState("");
   const [pickupPlate, setPickupPlate] = useState(emptyCompanyPlate);
   const [pickupPhone, setPickupPhone] = useState("");
+  const unavailableDrivers = admissionOptions.unavailableInternalDrivers ?? [];
   const internalChoice = admissionOptions.internalAssignments.find(driver => driver.driverId === internalDriverId);
   const externalChoice = admissionOptions.externalDrivers.find(driver => driver.id === externalDriverId);
   const admissionReady = admissionSource === "INTERNAL" ? Boolean(internalChoice && !internalChoice.deliveryBlocked && !internalChoice.blockingExits?.length)
@@ -610,7 +633,7 @@ function SecurityVehicleWorkspace({ actorId, canViewQueue, canEditQueue, permiss
                       {
                         label: "پذیرش راننده",
                         icon: FaPlus,
-                        onClick: () => setAdmissionOpen(true),
+                        onClick: () => { setAdmissionOpen(true); void loadData(true); },
                       },
                     ]
                   : undefined
@@ -848,23 +871,47 @@ function SecurityVehicleWorkspace({ actorId, canViewQueue, canEditQueue, permiss
                   </label>
                 </div>
               ) : admissionSource === "INTERNAL" ? (
-                <label>
-                  <span className={labelClass}>راننده و خودروی آماده</span>
-                  <ErpSearchableSelect
-                    aria-label="راننده و خودروی آماده" value={internalDriverId}
-                    onChange={(event) =>
-                      setInternalDriverId(event.target.value)
-                    }
-                  >
-                    <option value="">انتخاب کنید</option>
-                    {admissionOptions.internalAssignments.map(option => (
-                      <option key={option.assignmentId} value={option.driverId} disabled={Boolean(option.deliveryBlocked || option.blockingExits?.length)}>
-                        {[`${option.driverName} · ${option.plate} · ${option.fleetCode}`, option.deliveryBlocked ? "خروج تعیین‌تکلیف‌نشده" : formatBlockingExits(option.blockingExits)]
-                          .filter(Boolean).join(" · ")}
-                      </option>
-                    ))}
-                  </ErpSearchableSelect>
-                </label>
+                <div className="space-y-3">
+                  <label>
+                    <span className={labelClass}>راننده و خودرو</span>
+                    <ErpSearchableSelect
+                      aria-label="راننده و خودروی آماده" value={internalDriverId}
+                      onChange={(event) =>
+                        setInternalDriverId(event.target.value)
+                      }
+                    >
+                      <option value="">انتخاب کنید</option>
+                      {admissionOptions.internalAssignments.map(option => (
+                        <option key={option.assignmentId} value={option.driverId} disabled={Boolean(option.deliveryBlocked || option.blockingExits?.length)}>
+                          {[`${option.driverName} · ${option.plate} · ${option.fleetCode}`, option.deliveryBlocked ? "خروج تعیین‌تکلیف‌نشده" : formatBlockingExits(option.blockingExits)]
+                            .filter(Boolean).join(" · ")}
+                        </option>
+                      ))}
+                      {unavailableDrivers.map(driver => (
+                        <option key={driver.driverId} value={driver.driverId} disabled>
+                          {`${driverSummary(driver)} · ${followUpReason(driver.blockers[0], driver)}`}
+                        </option>
+                      ))}
+                    </ErpSearchableSelect>
+                  </label>
+                  {unavailableDrivers.length > 0 && (
+                    <ErpDisclosure density="compact" focusOnOpen
+                      title={`پیگیری رانندگان غیرآماده (${unavailableDrivers.length.toLocaleString("fa-IR")})`}>
+                      <div className="space-y-3" aria-live="polite">
+                        {unavailableDrivers.map(driver => (
+                          <ErpCard key={driver.driverId} className="space-y-2 p-3">
+                            <strong>{driverSummary(driver)}</strong>
+                            <ul className="list-inside list-disc space-y-1 text-sm">
+                              {driver.blockers.map(reason => (
+                                <li key={reason}>{followUpReason(reason, driver)}</li>
+                              ))}
+                            </ul>
+                          </ErpCard>
+                        ))}
+                      </div>
+                    </ErpDisclosure>
+                  )}
+                </div>
               ) : (
                 <div className="grid gap-3 sm:grid-cols-2">
                   <label>

@@ -1,4 +1,5 @@
 import { releaseOnReduction, releaseContractAdvanceWithin } from './customerAdvanceRelease';
+import { metreRowIds, sealContractMetres, usesCentimetrePolicy } from './contractMetres';
 import { validateContractAccess } from './salesContractAccess';
 export { validateContractAccess } from './salesContractAccess';
 import { prisma } from '../lib/prisma';
@@ -545,6 +546,7 @@ const CONTRACT_SAVE_TRANSACTION_OPTIONS = { maxWait: 5_000, timeout: 15_000 } as
 
 export interface UpdateContractData {
   cancelContract?: boolean;
+  cancelSavedVersionAt?: string;
   customerId?: string;
   title?: string;
   titlePersian?: string;
@@ -656,6 +658,7 @@ const persistNullableContractMonetaryAmount = (value: string | number | null | u
 export const persistContractQuantityAtPolicyScale = (
   value: unknown,
   calculationPolicy: typeof CURRENT_CONTRACT_PRODUCT_POLICY,
+  metreDelivery = false,
 ) => {
   let quantity: Prisma.Decimal;
   try {
@@ -667,7 +670,7 @@ export const persistContractQuantityAtPolicyScale = (
   if (!quantity.isFinite() || quantity.isNegative()) {
     throw new Error('کمیت واردشده معتبر نیست؛ مقدار باید صفر یا یک عدد مثبت باشد.');
   }
-  const scale = calculationPolicy.rounding === 'rounding-v2' ? 3 : 2;
+  const scale = !metreDelivery && calculationPolicy.rounding === 'rounding-v2' ? 3 : 2;
   return quantity.toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
 };
 
@@ -921,7 +924,8 @@ export async function createContract(
         assertContractDiscountReadyForSave(contractData, projectCanonicalProductGraph(monetaryPlan.graph, 'accounting').products);
         const monetary = sealContractPayableTotal(monetaryPlan.reconciliation.canonicalTotalAmountToman,
           contractData, data.totalAmount, data.currency || 'تومان');
-        contractData = monetary.contractData;
+        contractData = sealContractMetres(monetary.contractData, true);
+        const metreRows = metreRowIds(contractData);
         data.totalAmount = Number(monetary.totalAmount);
         assertNoAmbiguousOperationIdentityRepair(
           operationIdentityRepair.blockedProductRowIds,
@@ -1022,7 +1026,7 @@ export async function createContract(
                 create: delivery.products.map(product => ({
                   productId: product.productId,
                   productRowId: product.productRowId || null,
-                  quantity: persistContractQuantityAtPolicyScale(product.quantity, CURRENT_CONTRACT_PRODUCT_POLICY_V3),
+                  quantity: persistContractQuantityAtPolicyScale(product.quantity, CURRENT_CONTRACT_PRODUCT_POLICY_V3, metreRows.has(product.productRowId ?? '')),
                   notes: product.notes || null
                 }))
               }
@@ -1220,6 +1224,34 @@ export async function updateContract(
       if (user.role !== 'ADMIN' && correctionDuty.currentAssigneeUserId !== userId) throw new Error('Access denied');
     }
 
+    const finishCancellation = async (sameCustomer: boolean, note: string) => {
+      const cancellation = await contractConfirmationService.cancelContract({
+        contractId, requestedBy: userId, transaction: tx,
+        canCancelApproved: options.cancellationAuthority!.canCancelApproved,
+        meta: options.cancellationAuthority!.meta,
+        wasQualifyingCrmSaleBeforeEdit: sameCustomer && isQualifyingCrmSale(transactionContract),
+      });
+      if (!cancellation.success) throw new Error(cancellation.error);
+      if (transactionCorrection) await completeSalesContractCorrectionEdit(tx, {
+        contractId, actorUserId: userId, policyVersion: 2,
+        note,
+      });
+      return tx.salesContract.findUniqueOrThrow({ where: { id: contractId } });
+    };
+
+    // Legacy rows can lack stable identities. A cancellation of the persisted
+    // version must never infer item retirements from a reconstructed form.
+    if (data.cancelSavedVersionAt !== undefined) {
+      if (data.cancelContract !== true || transactionContract.commercialFlowVersion !== 0 ||
+          Object.keys(data).some(key => key !== 'cancelContract' && key !== 'cancelSavedVersionAt')) {
+        throw new Error('Contract cannot be modified in current status');
+      }
+      if (transactionContract.updatedAt.toISOString() !== data.cancelSavedVersionAt) {
+        throw new Error('Contract changed concurrently; reload before saving');
+      }
+      return finishCancellation(true, 'نسخه ثبت‌شده قرارداد بدون تغییر اقلام و برنامه‌های تحویل و پرداخت لغو شد.');
+    }
+
     const nextCustomerId = data.customerId || transactionContract.customerId;
     validateContractPartyChangeCompleteness({
       previousCustomerId: transactionContract.customerId,
@@ -1294,6 +1326,12 @@ export async function updateContract(
       ...reportedProductSemanticRepairEvidence,
       ...productSemanticRepair.evidence
     ];
+    const useCentimetres = !transactionContract.partnerKind && (
+      (transactionContract.status === 'DRAFT' && !transactionFinancialRecord && !!relations && !!data.contractData)
+      || usesCentimetrePolicy(transactionContract.contractData)
+    );
+    nextContractData = sealContractMetres(nextContractData, useCentimetres);
+    const metreRows = useCentimetres ? metreRowIds(nextContractData) : new Set<string>();
     if (relations) {
       await synchronizeContractItems(tx, contractId, relations.items || [], calculationPolicy,
         transactionCorrection && !transactionContract.partnerKind
@@ -1322,7 +1360,7 @@ export async function updateContract(
         products: (delivery.products || []).map(product => ({
           productId: product.productId,
           productRowId: product.productRowId || null,
-          quantity: persistContractQuantityAtPolicyScale(product.quantity, calculationPolicy),
+          quantity: persistContractQuantityAtPolicyScale(product.quantity, calculationPolicy, metreRows.has(product.productRowId ?? '')),
           notes: product.notes || null,
         })),
       }));
@@ -1505,18 +1543,9 @@ export async function updateContract(
     await synchronizeSellerCredit(tx, persistedContract, userId);
     await validateSpecialCustomerCreditPlan(tx, persistedContract);
     if (data.cancelContract === true) {
-      const cancellation = await contractConfirmationService.cancelContract({
-        contractId, requestedBy: userId, transaction: tx,
-        canCancelApproved: options.cancellationAuthority!.canCancelApproved,
-        meta: options.cancellationAuthority!.meta,
-        wasQualifyingCrmSaleBeforeEdit: transactionContract.customerId === persistedContract.customerId && isQualifyingCrmSale(transactionContract),
-      });
-      if (!cancellation.success) throw new Error(cancellation.error);
-      if (transactionCorrection) await completeSalesContractCorrectionEdit(tx, {
-        contractId, actorUserId: userId, policyVersion: 2,
-        note: data.notes || 'لغو و ویرایش قرارداد با یک ذخیره ثبت شد.',
-      });
-      return { ...persistedContract, ...await tx.salesContract.findUniqueOrThrow({ where: { id: contractId } }) };
+      const cancelled = await finishCancellation(transactionContract.customerId === persistedContract.customerId,
+        data.notes || 'لغو و ویرایش قرارداد با یک ذخیره ثبت شد.');
+      return { ...persistedContract, ...cancelled };
     }
     return persistedContract;
   }, CONTRACT_SAVE_TRANSACTION_OPTIONS);

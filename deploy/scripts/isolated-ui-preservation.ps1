@@ -101,7 +101,7 @@ function Finish-Digest($Digest) {
 function Compress-Frame([byte[]]$Data) {
     $buf=[IO.MemoryStream]::new()
     try {
-        $zip=[IO.Compression.GZipStream]::new($buf,[IO.Compression.CompressionLevel]::Fastest,$true)
+        $zip=[IO.Compression.GZipStream]::new($buf,[IO.Compression.CompressionLevel]::Optimal,$true)
         try {$zip.Write($Data,0,$Data.Length)} finally {$zip.Dispose()}
         Require ($buf.Length -gt 0 -and $buf.Length -le $chunk+65536)
         return ,$buf.ToArray()

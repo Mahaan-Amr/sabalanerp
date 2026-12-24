@@ -68,6 +68,8 @@ def start(file, pin, green_pin, old, old_plan_pin):
                 for line in Path('/proc/self/mountinfo').read_text().splitlines()))
     net = Path('/run/netns/sabalanerp-qa')
     require(net.stat().st_ino == Path('/proc/self/ns/net').stat().st_ino != Path('/proc/1/ns/net').stat().st_ino)
+    require(run('findmnt','-n','-o','FSTYPE','--mountpoint','/sys/fs/cgroup') == 'cgroup2')
+    require(Path('/sys/fs/cgroup/cgroup.controllers').is_file())
     plan = private(old, old_plan_pin)
     require(plan['applicationCommit'] == 'f0957f6366df809c5e1ef52571d3385f98a383c9' and
             plan['qaRoot'] == str(ROOT) and plan['backupHost'] != plan['productionBackupHost'])
@@ -127,9 +129,21 @@ def start(file, pin, green_pin, old, old_plan_pin):
     require(run('findmnt', '-n', '-o', 'SOURCE', '--mountpoint', mount) == dev)
     for name in ('docker', 'application', 'tools', 'operators', 'net', 'interop'):
         (mount / name).mkdir()
+    return launch(mount, base, dev, guard, lock)
+
+
+def launch(mount, base, dev, guard, lock):
+    require(os.fstat(lock).st_ino == (ROOT / 'edge-generation.lock').stat().st_ino)
+    net = Path('/run/netns/sabalanerp-qa')
+    require(net.stat().st_ino == Path('/proc/self/ns/net').stat().st_ino != Path('/proc/1/ns/net').stat().st_ino)
+    require(run('findmnt','-n','-o','FSTYPE','--mountpoint','/sys/fs/cgroup') == 'cgroup2')
+    require(Path('/sys/fs/cgroup/cgroup.controllers').is_file())
+    guard()
     run('mount', '--bind', '/run/WSL', mount / 'interop')
     saved = mount / 'net/qa'
-    saved.touch(exist_ok=False)
+    if not saved.exists():
+        saved.touch(exist_ok=False)
+    require(saved.is_file() and not saved.is_symlink() and not saved.is_mount() and saved.stat().st_size == 0)
     run('mount', '--bind', net, saved)
     for target in ('/run', '/var/lib'):
         run('mount', '-t', 'tmpfs', '-o', 'nosuid,nodev,mode=755', 'tmpfs', target)

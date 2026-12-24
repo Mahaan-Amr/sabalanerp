@@ -13,15 +13,14 @@ const required = (key: string) => {
 };
 
 async function main() {
+  const reader = process.argv.length === 3 && process.argv[2] === '--apply-native-reader';
   const nativeAccounting = process.argv.length === 3 && process.argv[2] === '--apply-native-accounting';
   const verifyCurrent = process.argv.length === 3 && process.argv[2] === '--verify-current';
   const verifyPlan = process.argv.length === 3 && process.argv[2] === '--verify-plan';
   const inspectAccounting = process.argv.length === 3 && process.argv[2] === '--inspect-accounting-source';
-  if (!nativeAccounting && !inspectAccounting && !verifyCurrent && !verifyPlan && process.argv.length !== 2) fail('PROTECTED_MIGRATION_ARGUMENTS_UNSUPPORTED');
-  // This private route has no DDL mode, even if a different catalog appears
-  // between the check and the owned invocation.
+  if (!reader && !nativeAccounting && !inspectAccounting && !verifyCurrent && !verifyPlan && process.argv.length !== 2) fail('PROTECTED_MIGRATION_ARGUMENTS_UNSUPPORTED');
   const direct = directMaintenance(process.env.DEPLOYMENT_TARGET_COMMIT);
-  if (direct && (nativeAccounting || inspectAccounting)) fail('DIRECT_DDL_FORBIDDEN');
+  if (reader ? !direct : direct && !verifyPlan && !verifyCurrent) fail('DIRECT_DDL_FORBIDDEN');
   const owner = verifyCurrent || verifyPlan || inspectAccounting ? null : {
     deploymentId: required('DEPLOYMENT_ID'), releaseId: required('DEPLOYMENT_RELEASE_ID'), leaseToken: required('DEPLOYMENT_LEASE_TOKEN'),
   };
@@ -47,7 +46,21 @@ async function main() {
     }
     applied.add(row.name);
   }
-  if (direct && (files.size !== 555 || applied.size !== 555)) fail('DIRECT_CATALOG_CHANGED');
+  if (direct || applied.has('20261223080000_attendance_reader_diagnostics')) {
+    const bridge = migrations ?? await import('../services/protectedBridgeMigrations');
+    if (reader && owner) {
+      await bridge.applyReaderDiagnostics(prisma, owner, files, applied);
+      console.log(JSON.stringify({ protectedMigrationsCompleted: true, pendingCount: 1 }));
+      return;
+    }
+    const pending = await bridge.verifyReaderDiagnostics(prisma, files, applied);
+    if (pending.length && !verifyPlan) fail('DIRECT_CATALOG_CHANGED');
+    if (nativeAccounting) fail('DIRECT_DDL_FORBIDDEN');
+    console.log(JSON.stringify(verifyPlan ? { protectedMigrationPlanVerified: true, pending }
+      : verifyCurrent ? { protectedMigrationLedgerCurrent: true, appliedCount: applied.size }
+        : { protectedMigrationsCompleted: true, pendingCount: 0 }));
+    return;
+  }
   if (!nativeAccounting && applied.size === files.size
     && process.env.SABALAN_DATABASE_TRANSPORT === 'native-postgres-v1'
     && process.env.BACKEND_RUNTIME_ROLE === 'control') {

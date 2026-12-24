@@ -401,16 +401,25 @@ const wrappedCurrentReleaseMigrations = new Set([
   deliveryReceiptsName, deliveryCodesName, deliveryFenceName, crmProspectiveContactsName,
   crmFollowUpReviewsName, crmFirstSaleName, dispatchTripName,
 ]);
+const readerName = '20261223080000_attendance_reader_diagnostics';
+const readerHash = '34c90df54747ea75225774c571792e1ebbe7aba27506de9feb96aaf07b761370';
+function readerFile(bytes: Buffer | undefined) {
+  if (!bytes) failure('DIRECT_READER_SOURCE_MISSING');
+  return compileReleaseFiles([[readerName, bytes]], [readerName], { [readerName]: [readerHash, 1] })[0];
+}
 const releaseSetSha256 = (files: CurrentFile[], index: number) => {
   const end = protectedReleaseEpochEnds.find(bound => index < bound);
   if (end !== undefined) return sha(files.slice(0, end).map(file => file.sha256).join('\n'));
   const names = Object.keys(offlineAccountingRelease);
   const start = protectedReleaseEpochEnds.at(-1)!;
-  if (files.length !== start + names.length || index >= files.length
+  const accountingEnd = start + names.length;
+  const reader = files.length === accountingEnd + 1 && files[accountingEnd].name === readerName
+    && files[accountingEnd].sha256 === readerHash;
+  if ((!reader && files.length !== accountingEnd) || index >= files.length
     || names.some((name, offset) => files[start + offset].name !== name)) {
     return failure('PROTECTED_CURRENT_RELEASE_EPOCH_UNPROVEN');
   }
-  return sha(files.map(file => file.sha256).join('\n'));
+  return sha(files.slice(0, index < accountingEnd ? accountingEnd : files.length).map(file => file.sha256).join('\n'));
 };
 
 /** Split only byte-pinned PostgreSQL source, respecting quoted bodies. */
@@ -917,7 +926,7 @@ async function reviewedLatestCatalogReceipt(tx: Prisma.TransactionClient): Promi
   const rows = await tx.$queryRaw<Array<CatalogReceiptRow & { migrationName: string }>>(Prisma.sql`
     SELECT migration_name AS "migrationName", checksum, finished_at IS NOT NULL AS finished, logs
     FROM public._prisma_migrations WHERE rolled_back_at IS NULL
-      AND migration_name IN (${Prisma.join(names)})`);
+      AND migration_name IN (${Prisma.join([...names, readerName])})`);
   if (!rows.length) return undefined;
   const read = (name: string) => [name, fs.readFileSync(path.join(protectedMigrationDirectory, name, 'migration.sql'))] as const;
   const files = compileProtectedCurrentRelease(protectedCurrentReleaseNames.map(read));
@@ -927,6 +936,10 @@ async function reviewedLatestCatalogReceipt(tx: Prisma.TransactionClient): Promi
     if (!protectedCurrentReleaseNames.includes(accounting[0])) {
       files.push(...compileReleaseFiles(accounting.map(read), accounting, offlineAccountingRelease));
     }
+  }
+  if (rows.some(row => row.migrationName === readerName)) {
+    if (rows.length !== names.length + 1 || group.length !== accounting.length) failure('DIRECT_READER_HISTORY_INVALID');
+    files.push(readerFile(read(readerName)[1]));
   }
   const checkGroup = accountingReceiptGroup();
   const index = rows.length - 1;
@@ -1469,11 +1482,15 @@ async function assertAccountingPredecessor(tx: Prisma.TransactionClient) {
 // Re-read under the migration transaction so a different history cannot inherit that review.
 const accountingPredecessorHistory = '7826ac877fa40a456bcdb7bc0d515c9b2ca4ff47e6de9c176669607e6e516a71';
 const accountingReleaseDigest = 'f24570908e300567f1f8483ab95e7ecbc58049bdb7e0e8a98c4bf5f07fa31040';
-async function accountingHistory(tx: Prisma.TransactionClient, committed: boolean) {
+async function accountingHistory(tx: Prisma.TransactionClient, committed: boolean, reader = false) {
   const rows = await tx.$queryRaw<Array<{ name: string; checksum: string; finished: boolean }>>`
     SELECT migration_name AS name, checksum, finished_at IS NOT NULL AS finished
     FROM public._prisma_migrations WHERE rolled_back_at IS NULL ORDER BY migration_name COLLATE "C"`;
-  const prior = rows.filter(row => !accountingMigration(row.name));
+  const diagnostics = rows.filter(row => row.name === readerName);
+  if (diagnostics.length !== (reader ? 1 : 0) || diagnostics.some(row => row.checksum !== readerHash || !row.finished)) {
+    failure('DIRECT_READER_HISTORY_INVALID');
+  }
+  const prior = rows.filter(row => row.name !== readerName && !accountingMigration(row.name));
   const historySha256 = sha(JSON.stringify(canonical(prior)));
   if (prior.length !== 548 || historySha256 !== accountingPredecessorHistory) {
     failure('PROTECTED_ACCOUNTING_PREDECESSOR_HISTORY_CHANGED');
@@ -1714,4 +1731,99 @@ async function executeRelease(database: PrismaClient, inputOwner: Owner, files: 
     }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, maxWait: 1000, timeout: 60000 });
   }
   return { appliedCount: files.length - completed, totalCount: files.length };
+}
+
+function readerRelease(files: ReadonlyMap<string, Buffer>, applied: ReadonlySet<string>) {
+  const prior = new Map(files);
+  const delta = readerFile(prior.get(readerName));
+  prior.delete(readerName);
+  const { pending, release } = planOfflineAccountingRelease(prior, applied);
+  assertAccountingRelease(release);
+  if (prior.size !== 555 || pending.length || completedReleasePrefix(release, applied, true) !== release.length
+    || applied.size !== (applied.has(readerName) ? 556 : 555)) failure('DIRECT_READER_PREDECESSOR_INVALID');
+  return [...release, delta];
+}
+
+async function readerState(tx: Prisma.TransactionClient, files: CurrentFile[], installed: boolean, owner: Owner | null) {
+  await accountingHistory(tx, true, installed);
+  const [table] = await tx.$queryRaw<{ ready: boolean }[]>`
+    SELECT relkind='r' AND NOT relispartition AND NOT EXISTS
+      (SELECT FROM pg_inherits WHERE inhparent=c.oid OR inhrelid=c.oid)
+      AND has_table_privilege('sabalan_application_runtime',c.oid,'SELECT')
+      AND has_table_privilege('sabalan_application_runtime',c.oid,'UPDATE') AS ready
+    FROM pg_class c WHERE oid='public.attendance_terminals'::regclass`;
+  if (!table?.ready) failure('DIRECT_READER_TABLE_UNPROVEN');
+  const columns = await tx.$queryRaw<{ name: string; type: string; optional: boolean }[]>`
+    SELECT attname::text AS name, format_type(atttypid,atttypmod) AS type,
+      NOT attnotnull AND NOT atthasdef AND NOT atthasmissing AND attgenerated='' AND attidentity=''
+        AND has_column_privilege('sabalan_application_runtime',attrelid,attnum,'SELECT')
+        AND has_column_privilege('sabalan_application_runtime',attrelid,attnum,'UPDATE') AS optional
+    FROM pg_catalog.pg_attribute WHERE attrelid='public.attendance_terminals'::regclass
+      AND NOT attisdropped AND attname IN ('readerPendingCount','readerClockOffsetMs','readerClockMeasuredAt')
+    ORDER BY attnum`;
+  const expected = ['readerPendingCount:integer','readerClockOffsetMs:double precision',
+    'readerClockMeasuredAt:timestamp(3) without time zone'];
+  if (columns.length !== (installed ? 3 : 0) || columns.some((c,i) => !c.optional || c.name + ':' + c.type !== expected[i])) {
+    failure('DIRECT_READER_SCHEMA_INVALID');
+  }
+  await verifyReleasePrefix(tx, files, installed ? files.length : files.length - 1, owner);
+}
+
+export async function verifyReaderDiagnostics(database: PrismaClient, sources: ReadonlyMap<string, Buffer>,
+  applied: ReadonlySet<string>) {
+  const files = readerRelease(sources, applied);
+  const installed = applied.has(readerName);
+  await database.$transaction(async tx => {
+    await tx.$executeRaw`SET TRANSACTION READ ONLY`;
+    await readerState(tx, files, installed, null);
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, maxWait: 1000, timeout: 60000 });
+  return installed ? [] : [readerName];
+}
+
+export async function applyReaderDiagnostics(database: PrismaClient, owner: Owner,
+  sources: ReadonlyMap<string, Buffer>, applied: ReadonlySet<string>) {
+  const files = readerRelease(sources, applied);
+  if (applied.has(readerName)) failure('DIRECT_READER_ALREADY_APPLIED');
+  const index = files.length - 1;
+  const assertBoundary = protectedBoundary(owner);
+  const authority = nativeAccountingAuthority(owner, readerHash, true);
+  assertBoundary();
+  await database.$transaction(async tx => {
+    await tx.$queryRaw`SELECT set_config('lock_timeout','1000ms',true), set_config('statement_timeout','90000ms',true),
+      set_config('search_path','public',true)`;
+    const [lock] = await tx.$queryRaw<{ owned: boolean }[]>`SELECT pg_try_advisory_xact_lock(741936426::bigint) AS owned`;
+    if (!lock?.owned) failure('PROTECTED_CURRENT_RELEASE_ALREADY_RUNNING');
+    const checkpoint = await assertLease(tx, owner, false);
+    await authority(tx, checkpoint);
+    await tx.$executeRaw`LOCK TABLE public._prisma_migrations IN SHARE ROW EXCLUSIVE MODE`;
+    await tx.$executeRaw`LOCK TABLE ONLY public.attendance_terminals IN ACCESS EXCLUSIVE MODE`;
+    await readerState(tx, files, false, owner);
+    const catalogDatabase = await catalogDatabaseIdentity(tx);
+    const [prior] = await tx.$queryRaw<{ logs: string }[]>`
+      SELECT logs
+      FROM public._prisma_migrations WHERE migration_name=${files[index-1].name} AND rolled_back_at IS NULL`;
+    if (!prior?.logs || catalogHash(prior.logs) !== checkpoint.directCatalogReceiptSha256
+      || !isCatalogDatabaseIdentity(checkpoint.sourceDatabase)
+      || !sameCatalogDatabase(checkpoint.sourceDatabase, catalogDatabase)) failure('DIRECT_READER_CHECKPOINT_MISMATCH');
+    await authority(tx, await assertLease(tx, owner, false));
+    assertBoundary();
+    // Exactly one byte-pinned ALTER. DDL and the cumulative receipt commit together.
+    await tx.$executeRawUnsafe(files[index].statements[0]);
+    const catalogSha256 = logicalCatalogHash(await catalogProjection(tx, currentCatalogScope(files, index)));
+    const receipt = JSON.stringify({ format: LOGICAL_CATALOG_RECEIPT, sqlSha256: readerHash,
+      releaseSetSha256: releaseSetSha256(files, index), order: index, catalogSha256, catalogDatabase,
+      deploymentId: owner.deploymentId, releaseId: owner.releaseId,
+      quantityProofSha256: null, dutyRows: null, sequenceProofSha256: null });
+    await tx.$executeRaw`INSERT INTO public._prisma_migrations
+      (id,checksum,finished_at,migration_name,logs,started_at,applied_steps_count)
+      VALUES (${randomUUID()},${readerHash},clock_timestamp(),${readerName},${receipt},clock_timestamp(),1)`;
+    await readerState(tx, files, true, owner);
+    await authority(tx, await assertLease(tx, owner));
+    assertBoundary();
+  }, { maxWait: 1000, timeout: 180000 });
+  await database.$transaction(async tx => {
+    await readerState(tx, files, true, owner);
+    await authority(tx, await assertLease(tx, owner));
+    assertBoundary();
+  }, { maxWait: 1000, timeout: 60000 });
 }

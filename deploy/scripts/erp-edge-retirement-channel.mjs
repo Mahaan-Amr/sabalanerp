@@ -85,6 +85,7 @@ export async function withErpRetirementProof(authority, input, publish) {
   const channel = channels.get(authority);
   if (!channel) {
     const fence = await authority.fenceBuilds(input);
+    await authority.closeFencedWebSockets(fence);
     await authority.closeFencedPollingSessions(fence);
     const proof = await authority.readBuildQuiescence(fence);
     return publish(() => readOriginalBuildQuiescence(proof));
@@ -140,6 +141,7 @@ export async function listenForErpRetirementProof({edge,journalDirectory}) {
       nonce = initial.nonce;
       if (initial.operation!=='fence' || !hash.test(nonce)) fail('ERP_EDGE_RETIREMENT_FRAME_INVALID');
       const fence = await edge.fenceBuilds({buildIds:initial.buildIds,publicationSha256:initial.publicationSha256});
+      await edge.closeFencedWebSockets(fence);
       await edge.closeFencedPollingSessions(fence);
       const proof = await edge.readBuildQuiescence(fence);
       write(socket,{nonce,proof:await readOriginalBuildQuiescence(proof)});

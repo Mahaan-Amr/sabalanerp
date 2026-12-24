@@ -276,7 +276,8 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
     const scripts=mount('/opt/sabalan-edge');
     assert.ok(scripts?.Type==='bind' && !scripts.RW,'ERP_ROUTING_EDGE_SCRIPTS_REQUIRED');
     for (const file of ['erp-blue-green-edge-service.mjs','browser-release-routing.mjs','api-release-routing.mjs',
-      'browser-release-proxy.mjs','socket-release-proxy.mjs','release-endpoint-catalog.mjs']) {
+      'browser-release-proxy.mjs','socket-release-proxy.mjs','release-endpoint-catalog.mjs',
+      'common-release-edge.mjs','erp-edge-retirement-channel.mjs']) {
       const expected=createHash('sha256').update(fs.readFileSync(path.join(here,file))).digest('hex');
       readPinnedContent(path.join(scripts.Source,file),expected,{maximum:1024**2});
     }

@@ -103,7 +103,18 @@ def enrollment(mode, bootstrap):
     recovery = observer()
     recovery.units(True)
     recovery.verify_peer_names(set(os.listdir(ROOT / 'deploy/runtime-peer')), True)
-    file = BASE / 'approved-handoff.json'
+    # Never overwrite the approvals of an archived edge. For a live preview
+    # derive the epoch from the installed policy, never a caller-selected path.
+    if mode == 'preview':
+        bootstrap = recovery.edge_policy()['bootstrap']
+    require(re.fullmatch('[a-f0-9]{64}', bootstrap))
+    epoch = BASE / ('qualification-' + bootstrap)
+    recovery.trusted(epoch, True)
+    approvals = epoch
+    if mode == 'preview' and not os.path.lexists(epoch / 'approved-handoff.json'):
+        # Already enrolled historical edges used the original global pins.
+        approvals = BASE
+    file = approvals / 'approved-handoff.json'
     recovery.trusted(file)
     pg.owned(file, stat.S_ISREG, 0o400)
     plan = json.loads(file.read_bytes())
@@ -117,7 +128,7 @@ def enrollment(mode, bootstrap):
         # A reviewed observer update can follow adoption. Keep the mounted
         # edge tree pinned separately and verify both trees on every use.
         rotating = recovery.rotating(recovery.edge_policy())
-        successor = BASE / ('approved-rotation.json' if rotating else 'approved-observer.json')
+        successor = approvals / ('approved-rotation.json' if rotating else 'approved-observer.json')
         recovery.trusted(successor)
         pg.owned(successor, stat.S_ISREG, 0o400)
         receipt = json.loads(successor.read_bytes())
@@ -129,9 +140,9 @@ def enrollment(mode, bootstrap):
         require(HERE.parents[1] in (operator, stage))
         for name in ('erp_native_release.py','same-release-host.py','erp-protected-routing-owner.mjs'):
             require((HERE / name).read_bytes() == (stage / 'deploy/scripts' / name).read_bytes())
-    require(mode == 'preview' or policy['bootstrap'] == bootstrap)
+    require(policy['bootstrap'] == bootstrap)
     for name in ('bootstrap','promote'):
-        proof = BASE / ('qualification-' + policy['bootstrap']) / plan[name]
+        proof = epoch / plan[name]
         require(proof.name == plan[name] and recovery.file_digest(proof) == policy[name])
     if mode == 'preview':
         enrolled = recovery.edge_policy()

@@ -498,7 +498,9 @@ async function qualify(args) {
   }
   const raw = Buffer.from(JSON.stringify(trace)+'\n');
   assert.ok(raw.length<=maxEvidence,'ERP_EDGE_QA_EVIDENCE_OVERSIZE');
-  const decisions = (trace.bootstrap ? ['bootstrap','promote'] : ['promote']).map(operation => {
+  // An API preview may follow a fresh same-image adoption. Its evidence
+  // authorizes only the pair, never the independent bootstrap decision.
+  const decisions = (trace.bootstrap && !preview.api ? ['bootstrap','promote'] : ['promote']).map(operation => {
     const decision = {...selected,operation,evidenceSha256:sha(raw)};
     verifyErpNativeRehearsalEvidence(decision,raw,artifactRaw);
     return decision;

@@ -94,6 +94,25 @@ def active_commits(host, policy, prior):
             if reviewed(host, EDGE / 'qualifications' / (commit + '.json'), digest)['greenImage'] in images}
 
 
+def rotation_approval(host, policy):
+    approval = dict(edge=policy['operations'], operations=policy['observer'],
+                    observerTreeSha256=policy['observerSha256'])
+    require(re.fullmatch(HASH, policy['bootstrap']))
+    epoch = BASE / ('qualification-' + policy['bootstrap'])
+    host.trusted(epoch, True)
+    handoff = epoch / 'approved-handoff.json'
+    host.trusted(handoff)
+    require(stat.S_IMODE(handoff.stat().st_mode) == 0o400 and handoff.stat().st_size <= 65536)
+    enrolled = json.loads(handoff.read_bytes())['policy']
+    require(all(enrolled[key] == policy[key] for key in ('operations','observerTreeSha256','bootstrap','promote')))
+    path = epoch / 'approved-rotation.json'
+    data = host.owner.encode(approval)
+    if os.path.lexists(path):
+        host.trusted(path)
+        require(stat.S_IMODE(path.stat().st_mode) == 0o400 and path.read_bytes() == data)
+    return path, data
+
+
 def install(host, prior, policy, stage, archive):
     """Replace only the explicitly reviewed observer files, retaining each predecessor byte."""
     files = {name: (stage / name).read_bytes() for name in ('native_postgres.py', 'native_postgres_transport.py', 'same-release-host.py')}
@@ -109,9 +128,7 @@ def install(host, prior, policy, stage, archive):
             exclusive(host, archive / name, target.read_bytes())
         require(host.file_digest(archive / name) == digest)
     require(files.keys() <= prior['release']['host'].keys())
-    approval = dict(edge=policy['operations'], operations=policy['observer'],
-                    observerTreeSha256=policy['observerSha256'])
-    exclusive(host, BASE / 'approved-rotation.json', host.owner.encode(approval))
+    exclusive(host, *rotation_approval(host, policy))
     for name, data in files.items():
         target = RUNTIME / name
         if data != target.read_bytes():
@@ -271,10 +288,10 @@ def verify_return(host, lock, expected, artifact, history):
         require(host.owner.read_state(host.authority_file(STATE, anchor_pin))[0] == anchor_pin)
 
 
-def monitor_promotion(host, lock, plan, qualification, artifact, decision, stage, current, receipt):
-    """Observe only a fresh promotion. Never turn a later read-only check into a switch."""
+def monitor_promotion(host, lock, plan, qualification, artifact, decision, stage, current, receipt, *, fresh):
+    """A repeated release must prove health again but cannot initiate an automatic return."""
     promoted = current[1]
-    require(receipt in (None, promoted))
+    require(receipt == promoted or (fresh and receipt is None))
     pin = None
     for sample in range(4):
         if sample:
@@ -286,7 +303,7 @@ def monitor_promotion(host, lock, plan, qualification, artifact, decision, stage
         # path as a later unhealthy sample. Local exceptions stop the owner.
         if sample or receipt is None:
             result = publish(lock, 'observe', qualification, plan, promoted)
-            if result is None:
+            if result is None and fresh:
                 lock.check()
                 host.check_recovery_state(STATE, ROOT / 'reports/deploy')
                 require(heads(host, plan, artifact['browserId']) == current)
@@ -299,7 +316,7 @@ def monitor_promotion(host, lock, plan, qualification, artifact, decision, stage
             require(arm(host, lock, promoted, verify_only=True) == pin)
             print('HEALTH_VERIFIED', sample, promoted, flush=True)
         else:
-            pin = arm(host, lock, promoted)
+            pin = arm(host, lock, promoted, verify_only=not fresh)
     return pin
 
 
@@ -338,8 +355,9 @@ def route(host, lock, action, expected, plan, qualification, artifact, decision,
             result = publish(lock, confirmation, qualification, plan, before)
     else:
         require(current == history)
-    if operation == 'promote' and len(current) == 2:
-        pin = monitor_promotion(host, lock, plan, qualification, artifact, decision, stage, current, result)
+    if action == 'release' and len(current) == 2:
+        pin = monitor_promotion(host, lock, plan, qualification, artifact, decision, stage, current, result,
+                                fresh=operation == 'promote')
         result = current[-1]
     else:
         require(result == current[-1])
@@ -410,10 +428,12 @@ def supervise(action, digest, expected):
         policy = host.edge_policy()
         if host.rotating(policy):
             require(source_route in ('paired-ui-qualification', 'same-runtime-first-pair'))
-            successor_policy(policy, plan, policy['mounted'], active_commits(host, policy, prior))
+            successor = successor_policy(policy, plan, policy['mounted'], active_commits(host, policy, prior))
         else:
             require(policy['format'] == 'sabalan-erp-edge-recovery/v1' and
                     source_route in ('versioned-api-qualification', 'same-runtime-first-pair'))
+            successor = successor_policy(policy, plan, commit)
+        rotation_approval(host, successor)
         archive.mkdir(mode=0o700, exist_ok=True)
         host.trusted(archive, True)
         host.sync(BASE)

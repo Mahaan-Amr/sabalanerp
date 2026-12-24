@@ -90,7 +90,7 @@ test('real aborted upstream remains UNKNOWN and cannot mint expired-build quiesc
  assert.equal((await journals.api.pending()).length,1);
 }));
 
-for(const ending of ['clean','abrupt'])test('per-build fence preserves real WebSocket until '+ending+' upstream closure; other build stays live',()=>fixture(async({edge,upstream,url,request,browser})=>{
+for(const ending of ['clean','abrupt','restart'])test('per-build fence preserves real WebSocket until '+ending+' upstream closure; other build stays live',()=>fixture(async({edge,upstream,url,request,browser})=>{
  const wss=new WebSocketServer({noServer:true}),peers=[],clients=[];
  upstream.on('upgrade',(req,socket,head)=>wss.handleUpgrade(req,socket,head,peer=>{peers.push(peer);peer.on('error',()=>{});}));
  const connect=async id=>{const client=new WebSocket(url.replace('http:','ws:')+'/socket.io/?EIO=4&transport=websocket&__sabalan_build='+id,{headers:{host:'erp.edge.invalid'}});clients.push(client);client.on('error',()=>{});await once(client,'open');return client;};
@@ -104,12 +104,21 @@ for(const ending of ['clean','abrupt'])test('per-build fence preserves real WebS
   const received=once(old,'message');peers[0].send('original-backend-still-owned');assert.equal(String((await received)[0]),'original-backend-still-owned');
   assert.equal((await request('/socket.io/?EIO=4&transport=polling&__sabalan_build=erp_expired_build')).status,409);
   await assert.rejects(connect('erp_expired_build'),/409/);
-  const closed=once(old,'close');if(ending==='clean')peers[0].close();else peers[0].terminate();await closed;
+  const closed=once(old,'close');
+  if(ending==='restart'){
+   await assert.rejects(edge.closeFencedWebSockets({}),/FENCE_UNPROVEN/);
+   assert.equal((await edge.closeFencedWebSockets(fence)).requested,1);
+   assert.equal((await closed)[0],1012);
+   assert.equal((await edge.closeFencedWebSockets(fence)).requested,0);
+  }else{
+   if(ending==='clean')peers[0].close();else peers[0].terminate();
+   await closed;
+  }
   let proof;
   for(let i=0;i<100;i++){
    try{proof=await edge.readBuildQuiescence(fence);break;}catch(error){assert.equal(error.code,'COMMON_EDGE_BUILD_PENDING');if(ending==='abrupt'&&error.counts.unknown)break;await new Promise(resolve=>setTimeout(resolve,5));}
   }
-  if(ending==='clean')assert.ok(await edgeModule.readOriginalBuildQuiescence(proof));
+  if(ending!=='abrupt')assert.ok(await edgeModule.readOriginalBuildQuiescence(proof));
   else await assert.rejects(edge.readBuildQuiescence(fence),error=>error.counts.socket===1&&error.counts.unknown===1);
   assert.equal(current.readyState,WebSocket.OPEN);
  }finally{

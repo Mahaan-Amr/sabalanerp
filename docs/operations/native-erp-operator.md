@@ -1,10 +1,38 @@
 # Native ERP operator
 
-Use this procedure on the enrolled native ERP edge for the reviewed logistics API and browser
-transition. The original worker and schema stay in place. Follow the [protected update procedure](protected-maintenance-next-update.md)
+**Activation remains blocked.** This procedure needs separate online admission under
+[ADR-0157](../adr/0157-make-direct-development-and-release-the-default.md) and a completed
+shared release handoff. A direct native fleet with an archived edge has no active routing head.
+Never reuse the archive, a historical approval or a prior operation as the current head.
+
+Use this procedure on an enrolled native ERP edge. The original worker and schema stay in place.
+Follow the [protected update procedure](protected-maintenance-next-update.md)
 for release authorization and the [handoff](developer-release-handoff.md) to freeze the published commit.
 A change outside the reviewed source pair requires its own compatible proof or protected maintenance
 plan. Defer it when the live topology is unsupported.
+
+## Compatibility and adoption
+
+The first paired slot may follow an identical browser and standalone backend commit when only
+eligible UI files changed. The operator checks both runtime trees. The existing pinned logistics
+pair requires its own exact comparison. Schema changes, shared runtime edits and new backend
+semantics outside that comparison go through protected Maintenance. A new operator or socket
+implementation must first become part of the reviewed baseline. The release classifier grants
+no admission.
+
+For a new epoch, use protected same-image edge adoption with an independently qualified
+bootstrap and its matching browser promotion proof. Place the root-owned, mode 0400
+`approved-handoff.json` beside those proofs under
+`/var/lib/sabalan-blue-green/qualification-<bootstrap-sha256>/`. The operator checks the
+handoff before refresh and stores the observer rotation approval in that same directory.
+Keep earlier global approvals intact. They can identify an already enrolled legacy edge
+during observation. New adoption requires its own directory. A paired API observation supplies
+only a promotion proof. Keep its artifacts separate from the bootstrap evidence.
+
+Run the API image with the existing `erp-api` role under its private guardian. Only the original
+standalone backend owns job delivery. Require the exact worker claim, immutable image graphs,
+supported browser bindings, unchanged three-row SMS review and proof of a single provider
+attempt across promotion and return. A missing owner or uncertain delivery blocks progression.
 
 ## Inputs
 
@@ -30,7 +58,8 @@ plan. Defer it when the live topology is unsupported.
    `treeSha256` (stage), `arm` (reviewed predecessor pin), `head` (current publication hash),
    `qualification`, `manifest` and `maintenancePlan` (SHA-256 of each file).
 5. In the same directory create `release-<digest>.json` with only `format` set to
-   `sabalan-erp-release/v1`, `refresh` set to the refresh file SHA-256, `maintenancePlanFile`
+   `sabalan-erp-release/v2`, `automaticReturn` set to `protected-observe-3x10s/v1`,
+   `refresh` set to the refresh file SHA-256, `maintenancePlanFile`
    set to the absolute path and `heldSha256` set to the independently reviewed three-row digest.
    This approval authorizes transferring that exact incident decision to the successor operation
    with the same worker image, database and native identity. Use root-owned, single-link mode 0400
@@ -45,6 +74,23 @@ Require the final `COMPLETE` record in that log and independently check the publ
 operator owns FD9 through protected same-image maintenance, fresh verified checkpoint, observer
 installation, private paired preparation and publication. Expect a maintenance interval during
 the edge refresh. Afterward verify the final ARMED identity, exact head, worker and held count.
+
+The original owner reconciles a lost publication reply immediately and observes a fresh
+promotion three more times with ten seconds between checks. Require three `HEALTH_VERIFIED`
+records for that invocation. A failed protected observation triggers one guarded traffic return
+only after rechecking the lock, recovery state, exact successor, return authority and source.
+A successful return still fails the release. Ambiguous authority requires incident review.
+Repeating a release on the promoted head must prove health again. Only the original promotion
+can trigger automatic return. Read-only observation never switches traffic. This window does
+not provide ongoing monitoring.
+
+Promotion and return keep supported tabs and sockets on their original browser/API pair.
+Only retirement of a fenced, expired build may initiate a WebSocket close with code 1012 at
+a complete message boundary. The client must authenticate again, retain its build identity,
+recover missed data and avoid replaying writes. An expired build must follow the refresh or
+manual-save response. Never redirect a stale tab to the newest API. Incomplete handshakes,
+polling upgrades, unresolved intents and unproven closures block retirement. A timeout does
+not establish completion.
 
 Use the same script with the following arguments under the same authorization.
 

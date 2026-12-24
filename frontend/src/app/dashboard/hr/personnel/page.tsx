@@ -111,7 +111,7 @@ export default function HrPersonnelPage() {
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
-  const { socket, connected, sessionReady } = useSocket();
+  const { socket, sessionReady } = useSocket();
   const { user } = useAuth();
   const currentUserId = user?.id || "";
   const listState = useMemo(
@@ -435,6 +435,7 @@ export default function HrPersonnelPage() {
     // Invalidation hints may have been missed while the transport was down.
     socket?.on("connect", refresh);
     socket?.on("hr.personnel.changed", refresh);
+    if (socket?.connected) refresh();
     window.addEventListener("hr.personnel.changed", refresh);
     return () => {
       socket?.off("connect", refresh);
@@ -557,9 +558,9 @@ export default function HrPersonnelPage() {
     router.push(`${pathname}?${query}`, { scroll: false });
   };
   useEffect(() => {
-    if (!sessionReady || connected || !currentUserId || refreshing || hint !== "idle" || scheduleDirty || exceptionalDirty) return;
-    return watchPersonnelCatchUp(socket, refreshPersonnel);
-  }, [socket, connected, sessionReady, currentUserId, refreshing, hint, scheduleDirty, exceptionalDirty, refreshPersonnel]);
+    if (!sessionReady || !currentUserId || refreshing || hint !== "idle" || scheduleDirty || exceptionalDirty) return;
+    return watchPersonnelCatchUp(refreshPersonnel);
+  }, [sessionReady, currentUserId, refreshing, hint, scheduleDirty, exceptionalDirty, refreshPersonnel]);
   useEffect(() => {
     if (!exceptionalDirty) return;
     if (currentUserId) window.sessionStorage.setItem(exceptionalPersonnelDraftKey(currentUserId), JSON.stringify(form));

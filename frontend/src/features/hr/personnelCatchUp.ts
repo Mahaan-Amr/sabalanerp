@@ -7,14 +7,14 @@ export function personnelHintAction(hint: PersonnelHint, dirty: boolean) {
 }
 
 export function watchPersonnelCatchUp(
-  socket: { readonly connected: boolean } | null,
   reload: () => Promise<void>,
   browser: EventTarget = window,
   tab: EventTarget & { readonly hidden: boolean } = document,
 ) {
   let pending = false;
   const refresh = async () => {
-    if (pending || tab.hidden || socket?.connected) return;
+    // The server may suppress a hint when its authorization snapshot changes.
+    if (pending || tab.hidden) return;
     pending = true;
     try {
       await reload();

@@ -23,7 +23,7 @@ and renewed launch evidence and operator files.
 The archived UI requires the original closure-review and closure-once
 trees on the QA root outside its detached image. Preserve the exact
 successful_ui_closure.py at
-e3f7c68ea121c40cea54d69075279178c12cc8bf0a1fd2ccc876a68178205f57.
+7a68d1188defde1a795fdf7939e8a4af747544aecd4623777cb056eb8a1d28a6.
 Its four authorizations and corresponding receipts must match in order.
 Require no hold, normal keeper exit, the original successful launcher
 exit and the complete unmount history. Bind exact copies of closure.json,
@@ -125,3 +125,8 @@ API admission reopens these pinned records and compares syntheticLineage
 in the chained postgresStop.json against both file digests and the ordered
 ledger history verified before shutdown. No synthetic status can authorize
 a release or substitute for the ordinary promotion and rollback evidence.
+
+For the adopted UI keep closure-review/postgres.json. The two edgeBinds
+descriptors and their complete mount row digests must match the initial
+inventory, ready, stopped and mountGraph evidence. Only 7:2 edges belong
+to the explicit unmount order. Preserve the underlying sources throughout.

@@ -237,11 +237,24 @@ def validate_closure(root, shutdown, original, freeze_pin, freeze):
     require(graph['rows']==stopped['rows'] and stopped['engineExit']==receipt['engineExit']
             and stopped['postgresStopSha256']==receipt['postgresStopSha256'])
     review = root/'closure-review'
-    operator = 'e3f7c68ea121c40cea54d69075279178c12cc8bf0a1fd2ccc876a68178205f57'
+    operator = '7a68d1188defde1a795fdf7939e8a4af747544aecd4623777cb056eb8a1d28a6'
     raw(review/'successful_ui_closure.py',operator)
     keeper = read(folder/'ready.json',receipt['keeper'])
     require(keeper['launcher']==144156 and keeper['custody']==CUSTODY and keeper['mount']=='mnt:[4026532939]'
             and keeper['net']=='net:[4026532866]' and not Path('/proc',str(keeper['pid'])).exists())
+    before = read(review/'postgres.json',keeper['postgres'])
+    edges = before['edgeBinds']
+    require(before['generation']==GEN and before['engineId']==ENGINE and before['independentReview'] is True
+            and before['releaseAdmission'] is False and before['format']=='successor-postgres/v1')
+    require(edges==keeper['edgeBinds']==stopped['edgeBinds']==graph['edgeBinds'])
+    commits = {'/opt/sabalan-edge-5dfbcca6':'5dfbcca6f4f889fce8680fad233f4130ef35ca01',
+               '/opt/sabalan-edge-a4a703b8':'a4a703b86d0309210324fac9aab34619fc1ab039'}
+    require(edges.keys()==commits.keys() and len({r['id'] for r in edges.values()})==2)
+    for path,spec in edges.items():
+        key = str(spec['id'])
+        require(type(spec['id']) is int and spec['commit']==commits[path] and spec['device'] in ('7:2','8:112')
+                and digest(before['rows'][key])==graph['rows'][key]
+                and graph['order'].count(spec['id'])==int(spec['device']=='7:2'))
     previous_time = 0
     for stage, record, previous in (('keeper',keeper,None),('shutdown',pg,receipt['keeper']),
                                     ('engine',stopped,receipt['postgresStopSha256']),('detach',receipt,graph['stopped'])):
@@ -254,6 +267,8 @@ def validate_closure(root, shutdown, original, freeze_pin, freeze):
                 and permit['custody']==CUSTODY and permit['generation']==GEN and permit['engineId']==ENGINE
                 and previous_time<=permit['issuedAt']<=record['observedAt'])
         yes(permit,'independentReview','exclusiveWindow','holdsPreserved','referenceAware','twoRecoveryPoints')
+        if stage in ('keeper','shutdown','engine'):
+            require(permit['postgres']==keeper['postgres'])
         previous_time = record['observedAt']
     require(permit['mountGraph']==receipt['mountGraphSha256'] and permit['recoveryPoints']==receipt['recoveryPointsSha256']
             and permit['engineExit']==receipt['engineExit'] and permit['postgresStop']==receipt['postgresStopSha256'])

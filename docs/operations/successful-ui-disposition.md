@@ -11,8 +11,8 @@ place. The API allocator and launcher are separate decisions.
 
 ## Admission boundary
 
-First complete closure with 3941ca9b, independent preservation from cb7a13f4
-and the entire **preallocation** UI protocol of 42aa0a52 through ui-evidence.
+First complete closure with the adopted-edge closure in this branch, independent preservation from cb7a13f4
+and the entire **preallocation** UI protocol of this branch through ui-evidence.
 Keep the original immutable held_api_successor.py at its API path. The probe
 checks its exact bytes and calls only its custody, freeze and closure checks.
 It also uses the original API preserved() verifier and verifies the actual

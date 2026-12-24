@@ -1,4 +1,4 @@
-import { verifyArchivedInquiry } from '../services/inquiryRetirementArchive';
+import { inspectSyntheticInquiry, verifySyntheticArchive } from '../services/syntheticInquiryRetirement';
 import { nativeAccountingAuthority } from '../services/nativeAccountingAuthority';
 import { appendDeploymentHostJournal, validateDeploymentHostJournal } from '../services/deploymentHostJournal';
 import { deactivateDeploymentMaintenance } from '../services/deploymentMaintenance';
@@ -164,11 +164,12 @@ async function main() {
     check(pending.length === 1 && pending[0] === reader, 'SYNTHETIC_READER_PREDECESSOR');
   }
   if (mode === '--plan') {
-    await verifyArchivedInquiry('/app/recovery-coordination','/app/deployment-remote');
+    await inspectSyntheticInquiry();
     console.log(JSON.stringify({ stage, before, after, accountingRowsSha256, releaseAdmission: false }));
     return;
   }
   await bridge.assertProtectedBridgeMigrationAuthority(prisma, owner);
+  await verifySyntheticArchive();
   if (stage === 'reader') await bridge.applyReaderDiagnostics(prisma, owner, full, applied);
   else {
     const result = stage === 'current' ? await bridge.applyProtectedCurrentRelease(prisma, owner, current.release, applied)

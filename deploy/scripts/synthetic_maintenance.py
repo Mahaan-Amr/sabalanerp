@@ -139,7 +139,14 @@ class Stage:
                 and cp['rollbackReleaseSet']['backend'] == b['previous']
                 and cp['sourceDatabase'] == dict(name=b['database'], oid=b['oid'], systemIdentifier=b['system'])
                 and cp['syntheticBinding'] == self.binding_sha and (lease['pid'], lease['birth']) == self.lock_identity)
+        retirement = cp['inquiryRetirementArchive']
+        require(retirement == cp['manifest']['inquiryRetirementArchive']
+                and retirement['format'] == 'sabalan-retired-inquiry-archive/v1'
+                and all(re.fullmatch('[a-f0-9]{64}', retirement[key]) for key in
+                        ('archiveSha256','plaintextSqliteSha256','rollbackCheckpointSha256'))
+                and retirement['rollbackCheckpointSha256'] != cp['checksum'])
         if self.stage == 'current':
+            require(retirement['deploymentId'] == self.operation)
             require(cp['syntheticPrefixSha256'] == b['prefixPin'] and cp['syntheticSeedDigest'] == PREFIX)
         path = self.operation + '.sabrec'
         if mode == 'checkpoint':

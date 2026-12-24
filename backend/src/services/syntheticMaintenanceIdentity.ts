@@ -11,7 +11,7 @@ const fail = (): never => { throw new Error('SYNTHETIC_MAINTENANCE_IDENTITY_UNPR
 type Binding = {
   stage: 'current' | 'accounting' | 'reader'; system: string; oid: string; plan: string;
   database: string; operation: string; image: string; previous: string; target: string;
-  socket: string[]; prefixPin: string; reviewPin: string; postgres: string; owner: string; format: string; blue: string; delivery: string;
+  payload: string; socket: string[]; prefixPin: string; reviewPin: string; postgres: string; owner: string; format: string; blue: string; delivery: string;
 };
 
 // Private control image only. A selector flag alone never chooses another database.
@@ -58,7 +58,7 @@ export function syntheticIdentity(env: NodeJS.ProcessEnv = process.env): Binding
       || x.database !== syntheticDatabase || url.pathname !== '/' + syntheticDatabase
       || x.owner !== 'sabalan_qa_control' || decodeURIComponent(url.username) !== x.owner
       || ![x.system,x.oid].every(s => typeof s === 'string' && /^[1-9]\d*$/.test(s))
-      || ![x.plan,x.postgres,x.delivery,x.prefixPin,x.reviewPin].every(s => typeof s === 'string' && /^[a-f0-9]{64}$/.test(s))
+      || ![x.plan,x.postgres,x.delivery,x.prefixPin,x.reviewPin,x.payload].every(s => typeof s === 'string' && /^[a-f0-9]{64}$/.test(s))
       || !/^deploy-\d{8}T\d{6}Z-[a-f0-9]{16}-release$/.test(x.operation)
       || x.operation !== env.DEPLOYMENT_ID || x.operation !== 'deploy-' + env.DEPLOYMENT_RELEASE_ID
       || !/^[a-f0-9]{40}$/.test(x.target) || x.target === frozenBlue || x.target !== env.APP_COMMIT
@@ -67,6 +67,14 @@ export function syntheticIdentity(env: NodeJS.ProcessEnv = process.env): Binding
       || ![x.image,x.previous].every(s => typeof s === 'string' && /^sha256:[a-f0-9]{64}$/.test(s))
       || x.image === x.previous || x.image !== env.DEPLOYMENT_CONTROL_IMAGE
       || x.previous !== env.DEPLOYMENT_PREVIOUS_BACKEND_IMAGE) fail();
+    const payload = ['.allocation-build-commit', ...['scripts/deployment-checkpoint','scripts/deployment-synthetic-migrations',
+      'services/directMaintenanceCatalog','services/nativeAccountingAuthority','services/protectedBridgeMigrations',
+      'services/runtimeNativeAuthority','services/syntheticInquiryRetirement','services/syntheticMaintenanceIdentity',
+      'services/systemRecoveryEngine'].map(name=>'dist/'+name+'.js')].map(file => {
+        const bytes = fs.readFileSync('/app/' + file);
+        return { file, bytes:bytes.length, sha256:createHash('sha256').update(bytes).digest('hex') };
+      });
+    if (createHash('sha256').update(JSON.stringify(payload)).digest('hex') !== x.payload) fail();
     return Object.freeze(x);
   } finally { fs.closeSync(fd); }
 }

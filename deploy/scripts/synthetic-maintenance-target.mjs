@@ -7,6 +7,7 @@ import {fileURLToPath} from 'node:url';
 import {createHash} from 'node:crypto';
 import {validateQaRenderedMounts,validateQaRenderedConfig} from './qa-rehearsal-target.mjs';
 import {readPinnedContent} from './prebuilt-release-plan.mjs';
+import {assertStageCapacity} from './synthetic-maintenance-capacity.mjs';
 import {assertProtectedLock} from './erp-protected-routing-owner.mjs';
 import {observeQaSeedPrefix,erpQaDatabase,qaPrivateFile,nativeEnvironment} from './erp-edge-qa-runtime.mjs';
 import {assertProtectedErpRemoteMount} from './protected-erp-target.mjs';
@@ -24,7 +25,8 @@ async function observe(reviewFile,reviewPin,mode) {
   const review=pinned(reviewFile,reviewPin);
   assert.equal(review.format,'sabalan-synthetic-stage-review/v1');
   const files=['erp_native_release.py','synthetic_maintenance.py','synthetic-maintenance-target.mjs',
-    'native_checkpoint.py','erp-edge-qa-runtime.mjs','protected-erp-target.mjs'];
+    'native_checkpoint.py','erp-edge-qa-runtime.mjs','protected-erp-target.mjs',
+    'erp-edge-qa-capacity.mjs','prepare-synthetic-control.mjs','synthetic-maintenance-capacity.mjs','backup-retention-host.mjs'];
   const sources=files.map(name=>name+':'+sha(readPinnedContent(fileURLToPath(new URL(name,import.meta.url)))));
   assert.equal(sha(sources.join('\n')),review.operatorSha256);
   const {stage,operation,target,image,prefixFile,prefixPin}=review;
@@ -37,6 +39,13 @@ async function observe(reviewFile,reviewPin,mode) {
   assert.equal(initial.format,'sabalan-qa-prefix-review/v1');
   assert.equal(proof.format,'sabalan-qa-seeded-prefix/v1');
   assert.equal(proof.completed,439);
+  assert.equal(proof.witness,initial.witness);
+  assert.equal(proof.forecastSha256,initial.capacity.witness.sha256);
+  const original=pinned(initial.capacity.witness.file,proof.forecastSha256);
+  assert.equal(original.witness,proof.witness);
+  assert.equal(original.qaPlanSha256,proof.qaPlanSha256);
+  assert.equal(original.manifestSha256,initial.manifest.sha256);
+  assert.ok(original.sufficient && !original.estimate);
   assert.equal(proof.operations,0);
   assert.equal(proof.releaseAdmission,false);
   assert.equal(proof.prefixSha256,'6af61eefc035a0e625ddffb53a005ea581082bcf47650582539d55fe974bdd60');
@@ -58,7 +67,23 @@ async function observe(reviewFile,reviewPin,mode) {
   assert.notEqual(image,qa.backendImage);
   assert.notEqual(target,plan.applicationCommit);
   const [control]=JSON.parse(docker(['image','inspect',image]));
+  const input=pinned(review.controlInput.file,review.controlInput.sha256);
+  assert.equal(input.format,'sabalan-synthetic-control-input/v1');
+  assert.equal(input.target,target);
+  assert.equal(input.blue,proof.applicationCommit);
+  assert.equal(input.image,proof.backendImage);
+  assert.equal(input.releaseAdmission,false);
+  assert.equal(input.files.length,10);
+  assert.equal(sha(JSON.stringify(input.files)),input.payloadSha256);
+  const [blue]=JSON.parse(docker(['image','inspect',proof.backendImage]));
   assert.equal(control.Id,image);
+  assert.deepEqual(control.Config.Entrypoint,['/bin/false']);
+  assert.equal(control.Config.Labels['io.sabalan.synthetic.blue'],proof.backendImage);
+  assert.equal(control.Config.Labels['io.sabalan.synthetic.payload'],input.payloadSha256);
+  assert.equal(control.Config.Labels['io.sabalan.performance.source-hash'],input.sourceHash);
+  assert.equal(control.RootFS.Layers.length,blue.RootFS.Layers.length+1);
+  assert.deepEqual(control.RootFS.Layers.slice(0,-1),blue.RootFS.Layers);
+  assert.ok(control.Size>blue.Size && control.Size-blue.Size>=input.payloadBytes);
   assert.equal(control.Config.Labels['io.sabalan.performance.source-commit'],target);
   assert.equal(Object.keys(control.Config.Volumes??{}).length,0);
   const [bridge]=JSON.parse(docker(['network','inspect','sabalanerp_app_network']));
@@ -97,6 +122,8 @@ async function observe(reviewFile,reviewPin,mode) {
       'owner',session_user,'count',(SELECT count(*) FROM public._prisma_migrations),
       'valid',(SELECT bool_and(finished_at IS NOT NULL AND rolled_back_at IS NULL) FROM public._prisma_migrations),
       'operations',(SELECT count(*) FROM public.deployment_operations),
+      'retirement',(SELECT "checkpointJson"->'inquiryRetirementArchive' FROM public.deployment_operations
+        WHERE "reportJson"->>'stage'='current' AND phase='SYNTHETIC_MIGRATIONS_VERIFIED'),
       'active',(SELECT count(*) FROM public.deployment_operations WHERE "activeKey" IS NOT NULL),
       'other',(SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND backend_type='client backend' AND pid<>pg_backend_pid()))
       FROM pg_database WHERE datname=current_database() AND datname='sabalanerp_qa_road_legacy'
@@ -130,20 +157,15 @@ async function observe(reviewFile,reviewPin,mode) {
         ROLLBACK;`));
       assert.deepEqual(completed,prior.map(stage=>({stage,pin:prefixPin,target})));
     }
-    const capacity=['local','remote'].map((side,i)=>{
-      const item=review.capacity[side], row=pinned(item.file,item.sha256);
-      const age=Date.now()-fs.statSync(item.file).mtimeMs;
-      assert.equal(row.project,i?'sabalanerp-qa-backup':'sabalanerp');
-      assert.ok(age>=0 && age<900000 && row.ok===true && row.sufficient===true && ['forecast','apply'].includes(row.mode)
-        && row.requiredBytes>0 && Number.isSafeInteger(row.requiredBytes) && Number.isSafeInteger(row.availableBytes)
-        && row.availableBytes>=row.requiredBytes && row.capacity.length && row.capacity.every(x=>x.shortfallBytes===0));
-      if(!i) assert.ok(['maintenance','forecast'].includes(row.stage));
-      assert.ok(row.capacity.every(x=>Number.isSafeInteger(x.requiredBytes) &&
-        Number.isSafeInteger(x.availableBytes) && x.availableBytes>=x.requiredBytes));
-      const stat=fs.statfsSync(i?'/srv/sabalanerp-qa/remote':'/var/lib/docker',{bigint:true});
+    const capacity=await assertStageCapacity(qa,{...initial,physical:review.physical},dir,image,stage);
+    for(const [index,row] of capacity.entries()) {
+      assert.ok(row.ok===true && row.sufficient===true && Number.isSafeInteger(row.requiredBytes)
+        && row.requiredBytes>0 && Number.isSafeInteger(row.availableBytes) && row.availableBytes>=row.requiredBytes
+        && row.capacity.length>0 && row.capacity.every(x=>x.shortfallBytes===0
+          && Number.isSafeInteger(x.requiredBytes) && Number.isSafeInteger(x.availableBytes) && x.availableBytes>=x.requiredBytes));
+      const stat=fs.statfsSync(index?'/srv/sabalanerp-qa/remote':'/var/lib/docker',{bigint:true});
       assert.ok(stat.bavail*stat.bsize>=BigInt(row.requiredBytes));
-      return row;
-    });
+    }
     execFileSync(process.execPath,[fileURLToPath(new URL('./storage-preflight.mjs',import.meta.url)),
       '--verify-backup','qa',capacity[1].mode,String(capacity[1].requiredBytes)],
       {input:JSON.stringify(capacity[1]),env:nativeEnvironment,stdio:'pipe'});
@@ -153,7 +175,7 @@ async function observe(reviewFile,reviewPin,mode) {
   const delivery=sha(JSON.stringify([proof.qaPlanSha256,prefixPin,pg.Id,pg.State.StartedAt,bridge.Id,proof.volumeIdentity]));
   const binding={format:'sabalan-synthetic-maintenance/v1',stage,operation,target,image,previous:qa.backendImage,
     system:live.system,oid:live.oid,database:erpQaDatabase,owner:live.owner,plan:proof.qaPlanSha256,
-    postgres:pg.Id,blue:plan.applicationCommit,delivery,prefixPin,reviewPin};
+    postgres:pg.Id,blue:plan.applicationCommit,delivery,prefixPin,reviewPin,payload:input.payloadSha256};
   const statSocket=fs.statSync('/proc/'+pg.State.Pid+'/root/run/postgresql/.s.PGSQL.5432',{bigint:true});
   assert.ok(statSocket.isSocket());
   const socket=[String(statSocket.dev),String(statSocket.ino)];
@@ -225,6 +247,10 @@ async function observe(reviewFile,reviewPin,mode) {
         AND l.locktype='advisory' AND l.granted AND l.mode='ExclusiveLock'
         AND l.classid=0 AND l.objid=741936425 AND l.objsubid=1;
       ROLLBACK;`));
+  }
+  if(stage!=='current' && result.lease) {
+    assert.equal(live.retirement?.format,'sabalan-retired-inquiry-archive/v1');
+    assert.deepEqual(result.lease.checkpoint.inquiryRetirementArchive,live.retirement);
   }
   assertProtectedLock(root);
   // The host reads a private, unlinked descriptor. No environment or checkpoint is printed.

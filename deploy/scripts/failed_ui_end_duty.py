@@ -123,6 +123,30 @@ def returned_info(info):
     require((PROC/'155881/root'/LOCKS[401362].relative_to('/')).samefile(LOCKS[401362]))
 
 
+EXECUTABLES = {
+    'anchor': str(BASE/'direct-guest/usr/bin/python3.12'),
+    'holder': '/usr/bin/python3.12',
+}
+EXECUTABLE_SHA256 = '665275d9e92ca17f6d04903b20c235ff1071d121c0a920ce1e08b6f234c7091a'
+
+
+def executable(stage, p):
+    # Read the kernel's running executable, never resolve the display path in
+    # the caller's root. The two names are stage-specific even on the same inode.
+    link = p/'exe'
+    expected = EXECUTABLES[stage]
+    require(os.readlink(link)==expected)
+    with link.open('rb') as binary:
+        st = os.fstat(binary.fileno())
+        require(stat.S_ISREG(st.st_mode) and (st.st_dev,st.st_ino)==(185,1837)
+                and os.path.samestat(st,link.stat()))
+        require(hashlib.file_digest(binary,'sha256').hexdigest()==EXECUTABLE_SHA256)
+        end = os.fstat(binary.fileno())
+        require(os.path.samestat(st,end) and (st.st_size,st.st_mtime_ns,st.st_ctime_ns)==
+                (end.st_size,end.st_mtime_ns,end.st_ctime_ns)
+                and os.readlink(link)==expected and os.path.samestat(end,link.stat()))
+
+
 def process(stage, refs, handles):
     pid,birth,ppid,command,source = TARGETS[stage]
     row = refs[stage]
@@ -137,7 +161,8 @@ def process(stage, refs, handles):
     require(sha((parent/'cmdline').read_bytes())==row['parentCommand'])
     children = [int(x) for task in (parent/'task').iterdir() for x in (task/'children').read_text().split()]
     require(children==[pid])
-    require(os.readlink(p/'exe')=='/usr/bin/python3.12' and (p/'comm').read_text().strip()==row['comm'])
+    executable(stage,p)
+    require((p/'comm').read_text().strip()==row['comm'])
     cmd = (p/'cmdline').read_bytes()
     require(sha(cmd)==command and cmd.endswith(b'\0'))
     args = cmd[:-1].split(b'\0')

@@ -14,6 +14,7 @@ import {inspect,pinOperator,write} from './erp-edge-qa-initialize.mjs';
 import {nativeEnvironment,observeQaSeedPrefix,qaPrivateFile} from './erp-edge-qa-runtime.mjs';
 import {physicalObservation} from './erp-edge-qa-capacity.mjs';
 import {controlEnvironment,inspectControl,maintenancePin,socketView,inspectInterrupted,sameCustody} from './synthetic-maintenance-target.mjs';
+import {verifyRemoteStat} from './synthetic-remote-stat.mjs';
 import {assertStageCapacity} from './synthetic-maintenance-capacity.mjs';
 
 const root='/opt/sabalanerp', here=path.dirname(fileURLToPath(import.meta.url));
@@ -87,7 +88,7 @@ function dependencies(qa,initial,launch) {
   const dir=reports[0][1], stat=fs.lstatSync(dir);
   assert.ok(dir.startsWith('/srv/sabalanerp-qa/') && stat.isDirectory() && stat.uid===0 && !(stat.mode&0o077));
   assert.equal(fs.realpathSync(dir),dir);
-  const reserved=recovery?['synthetic-prelease']:['prefix-started.json','prefix-439.json','prefix-acl.json','synthetic-handoff'];
+  const reserved=recovery?['synthetic-postplan']:['prefix-started.json','prefix-439.json','prefix-acl.json','synthetic-handoff'];
   for(const name of ['active-deployment.jsonl','active-deployment-session.json',...reserved])
     absent(path.join(dir,name));
   absent('/var/lib/docker/volumes/sabalanerp_recovery_coordination/_data/inquiry-retirement.json');
@@ -167,17 +168,36 @@ async function physical(lines,stage,initial,dir,seen) {
   return physical;
 }
 
+// Only single-site assertions are attributed to their source assertion.
+// Shared failures retain the exact reporting boundary, never an inferred cause.
+function controlFailure(error) {
+  const rules=JSON.parse(readPinnedContent(path.join(here,'synthetic-diagnostics.json')));
+  const stderr=Buffer.isBuffer(error.stderr)?error.stderr.toString('utf8'):'';
+  const matches=[...stderr.matchAll(/^SYNTHETIC_DIAG:([a-z-]+):([A-Z0-9_]{3,90})$/gm)];
+  if(matches.length!==1) return;
+  const [,script,code]=matches[0];
+  if(script==='common' || !Object.hasOwn(rules,script)) return;
+  const rule=rules[script];
+  if(Object.hasOwn(rule.lines??{},code)) return {code,location:'deployment-synthetic-migrations.ts:'+rule.lines[code]};
+  if(code==='CONTROL_CHILD_EXIT' || code==='CONTROL_CHILD_TIMEOUT') {
+    const line=script==='retention-host'?313:script==='owned-migrations'?301:282;
+    return {code,location:'synthetic_maintenance.py:'+line};
+  }
+  if(rule.codes.includes(code) || rules.common.includes(code)) return {code,location:rule.location};
+}
+
 async function run(file,pin) {
   assert.equal(process.argv.length,4);
   assert.equal(process.cwd(),root);
   process.umask(0o077);
   lock();
   const launch=read(file,pin);
-  recovery=launch.format==='sabalan-synthetic-prelease/v1';
+  const observationOnly=launch.format==='sabalan-synthetic-postplan-stat/v1';
+  recovery=observationOnly || launch.format==='sabalan-synthetic-postplan/v1';
   if(recovery) {
     sameCustody();
     assert.equal(source('synthetic-prelease.py'),launch.custodySha256);
-    assert.equal(launch.recovery,'deploy-20261224T125711Z-50766431b61164e1-release');
+    assert.equal(launch.recovery,'deploy-20261224T130756Z-696bfdc7a5133b65-release');
     assert.equal(fs.readFileSync('/proc/'+process.ppid+'/comm','utf8').trim(),'python3');
     assert.match(fs.readFileSync('/proc/'+process.ppid+'/fdinfo/9','utf8'),
       /^lock:\s+\d+:\s+FLOCK\s+ADVISORY\s+WRITE\s+70336\s+07:02:156487\s+0\s+EOF$/m);
@@ -216,8 +236,19 @@ async function run(file,pin) {
   }
   verify();
   probe();
+  let mount;
+  const priorOperations=['deploy-20261224T125711Z-50766431b61164e1-release',launch.recovery];
+  if(recovery) {
+    phase='remote-stat';
+    mount=verifyRemoteStat(qaStart,image,priorOperations);
+    assert.deepEqual(await inspectInterrupted(launch,reports),interrupted);
+  }
   verify();
-  const dir=path.join(reports,recovery?'synthetic-prelease':'synthetic-handoff');
+  if(observationOnly) {
+    emit({code:'REMOTE_STAT_VERIFIED',location:'synthetic-remote-stat.mjs:verifyRemoteStat',releaseAdmission:false});
+    return;
+  }
+  const dir=path.join(reports,recovery?'synthetic-postplan':'synthetic-handoff');
   const save=(name,value)=>{
     lock();
     const file=path.join(dir,name+'.json');
@@ -243,7 +274,10 @@ async function run(file,pin) {
   assert.equal(proof.operations,0);
   emit({phase:'prefix',prefixFile,prefixPin,releaseAdmission:false});
   const seen=new Set([initial.physical.sha256]), stages=[];
-  if(recovery) seen.add(interrupted.previousPhysical);
+  if(recovery) {
+    seen.add(interrupted.previousPhysical);
+    seen.add(interrupted.planPhysical);
+  }
   const channel=createInterface({input:process.stdin,terminal:false});
   try {
     const lines=channel[Symbol.asyncIterator]();
@@ -261,6 +295,7 @@ async function run(file,pin) {
         for(const [key,value] of Object.entries(rows)) capacity[key]=save(stage+'-'+key,value);
       });
       const operation='deploy-'+new Date().toISOString().replace(/[-:]|\.\d{3}/g,'')+'-'+randomBytes(8).toString('hex')+'-release';
+      if(recovery) assert.ok(!priorOperations.includes(operation));
       const review=save(stage+'-review',{format:'sabalan-synthetic-stage-review/v1',stage,operation,
         target,image,controlInput,layer:launch.layer,operatorSha256,initialReviewFile,prefixFile,prefixPin,
         physical:observation,capacity,claim});
@@ -271,11 +306,23 @@ async function run(file,pin) {
       read(review.file,review.sha256);
       physicalObservation({...initial,physical:observation});
       if(recovery && stage==='current') {
-        phase='prelease-readback';
+        phase='remote-readback';
+        assert.deepEqual(verifyRemoteStat(qa,image,[...priorOperations,operation]),mount);
+        phase='postplan-readback';
         assert.deepEqual(await inspectInterrupted(launch,reports),interrupted);
       }
       phase=stage+'-execute';
-      const sealed=child('python3',['-B',path.join(here,'erp_native_release.py'),'synthetic-stage',review.file,review.sha256]);
+      let sealed;
+      try {
+        sealed=child('python3',['-B',path.join(here,'erp_native_release.py'),'synthetic-stage',review.file,review.sha256]);
+      } catch(error) {
+        const diagnostic=controlFailure(error);
+        if(diagnostic) {
+          console.error(JSON.stringify(diagnostic));
+          save(stage+'-control-error',diagnostic);
+        }
+        throw error;
+      }
       phase=stage+'-readback';
       verify();
       assert.equal(sealed.phase,'SYNTHETIC_MIGRATIONS_VERIFIED');
@@ -312,10 +359,10 @@ async function run(file,pin) {
 
 try {await run(...process.argv.slice(2));}
 catch(error) {
-  const location=error.stack?.match(/\/(synthetic-[a-z-]+\.mjs):(\d+):\d+/);
+  const location=error.stack?.match(/^\s+at .*file:\/\/.*\/(synthetic-(?:handoff|maintenance-target|maintenance-capacity|remote-stat)\.mjs):(\d+):\d+/m);
   const stderr=Buffer.isBuffer(error.stderr)?error.stderr.toString('utf8'):'';
   for(const line of stderr.split('\n')) {
-    if(/^(?:SYNTHETIC_TARGET:(?:synthetic-maintenance-(?:target|capacity)\.mjs:\d+|unknown)|NATIVE_EDGE_SOURCE_UNPROVEN [a-z_]+\.py:\d+|SYNTHETIC_CONTROL:(?:synthetic-migrations|control|checkpoint|retention-local):(?:plan|apply|readback|seal|run|prepare|acquire|transition|maintenance-on|heartbeat):(?:socket-bind|engine-create|control-exit))$/.test(line)) console.error(line);
+    if(/^(?:SYNTHETIC_TARGET:(?:synthetic-maintenance-(?:target|capacity)\.mjs:\d+|unknown)|NATIVE_EDGE_SOURCE_UNPROVEN (?:erp_native_release|synthetic_maintenance|native_checkpoint|native_advisory|native_host_packages|native_provision|docker_engine_controller)\.py:\d+|SYNTHETIC_CONTROL:(?:synthetic-migrations|control|checkpoint|retention-local):(?:plan|apply|readback|seal|run|prepare|acquire|transition|maintenance-on|heartbeat):(?:socket-bind|engine-create|control-exit))$/.test(line)) console.error(line);
   }
   console.error('SYNTHETIC_HANDOFF_STOPPED:'+phase+':'+(location?location[1]+':'+location[2]:'unknown'));
   process.exitCode=1;

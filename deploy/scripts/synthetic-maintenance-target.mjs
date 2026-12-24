@@ -23,7 +23,7 @@ function pinned(file,pin) {
 export function maintenancePin() {
   const files=['erp_native_release.py','synthetic_maintenance.py','synthetic-maintenance-target.mjs',
     'native_checkpoint.py','erp-edge-qa-runtime.mjs','protected-erp-target.mjs',
-    'erp-edge-qa-capacity.mjs','prepare-synthetic-control.mjs','synthetic-maintenance-capacity.mjs','backup-retention-host.mjs','synthetic-layer.py','synthetic-prelease.py'];
+    'erp-edge-qa-capacity.mjs','prepare-synthetic-control.mjs','synthetic-maintenance-capacity.mjs','backup-retention-host.mjs','synthetic-layer.py','synthetic-prelease.py','synthetic-remote-stat.mjs','synthetic-diagnostics.json'];
   const sources=files.map(name=>name+':'+sha(readPinnedContent(fileURLToPath(new URL(name,import.meta.url)))));
   return sha(sources.join('\n'));
 }
@@ -140,15 +140,17 @@ export function socketView(pg) {
   return {source,...view};
 }
 
-// Private read-only path. It can only compare the one interrupted identity.
-const interrupted=Symbol('interrupted');
+// Private read-only path. Only the two pinned historical identities can be inspected.
+const interrupted=Symbol('interrupted'), stoppedPlan=Symbol('stoppedPlan');
 async function observe(reviewFile,reviewPin,mode,inspection) {
   assertProtectedLock(root);
   assert.ok(['identity','grant','checkpoint','check'].includes(mode));
   const review=pinned(reviewFile,reviewPin);
   assert.equal(review.format,'sabalan-synthetic-stage-review/v1');
-  const historical=inspection===interrupted;
-  assert.equal(historical?'8df20183247be6f92ba4aef136dca5b243cb8aaf3e4a7b3581bfe176539ae060':maintenancePin(),review.operatorSha256);
+  const historical=inspection===interrupted || inspection===stoppedPlan;
+  const expected=inspection===interrupted?'8df20183247be6f92ba4aef136dca5b243cb8aaf3e4a7b3581bfe176539ae060':
+    inspection===stoppedPlan?priorOperator:maintenancePin();
+  assert.equal(expected,review.operatorSha256);
   const {stage,operation,target,image,prefixFile,prefixPin}=review;
   const claim=pinned(review.claim.file,review.claim.sha256);
   if(claim.interrupted) {
@@ -158,6 +160,14 @@ async function observe(reviewFile,reviewPin,mode,inspection) {
     assert.notEqual(operation,failedOperation);
     assert.notEqual(claim.interrupted.previousPhysical,review.physical.sha256);
     assert.equal(failedBinding().prefixPin,prefixPin);
+    if(!historical) {
+      assert.equal(claim.interrupted.planReceipt,planReceipt);
+      assert.equal(claim.interrupted.planIdentity,planIdentity);
+      assert.notEqual(operation,planOperation);
+      assert.notEqual(review.physical.sha256,claim.interrupted.planPhysical);
+      assert.equal(planBinding().prefixPin,prefixPin);
+      if(stage==='current' && mode==='identity') assertIdleRuntimeLock();
+    }
   }
   const witness=pinned(review.capacity.witness.file,review.capacity.witness.sha256);
   assert.equal(witness.rawControlLayerBytes,316928);
@@ -305,10 +315,10 @@ async function observe(reviewFile,reviewPin,mode,inspection) {
   if(historical) {
     assert.equal(stage,'current');
     assert.equal(mode,'identity');
-    assert.equal(operation,failedOperation);
+    assert.equal(operation,inspection===stoppedPlan?planOperation:failedOperation);
     assert.equal(pg.State.Pid,62014);
     assert.deepEqual(socketDirectory,['187','528107']);
-    assert.deepEqual(binding,failedBinding());
+    assert.deepEqual(binding,inspection===stoppedPlan?planBinding():failedBinding());
     assert.equal(sql(`BEGIN READ ONLY; SELECT count(*) FROM pg_locks WHERE locktype='advisory'; ROLLBACK;`),'0');
     assert.equal(sql(`BEGIN READ ONLY; SELECT count(*) FROM pg_stat_activity
       WHERE application_name LIKE 'sabalan-lock-%'; ROLLBACK;`),'0');
@@ -435,6 +445,106 @@ export function sameCustody() {
   for(const owner of [proc,'/proc/self']) assert.match(fs.readFileSync(owner+'/fdinfo/9','utf8'),held);
 }
 
+const priorOperator='9b7520e301ea9b09f3b85ec58617777a54c12634acccc61f0d57822a54c6f83e';
+const planReceipt='5102ec57054fd3219d20879449683e9cd1b169963d9b08df614d4c7a64089d3a';
+const planOperation='deploy-20261224T130756Z-696bfdc7a5133b65-release';
+const planIdentity='9192a64f2e2f0ba0265f8804556ad7494dc5cdb15ec3b8bb68c9c019b7b9c132';
+const planAccess='2a38fb99ef3f30f231657cc1507ac40dbc3538d635ecf16ec18646bd68d10d1e';
+const planContainer='dafea84909cd1e7102613ba37c253ae3a906acc130677a6804d1515f168f280c';
+
+function planBinding() {
+  const identity=path.join(root,'.deploy-state','synthetic-'+planOperation+'.json');
+  return JSON.parse(readPinnedContent(identity,planIdentity,{privatePlan:true,maximum:4096}));
+}
+
+function assertIdleRuntimeLock() {
+  // Never open, replace, acquire or truncate the preserved runtime lock.
+  const file='/var/lib/docker/volumes/sabalanerp_recovery_coordination/_data/deployment-runtime-control.lock';
+  const measure=()=>{
+    assert.equal(fs.realpathSync(file),file);
+    const info=fs.lstatSync(file,{bigint:true});
+    assert.ok(info.isFile() && info.uid===0n && info.nlink===1n && info.size===0n && (info.mode&0o7777n)===0o600n);
+    assert.equal(info.dev,1794n);
+    assert.equal(info.ino,158224n);
+    return [info.ctimeNs,info.mtimeNs];
+  };
+  const before=measure();
+  const locks=fs.readFileSync('/proc/locks','utf8');
+  assert.match(locks,/\bFLOCK\s+ADVISORY\s+WRITE\s+70336\s+0*7:0*2:156487\b/);
+  assert.doesNotMatch(locks,/\b0*7:0*2:158224\b/);
+  assert.deepEqual(measure(),before);
+}
+
+async function inspectPlanStop(launch,reports,previous,expected) {
+  const channel=uiRoot+'/synthetic/prelease-channel/';
+  const receipt=pinned(channel+'stop-review/receipt.json',planReceipt);
+  assert.equal(receipt.format,'qa-private-plan-stop/v1');
+  for(const [key,value] of Object.entries({operation:planOperation,phase:'current-execute',
+    command:'synthetic-migrations --plan',exitCode:1,completed:439,operations:0,advisoryLocks:0,
+    FD9:true,releaseAdmission:false,controlContainer:planContainer})) assert.equal(receipt[key],value);
+  assert.deepEqual(receipt.runtimeLock,{inode:'158224',bytes:0,held:false});
+  const pins=receipt.pins;
+  assert.equal(pins.previous,stopPin);
+  assert.equal(pins.binding,planIdentity);
+  assert.equal(pins.launch,'6fcfa115f123cabba6d4e1055abefb87325c9bfcb2ca758e442a3be59ed06d2a');
+  assert.equal(pins.claim,'a063df953b46b176263c68a133f96153edf151a463deb340ffd017266f7e9207');
+  assert.equal(pins.events,'8b6440e01e321e398b57781f1e5f7e579250ecff5792490e169eb3d1a4ad32eb');
+  assert.equal(pins.stderr,'6fa8edba849094fcf7b0cd0ddee969030c64bb75c489d842d353b6ba32ec760a');
+  const stderr=channel+'launcher.stderr';
+  assert.equal(fs.lstatSync(stderr).mode&0o777,0o600);
+  const text=readPinnedContent(stderr,pins.stderr).toString();
+  assert.ok(text.includes('SYNTHETIC_CONTROL:synthetic-migrations:plan:control-exit')
+    && text.includes('SYNTHETIC_HANDOFF_STOPPED:current-execute'));
+  pinned(channel+'exit.json',pins.exit);
+  pinned(channel+'plan-access-stop.json',planAccess);
+  const events=qaPrivateFile(channel+'stop-review/events',pins.events,16*1024**2).toString().trim().split('\n');
+  assert.equal(events.length,50);
+  const actions=[];
+  for(const line of events) {
+    const row=JSON.parse(line);
+    if(row.Actor.ID!==planContainer) continue;
+    assert.equal(row.Type,'container');
+    if(row.Action==='die') assert.equal(String(row.Actor.Attributes.exitCode),'1');
+    actions.push({action:row.Action,timeNano:line.match(/"timeNano"\s*:\s*(\d{19})\b/)[1]});
+  }
+  assert.deepEqual(actions,receipt.actions);
+  assert.deepEqual(actions.map(row=>row.action),['create','attach','start','die','destroy']);
+  const prior=pinned(reports+'/launch-prelease.json',pins.launch);
+  assert.equal(prior.format,'sabalan-synthetic-prelease/v1');
+  assert.equal(prior.operatorSha256,priorOperator);
+  assert.equal(prior.recovery,failedOperation);
+  assert.equal(prior.launcherSha256,'513fbc4db036835f9b02dc2d5fe91309710d449fb88c307c4c9114f6a4ba83d0');
+  for(const key of ['initialReviewFile','initialPin','image','target','controlInput','layer','windowsSha256'])
+    assert.deepEqual(launch[key],prior[key]);
+  const dir=reports+'/synthetic-prelease';
+  assert.deepEqual(fs.readdirSync(dir).sort(),expected.map(x=>x+'.json').sort());
+  const claim=pinned(dir+'/claim.json',pins.claim);
+  assert.equal(claim.launchSha256,pins.launch);
+  assert.deepEqual(claim.interrupted,previous);
+  const binding=planBinding();
+  assert.equal(binding.reviewPin,pins.review);
+  assert.equal(binding.operation,planOperation);
+  const file=dir+'/current-review.json';
+  const review=pinned(file,pins.review);
+  assert.deepEqual(review.claim,{file:dir+'/claim.json',sha256:pins.claim});
+  assert.deepEqual(review.physical,{file:dir+'/current-physical.json',sha256:pins.physical});
+  const physical=pinned(review.physical.file,pins.physical);
+  assert.equal(physical.qaPlanSha256,binding.plan);
+  assert.equal(physical.witness,'ui');
+  assert.equal(physical.sufficient,true);
+  assert.notEqual(pins.physical,previous.previousPhysical);
+  assert.equal(review.prefixPin,previous.prefixPin);
+  assert.equal(review.prefixFile,reports+'/prefix-439.json');
+  for(const key of ['initialReviewFile','image','target','controlInput','layer'])
+    assert.deepEqual(review[key],prior[key]);
+  assert.ok(!fs.readdirSync(reports).some(name=>name.includes(planOperation)));
+  assert.equal(fs.lstatSync(path.join(root,'.deploy-state','native-accounting-grant-'+planOperation+'.json'),
+    {throwIfNoEntry:false}),undefined);
+  await observe(file,pins.review,'identity',stoppedPlan);
+  assertIdleRuntimeLock();
+  return {planReceipt,planIdentity,planAccess,planClaim:pins.claim,planReview:pins.review,planPhysical:pins.physical};
+}
+
 export async function inspectInterrupted(launch,reports) {
   sameCustody();
   assert.equal(reports,uiRoot+'/synthetic/reports');
@@ -465,7 +575,8 @@ export async function inspectInterrupted(launch,reports) {
   const expected=['claim','current-review','current-physical','current-local','current-forecast','current-remote','current-witness'];
   assert.deepEqual(fs.readdirSync(directory).sort(),expected.map(x=>x+'.json').sort());
   const coord='/var/lib/docker/volumes/sabalanerp_recovery_coordination/_data';
-  for(const item of ['deployment-runtime-control.lock','deployment-maintenance.json','deployment-checkpoint.json',
+  assertIdleRuntimeLock();
+  for(const item of ['deployment-maintenance.json','deployment-checkpoint.json',
     'inquiry-retirement.json','pending-restore.json','runtime-recovery-closed.json','customer-allocation-active-retention.json'])
     assert.equal(fs.lstatSync(path.join(coord,item),{throwIfNoEntry:false}),undefined);
   for(const name of ['active-deployment-session.json','active-deployment.jsonl'])
@@ -475,14 +586,17 @@ export async function inspectInterrupted(launch,reports) {
     {throwIfNoEntry:false}),undefined);
   await observe(file,old.reviewPin,'identity',interrupted);
   sameCustody();
-  return {prefixPin:old.prefixPin,previousPhysical:review.physical.sha256,identityPin,stopPin,
+  const previousClaim={prefixPin:old.prefixPin,previousPhysical:review.physical.sha256,identityPin,stopPin,
     previousReview:old.reviewPin,previousClaim:review.claim.sha256};
+  const second=await inspectPlanStop(launch,reports,previousClaim,expected);
+  sameCustody();
+  return {...previousClaim,...second};
 }
 
 if(path.resolve(process.argv[1]??'')===fileURLToPath(import.meta.url)) {
   try {assert.equal(process.argv.length,5);await observe(...process.argv.slice(2));}
   catch(error) {
-    const location=error.stack?.match(/\/(synthetic-maintenance-(?:target|capacity)\.mjs):(\d+):\d+/);
+    const location=error.stack?.match(/^\s+at .*file:\/\/.*\/(synthetic-maintenance-(?:target|capacity)\.mjs):(\d+):\d+/m);
     console.error('SYNTHETIC_TARGET:'+(location?location[1]+':'+location[2]:'unknown'));
     process.exitCode=1;
   }

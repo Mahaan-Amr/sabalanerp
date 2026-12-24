@@ -44,6 +44,37 @@ def read(path, mode):
     return raw
 
 
+def observed(script, command, **options):
+    # Both Python and the outer owner apply the same pinned, finite vocabulary.
+    rules = archive._parse((HERE / 'synthetic-diagnostics.json').read_bytes())
+    rule = rules[script]
+    allowed = set(rules['common']) | set(rule['codes']) | set(rule.get('lines', {}))
+    code = 'CONTROL_CHILD_EXIT'
+    try:
+        result = subprocess.run(command, stderr=subprocess.PIPE, **options)
+        if result.returncode == 0:
+            return result
+        try:
+            last = result.stderr.splitlines()[-1]
+            if script in ('retention-host', 'retention-local'):
+                if last == rule['codes'][0].encode('ascii'):
+                    code = rule['codes'][0]
+            else:
+                envelope = archive._parse(last)
+                if envelope.get('ok') is False:
+                    value = envelope.get('code')
+                    code = value if isinstance(value, str) and value in allowed else 'CONTROL_CODE_UNLISTED'
+        except (ValueError, TypeError, IndexError, AttributeError, RuntimeError):
+            pass
+    except subprocess.TimeoutExpired:
+        code = 'CONTROL_CHILD_TIMEOUT'
+    except OSError:
+        pass
+    require(code in allowed)
+    print('SYNTHETIC_DIAG:' + script + ':' + code, file=sys.stderr)
+    raise RuntimeError('SYNTHETIC_CONTROL_FAILED')
+
+
 class Stage:
     def __init__(self, host, review, pin):
         require(type(host) is InheritedHost and re.fullmatch('[a-f0-9]{64}', pin))
@@ -248,26 +279,9 @@ exec node "$@"'''
         cmd.extend([b['image'], '-ec', runner, 'synthetic', '/app/dist/scripts/deployment-' + script + '.js', *args])
         self.check()
         # Do not expose the active session, checkpoint contents or service secrets in logs.
-        result = subprocess.run(cmd, cwd=ROOT, env={**ENV, **env}, stdin=subprocess.DEVNULL,
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=1000)
+        result = observed(script, cmd, cwd=ROOT, env={**ENV, **env}, stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, timeout=1000)
         self.check()
-        if result.returncode:
-            code = 'CONTROL_FAILED'
-            try:
-                error = json.loads(result.stderr.splitlines()[-1])
-                if re.fullmatch('[A-Z_]{4,90}', error.get('code', '')):
-                    code = error['code']
-            except (ValueError, TypeError, IndexError, AttributeError):
-                pass
-            # Report only fixed local labels. Never forward a command, remote code or stderr.
-            failure = 'control-exit'
-            if result.returncode == 125:
-                failure = 'engine-create'
-                if b'runc' in result.stderr and b'/run/sabalan-postgres' in result.stderr:
-                    failure = 'socket-bind'
-            action = args[0].strip('-') if args else 'run'
-            print(f'SYNTHETIC_CONTROL:{script}:{action}:{failure}', file=sys.stderr)
-            raise RuntimeError(f'{script} {args} {code}')
         return result.stdout
 
     def frozen_plan(self):
@@ -284,8 +298,8 @@ exec node "$@"'''
         for k in env:
             cmd.extend(['--env', k])
         cmd.extend([self.binding['previous'], '/app/dist/scripts/deployment-owned-migrations.js', '--verify-plan'])
-        result = subprocess.run(cmd, env={**ENV, **env}, cwd=ROOT, stdin=subprocess.DEVNULL,
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=180, check=True)
+        result = observed('owned-migrations', cmd, env={**ENV, **env}, cwd=ROOT, stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, timeout=180)
         require(archive._parse(result.stdout) == {'protectedMigrationPlanVerified': True, 'pending': []})
         _write(self.directory / (self.operation + '.blue-plan.json'), result.stdout, 0o400)
         self.check()
@@ -296,9 +310,9 @@ exec node "$@"'''
         receipt = self.directory / f'remote-retention-{self.operation}-{step}.json'
         holds = self.directory / f'retention-holds-{self.operation}-{step}.json'
         require(not os.path.lexists(receipt) and sha(read(Path(self.live['envFile']), 0o400)) == self.live['envPin'])
-        subprocess.run(['node', HERE / 'backup-retention-host.mjs', self.live['envFile'], self.operation,
-                        step, receipt, holds], cwd=ROOT, env=self.selector, check=True, pass_fds=(9,),
-                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=300)
+        observed('retention-host', ['node', HERE / 'backup-retention-host.mjs', self.live['envFile'], self.operation,
+                 step, receipt, holds], cwd=ROOT, env=self.selector, pass_fds=(9,),
+                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, timeout=300)
         self.check()
         self.retention = dict(DEPLOYMENT_REMOTE_RETENTION_RECEIPT='/app/deployment-reports/' + receipt.name,
                               DEPLOYMENT_REMOTE_RETENTION_RECEIPT_SHA256=sha(read(receipt, 0o400)))

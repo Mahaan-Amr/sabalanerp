@@ -81,7 +81,8 @@ Start with the plan-pinned environment and selector, independently observed
 cluster identifiers, approved synthetic contract, private Windows observation
 and externally qualified Green manifest. A Blue manifest gives a size estimate
 only. Both preparation and initialization require the actual Green manifest.
-UI may use the private frontend manifest bound to Blue. API requires both roles.
+Both witnesses require byte-identical full qualified manifests for both roles.
+The private frontend-only preview manifest cannot qualify this pair.
 Recalculate against the actual Green artifacts before any transfer.
 The approved generation must already have the standard Compose volumes and
 the latest two independently verified QA pairs with their local originals.
@@ -108,6 +109,41 @@ the 2 GiB preview reserve, and four checkpoint allocations per generation.
 For planning before the database grows, use at least 160 MiB per checkpoint
 or the live requirement if larger. This is separate from the mandatory fresh
 capacity and recovery gates. A forecast never creates a database operation.
+
+## Sequential custody
+
+Direct the UI recorder output to a fresh root-only directory under
+`/srv/sabalanerp-qa/` outside the disposable mount. Keep the two original
+decisions, `bootstrap.json` and `<candidate-commit>.json`, with each
+`.run`, `.artifact` and `.sha256` sidecar. Retain the two printed decision
+pins independently. Verify each decision against its pin and the same
+destination repository before making the UI generation unavailable.
+All eight files must be regular root-owned single-link mode 0400 files.
+The two records together require at most 67,371,138 logical bytes
+(two 32 MiB runs, four 64 KiB JSON files and two 65-byte pins).
+Reserve 65 MiB plus directory and filesystem overhead outside the image.
+Both `record-api` and `verify-pair` reread the decisions, runs and artifacts.
+Neither requires a mounted UI image or a running UI Engine. Keep the entire
+original generation and recovery evidence independently recoverable.
+
+Budget compressed custody separately from the live filesystem. Require
+clean protected shutdown, no live operations, a detached device and a
+stable whole-image hash. Include private configuration, credentials,
+receipts, paths and identity records outside the image in the recovery
+inventory. Never put controller secrets in the checkpoint namespace.
+Check the full source length and hash before and after streaming, the
+compressed file hash and a complete decompressed readback from retained
+storage. Keep a tested restoration path and verify ownership, encryption,
+durability and recovery before requesting any separate space reclamation.
+Compression alone authorizes no deletion. Preserve all earlier generations.
+
+With an archive on C, the maximum archive size is free bytes before UI
+allocation less the C reserve, other new allocations and the larger of the
+two fully allocated image sizes. This assumes a separately authorized
+release of the first working copy after verified preservation. Otherwise
+subtract both image sizes. Count archive growth while the original still
+exists and allow for restoration workspace. Never infer compression from
+an empty probe image. Remeasure after the Green build and before each step.
 
 Measure both hosts before staging and repeat the capacity gates for this
 generation. The running-backend shell collector requires a serving release.

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {qaPrivateFile} from './erp-edge-qa-runtime.mjs';
-import {manifestFrom,previewManifestFrom} from './qualified-erp-artifacts.mjs';
+import {manifestFrom} from './qualified-erp-artifacts.mjs';
 
 const GiB = 1024**3;
 const checked = bytes=>{
@@ -59,19 +59,14 @@ export function witnessForecast(input,local) {
   const {proof,onLoop,root,device} = physicalObservation(input);
   const {file,sha256} = input.manifest;
   assert.match(sha256,/^[a-f0-9]{64}$/);
-  const parse = input.witness==='ui'?previewManifestFrom:manifestFrom;
-  const manifest = parse(qaPrivateFile(file,sha256,65536),sha256);
+  // Both independentUiProof and the recorder require the same full manifest.
+  const manifest = manifestFrom(qaPrivateFile(file,sha256,65536),sha256);
   const estimate = manifest.commit==='f0957f6366df809c5e1ef52571d3385f98a383c9';
   if (estimate) {
     assert.equal(manifest.tree,'b6ee333a26c34226d0e6026adea0c89cb992363a');
-    assert.equal(manifest.format,'sabalan-qualified-erp-artifacts/v1');
   } else {
     assert.equal(manifest.commit,'e18dd4579e0454de7827dcf6c210cc04d2129a76');
     assert.equal(manifest.tree,'f0eff6c2e2cdf3eeb811adb9841d115d82fe6241');
-    if (manifest.format==='sabalan-erp-private-frontend/v1') {
-      assert.equal(manifest.servingCommit,'f0957f6366df809c5e1ef52571d3385f98a383c9');
-      assert.equal(manifest.servingBackend,input.backendImage);
-    }
   }
   const state = '/opt/sabalanerp/.deploy-state';
   const disk = location=>{

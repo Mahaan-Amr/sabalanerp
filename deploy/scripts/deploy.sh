@@ -3500,7 +3500,7 @@ if [ -n "${ALLOCATION_EVIDENCE_DIR}" ]; then
   run_backend_timed "${remaining}" env "DEPLOYMENT_CUSTOMER_ALLOCATION_MANIFEST_SHA256=${DEPLOYMENT_CUSTOMER_ALLOCATION_MANIFEST_SHA256}" \
     "DEPLOYMENT_CUSTOMER_ALLOCATION_RUNTIME_ADDRESS=${allocation_runtime_address}" node dist/scripts/deployment-gates.js
 else
-  run_backend_timed "${remaining}" node dist/scripts/deployment-gates.js
+  DEPLOYMENT_GATE_MODE=RELEASE run_backend_timed "${remaining}" node dist/scripts/deployment-gates.js
 fi
 if [ "${DEPLOYMENT_CLAMAV_REPAIR}" = true ] \
   || { [ "${DEPLOYMENT_MODE}" = configuration ] && [ "${LEGACY_RELEASE_GRAPH}" -eq 1 ]; } \

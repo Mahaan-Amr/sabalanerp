@@ -396,6 +396,8 @@ def supervise(action, digest, expected):
     require(host.private_observer_tree(BASE / commit) == plan['treeSha256'])
     for name in ('same-release-host.py', 'native_postgres.py', 'native_postgres_transport.py', 'erp_native_release.py',
                  'erp-native-recovery.mjs', 'erp-blue-green-candidate.mjs', 'erp-blue-green-preview.mjs', 'erp-protected-routing-owner.mjs',
+                 'browser-release-proxy.mjs', 'common-release-edge.mjs', 'socket-release-proxy.mjs',
+                 'erp-edge-retirement-channel.mjs', 'erp-edge-native-qualification.mjs',
                  'erp-edge-refresh.mjs', 'erp_preview_capacity.py', 'erp-frontend-observation.cjs',
                  'erp-api-carrier.mjs', 'erp-preview-carriers.mjs'):
         require(host.file_digest(stage / name) == host.file_digest(HERE / name))

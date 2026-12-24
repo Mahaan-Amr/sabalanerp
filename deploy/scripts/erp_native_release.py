@@ -42,6 +42,13 @@ def direct_owner():
 
 
 def rollback_image(release, identity):
+    # The edge never exchanges databases. An exchanged OID requires separate
+    # Maintenance lineage proof, even if a checkpoint matches the new name.
+    enrolled, _, _ = pg.preflight()
+    live = pg.verify()
+    pg.check_identity(enrolled, live)
+    require(identity == enrolled or identity == live)
+    require(identity['database'] == 'sabalanerp')
     operation = release['operation']
     require(re.fullmatch(r'deploy-[a-zA-Z0-9_-]{1,43}', operation))
     require(re.fullmatch(r'[0-9a-f]{40}', release['commit']))
@@ -53,6 +60,9 @@ def rollback_image(release, identity):
             'bytes',pg_database_size(current_database()))
         FROM public.deployment_operations
         WHERE id='{operation}' AND phase='COMPLETED' AND "completedAt" IS NOT NULL AND "activeKey" IS NULL
+          AND current_database()='sabalanerp' AND NOT pg_is_in_recovery()
+          AND (pg_control_system()).system_identifier::text='{identity['systemIdentifier']}'
+          AND EXISTS (SELECT FROM pg_database WHERE datname=current_database() AND oid={identity['databaseOid']})
           AND "targetCommit"='{release['commit']}' AND "checkpointJson"->>'deploymentId'=id
           AND "checkpointJson"->>'releaseId'="releaseId"
           AND "checkpointJson"->>'targetCommit'="targetCommit"

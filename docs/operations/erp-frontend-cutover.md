@@ -16,7 +16,7 @@ Prepare the QA-only native project described in the protected rehearsal host run
 
 For frozen Blue `f0957f63`, prepare the synthetic inputs **before the first
 protected operation**. Use a fresh generation with only the private PostgreSQL
-service running and an empty deployment history. Stop at the 439 completed
+service running and an empty database. The [prefix initializer](frozen-blue-qa-prefix.md) stops at 439 completed
 migrations ending with `20261017100000_attendance_review_and_clock`. The seed
 checks the exact ordered ledger under a table lock. The selector must pin the
 PostgreSQL and backend image IDs as full `sha256:` references. Use a fresh
@@ -27,8 +27,7 @@ for this step in its own shell.
 ```sh
 exec 9<>"$rehearsal/.deploy-state/deployment.lock"
 flock -xn 9 || exit 1
-node "$operator/deploy/scripts/erp-edge-qa-seed.mjs" --before-protected-migrations \
-  "$rehearsal" "$env_file" "$fixture_json" "$fixture_sha256" "$probe_password_file" "$system_identifier"
+node "$operator/deploy/scripts/erp-edge-qa-initialize.mjs" "$review_file" "$review_sha256"
 ```
 
 Only a transient, network-disabled, read-only invocation of the pinned backend

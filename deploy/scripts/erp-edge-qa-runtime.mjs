@@ -26,7 +26,7 @@ export function qaPrivateFile(file,pin,maximum) {
   return readPinnedContent(file,pin,{privatePlan:true,maximum});
 }
 
-function observeDatabase(repository,envFile,{syntheticFixture=false} = {}) {
+function observeDatabase(repository,envFile,{syntheticFixture=false,empty=false} = {}) {
   assert.ok(process.platform === 'linux' && process.getuid() === 0 && fs.statSync('/var/run/docker.sock').isSocket(),
     'ERP_EDGE_NATIVE_QUALIFICATION_HOST_REQUIRED');
   const environment = protectedQaSelectorEnvironment(process.env);
@@ -54,6 +54,7 @@ function observeDatabase(repository,envFile,{syntheticFixture=false} = {}) {
   assert.ok(postgres.Config.Env.includes('POSTGRES_DB='+erpQaDatabase),'ERP_EDGE_QA_SYNTHETIC_DATABASE_REQUIRED');
   const sql = (statement,...variables) => docker(['exec','-i','-e','PGOPTIONS=-c statement_timeout=5000',postgres.Id,
     'sh','-ec','exec psql -XAtq -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" "$@"','erp-edge-qa',...variables],statement).trim();
+  if (empty) return {target,rawPlan,plan,docker,service,postgres,sql};
   const identity = JSON.parse(sql(`BEGIN READ ONLY;
     SELECT json_build_object('database',current_database(),'systemIdentifier',(SELECT system_identifier::text FROM pg_control_system()),
       'syntheticActor', (SELECT id FROM users WHERE id='${erpQaActor}' AND username='road-native' AND email='road-native@qa.invalid' AND role='ADMIN'),
@@ -69,8 +70,7 @@ function observeDatabase(repository,envFile,{syntheticFixture=false} = {}) {
 }
 
 // Preparation only. Never return an authority for adoption, routing or qualification.
-export function observeQaSeedPrefix(repository,envFile,syntheticFixture=false) {
-  const qa = observeDatabase(repository,envFile,{syntheticFixture});
+function prefixTarget(qa,envFile) {
   assert.equal(qa.plan.applicationCommit,'f0957f6366df809c5e1ef52571d3385f98a383c9');
   assert.equal(qa.docker(['ps','--no-trunc','-q']).trim(),qa.postgres.Id,'ERP_EDGE_QA_POSTGRES_ONLY_REQUIRED');
   const raw = qaPrivateFile(envFile,qa.plan.environmentSha256,1024**2).toString();
@@ -85,11 +85,19 @@ export function observeQaSeedPrefix(repository,envFile,syntheticFixture=false) {
   assert.equal(row.Id,backendImage);
   assert.equal(row.Config.Labels['io.sabalan.performance.source-commit'],qa.plan.applicationCommit);
   assert.equal(Object.keys(row.Config.Volumes ?? {}).length,0);
-  return {postgres:qa.postgres,identity:qa.identity,sql:qa.sql,docker:qa.docker,backendImage,plan:qa.plan};
+  return {postgres:qa.postgres,identity:qa.identity,sql:qa.sql,docker:qa.docker,backendImage,plan:qa.plan,target:qa.target};
 }
 
-export function observeQaErpRuntime(repository,envFile,options) {
-  const qa = observeDatabase(repository,envFile,options);
+export function observeQaSeedPrefix(repository,envFile,syntheticFixture=false) {
+  return prefixTarget(observeDatabase(repository,envFile,{syntheticFixture}),envFile);
+}
+
+export function observeQaPrefixTarget(repository,envFile) {
+  return prefixTarget(observeDatabase(repository,envFile,{empty:true}),envFile);
+}
+
+export function observeQaErpRuntime(repository,envFile,{syntheticFixture=false}={}) {
+  const qa = observeDatabase(repository,envFile,{syntheticFixture});
   const {service} = qa;
   const [nginx,backend] = ['nginx','backend'].map(service);
   assert.deepEqual(nginx.HostConfig.PortBindings,{

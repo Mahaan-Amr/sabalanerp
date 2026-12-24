@@ -38,6 +38,29 @@ function seed(prefix,repository,envFile,fixtureFile,fixtureSha,passwordFile,syst
   for (const file of [path.join(repository,'.deploy-state/erp-blue-green'),path.join(dirs[0][1],'active-deployment-session.json')]) {
     assert.equal(fs.lstatSync(file,{throwIfNoEntry:false}),undefined);
   }
+  let passwordPin;
+  if (prefix) {
+    const root = dirs[0][1];
+    const {SABALAN_QA_PREFIX_REVIEW:file,SABALAN_QA_PREFIX_REVIEW_SHA256:reviewPin,
+      SABALAN_QA_PREFIX_STARTED_SHA256:startedPin,SABALAN_QA_PREFIX_ACL_SHA256:aclPin} = process.env;
+    for (const pin of [reviewPin,startedPin,aclPin]) assert.match(pin,/^[a-f0-9]{64}$/);
+    const review = JSON.parse(qaPrivateFile(file,reviewPin,65536));
+    const started = JSON.parse(qaPrivateFile(path.join(root,'prefix-started.json'),startedPin,65536));
+    const acl = JSON.parse(qaPrivateFile(path.join(root,'prefix-acl.json'),aclPin,16*1024**2));
+    assert.equal(review.format,'sabalan-qa-prefix-review/v1');
+    assert.equal(started.reviewSha256,reviewPin);
+    assert.equal(started.qaPlanSha256,qa.target.qaPlanSha256);
+    assert.equal(started.postgresId,qa.postgres.Id);
+    assert.equal(started.system,system);
+    assert.equal(acl.format,'sabalan-qa-prefix-acl/v1');
+    assert.equal(acl.system,system);
+    assert.equal(acl.oid,started.oid);
+    assert.equal(acl.prefix,prefixDigest);
+    assert.deepEqual([envFile,fixtureFile,fixtureSha,passwordFile],
+      [review.envFile,review.fixtureFile,review.fixtureSha256,review.passwordFile]);
+    passwordPin = review.passwordSha256;
+    assert.match(passwordPin,/^[a-f0-9]{64}$/);
+  }
   const fixture = JSON.parse(qaPrivateFile(fixtureFile,fixtureSha,128*1024));
   assert.equal(fixture.title,'Synthetic Green ERP contract');
   assert.equal(fixture.customerId,erpQaCustomer);
@@ -47,7 +70,7 @@ function seed(prefix,repository,envFile,fixtureFile,fixtureSha,passwordFile,syst
   const products = new Set(fixture.contractData.products.map(row=>row.productId));
   assert.ok(products.size>0 && products.size<=100);
   for (let i=0;i<products.size;i++) assert.ok(products.has('erp_road_fixture_product_'+i));
-  const password = qaPrivateFile(passwordFile,undefined,4096).toString().trim();
+  const password = qaPrivateFile(passwordFile,passwordPin,4096).toString().trim();
   assert.ok(/^[A-Za-z0-9_-]{32,72}$/.test(password));
   const bcrypt = prefix ? ['run','--rm','-i','--network','none','--pull','never','--read-only',
     '--cap-drop','ALL','--security-opt','no-new-privileges','--entrypoint','node',qa.backendImage]

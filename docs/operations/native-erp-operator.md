@@ -13,6 +13,9 @@ plan. Defer it when the live topology is unsupported.
 
 ## Compatibility and adoption
 
+See the [shared Maintenance and edge handoff](blue-green-shared-handoff.md) before
+selecting a baseline or replacing any observer files.
+
 The first paired slot may follow an identical browser and standalone backend commit when only
 eligible UI files changed. The operator checks both runtime trees. The existing pinned logistics
 pair requires its own exact comparison. Schema changes, shared runtime edits and new backend

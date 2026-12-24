@@ -18,7 +18,7 @@ needs its own writable QA-only SSHFS view for actual protected checkpoints.
 The separate stat probe must still use its read-only container bind.
 Require the same pinned SSH host key, matching complete contents, the
 original remote role, SFTP readback and all protected host storage gates.
-Stage the current verifier as held_ui_refreeze_transport.py without
+Stage the current verifier as held_ui_refreeze_final.py without
 overwriting the earlier unexecuted read-only verifier. End validity
 within both the physical observation and freeze windows.
 
@@ -27,3 +27,5 @@ Engine namespaces with only the independently reviewed new pin. Preserve
 the output and both reviews. This command grants no initialization,
 production change, replay, recovery or release authority. The coordinator
 must approve the exact replacement launch independently under the same lock.
+
+Require two distinct private synthetic business login files, each matching its own review. The original initializer separately verifies separation from both database credentials.

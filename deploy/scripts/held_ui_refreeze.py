@@ -66,9 +66,16 @@ def freeze(pin):
     previous = read(prev['initialReviewFile'], prev['initialPin'])
     updated = read(current['initialReviewFile'], current['initialPin'])
     for k in ('system','oid','postgresId','qaPlanSha256','engineId','backendImage','witness',
-              'networkId','volumeIdentity','fixtureSha256','passwordSha256','operatorSha256'):
+              'networkId','volumeIdentity','fixtureSha256','operatorSha256'):
         check(updated[k] == previous[k])
     check(previous['manifest']['sha256']==updated['manifest']['sha256'])
+    # Each independent preparation generates a fresh synthetic business login.
+    check(previous['passwordSha256'] != updated['passwordSha256'])
+    for item, instruction in ((previous,prev), (updated,current)):
+        credential = Path(item['passwordFile'])
+        check(credential.parent == Path(instruction['initialReviewFile']).parent)
+        token = content(credential)
+        check(sha(token)==item['passwordSha256'] and re.fullmatch(rb'[A-Za-z0-9_-]{32,72}',token.strip()))
     physical = updated['physical']
     check(physical['sha256'] != previous['physical']['sha256'])
     obs = read(physical['file'], physical['sha256'])

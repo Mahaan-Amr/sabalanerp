@@ -21,8 +21,19 @@ and reserve `next-ui-once` for the launcher alone. Use private 0700 root
 directories, immutable single-link root 0400 inputs with LF and SHA-256 of
 the entire file. Stage the published Linux launcher and freezer in IN.
 Keep the original transfer library and UI helper at the original 64cb
-synthetic root. Use the f01a40ed disposition probe, result and
-disposed-next reviewer at their own canonical paths. Copy the result bytes
+synthetic root. Use the verified 8a7b7943d6b142db3b33ccf1f694dadde0c84f38
+operators at their canonical paths. The LF file pins are
+
+- failed-closure-review/failed_ui_closure.py
+  5307498ec7c3e1731a49082b848e8e18ef7f1824e86df1175e45bed21a4d7512
+- failed-disposition/failed_ui_probe.py
+  e26de7a65d6aa87734b25e19636d345edc22b5951227f187eff6173d55050a06
+- disposed-next-ui-review/failed_ui_disposed_next.py
+  43916b5f987c294db622d0e208edd9d29fd6663d2603c664940f13cb568bc748
+- failed-ui-disposition.ps1
+  3852bdc4856e9122969a291ab71056d3820e399c0e5911498c20dd1a4de4f2a0
+
+Keep the original disposition result. Copy the result bytes
 into IN as `disposed.json`. All authorization hashes come from the independent
 coordinator. Never regenerate a failed claim, replace a receipt or widen a
 deadline. Preserve the first failure and all intermediate files.
@@ -144,7 +155,20 @@ are false. Bind each private provisioned-<key>.json by hash under proofs.
 - images contains fresh installed blue and control records with Id and
   RootFS.Layers. The verifier checks 48+1 layers and all ten payload files.
 - transport contains mountId and retainedReadOnly mount IDs. Include
-  capacity, localSix and identity evidence from the independent reviewer.
+  capacity and localSix evidence from the independent reviewer.
+- identity binds engineId, postgresId, the PostgreSQL host pid and integer
+  birth, daemonCommand and engineMembers. Follow the corrected closure
+  census schema with host PID strings as keys and comm, exe, integer birth,
+  integer parent and command SHA-256 over raw cmdline bytes as values.
+  Require exactly the new dockerd, its containerd and the PostgreSQL shim
+  that owns this postmaster. Re-observe the full set before and after the
+  freeze checks. Extra members or identity changes stop the handoff.
+
+Acceptance and startup require the original empty-host held check before
+any loop is attached. At freeze the pinned closure escrow rechecks both
+passive owners and detached history. The new running Engine has its own
+census. The old loop number can recur only with independent backing and
+filesystem identity verification.
 
 Stage IN/fresh-freeze.json as fresh-ui-freeze/v1, VERIFY_ONLY with
 independentReview true and releaseAdmission, releaseGeneration,

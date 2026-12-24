@@ -49,6 +49,42 @@ def read(file, pin):
     return json.loads(data)
 
 
+def engine_members(identity, daemon, startup, initial):
+    """Match the independent PostgreSQL-only census in this new namespace."""
+    expected=identity['engineMembers']
+    check(sorted(row['comm'] for row in expected.values())==['containerd','containerd-shim','dockerd'])
+    leader=expected[str(daemon['pid'])]
+    check(leader['comm']=='dockerd' and leader['parent']==startup['pid']
+          and leader['birth']==int(daemon['birth']) and leader['command']==identity['daemonCommand'])
+    check(identity['postgresId']==initial['postgresId'] and identity['engineId']==initial['engineId'])
+    check(re.fullmatch('[a-f0-9]{64}',initial['postgresId']))
+    pg=Path('/proc',str(identity['pid']))
+    check(os.readlink(pg/'exe')=='/usr/local/bin/postgres' and pg.stat().st_uid==70)
+    pg_fields=(pg/'stat').read_text().rsplit(')',1)[1].split()
+    check(pg_fields[0]!='Z' and int(pg_fields[19])==identity['birth'])
+    actual={}
+    for proc in Path('/proc').glob('[0-9]*'):
+        try:
+            name=(proc/'comm').read_text().strip()
+            exe=os.readlink(proc/'exe') if (proc/'exe').is_symlink() else ''
+            if not any(n in ('dockerd','containerd') or n.startswith('containerd-shim')
+                       for n in (name,Path(exe).name)):
+                continue
+            fields=(proc/'stat').read_text().rsplit(')',1)[1].split()
+            check(proc.stat().st_uid==0 and fields[0]!='Z' and exe.startswith('/') and not exe.endswith(' (deleted)'))
+            check(os.readlink(proc/'ns/mnt')==daemon['mount'] and os.readlink(proc/'ns/net')==daemon['net']
+                  and (proc/'ns/pid').stat().st_ino==4026532850)
+            cmd=(proc/'cmdline').read_bytes()
+            if name=='containerd-shim':
+                check(initial['postgresId'].encode() in cmd.split(b'\0') and pg_fields[1]==proc.name)
+            if name=='containerd':
+                check(int(fields[1])==daemon['pid'])
+            actual[proc.name]=dict(comm=name,exe=exe,birth=int(fields[19]),parent=int(fields[1]),command=sha(cmd))
+        except (FileNotFoundError,ProcessLookupError):
+            check(not proc.exists())
+    check(actual==expected)
+
+
 def freeze(pin):
     check(sys.flags.isolated and sys.dont_write_bytecode and os.getuid() == 0
           and os.environ.get('WSL_DISTRO_NAME') == 'sabalanerp-qa')
@@ -63,7 +99,7 @@ def freeze(pin):
     launcher = IN/'fresh_ui_launch.py'
     check(sha(content(launcher))==f['bootOperator'])
     host = runpy.run_path(str(launcher))
-    accepted,_,_,guard=host['verify_custody'](f['acceptance'])
+    accepted,_,_,guard=host['verify_custody'](f['acceptance'],live=True)
     check(f['nonce']!=accepted['nonce'])
     check(accepted['newGeneration']==f['generation'] and accepted['reservation']==f['reservation'])
     startup = read(CLAIM/'start.json', f['startup'])
@@ -170,6 +206,8 @@ def freeze(pin):
     check(set(evidence['proofs'])=={'credentials','capacity','identity','prior','transport','images','localSix'})
     for k,p in evidence['proofs'].items():
         check(sha(content(IN/('provisioned-'+k+'.json')))==p)
+    identity=read(IN/'provisioned-identity.json',evidence['proofs']['identity'])
+    engine_members(identity,daemon,startup,initial)
     prior=read(IN/'provisioned-prior.json',evidence['proofs']['prior'])
     check(prior['generation']==OLD.name and prior['identity']==evidence['previous'])
     check(prior['disposition']==accepted['disposition'] and prior['archiveRaw']==accepted['rawSha256'])
@@ -250,6 +288,7 @@ def freeze(pin):
         check(not os.path.lexists(reports/name))
     guard()
     host['guard_history']()
+    engine_members(identity,daemon,startup,initial)
     check((owner/'fd/9').samefile(lock) and (proc/'fd'/fd).samefile(S.parent.parent/'edge-generation.lock'))
     check(f['issuedAt']<=time.time_ns()//1000000<f['deadline'])
     print('FRESH_UI_FROZEN',pin,flush=True)

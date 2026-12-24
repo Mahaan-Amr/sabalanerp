@@ -23,8 +23,9 @@ IN = ROOT/GEN/'disposed-next-ui-review'
 CLAIM = ROOT/GEN/'next-ui-once'
 CUSTODY = '1e85b0d9c10b3bee2a5d70e9c94b23cd89fc1529ce4ac6bc68b8423cc08e3881'
 OLD_SOURCE = Path('/mnt/c/Users/PC/sabalanerp-qa-'+GEN[3:]+'/data.ext4')
-REVIEWER = '30c0cee73a308fab2ea6213419a308d8093cbf06875652b7fbcff8901ab21f26'
-PROBE = '8088624413af14f416c6494c6584c1407e038207653e6e80cd07cf003959f533'
+REVIEWER = '43916b5f987c294db622d0e208edd9d29fd6663d2603c664940f13cb568bc748'
+PROBE = 'e26de7a65d6aa87734b25e19636d345edc22b5951227f187eff6173d55050a06'
+CLOSURE = '5307498ec7c3e1731a49082b848e8e18ef7f1824e86df1175e45bed21a4d7512'
 D = ROOT/GEN/'failed-disposition'
 PROBE_IN = ROOT/GEN/'failed-disposition-review'
 
@@ -109,7 +110,7 @@ def guard_history():
         check(path.read_text().strip()!=str(OLD_SOURCE))
 
 
-def custody():
+def custody(*, live=False):
     check(sys.flags.isolated and sys.dont_write_bytecode and sys.platform=='linux'
           and os.getuid()==os.geteuid()==os.getgid()==os.getegid()==0)
     check(Path(__file__)==IN/'fresh_ui_launch.py' and os.environ.get('WSL_DISTRO_NAME')=='sabalanerp-qa')
@@ -123,13 +124,20 @@ def custody():
     check(checker.resolve()==checker and stat.S_ISREG(st.st_mode) and st.st_uid==0 and
           stat.S_IMODE(st.st_mode)==0o400 and st.st_nlink==1 and sha(checker.read_bytes())==PROBE)
     review=runpy.run_path(str(checker))
+    # The probe also checks an empty host, required through the pre-start
+    # boundary. At freeze use the audited detached history with both holders.
+    closure=ROOT/GEN/'failed-closure-review/failed_ui_closure.py'
+    review['raw'](closure,CLOSURE,256*1024)
+    if live:
+        check((CLAIM/'start.json').is_file())
+        review=runpy.run_path(str(closure))
     _,receiver,holder,guard=review['escrow'](t)
     guard_history()
     return t,receiver,guard
 
 
-def verify_custody(pin):
-    t,receiver,guard=custody()
+def verify_custody(pin, *, live=False):
+    t,receiver,guard=custody(live=live)
     t['directory'](CLAIM)
     accepted=read(CLAIM/'accepted.json',pin)
     check(accepted['format']=='fresh-ui-accepted/v1' and accepted['custody']==CUSTODY and accepted['generation']==GEN)

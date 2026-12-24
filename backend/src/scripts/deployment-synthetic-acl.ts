@@ -30,6 +30,10 @@ type Binding = NonNullable<ReturnType<typeof syntheticIdentity>>;
 const rights = new Map<string,string[]>();
 for (const [actions, tables] of [
   ['SELECT UPDATE','recovery_operations'],
+  // operationMinimumGuard uses SELECT ... FOR SHARE on both catalogs.
+  // PostgreSQL also requires UPDATE for this lock. The role snapshot
+  // rejects unreviewed column ACLs. Require empty, trigger-free fixtures.
+  ['SELECT UPDATE','stone_finishings sub_services'],
   ['SELECT','recovery_audit_events profiles crm_contacts deliveries payments accounting_financial_records ' +
     'accounting_receivables accounting_payment_statuses accounting_tax_records accounting_contract_flags accounting_correction_requests'],
   ['INSERT SELECT','security_notifications recognized_browser_profiles contract_items accounting_settings'],
@@ -39,8 +43,8 @@ for (const [actions, tables] of [
   ['SELECT','accounting_dispatch_continuity'],
   ['DELETE','sales_contract_edit_sessions'],
 ]) for (const table of tables.split(' ')) rights.set(table,actions.split(' '));
-assert.equal(rights.size,21);
-assert.equal([...rights.values()].flat().length,28);
+assert.equal(rights.size,23);
+assert.equal([...rights.values()].flat().length,32);
 
 const worker = new Map<string,string[]>();
 for (const [actions,tables] of [
@@ -66,8 +70,8 @@ for (const [name,actions] of worker) {
   assert.equal(new Set(grants).size,grants.length);
   rights.set(name,grants);
 }
-assert.equal(rights.size,60);
-assert.equal([...rights.values()].flat().length,74);
+assert.equal(rights.size,62);
+assert.equal([...rights.values()].flat().length,78);
 const empty = ['partner_profiles',...[...rights].filter(([,xs])=>xs.includes('DELETE')).map(([name])=>name)];
 assert.equal(empty.length,7);
 
@@ -208,6 +212,10 @@ async function fence(client: Client, b: Binding, r: any, phase: string, session:
       AND EXISTS (SELECT FROM public.crm_customers WHERE id='erp_road_fixture_customer'
         AND "firstName"='Road' AND "lastName"='QA Customer')
       ${empty.map(name=>'AND NOT EXISTS (SELECT FROM public."'+name+'")').join(' ')}
+      AND NOT EXISTS (SELECT FROM public.stone_finishings)
+      AND NOT EXISTS (SELECT FROM public.sub_services)
+      AND NOT EXISTS (SELECT FROM public.sales_contracts)
+      AND NOT EXISTS (SELECT FROM public.contract_items)
       AND NOT EXISTS (SELECT FROM public.dispatch_buyer_sms_intents)
       AND NOT EXISTS (SELECT FROM public.dispatch_delivery_receipt_activation)
       AND NOT EXISTS (SELECT FROM public.hr_candidate_sms_attempts)
@@ -224,6 +232,8 @@ async function fence(client: Client, b: Binding, r: any, phase: string, session:
     WHERE c.relnamespace='public'::regnamespace AND c.relname=ANY($1::text[]) AND c.relkind='r'
       AND NOT c.relrowsecurity AND NOT c.relforcerowsecurity AND c.relowner=current_user::regrole
       AND NOT EXISTS (SELECT FROM pg_inherits WHERE inhparent=c.oid OR inhrelid=c.oid)
+      AND (c.relname NOT IN ('stone_finishings','sub_services') OR
+        NOT EXISTS (SELECT FROM pg_trigger WHERE tgrelid=c.oid AND NOT tgisinternal))
       AND (NOT c.relname=ANY($2::text[]) OR (
         NOT EXISTS (SELECT FROM pg_trigger WHERE tgrelid=c.oid AND NOT tgisinternal AND tgtype&8=8)
         AND NOT EXISTS (SELECT FROM pg_constraint WHERE confrelid=c.oid AND confdeltype='c')))`,

@@ -9,6 +9,7 @@ import re
 import stat
 import subprocess
 import sys
+import time
 
 
 def require(ok):
@@ -257,6 +258,44 @@ def publish(lock, operation, qualification, plan, expected):
     return result.stdout.strip() if result.returncode == 0 else None
 
 
+def verify_return(host, lock, expected, artifact, history):
+    # A committed promotion may have failed before enrolling its new head.
+    # The protected publisher proves the exact source and destination again.
+    returning = dict(head=expected,build=artifact['browserId'])
+    pin, _, _, status = observe(host, lock, returning)
+    anchor_pin = return_anchor(pin, history)
+    if status != 'ARMED':
+        require(status == 'READY_UNARMED')
+        require(host.owner.read_state(host.authority_file(STATE, anchor_pin))[0] == anchor_pin)
+
+
+def monitor_promotion(host, lock, plan, qualification, artifact, decision, stage, current):
+    """Observe only a fresh promotion. Never turn a later read-only check into a switch."""
+    promoted = current[1]
+    try:
+        pin = arm(host, lock, promoted)
+        for sample in range(1, 4):
+            time.sleep(10)
+            lock.check()
+            require(heads(host, plan, artifact['browserId']) == current)
+            require(publish(lock, 'observe', qualification, plan, promoted) == promoted)
+            require(arm(host, lock, promoted, verify_only=True) == pin)
+            print('HEALTH_VERIFIED', sample, promoted, flush=True)
+        return pin
+    except Exception:
+        # A failed observation is never authority to switch. Prove the same
+        # reviewed source, recovery state and return anchor as a manual return.
+        print('HEALTH_UNPROVEN', promoted, flush=True)
+        lock.check()
+        host.check_recovery_state(STATE, ROOT / 'reports/deploy')
+        require(heads(host, plan, artifact['browserId']) == current)
+        verify_return(host, lock, promoted, artifact, current)
+        checked_source(plan['operations'], decision)
+        route(host, lock, 'return', promoted, plan, qualification, artifact, decision, stage)
+        # Even a successfully returned release must report failure.
+        raise
+
+
 def route(host, lock, action, expected, plan, qualification, artifact, decision, stage):
     build = artifact['browserId']
     history = heads(host, plan, build)
@@ -293,7 +332,10 @@ def route(host, lock, action, expected, plan, qualification, artifact, decision,
     else:
         require(current == history)
     require(result == current[-1])
-    pin = arm(host, lock, result, verify_only=action == 'observe')
+    if operation == 'promote' and len(current) == 2:
+        pin = monitor_promotion(host, lock, plan, qualification, artifact, decision, stage, current)
+    else:
+        pin = arm(host, lock, result, verify_only=action == 'observe')
     state = 'RETURNED' if len(current) == 3 else 'PROMOTED'
     print(state, result, 'worker', pin['fleet']['backend']['container'], 'held', 3, flush=True)
     require(action != 'release' or state == 'PROMOTED')
@@ -410,14 +452,7 @@ def supervise(action, digest, expected):
     elif action != 'return' or len(history) == 3:
         arm(host, lock, history[-1], verify_only=action == 'observe')
     else:
-        # A committed promotion may have failed before enrolling its new head.
-        # The protected publisher proves the exact source and destination again.
-        returning = dict(head=expected,build=artifact['browserId'])
-        pin, _, _, status = observe(host, lock, returning)
-        anchor_pin = return_anchor(pin, history)
-        if status != 'ARMED':
-            require(status == 'READY_UNARMED')
-            require(host.owner.read_state(host.authority_file(STATE, anchor_pin))[0] == anchor_pin)
+        verify_return(host, lock, expected, artifact, history)
     require(refresh_exit in (None, 0))
     if action != 'rearm':
         checked_source(commit, decision)

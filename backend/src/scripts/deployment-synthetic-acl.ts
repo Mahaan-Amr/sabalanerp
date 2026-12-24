@@ -34,6 +34,8 @@ for (const [actions, tables] of [
   // PostgreSQL also requires UPDATE for this lock. The role snapshot
   // rejects unreviewed column ACLs. Require empty, trigger-free fixtures.
   ['SELECT UPDATE','stone_finishings sub_services'],
+  // sales.ts resolves accounting recipients inside the create transaction.
+  ['SELECT','role_workspace_permissions'],
   ['SELECT','recovery_audit_events profiles crm_contacts deliveries payments accounting_financial_records ' +
     'accounting_receivables accounting_payment_statuses accounting_tax_records accounting_contract_flags accounting_correction_requests'],
   ['INSERT SELECT','security_notifications recognized_browser_profiles contract_items accounting_settings'],
@@ -43,8 +45,8 @@ for (const [actions, tables] of [
   ['SELECT','accounting_dispatch_continuity'],
   ['DELETE','sales_contract_edit_sessions'],
 ]) for (const table of tables.split(' ')) rights.set(table,actions.split(' '));
-assert.equal(rights.size,23);
-assert.equal([...rights.values()].flat().length,32);
+assert.equal(rights.size,24);
+assert.equal([...rights.values()].flat().length,33);
 
 const worker = new Map<string,string[]>();
 for (const [actions,tables] of [
@@ -70,8 +72,8 @@ for (const [name,actions] of worker) {
   assert.equal(new Set(grants).size,grants.length);
   rights.set(name,grants);
 }
-assert.equal(rights.size,62);
-assert.equal([...rights.values()].flat().length,78);
+assert.equal(rights.size,63);
+assert.equal([...rights.values()].flat().length,79);
 const empty = ['partner_profiles',...[...rights].filter(([,xs])=>xs.includes('DELETE')).map(([name])=>name)];
 assert.equal(empty.length,7);
 

@@ -369,6 +369,16 @@ async function preview(mode, repository, envFile, manifestFile, pin, selectedSer
     if (selectedService!==undefined) assert.equal(slotService,selectedService,'ERP_PREVIEW_QUALIFIED_SLOT_CHANGED');
     const servingCommit = running.Config.Labels['io.sabalan.performance.source-commit'];
     const baselineCommit = current.backend.Config.Labels['io.sabalan.performance.source-commit'];
+    if (target.qaPlanSha256 && (mode==='prepare' || prepareApi)) {
+      assertLock();
+      assert.ok(!publication?.registry.builds.some(build=>build.id===manifest.browserId),
+        'ERP_PREVIEW_SUPPORTED_BROWSER_REQUIRES_NEW_GENERATION');
+      if (baselineCommit==='f0957f6366df809c5e1ef52571d3385f98a383c9' && publication?.generation===1) {
+        const scripts = current['erp-release-edge']?.Mounts.filter(row=>row.Destination==='/opt/sabalan-edge');
+        assert.ok(scripts?.length===1 && scripts[0].Type==='bind' && !scripts[0].RW && scripts[0].Source===here,
+          'ERP_PREVIEW_MOUNTED_OPERATOR_REQUIRED');
+      }
+    }
     if (manifest.format==='sabalan-erp-private-frontend/v1') {
       assert.ok(native && !publication && !detached && slotService==='frontend-green'
         && manifest.servingCommit===servingCommit && manifest.servingBackend===current.backend.Image

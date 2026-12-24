@@ -14,36 +14,86 @@ The [standalone recovery listener](same-release-runtime.md) covers only the dire
 
 Prepare the QA-only native project described in the protected rehearsal host runbook. Use an ERP-only baseline and the isolated synthetic database `sabalanerp_qa_road_legacy`. Seed the `road-native` QA actor and its synthetic department, customer, project and products. Keep the fixture contract JSON, its SHA-256, the QA actor password and the qualified artifact manifest in root-owned mode-0400 files under `/srv/sabalanerp-qa`. Use the fixture's test phone number and disabled outbound services from the QA target plan.
 
-In a new synthetic generation only, after migrations and direct service readiness,
-use the reviewed operator's `erp-edge-qa-seed.mjs` with the QA selector environment
-and exclusive deployment lock on FD9. Supply the repository, environment file,
-contract fixture file, its SHA-256, the new private password file and the independently
-observed synthetic PostgreSQL system identifier in that order. Use a fresh 32–72
-character base64url password. The seed requires empty fixture and deployment tables.
-Any previous actor, customer or operation blocks insertion. Preserve a stopped or
-interrupted generation intact. Never use a production copy for the synthetic witness.
+For frozen Blue `f0957f63`, prepare the synthetic inputs **before the first
+protected operation**. Use a fresh generation with only the private PostgreSQL
+service running and an empty deployment history. Stop at the 439 completed
+migrations ending with `20261017100000_attendance_review_and_clock`. The seed
+checks the exact ordered ledger under a table lock. The selector must pin the
+PostgreSQL and backend image IDs as full `sha256:` references. Use a fresh
+32–72 character base64url password. Read the PostgreSQL system identifier
+independently. Keep the existing selector environment and take FD9 exclusively
+for this step in its own shell.
+
+```sh
+exec 9<>"$rehearsal/.deploy-state/deployment.lock"
+flock -xn 9 || exit 1
+node "$operator/deploy/scripts/erp-edge-qa-seed.mjs" --before-protected-migrations \
+  "$rehearsal" "$env_file" "$fixture_json" "$fixture_sha256" "$probe_password_file" "$system_identifier"
+```
+
+Only a transient, network-disabled, read-only invocation of the pinned backend
+image computes the password hash. No worker starts. Any previous actor, customer
+or deployment operation blocks insertion. Preserve every interrupted generation.
+Hand control back to the Maintenance owner for the real 109 protected migrations,
+seven accounting migrations and reader migration under their own authorities.
+Keep their operations, receipts, leases and checkpoints. Never seed again after
+the first operation or import production data. Require the complete protected
+ledger check and direct service readiness before adoption. The unflagged seed
+remains for earlier, compatible releases.
 
 For the first native edge adoption, create a root-owned mode-0400 QA intent with format `sabalan-erp-qa-edge-bootstrap/v1`. Record the QA repository path as `repository`, the target's plan pin as `qaPlanSha256`, the exact baseline as `servingCommit`, the three installed identities as `backendImage`, `blueImage` and `edgeImage`, and the QA ingress settings as `edgeAddress`, `nginxAddress` and `ingressSubnet`. The rehearsal uses the Blue image for the edge. Supply the intent and its SHA-256 to `--adopt-erp-edge` with the exact Blue maintenance image plan and the existing QA selector. The protected controller verifies the isolated target, the running services and its usual adoption gates. The intent works only on the QA target.
 
 Keep the qualified artifact manifest from the external builder and stage the candidate on the verified native project.
 
 ```sh
-node deploy/scripts/erp-blue-green-preview.mjs prepare "$rehearsal" "$env_file" "$manifest" "$manifest_sha256"
+node "$operator/deploy/scripts/erp-blue-green-preview.mjs" prepare "$rehearsal" "$env_file" "$manifest" "$manifest_sha256"
 ```
 
 Run the recorder from the QA checkout in the native QA namespace with the existing QA selector environment and canonical host lock. It invokes the protected routing owner, discards the acknowledgement after the durable promotion, and uses the same protected observation path as a lost-result retry. It writes and cancels a contract through TLS on Green, records the actual worker attempt and loopback provider receipt, rolls back through the protected owner, and reads the same data through Blue. It captures the actual publication bytes and native runtime identities across the operation.
 
 ```sh
-exec 9<"$rehearsal/.deploy-state/deployment.lock"
-flock -xn 9
-node deploy/scripts/erp-edge-native-qualification.mjs record \
+exec 9<>"$rehearsal/.deploy-state/deployment.lock"
+flock -xn 9 || exit 1
+node "$operator/deploy/scripts/erp-edge-native-qualification.mjs" record-ui \
   "$rehearsal" "$env_file" "$manifest" "$manifest_sha256" "$production_repository" \
   "$private_output_directory" "$fixture_json" "$fixture_sha256" "$probe_password_file"
 ```
 
+Use the reviewed operator tree mounted read-only at `/opt/sabalan-edge` for
+both commands. Leave the Blue checkout unchanged. Preserve both UI decisions
+with all sidecars. Keep the first generation offline before preparing the
+second. Repeat the protected sequence with a new Engine, cluster, selector,
+credentials and bootstrap checkpoint. Both witnesses start on publication 1.
+Use the same immutable Green manifest. Expose the first output directory
+read-only under the private QA root and supply its separately recorded decision
+pins. Acquire the new generation's FD9 for the following commands.
+
+```sh
+set -eu
+exec 9<>"$rehearsal/.deploy-state/deployment.lock"
+flock -xn 9
+node "$operator/deploy/scripts/erp-blue-green-preview.mjs" prepare-api \
+  "$rehearsal" "$env_file" "$manifest" "$manifest_sha256"
+node "$operator/deploy/scripts/erp-edge-native-qualification.mjs" record-api \
+  "$rehearsal" "$env_file" "$manifest" "$manifest_sha256" "$production_repository" \
+  "$api_output" "$fixture_json" "$fixture_sha256" "$probe_password_file" \
+  "$ui_output/bootstrap.json" "$ui_bootstrap_sha256" "$ui_promote_sha256"
+```
+
+The API recorder validates both UI decisions before promotion and records only
+its own promotion. It reopens all three decisions and their sidecars before
+reporting success. To verify the pair later without any runtime action, use the
+separately recorded API decision digest.
+
+```sh
+node "$operator/deploy/scripts/erp-edge-native-qualification.mjs" verify-pair \
+  "$production_repository" "$api_output/$candidate_commit.json" "$api_promote_sha256" \
+  "$ui_output/bootstrap.json" "$ui_bootstrap_sha256" "$ui_promote_sha256"
+```
+
 The recorder reserves the synthetic contract's notes for the run UUID and the SHA-256 of the reconciled Green publication. The create response must be HTTP 201. The same marker must survive in PostgreSQL and on both API readbacks. Blue must return the cancelled contract, its unchanged nonempty canonical product graph and the single completed notice attempt. The loopback receipt must match the attempt's local-format mobile and provider ID. After a worker polling interval the recorder checks the database, provider receipts, original runtime identities and durable Blue head again. Re-record older evidence missing these observations on the isolated target. Keep the original files intact.
 
-The output directory must be new. A successful native run emits a v2 promotion qualification and, when the baseline has a recorded protected bootstrap at generation one, a v2 bootstrap qualification. The recorder also discards the rollback acknowledgement and independently confirms the exact Blue head through the protected owner. Older runs without this observation require fresh qualification. Keep each decision with its original `.sha256`, `.artifact` and `.run` files. Transfer the files through the protected deployment handoff as root-owned mode-0400 files. The operator uses the separately handed-off decision pin. The local test witness and routing-store tests remain separate regression tests.
+The output directory must be new. A successful native run emits a v2 promotion qualification and, only for a UI run with a recorded protected bootstrap at generation one, a v2 bootstrap qualification. The recorder also discards the rollback acknowledgement and independently confirms the exact Blue head through the protected owner. Older runs without this observation require fresh qualification. Keep each decision with its original `.sha256`, `.artifact` and `.run` files. Transfer the files through the protected deployment handoff as root-owned mode-0400 files. The operator uses the separately handed-off decision pin. The local test witness and routing-store tests remain separate regression tests.
 
 ## Initial ingress adoption
 

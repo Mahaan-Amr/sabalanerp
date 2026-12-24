@@ -3,17 +3,33 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {assertProtectedLock} from './erp-protected-routing-owner.mjs';
-import {erpQaActor,erpQaCustomer,erpQaDatabase,erpQaPhone,observeQaErpRuntime,qaPrivateFile} from './erp-edge-qa-runtime.mjs';
+import {erpQaActor,erpQaCustomer,erpQaDatabase,erpQaPhone,observeQaErpRuntime,observeQaSeedPrefix,qaPrivateFile} from './erp-edge-qa-runtime.mjs';
 
-function seed(repository,envFile,fixtureFile,fixtureSha,passwordFile,system) {
-  assert.equal(process.argv.length,8);
+// Exact C-ordered name:checksum lines for the frozen 439-file predecessor.
+const prefixDigest = '6af61eefc035a0e625ddffb53a005ea581082bcf47650582539d55fe974bdd60';
+const prefixCheck = `
+  LOCK TABLE public._prisma_migrations IN SHARE MODE;
+  DO $$ BEGIN
+    IF (SELECT count(*)=439 AND count(DISTINCT migration_name)=439 AND count(checksum)=439
+      AND bool_and(finished_at IS NOT NULL AND rolled_back_at IS NULL)
+      AND encode(sha256(convert_to(string_agg(migration_name||':'||checksum,chr(10)
+        ORDER BY migration_name COLLATE "C"),'UTF8')),'hex')='${prefixDigest}'
+      FROM public._prisma_migrations) IS NOT TRUE
+    THEN RAISE EXCEPTION 'ERP_EDGE_QA_PREFIX_REQUIRED'; END IF;
+  END $$;`;
+
+function seed(prefix,repository,envFile,fixtureFile,fixtureSha,passwordFile,system) {
+  assert.equal(process.argv.length,prefix?9:8);
   assert.equal(repository,'/opt/sabalanerp');
   assert.match(system,/^[1-9][0-9]+$/);
   assert.match(fixtureSha,/^[a-f0-9]{64}$/);
   assertProtectedLock(repository);
-  const qa = observeQaErpRuntime(repository,envFile);
+  const qa = prefix ? observeQaSeedPrefix(repository,envFile) : observeQaErpRuntime(repository,envFile);
   assert.equal(qa.identity.systemIdentifier,system);
-  assert.equal(qa.backend.Config.Labels['io.sabalan.performance.source-commit'],qa.plan.applicationCommit);
+  if (!prefix) {
+    assert.notEqual(qa.plan.applicationCommit,'f0957f6366df809c5e1ef52571d3385f98a383c9','ERP_EDGE_QA_PREFIX_REQUIRED');
+    assert.equal(qa.backend.Config.Labels['io.sabalan.performance.source-commit'],qa.plan.applicationCommit);
+  }
   assert.equal(qa.identity.syntheticActor,null);
   assert.equal(qa.identity.syntheticCustomer,null);
   const dirs = [...fs.readFileSync(envFile,'utf8').matchAll(/^DEPLOYMENT_REPORT_DIR_HOST=(\/srv\/sabalanerp-qa\/[a-zA-Z0-9._/-]+)\r?$/gm)];
@@ -33,7 +49,10 @@ function seed(repository,envFile,fixtureFile,fixtureSha,passwordFile,system) {
   for (let i=0;i<products.size;i++) assert.ok(products.has('erp_road_fixture_product_'+i));
   const password = qaPrivateFile(passwordFile,undefined,4096).toString().trim();
   assert.ok(/^[A-Za-z0-9_-]{32,72}$/.test(password));
-  const hash = qa.docker(['exec','-i',qa.backend.Id,'node','-e',
+  const bcrypt = prefix ? ['run','--rm','-i','--network','none','--pull','never','--read-only',
+    '--cap-drop','ALL','--security-opt','no-new-privileges','--entrypoint','node',qa.backendImage]
+    : ['exec','-i',qa.backend.Id,'node'];
+  const hash = qa.docker([...bcrypt,'-e',
     "process.stdout.write(require('bcryptjs').hashSync(require('node:fs').readFileSync(0,'utf8'),12))"],password);
   assert.ok(/^\$2[aby]\$12\$[./A-Za-z0-9]{53}$/.test(hash));
   assertProtectedLock(repository);
@@ -42,6 +61,7 @@ function seed(repository,envFile,fixtureFile,fixtureSha,passwordFile,system) {
   qa.sql(`BEGIN;
     SET LOCAL search_path=pg_catalog,public;
     SET LOCAL lock_timeout='2s';
+    ${prefix ? prefixCheck : ''}
     LOCK TABLE users,departments,crm_customers,phone_numbers,project_addresses,products,
       sales_contracts,deployment_operations IN SHARE ROW EXCLUSIVE MODE;
     DO $$ BEGIN
@@ -74,12 +94,17 @@ function seed(repository,envFile,fixtureFile,fixtureSha,passwordFile,system) {
       FROM generate_series(0,${products.size-1}) AS i;
     COMMIT;`);
   assertProtectedLock(repository);
-  const after = observeQaErpRuntime(repository,envFile,{syntheticFixture:true});
+  const after = prefix ? observeQaSeedPrefix(repository,envFile,true)
+    : observeQaErpRuntime(repository,envFile,{syntheticFixture:true});
   assert.equal(after.postgres.Id,qa.postgres.Id);
-  assert.equal(after.backend.Id,qa.backend.Id);
+  if (prefix) assert.equal(after.backendImage,qa.backendImage);
+  else assert.equal(after.backend.Id,qa.backend.Id);
   assert.equal(after.identity.systemIdentifier,system);
   console.log('ERP_EDGE_SYNTHETIC_INPUTS_READY');
 }
 
-try { seed(...process.argv.slice(2)); }
+try {
+  const prefix = process.argv[2]==='--before-protected-migrations';
+  seed(prefix,...process.argv.slice(prefix?3:2));
+}
 catch { console.error('ERP_EDGE_SYNTHETIC_INPUTS_UNPROVEN'); process.exitCode=1; }

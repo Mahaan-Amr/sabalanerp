@@ -5,6 +5,11 @@ Keep the UI generation, original lock owner, all incident evidence and
 holds intact. A recovery in progress blocks quiescence. This assessment
 does not authorize an upload, shutdown, mount, reclamation or release.
 
+The separately authorized [administrative vault](isolated-ui-vault.md)
+uses a different namespace and both storage locks. Its authenticated
+streaming readback requires no local raw scratch. The full-file restore
+budget below describes the separate physical-volume alternative.
+
 ## What the backup account can prove
 
 * [The provisioner](../../deploy/scripts/provision-qa-backup-host.sh)

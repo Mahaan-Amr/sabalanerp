@@ -233,6 +233,8 @@ def checked_source(commit, decision):
             print('DEFERRED_PROTECTED_MAINTENANCE_REQUIRED', flush=True)
             raise ValueError('ERP_NATIVE_APPLICATION_MAINTENANCE_UNPROVEN')
     require(all(route[k] == decision['api'][k] for k in ('operationsTree', 'backendTree')))
+    if route.get('reason') == 'same-runtime-first-pair':
+        return 'same-runtime-first-pair'
     return route['route']
 
 
@@ -269,31 +271,36 @@ def verify_return(host, lock, expected, artifact, history):
         require(host.owner.read_state(host.authority_file(STATE, anchor_pin))[0] == anchor_pin)
 
 
-def monitor_promotion(host, lock, plan, qualification, artifact, decision, stage, current):
+def monitor_promotion(host, lock, plan, qualification, artifact, decision, stage, current, receipt):
     """Observe only a fresh promotion. Never turn a later read-only check into a switch."""
     promoted = current[1]
-    try:
-        pin = arm(host, lock, promoted)
-        for sample in range(1, 4):
+    require(receipt in (None, promoted))
+    pin = None
+    for sample in range(4):
+        if sample:
             time.sleep(10)
-            lock.check()
-            require(heads(host, plan, artifact['browserId']) == current)
-            require(publish(lock, 'observe', qualification, plan, promoted) == promoted)
+        lock.check()
+        require(heads(host, plan, artifact['browserId']) == current)
+        # Reconcile a lost acknowledgement immediately, without replaying
+        # promotion. A failed protected observation follows the same return
+        # path as a later unhealthy sample. Local exceptions stop the owner.
+        if sample or receipt is None:
+            result = publish(lock, 'observe', qualification, plan, promoted)
+            if result is None:
+                lock.check()
+                host.check_recovery_state(STATE, ROOT / 'reports/deploy')
+                require(heads(host, plan, artifact['browserId']) == current)
+                verify_return(host, lock, promoted, artifact, current)
+                checked_source(plan['operations'], decision)
+                route(host, lock, 'return', promoted, plan, qualification, artifact, decision, stage)
+                raise ValueError('ERP_RELEASE_HEALTH_RETURNED')
+            require(result == promoted)
+        if sample:
             require(arm(host, lock, promoted, verify_only=True) == pin)
             print('HEALTH_VERIFIED', sample, promoted, flush=True)
-        return pin
-    except Exception:
-        # A failed observation is never authority to switch. Prove the same
-        # reviewed source, recovery state and return anchor as a manual return.
-        print('HEALTH_UNPROVEN', promoted, flush=True)
-        lock.check()
-        host.check_recovery_state(STATE, ROOT / 'reports/deploy')
-        require(heads(host, plan, artifact['browserId']) == current)
-        verify_return(host, lock, promoted, artifact, current)
-        checked_source(plan['operations'], decision)
-        route(host, lock, 'return', promoted, plan, qualification, artifact, decision, stage)
-        # Even a successfully returned release must report failure.
-        raise
+        else:
+            pin = arm(host, lock, promoted)
+    return pin
 
 
 def route(host, lock, action, expected, plan, qualification, artifact, decision, stage):
@@ -325,16 +332,17 @@ def route(host, lock, action, expected, plan, qualification, artifact, decision,
         require(len(current) > len(history))
         # Never replay a switch after response loss. Confirm its exact successor
         # through the protected owner, including a possible automatic return.
-        if result is None:
+        if result is None and not (operation == 'promote' and len(current) == 2):
             confirmation = next_action('observe', current, plan['head'], current[-1])
             before = current[1] if confirmation == 'observe-rollback' else current[-1]
             result = publish(lock, confirmation, qualification, plan, before)
     else:
         require(current == history)
-    require(result == current[-1])
     if operation == 'promote' and len(current) == 2:
-        pin = monitor_promotion(host, lock, plan, qualification, artifact, decision, stage, current)
+        pin = monitor_promotion(host, lock, plan, qualification, artifact, decision, stage, current, result)
+        result = current[-1]
     else:
+        require(result == current[-1])
         pin = arm(host, lock, result, verify_only=action == 'observe')
     state = 'RETURNED' if len(current) == 3 else 'PROMOTED'
     print(state, result, 'worker', pin['fleet']['backend']['container'], 'held', 3, flush=True)
@@ -355,8 +363,13 @@ def supervise(action, digest, expected):
         os.close(fd)
     lock = InheritedHost()
     request = reviewed(host, BASE / ('release-' + digest + '.json'), digest)
-    require(set(request) == {'format', 'refresh', 'maintenancePlanFile', 'heldSha256'}
-            and request['format'] == 'sabalan-erp-release/v1')
+    fields = {'format', 'refresh', 'maintenancePlanFile', 'heldSha256'}
+    if request['format'] == 'sabalan-erp-release/v2':
+        require(set(request) == fields | {'automaticReturn'}
+                and request['automaticReturn'] == 'protected-observe-3x10s/v1')
+    else:
+        require(action != 'release' and set(request) == fields
+                and request['format'] == 'sabalan-erp-release/v1')
     review = request['refresh']
     plan = reviewed(host, BASE / ('refresh-' + review + '.json'), review)
     commit = plan['operations']
@@ -364,7 +377,7 @@ def supervise(action, digest, expected):
     stage = BASE / commit / 'deploy/scripts'
     require(host.private_observer_tree(BASE / commit) == plan['treeSha256'])
     for name in ('same-release-host.py', 'native_postgres.py', 'native_postgres_transport.py', 'erp_native_release.py',
-                 'erp-native-recovery.mjs', 'erp-blue-green-preview.mjs', 'erp-protected-routing-owner.mjs',
+                 'erp-native-recovery.mjs', 'erp-blue-green-candidate.mjs', 'erp-blue-green-preview.mjs', 'erp-protected-routing-owner.mjs',
                  'erp-edge-refresh.mjs', 'erp_preview_capacity.py', 'erp-frontend-observation.cjs',
                  'erp-api-carrier.mjs', 'erp-preview-carriers.mjs'):
         require(host.file_digest(stage / name) == host.file_digest(HERE / name))
@@ -396,10 +409,11 @@ def supervise(action, digest, expected):
         require(prior['release']['heldBuyerSms'] == dict(count=3, sha256=request['heldSha256']))
         policy = host.edge_policy()
         if host.rotating(policy):
-            require(source_route == 'paired-ui-qualification')
+            require(source_route in ('paired-ui-qualification', 'same-runtime-first-pair'))
             successor_policy(policy, plan, policy['mounted'], active_commits(host, policy, prior))
         else:
-            require(policy['format'] == 'sabalan-erp-edge-recovery/v1' and source_route == 'versioned-api-qualification')
+            require(policy['format'] == 'sabalan-erp-edge-recovery/v1' and
+                    source_route in ('versioned-api-qualification', 'same-runtime-first-pair'))
         archive.mkdir(mode=0o700, exist_ok=True)
         host.trusted(archive, True)
         host.sync(BASE)
@@ -427,7 +441,7 @@ def supervise(action, digest, expected):
     require(mount['Source'] == str(BASE / mounted / 'deploy/scripts') and mount['RW'] is False)
     followup = host.rotating(original)
     if followup:
-        require(source_route == 'paired-ui-qualification')
+        require(source_route in ('paired-ui-qualification', 'same-runtime-first-pair'))
         stage = BASE / original['observer'] / 'deploy/scripts'
         require(host.private_observer_tree(stage.parents[1]) == plan['treeSha256'])
     policy = successor_policy(original, plan, mounted, active_commits(host, original, prior))

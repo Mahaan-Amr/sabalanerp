@@ -15,15 +15,15 @@ Keep vault-review/freeze.json at
 e82ee8981299f56638d39758dc6c82b97cc83b97100ff9b3c9af09880b8efdec and
 the original held_ui_freeze.py. Bind freeze to the separately supplied
 exact pin of vault-review/freeze-2.json. Require previousFreeze to match
-the first review. Bind freezeOperatorSha256 to held_ui_refreeze_transport.py at
-4dad85d9984669992feb7df3a911eaf082456bfce361d864b29460718c7733f8.
-Use the renewal contract from a2f23d35. Preserve both grants, original
+the first review. Bind freezeOperatorSha256 to held_ui_refreeze_final.py at
+980dbc419556ab4ee80ec27cf50934f68ba950ca732afec2348dd44c1108e4a8.
+Use the renewal contract from cd4a9c94. Preserve both grants, original
 and renewed launch evidence and operator files.
 
 The archived UI requires the original closure-review and closure-once
 trees on the QA root outside its detached image. Preserve the exact
 successful_ui_closure.py at
-10ebeeb7bade52ecc8a67bc07c60ad6e36c9021ecbe51828d52ccf91c94b2ab7.
+16617e9ace7154b6c5befab9f44ee92085c171b025bf3802ebb396fcc801299d.
 Its four authorizations and corresponding receipts must match in order.
 Require no hold, normal keeper exit, the original successful launcher
 exit and the complete unmount history. Bind exact copies of closure.json,
@@ -32,6 +32,14 @@ detach-recoveryPoints.json (as recoveryPoints.json) in the API review
 directory. The independent shutdown review must cross-check the actual
 raw image digest and all receipt pins before archive and readback.
 The earlier V1-only API operator cannot admit this generation.
+
+The sole issued renewal is freeze-2.json with exact SHA-256
+bb26cec71bc816990c01078b900262de3c55d1c9d0bc77ffe98139b87dc7e11f.
+Its previousFreeze points directly to the original freeze.json. Neither
+unexecuted draft is accepted. The final verifier checks separate fresh
+synthetic business login files against their respective private reviews.
+Preserve those private files in their original custody. Do not copy
+credentials into the shutdown or API evidence.
 
 ### Protected checkpoint transport
 
@@ -63,7 +71,7 @@ Use the reviewed Git blobs with LF bytes. Verify the entire checkout and toolcha
 
 | Purpose | SHA-256 |
 |---|---|
-| Linux entry `held_api_successor.py` | `bd6bb6fdd1feaeb7787ce3b4e46cf0493dea2f1a20b2c060bc53da013f046b09` |
+| Linux entry `held_api_successor.py` | `39d92892c1b62042bd07e5dce77de4a633563044c481a5e06f18a1d926ca8363` |
 | Offline verifier `held-api-evidence.mjs` | `79e319252572811089119e82c3c1203c5b9e81c6c515ce062c41ae202ac1d1d0` |
 | Windows observer `held-api-physical.ps1` | `e222ab43b9d9dbb73fa19b6e9c53555326f1f019bc00889d144b281b0c8697ef` |
 | Existing API allocator | `4275859e7b392460f10b56c76a72faa4245594117f1d11958b4b15bef7ab443b` |

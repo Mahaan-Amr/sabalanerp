@@ -139,7 +139,8 @@ START = '481e4dfdd2e8772b8079c7f0ace331286a556fb7ca542cfa1bc4de773eec2857'
 DAEMON = '006cb4fc4ee8e4fe86ce36f9f5861847db8780769bbff5bccd6af5230dd010b1'
 ENGINE = '7cadb6b8-bed9-4603-9856-17fed9f6b1dc'
 OPERATOR = '4c01274898529dc205b9e7e02116ba7bf6fda3ee9cd27cb8a6f031c513e8ac88'
-REFREEZER = '4dad85d9984669992feb7df3a911eaf082456bfce361d864b29460718c7733f8'
+REFREEZER = '980dbc419556ab4ee80ec27cf50934f68ba950ca732afec2348dd44c1108e4a8'
+ISSUED_FREEZE = 'bb26cec71bc816990c01078b900262de3c55d1c9d0bc77ffe98139b87dc7e11f'
 PRIOR_FREEZE = 'e82ee8981299f56638d39758dc6c82b97cc83b97100ff9b3c9af09880b8efdec'
 FREEZER = '5ecf8d7dfd12d55c06e5a7d3ecf50ca83a2a5e5787564e69fc263d24d27aac29'
 
@@ -168,10 +169,11 @@ def transport_rows(freeze, lines):
 
 def renewed(t, pin):
     first = t['obj'](VAULT/'freeze.json', PRIOR_FREEZE)
-    next_row = t['obj'](VAULT/'freeze-2.json', digest(pin))
+    require(digest(pin) == ISSUED_FREEZE)
+    next_row = t['obj'](VAULT/'freeze-2.json', ISSUED_FREEZE)
     require(first['operatorSha256'] == FREEZER and next_row['operatorSha256'] == REFREEZER)
     raw(S/'held_ui_freeze.py', FREEZER)
-    raw(S/'held_ui_refreeze_transport.py', REFREEZER)
+    raw(S/'held_ui_refreeze_final.py', REFREEZER)
     for row in (first, next_row):
         require(row['format']=='held-ui-empty-engine-freeze/v1' and row['independentReview'] is True
                 and row['seedAuthorized'] is False and row['generation']==GEN and row['engineId']==ENGINE
@@ -215,7 +217,7 @@ def validate_closure(root, shutdown, original, freeze_pin, freeze):
     require(graph['rows']==stopped['rows'] and stopped['engineExit']==receipt['engineExit']
             and stopped['postgresStopSha256']==receipt['postgresStopSha256'])
     review = root/'closure-review'
-    operator = '10ebeeb7bade52ecc8a67bc07c60ad6e36c9021ecbe51828d52ccf91c94b2ab7'
+    operator = '16617e9ace7154b6c5befab9f44ee92085c171b025bf3802ebb396fcc801299d'
     raw(review/'successful_ui_closure.py',operator)
     keeper = read(folder/'ready.json',receipt['keeper'])
     require(keeper['launcher']==144156 and keeper['custody']==CUSTODY and keeper['mount']=='mnt:[4026532939]'

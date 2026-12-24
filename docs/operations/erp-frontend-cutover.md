@@ -6,9 +6,22 @@ Begin with a completed ERP-only protected release. Keep its exact backend and Po
 
 ## Native qualification
 
+For native PostgreSQL with an active standalone recovery listener use the
+[supervised native operator](native-erp-operator.md). The disabled-listener
+condition below applies to the container PostgreSQL qualification path.
+
 The [standalone recovery listener](same-release-runtime.md) covers only the direct four-service fleet. Under the deployment lock, private staging and adoption require an empty runtime peer directory except for its tracked ignore file and an inactive, disabled production socket if installed. If the listener is in use, keep the direct fleet in place. A separately authorized change to recovery coverage is required before proceeding. Never delete the endpoint or pins. A stale ACTIVE claim or a recovery hold requires protected incident review before qualification.
 
 Prepare the QA-only native project described in the protected rehearsal host runbook. Use an ERP-only baseline and the isolated synthetic database `sabalanerp_qa_road_legacy`. Seed the `road-native` QA actor and its synthetic department, customer, project and products. Keep the fixture contract JSON, its SHA-256, the QA actor password and the qualified artifact manifest in root-owned mode-0400 files under `/srv/sabalanerp-qa`. Use the fixture's test phone number and disabled outbound services from the QA target plan.
+
+In a new synthetic generation only, after migrations and direct service readiness,
+use the reviewed operator's `erp-edge-qa-seed.mjs` with the QA selector environment
+and exclusive deployment lock on FD9. Supply the repository, environment file,
+contract fixture file, its SHA-256, the new private password file and the independently
+observed synthetic PostgreSQL system identifier in that order. Use a fresh 32–72
+character base64url password. The seed requires empty fixture and deployment tables.
+Any previous actor, customer or operation blocks insertion. Preserve a stopped or
+interrupted generation intact. Never use a production copy for the synthetic witness.
 
 For the first native edge adoption, create a root-owned mode-0400 QA intent with format `sabalan-erp-qa-edge-bootstrap/v1`. Record the QA repository path as `repository`, the target's plan pin as `qaPlanSha256`, the exact baseline as `servingCommit`, the three installed identities as `backendImage`, `blueImage` and `edgeImage`, and the QA ingress settings as `edgeAddress`, `nginxAddress` and `ingressSubnet`. The rehearsal uses the Blue image for the edge. Supply the intent and its SHA-256 to `--adopt-erp-edge` with the exact Blue maintenance image plan and the existing QA selector. The protected controller verifies the isolated target, the running services and its usual adoption gates. The intent works only on the QA target.
 

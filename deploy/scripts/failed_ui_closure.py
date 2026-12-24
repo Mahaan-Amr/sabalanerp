@@ -251,6 +251,13 @@ PUBLICATIONS = (
     '3f7cfbd14a1b3d2001d84d4dcfa09737744d07fb97dd5d3158599a1eb404231e')
 RETURN = '34fe2237efa581cfe5fca87cd97846a7fad56671c43e951a41a96887dc7223f4'
 INDEX = '2a6674ac0fc4223c017b4a12df2cef96c8090ed7a6e7d1b0dee58bdc06e6142a'
+LIVE_RECORDS = '910c167d555d9c31229792383cb20377ed3cb64fa89515e307b69eaa0e689e04'
+# apiRoutingIdentity(browser, apiRoutingSnapshot(browser).api) in a4a703b8,
+# indexed by the exact three PUBLICATIONS above. Never substitute UI identity.
+API_IDENTITIES = (
+    'ecb73f1fa0088de2d2e8b24104d96fe719494252a3e43eb45bc16c0cc789e18d',
+    '57a05082001aa881a0bdea8b005f246359542260c92a014015fdde61f6b8f9f1',
+    '4bb7257cce531de5a1f039d4cf89dfd874109965692cb0436057a2636f60a09a')
 UNTIL = '2026-12-25T18:49:20.785Z'
 EDGE_STATE = Path('/opt/sabalanerp/.deploy-state/erp-blue-green')
 
@@ -279,6 +286,15 @@ def incident(c):
             and index['receipt']==RETURN and index['head']==PUBLICATIONS[2] and index['retainedUntil']==UNTIL
             and index['qualification'] is index['releaseAdmission'] is False
             and index['publications']=={f'published-{i:08}.json':pin for i,pin in enumerate(PUBLICATIONS,1)})
+    observed = read(IN/'ui-9a9b-live-records-1798139144764.json',LIVE_RECORDS)
+    require(c['liveRecords']==LIVE_RECORDS and observed['index']==INDEX and observed['generation']==GEN
+            and observed['engine']==ENGINE and observed['head']==PUBLICATIONS[2] and observed['supportUntil']==UNTIL
+            and observed['apiIdentities']==list(API_IDENTITIES) and observed['originalJournals']==index['journals']
+            and observed['releaseAdmission'] is observed['shutdownAuthorized'] is observed['apiAdmission'] is observed['qualified'] is False
+            and observed['ledgerSha256']==c['ledgerSha256'] and observed['operationsSha256']==c['operationsSha256'])
+    for name,ref in observed['inputs'].items():
+        require(name==ref['name'] and re.fullmatch('[a-zA-Z0-9][a-zA-Z0-9_.-]+',name)
+                and len(raw(IN/name,ref['sha256'],16*1024**2))==ref['bytes'])
     raw(IN/'record-ui-two-intent.json',index['intent'],32*1024**2)
     raw(IN/'record-ui-two-failure.json',index['failure'],32*1024**2)
     raw(IN/'record-ui-two-return.json',RETURN,32*1024**2)
@@ -360,6 +376,8 @@ def live_history(c):
     require(clock_verified(catalog,c))
     require(catalog['generation']==GEN and catalog['independentReview'] is True and catalog['head']==PUBLICATIONS[2])
     require(set(catalog['journals'])=={'ui','api','socket'})
+    observed = read(IN/'ui-9a9b-live-records-1798139144764.json',LIVE_RECORDS)
+    require(catalog['journals']==observed['journals'])
     index = read(IN/'ui-9a9b-rollback-index.json',INDEX)
     require(catalog['index']==INDEX and catalog['originalJournals']==index['journals'])
     yes(catalog,'originalBytesVerified','noHistoryRemoved')
@@ -385,7 +403,19 @@ def live_history(c):
                     and end['intentSha256']==sha(a) and end['outcome'] in ('UPSTREAM_ENDED','NOT_FORWARDED'))
             require(millis(intent['startedAt'])<=millis(end['completedAt'])<=c['observedAt'])
             n = intent['generation']
-            require(type(n) is int and 1<=n<=3 and digest(intent['registryIdentity'])==docs[n-1]['registryIdentity'])
+            require(type(n) is int and 1<=n<=3)
+            doc = docs[n-1]
+            registry = doc['registry']
+            build, = [b for b in registry['builds'] if b['id']==intent['buildId']]
+            require(build['application']=='erp')
+            if k=='ui':
+                require(digest(intent['registryIdentity'])==doc['registryIdentity'])
+                route = build
+            else:
+                require(k in ('api','socket') and digest(intent['registryIdentity'])==API_IDENTITIES[n-1])
+                route, = [b for b in registry['apiBindings'] if b['buildId']==intent['buildId']]
+                require(route['browserManifestSha256']==build['manifestSha256'])
+            require(all(intent[field]==route[field] for field in ('slotId','image','manifestSha256')))
             digest(intent['manifestSha256'])
             require(all(re.fullmatch('[a-z][a-z0-9_-]{7,95}',intent[x]) for x in ('buildId','slotId')))
             require(re.fullmatch('sha256:[0-9a-f]{64}',intent['image']) and intent['method'] in
@@ -524,7 +554,8 @@ TRANSPORT_TREE = {
     161459:(2902035,161458,'ssh.exe'),
 }
 RELAYS = {156742,161454}
-ANCESTORS = {156740,161452}
+ANCESTOR_BIRTH = {156740:2882859,161452:2902029}
+ANCESTORS = set(ANCESTOR_BIRTH)
 
 
 def topology(g):
@@ -538,8 +569,9 @@ def topology(g):
             require(spec['exe']=='/init')
     for pid in ANCESTORS:
         spec = g['ancestors'][str(pid)]
-        require(re.fullmatch('[1-9][0-9]*',str(spec['birth'])) and type(spec['uid']) is int
-                and type(spec['mount']) is type(spec['net']) is int and spec['exe'].startswith('/'))
+        require(str(spec['birth'])==str(ANCESTOR_BIRTH[pid]) and type(spec['uid']) is int
+                and spec['mount']==4026532848 and spec['net']==4026531833
+                and spec['exe']=='/init' and spec['comm']=='SessionLeader')
         digest(spec['command'])
 
 
@@ -553,6 +585,7 @@ def process_tree(g, clients, handles):
         require(not select.select([handles[pid]],[],[],0)[0])
         fields = (p/'stat').read_text().rsplit(')',1)[1].split()
         if pid in parents:
+            require(fields[1]=='2')
             r = g['ancestors'][str(pid)]
             mount,net,uid = r['mount'],r['net'],r['uid']
         else:

@@ -19,7 +19,7 @@ VAULT = S/'vault-review'
 CUSTODY = '1e85b0d9c10b3bee2a5d70e9c94b23cd89fc1529ce4ac6bc68b8423cc08e3881'
 TRANSFER = 'bc7dfbd11c0d2cc97147ca7f159b6907331ccca1d8e681c0de1babd5025ebb46'
 CODEC = 'b6f6cf24713a14b8da60647788495a9efc28c5945c636fc89e1a291b9238d71a'
-ARCHIVER = '7a0107cb453ca41fe5a96087bd20f014fe74df0a8687c6c4635bf3cffe3e2390'
+ARCHIVER = '3b6349c2df18fb69d2b1402c9f7bc654074ab2fb112eba9b095387758d288543'
 GREEN = '7a8806c6a1e0cca6137e7e06a590d354b7e0ab545aac8066142506c6953ae9f9'
 GIB = 1024**3
 
@@ -207,7 +207,7 @@ def validate_closure(root, shutdown, original, freeze_pin, freeze):
     require(graph['rows']==stopped['rows'] and stopped['engineExit']==receipt['engineExit']
             and stopped['postgresStopSha256']==receipt['postgresStopSha256'])
     review = root/'failed-closure-review'
-    operator = '23a35bbb754ff2ae45bd72b9c209a879a00b8fa22e260f029a2110a9faa3d7ea'
+    operator = '3127a5706309a7fc52bb6f9e5f326254853d5804a088a99e023968add4ab70d2'
     raw(review/'failed_ui_closure.py',operator)
     keeper = read(folder/'ready.json',receipt['keeper'])
     require(keeper['launcher']==144156 and keeper['custody']==CUSTODY and keeper['mount']=='mnt:[4026532939]'

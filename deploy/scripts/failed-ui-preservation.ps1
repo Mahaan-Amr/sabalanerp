@@ -206,9 +206,17 @@ function External($m,[byte[]]$recovered) {
             '3f7cfbd14a1b3d2001d84d4dcfa09737744d07fb97dd5d3158599a1eb404231e')
         $returned='34fe2237efa581cfe5fca87cd97846a7fad56671c43e951a41a96887dc7223f4'
         Require ($pins['ui-9a9b-rollback-index.json'] -ceq '2a6674ac0fc4223c017b4a12df2cef96c8090ed7a6e7d1b0dee58bdc06e6142a')
+        $liveName='ui-9a9b-live-records-1798139144764.json'
+        Require ($pins[$liveName] -ceq '910c167d555d9c31229792383cb20377ed3cb64fa89515e307b69eaa0e689e04')
+        $observed=Decode $files[$liveName]
+        foreach ($name in $observed.inputs.Keys) {
+            Require ($pins[$name] -ceq $observed.inputs[$name].sha256 -and $files[$name].Length -eq $observed.inputs[$name].bytes)
+        }
         $original=Decode $files['ui-9a9b-rollback-index.json']
         Require ($pins['record-ui-two-failure.json'] -ceq $original.failure -and $pins['record-ui-two-intent.json'] -ceq $original.intent)
         $closure=Decode $files['closure.json']
+        Require ($closure.liveRecords -ceq $pins[$liveName] -and $closure.operationsSha256 -ceq $observed.operationsSha256 -and
+            $closure.ledgerSha256 -ceq $observed.ledgerSha256)
         $detach=Decode $files['detachment.json']
         $pg=Decode $files['postgresStop.json']
         Require ($closure.format -ceq 'failed-ui-closure/v1' -and $stop.engineId -ceq '7cadb6b8-bed9-4603-9856-17fed9f6b1dc' -and

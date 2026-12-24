@@ -40,6 +40,16 @@ directory. Keep provenance and original paths in the independent inventory.
   Use its intent, failure and receipt pins on record-ui-two-intent.json,
   record-ui-two-failure.json and record-ui-two-return.json. Include each
   published-00000001.json through published-00000003.json exactly as indexed.
+* ui-9a9b-live-records-1798139144764.json is pinned by liveRecords
+  in closure.json to 910c167d555d9c31229792383cb20377ed3cb64fa89515e307b69eaa0e689e04.
+  Include all 13 exact inputs by their recorded names both in the failed
+  review and in the vault inventory. This historical observation grants
+  no shutdown authority. The new journal report must reproduce its journals
+  map exactly. For UI the registryIdentity is the publication's own digest
+  field. For API and socket it is the independently computed API identity
+  for that exact publication, using api-release-routing.mjs at a4a703b8.
+  Match each build to its own UI entry or API binding and require matching
+  slot, image and manifest. Retain the single observed edit session.
 * green-manifest.json must match the original e18dd457 artifact. Include
   the actual UI failure-plan.json and its independent pin. Do not copy
   a credential to a report. Keep private plans inside protected custody.
@@ -95,7 +105,9 @@ Read the exact executable paths for ssh and sshfs from their live records.
 
 Also supply ancestors keyed by 156740 and 161452 as strings, with actual
 birth, comm, exe, command, integer uid, mount and net namespace numbers.
-No invented identities. Each live tree has its own pidfds including its
+Both must be SessionLeader with PPID 2 and exe /init, mount 4026532848,
+net 4026531833. Require birth 2882859 for 156740 and 2902029 for 161452.
+Use their actual UID and raw command digests. Each live tree has its own pidfds including its
 outer parent. The two outer parents are observation-only. The check
 requires exactly the listed children across every thread of the eight
 clients, repeats before each unmount and waits for natural disappearance

@@ -89,10 +89,12 @@ def rollback_image(release, identity):
 
 
 def check_direct(expected_arm):
+    from erp_native_checkpoint import check_serving_catalog
     host = InheritedHost()
     recovery, pin, directory, pid = direct_owner()
     require(re.fullmatch('[a-f0-9]{64}', expected_arm) and recovery.pin_digest(pin) == expected_arm)
     identity = pg.verify()
+    check_serving_catalog(identity)
     graph = transport.render_graph(ROOT / 'deploy/.env.prod', identity, ROOT)
     digest = transport.verify_control_graph(pin['release']['operation'], graph, pin['fleet']['backend']['container'])
     transport.verify_runtime_login(identity, graph)

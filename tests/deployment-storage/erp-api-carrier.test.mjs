@@ -1,13 +1,26 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {erpApiCarrierPlan} from '../../deploy/scripts/erp-api-carrier.mjs';
+import {assertDispatchActivation,erpApiCarrierPlan} from '../../deploy/scripts/erp-api-carrier.mjs';
 
 const sha = data => createHash('sha256').update(data).digest('hex');
 const buildId = 'erp_green_v2';
 const image = 'sha256:'+'5'.repeat(64), commit='1'.repeat(40);
 const workerSha256 = 'f'.repeat(64), edgeAddress='172.18.0.4';
 const inputs = {image,commit,buildId,workerSha256,edgeAddress};
+test('paired carriers must match the existing dispatch activation without granting control',()=>{
+  const row={Mounts:[],Config:{Env:[
+    'DISPATCH_DELIVERY_RECEIPTS_EFFECTIVE_AT=2026-01-01T04:30:00+03:30',
+    'SMS_IR_DISPATCH_DELIVERY_RECEIPT_TEMPLATE_ID=269419',
+    'SMS_IR_ENVIRONMENT=production','SMS_IR_API_KEY=fixture','JWT_SECRET=fixture',
+  ]}};
+  const effective='2026-01-01T01:00:00.000Z';
+  assertDispatchActivation(row,effective);
+  assert.throws(()=>assertDispatchActivation(row,undefined),/ACTIVATION_UNPROVEN/);
+  assert.throws(()=>assertDispatchActivation(row,'2026-01-01T01:00:01.000Z'),/ACTIVATION_UNPROVEN/);
+  row.Config.Env.push('SABALAN_DIRECT_TARGET='+commit);
+  assert.throws(()=>assertDispatchActivation(row,effective),/MAINTENANCE_CONTEXT/);
+});
 test('candidate endpoint and host grant are bound to an immutable API image and browser',()=>{
   const plan=erpApiCarrierPlan(inputs);
   assert.equal(plan.service,'backend-api-'+sha(buildId).slice(0,48));

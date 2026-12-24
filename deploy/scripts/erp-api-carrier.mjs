@@ -53,6 +53,19 @@ export function assertServingContext(row) {
     'ERP_API_MAINTENANCE_CONTEXT');
 }
 
+// Observe the activation already committed by Maintenance. Never initialize
+// a missing cutoff from application configuration during a traffic switch.
+export function assertDispatchActivation(row,effectiveAt) {
+  assertServingContext(row);
+  const env=envOf(row);
+  const cutoff=env.DISPATCH_DELIVERY_RECEIPTS_EFFECTIVE_AT;
+  assert.ok(typeof effectiveAt==='string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+03:30$/.test(cutoff)
+    && Number.isFinite(Date.parse(cutoff)) && new Date(cutoff).toISOString()===effectiveAt
+    && env.SMS_IR_DISPATCH_DELIVERY_RECEIPT_TEMPLATE_ID==='269419'
+    && env.SMS_IR_ENVIRONMENT==='production' && env.SMS_IR_API_KEY && env.JWT_SECRET,
+    'ERP_DISPATCH_ACTIVATION_UNPROVEN');
+}
+
 function volumeFor(row,writable=true) {
   const matches=row.Mounts.filter(m=>m.Destination===coordination);
   assert.ok(matches.length===1 && matches[0].Type==='volume' && matches[0].RW===writable

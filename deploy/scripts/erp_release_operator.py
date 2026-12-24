@@ -398,7 +398,8 @@ def supervise(action, digest, expected):
                  'erp-native-recovery.mjs', 'erp-blue-green-candidate.mjs', 'erp-blue-green-preview.mjs', 'erp-protected-routing-owner.mjs',
                  'browser-release-proxy.mjs', 'common-release-edge.mjs', 'socket-release-proxy.mjs',
                  'erp-edge-retirement-channel.mjs', 'erp-edge-native-qualification.mjs',
-                 'erp-edge-refresh.mjs', 'erp-frontend-slots.mjs', 'erp_preview_capacity.py', 'erp-frontend-observation.cjs',
+                 'erp-edge-refresh.mjs', 'erp-frontend-slots.mjs', 'erp_native_checkpoint.py',
+                 'erp_preview_capacity.py', 'erp-frontend-observation.cjs',
                  'erp-api-carrier.mjs', 'erp-preview-carriers.mjs'):
         require(host.file_digest(stage / name) == host.file_digest(HERE / name))
     qualification = EDGE / 'qualifications' / (commit + '.json')

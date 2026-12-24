@@ -5,29 +5,42 @@ change a host, replay a controller invocation or switch public traffic.
 
 ## Shared release baseline
 
-The owner selected the local integration commit `9d4fc865c7b1d24c193b5a476c90d675fa128596`
-(tree `a04ef90bc1e1844ee3eedd839a5fefca80a3aa9a`). It joins `b1ad5204` and `30813b47`.
-The Blue-Green integration branch includes this commit. Keep its extra deployment code
-out of the shared application candidate until separately reviewed. The shared release
+The frozen application is `f0957f6366df809c5e1ef52571d3385f98a383c9` on origin/main,
+tree `b6ee333a26c34226d0e6026adea0c89cb992363a`. Its parent `9d4fc865` combines
+`b1ad5204` and `30813b47`. The final three backend changes supply the attendance
+migration, authority and catalog checks. The independent edge branch includes the
+frozen commit. It must not replace the exact application checkout. The shared release
 owner controls main and both hosts through explicit handoff.
 
-The candidate includes the attendance reader proxy and one Prisma migration relative
-to the earlier 555-entry catalog. `20261223080000_attendance_reader_diagnostics` adds
-three nullable observations to attendance terminals. Reconcile the actual predecessor
-by migration name and checksum. The expected terminal ledger has 556 completed entries,
-zero pending or unfinished entries and a verified catalog receipt. Apply the change
-only through protected Maintenance. Neither an exact directory count nor successful
-source integration establishes the live database state.
+The private controller comparison uses committed source `878d819a`. Its direct guard
+pins the frozen commit, tree, parent, migration trees and exact reader SQL. Its
+predecessor check requires 555 completed entries and only
+`20261223080000_attendance_reader_diagnostics` pending against the candidate. Keep
+that boundary intact. Only the direct Maintenance owner can issue the dedicated
+reader grant after the fresh checkpoint and independent readback. The edge must
+never invoke this command, inherit the grant or replay a prior approval.
 
-The earlier `8754990a` candidate and `2e349999` guard cover the former zero-delta scope.
-The direct control mode in `9d4fc865` still enforces 555 entries and forbids DDL. It cannot
-apply this migration. The separate attendance bridge at `f0957f63` introduces a dedicated
-reader command. It is a dependency to reconcile with the release owner before freezing
-the actual source and operator, not an approved runtime. Require a reviewed target,
-exact migration bytes, original lease, fresh checkpoint and independent readback,
-operation-bound grant, verified cumulative receipt and immutable return path. Never
-reuse the seven-migration accounting grant. Keep direct control selectors, grant
-digests and the read-only grant mount out of serving processes.
+## Evidence after direct Maintenance
+
+* Require the completed operation, target and actual application image identities,
+  the full gate report, observer rearming, archived journals and original independent
+  recovery proof. A failed or returned operation cannot establish this baseline.
+* The edge requires 556 distinct completed, non-rolled-back entries. The expected
+  digest is SHA-256 of the UTF-8 migration names and lowercase SQL checksums joined
+  as `name:checksum` lines sorted by name in C order, with LF separators and no final
+  LF. The pin in `erp_native_checkpoint.py` comes from the frozen Git blobs. A later
+  migration requires fresh compatibility review.
+* Verify the reader receipt against the completed issuing operation and current
+  database identity. Require all three diagnostic columns and runtime permissions.
+  Preserve the cumulative catalog verification from the direct controller. The
+  read-only edge checks do not replace its full logical catalog gates.
+* Require the original dispatch activation row, the same effective instant on the
+  standalone worker and every API carrier, and the reviewed production template.
+  The edge only observes activation. A missing row, future cutoff or changed
+  configuration blocks publication. Keep the three held SMS excluded.
+* Confirm personnel monitoring cycles, authenticated socket recovery, attendance
+  reader health and delivery ownership after the shared release. Verify dispatch
+  activation evidence on any return through the direct procedure.
 
 ## Controller boundaries
 
@@ -69,8 +82,8 @@ Unknown work stays held. Follow the shared release's realtime recovery procedure
    the actual serving commit, images, migration ledger, ARMED observer, no active lease
    or blocking recovery state, ordinary worker cycles and authorized socket catch-up.
    A return to the predecessor requires a new baseline review.
-2. Remeasure both hosts and the transfer budget. The private handoff recorded insufficient
-   production capacity even before build allocation and no eligible removals. Preserve
+2. The owner reported build space released for the shared update. Remeasure both
+   hosts and the transfer budget for the separate edge operation. Preserve
    both verified recovery points, independent copies, rollback images and retained clients.
    Preserve the three SMS holds and archived 256 UNKNOWN socket outcomes. The 296 matched
    journal pairs do not settle them. Recheck the underlying evidence for each operation.

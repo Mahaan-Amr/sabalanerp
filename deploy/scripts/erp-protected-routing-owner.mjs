@@ -5,6 +5,7 @@ import {execFileSync, spawn, spawnSync} from 'node:child_process';
 import {createHash, randomBytes} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import {BrowserRoutingPublicationLock, BrowserRoutingStore} from './browser-routing-store.mjs';
+import {assertDispatchActivation} from './erp-api-carrier.mjs';
 import {inspectBlueGreenCandidate,inspectVersionedCandidate,inspectPairedUiCandidate} from './erp-blue-green-candidate.mjs';
 import {readPinnedContent, validateInstalledApplicationGraph} from './prebuilt-release-plan.mjs';
 import {assertProtectedErpRemoteMount,protectedQaSelectorEnvironment,verifyProtectedErpTarget} from './protected-erp-target.mjs';
@@ -384,6 +385,8 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
       {deploymentId,releaseId,targetCommit,leaseToken}) : null;
     if (hostDatabase) {
       assert.deepEqual(verifyNativeFleet(),retainedDatabase);
+      assert.match(proof.checkpoint.readerReceipt,hash);
+      assertDispatchActivation(baseline.backend,proof.checkpoint.dispatchEffectiveAt);
       if (online) {
         assert.equal(proof.checkpoint.lockPid,advisory.lockPid);
         assert.equal(proof.checkpoint.lockBirth,advisory.lockBirth);
@@ -687,6 +690,7 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
         const edgeAddress = edge.NetworkSettings.Networks[project+'_app_network'].IPAddress;
         retainedChecks.push(()=>{
           const row = service(name);
+          if (hostDatabase) assertDispatchActivation(row,checkpoint.dispatchEffectiveAt);
           assert.deepEqual(nativeIdentity({api:row}),pinned,'ERP_ROUTING_RETAINED_API_CHANGED');
           assert.equal(erpWorkerSha256(service('backend')),workerSha256,'ERP_ROUTING_WORKER_CHANGED');
           const verified=verifyErpApiCarrier({row,binding,workerSha256,edgeAddress,returnSource,
@@ -742,6 +746,7 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
       assertCandidate = () => {
         browserCheck();
         const api = service(plan.service);
+        if (hostDatabase) assertDispatchActivation(api,checkpoint.dispatchEffectiveAt);
         assert.deepEqual(nativeIdentity({api}),apiPin,'ERP_ROUTING_API_CHANGED');
         assert.equal(erpWorkerSha256(service('backend')),workerSha256,'ERP_ROUTING_WORKER_CHANGED');
         const verified = verifyErpApiCarrier({row:api,binding,workerSha256,edgeAddress,returnSource,

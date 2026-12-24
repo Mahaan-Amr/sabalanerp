@@ -50,6 +50,7 @@ def review(digest):
 
 
 def preflight(digest, maintenance_sha, *pin_args):
+    from erp_native_checkpoint import check_serving_catalog
     host_lock = InheritedHost()
     plan, host, first_pair = review(digest)
     require(maintenance_sha==plan['maintenancePlan'])
@@ -66,6 +67,7 @@ def preflight(digest, maintenance_sha, *pin_args):
     require(set(pin['fleet']) == expected_fleet)
     require(pin['release']['heldBuyerSms']['count']==3)
     identity = pg.verify()
+    check_serving_catalog(identity)
     graph = release.transport.render_graph(ROOT/'deploy/.env.prod',identity,ROOT)
     backend = pin['fleet']['backend']['container']
     if pin_args:

@@ -14,6 +14,75 @@ import native_postgres as pg
 from native_host_packages import _lock
 
 
+# SHA-256 of LF-joined name:checksum pairs, sorted by ASCII migration name
+# without a trailing LF. This pins source bytes, never a deployment receipt.
+LEDGER_SHA256 = 'd800ed4ee218927668218adc39f6a23d78f73525ccb740c51449023a2b449616'
+READER = '20261223080000_attendance_reader_diagnostics'
+READER_SHA256 = '34c90df54747ea75225774c571792e1ebbe7aba27506de9feb96aaf07b761370'
+
+
+def serving_catalog_sql():
+    """Only the completed reader catalog can enter this edge epoch."""
+    return f"""(SELECT count(*) = 556 AND count(DISTINCT migration_name) = 556
+        AND bool_and(finished_at IS NOT NULL AND checksum IS NOT NULL)
+        AND encode(sha256(convert_to(string_agg(migration_name || ':' || checksum,
+            chr(10) ORDER BY migration_name COLLATE "C"),'UTF8')),'hex')='{LEDGER_SHA256}'
+        FROM public._prisma_migrations WHERE rolled_back_at IS NULL)
+      AND EXISTS (WITH reader AS MATERIALIZED (
+          SELECT checksum, logs, applied_steps_count FROM public._prisma_migrations
+          WHERE migration_name='{READER}' AND rolled_back_at IS NULL)
+        SELECT FROM reader m
+        JOIN public.deployment_operations original ON original.id=(m.logs::jsonb->>'deploymentId')
+          AND original."releaseId"=(m.logs::jsonb->>'releaseId')
+        WHERE m.checksum='{READER_SHA256}' AND m.applied_steps_count=1
+          AND original.phase='COMPLETED' AND original."completedAt" IS NOT NULL
+          AND original."activeKey" IS NULL
+          AND m.logs::jsonb->>'format'='sabalan-protected-current-release/v2'
+          AND m.logs::jsonb->>'sqlSha256'=m.checksum
+          AND m.logs::jsonb->>'catalogSha256' ~ '^[0-9a-f]{{64}}$'
+          AND m.logs::jsonb->>'releaseSetSha256' ~ '^[0-9a-f]{{64}}$'
+          AND m.logs::jsonb->'catalogDatabase'=jsonb_build_object('name',current_database(),
+            'oid',(SELECT oid::text FROM pg_database WHERE datname=current_database()),
+            'systemIdentifier',(pg_control_system()).system_identifier::text))
+      AND EXISTS (SELECT FROM pg_class c WHERE c.oid='public.attendance_terminals'::regclass
+        AND c.relkind='r' AND NOT c.relispartition
+        AND NOT EXISTS (SELECT FROM pg_inherits WHERE inhparent=c.oid OR inhrelid=c.oid)
+        AND has_table_privilege('sabalan_application_runtime',c.oid,'SELECT')
+        AND has_table_privilege('sabalan_application_runtime',c.oid,'UPDATE'))
+      AND (SELECT array_agg(attname::text || ':' || format_type(atttypid,atttypmod) ORDER BY attnum)
+            = ARRAY['readerPendingCount:integer','readerClockOffsetMs:double precision',
+                    'readerClockMeasuredAt:timestamp(3) without time zone']
+          AND bool_and(NOT attnotnull AND NOT atthasdef AND NOT atthasmissing
+            AND attgenerated='' AND attidentity=''
+            AND has_column_privilege('sabalan_application_runtime',attrelid,attnum,'SELECT')
+            AND has_column_privilege('sabalan_application_runtime',attrelid,attnum,'UPDATE'))
+        FROM pg_attribute WHERE attrelid='public.attendance_terminals'::regclass
+          AND NOT attisdropped AND attname IN ('readerPendingCount','readerClockOffsetMs','readerClockMeasuredAt'))
+      AND (SELECT count(*)=1 AND max(id)=1
+        AND max("effectiveAt") <= clock_timestamp() AT TIME ZONE 'UTC'
+        FROM public.dispatch_delivery_receipt_activation)"""
+
+
+def check_serving_catalog(identity):
+    """Reject an incomplete handoff before entering edge Maintenance."""
+    lock = _lock()
+    pg.require(identity == pg.verify(), 'edge database changed')
+    sql = f"""BEGIN READ ONLY;
+      SET LOCAL search_path=pg_catalog;
+      SET LOCAL statement_timeout='5s';
+      SELECT json_build_object('ready', {serving_catalog_sql()},
+        'oid',(SELECT oid::text FROM pg_database WHERE datname=current_database()),
+        'system',(pg_control_system()).system_identifier::text);
+      ROLLBACK;"""
+    row = pg.bounded_query([pg.PSQL, '-XwqAt', '-v', 'ON_ERROR_STOP=1', '-h', pg.SOCKET,
+                            '-p', '5432', '-U', identity['operator'], '-d',
+                            f"dbname=sabalanerp require_auth=scram-sha-256 passfile={pg.BASE}/pgpass",
+                            '-c', sql])
+    pg.require(row['ready'] is True and row['oid'] == identity['databaseOid']
+               and row['system'] == identity['systemIdentifier']
+               and identity == pg.verify() and lock == _lock(), 'edge catalog unproven')
+
+
 def read_checkpoint(authority):
     lock = _lock()
     identity = pg.verify()
@@ -49,12 +118,17 @@ def read_checkpoint(authority):
     SET LOCAL search_path=pg_catalog;
     SET LOCAL statement_timeout='5s';
     SELECT json_build_object('id',d.id,'releaseId',d."releaseId",
+      'dispatchEffectiveAt',(SELECT to_char("effectiveAt",'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+          FROM public.dispatch_delivery_receipt_activation WHERE id=1),
+      'readerReceipt',(SELECT encode(sha256(convert_to(logs,'UTF8')),'hex')
+          FROM public._prisma_migrations WHERE migration_name='{READER}' AND rolled_back_at IS NULL),
       'checksum',meta.c->>'checksum','size',meta.c->>'size','databaseOid',db.oid::text,
       'systemIdentifier',(pg_control_system()).system_identifier::text,'operator',current_user,
       'lockPid',a.pid,'lockBirth',extract(epoch FROM a.backend_start)::text)
     FROM public.deployment_operations d CROSS JOIN LATERAL (SELECT d."checkpointJson" AS c) meta
     CROSS JOIN pg_database db CROSS JOIN pg_locks l JOIN pg_stat_activity a ON l.pid=a.pid
     WHERE {predicate}
+      AND {serving_catalog_sql()}
       AND db.datname=current_database() AND db.datname='sabalanerp'
       AND current_setting('transaction_read_only')='on' AND NOT pg_is_in_recovery()
       AND inet_server_addr() IS NULL AND current_setting('listen_addresses')=''

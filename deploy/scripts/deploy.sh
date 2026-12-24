@@ -2301,11 +2301,17 @@ if [ -n "${DEPLOYMENT_QA_REHEARSAL_PLAN_FILE:-}${DEPLOYMENT_QA_REHEARSAL_PLAN_SH
   [ "${COMPOSE_FILE}" = docker-compose.rehearsal.yml ] || { echo 'QA_REHEARSAL_COMPOSE_INVALID' >&2; exit 1; }
 fi
 unset COMPOSE_PROFILES
-# The QA owner repeats the target selector with the exported environment.
-# Keep the plan-verified ERP-only topology through that second selection.
-# Prebuilt discovery below still inspects the actual running predecessor.
-if [ "${COMPOSE_FILE}" = docker-compose.rehearsal.yml ] && [ "${ERP_EDGE_ADOPTION}" -eq 1 ] \
-  && [ "${MAINTENANCE_IMAGE_SELECTION}" -eq 1 ] && [ "$(env_value DEPLOYMENT_APPLICATION_TOPOLOGY)" = erp-only ]; then
+# The QA recovery owner repeats the selector before the controller takes the
+# host lock. These markers only select the baseline for that environment.
+# The locked fallback still verifies the publication and support deadlines.
+qa_edge_selector_baseline() {
+  [ "${ERP_EDGE_ADOPTION}" -eq 1 ] && return 0
+  [ -f "$1/adopted.json" ] && [ ! -L "$1/adopted.json" ] \
+    && [ ! -e "$1/protected-detach.json" ] && [ ! -L "$1/protected-detach.json" ]
+}
+if [ "${COMPOSE_FILE}" = docker-compose.rehearsal.yml ] && [ "${MAINTENANCE_IMAGE_SELECTION}" -eq 1 ] \
+  && [ "$(env_value DEPLOYMENT_APPLICATION_TOPOLOGY)" = erp-only ] \
+  && qa_edge_selector_baseline "${REPO_ROOT}/.deploy-state/erp-blue-green"; then
   select_application_topology erp-only || exit 1
 else
   select_application_topology legacy-inquiry || exit 1

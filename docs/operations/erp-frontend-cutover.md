@@ -139,6 +139,67 @@ Start qualification again from the exact backend and Blue frontend of the comple
 
 Use the existing adoption command with the new `bootstrap.json` and the protected image plan for the new baseline. Adoption publishes a new generation 1 under the ordinary maintenance gates. Enroll the new candidate's qualification only after that adoption completes. The next eligible frontend can then publish online. If another ordinary protected release runs first, it archives the detached epoch under the deployment lock before it can replace the Nginx instance recorded in the fallback receipt. Interrupted-session recovery takes precedence over this step. Storage preflight keeps the previous epoch's browser image dependencies for 24 hours after authenticated fallback completion and continues to apply ordinary checkpoint, rollback, incident and container-reference holds. Neither re-enrollment nor private carrier retirement removes image tags or recovery points.
 
+### Same-image fallback on the isolated ERP-only QA host
+
+Check candidate eligibility **before draining**. A rollback to Blue preserves the
+Green promotion. [Combined epoch history](../../deploy/scripts/erp-edge-epochs.mjs)
+rejects a second promotion of the same frontend build ID even after support
+expires. A new generation 1 resets the publication sequence only. For the
+same frozen Green, use a separately authorized independent UI environment
+with its own Engine, storage, synthetic database, plan and credentials. Keep
+the previous environment and evidence under custody. Reusing the existing
+history requires a genuinely new eligible candidate. Retagging cannot change
+the build identity. Check the synthetic runtime's business permissions
+separately. Fallback grants no authority to alter roles or fixture data.
+
+1. Follow the [isolated host procedure](protected-rehearsal-linux-host.md)
+   and [protected update procedure](protected-maintenance-next-update.md).
+   Resolve interrupted operations first. Require a stable head, no prepared
+   publication and expired support for every retired build. Preserve the six
+   local services, recovery points and holds. Renew reference-aware capacity
+   proofs on both hosts for each operation. Keep ingress and delivery
+   isolated and verify a single worker owner.
+2. Use ordinary `--maintenance-images` with the exact serving Blue commit,
+   backend and frontend. Attest and verify a fresh image selection against
+   the mounted operator, immutable archives and pinned QA target. Verify
+   the restricted roles, migration plan and sole [recovery owner](system-recovery.md).
+   Serialize the controller's own FD9 acquisition under continuous generation
+   custody. Restore custody of the deployment lock after all children exit.
+   The [controller](../../deploy/scripts/deploy.sh) preserves the validated
+   ERP-only baseline for the repeated owner selector. The attached markers
+   alone authorize no transition.
+3. Require a new lease, advisory lock, traffic closure, drain, complete local
+   and remote checkpoint with independent readback and verified immutable
+   rollback graph. [Fallback](../../deploy/scripts/erp-edge-fallback.mjs)
+   checks carrier ownership and drained UI, API and socket journals. On
+   rollback require the original edge, publication head, login and bound
+   readiness before reopening. On success require direct ingress, passed
+   gates, traffic reopening, terminal success and reconciled
+   `protected-detach.json`. A failed foreground receipt during drain must
+   survive. Before separately authorizing one replacement supervisor, check
+   the inbox, children, requests, holds, leases and other consumers for
+   competing work. Use the same verified key pair and selector and verify
+   foreground ownership again.
+4. For a real isolated bootstrap, obtain a separate `--adopt-erp-edge`
+   approval, new selection, operation and checkpoint. The private
+   `sabalan-erp-qa-edge-bootstrap/v1` intent binds the observed synthetic
+   target, canonical repository, QA plan, serving commit and image IDs.
+   Require the Blue image for the edge and verify ingress addresses and
+   subnet availability. [Adoption verification](../../deploy/scripts/erp-edge-adoption.mjs)
+   authenticates the detached epoch under lock before publishing. Require
+   the original terminal journal hash, direct Nginx identity, predecessor
+   and support checks, no active session or restore marker and proven
+   carrier identities. Preserve the atomic history archive and retention
+   references. Never move the routing directory by hand.
+5. Require a fresh `qa-bootstrap-observation.json`, generation 1 with a
+   null predecessor and an unchanged head through `prepare`. Run the
+   [UI recorder](../../deploy/scripts/erp-edge-native-qualification.mjs)
+   under inherited canonical FD9 only with separately reviewed admission,
+   private manifest, password and fixture inputs and a fresh output path.
+   Keep API evidence independent with its own database identity, plan,
+   credentials, bootstrap operation and checkpoint. Neither the QA intent
+   nor a previous observation authorizes production.
+
 ## Slot rotation
 
 The edge uses a third private frontend slot when the qualified candidate needs it. The current build and its rollback predecessor retain their runtimes through candidate startup. Other retired builds keep their original support deadlines. If all three slots still have protected owners, the next frontend-only update waits. The same qualification and update commands apply when a slot is available.

@@ -56,15 +56,39 @@ operator held_ui_successor_v2.py at
 Keep the original boot library. Preserve vault-review/freeze.json at
 e82ee8981299f56638d39758dc6c82b97cc83b97100ff9b3c9af09880b8efdec.
 The required freeze pin in closure.json is the independent digest of
-vault-review/freeze-2.json from the e5c82cb6 procedure. Its previousFreeze
+vault-review/freeze-2.json from the a2f23d35 procedure. Its previousFreeze
 must bind the first review and its operatorSha256 must equal
-88f1a4c9c3a562ea5474c3ddc59e11fba79b8e800d8c4efbb278ccd2ee78944f.
-Keep both scripts at their original names in the prior synthetic root.
-Retain the two distinct launches and all reviews. Check that the mapped
-remote still matches remoteDevice and is root-readable and read-only.
+4dad85d9984669992feb7df3a911eaf082456bfce361d864b29460718c7733f8.
+Keep held_ui_freeze.py and stage the a2f23d35 verifier blob only as
+held_ui_refreeze_transport.py in the prior synthetic root. Preserve any
+earlier unexecuted file. Retain the distinct launches and all reviews.
 The historic lock owner 155881 birth 2872890 must have exited naturally
 before admission. Deployment inode 401362 stays in the image. No signal,
 credential or mount change is authorized for those prerequisites.
+
+### Protected checkpoint transport
+
+Only the original freeze.json precedes freeze-2.json. Do not insert
+an intermediate review. Preserve the successor synthetic/bootstrap-target.json
+on the private QA root with its original pin. Use the actual remoteDevice
+and remoteMountId from the final renewal. Keep read-only SSHFS mounts
+1266 (0:177), 1388 and 1454 (0:200) parked. The sole active checkpoint
+view at /srv/sabalanerp-qa/remote must be a different dedicated writable
+QA-only SSHFS mount, nosuid,nodev,noexec, default_permissions,allow_other.
+The pinned QA source must differ from production. The separate stat
+probe retains its read-only container bind. Preserve the original
+transport evidence, SSH host identity and independent SFTP readback.
+Neither closure nor API needs to write to the checkpoint transport.
+
+Verify transport processes are outside the successor mount namespace
+before admission. An occupant can prevent an exclusive post-exit scan.
+Do not terminate it, change permissions, move or disconnect a mount.
+Escalate a conflict before shutdown. The keeper binds four exact private
+mountinfo lines in ready.json checkpointViews and checks continuity
+through detach. All four IDs stay outside the unmount order. The API
+operator rechecks that evidence against stopped.json and mountGraph.json
+after normal keeper exit. These checks cover the historic UI namespace.
+They do not change the separate API anchor requirements.
 
 ## Inputs from the independent coordinator
 

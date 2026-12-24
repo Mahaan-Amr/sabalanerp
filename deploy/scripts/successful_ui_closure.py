@@ -133,9 +133,31 @@ ME = Path('/proc/self')
 LIB = ctypes.CDLL(None, use_errno=True)
 
 
-REFREEZER = '88f1a4c9c3a562ea5474c3ddc59e11fba79b8e800d8c4efbb278ccd2ee78944f'
+REFREEZER = '4dad85d9984669992feb7df3a911eaf082456bfce361d864b29460718c7733f8'
 PRIOR_FREEZE = 'e82ee8981299f56638d39758dc6c82b97cc83b97100ff9b3c9af09880b8efdec'
 FREEZER = '5ecf8d7dfd12d55c06e5a7d3ecf50ca83a2a5e5787564e69fc263d24d27aac29'
+
+
+def transport_rows(freeze, lines):
+    plan = json.loads(raw(ROOT/GEN/'synthetic/bootstrap-target.json',freeze['planSha256'],16*1024**2),
+                      object_pairs_hook=unique)
+    require(plan['engineId']==ENGINE and plan['backupHost']!=plan['productionBackupHost'])
+    source = 'sabalan-qa-backup@'+plan['backupHost']+':/checkpoints'
+    require(re.fullmatch(r'sabalan-qa-backup@[A-Za-z0-9.-]+:/checkpoints', source))
+    writer = str(freeze['remoteMountId'])
+    devices = {'1266':'0:177','1388':'0:200','1454':'0:200',writer:'0:'+str(freeze['remoteDevice'])}
+    require(len(lines)==len(devices)==4 and {s.split()[0] for s in lines}==devices.keys())
+    for line in lines:
+        row = line.split()
+        require(row[2]==devices[row[0]] and row[-3:-1]==['fuse.sshfs',source])
+        options = set(row[5].split(','))
+        if row[0]==writer:
+            require(row[3]=='/' and row[4]==str(REMOTE) and 'ro' not in options
+                    and {'rw','nosuid','nodev','noexec'} <= options
+                    and {'default_permissions','allow_other','rw'} <= set(row[-1].split(',')))
+        else:
+            require('ro' in options and 'rw' not in options and row[4]!=str(REMOTE))
+    return {s.split()[0]:sha(s.encode()) for s in lines}
 
 
 def renewed(t, pin):
@@ -143,7 +165,7 @@ def renewed(t, pin):
     next_row = t['obj'](VAULT/'freeze-2.json', digest(pin))
     require(first['operatorSha256'] == FREEZER and next_row['operatorSha256'] == REFREEZER)
     raw(S/'held_ui_freeze.py', FREEZER)
-    raw(S/'held_ui_refreeze.py', REFREEZER)
+    raw(S/'held_ui_refreeze_transport.py', REFREEZER)
     for row in (first, next_row):
         require(row['format']=='held-ui-empty-engine-freeze/v1' and row['independentReview'] is True
                 and row['seedAuthorized'] is False and row['generation']==GEN and row['engineId']==ENGINE
@@ -156,6 +178,9 @@ def renewed(t, pin):
     for k in ('reservation','planSha256','image','controlInputSha256','layerSha256',
               'scripts','hostSha256','launcherSha256','windowsSha256'):
         require(first[k] == next_row[k])
+    require(next_row['remoteDevice']>0 and next_row['remoteDevice'] not in (177,200)
+            and type(next_row['remoteMountId']) is int and next_row['remoteMountId']>0
+            and next_row['remoteMountId'] not in (1266,1388,1454))
     return next_row
 
 
@@ -342,13 +367,37 @@ def inventory(plan, running):
         return finished
 
 
-def no_deployment_owner(c):
-    require(c['deploymentLockInode']==401362 and not proc(155881).exists())
-    freeze = T['obj'](VAULT/'freeze-2.json', c['freeze'])
+def checkpoint_views(freeze, processes):
+    expected = None
+    ids = {'1266','1388','1454',str(freeze['remoteMountId'])}
+    for path in processes:
+        lines = (path/'mountinfo').read_text().splitlines()
+        require(sum(line.split()[4]==str(REMOTE) for line in lines)==1)
+        selected = sorted(line for line in lines if line.split()[0] in ids)
+        transport_rows(freeze,selected)
+        if expected is not None:
+            require(expected==selected)
+        expected = selected
+    require(REMOTE.stat().st_ino==1 and stat.S_IMODE(REMOTE.stat().st_mode)==0o700)
     for path in (REMOTE,REMOTE/'inquiry-retirement'):
         st = path.lstat()
         require(stat.S_ISDIR(st.st_mode) and st.st_uid==0 and st.st_mode & 0o700 == 0o700
-                and st.st_dev==freeze['remoteDevice'] and os.statvfs(path).f_flag & os.ST_RDONLY)
+                and st.st_dev==freeze['remoteDevice'] and not (os.statvfs(path).f_flag & os.ST_RDONLY))
+    return expected
+
+
+def independent_transports():
+    # A transport still in this namespace would prevent the exclusive post-exit scan.
+    for p in Path('/proc').glob('[0-9]*'):
+        try:
+            if (p/'ns/mnt').stat().st_ino == MNT:
+                require((p/'comm').read_text().strip() not in ('sshfs','ssh','fusermount','fusermount3'))
+        except (FileNotFoundError,ProcessLookupError):
+            require(not p.exists())
+
+
+def no_deployment_owner(c):
+    require(c['deploymentLockInode']==401362 and not proc(155881).exists())
     state = Path('/opt/sabalanerp/.deploy-state/deployment.lock')
     runtime = Path('/var/lib/docker/volumes/sabalanerp_recovery_coordination/_data/deployment-runtime-control.lock')
     keys = set()
@@ -575,7 +624,7 @@ def next_grant(stage, previous):
     return g, pin
 
 
-def supervisor(grant, token, c, start, guard, handles):
+def supervisor(grant, token, c, start, guard, handles, views):
     pg = report('postgres', grant['postgres'], 'successor-postgres/v1')
     yes(pg,'independentReview')
     require(pg['generation'] == GEN and pg['engineId'] == ENGINE)
@@ -585,6 +634,7 @@ def supervisor(grant, token, c, start, guard, handles):
     require((ME/'ns/mnt').stat().st_ino == MNT and (ME/'ns/net').stat().st_ino == NET)
     require((BASE/'filesystem').stat().st_dev == DEV and Path('/var/lib/docker').samefile(MOUNT/'docker'))
     engine(start,pg,handles)
+    independent_transports()
     rows = mounts()
     require(pins(rows) == pg['rows'])
     no_deployment_owner(c)
@@ -598,7 +648,7 @@ def supervisor(grant, token, c, start, guard, handles):
     T['directory'](OUT)
     ready = save('ready.json', authorization=token, pid=os.getpid(), birth=(ME/'stat').read_text().rsplit(')',1)[1].split()[19],
                  commandSha256=sha((ME/'cmdline').read_bytes()), mount=os.readlink(ME/'ns/mnt'), net=os.readlink(ME/'ns/net'),
-                 launcher=144156, postgres=grant['postgres'], custody=CUSTODY)
+                 launcher=144156, checkpointViews=views, postgres=grant['postgres'], custody=CUSTODY)
     go, approval = next_grant('shutdown', ready)
     require(go['postgres']==grant['postgres'] and go['closure']==grant['closure'])
     yes(go, 'keeperVerified', 'postgresStopAuthorized')
@@ -607,6 +657,7 @@ def supervisor(grant, token, c, start, guard, handles):
     engine(start,pg,handles)
     scan(rows, pg)
     no_deployment_owner(c)
+    independent_transports()
     idle(pg,c)
     pgfd = os.pidfd_open(pg['pid'])
     require((proc(pg['pid'])/'stat').read_text().rsplit(')',1)[1].split()[19] == str(pg['birth']))
@@ -637,6 +688,7 @@ def supervisor(grant, token, c, start, guard, handles):
     after = mounts()
     require(sha((ME/'mountinfo').read_bytes()) == stop['mountinfoSha256'])
     scan(after)
+    independent_transports()
     save('engine-intent.json', authorization=engine_pin, postgresStopSha256=stopped)
     fresh(stop)
     signal.pidfd_send_signal(handles[144310],signal.SIGTERM)
@@ -664,10 +716,12 @@ def supervisor(grant, token, c, start, guard, handles):
         require(not proc(144156).exists() and not proc(144310).exists())
         fresh(auth)
     fence()
+    require(not set(plan['order']) & {int(s.split()[0]) for s in views})
     plan_order(rows,plan['order'])
     save('detach-intent.json', authorization=det, stopped=stopped_pin, mountGraphSha256=auth['mountGraph'])
     raw_pin, history = detach(auth,plan,fence)
     keeper_guard()
+    require(checkpoint_views(T['obj'](VAULT/'freeze-2.json', c['freeze']),[ME])==views)
     require(not proc(144156).exists() and not proc(144310).exists())
     receipt = save('detachment.json', authorization=det, keeper=ready, postgresStopSha256=stopped, engineExit=exit_pin,
                    closureSha256=auth['closure'], recoveryPointsSha256=auth['recoveryPoints'], mountGraphSha256=auth['mountGraph'],
@@ -697,10 +751,14 @@ def main():
     require(g['shutdownAuthorized'] is False and g['detachAuthorized'] is False)
     c,start = decisions(g)
     require(c['deploymentLockInode']==401362 and not proc(155881).exists())
+    freeze = renewed(T,c['freeze'])
     _, receiver, holder, keeper_guard = escrow(T)
     handles = {pid: os.pidfd_open(pid) for pid in (144156,144310)}
+    views = None
     def guard():
         keeper_guard()
+        if views is not None:
+            require(checkpoint_views(freeze,[ME])==views)
         disk()
         raw(UI/'start.json',START)
         raw(BASE/'daemon.json',DAEMON)
@@ -719,7 +777,8 @@ def main():
     for sig in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, interrupt)
     try:
-        supervisor(g,token,c,start,guard,handles)
+        views = checkpoint_views(freeze,[ME,proc(144156),proc(144310)])
+        supervisor(g,token,c,start,guard,handles,views)
     except BaseException as e:
         try:
             if claimed:

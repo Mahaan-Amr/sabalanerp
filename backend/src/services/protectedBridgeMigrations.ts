@@ -1,3 +1,4 @@
+import { syntheticIdentity, seedDigest } from './syntheticMaintenanceIdentity';
 import { nativeAccountingAuthority } from './nativeAccountingAuthority';
 import fs from 'node:fs';
 import { protectedMigrationDirectory } from './protectedMigrationDirectory';
@@ -1599,7 +1600,9 @@ export async function preflightProtectedCurrentRelease(database: PrismaClient, f
  * receipt covers the complete cumulative catalog, including later changes to
  * an earlier table, so an interrupted retry cannot adopt partial schema. */
 export async function applyProtectedCurrentRelease(database: PrismaClient, inputOwner: Owner, files: CurrentFile[], applied: Set<string>) {
-  return executeRelease(database, inputOwner, files, applied);
+  const isolated = syntheticIdentity();
+  const guard = isolated ? nativeAccountingAuthority(inputOwner, sha(files.map(f => f.sha256).join('\n')), false, true) : undefined;
+  return executeRelease(database, inputOwner, files, applied, undefined, guard);
 }
 
 // Compile the seven files here. A caller cannot supply different statements
@@ -1616,7 +1619,8 @@ export async function applyNativeAccountingRelease(database: PrismaClient, input
 }
 
 async function executeRelease(database: PrismaClient, inputOwner: Owner, files: CurrentFile[], applied: Set<string>,
-  authority?: ReturnType<typeof nativeAccountingAuthority>) {
+  authority?: ReturnType<typeof nativeAccountingAuthority>,
+  currentGuard?: ReturnType<typeof nativeAccountingAuthority>) {
   const completed = completedReleasePrefix(files, applied, !!authority);
   if (authority && completed !== protectedCurrentReleaseNames.length) failure('PROTECTED_ACCOUNTING_PARTIAL_EPOCH');
   const owner = Object.freeze({ ...inputOwner }), assertBoundary = protectedBoundary(owner);
@@ -1684,6 +1688,20 @@ async function executeRelease(database: PrismaClient, inputOwner: Owner, files: 
         set_config('search_path','public',true)`;
       const [lock] = await tx.$queryRaw<Array<{ owned: boolean }>>`SELECT pg_try_advisory_xact_lock(741936426::bigint) AS owned`;
       if (!lock?.owned) failure('PROTECTED_CURRENT_RELEASE_ALREADY_RUNNING');
+      if (currentGuard) {
+        await currentGuard(tx, await assertLease(tx, owner, false));
+        await tx.$executeRaw`LOCK TABLE public._prisma_migrations IN SHARE ROW EXCLUSIVE MODE`;
+        const [baseline] = await tx.$queryRaw<{ digest: string; total: bigint; valid: boolean }[]>`
+          SELECT encode(sha256(convert_to(string_agg(migration_name||':'||checksum,chr(10)
+            ORDER BY migration_name COLLATE "C") FILTER (WHERE migration_name COLLATE "C" <= '20261017100000_attendance_review_and_clock'),'UTF8')),'hex') AS digest,
+            count(*) AS total, bool_and(finished_at IS NOT NULL AND rolled_back_at IS NULL) AS valid
+          FROM public._prisma_migrations`;
+        if (!baseline.valid || baseline.total !== BigInt(439 + start) || baseline.digest !== seedDigest) {
+          failure('SYNTHETIC_PREFIX_INVALID');
+        }
+        if (start) await verifyReleasePrefix(tx, files, start, owner);
+        assertBoundary();
+      }
       let sourceDigest: string | undefined;
       let checkpointChecksum: string | undefined;
       if (accounting) {
@@ -1705,6 +1723,10 @@ async function executeRelease(database: PrismaClient, inputOwner: Owner, files: 
         }
       }
       for (let index = start; index < end; index++) await applyFile(tx, index);
+      if (currentGuard) {
+        await currentGuard(tx, await assertLease(tx, owner));
+        assertBoundary();
+      }
       if (accounting) {
         await accountingHistory(tx, true);
         await verifyReleasePrefix(tx, files, end, owner);

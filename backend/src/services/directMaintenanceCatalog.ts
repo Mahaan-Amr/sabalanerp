@@ -1,3 +1,4 @@
+import { syntheticIdentity } from './syntheticMaintenanceIdentity';
 import type { ProtectedCatalogSource } from './protectedCatalogPortability';
 
 // Private control runtime only. This does not opt a serving process into Maintenance.
@@ -18,9 +19,12 @@ export function directMaintenance(target: unknown) {
 }
 
 export function directCatalogReceipt(source: ProtectedCatalogSource | undefined) {
+  const isolated = syntheticIdentity();
+  if (isolated && (isolated.stage !== 'reader' || source?.database.oid !== isolated.oid
+    || source.database.systemIdentifier !== isolated.system)) throw new Error('DIRECT_MAINTENANCE_CATALOG_UNPROVEN');
   if (!source || source.deploymentId !== process.env.DEPLOYMENT_ID || source.migrationName !== completedEpoch
     || source.accountingRowsSha256 !== undefined || !/^[a-f0-9]{64}$/.test(source.receiptSha256)
-    || source.database.name !== 'sabalanerp' || source.physicalColumns !== null) {
+    || source.database.name !== (isolated?.database ?? 'sabalanerp') || source.physicalColumns !== null) {
     throw new Error('DIRECT_MAINTENANCE_CATALOG_UNPROVEN');
   }
   return source.receiptSha256;

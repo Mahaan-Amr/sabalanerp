@@ -286,7 +286,20 @@ def read_promotion_state(query, *args):
 if __name__ == '__main__':
     try:
         require(Path.cwd() == ROOT)
-        if sys.argv[1] == 'direct':
+        if sys.argv[1] == 'synthetic-stage':
+            # No production fallback. A separately reviewed QA generation,
+            # existing deployment FD9 and both storage checks are mandatory.
+            from synthetic_maintenance import Stage
+            require(len(sys.argv) == 4)
+            owner = InheritedHost()
+            stage = Stage(owner, sys.argv[2], sys.argv[3])
+            try:
+                stage.acquire()
+                outcome = stage.run()
+            finally:
+                stage.close()
+            print(json.dumps(outcome))
+        elif sys.argv[1] == 'direct':
             proof = check_direct(sys.argv[2])
             print(json.dumps({k:v for k,v in proof.items() if k != 'roleDigest'}))
         elif sys.argv[1:] == ['check']:

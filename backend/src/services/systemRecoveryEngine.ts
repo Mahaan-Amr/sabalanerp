@@ -604,6 +604,7 @@ export const createRecoveryPackage = async (input: {
   prisma: PrismaClient;
   protectedDatabaseRoles?: ProtectedDatabaseRoleRecovery;
   protectedCatalogSource?: ProtectedCatalogSource;
+  syntheticSeed?: boolean;
   allowPendingCrmFollowUpMedia?: boolean;
   onProgress: (progress: number) => Promise<void>;
 }) => {
@@ -682,6 +683,15 @@ export const createRecoveryPackage = async (input: {
         (relative) => path.basename(relative).startsWith('deployment-'),
       ),
     ]);
+    if (input.syntheticSeed) {
+      const { syntheticIdentity, seedDigest } = await import('./syntheticMaintenanceIdentity');
+      const binding = syntheticIdentity();
+      if (binding?.stage !== 'current' || binding.operation !== input.operationId || !input.protectedDatabaseRoles
+        || input.protectedCatalogSource || sanitized) throw new Error('SYNTHETIC_SEED_PACKAGE_INVALID');
+      const file = path.join(payloadRoot, 'recovery-coordination/deployment-synthetic-seed.json');
+      await fs.promises.mkdir(path.dirname(file), { recursive: true });
+      await fs.promises.writeFile(file, JSON.stringify({ binding, seedDigest }), { mode: 0o600, flag: 'wx' });
+    }
     if (input.protectedCatalogSource) {
       const source = JSON.stringify(parseProtectedCatalogSource(input.protectedCatalogSource));
       if (Buffer.byteLength(source) > maxCatalogCertificateBytes) throw new Error('Protected catalog checkpoint exceeds its limit.');
@@ -753,6 +763,7 @@ export const validateRecoveryPackage = async (input: {
   verifyRestore?: boolean;
   protectedDatabaseRoles?: ProtectedDatabaseRoleRecovery | null;
   protectedCatalogSource?: ProtectedCatalogSource;
+  syntheticSeed?: boolean;
   protectedCatalogDrill?: ProtectedCatalogDrill;
   verifyApplicationPayloads?: boolean;
   verifyBusinessData?: boolean;
@@ -828,6 +839,15 @@ export const validateRecoveryPackage = async (input: {
       const stagedClient = new PrismaClient({ datasources: { db: { url: stagedUrl } } });
       try {
         await stagedClient.$queryRawUnsafe('SELECT 1');
+        if (input.syntheticSeed) {
+          const { assertSeedCheckpoint, syntheticIdentity, seedDigest } = await import('./syntheticMaintenanceIdentity');
+          if (syntheticIdentity()?.stage !== 'current' || catalogSource || !protectedRoles) throw new Error('SYNTHETIC_RESTORE_INVALID');
+          const file = path.join(payloadRoot, 'recovery-coordination/deployment-synthetic-seed.json');
+          if (await fs.promises.readFile(file, 'utf8') !== JSON.stringify({ binding: syntheticIdentity(), seedDigest })) {
+            throw new Error('SYNTHETIC_RESTORE_BINDING_CHANGED');
+          }
+          await assertSeedCheckpoint(stagedClient);
+        }
         if (catalogSource) await verifyProtectedCatalogCheckpointDatabase(stagedClient, catalogSource,
           catalogProjectionEnvironment(stagedUrl, input.protectedCatalogDrill, input.protectedDatabaseRoles),
           { independentDrill: Boolean(input.protectedCatalogDrill) });

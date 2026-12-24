@@ -1,81 +1,105 @@
-# Frozen Blue synthetic Maintenance lineage
+# Frozen Blue synthetic Maintenance handoff
 
-**Blocked before provisioning.** Keep the failed generation and all operations intact.
-The 556 matching SQL checksums with empty logs cannot establish protected provenance.
-The reader's first failure also requires a reviewed runtime privilege baseline.
+**Private implementation only. No live admission.** The installed application
+and final verifier stay at `f0957f6366df809c5e1ef52571d3385f98a383c9`.
+Use a separately reviewed, clean copy of this private controller and its
+control image. Keep the failed 556-row generation and all older evidence intact.
+The 324d79aa native controller provided the reference grant and checkpoint
+contract. Its production pins, source data and commands are ineligible.
 
-## Offline source review
+## Boundary with Blue-Green
 
-Run `python -B deploy/scripts/frozen_blue_sources.py` from this private worktree
-with both pinned commits already in the local Git object store. The inventory reads
-immutable blobs with lazy fetching disabled. It has no database, deployment or
-authorization interface. Its hashes describe source only. Never supply its output
-as an operation, checkpoint, grant or migration receipt.
+The Blue-Green initializer at `d86f70f5` owns empty-cluster admission, the
+first 439 SQL migrations, role provisioning, the one-time seed and its readback.
+Its `erp-edge-qa-initialize.mjs` returns the SHA-256 of `prefix-439.json`.
+Keep the reviewed prefix input, `prefix-started.json`, `prefix-acl.json` and
+`prefix-439.json` in private custody. The only running service must be the
+initial Postgres container on the internal bridge. Preserve the same system
+identifier, database OID, volume, container, socket, boot and namespace.
+The control role is `sabalan_qa_control` and the database is
+`sabalanerp_qa_road_legacy`.
 
-The application is `f0957f6366df809c5e1ef52571d3385f98a383c9`.
-Controller `324d79aa4ced77f375260e4392da07d6e3e1810f` is a reference for the
-555-to-556 transition only. Its production pins, identities, holds and command
-line must never be reused. The only intended database is the private synthetic
-`sabalanerp_qa_road_legacy` on a separately proven new generation.
+An outer protected operator must hold the original deployment lock (FD9)
+continuously through the handoff. Maintenance takes responsibility for the
+three stage invocations, their advisory owners, runtime locks, grants, leases,
+checkpoints and readbacks. Blue-Green must wait for the final successful exit
+and explicit release of control. No endpoint, routing change, publication or
+application start belongs to these operations.
 
-## Required changes before a run
+## Inputs for a future authorized invocation
 
-1. Add an isolated, Maintenance-owned empty-generation initializer. The frozen
-   bootstrap accepts 425 files and its single bridge. Its adoption operation would
-   also violate the seed's empty-operation guard. Review and freeze a dedicated
-   prefix through `20261017100000_attendance_review_and_clock` including the
-   13 successors of the bridge. Apply the actual first 439 migrations on a new,
-   identity-bound empty target under exclusive ownership. Require exactly 439
-   distinct completed, non-rolled-back rows and the C-ordered LF-joined
-   `name:checksum` digest
-   `6af61eefc035a0e625ddffb53a005ea581082bcf47650582539d55fe974bdd60`.
-   Coordinate the separate Blue-Green seed change
-   `erp-edge-qa-seed.mjs --before-protected-migrations` before the first
-   deployment operation. That interface was observed in the sibling working
-   tree and is absent from frozen Blue. Require its reviewed immutable version,
-   fixture binding, empty-state checks and lock. Never clear a table to retry.
-2. Provide a reviewed synthetic role provisioning policy before taking the
-   first protected catalog snapshot. Verify the restricted runtime's exact
-   predecessor ACLs, including those checked by the customer-card migration.
-   Require SELECT and UPDATE for `sabalan_application_runtime` on
-   `public.attendance_terminals` before reader admission. The reader SQL only
-   adds columns. A manual privilege patch on an existing generation is excluded.
-3. Add a dedicated Maintenance source dispatcher. Validate the entire 556-file
-   tree, then derive exact immutable stage inputs internally. Reject unknown
-   files, holes, changed bytes, unexpected history or mismatched generation.
-   The generic current planner rejects pending accounting and reader files.
-   The accounting planner removes only its own seven files. A direct invocation
-   selects the reader path too early. Keep the existing planner checks intact.
+Keep `/opt/sabalanerp` on clean frozen Blue. Run the separate private controller
+from that working directory under the same QA selector and inherited FD9.
+Its entry point is `erp_native_release.py synthetic-stage <review-file> <sha256>`.
+The plan file and pin use `DEPLOYMENT_QA_REHEARSAL_PLAN_FILE` and
+`DEPLOYMENT_QA_REHEARSAL_PLAN_SHA256`. Keep the stage review outside the
+checkout under `/srv/sabalanerp-qa/` as a root-owned, single-link 0400 file.
+Each stage needs an independently reviewed file and new operation ID.
 
-| Live predecessor | Source scope | Required execution and readback |
+| Review field | Required value |
+| --- | --- |
+| `format` | `sabalan-synthetic-stage-review/v1` |
+| `stage` | `current`, `accounting`, then `reader` |
+| `operation` | `deploy-YYYYMMDDTHHMMSSZ-<16 lowercase hex>-release` |
+| `target` and `image` | The same private control build commit and immutable backend image ID for all three stages. Both must differ from Blue. |
+| `prefixFile` and `prefixPin` | Absolute path and SHA-256 of the completed prefix report |
+| `initialReviewFile` | Original initializer review, hashed against `reviewSha256` inside the report |
+| `capacity.local` and `capacity.remote` | Each contains `file` and `sha256` for fresh, sufficient storage preflights. The remote proof must pass the QA backup verifier. |
+| `operatorSha256` | SHA-256 of LF-joined `filename:sha256` entries in the order below with no trailing LF |
+
+Pin the exact deployed bytes of `erp_native_release.py`, `synthetic_maintenance.py`,
+`synthetic-maintenance-target.mjs`, `native_checkpoint.py`,
+`erp-edge-qa-runtime.mjs` and `protected-erp-target.mjs` in that order.
+The entire operator tree and build still require the protected handoff.
+
+Before provisioning, confirm the QA-only remote SSHFS mount, original backup
+owner, two retained recovery points, hold inventory, genuine ERP-only Inquiry
+retirement receipt and independent archive, required volumes, rollback images,
+control image and QA-only keys. The initializer report alone cannot establish
+these prerequisites. A missing Inquiry archive stops the read-only plan before
+lease acquisition. Never import production material or construct a replacement
+receipt. The private control commands require a read-only bind of the original
+Postgres Unix socket directory and no network. The final unchanged Blue
+verifier uses the pinned internal QA bridge with no published ports.
+
+## Stage contracts
+
+| Stage | Live SQL history | Execution |
 | --- | --- | --- |
-| 439 seeded | 548 | `planProtectedCurrentRelease` and `applyProtectedCurrentRelease` in manifest order, one transaction per migration, 34 cumulative hash boundaries. Verify all 109 receipts and the latest catalog. |
-| 548 verified | 555 | `inspectAccountingSource`, real accounting checkpoint and `applyNativeAccountingRelease`. Commit all seven together, reject partial groups and verify the completed 555 state. |
-| 555 verified | 556 | Fresh checkpoint bound to the latest accounting receipt and database. Use `applyReaderDiagnostics` and its fresh transaction readback. Require the exact installed Blue image's `deployment-owned-migrations.js --verify-plan` with no pending files. |
+| `current` | 439 to 548 | Compile the full protected set. Run `applyProtectedCurrentRelease` in its original order, 109 separate transactions and 34 cumulative hash boundaries. |
+| `accounting` | 548 to 555 | Recheck `inspectAccountingSource` and the checkpoint row digest. Run `applyNativeAccountingRelease` in one transaction. |
+| `reader` | 555 to 556 | Bind the latest accounting receipt to the fresh checkpoint. Run `applyReaderDiagnostics`, read back and require the frozen Blue `deployment-owned-migrations.js --verify-plan` result with an empty pending list. |
 
-Ordering by timestamp fails twice in the 109. Customer allocation intents follow
-attachment scan retirement and buyer confirmation follows hiring invitation SMS.
-Use the protected compiler's order. Each migration's original transaction must
-write its own Prisma log with actual owner, proof and catalog data. Never adopt
-an unreceipted protected row, replay a partial group or synthesize an applied set.
+Each stage has its own real Maintenance operation. The controller checks the
+QA selector, prefix custody, capacity, host and database locks, marker and
+live ownership. It uses the original checkpoint package and retention tools.
+At 439 there is no protected receipt. The package carries an encrypted seed
+observation, real dump and role ACLs. The restored database must reproduce
+the ledger digest, seed identities and runtime privileges. Later packages
+carry the original protected catalog source. Both copies and metadata must
+match the live operation before the mutation boundary. Independent retention
+drill eligibility remains separate.
 
-## Authority is missing
+The original bridge functions execute the SQL and insert each receipt in its
+DDL transaction. The synthetic grant checks the same PostgreSQL advisory lock
+session and birth, immutable image, mounted file, operation, lease, database
+identity and checkpoint. Delivery isolation comes from the independently
+observed Postgres-only generation. No historical worker is invented.
 
-The Maintenance owner must implement and admit isolated target binding in the
-host controller, checkpoint capture, role recovery and backend authority together.
-`nativeAccountingAuthority.ts` requires the production database name and an
-actual host-mounted, operation-specific grant. `directMaintenanceCatalog.ts`
-also pins that name. Changing environment variables cannot establish either
-authority. Do not add a name alias, alternate grant issuer or bypass flag.
-Keep production checks unchanged and exclude production sources, credentials,
-evidence and delivery. A reviewed private control artifact is needed for writing.
-The frozen verifier must remain unchanged.
+A successful step archives its journal and session and closes only its own
+isolated operation as `SYNTHETIC_MIGRATIONS_VERIFIED` with
+`releaseAdmission=false`. No production release lifecycle or success state
+is claimed. Failed steps stop without retry, traffic opening, history edits
+or automatic database replacement. Preserve all files, leases and markers.
+If a command loses contact, inspect the real container and lock owners under
+the protected recovery procedure before any next action. The caller retains
+FD9 and must not proceed on a nonzero exit. Never re-run a partial stage or
+delete operations to satisfy a guard. Automatic rollback and live admission
+have not been exercised for this private controller.
 
-Require both storage gates, isolated host and generation proof, fenced ingress,
-disabled delivery, FD9 ownership, marker, live operation lease and fresh verified
-checkpoint at each protected stage. Bind each native grant to the actual build,
-target, system identifier, database OID, local socket role, advisory lock session
-and birth, operation and checkpoint. Require independent restore and readback,
-immutable rollback and retained recovery points. Preserve all operations on
-failure and stop before publication or witness creation. No source inventory
-can satisfy those live gates.
+## Local provenance review
+
+`python -B deploy/scripts/frozen_blue_sources.py` reads only local pinned Git
+objects. It checks all 556 SQL blobs, the 439-file prefix, protected application
+order and cumulative source hashes. Its output grants no authority and contains
+no evidence of execution.

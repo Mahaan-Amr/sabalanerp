@@ -26,7 +26,7 @@ export function qaPrivateFile(file,pin,maximum) {
   return readPinnedContent(file,pin,{privatePlan:true,maximum});
 }
 
-export function observeQaErpRuntime(repository,envFile,{syntheticFixture=false} = {}) {
+function observeDatabase(repository,envFile,{syntheticFixture=false,empty=false} = {}) {
   assert.ok(process.platform === 'linux' && process.getuid() === 0 && fs.statSync('/var/run/docker.sock').isSocket(),
     'ERP_EDGE_NATIVE_QUALIFICATION_HOST_REQUIRED');
   const environment = protectedQaSelectorEnvironment(process.env);
@@ -47,29 +47,14 @@ export function observeQaErpRuntime(repository,envFile,{syntheticFixture=false} 
       'ERP_EDGE_QA_NATIVE_SERVICE_REQUIRED:'+role);
     return row;
   }
-  const [nginx,backend,postgres] = ['nginx','backend','postgres'].map(service);
-  assert.deepEqual(nginx.HostConfig.PortBindings,{
-    '80/tcp':[{HostIp:'127.0.0.1',HostPort:'80'}], '443/tcp':[{HostIp:'127.0.0.1',HostPort:'443'}],
-  },'ERP_EDGE_QA_LOOPBACK_INGRESS_REQUIRED');
-  for (const row of [backend,postgres]) {
-    assert.equal(row.State.Health?.Status,'healthy','ERP_EDGE_QA_SERVICE_UNHEALTHY');
-    assert.ok(!row.HostConfig.PublishAllPorts && !Object.keys(row.HostConfig.PortBindings ?? {}).length,
-      'ERP_EDGE_QA_PRIVATE_BACKING_REQUIRED');
-  }
-  for (const setting of ['SMS_IR_ENVIRONMENT=production','SMS_IR_API_URL=http://127.0.0.1:9']) {
-    assert.ok(backend.Config.Env.includes(setting),'ERP_EDGE_QA_SYNTHETIC_PROVIDER_REQUIRED');
-  }
-  assert.ok(backend.Config.Env.some(line=>/^SMS_IR_API_KEY=qa-disabled-[a-zA-Z0-9]{32,}$/.test(line)),
-    'ERP_EDGE_QA_SYNTHETIC_PROVIDER_REQUIRED');
-  let url;
-  try {
-    url = new URL(backend.Config.Env.find(line=>line.startsWith('DATABASE_URL='))?.slice(13));
-    assert.equal(url.hostname,'postgres');
-    assert.equal(url.pathname,'/'+erpQaDatabase);
-  } catch {throw new Error('ERP_EDGE_QA_SYNTHETIC_DATABASE_REQUIRED');}
+  const postgres = service('postgres');
+  assert.equal(postgres.State.Health?.Status,'healthy','ERP_EDGE_QA_SERVICE_UNHEALTHY');
+  assert.ok(!postgres.HostConfig.PublishAllPorts && !Object.keys(postgres.HostConfig.PortBindings ?? {}).length,
+    'ERP_EDGE_QA_PRIVATE_BACKING_REQUIRED');
   assert.ok(postgres.Config.Env.includes('POSTGRES_DB='+erpQaDatabase),'ERP_EDGE_QA_SYNTHETIC_DATABASE_REQUIRED');
   const sql = (statement,...variables) => docker(['exec','-i','-e','PGOPTIONS=-c statement_timeout=5000',postgres.Id,
     'sh','-ec','exec psql -XAtq -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" "$@"','erp-edge-qa',...variables],statement).trim();
+  if (empty) return {target,rawPlan,plan,docker,service,postgres,sql};
   const identity = JSON.parse(sql(`BEGIN READ ONLY;
     SELECT json_build_object('database',current_database(),'systemIdentifier',(SELECT system_identifier::text FROM pg_control_system()),
       'syntheticActor', (SELECT id FROM users WHERE id='${erpQaActor}' AND username='road-native' AND email='road-native@qa.invalid' AND role='ADMIN'),
@@ -81,7 +66,58 @@ export function observeQaErpRuntime(repository,envFile,{syntheticFixture=false} 
     assert.equal(identity.syntheticActor,erpQaActor,'ERP_EDGE_QA_SYNTHETIC_ACTOR_REQUIRED');
     assert.equal(identity.syntheticCustomer,erpQaCustomer,'ERP_EDGE_QA_SYNTHETIC_CUSTOMER_REQUIRED');
   }
-  return {target,rawPlan,plan,docker,service,backend,postgres,nginx,identity,sql};
+  return {target,rawPlan,plan,docker,service,postgres,identity,sql};
+}
+
+// Preparation only. Never return an authority for adoption, routing or qualification.
+function prefixTarget(qa,envFile) {
+  assert.equal(qa.plan.applicationCommit,'f0957f6366df809c5e1ef52571d3385f98a383c9');
+  assert.equal(qa.docker(['ps','--no-trunc','-q']).trim(),qa.postgres.Id,'ERP_EDGE_QA_POSTGRES_ONLY_REQUIRED');
+  const raw = qaPrivateFile(envFile,qa.plan.environmentSha256,1024**2).toString();
+  const image = name => {
+    const matches = [...raw.matchAll(new RegExp('^DEPLOYMENT_'+name+'_IMAGE=(sha256:[a-f0-9]{64})\\r?$','gm'))];
+    assert.equal(matches.length,1);
+    return matches[0][1];
+  };
+  assert.equal(qa.postgres.Image,image('POSTGRES'));
+  const backendImage = image('BACKEND');
+  const [row] = JSON.parse(qa.docker(['image','inspect',backendImage]));
+  assert.equal(row.Id,backendImage);
+  assert.equal(row.Config.Labels['io.sabalan.performance.source-commit'],qa.plan.applicationCommit);
+  assert.equal(Object.keys(row.Config.Volumes ?? {}).length,0);
+  return {postgres:qa.postgres,identity:qa.identity,sql:qa.sql,docker:qa.docker,backendImage,plan:qa.plan,target:qa.target};
+}
+
+export function observeQaSeedPrefix(repository,envFile,syntheticFixture=false) {
+  return prefixTarget(observeDatabase(repository,envFile,{syntheticFixture}),envFile);
+}
+
+export function observeQaPrefixTarget(repository,envFile) {
+  return prefixTarget(observeDatabase(repository,envFile,{empty:true}),envFile);
+}
+
+export function observeQaErpRuntime(repository,envFile,{syntheticFixture=false}={}) {
+  const qa = observeDatabase(repository,envFile,{syntheticFixture});
+  const {service} = qa;
+  const [nginx,backend] = ['nginx','backend'].map(service);
+  assert.deepEqual(nginx.HostConfig.PortBindings,{
+    '80/tcp':[{HostIp:'127.0.0.1',HostPort:'80'}], '443/tcp':[{HostIp:'127.0.0.1',HostPort:'443'}],
+  },'ERP_EDGE_QA_LOOPBACK_INGRESS_REQUIRED');
+  assert.equal(backend.State.Health?.Status,'healthy','ERP_EDGE_QA_SERVICE_UNHEALTHY');
+  assert.ok(!backend.HostConfig.PublishAllPorts && !Object.keys(backend.HostConfig.PortBindings ?? {}).length,
+    'ERP_EDGE_QA_PRIVATE_BACKING_REQUIRED');
+  for (const setting of ['SMS_IR_ENVIRONMENT=production','SMS_IR_API_URL=http://127.0.0.1:9']) {
+    assert.ok(backend.Config.Env.includes(setting),'ERP_EDGE_QA_SYNTHETIC_PROVIDER_REQUIRED');
+  }
+  assert.ok(backend.Config.Env.some(line=>/^SMS_IR_API_KEY=qa-disabled-[a-zA-Z0-9]{32,}$/.test(line)),
+    'ERP_EDGE_QA_SYNTHETIC_PROVIDER_REQUIRED');
+  let url;
+  try {
+    url = new URL(backend.Config.Env.find(line=>line.startsWith('DATABASE_URL='))?.slice(13));
+    assert.equal(url.hostname,'postgres');
+    assert.equal(url.pathname,'/'+erpQaDatabase);
+  } catch {throw new Error('ERP_EDGE_QA_SYNTHETIC_DATABASE_REQUIRED');}
+  return {...qa,backend,nginx};
 }
 
 export function qaRuntimeIdentity(row,sourceLabel='io.sabalan.performance.source-commit') {

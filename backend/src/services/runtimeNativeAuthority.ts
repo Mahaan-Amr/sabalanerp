@@ -1,3 +1,4 @@
+import { syntheticIdentity } from './syntheticMaintenanceIdentity';
 import { runtimePostgresHost } from './nativePostgresCli';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -99,7 +100,7 @@ export function applicationRuntimeDatabaseUrl(environment: NodeJS.ProcessEnv = p
       runtimePostgresHost(url, environment.SABALAN_DATABASE_TRANSPORT);
       if (rehearsal && (url.hostname !== 'postgres' || url.pathname !== '/sabalanerp_qa_road_legacy')) throw failure();
       if (environment.SABALAN_DATABASE_TRANSPORT !== undefined
-        && (online || !['standalone', 'control', 'erp-api'].includes(role) || url.pathname !== '/sabalanerp'
+        && (online || !['standalone', 'control', 'erp-api'].includes(role) || url.pathname !== '/' + (syntheticIdentity(environment)?.database ?? 'sabalanerp')
         || !['postgresql:', 'postgres:'].includes(url.protocol) || !url.username
         || (decodeURIComponent(url.username) === 'sabalan_application_runtime') !== (role === 'standalone' || api))) throw failure();
     } catch { throw failure(); }

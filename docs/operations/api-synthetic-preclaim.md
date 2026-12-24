@@ -1,8 +1,8 @@
 # Fresh isolated API lineage
 
 Review-only derivative of 7762d8bd. No authority to allocate, seed, grant,
-switch or start Blue. The API supervisor at 8f404738 checks both issued UI
-freeze files separately. Re-pin it here if the shutdown protocol changes.
+switch or start Blue. The API supervisor on codex/ui-private-transport-retirement checks both issued UI
+freeze files separately and verifies the private transport retirement. Re-pin it here if the shutdown protocol changes.
 Neither its empty Engine admission nor the legacy erp_edge_qa_api.py starts
 the synthetic runner. Never reuse the closed UI mandate, plan, database,
 credentials, capacity observations, incident recovery arguments or FD9.

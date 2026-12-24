@@ -13,7 +13,7 @@ ROOT = Path('/srv/sabalanerp-qa')
 BASE = ROOT/'api-admission'
 IN = BASE/'review'
 OUT = BASE/'start-once'
-SUPERVISOR = '827e332355ab0d065a5c644dc88c2a6f089032635170ec48e9939ec17fbc9cde'
+SUPERVISOR = '6775c5176a51b263f613e39f62fcc3dc9ad9ab471c2236f96ab3d4cd9a154467'
 SCRIPTS = Path('/opt/sabalanerp/deploy/scripts')
 
 

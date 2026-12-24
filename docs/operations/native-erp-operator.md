@@ -11,6 +11,36 @@ for release authorization and the [handoff](developer-release-handoff.md) to fre
 A change outside the reviewed source pair requires its own compatible proof or protected maintenance
 plan. Defer it when the live topology is unsupported.
 
+## Initial native admission
+
+Use the [synthetic qualification procedure](erp-frontend-cutover.md) to generate
+both decisions with their run and artifact files. Same-image adoption retains
+the serving backend and frontend. Its witness still requires an independently
+qualified, distinct Green browser. An API-only promotion cannot supply bootstrap.
+
+Under the private base `/var/lib/sabalan-blue-green`, prepare the clean published
+`operator-<operations>` checkout and reviewed `<operations>` observer tree.
+The epoch's `approved-handoff.json` binds `active` to the direct active digest,
+`arm` to its ARMED pin, `bootstrap` to `bootstrap.json`, `promote` to
+`<candidateCommit>.json` and `policy` to the v1 edge recovery policy containing
+`operations`, `observerTreeSha256`, `bootstrap` and `promote` digests or commit.
+Use root-owned 0400 review files. Prepare `adopt-<digest>.json` named by the
+SHA-256 of its exact bytes. Its fields are `format` (`sabalan-erp-adopt/v1`),
+`bootstrap`, `handoff`, `maintenancePlanFile` (absolute path), `maintenancePlan`
+and `heldSha256`. Bind the hashes to the current decisions, handoff, same-image
+Maintenance selection and exact three-row review respectively.
+
+Only after authorization and all prerequisite checks, the supervised entry point
+is `erp_release_operator.py adopt <digest>`. It holds FD9 across Maintenance and
+recovery enrollment. Native gates enter the observed Nginx network namespace
+and recheck its process identity. Keep both installed native observer files.
+The operator requires agreement with the staged observer, the original application
+images, the exact generation-one head and unchanged held rows before arming.
+Success requires the private completion log and matching `adoption-<digest>/armed.json`.
+On interruption preserve all evidence and reconcile the actual session, ingress,
+observer and hold state under the protected recovery procedure. Never replay a
+consumed review. This command does not promote Green.
+
 ## Compatibility and adoption
 
 See the [shared Maintenance and edge handoff](blue-green-shared-handoff.md) before

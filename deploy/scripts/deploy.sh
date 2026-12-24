@@ -51,6 +51,9 @@ if [ "${1:-}" = "--adopt-erp-edge" ]; then
     exit 1
   }
   case "$2" in /*) ;; *) exit 1;; esac
+  if [ "$NATIVE_EDGE" = 1 ]; then
+    python3 -IB "$SCRIPT_DIR/erp_edge_refresh.py" inherited || exit 1
+  fi
   ERP_EDGE_ADOPTION=1
   ERP_EDGE_QUALIFICATION="$2"
   ERP_EDGE_QUALIFICATION_SHA="$3"
@@ -871,7 +874,27 @@ start_release_services() {
   verify_retired_inquiry_runtime || return 1
 }
 
+native_gate_identity() {
+  python3 -IB "$SCRIPT_DIR/erp_ingress_gate.py" check "$DEPLOYMENT_ID" "$DEPLOYMENT_GATE_MODE" "$gate_nginx" "$DEPLOYMENT_PREVIOUS_NGINX_IMAGE"
+}
+
+prepare_gate_network() {
+  gate_files=""
+  gate_hosts=""
+  gate_start=""
+  if [ "$NATIVE_EDGE" = 1 ] && [ "$#" -eq 2 ] && [ "$1" = node ] && [ "$2" = dist/scripts/deployment-gates.js ]; then
+    [ "$NATIVE_CONTROL" = 1 ] && [ "$MAINTENANCE_ACTIVE" = 1 ] && [ "$DB_LEASE_ACQUIRED" = 1 ] || return 1
+    gate_nginx="$(compose ps -q nginx)" || return 1
+    gate_start="$(native_gate_identity)" || return 1
+    [ -n "$gate_start" ] || return 1
+    gate_prefix="/opt/sabalanerp/.deploy-state/ingress-$DEPLOYMENT_ID-$DEPLOYMENT_GATE_MODE-$gate_nginx"
+    gate_files="-f $gate_prefix.yml"
+    gate_hosts="--volume $gate_prefix.hosts:/etc/hosts:ro"
+  fi
+}
+
 run_backend() {
+  prepare_gate_network "$@" || return 1
   # The marker writer uses the host journal and filesystem only. It must
   # still be able to close public traffic if a later pin check fails.
   if [ "$#" -ne 3 ] || [ "$1" != node ] || [ "$2" != dist/scripts/deployment-control.js ] \
@@ -904,7 +927,7 @@ run_backend() {
   fi
   # Return after the one-off environment unwinds, before the parent EXIT trap can run.
   DEPLOYMENT_BACKEND_IMAGE="${control_execution_image}" BACKEND_DB_CONNECTION_LIMIT=2 DATABASE_APPLICATION_NAME=sabalanerp-deployment \
-    run_control_compose '' run -T --rm --no-deps ${backend_pull_policy} ${owner_container_option} \
+    run_control_compose '' $gate_files run -T --rm --no-deps $gate_hosts ${backend_pull_policy} ${owner_container_option} \
       --label "io.sabalan.deployment.id=${DEPLOYMENT_ID}" \
       -e "BACKEND_RUNTIME_ROLE=control" \
       -e DEPLOYMENT_PRESERVED_CLAMAV_BINDING_HEX \
@@ -958,6 +981,7 @@ run_backend() {
       -e "INQUIRY_ALREADY_DRAINED=true" \
       -e "SYSTEM_RECOVERY_MUTATION_STARTED_NS=${SYSTEM_RECOVERY_MUTATION_STARTED_NS:-}" \
       deployment "$@" || return "$?"
+  [ -z "$gate_start" ] || [ "$(native_gate_identity)" = "$gate_start" ] || return 1
 }
 
 dispatch_volume_transition() {
@@ -1000,6 +1024,7 @@ run_backend_timed() {
   verify_database_role_pin || return 1
   duration="$1"
   shift
+  prepare_gate_network "$@" || return 1
   legacy_control_files=""
   backend_pull_policy=""
   if [ -n "${DEPLOYMENT_FIRST_ROLE_CUTOVER_BINDING_HEX:-}" ]; then backend_pull_policy="--pull=never"; fi
@@ -1011,7 +1036,7 @@ run_backend_timed() {
   DEPLOYMENT_BACKEND_IMAGE="${DEPLOYMENT_TARGET_BACKEND_IMAGE}" \
     BACKEND_DB_CONNECTION_LIMIT=2 \
     DATABASE_APPLICATION_NAME=sabalanerp-deployment \
-    run_control_compose "${duration}" run -T --rm --no-deps ${backend_pull_policy} \
+    run_control_compose "${duration}" $gate_files run -T --rm --no-deps $gate_hosts ${backend_pull_policy} \
       --label "io.sabalan.deployment.id=${DEPLOYMENT_ID}" \
       -e "BACKEND_RUNTIME_ROLE=control" \
       -e DEPLOYMENT_PRESERVED_CLAMAV_BINDING_HEX \
@@ -1049,6 +1074,7 @@ run_backend_timed() {
       -e "DEPLOYMENT_REMOTE_RETENTION_RECEIPT_SHA256=${DEPLOYMENT_REMOTE_RETENTION_RECEIPT_SHA256:-}" \
       -e "INQUIRY_ALREADY_DRAINED=true" \
       deployment "$@" || return "$?"
+  [ -z "$gate_start" ] || [ "$(native_gate_identity)" = "$gate_start" ] || return 1
 }
 
 run_backend_timed_with_heartbeat() {
@@ -1779,7 +1805,7 @@ cleanup_locks() {
     ADVISORY_PID=""
   fi
   release_advisory_database_session
-  if [ "$NATIVE_REFRESH" != 1 ]; then flock -u 9 >/dev/null 2>&1 || true; fi
+  if [ "$NATIVE_EDGE" != 1 ]; then flock -u 9 >/dev/null 2>&1 || true; fi
 }
 
 cleanup_configuration_snapshot() {
@@ -2319,7 +2345,7 @@ fi
 chmod 0644 "${REPO_ROOT}/deploy/nginx/maintenance.html"
 
 mkdir -p "${REPO_ROOT}/.deploy-state"
-if [ "$NATIVE_REFRESH" = 1 ]; then
+if [ "$NATIVE_EDGE" = 1 ]; then
   python3 -IB "$SCRIPT_DIR/erp_edge_refresh.py" inherited || exit 1
 else
   exec 9>"${LOCK_FILE}"
@@ -2366,6 +2392,8 @@ if [ "${ERP_EDGE_ADOPTION}" -eq 1 ]; then
 $enrollment
 EOF
     edge_stage="/var/lib/sabalan-blue-green/$edge_sha"
+    SABALAN_NATIVE_STORAGE_OPERATOR="$OPERATIONS_ROOT"
+    SABALAN_NATIVE_STORAGE_COMMIT="$edge_sha"
     [ "$OPERATIONS_ROOT" = "/var/lib/sabalan-blue-green/operator-$edge_sha" ] &&
       [ "$(git -C "$OPERATIONS_ROOT" rev-parse HEAD)" = "$edge_sha" ] && [ "$(git rev-parse HEAD)" = "$edge_commit" ] || exit 1
     export SABALAN_POSTGRES_SOCKET_GID

@@ -10,9 +10,9 @@ tree `b6ee333a26c34226d0e6026adea0c89cb992363a`. Its parent `9d4fc865` combines
 `b1ad5204` and `30813b47`. The final three backend changes supply the attendance
 migration, authority and catalog checks. The independent edge branch includes the
 frozen commit. It must not replace the exact application checkout. The shared release
-owner controls main and both hosts through explicit handoff.
+owner controls main. Host custody follows the latest explicit handoff.
 
-The private controller comparison uses committed source `878d819a`. Its direct guard
+The final private controller comparison uses committed source `324d79aa`. Its direct guard
 pins the frozen commit, tree, parent, migration trees and exact reader SQL. Its
 predecessor check requires 555 completed entries and only
 `20261223080000_attendance_reader_diagnostics` pending against the candidate. Keep
@@ -21,6 +21,24 @@ reader grant after the fresh checkpoint and independent readback. The edge must
 never invoke this command, inherit the grant or replay a prior approval.
 
 ## Evidence after direct Maintenance
+
+The 24 December receipt records completion at 10:39:16 UTC, 19 successful RELEASE
+gates and 556 completed migrations. The delivery cutoff agreed across durable
+configuration, the worker and PostgreSQL at 10:47:57 UTC. Locked observation found
+the direct backend, frontend and Nginx ARMED with the installed SQL observer pair
+matching the final controller, three held messages and no live edge. The personnel
+owner reported ten minutes without errors or restarts. Four upgrades and 48 protected
+reads cannot establish authenticated catch-up in the same session.
+
+The first native-backup plan after handoff was short by 2,170,650,216 bytes on
+production. The separate backup forecast was sufficient. Repeat both checks before
+acting. The isolated host verified the receipt-bound application archives, all 61
+uncompressed layer digests and the source and build labels. This covers Blue only.
+Keep the older isolated project offline. The synthetic witness needs a distinct
+compatible Green browser, a fresh isolated Engine, disabled delivery and the QA
+SSHFS endpoint in all three mount namespaces. Never import production data into
+this synthetic database. Independent recovery verification at Maintenance remains
+a separate requirement.
 
 * Require the completed operation, target and actual application image identities,
   the full gate report, observer rearming, archived journals and original independent

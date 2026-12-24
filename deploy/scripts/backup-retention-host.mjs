@@ -6,11 +6,43 @@ import {spawn,execFileSync} from 'node:child_process';
 import {createHash,randomBytes} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import {protectedQaSelectorEnvironment} from './protected-erp-target.mjs';
+import {assertQaRemoteMountAtRuntime} from './qa-remote-mount-guard.mjs';
 const canonical=value=>Array.isArray(value)?value.map(canonical):value&&typeof value==='object'?Object.fromEntries(Object.keys(value).sort().map(key=>[key,canonical(value[key])])):value;
 const bytes=value=>Buffer.from(JSON.stringify(canonical(value)));
 const sha=value=>createHash('sha256').update(value).digest('hex');
 const productionStorageRoot='/srv/sabalanerp-recovery/checkpoints';
 const qaStorageRoot='/srv/sabalanerp-qa-recovery/checkpoints';
+
+// Each synthetic generation has a fresh local catalog. Its exported holds
+// cannot describe the previous generations on the shared QA checkpoint mount.
+function qaCheckpointHolds(settings,local) {
+ const root=settings.setting('DEPLOYMENT_REMOTE_MOUNT_HOST');
+ assertQaRemoteMountAtRuntime(root,settings.host);
+ const ids=new Set(local);
+ function protect(file) {
+  const stat=fs.lstatSync(file);
+  assert.ok(stat.isFile() && stat.size>0 && stat.size<=8*1024**2);
+  const {id}=JSON.parse(fs.readFileSync(file,'utf8'));
+  assert.match(id,/^[a-zA-Z0-9_-]{1,160}$/);
+  ids.add(id);
+  assert.ok(ids.size<=4096);
+ }
+ function visit(dir) {
+  for(const entry of fs.readdirSync(dir,{withFileTypes:true})) {
+   const file=path.join(dir,entry.name);
+   if(entry.isDirectory()) {
+    if(dir===root && /^online-[a-f0-9]{64}$/.test(entry.name)) protect(path.join(file,'canonical-checkpoint.json'));
+    visit(file);
+   } else {
+    assert.ok(entry.isFile(),'QA_CHECKPOINT_INVENTORY_UNSAFE');
+    if(entry.name.endsWith('.sabrec.json')) protect(file);
+   }
+  }
+ }
+ visit(root);
+ assertQaRemoteMountAtRuntime(root,settings.host);
+ return [...ids].sort();
+}
 
 export function assertBackupRetentionCapabilities(raw,storageRoot){
  assert.ok([productionStorageRoot,qaStorageRoot].includes(storageRoot));
@@ -96,7 +128,10 @@ async function main(){
  assert.equal(deploymentLock(),lock);
  assert.equal(sha(privateFile(key,65536)),keySha);
  assert.equal(sha(privateFile(knownHosts,1024*1024,undefined,0o022)),knownSha);
- const request={format:'sabalan-restricted-backup-retention-request/v1',deploymentId,requestId:randomBytes(32).toString('hex'),protectedCheckpointIds};
+ const request={format:'sabalan-restricted-backup-retention-request/v1',deploymentId,requestId:randomBytes(32).toString('hex'),
+  protectedCheckpointIds:qaPlanSha256?qaCheckpointHolds(settings,protectedCheckpointIds):protectedCheckpointIds};
+ if(qaPlanSha256) assert.deepEqual(qaCheckpointHolds(settings,protectedCheckpointIds),request.protectedCheckpointIds);
+ assert.equal(deploymentLock(),lock);
  const inherited=Array.from({length:10},()=> 'ignore');inherited[0]='pipe';inherited[1]='pipe';inherited[2]='pipe';inherited[9]=9;
  const child=spawn(process.execPath,[ownerFile,host,user,key,knownHosts],{stdio:inherited});
  const stdout=[];let outputBytes=0,errorBytes=0,failure=null,outEof=false,errEof=false;child.on('error',error=>{failure??=error;});child.stdin.on('error',error=>{failure??=error;});
@@ -104,7 +139,13 @@ async function main(){
  child.stdin.end(Buffer.concat([bytes(request),Buffer.from('\n')]));const closed=await new Promise(resolve=>child.once('close',(code,signal)=>resolve({pid:child.pid,code,signal})));
  assert.equal(failure,null);assert.equal(closed.code,0);assert.equal(closed.signal,null);assert.ok(outEof&&errEof);assert.equal(deploymentLock(),lock);assert.equal(sha(privateFile(key,65536)),keySha);assert.equal(sha(privateFile(knownHosts,1024*1024,undefined,0o022)),knownSha);assert.ok(privateFile(protectedIdsFile,1024*1024,0o400).equals(protectedRaw));assert.ok(privateFile(ownerFile,65536,undefined,0o022).equals(ownerRaw));
  const owned=JSON.parse(Buffer.concat(stdout).toString('utf8'));assert.equal(owned.format,'sabalan-original-host-retention-ssh-owner/v1');assert.ok(Number.isSafeInteger(owned.originalSsh?.pid)&&owned.originalSsh.pid>0&&owned.originalSsh.pid!==closed.pid);assert.equal(owned.originalSsh.code,0);assert.equal(owned.originalSsh.signal,null);assert.equal(owned.originalPipesClosed,true);assert.match(owned.stderrSha256,/^[a-f0-9]{64}$/);
- const responseRaw=Buffer.from(owned.responseRawBase64,'base64');assert.equal(responseRaw.toString('base64'),owned.responseRawBase64);validateOriginalBackupRetentionResponse(request,responseRaw,settings);
+ const responseRaw=Buffer.from(owned.responseRawBase64,'base64');assert.equal(responseRaw.toString('base64'),owned.responseRawBase64);
+ const response=validateOriginalBackupRetentionResponse(request,responseRaw,settings);
+ if(qaPlanSha256) {
+  assert.deepEqual(response.plan.deleteIds,[]);
+  assert.deepEqual(response.audit,[]);
+  assert.deepEqual(qaCheckpointHolds(settings,protectedCheckpointIds),request.protectedCheckpointIds);
+ }
  const receipt={format:'sabalan-original-host-backup-retention/v1',...(qaPlanSha256?{qaPlanSha256}:{}),deploymentId,stage,request,originalSsh:owned.originalSsh,originalHostOwner:closed,responseRawBase64:responseRaw.toString('base64'),responseSha256:sha(responseRaw),originalPipesClosed:true,stderrSha256:owned.stderrSha256};
  const raw=Buffer.concat([bytes(receipt),Buffer.from('\n')]),fd=fs.openSync(receiptFile,'wx',0o400);try{fs.writeFileSync(fd,raw);fs.fsyncSync(fd);}finally{fs.closeSync(fd);}const dir=fs.openSync(reportRoot,'r');try{fs.fsyncSync(dir);}finally{fs.closeSync(dir);}assert.ok(privateFile(receiptFile,8*1024*1024,0o400).equals(raw));process.stdout.write(JSON.stringify({file:receiptFile,sha256:sha(raw)})+'\n');
 }

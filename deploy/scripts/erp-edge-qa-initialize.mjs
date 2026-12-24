@@ -8,6 +8,7 @@ import {fileURLToPath} from 'node:url';
 import {assertProtectedLock} from './erp-protected-routing-owner.mjs';
 import {readPinnedContent} from './prebuilt-release-plan.mjs';
 import {erpQaDatabase,nativeEnvironment,observeQaPrefixTarget,observeQaSeedPrefix,qaPrivateFile} from './erp-edge-qa-runtime.mjs';
+import {witnessForecast} from './erp-edge-qa-capacity.mjs';
 
 const repository = '/opt/sabalanerp';
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -15,15 +16,16 @@ const sha = data=>createHash('sha256').update(data).digest('hex');
 const digest = /^[a-f0-9]{64}$/;
 const network = 'sabalanerp_app_network';
 const prefixSha256 = '6af61eefc035a0e625ddffb53a005ea581082bcf47650582539d55fe974bdd60';
-const files = ['erp-edge-qa-initialize.mjs','erp-edge-qa-prefix.cjs','erp-edge-qa-seed.mjs','erp-edge-qa-runtime.mjs'];
+const files = ['erp-edge-qa-initialize.mjs','erp-edge-qa-prefix.cjs','erp-edge-qa-seed.mjs','erp-edge-qa-runtime.mjs',
+  'erp-edge-qa-host.mjs','erp-edge-qa-capacity.mjs','erp-edge-qa-physical.ps1'];
 let phase = 'review';
 
-function pinOperator() {
+export function pinOperator() {
   const sources = files.map(name=>name+':'+sha(readPinnedContent(path.join(here,name))));
   return sha(sources.join('\n'));
 }
 
-function write(file,value) {
+export function write(file,value) {
   const bytes = Buffer.from(JSON.stringify(value)+'\n');
   const fd = fs.openSync(file,'wx',0o400);
   try {fs.writeFileSync(fd,bytes);fs.fsyncSync(fd);} finally {fs.closeSync(fd);}
@@ -52,7 +54,15 @@ function checkCapacity(review) {
     return row;
   });
   assert.ok(Number.isSafeInteger(local.remoteRequiredBytes) && local.remoteRequiredBytes>0);
-  assert.ok(remote.requiredBytes>=local.remoteRequiredBytes);
+  const forecast = witnessForecast(review,local);
+  const receipt = review.capacity.witness;
+  assert.match(receipt.sha256,digest);
+  const prepared = JSON.parse(qaPrivateFile(receipt.file,receipt.sha256,65536));
+  assert.ok(prepared.sufficient && forecast.sufficient && !forecast.estimate);
+  for (const key of ['witness','qaPlanSha256','manifestSha256','physicalSha256','device','enginePeak','dPeak','remoteRequiredBytes']) {
+    assert.equal(prepared[key],forecast[key]);
+  }
+  assert.ok(remote.requiredBytes>=forecast.remoteRequiredBytes);
   execFileSync(process.execPath,[path.join(here,'storage-preflight.mjs'),'--verify-backup','qa',
     remote.mode,String(remote.requiredBytes)],{input:JSON.stringify(remote),env:nativeEnvironment,stdio:'pipe'});
   for (const [location,row] of [['/var/lib/docker',local],['/srv/sabalanerp-qa/remote',remote]]) {
@@ -61,7 +71,7 @@ function checkCapacity(review) {
   }
 }
 
-function inspect(review) {
+export function inspect(review) {
   assertProtectedLock(repository);
   assert.equal(pinOperator(),review.operatorSha256);
   const qa = observeQaPrefixTarget(repository,review.envFile);
@@ -147,6 +157,7 @@ function initialize(file,pin) {
   const worker = readPinnedContent(path.join(here,'erp-edge-qa-prefix.cjs')).toString();
   assert.equal(pinOperator(),review.operatorSha256);
   const binding = {reviewSha256:pin,qaPlanSha256:review.qaPlanSha256,operatorSha256:review.operatorSha256,
+    witness:review.witness,forecastSha256:review.capacity.witness.sha256,
     applicationCommit:qa.plan.applicationCommit,engineId:qa.plan.engineId,postgresId:qa.postgres.Id,
     volumeIdentity:review.volumeIdentity,system:review.system,oid:review.oid,database:erpQaDatabase,
     backendImage:qa.backendImage,postgresImage:qa.postgres.Image,fixtureSha256:review.fixtureSha256};
@@ -206,5 +217,7 @@ function initialize(file,pin) {
   console.log(JSON.stringify({format:proof.format,sha256,releaseAdmission:false}));
 }
 
-try {initialize(...process.argv.slice(2));}
-catch {console.error('ERP_EDGE_QA_PREFIX_UNPROVEN:'+phase);process.exitCode=1;}
+if (path.resolve(process.argv[1]??'')===fileURLToPath(import.meta.url)) {
+  try {initialize(...process.argv.slice(2));}
+  catch {console.error('ERP_EDGE_QA_PREFIX_UNPROVEN:'+phase);process.exitCode=1;}
+}

@@ -42,13 +42,72 @@ independent SHA-256 pin under the canonical exclusive FD9 deployment lock.
 | `system`, `oid` | Independently observed PostgreSQL system identifier and database OID as decimal strings |
 | `fixtureFile`, `fixtureSha256`, `passwordFile`, `passwordSha256` | Private synthetic contract and actor credential file paths and byte pins |
 | `operatorSha256` | Hash of the ordered source list below |
-| `capacity.local`, `capacity.remote` | Each has `file` and `sha256` for the fresh, successful storage result from this generation |
+| `witness`, `inputsSha256` | `ui` or `api` and the input request pin |
+| `physical`, `manifest` | Each has `file` and `sha256` for the private Windows observation and image size manifest |
+| `capacity.local`, `capacity.remote`, `capacity.witness` | Each has `file` and `sha256` for a fresh storage result from this generation |
 
 For the operator pin, use SHA-256 over LF-joined UTF-8 lines without a
 trailing LF. Each line is a basename, a colon and the lowercase SHA-256 of
 the original Git blob. Order is `erp-edge-qa-initialize.mjs`,
-`erp-edge-qa-prefix.cjs`, `erp-edge-qa-seed.mjs`, `erp-edge-qa-runtime.mjs`.
+`erp-edge-qa-prefix.cjs`, `erp-edge-qa-seed.mjs`, `erp-edge-qa-runtime.mjs`,
+`erp-edge-qa-host.mjs`, `erp-edge-qa-capacity.mjs`, `erp-edge-qa-physical.ps1`.
 Verify the full operator worktree separately.
+
+## Host preparation
+
+Before provisioning, budget each previously retained generation at its real
+allocated size. Leave 4 GiB on Windows C and 5 GiB on D for the independent
+Green build. The optional C backing file must already have been separately
+admitted, fully allocated and mounted privately. The observer never creates
+a file or attaches a device. Under the user's Windows profile, use an exclusive
+`sabalanerp-qa-<32 lowercase hex digits>\data.ext4` path. Both directory
+and file require protected ACLs with just the owner and SYSTEM, no inheritance,
+links, compression or sparse allocation. Verify actual allocation and host
+encryption separately. Never infer write, flush, recovery or overlay support
+from the presence of the 9p mount, loop driver and ext4 utilities.
+
+After provisioning and before initialization, record the output of the
+read-only Windows script `erp-edge-qa-physical.ps1 -QaPlanSha256 <pin>
+-Witness <ui|api>` with `-BackingFile <absolute path>` only for C backing.
+Pass the UTF-8 JSON without a BOM into private custody under the QA root.
+The host checks the same selector, physical reserves, observation age,
+ext4 device, loop backing path, byte extent and remaining space. Keep the
+guest root on the original D-backed distribution. When using C, stage the
+generation's private checkout, archive and data root on its private ext4
+filesystem to avoid charging image staging to D. The two Engines must have
+separate data roots, credentials, clusters and plans. Never run them together.
+
+Start with the plan-pinned environment and selector, independently observed
+cluster identifiers, approved synthetic contract, private Windows observation
+and externally qualified Green manifest. A Blue manifest gives a size estimate
+only. Both preparation and initialization require the actual Green manifest.
+UI may use the private frontend manifest bound to Blue. API requires both roles.
+Recalculate against the actual Green artifacts before any transfer.
+The approved generation must already have the standard Compose volumes and
+the latest two independently verified QA pairs with their local originals.
+Keep the QA-only SSH alias and strict host-key configuration in effect.
+
+Under the original exclusive FD9 and inside the isolated controller, the
+following commands have separate effects. The first seals a request. The
+second reads capacity and writes no evidence files. The third remeasures both
+targets, generates the actor password, and seals the review in a new private
+directory. Use the exact returned file and hash for subsequent steps.
+
+```sh
+node "$operator/deploy/scripts/erp-edge-qa-host.mjs" inputs \
+  "$witness" "$env_file" "$system_identifier" "$database_oid" "$operator_sha256" \
+  "$fixture_json" "$fixture_sha256" "$physical_file" "$physical_sha256" \
+  "$manifest" "$manifest_sha256"
+node "$operator/deploy/scripts/erp-edge-qa-host.mjs" forecast "$inputs_file" "$inputs_sha256"
+node "$operator/deploy/scripts/erp-edge-qa-host.mjs" prepare "$inputs_file" "$inputs_sha256"
+```
+
+Budget frontend archives and layers for UI, both application roles for API.
+Include staged archives, content storage, unpacked layers, load workspace,
+the 2 GiB preview reserve, and four checkpoint allocations per generation.
+For planning before the database grows, use at least 160 MiB per checkpoint
+or the live requirement if larger. This is separate from the mandatory fresh
+capacity and recovery gates. A forecast never creates a database operation.
 
 Measure both hosts before staging and repeat the capacity gates for this
 generation. The running-backend shell collector requires a serving release.

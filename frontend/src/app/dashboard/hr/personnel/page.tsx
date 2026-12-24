@@ -111,7 +111,7 @@ export default function HrPersonnelPage() {
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
-  const { socket, connected, sessionReady } = useSocket();
+  const { socket, sessionReady } = useSocket();
   const { user } = useAuth();
   const currentUserId = user?.id || "";
   const listState = useMemo(
@@ -164,7 +164,9 @@ export default function HrPersonnelPage() {
   const [assignment, setAssignment] = useState(blankAssignment);
   const [evaluablePersonnelIds, setEvaluablePersonnelIds] = useState<string[]>([]);
   const [endDates, setEndDates] = useState<Record<string, string>>({});
-  const [actionPermissions, setActionPermissions] = useState<string[]>([]);
+  // Unknown authority disables actions without treating a failed read as revocation.
+  const [resolvedPermissions, setActionPermissions] = useState<string[] | null>(null);
+  const actionPermissions = resolvedPermissions ?? [];
   const [canEditPersonnel, setCanEditPersonnel] = useState(false);
   const [canLinkUserAccounts, setCanLinkUserAccounts] = useState(false);
   const [meta, setMeta] = useState({ page: 1, total: 0, totalPages: 1 });
@@ -197,6 +199,12 @@ export default function HrPersonnelPage() {
   const load = useCallback(async (mode: "full" | "check-access" = "full") => {
     const sequence = ++loadSequence.current;
     const needsReference = mode === "full" && !referenceLoaded.current;
+    function disableActions(status?: number) {
+      setActionPermissions(status === 403 || status === 404 ? [] : null);
+      setEvaluablePersonnelIds([]);
+      setCanEditPersonnel(false);
+      setCanLinkUserAccounts(false);
+    }
     function applyAccess(authority: any) {
       setActionPermissions(authority.actionPermissionCodes || []);
       const personnelAccess = (authority.effectiveAccess?.features || [])
@@ -296,10 +304,7 @@ export default function HrPersonnelPage() {
           }
         }
       } else {
-        setActionPermissions([]);
-        setEvaluablePersonnelIds([]);
-        setCanEditPersonnel(false);
-        setCanLinkUserAccounts(false);
+        disableActions(authorityResult.status === "rejected" ? authorityResult.reason?.response?.status : undefined);
         setRows(people.data.data.map((person: any) => ({ ...person, performanceBadge: null })));
       }
       if (
@@ -320,24 +325,26 @@ export default function HrPersonnelPage() {
       }
     } catch (err) {
       if (sequence !== loadSequence.current) return;
-      if ([401, 403].includes(Number((err as any)?.response?.status))) {
+      const status = Number((err as any)?.response?.status);
+      if (status === 401 || status === 403) {
         setRows([]);
         setFoundation({ positions: [], availableUsers: [] });
-        setActionPermissions([]);
-        setCanEditPersonnel(false);
-        setCanLinkUserAccounts(false);
+        disableActions();
         scheduleSequence.current++;
         setScheduleLoading(false);
         setScheduleData(null);
         setScheduleDirty(false);
         setForm(blankPerson());
-        if (currentUserId) {
+        // Session continuation restores owner-scoped drafts after reauthentication.
+        if (status === 403 && currentUserId) {
           window.sessionStorage.removeItem(exceptionalPersonnelDraftKey(currentUserId));
           clearPersonnelScheduleDrafts(currentUserId);
         }
         lastSuccessfulView.current = false;
         referenceLoaded.current = false;
-        replaceListState({ focus: "", panel: "" });
+        if (status === 403) replaceListState({ focus: "", panel: "" });
+      } else if (mode === "check-access") {
+        disableActions(status);
       }
       setError(apiError(err));
     } finally {
@@ -414,12 +421,13 @@ export default function HrPersonnelPage() {
       }
     } catch (err) {
       if (sequence !== scheduleSequence.current) return;
-      const unavailable = [401, 403, 404].includes(Number((err as any)?.response?.status));
-      if (unavailable || !editingSchedule.current) setScheduleData(null);
+      const status = Number((err as any)?.response?.status);
+      const revoked = status === 403 || status === 404;
+      if (status === 401 || revoked || !editingSchedule.current) setScheduleData(null);
+      if (status === 401 || revoked) setScheduleDirty(false);
       setError(apiError(err));
-      if (unavailable) {
+      if (revoked) {
         if (currentUserId) window.sessionStorage.removeItem(personnelScheduleDraftKey(currentUserId, expanded));
-        setScheduleDirty(false);
         replaceListState({ panel: "", focus: "" });
       }
     } finally {
@@ -435,6 +443,7 @@ export default function HrPersonnelPage() {
     // Invalidation hints may have been missed while the transport was down.
     socket?.on("connect", refresh);
     socket?.on("hr.personnel.changed", refresh);
+    if (socket?.connected) refresh();
     window.addEventListener("hr.personnel.changed", refresh);
     return () => {
       socket?.off("connect", refresh);
@@ -464,11 +473,11 @@ export default function HrPersonnelPage() {
     }
   }, [currentUserId, hint, refreshing, scheduleDirty, exceptionalDirty, load, loadSchedule, refreshPersonnel]);
   useEffect(() => {
-    if (!lastSuccessfulView.current || !showExceptionalForm || canCreateExceptionalPersonnel) return;
+    if (resolvedPermissions === null || !showExceptionalForm || canCreateExceptionalPersonnel) return;
     setForm(blankPerson());
     if (currentUserId) window.sessionStorage.removeItem(exceptionalPersonnelDraftKey(currentUserId));
     replaceListState({ panel: "" });
-  }, [canCreateExceptionalPersonnel, currentUserId, replaceListState, showExceptionalForm]);
+  }, [canCreateExceptionalPersonnel, currentUserId, replaceListState, resolvedPermissions, showExceptionalForm]);
   useEffect(() => {
     if (!showExceptionalForm || !canCreateExceptionalPersonnel) return;
     if (!currentUserId) return;
@@ -557,9 +566,14 @@ export default function HrPersonnelPage() {
     router.push(`${pathname}?${query}`, { scroll: false });
   };
   useEffect(() => {
-    if (!sessionReady || connected || !currentUserId || refreshing || hint !== "idle" || scheduleDirty || exceptionalDirty) return;
-    return watchPersonnelCatchUp(socket, refreshPersonnel);
-  }, [socket, connected, sessionReady, currentUserId, refreshing, hint, scheduleDirty, exceptionalDirty, refreshPersonnel]);
+    if (!sessionReady || !currentUserId || refreshing) return;
+    if (scheduleDirty || exceptionalDirty) {
+      if (resolvedPermissions === null) return watchPersonnelCatchUp(() => load("check-access"));
+      return;
+    }
+    if (hint !== "idle") return;
+    return watchPersonnelCatchUp(refreshPersonnel);
+  }, [sessionReady, currentUserId, refreshing, hint, scheduleDirty, exceptionalDirty, resolvedPermissions, load, refreshPersonnel]);
   useEffect(() => {
     if (!exceptionalDirty) return;
     if (currentUserId) window.sessionStorage.setItem(exceptionalPersonnelDraftKey(currentUserId), JSON.stringify(form));

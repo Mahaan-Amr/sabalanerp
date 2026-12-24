@@ -4,13 +4,42 @@ Review-only implementation based on `022404115bf38428692f5d3b6085eec5438f2bbd`. 
 
 Use this entry point only for a successful, independently stopped and preserved **successor** UI. The archived 64cb generation, its historical hold and its escrow remain intact. A recovery verdict, daemon exit, offline estimate or an expired lease cannot release a UI mandate. Retain the six local instances, original mounts, both recovery points, independent recovery material, all holds and every earlier claim. No automatic reclamation, rollback, unmount, lock release, process termination or retry is provided.
 
+## V2 successor and renewed freeze
+
+This revision is specific to ui-9a9bac9b5b2740488a7a0c3dcd03832f.
+Keep generation-transfer-once/start.json and vault-review/start-v2.json.
+The uiOperatorSha256 mandate field must match held_ui_successor_v2.py
+at 4c01274898529dc205b9e7e02116ba7bf6fda3ee9cd27cb8a6f031c513e8ac88.
+Retain held_ui_successor.py as its original boot library.
+Keep vault-review/freeze.json at
+e82ee8981299f56638d39758dc6c82b97cc83b97100ff9b3c9af09880b8efdec and
+the original held_ui_freeze.py. Bind freeze to the separately supplied
+exact pin of vault-review/freeze-2.json. Require previousFreeze to match
+the first review. Bind freezeOperatorSha256 to held_ui_refreeze.py at
+88f1a4c9c3a562ea5474c3ddc59e11fba79b8e800d8c4efbb278ccd2ee78944f.
+Use the renewal contract from e5c82cb6. Preserve both grants, original
+and renewed launch evidence and operator files.
+
+The archived UI requires the original closure-review and closure-once
+trees on the QA root outside its detached image. Preserve the exact
+successful_ui_closure.py at
+e764fd723207756634a07545f0dca064b9d28555669913871ae63ad2fe8a425b.
+Its four authorizations and corresponding receipts must match in order.
+Require no hold, normal keeper exit, the original successful launcher
+exit and the complete unmount history. Bind exact copies of closure.json,
+postgresStop.json, mountGraph.json, detachment.json and the final
+detach-recoveryPoints.json (as recoveryPoints.json) in the API review
+directory. The independent shutdown review must cross-check the actual
+raw image digest and all receipt pins before archive and readback.
+The earlier V1-only API operator cannot admit this generation.
+
 ## Trust and files
 
 Use the reviewed Git blobs with LF bytes. Verify the entire checkout and toolchain independently. The operator checks these pins.
 
 | Purpose | SHA-256 |
 |---|---|
-| Linux entry `held_api_successor.py` | `92fc54211c9a16164132e031e5fbca8147c353ee294804ac526253ca3e93bd68` |
+| Linux entry `held_api_successor.py` | `2e5ad834c01234f153072b3adcc05186097dc62ac8826f72b2665232faea7aab` |
 | Offline verifier `held-api-evidence.mjs` | `79e319252572811089119e82c3c1203c5b9e81c6c515ce062c41ae202ac1d1d0` |
 | Windows observer `held-api-physical.ps1` | `e222ab43b9d9dbb73fa19b6e9c53555326f1f019bc00889d144b281b0c8697ef` |
 | Existing API allocator | `4275859e7b392460f10b56c76a72faa4245594117f1d11958b4b15bef7ab443b` |

@@ -134,18 +134,111 @@ def escrow(t):
     return custody,receiver,holder,guard
 
 
+GEN = 'ui-9a9bac9b5b2740488a7a0c3dcd03832f'
+START = '481e4dfdd2e8772b8079c7f0ace331286a556fb7ca542cfa1bc4de773eec2857'
+DAEMON = '006cb4fc4ee8e4fe86ce36f9f5861847db8780769bbff5bccd6af5230dd010b1'
+ENGINE = '7cadb6b8-bed9-4603-9856-17fed9f6b1dc'
+OPERATOR = '4c01274898529dc205b9e7e02116ba7bf6fda3ee9cd27cb8a6f031c513e8ac88'
+REFREEZER = '88f1a4c9c3a562ea5474c3ddc59e11fba79b8e800d8c4efbb278ccd2ee78944f'
+PRIOR_FREEZE = 'e82ee8981299f56638d39758dc6c82b97cc83b97100ff9b3c9af09880b8efdec'
+FREEZER = '5ecf8d7dfd12d55c06e5a7d3ecf50ca83a2a5e5787564e69fc263d24d27aac29'
+
+
+def renewed(t, pin):
+    first = t['obj'](VAULT/'freeze.json', PRIOR_FREEZE)
+    next_row = t['obj'](VAULT/'freeze-2.json', digest(pin))
+    require(first['operatorSha256'] == FREEZER and next_row['operatorSha256'] == REFREEZER)
+    raw(S/'held_ui_freeze.py', FREEZER)
+    raw(S/'held_ui_refreeze.py', REFREEZER)
+    for row in (first, next_row):
+        require(row['format']=='held-ui-empty-engine-freeze/v1' and row['independentReview'] is True
+                and row['seedAuthorized'] is False and row['generation']==GEN and row['engineId']==ENGINE
+                and row['startup']==START and row['daemon']==DAEMON
+                and row['issuedAt'] < row['deadline'] <= row['issuedAt']+900000)
+    require(first['issuedAt'] < next_row['issuedAt'] and pin != PRIOR_FREEZE)
+    require(next_row['previousFreeze']==PRIOR_FREEZE and next_row['lockPid']==155881
+            and next_row['lockBirth']=='2872890' and type(next_row['remoteDevice']) is int
+            and first['launchSha256']!=next_row['launchSha256'] and first['launchFile']!=next_row['launchFile'])
+    for k in ('reservation','planSha256','image','controlInputSha256','layerSha256',
+              'scripts','hostSha256','launcherSha256','windowsSha256'):
+        require(first[k] == next_row[k])
+    return next_row
+
+
+def validate_closure(root, shutdown, original, freeze_pin):
+    folder = root/'closure-once'
+    require(not os.path.lexists(folder/'hold.json'))
+    receipt = read(folder/'detachment.json',shutdown['detachmentSha256'])
+    require(receipt['custodyReleased'] is False and receipt['releaseAdmission'] is False
+            and receipt['independentReview'] is False and receipt['observedAt'] <= shutdown['observedAt'])
+    yes(receipt,'unmounted','detached')
+    for key in ('generation','engineId','startup','daemon','engineExit','source','sourceInode','device',
+                'rawBytes','rawSha256','mountGraphSha256','postgresStopSha256','closureSha256','recoveryPointsSha256'):
+        require(receipt[key] == shutdown[key])
+    pg = read(folder/'postgresStop.json',receipt['postgresStopSha256'])
+    require(pg['postgresClean'] is True and pg['exitCode']==0 and pg['engineId']==ENGINE)
+    closure = report('closure',receipt['closureSha256'],'successor-closure/v1')
+    require(closure['freeze']==freeze_pin and closure['generation']==GEN and closure['engineId']==ENGINE
+            and closure['operationsSha256']==pg['operationsSha256'] and closure['ledgerSha256']==pg['ledgerSha256'])
+    yes(closure,'bootstrapVerified','promotionVerified','rollbackVerified','journalClosed','noActiveOperation',
+        'noActiveLease','noUnresolvedClaim','noOutstandingHold','fd9Closed','holdsPreserved','rollbackHealthy')
+    for key in ('bootstrapSha256','promoteSha256','uiPlanSha256','manifestSha256'):
+        require(closure[key]==shutdown[key])
+    graph = report('mountGraph',receipt['mountGraphSha256'],'successor-mountGraph/v1')
+    stopped = read(folder/'stopped.json',graph['stopped'])
+    yes(stopped,'launcherExited','engineStopped')
+    require(graph['rows']==stopped['rows'] and stopped['engineExit']==receipt['engineExit']
+            and stopped['postgresStopSha256']==receipt['postgresStopSha256'])
+    review = root/'closure-review'
+    operator = 'e764fd723207756634a07545f0dca064b9d28555669913871ae63ad2fe8a425b'
+    raw(review/'successful_ui_closure.py',operator)
+    keeper = read(folder/'ready.json',receipt['keeper'])
+    require(keeper['launcher']==144156 and keeper['custody']==CUSTODY and keeper['mount']=='mnt:[4026532939]'
+            and keeper['net']=='net:[4026532866]' and not Path('/proc',str(keeper['pid'])).exists())
+    previous_time = 0
+    for stage, record, previous in (('keeper',keeper,None),('shutdown',pg,receipt['keeper']),
+                                    ('engine',stopped,receipt['postgresStopSha256']),('detach',receipt,graph['stopped'])):
+        permit = read(review/(stage+'.json'),record['authorization'])
+        require(record['generation']==GEN and record['engineId']==ENGINE and record['releaseAdmission'] is False
+                and record['startup']==START and record['daemon']==DAEMON and record['custodyReleased'] is False)
+        require(permit['format']=='successful-ui-closure/v1' and permit['action']==stage and permit['previous']==previous
+                and permit['operatorSha256']==operator and permit['closure']==receipt['closureSha256']
+                and permit['releaseAdmission'] is permit['releaseGeneration'] is permit['replay'] is False
+                and permit['custody']==CUSTODY and permit['generation']==GEN and permit['engineId']==ENGINE
+                and previous_time<=permit['issuedAt']<=record['observedAt'])
+        yes(permit,'independentReview','exclusiveWindow','holdsPreserved','referenceAware','twoRecoveryPoints')
+        previous_time = record['observedAt']
+    require(permit['mountGraph']==receipt['mountGraphSha256'] and permit['recoveryPoints']==receipt['recoveryPointsSha256']
+            and permit['engineExit']==receipt['engineExit'] and permit['postgresStop']==receipt['postgresStopSha256'])
+    order = graph['order']
+    files = [('private-',n) for n in order if str(n) in graph['private']] + [('unmounted-',n) for n in order]
+    require(order and len(files)==len(receipt['history']))
+    for (prefix,n), pin in zip(files, receipt['history']):
+        require(type(n) is int and n>0)
+        row = read(folder/(prefix+str(n)+'.json'),pin)
+        require(row['mountId']==n and row['generation']==GEN and row['engineId']==ENGINE
+                and row['line']==graph['private'].get(str(n),graph['rows'][str(n)]))
+    require(original['newInode']==1970324838631720 and shutdown['device']=='/dev/loop2')
+
+
 def stopped(t,g,mandate,api):
     gen = mandate['generation']
     require(re.fullmatch('ui-[0-9a-f]{32}',gen) and gen != t['OLD'])
     root = ROOT/gen
     start = t['obj'](UI/'start.json',mandate['startup'])
-    original = t['obj'](VAULT/'start.json',start['authorization'])
-    freeze = t['obj'](VAULT/'freeze.json',mandate['freeze'])
+    original = t['obj'](VAULT/'start-v2.json',start['authorization'])
+    freeze = renewed(t,mandate['freeze'])
     daemon = read(root/'daemon.json',freeze['daemon'])
     exit_record = t['obj'](UI/'engine-exit.json',mandate['engineExit'])
-    require(original['action']=='START_ONE_EMPTY_UI' and original['engineAuthorized'] is True
+    require(gen==GEN and mandate['startup']==START and original['format']=='held-ui-successor/v2'
+            and original['releaseGeneration'] is False and original['deletionAuthorized'] is False
+            and original['action']=='START_ONE_EMPTY_UI_V2' and original['engineAuthorized'] is True
             and original['seedAuthorized'] is False and original['emptyOnly'] is True)
-    raw(S/'held_ui_successor.py',original['operatorSha256'])
+    require(original['operatorSha256']==OPERATOR and start['generationFd']==5 and start['pid']==144156
+            and daemon['pid']==144310 and str(start['birth'])=='2722403' and str(daemon['birth'])=='2741345'
+            and start['mount']=='mnt:[4026532939]' and start['emptyEngineOnly'] is True and start['seedAuthorized'] is False)
+    raw(S/'held_ui_successor_v2.py', OPERATOR)
+    raw(S/'held_ui_successor.py','249bca2b39663eed126974a2fce8365884a9d375a60b47b28de3811cbcb2e324')
     require(original['operatorSha256'] == mandate['uiOperatorSha256']
             and freeze['operatorSha256'] == digest(mandate['freezeOperatorSha256']))
     require(start['newGeneration'] == original['newGeneration'] == freeze['generation'] == gen)
@@ -178,6 +271,7 @@ def stopped(t,g,mandate,api):
     api['preserved'](proof,handoff.parent,read)
     require(proof['generation'] == gen and proof['rawSha256'] != t['RAW'])
     shutdown = report('ui-stop',proof['shutdownSha256'],'held-api-ui-stop/v1')
+    validate_closure(root,shutdown,original,mandate['freeze'])
     archive = report('ui-archive',mandate['archiveRecord'],'held-api-ui-archive/v1')
     restore = report('ui-readback',mandate['readback'],'held-api-ui-readback/v1')
     witness = report('ui-evidence',g['evidence'],'held-api-evidence/v1')

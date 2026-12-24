@@ -23,7 +23,7 @@ function pinned(file,pin) {
 export function maintenancePin() {
   const files=['erp_native_release.py','synthetic_maintenance.py','synthetic-maintenance-target.mjs',
     'native_checkpoint.py','erp-edge-qa-runtime.mjs','protected-erp-target.mjs',
-    'erp-edge-qa-capacity.mjs','prepare-synthetic-control.mjs','synthetic-maintenance-capacity.mjs','backup-retention-host.mjs','synthetic-layer.py'];
+    'erp-edge-qa-capacity.mjs','prepare-synthetic-control.mjs','synthetic-maintenance-capacity.mjs','backup-retention-host.mjs','synthetic-layer.py','synthetic-prelease.py'];
   const sources=files.map(name=>name+':'+sha(readPinnedContent(fileURLToPath(new URL(name,import.meta.url)))));
   return sha(sources.join('\n'));
 }
@@ -123,14 +123,42 @@ export function controlEnvironment(qa,initial,raw) {
   return result;
 }
 
-async function observe(reviewFile,reviewPin,mode) {
+export function socketView(pg) {
+  assert.match(pg.Id,digest);
+  assert.ok(Number.isSafeInteger(pg.State.Pid) && pg.State.Pid>1 && pg.State.Running);
+  const source='/var/lib/docker/rootfs/overlayfs/'+pg.Id+'/run/postgresql';
+  const proc='/proc/'+pg.State.Pid+'/root/run/postgresql';
+  assert.equal(fs.realpathSync(source),source);
+  const identity=(file,directory)=>{
+    const info=fs.lstatSync(file,{bigint:true});
+    assert.ok(directory?info.isDirectory():info.isSocket());
+    return [String(info.dev),String(info.ino)];
+  };
+  const measure=dir=>({socketDirectory:identity(dir,true),socket:identity(dir+'/.s.PGSQL.5432',false)});
+  const view=measure(proc);
+  assert.deepEqual(measure(source),view);
+  return {source,...view};
+}
+
+// Private read-only path. It can only compare the one interrupted identity.
+const interrupted=Symbol('interrupted');
+async function observe(reviewFile,reviewPin,mode,inspection) {
   assertProtectedLock(root);
   assert.ok(['identity','grant','checkpoint','check'].includes(mode));
   const review=pinned(reviewFile,reviewPin);
   assert.equal(review.format,'sabalan-synthetic-stage-review/v1');
-  assert.equal(maintenancePin(),review.operatorSha256);
+  const historical=inspection===interrupted;
+  assert.equal(historical?'8df20183247be6f92ba4aef136dca5b243cb8aaf3e4a7b3581bfe176539ae060':maintenancePin(),review.operatorSha256);
   const {stage,operation,target,image,prefixFile,prefixPin}=review;
   const claim=pinned(review.claim.file,review.claim.sha256);
+  if(claim.interrupted) {
+    sameCustody();
+    assert.equal(claim.interrupted.identityPin,identityPin);
+    assert.equal(claim.interrupted.stopPin,stopPin);
+    assert.notEqual(operation,failedOperation);
+    assert.notEqual(claim.interrupted.previousPhysical,review.physical.sha256);
+    assert.equal(failedBinding().prefixPin,prefixPin);
+  }
   const witness=pinned(review.capacity.witness.file,review.capacity.witness.sha256);
   assert.equal(witness.rawControlLayerBytes,316928);
   assert.equal(witness.physicalSha256,review.physical.sha256);
@@ -251,30 +279,44 @@ async function observe(reviewFile,reviewPin,mode) {
         ROLLBACK;`));
       assert.deepEqual(completed,prior.map(stage=>({stage,pin:prefixPin,target})));
     }
-    const capacity=await assertStageCapacity(qa,{...initial,physical:review.physical},dir,image,stage);
-    for(const [index,row] of capacity.entries()) {
-      assert.ok(row.ok===true && row.sufficient===true && Number.isSafeInteger(row.requiredBytes)
-        && row.requiredBytes>0 && Number.isSafeInteger(row.availableBytes) && row.availableBytes>=row.requiredBytes
-        && row.capacity.length>0 && row.capacity.every(x=>x.shortfallBytes===0
-          && Number.isSafeInteger(x.requiredBytes) && Number.isSafeInteger(x.availableBytes) && x.availableBytes>=x.requiredBytes));
-      const stat=fs.statfsSync(index?'/srv/sabalanerp-qa/remote':'/var/lib/docker',{bigint:true});
-      assert.ok(stat.bavail*stat.bsize>=BigInt(row.requiredBytes));
+    if(!historical) {
+      const capacity=await assertStageCapacity(qa,{...initial,physical:review.physical},dir,image,stage);
+      for(const [index,row] of capacity.entries()) {
+        assert.ok(row.ok===true && row.sufficient===true && Number.isSafeInteger(row.requiredBytes)
+          && row.requiredBytes>0 && Number.isSafeInteger(row.availableBytes) && row.availableBytes>=row.requiredBytes
+          && row.capacity.length>0 && row.capacity.every(x=>x.shortfallBytes===0
+            && Number.isSafeInteger(x.requiredBytes) && Number.isSafeInteger(x.availableBytes) && x.availableBytes>=x.requiredBytes));
+        const stat=fs.statfsSync(index?'/srv/sabalanerp-qa/remote':'/var/lib/docker',{bigint:true});
+        assert.ok(stat.bavail*stat.bsize>=BigInt(row.requiredBytes));
+      }
+      execFileSync(process.execPath,[fileURLToPath(new URL('./storage-preflight.mjs',import.meta.url)),
+        '--verify-backup','qa',capacity[1].mode,String(capacity[1].requiredBytes)],
+        {input:JSON.stringify(capacity[1]),env:nativeEnvironment,stdio:'pipe'});
+      assert.ok(Number.isSafeInteger(capacity[0].remoteRequiredBytes) && capacity[0].remoteRequiredBytes>0
+        && capacity[1].requiredBytes>=capacity[0].remoteRequiredBytes);
     }
-    execFileSync(process.execPath,[fileURLToPath(new URL('./storage-preflight.mjs',import.meta.url)),
-      '--verify-backup','qa',capacity[1].mode,String(capacity[1].requiredBytes)],
-      {input:JSON.stringify(capacity[1]),env:nativeEnvironment,stdio:'pipe'});
-    assert.ok(Number.isSafeInteger(capacity[0].remoteRequiredBytes) && capacity[0].remoteRequiredBytes>0
-      && capacity[1].requiredBytes>=capacity[0].remoteRequiredBytes);
   }
   const delivery=sha(JSON.stringify([proof.qaPlanSha256,prefixPin,pg.Id,pg.State.StartedAt,bridge.Id,proof.volumeIdentity]));
   const binding={format:'sabalan-synthetic-maintenance/v1',stage,operation,target,image,previous:qa.backendImage,
     system:live.system,oid:live.oid,database:erpQaDatabase,owner:live.owner,plan:proof.qaPlanSha256,
     postgres:pg.Id,blue:plan.applicationCommit,delivery,prefixPin,reviewPin,payload:input.payloadSha256};
-  const statSocket=fs.statSync('/proc/'+pg.State.Pid+'/root/run/postgresql/.s.PGSQL.5432',{bigint:true});
-  assert.ok(statSocket.isSocket());
-  const socket=[String(statSocket.dev),String(statSocket.ino)];
+  const {socket,socketDirectory}=socketView(pg);
   binding.socket=socket;
-  const result={binding,dir,postgresPid:pg.State.Pid,socket};
+  if(historical) {
+    assert.equal(stage,'current');
+    assert.equal(mode,'identity');
+    assert.equal(operation,failedOperation);
+    assert.equal(pg.State.Pid,62014);
+    assert.deepEqual(socketDirectory,['187','528107']);
+    assert.deepEqual(binding,failedBinding());
+    assert.equal(sql(`BEGIN READ ONLY; SELECT count(*) FROM pg_locks WHERE locktype='advisory'; ROLLBACK;`),'0');
+    assert.equal(sql(`BEGIN READ ONLY; SELECT count(*) FROM pg_stat_activity
+      WHERE application_name LIKE 'sabalan-lock-%'; ROLLBACK;`),'0');
+    assert.equal(docker(['ps','-aq','--no-trunc','--filter','ancestor='+image]).trim(),'');
+    assertProtectedLock(root);
+    return;
+  }
+  const result={binding,dir,postgresPid:pg.State.Pid,socket,socketDirectory};
   if(mode==='identity') {
     Object.assign(result,controlEnvironment(qa,initial,raw));
   }
@@ -303,7 +345,145 @@ async function observe(reviewFile,reviewPin,mode) {
   assert.ok(Number.isInteger(pipe) && pipe>2 && pipe!==9 && fs.fstatSync(pipe).isFile());
   fs.writeFileSync(pipe,JSON.stringify(result));
 }
+const failedOperation='deploy-20261224T125711Z-50766431b61164e1-release';
+const identityPin='b3eeadb852fb14694b317650a21deb384388f9ffc1b795728127879744fd5a5d';
+const stopPin='f4d8bf35d51f5c158155f09be755713cdaa5d239c6482dc84f029cc21789ac16';
+
+function failedBinding() {
+  const identity=path.join(root,'.deploy-state','synthetic-'+failedOperation+'.json');
+  return JSON.parse(readPinnedContent(identity,identityPin,{privatePlan:true,maximum:65536}));
+}
+
+const uiRoot='/srv/sabalanerp-qa/ui-64cb7491bd874964ab705bfaed0c321c';
+const failedContainer='53d8c95e712b65c7988262986b01ce54aa2ca6a3fab8555df795ecbfa297e9d5';
+const postgresId='9f3822ff72bf13fd42ff2a6695d990ff18cba1ec73e6b2291ef88ae3b649ccc6';
+
+function verifyIncident(old,review) {
+  const custody=uiRoot+'/synthetic/fd9/';
+  const incident=custody+'stop-review/';
+  const receipt=pinned(incident+'receipt.json',stopPin);
+  assert.equal(receipt.format,'qa-private-current-stop/v1');
+  const pins={
+    review:'e8c63ef495f28ebc75088bef46fcefd10fb7224d0479efb9a49455ba71a165a7',
+    claim:'1a801414229b7aeeff10f955f809e86551dea470405c80318ca9e9f49df9ba2d',
+    prefix:'bc6184600b9af7d64321b05290e5b55dbe6ffaf4fc928bef6704778639003ea7',
+    binding:identityPin,
+    daemon:'70bf59d5460d2fa2e5e097d0823e3bbb7a015107da4bf07d58a09a4564e70e55',
+    events:'26c256054f35b9798a8895f5166e16fe1f48f18499ebae4c1de7c8fe08cf0fc2',
+    stderr:'49e6b5a2e54540b89ae06a7686a9bff7c68c88f8ad2e64f9938044c068c2bf15',
+    exit:'dc6a1cc04f6ef8742a503c7797a0d370421fe2e1254c8df75d06bfca88e13b75'
+  };
+  assert.deepEqual(receipt.pins,pins);
+  assert.equal(old.reviewPin,pins.review);
+  assert.equal(review.claim.sha256,pins.claim);
+  assert.equal(old.prefixPin,pins.prefix);
+  assert.equal(receipt.controlContainer,failedContainer);
+  assert.equal(receipt.operation,failedOperation);
+  assert.equal(receipt.code,'OCI_BIND_EINVAL');
+  assert.equal(receipt.completed,439);
+  assert.equal(receipt.operations,0);
+  assert.equal(receipt.advisoryLocks,0);
+  assert.equal(receipt.FD9,true);
+  assert.equal(receipt.releaseAdmission,false);
+  assert.equal(old.postgres,postgresId);
+  assert.equal(receipt.original,'/proc/62014/root/run/postgresql');
+  assert.equal(receipt.equivalent,'/var/lib/docker/rootfs/overlayfs/'+postgresId+'/run/postgresql');
+  assert.deepEqual([receipt.device,receipt.inode],['187','528107']);
+  assert.deepEqual(receipt.socket,['187','157591']);
+  assert.deepEqual(receipt.socket,old.socket);
+  const owner=pinned(custody+'owner.json','b2f58da0eea70b77bd09fd8cbe2a82fa885e88045875bc2ce13f19559afb6914');
+  assert.equal(String(owner.pid),'70336');
+  assert.equal(String(owner.birth),'1551932');
+  pinned(uiRoot+'/private-cgroup2/daemon.json','7c53150bfb9da3e7193aa135cab33e6803f441c0fb87e6cef361298863fd271d');
+  pinned(uiRoot+'/upload.json','2eba0478fd6ff9fac2b84c725ca0b11cdbe3c459a20514e006df5fa002754ce7');
+  const exit=pinned(custody+'exit.json',pins.exit);
+  assert.equal(exit.code,1);
+  assert.equal(exit.lock,true);
+  const stderr=custody+'launcher.stderr';
+  assert.equal(fs.lstatSync(stderr).mode&0o777,0o600);
+  assert.ok(readPinnedContent(stderr,pins.stderr).toString().includes('SYNTHETIC_HANDOFF_STOPPED:current-execute'));
+  const events=qaPrivateFile(incident+'events',pins.events,16*1024**2).toString().trim().split('\n');
+  assert.equal(events.length,39);
+  const trace=[];
+  for(const line of events) {
+    const row=JSON.parse(line);
+    if(row.Actor.ID===failedContainer) {
+      assert.equal(row.Type,'container');
+      trace.push([row.Action,line.match(/"timeNano"\s*:\s*(\d{19})\b/)[1]]);
+    }
+  }
+  assert.deepEqual(trace,[['create','1798117077517380144'],['attach','1798117077519935905'],['destroy','1798117077632151157']]);
+  assert.deepEqual(receipt.actions,trace.map(([action])=>action));
+  const log=qaPrivateFile(incident+'daemon-log',pins.daemon,128*1024**2).toString();
+  assert.ok(log.includes(failedContainer) && log.includes('OCI runtime create failed')
+    && log.includes('invalid argument') && log.includes(receipt.original));
+}
+
+export function sameCustody() {
+  assertProtectedLock(root);
+  const proc='/proc/70336';
+  assert.equal(fs.statSync(proc).uid,0);
+  assert.equal(fs.readFileSync(proc+'/comm','utf8').trim(),'python3');
+  assert.match(fs.readFileSync(proc+'/fdinfo/9','utf8'),/^mnt_id:\s+830$/m);
+  assert.equal(fs.readFileSync('/proc/58705/stat','utf8').split(') ').at(-1).split(' ')[19],'1464667');
+  for(const [pid,mnt,net] of [['70336',4026532848,4026531833],['58705',4026532942,4026532866],['self',4026532942,4026532866]]) {
+    for(const [type,ino] of Object.entries({mnt,net,pid:4026532850}))
+      assert.equal(fs.statSync('/proc/'+pid+'/ns/'+type).ino,ino);
+  }
+  assert.equal(fs.readFileSync(proc+'/stat','utf8').split(') ').at(-1).split(' ')[19],'1551932');
+  const held=/^lock:\s+\d+:\s+FLOCK\s+ADVISORY\s+WRITE\s+70336\s+07:02:156487\s+0\s+EOF$/m;
+  for(const owner of [proc,'/proc/self']) assert.match(fs.readFileSync(owner+'/fdinfo/9','utf8'),held);
+}
+
+export async function inspectInterrupted(launch,reports) {
+  sameCustody();
+  assert.equal(reports,uiRoot+'/synthetic/reports');
+  const priorLaunchFile=reports+'/launch-ui.json';
+  const old=failedBinding();
+  assert.equal(old.operation,failedOperation);
+  const directory=path.join(reports,'synthetic-handoff');
+  const file=path.join(directory,'current-review.json');
+  const review=pinned(file,old.reviewPin);
+  verifyIncident(old,review);
+  assert.equal(review.claim.file,path.join(directory,'claim.json'));
+  const claim=pinned(review.claim.file,review.claim.sha256);
+  const prior=pinned(priorLaunchFile,claim.launchSha256);
+  assert.equal(prior.format,'sabalan-synthetic-handoff/v1');
+  assert.equal(prior.launcherSha256,'870842f127a225beae41aec512ce7b7e6d00713fc7565d6b6a02b0a185ad9f15');
+  assert.equal(prior.operatorSha256,review.operatorSha256);
+  for(const key of ['initialReviewFile','initialPin','image','target','controlInput','layer','windowsSha256'])
+    assert.deepEqual(launch[key],prior[key]);
+  for(const key of ['initialReviewFile','image','target','controlInput','layer'])
+    assert.deepEqual(review[key],prior[key]);
+  assert.equal(review.prefixFile,path.join(reports,'prefix-439.json'));
+  assert.equal(review.prefixPin,old.prefixPin);
+  assert.equal(review.physical.file,path.join(directory,'current-physical.json'));
+  const previous=pinned(review.physical.file,review.physical.sha256);
+  assert.equal(previous.qaPlanSha256,old.plan);
+  assert.equal(previous.sufficient,true);
+  assert.equal(previous.witness,'ui');
+  const expected=['claim','current-review','current-physical','current-local','current-forecast','current-remote','current-witness'];
+  assert.deepEqual(fs.readdirSync(directory).sort(),expected.map(x=>x+'.json').sort());
+  const coord='/var/lib/docker/volumes/sabalanerp_recovery_coordination/_data';
+  for(const item of ['deployment-runtime-control.lock','deployment-maintenance.json','deployment-checkpoint.json',
+    'inquiry-retirement.json','pending-restore.json','runtime-recovery-closed.json','customer-allocation-active-retention.json'])
+    assert.equal(fs.lstatSync(path.join(coord,item),{throwIfNoEntry:false}),undefined);
+  for(const name of ['active-deployment-session.json','active-deployment.jsonl'])
+    assert.equal(fs.lstatSync(path.join(reports,name),{throwIfNoEntry:false}),undefined);
+  assert.ok(!fs.readdirSync(reports).some(name=>name.includes(failedOperation)));
+  assert.equal(fs.lstatSync(path.join(root,'.deploy-state','native-accounting-grant-'+failedOperation+'.json'),
+    {throwIfNoEntry:false}),undefined);
+  await observe(file,old.reviewPin,'identity',interrupted);
+  sameCustody();
+  return {prefixPin:old.prefixPin,previousPhysical:review.physical.sha256,identityPin,stopPin,
+    previousReview:old.reviewPin,previousClaim:review.claim.sha256};
+}
+
 if(path.resolve(process.argv[1]??'')===fileURLToPath(import.meta.url)) {
   try {assert.equal(process.argv.length,5);await observe(...process.argv.slice(2));}
-  catch {console.error('SYNTHETIC_MAINTENANCE_TARGET_UNPROVEN');process.exitCode=1;}
+  catch(error) {
+    const location=error.stack?.match(/\/(synthetic-maintenance-(?:target|capacity)\.mjs):(\d+):\d+/);
+    console.error('SYNTHETIC_TARGET:'+(location?location[1]+':'+location[2]:'unknown'));
+    process.exitCode=1;
+  }
 }

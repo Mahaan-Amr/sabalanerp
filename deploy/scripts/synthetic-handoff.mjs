@@ -13,14 +13,15 @@ import {readPinnedContent} from './prebuilt-release-plan.mjs';
 import {inspect,pinOperator,write} from './erp-edge-qa-initialize.mjs';
 import {nativeEnvironment,observeQaSeedPrefix,qaPrivateFile} from './erp-edge-qa-runtime.mjs';
 import {physicalObservation} from './erp-edge-qa-capacity.mjs';
-import {controlEnvironment,inspectControl,maintenancePin} from './synthetic-maintenance-target.mjs';
+import {controlEnvironment,inspectControl,maintenancePin,socketView,inspectInterrupted,sameCustody} from './synthetic-maintenance-target.mjs';
 import {assertStageCapacity} from './synthetic-maintenance-capacity.mjs';
 
 const root='/opt/sabalanerp', here=path.dirname(fileURLToPath(import.meta.url));
 const target='ff3f768a0d8649584eba98e3a086e6a3eb6f1474';
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
 const digest=/^[a-f0-9]{64}$/;
-const lock=()=>assertProtectedLock(root);
+let recovery=false;
+const lock=()=>recovery?sameCustody():assertProtectedLock(root);
 const source=name=>sha(readPinnedContent(path.join(here,name)));
 const read=(file,pin)=>{
   assert.match(pin,digest);
@@ -34,8 +35,15 @@ function emit(value) {
 }
 function child(program,args) {
   lock();
+  const interop={};
+  if(program==='python3' && process.env.WSL_INTEROP) {
+    const file=process.env.WSL_INTEROP;
+    assert.match(file,/^\/run\/WSL\/[0-9]+_interop$/);
+    assert.ok(fs.lstatSync(file).isSocket() && fs.realpathSync(file)===file);
+    interop.WSL_INTEROP=file;
+  }
   const result=execFileSync(program,args,{cwd:root,maxBuffer:16*1024**2,
-    env:{...nativeEnvironment,DEPLOYMENT_QA_REHEARSAL_PLAN_FILE:process.env.DEPLOYMENT_QA_REHEARSAL_PLAN_FILE,
+    env:{...nativeEnvironment,...interop,DEPLOYMENT_QA_REHEARSAL_PLAN_FILE:process.env.DEPLOYMENT_QA_REHEARSAL_PLAN_FILE,
       DEPLOYMENT_QA_REHEARSAL_PLAN_SHA256:process.env.DEPLOYMENT_QA_REHEARSAL_PLAN_SHA256},
     stdio:['ignore','pipe','pipe','ignore','ignore','ignore','ignore','ignore','ignore',9]});
   lock();
@@ -63,7 +71,7 @@ function dependencies(qa,initial,launch) {
     assert.doesNotMatch(mount.source+mount.target,/[,\r\n]/);
     if(mount.type==='bind') assert.equal(fs.realpathSync(mount.source),mount.source);
   }
-  assert.ok(fs.statSync('/proc/'+qa.postgres.State.Pid+'/root/run/postgresql/.s.PGSQL.5432').isSocket());
+  socketView(qa.postgres);
   const [bridge]=JSON.parse(qa.docker(['network','inspect','sabalanerp_app_network']));
   assert.ok(bridge.Internal && bridge.Id===initial.networkId && bridge.Driver==='bridge');
   assert.deepEqual(Object.keys(bridge.Containers),[qa.postgres.Id]);
@@ -73,10 +81,36 @@ function dependencies(qa,initial,launch) {
     'import sys; sys.path.insert(0,sys.argv[1]); import erp_native_release, synthetic_maintenance; '+
     'synthetic_maintenance.InheritedHost().check(); print("true")',here]),true);
 
-  // No mounts, credentials, database or network. Verify the actual layer bytes.
+  phase='reports';
+  const reports=[...raw.matchAll(/^DEPLOYMENT_REPORT_DIR_HOST=([a-zA-Z0-9._/-]+)\r?$/gm)];
+  assert.equal(reports.length,1);
+  const dir=reports[0][1], stat=fs.lstatSync(dir);
+  assert.ok(dir.startsWith('/srv/sabalanerp-qa/') && stat.isDirectory() && stat.uid===0 && !(stat.mode&0o077));
+  assert.equal(fs.realpathSync(dir),dir);
+  const reserved=recovery?['synthetic-prelease']:['prefix-started.json','prefix-439.json','prefix-acl.json','synthetic-handoff'];
+  for(const name of ['active-deployment.jsonl','active-deployment-session.json',...reserved])
+    absent(path.join(dir,name));
+  absent('/var/lib/docker/volumes/sabalanerp_recovery_coordination/_data/inquiry-retirement.json');
+  return {dir,probe:()=>probeSocket(qa,image,input)};
+}
+
+function probeSocket(qa,image,input) {
+  lock();
+  // The only mount is the verified, read-only socket directory. No DB connection.
+  phase='socket-probe';
   const probe=String.raw`
     const fs=require('fs'), crypto=require('crypto'), assert=require('assert/strict');
-    const rows=JSON.parse(fs.readFileSync(0,'utf8'));
+    const {rows,socket,socketDirectory}=JSON.parse(fs.readFileSync(0,'utf8'));
+    const dir='/run/sabalan-postgres';
+    const mounts=fs.readFileSync('/proc/self/mountinfo','utf8').split('\n').map(s=>s.split(' ')).filter(m=>m[4]===dir);
+    assert.equal(mounts.length,1);
+    assert.ok(mounts[0][5].split(',').includes('ro'));
+    for(const [file,expected] of [[dir,socketDirectory],[dir+'/.s.PGSQL.5432',socket]]) {
+      const info=fs.lstatSync(file,{bigint:true});
+      assert.ok(file===dir?info.isDirectory():info.isSocket());
+      assert.equal(fs.realpathSync(file),file);
+      assert.deepEqual([String(info.dev),String(info.ino)],expected);
+    }
     for(const row of rows) {
       assert.match(row.file,/^(?:\.allocation-build-commit|dist\/(?:scripts|services)\/[a-zA-Z0-9-]+\.js)$/);
       const file='/app/'+row.file;
@@ -89,18 +123,14 @@ function dependencies(qa,initial,launch) {
       fs.accessSync('/app/dist/scripts/deployment-'+script+'.js',fs.constants.R_OK);
     require.resolve('@prisma/client');
     console.log('verified');`;
+  const view=socketView(qa.postgres);
   assert.equal(qa.docker(['run','--rm','-i','--pull','never','--network','none','--read-only',
-    '--cap-drop','ALL','--security-opt','no-new-privileges','--entrypoint','/bin/sh',image,
-    '-ec','command -v flock >/dev/null && exec node -e "$1"','probe',probe],JSON.stringify(input.files)).trim(),'verified');
-  const reports=[...raw.matchAll(/^DEPLOYMENT_REPORT_DIR_HOST=([a-zA-Z0-9._/-]+)\r?$/gm)];
-  assert.equal(reports.length,1);
-  const dir=reports[0][1], stat=fs.lstatSync(dir);
-  assert.ok(dir.startsWith('/srv/sabalanerp-qa/') && stat.isDirectory() && stat.uid===0 && !(stat.mode&0o077));
-  assert.equal(fs.realpathSync(dir),dir);
-  for(const name of ['active-deployment.jsonl','prefix-started.json','prefix-439.json','prefix-acl.json','synthetic-handoff'])
-    absent(path.join(dir,name));
-  absent('/var/lib/docker/volumes/sabalanerp_recovery_coordination/_data/inquiry-retirement.json');
-  return dir;
+    '--cap-drop','ALL','--security-opt','no-new-privileges','--mount',
+    'type=bind,source='+view.source+',target=/run/sabalan-postgres,readonly','--entrypoint','/bin/sh',image,
+    '-ec','command -v flock >/dev/null && exec node -e "$1"','probe',probe],JSON.stringify({
+      rows:input.files,socket:view.socket,socketDirectory:view.socketDirectory})).trim(),'verified');
+  assert.deepEqual(socketView(qa.postgres),view);
+  lock();
 }
 
 async function receive(lines) {
@@ -143,7 +173,18 @@ async function run(file,pin) {
   process.umask(0o077);
   lock();
   const launch=read(file,pin);
-  assert.equal(launch.format,'sabalan-synthetic-handoff/v1');
+  recovery=launch.format==='sabalan-synthetic-prelease/v1';
+  if(recovery) {
+    sameCustody();
+    assert.equal(source('synthetic-prelease.py'),launch.custodySha256);
+    assert.equal(launch.recovery,'deploy-20261224T125711Z-50766431b61164e1-release');
+    assert.equal(fs.readFileSync('/proc/'+process.ppid+'/comm','utf8').trim(),'python3');
+    assert.match(fs.readFileSync('/proc/'+process.ppid+'/fdinfo/9','utf8'),
+      /^lock:\s+\d+:\s+FLOCK\s+ADVISORY\s+WRITE\s+70336\s+07:02:156487\s+0\s+EOF$/m);
+  } else {
+    assert.equal(launch.format,'sabalan-synthetic-handoff/v1');
+    assert.equal(launch.recovery,undefined);
+  }
   const {initialReviewFile,initialPin,image,controlInput,operatorSha256}=launch;
   const initial=read(initialReviewFile,initialPin);
   assert.equal(initial.format,'sabalan-qa-prefix-review/v1');
@@ -159,16 +200,24 @@ async function run(file,pin) {
   };
   verify();
   phase='dependencies';
-  const empty=inspect(initial);
-  physicalObservation(initial);
-  await assertProtectedErpRemoteMount('/srv/sabalanerp-qa/remote',empty.plan.backupHost,true);
-  const reports=dependencies(empty,initial,launch);
-  assert.equal(empty.sql("BEGIN READ ONLY; SELECT count(*) FROM pg_class WHERE relnamespace='public'::regnamespace; ROLLBACK;"),'0');
-  phase='preflight';
-  await assertStageCapacity(empty,initial,reports,image,'current');
-  inspect(initial);
+  const qaStart=recovery?observeQaSeedPrefix(root,initial.envFile,true):inspect(initial);
+  if(!recovery) physicalObservation(initial);
+  await assertProtectedErpRemoteMount('/srv/sabalanerp-qa/remote',qaStart.plan.backupHost,true);
+  const {dir:reports,probe}=dependencies(qaStart,initial,launch);
+  let interrupted;
+  if(recovery) {
+    phase='prior-custody';
+    interrupted=await inspectInterrupted(launch,reports);
+  } else {
+    assert.equal(qaStart.sql("BEGIN READ ONLY; SELECT count(*) FROM pg_class WHERE relnamespace='public'::regnamespace; ROLLBACK;"),'0');
+    phase='preflight';
+    await assertStageCapacity(qaStart,initial,reports,image,'current');
+    inspect(initial);
+  }
   verify();
-  const dir=path.join(reports,'synthetic-handoff');
+  probe();
+  verify();
+  const dir=path.join(reports,recovery?'synthetic-prelease':'synthetic-handoff');
   const save=(name,value)=>{
     lock();
     const file=path.join(dir,name+'.json');
@@ -176,18 +225,25 @@ async function run(file,pin) {
   };
   phase='claim';
   fs.mkdirSync(dir,{mode:0o700});
-  const claim=save('claim',{launchSha256:pin,initialPin,system:initial.system,oid:initial.oid});
-  phase='initialize';
-  const prefix=child(process.execPath,[path.join(here,'erp-edge-qa-initialize.mjs'),initialReviewFile,initialPin]);
-  assert.equal(prefix.format,'sabalan-qa-seeded-prefix/v1');
-  assert.equal(prefix.releaseAdmission,false);
-  const prefixFile=path.join(reports,'prefix-439.json'), prefixPin=prefix.sha256;
+  const claim=save('claim',{launchSha256:pin,initialPin,system:initial.system,oid:initial.oid,interrupted});
+  const prefixFile=path.join(reports,'prefix-439.json');
+  let prefixPin;
+  if(recovery) {
+    prefixPin=interrupted.prefixPin;
+  } else {
+    phase='initialize';
+    const prefix=child(process.execPath,[path.join(here,'erp-edge-qa-initialize.mjs'),initialReviewFile,initialPin]);
+    assert.equal(prefix.format,'sabalan-qa-seeded-prefix/v1');
+    assert.equal(prefix.releaseAdmission,false);
+    prefixPin=prefix.sha256;
+  }
   const proof=read(prefixFile,prefixPin);
   assert.equal(proof.reviewSha256,initialPin);
   assert.equal(proof.completed,439);
   assert.equal(proof.operations,0);
   emit({phase:'prefix',prefixFile,prefixPin,releaseAdmission:false});
   const seen=new Set([initial.physical.sha256]), stages=[];
+  if(recovery) seen.add(interrupted.previousPhysical);
   const channel=createInterface({input:process.stdin,terminal:false});
   try {
     const lines=channel[Symbol.asyncIterator]();
@@ -214,6 +270,10 @@ async function run(file,pin) {
       verify();
       read(review.file,review.sha256);
       physicalObservation({...initial,physical:observation});
+      if(recovery && stage==='current') {
+        phase='prelease-readback';
+        assert.deepEqual(await inspectInterrupted(launch,reports),interrupted);
+      }
       phase=stage+'-execute';
       const sealed=child('python3',['-B',path.join(here,'erp_native_release.py'),'synthetic-stage',review.file,review.sha256]);
       phase=stage+'-readback';
@@ -251,4 +311,12 @@ async function run(file,pin) {
 }
 
 try {await run(...process.argv.slice(2));}
-catch {console.error('SYNTHETIC_HANDOFF_STOPPED:'+phase);process.exitCode=1;}
+catch(error) {
+  const location=error.stack?.match(/\/(synthetic-[a-z-]+\.mjs):(\d+):\d+/);
+  const stderr=Buffer.isBuffer(error.stderr)?error.stderr.toString('utf8'):'';
+  for(const line of stderr.split('\n')) {
+    if(/^(?:SYNTHETIC_TARGET:(?:synthetic-maintenance-(?:target|capacity)\.mjs:\d+|unknown)|NATIVE_EDGE_SOURCE_UNPROVEN [a-z_]+\.py:\d+|SYNTHETIC_CONTROL:(?:synthetic-migrations|control|checkpoint|retention-local):(?:plan|apply|readback|seal|run|prepare|acquire|transition|maintenance-on|heartbeat):(?:socket-bind|engine-create|control-exit))$/.test(line)) console.error(line);
+  }
+  console.error('SYNTHETIC_HANDOFF_STOPPED:'+phase+':'+(location?location[1]+':'+location[2]:'unknown'));
+  process.exitCode=1;
+}

@@ -1,5 +1,10 @@
 # One-shot isolated Maintenance handoff
 
+The pins below describe the original f5d8405e launch. Preserve them in its
+existing evidence. For the interrupted UI generation follow the
+[separate pre-lease procedure](synthetic-prelease-recovery.md). Never repeat
+the original launch on that generation.
+
 This host-only derivative consumes an empty, authorized synthetic generation.
 Keep the application on frozen Blue f0957f6366df809c5e1ef52571d3385f98a383c9.
 The private control image was built from ff3f768a0d8649584eba98e3a086e6a3eb6f1474.

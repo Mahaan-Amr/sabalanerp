@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import select
 import stat
+import sys
 import subprocess
 import tempfile
 
@@ -49,6 +50,8 @@ class Stage:
         self.host, self.review, self.pin = host, review, pin
         self.selector = {**ENV, **{key: os.environ[key] for key in
                          ('DEPLOYMENT_QA_REHEARSAL_PLAN_FILE', 'DEPLOYMENT_QA_REHEARSAL_PLAN_SHA256')}}
+        if 'WSL_INTEROP' in os.environ:
+            self.selector['WSL_INTEROP'] = os.environ['WSL_INTEROP']
         self.live = self.observe('identity')
         self.binding = self.live['binding']
         self.stage = self.binding['stage']
@@ -57,7 +60,9 @@ class Stage:
         self.directory = Path(self.live['dir'])
         self.identity = STATE / ('synthetic-' + self.operation + '.json')
         self.grant = STATE / ('native-accounting-grant-' + self.operation + '.json')
-        self.socket = Path('/proc') / str(self.live['postgresPid']) / 'root/run/postgresql'
+        require(re.fullmatch('[a-f0-9]{64}', self.binding['postgres']))
+        self.proc_socket = Path('/proc') / str(self.live['postgresPid']) / 'root/run/postgresql'
+        self.socket = Path('/var/lib/docker/rootfs/overlayfs') / self.binding['postgres'] / 'run/postgresql'
         self.recheck_socket()
         self.token = None
         self.retention = {}
@@ -84,12 +89,15 @@ class Stage:
             data = archive._parse(result.read(64 * 1024**2))
         self.host.check()
         if mode != 'identity':
-            require(all(data[key] == self.live[key] for key in ('binding', 'dir', 'postgresPid', 'socket')))
+            require(all(data[key] == self.live[key] for key in ('binding', 'dir', 'postgresPid', 'socket', 'socketDirectory')))
         return data
 
     def recheck_socket(self):
-        info = (self.socket / '.s.PGSQL.5432').stat()
-        require(stat.S_ISSOCK(info.st_mode) and [str(info.st_dev), str(info.st_ino)] == self.live['socket'])
+        require(self.socket.resolve(strict=True) == self.socket)
+        for directory in (self.proc_socket, self.socket):
+            for name, kind, key in (('', stat.S_ISDIR, 'socketDirectory'), ('.s.PGSQL.5432', stat.S_ISSOCK, 'socket')):
+                info = (directory / name).lstat()
+                require(kind(info.st_mode) and [str(info.st_dev), str(info.st_ino)] == self.live[key])
 
     def check(self):
         self.host.check()
@@ -238,6 +246,7 @@ flock --nonblock 9 || exit 75
 export BACKEND_CONTROL_LOCK_FD=9 BACKEND_CONTROL_LOCK_FILE="$lock"
 exec node "$@"'''
         cmd.extend([b['image'], '-ec', runner, 'synthetic', '/app/dist/scripts/deployment-' + script + '.js', *args])
+        self.check()
         # Do not expose the active session, checkpoint contents or service secrets in logs.
         result = subprocess.run(cmd, cwd=ROOT, env={**ENV, **env}, stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=1000)
@@ -250,6 +259,14 @@ exec node "$@"'''
                     code = error['code']
             except (ValueError, TypeError, IndexError, AttributeError):
                 pass
+            # Report only fixed local labels. Never forward a command, remote code or stderr.
+            failure = 'control-exit'
+            if result.returncode == 125:
+                failure = 'engine-create'
+                if b'runc' in result.stderr and b'/run/sabalan-postgres' in result.stderr:
+                    failure = 'socket-bind'
+            action = args[0].strip('-') if args else 'run'
+            print(f'SYNTHETIC_CONTROL:{script}:{action}:{failure}', file=sys.stderr)
             raise RuntimeError(f'{script} {args} {code}')
         return result.stdout
 

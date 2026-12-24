@@ -227,9 +227,22 @@ async function run(file,pin) {
     const file=path.join(dir,name+'.json');
     return {file,sha256:write(file,value)};
   };
+  phase='api-freeze';
+  assert.equal(initial.witness,'api');
+  const freeze=process.env.SABALAN_API_FREEZE_SHA256;
+  assert.match(freeze,digest);
+  const verifier=path.join(here,'held_api_freeze.py');
+  assert.equal(source('held_api_freeze.py'),read('/srv/sabalanerp-qa/api-admission/review/api-freeze.json',freeze).operatorSha256);
+  const verdict=execFileSync('python3',['-IB',verifier,freeze,pin],{cwd:root,encoding:'utf8',
+    env:{...nativeEnvironment,WSL_DISTRO_NAME:process.env.WSL_DISTRO_NAME,
+      DEPLOYMENT_QA_REHEARSAL_PLAN_FILE:process.env.DEPLOYMENT_QA_REHEARSAL_PLAN_FILE,
+      DEPLOYMENT_QA_REHEARSAL_PLAN_SHA256:process.env.DEPLOYMENT_QA_REHEARSAL_PLAN_SHA256},
+    stdio:['ignore','pipe','pipe','ignore','ignore','ignore','ignore','ignore','ignore',9]});
+  assert.equal(verdict,'API_PRECLAIM_VERIFIED '+freeze+'\n');
+  verify();
   phase='claim';
   fs.mkdirSync(dir,{mode:0o700});
-  const claim=save('claim',{launchSha256:pin,initialPin,system:initial.system,oid:initial.oid});
+  const claim=save('claim',{apiFreeze:freeze,launchSha256:pin,initialPin,system:initial.system,oid:initial.oid});
   const prefixFile=path.join(reports,'prefix-439.json');
   phase='initialize';
   const prefix=child(process.execPath,[path.join(here,'erp-edge-qa-initialize.mjs'),initialReviewFile,initialPin]);

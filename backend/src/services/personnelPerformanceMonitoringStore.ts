@@ -469,15 +469,15 @@ export const runPerformanceOperationalMonitoring = async (client: PrismaClient, 
   await recordCollectedWindow(client, { metricKey: 'WORKFLOW_MAX_OVERDUE', scope, cohortVersionId,
     windowStart, windowEnd, numerator: overdue.length ? 1 : 0, denominator: 1,
     maxAgeSeconds: overOneWorkingDay ? 8 * 60 * 60 + 1 : 0 });
-  const exports = await client.performanceExportReceipt.findMany({ select: { status: true, requestedAt: true, attemptCount: true, failureCode: true } });
-  const queued = exports.filter(({ status }) => status === 'QUEUED');
+  const exportReceipts = await client.performanceExportReceipt.findMany({ select: { status: true, requestedAt: true, attemptCount: true, failureCode: true } });
+  const queued = exportReceipts.filter(({ status }) => status === 'QUEUED');
   const oldestQueueAge = queued.length ? Math.max(...queued.map(({ requestedAt }) => Math.floor((windowEnd.getTime() - requestedAt.getTime()) / 1_000))) : 0;
   await recordCollectedWindow(client, { metricKey: 'EXPORT_QUEUE_AGE', scope, cohortVersionId,
     windowStart, windowEnd, numerator: queued.length, denominator: Math.max(queued.length, 1), maxAgeSeconds: Math.max(oldestQueueAge, 0) });
-  const exhausted = exports.filter(({ status, attemptCount, failureCode }) => status === 'FAILED'
+  const exhausted = exportReceipts.filter(({ status, attemptCount, failureCode }) => status === 'FAILED'
     && attemptCount >= 3 && failureCode === 'PERFORMANCE_EXPORT_RETRY_EXHAUSTED').length;
   await recordCollectedWindow(client, { metricKey: 'EXPORT_JOB_FAILURE', scope, cohortVersionId,
-    windowStart, windowEnd, numerator: exhausted, denominator: Math.max(exports.length, exhausted, 1), retryExhausted: exhausted > 0 });
+    windowStart, windowEnd, numerator: exhausted, denominator: Math.max(exportReceipts.length, exhausted, 1), retryExhausted: exhausted > 0 });
   await getPerformanceOperationalDashboard(client, now);
   await recordPerformanceOperationalHeartbeat(client, { component: 'DASHBOARD', observedAt: now });
   await client.notificationOutbox.count({ where: { status: { in: ['PENDING', 'PROCESSING'] } } });

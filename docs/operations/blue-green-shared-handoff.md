@@ -49,6 +49,38 @@ SSHFS endpoint in all three mount namespaces. Never import production data into
 this synthetic database. Independent recovery verification at Maintenance remains
 a separate requirement.
 
+### Frozen Blue synthetic admission boundary
+
+The independent run with operator `7c030b17` verified the QA target, the Blue
+Maintenance plan, both storage preflights and two retained QA archive pairs.
+The installed Blue control image then stopped in `deployment-owned-migrations.js
+--verify-plan` with `DIRECT_READER_TABLE_UNPROVEN`. No deployment operation,
+edge publication or cutover witness was issued. Keep that generation intact.
+
+The 556 completed migrations matched the expected SQL ledger. The synthetic
+runtime role lacked SELECT and UPDATE on `public.attendance_terminals`. All 556
+Prisma log fields were empty. The frozen verifier also requires the 109 protected
+release receipts, seven accounting receipts and one reader receipt, including
+the release sets, owners and catalog evidence. A plain Prisma installation
+cannot establish this history. A manual grant alone cannot repair it.
+
+Before spending another generation, establish a supported, fully synthetic
+protected migration lineage with the Maintenance owner. Account for the seed
+guard requiring empty deployment operations. Preserve every operation, never
+backfill receipts and never import a production database, grant or approval.
+The edge operator cannot issue the direct reader grant. Require the exact
+installed control image to pass its plan check before proceeding.
+
+For Green source `e18dd4579e0454de7827dcf6c210cc04d2129a76`, verify the external
+artifact separately. Run the recorder and its preview from the same pinned
+operator tree as the mounted edge scripts. Keep the application checkout at
+Blue. First use `prepare` on publication generation 1 and reserve a fresh
+output directory for bootstrap and promotion. After rollback, that Green
+browser ID remains supported with its original API binding. Use a separate
+fresh synthetic generation and output directory for `prepare-api` with the
+same artifact. Its proof covers promotion only. Never rewrite the first
+registry or run the two projects concurrently.
+
 * Require the completed operation, target and actual application image identities,
   the full gate report, observer rearming, archived journals and original independent
   recovery proof. A failed or returned operation cannot establish this baseline.

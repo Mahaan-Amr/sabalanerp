@@ -62,7 +62,7 @@ must bind the first review and its operatorSha256 must equal
 Keep held_ui_freeze.py and stage the cd4a9c94 verifier blob only as
 held_ui_refreeze_final.py in the prior synthetic root. Preserve any
 earlier unexecuted file. Retain the distinct launches and all reviews.
-The historic lock owner 155881 birth 2872890 must have exited naturally
+The historic lock owner 155881 birth 2872890 must have separately ended duty
 before admission. Deployment inode 401362 stays in the image. No signal,
 credential or mount change is authorized for those prerequisites.
 
@@ -79,7 +79,7 @@ credentials into the shutdown or API evidence.
 Only the original freeze.json precedes freeze-2.json. Do not insert
 an intermediate review. Preserve the successor synthetic/bootstrap-target.json
 on the private QA root with its original pin. Use the actual remoteDevice
-and remoteMountId from the final renewal. Keep read-only SSHFS mounts
+and remoteMountId from the final renewal. Before retirement keep read-only SSHFS mounts
 1266 (0:177), 1388 and 1454 (0:200) parked. The sole active checkpoint
 view at /srv/sabalanerp-qa/remote must be a different dedicated writable
 QA-only SSHFS mount, nosuid,nodev,noexec, default_permissions,allow_other.
@@ -88,15 +88,13 @@ probe retains its read-only container bind. Preserve the original
 transport evidence, SSH host identity and independent SFTP readback.
 Neither closure nor API needs to write to the checkpoint transport.
 
-Verify transport processes are outside the successor mount namespace
-before admission. An occupant can prevent an exclusive post-exit scan.
-Do not terminate it, change permissions, move or disconnect a mount.
-Escalate a conflict before shutdown. The keeper binds four exact private
-mountinfo lines in ready.json checkpointViews and checks continuity
-through detach. All four IDs stay outside the unmount order. The API
-operator rechecks that evidence against stopped.json and mountGraph.json
-after normal keeper exit. These checks cover the historic UI namespace.
-They do not change the separate API anchor requirements.
+Before keeper admission follow the independent
+[private transport procedure](ui-private-transport-retirement.md).
+Preserve the five original lines including the additional writable
+1455 alias, verify the retirement history and retain 1266 unchanged.
+The API operator verifies that history, the original shutdown chain
+and the post-retirement mount graph before accepting the preserved UI.
+The separate API anchor requirements remain unchanged.
 
 ## Inputs from the independent coordinator
 
@@ -250,7 +248,7 @@ and chain. Do not edit any operation or generate replacement evidence.
 ## Adopted 9a9b edge views
 
 The current Maintenance state is ineligible. Require the lock owner 155881
-to finish normally and all original FD9 and runtime lock checks to pass
+to complete the independently reviewed end of duty and all original FD9 and runtime lock checks to pass
 before keeper. A stopped service supervisor cannot authorize shutdown.
 Launcher 144156 and daemon 144310 must still satisfy their existing live
 checks. If anchor 418646 holds a foreign 7:2 view it must already have

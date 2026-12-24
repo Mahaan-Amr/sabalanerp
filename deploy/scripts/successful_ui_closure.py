@@ -146,14 +146,15 @@ def transport_rows(freeze, lines):
     source = 'sabalan-qa-backup@'+plan['backupHost']+':/checkpoints'
     require(re.fullmatch(r'sabalan-qa-backup@[A-Za-z0-9.-]+:/checkpoints', source))
     writer = str(freeze['remoteMountId'])
-    devices = {'1266':'0:177','1388':'0:200','1454':'0:200',writer:'0:'+str(freeze['remoteDevice'])}
-    require(len(lines)==len(devices)==4 and {s.split()[0] for s in lines}==devices.keys())
+    devices = {'1266':'0:177','1388':'0:200','1454':'0:200','1455':'0:201',writer:'0:'+str(freeze['remoteDevice'])}
+    require(writer=='1483' and freeze['remoteDevice']==201)
+    require(len(lines)==len(devices)==5 and {s.split()[0] for s in lines}==devices.keys())
     for line in lines:
         row = line.split()
         require(row[2]==devices[row[0]] and row[-3:-1]==['fuse.sshfs',source])
         options = set(row[5].split(','))
-        if row[0]==writer:
-            require(row[3]=='/' and row[4]==str(REMOTE) and 'ro' not in options
+        if row[0] in ('1455',writer):
+            require(row[3]=='/' and (row[4]==str(REMOTE))==(row[0]==writer) and 'ro' not in options
                     and {'rw','nosuid','nodev','noexec'} <= options
                     and {'default_permissions','allow_other','rw'} <= set(row[-1].split(',')))
         else:
@@ -369,23 +370,182 @@ def inventory(plan, running):
         return finished
 
 
-def checkpoint_views(freeze, processes):
-    expected = None
-    ids = {'1266','1388','1454',str(freeze['remoteMountId'])}
-    for path in processes:
-        lines = (path/'mountinfo').read_text().splitlines()
-        require(sum(line.split()[4]==str(REMOTE) for line in lines)==1)
-        selected = sorted(line for line in lines if line.split()[0] in ids)
-        transport_rows(freeze,selected)
-        if expected is not None:
-            require(expected==selected)
-        expected = selected
-    require(REMOTE.stat().st_ino==1 and stat.S_IMODE(REMOTE.stat().st_mode)==0o700)
+TRANSPORT = BASE/'transport-once'
+ORDER = (1483,1455,1454,1388)
+GROUPS = {1455:(161456,161458,161459),1388:(156744,156746,156747)}
+
+
+def transport_record(pin, freeze, closure_pin):
+    require(not os.path.lexists(TRANSPORT/'hold.json'))
+    result = read(TRANSPORT/'retired.json',pin)
+    g = report('transport',result['authorization'],'successful-ui-closure/v1')
+    require(g['action']=='transport' and g['closure']==closure_pin and g['previous'] is None
+            and g['generation']==GEN and g['engineId']==ENGINE and g['custody']==CUSTODY
+            and g['startup']==START and g['daemon']==DAEMON and g['operatorSha256']==sha(Path(__file__).read_bytes())
+            and g['replay'] is g['releaseGeneration'] is g['shutdownAuthorized'] is False)
+    yes(g,'independentReview','exclusiveWindow','twoRecoveryPoints','holdsPreserved','referenceAware',
+        'retirePrivateViewsOnly','zeroBorrowers','writesFinished','readersDrained','offsiteReadbackVerified')
+    require(result['releaseAdmission'] is False and result['generation']==GEN and result['engineId']==ENGINE
+            and result['order']==list(ORDER) and result['processesExited'] is True)
+    ids = transport_rows(freeze,result['views'])
+    require(g['views']==ids and g['issuedAt']<=result['observedAt']<g['deadline']<=g['issuedAt']+900000)
+    yes(g,'custodiansReleasedSeparately','noPendingWork','receiptIntegrityVerified')
+    require(set(g['observations'])=={'integrity','readers','custodians','mounts','processes','independentReadback'})
+    require(len(set(g['observations'].values()))==6)
+    for name,value in g['observations'].items():
+        raw(IN/('transport-'+name+'.json'),value,32*1024**2)
+    intent = read(TRANSPORT/'intent.json',result['intent'])
+    require(intent['authorization']==result['authorization'] and intent['views']==result['views']
+            and intent['order']==result['order'] and intent['generation']==GEN and intent['engineId']==ENGINE)
+    pg = report('transport-postgres',g['postgres'],'successor-postgres/v1')
+    require(all(pg['rows'][k]==v for k,v in ids.items()))
+    previous = result['intent']
+    for n in ORDER:
+        item = read(TRANSPORT/(str(n)+'.json'),result['history'][str(n)])
+        require(item['previous']==previous and item['line']==ids[str(n)] and item['id']==n
+                and item['releaseAdmission'] is False and item['naturalExits']==list(GROUPS.get(n,())))
+        previous = result['history'][str(n)]
+    return result['views']
+
+
+def transport_save(name, **fields):
+    data = (json.dumps(dict(fields,generation=GEN,engineId=ENGINE,observedAt=now(),releaseAdmission=False),
+                       sort_keys=True,separators=(',',':'))+'\n').encode()
+    file = TRANSPORT/(name+'.json')
+    with file.open('xb') as f:
+        os.fchmod(f.fileno(),0o400)
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+    T['sync'](TRANSPORT)
+    raw(file,sha(data))
+    return sha(data)
+
+
+def drained(rows, pg, clients, handles, g):
+    scan(rows,pg)
+    require(not proc(418646).exists() and not proc(155881).exists())
+    for pid in clients:
+        p = proc(pid)
+        r = g['clients'][str(pid)]
+        require(not select.select([handles[pid]],[],[],0)[0])
+        live(pid,r['birth'],r['exe'],r['command'])
+        require((p/'comm').read_text().strip()==r['comm'])
+        if pid in (161456,156744):
+            require(str(r['birth'])==('2902032' if pid==161456 else '2882861') and r['comm']=='sshfs')
+    for p in Path('/proc').glob('[0-9]*'):
+        try:
+            ns = (p/'ns/mnt').stat().st_ino
+            if ns != MNT:
+                require(not any(line.split()[2] in ('0:200','0:201') for line in (p/'mountinfo').read_text().splitlines()))
+            elif (p/'comm').read_text().strip() in ('sshfs','ssh','ssh.exe','fusermount','fusermount3'):
+                require(int(p.name) in clients)
+            for path in [p/'cwd',p/'root',p/'exe',*(p/'fd').iterdir()]:
+                try:
+                    require(path.stat().st_dev not in (200,201))
+                except (FileNotFoundError,ProcessLookupError):
+                    require(not os.path.lexists(path))
+            for line in (p/'maps').read_text().splitlines():
+                require(line.split()[3] not in ('00:c8','00:c9'))
+        except (FileNotFoundError,ProcessLookupError):
+            require(not p.exists())
+
+
+def retire(g, token, c, start, guard, handles, freeze):
+    require(not os.path.lexists(TRANSPORT) and not os.path.lexists(OUT))
+    require(g['shutdownAuthorized'] is False)
+    yes(g,'retirePrivateViewsOnly','zeroBorrowers','writesFinished','readersDrained','offsiteReadbackVerified')
+    yes(g,'custodiansReleasedSeparately','noPendingWork','receiptIntegrityVerified')
+    require(set(g['observations'])=={'integrity','readers','custodians','mounts','processes','independentReadback'})
+    require(len(set(g['observations'].values()))==6)
+    pg = report('transport-postgres',g['postgres'],'successor-postgres/v1')
+    require(pg['generation']==GEN and pg['engineId']==ENGINE and pg['independentReview'] is True)
+    rows = mounts()
+    require(pins(rows)==pg['rows'])
+    views = sorted(s for s in rows.values() if s.split()[-3]=='fuse.sshfs')
+    require(g['views']==transport_rows(freeze,views))
+    clients = {pid for group in GROUPS.values() for pid in group}
+    require(set(g['clients'])==set(map(str,clients)))
+    fds = {pid:os.pidfd_open(pid) for pid in clients}
+    for team in GROUPS.values():
+        for parent,child in zip(team,team[1:]):
+            require((proc(child)/'stat').read_text().rsplit(')',1)[1].split()[1]==str(parent))
     for path in (REMOTE,REMOTE/'inquiry-retirement'):
         st = path.lstat()
-        require(stat.S_ISDIR(st.st_mode) and st.st_uid==0 and st.st_mode & 0o700 == 0o700
-                and st.st_dev==freeze['remoteDevice'] and not (os.statvfs(path).f_flag & os.ST_RDONLY))
-    return expected
+        require(st.st_dev==201 and stat.S_ISDIR(st.st_mode) and st.st_uid==0 and st.st_mode & 0o700==0o700
+                and not (os.statvfs(path).f_flag & os.ST_RDONLY))
+    require(REMOTE.stat().st_ino==1 and stat.S_IMODE(REMOTE.stat().st_mode)==0o700)
+    def fence():
+        guard()
+        engine(start,pg,handles)
+        no_deployment_owner(c)
+        edge_views(rows,pg)
+        for name,value in g['observations'].items():
+            raw(IN/('transport-'+name+'.json'),value,32*1024**2)
+        raw(IN/'transport.json',token)
+        require(not os.path.lexists(OUT))
+        drained(rows,pg,clients,fds,g)
+        for device in (200,201):
+            if any(r.split()[2]=='0:'+str(device) for r in rows.values()):
+                require((Path('/sys/fs/fuse/connections')/str(device)/'waiting').read_text().strip()=='0')
+        fresh(g)
+    def target(n):
+        line = rows[n]
+        r = line.split()
+        path = Path(r[4])
+        require(path.is_relative_to(ROOT) and path.resolve(strict=True)==path and path.is_dir()
+                and path.stat().st_dev==int(r[2].split(':')[1]) and not tags(line) and not tags(rows[int(r[1])])
+                and len([s for s in rows.values() if s.split()[4]==r[4]])==1
+                and not any(int(s.split()[1])==n for s in rows.values()))
+        return path
+    for n in ORDER:
+        target(n)
+    fence()
+    idle(pg,c)
+    fence()
+    TRANSPORT.mkdir(mode=0o700)
+    T['sync'](BASE)
+    try:
+        intent = transport_save('intent',authorization=token,views=views,order=ORDER)
+        history = {}
+        previous = intent
+        for n in ORDER:
+            fence()
+            path = target(n)
+            require(mounts()==rows)
+            fresh(g)
+            # UMOUNT_NOFOLLOW only. Never force, detach lazily, remount or signal a client.
+            require(LIB.umount2(os.fsencode(path),8)==0)
+            line = rows.pop(n)
+            require(mounts()==rows)
+            for pid in GROUPS.get(n,()):
+                wait(fds[pid],pid)
+                clients.remove(pid)
+            fence()
+            previous = history[str(n)] = transport_save(str(n),previous=previous,line=sha(line.encode()),id=n,
+                                                       naturalExits=GROUPS.get(n,()))
+        independent_transports()
+        idle(pg,c)
+        fence()
+        receipt = transport_save('retired',authorization=token,intent=intent,order=ORDER,views=views,
+                                 history=history,processesExited=True)
+        transport_record(receipt,freeze,g['closure'])
+        print('TRANSPORT_REVIEW_REQUIRED',receipt,flush=True)
+    except BaseException:
+        transport_save('hold',authorization=token)
+        raise
+
+
+def checkpoint_views(freeze, processes):
+    views = transport_record(retirement_pin,freeze,retirement_closure)
+    kept = [line for line in views if line.split()[0]=='1266']
+    require(len(kept)==1)
+    for path in processes:
+        lines = (path/'mountinfo').read_text().splitlines()
+        require([line for line in lines if line.split()[-3]=='fuse.sshfs']==kept)
+        require(not any(line.split()[2] in ('0:200','0:201') or line.split()[4]==str(REMOTE)
+                        or int(line.split()[0]) in ORDER for line in lines))
+    return kept
 
 
 def independent_transports():
@@ -792,7 +952,7 @@ def supervisor(grant, token, c, start, guard, handles, views):
     T['directory'](OUT)
     ready = save('ready.json', authorization=token, pid=os.getpid(), birth=(ME/'stat').read_text().rsplit(')',1)[1].split()[19],
                  commandSha256=sha((ME/'cmdline').read_bytes()), mount=os.readlink(ME/'ns/mnt'), net=os.readlink(ME/'ns/net'),
-                 launcher=144156, edgeBinds=edges, checkpointViews=views, postgres=grant['postgres'], custody=CUSTODY)
+                 launcher=144156, edgeBinds=edges, retirement=retirement_pin, checkpointViews=views, postgres=grant['postgres'], custody=CUSTODY)
     go, approval = next_grant('shutdown', ready)
     require(go['postgres']==grant['postgres'] and go['closure']==grant['closure'])
     yes(go, 'keeperVerified', 'postgresStopAuthorized')
@@ -882,9 +1042,10 @@ def supervisor(grant, token, c, start, guard, handles, views):
     print('DETACHED_REVIEW_REQUIRED', receipt, flush=True)
 
 def main():
-    global T, keeper_guard
+    global T, keeper_guard, retirement_pin, retirement_closure
     os.umask(0o077)
-    require(len(sys.argv)==2 and sys.flags.isolated and sys.dont_write_bytecode and sys.platform=='linux'
+    retiring = len(sys.argv)==3 and sys.argv[1]=='retire-transport'
+    require((retiring or len(sys.argv)==2) and sys.flags.isolated and sys.dont_write_bytecode and sys.platform=='linux'
             and os.uname().machine=='x86_64' and os.getuid()==os.geteuid()==os.getgid()==os.getegid()==0)
     require(Path.cwd()==IN and Path(__file__)==IN/'successful_ui_closure.py'
             and os.environ.get('WSL_DISTRO_NAME')=='sabalanerp-qa')
@@ -897,9 +1058,14 @@ def main():
     T = runpy.run_path(str(S/'held_ui_transfer.py'))
     for folder in (S,UI,VAULT,BASE,IN):
         T['directory'](folder)
-    token = digest(sys.argv[1])
-    g = admission('keeper',token,None)
-    yes(g,'keeperOnly')
+    token = digest(sys.argv[-1])
+    g = admission('transport' if retiring else 'keeper',token,None)
+    if not retiring:
+        yes(g,'keeperOnly','retirementVerified')
+        retirement_pin = digest(g['retirement'])
+        retirement_closure = g['closure']
+        require(not proc(418646).exists())
+        require(read(TRANSPORT/'retired.json',retirement_pin)['observedAt']<=g['issuedAt'])
     require(g['shutdownAuthorized'] is False and g['detachAuthorized'] is False)
     c,start = decisions(g)
     require(c['deploymentLockInode']==401362 and not proc(155881).exists())
@@ -926,6 +1092,9 @@ def main():
     os.chdir(IN)
     require(Path.cwd()==IN and (ME/'ns/mnt').stat().st_ino == MNT and (ME/'ns/net').stat().st_ino == NET)
     require(not os.path.lexists(OUT))
+    if retiring:
+        retire(g,token,c,start,guard,handles,freeze)
+        return
     for sig in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, interrupt)
     try:

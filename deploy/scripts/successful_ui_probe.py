@@ -191,7 +191,7 @@ def stopped(t,g,mandate,api,checks):
 
 FILE = Path('/mnt/c/Users/PC/sabalanerp-qa-'+GEN[3:]+'/data.ext4')
 D = BASE/'disposition-9a9b'
-API_PIN = 'f3b6c2e32e271a4bf5f25284d9ea6b39e2c76282cada4a0d5336928f42b6dbba'
+API_PIN = '6775c5176a51b263f613e39f62fcc3dc9ad9ab471c2236f96ab3d4cd9a154467'
 
 
 def no_conflict():

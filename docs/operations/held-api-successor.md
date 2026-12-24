@@ -23,7 +23,7 @@ and renewed launch evidence and operator files.
 The archived UI requires the original closure-review and closure-once
 trees on the QA root outside its detached image. Preserve the exact
 successful_ui_closure.py at
-7a68d1188defde1a795fdf7939e8a4af747544aecd4623777cb056eb8a1d28a6.
+13e35f2a46ff1a088406cfe1363cbbc8b33005cd4fdc2a3b34cb1630c3adeb63.
 Its four authorizations and corresponding receipts must match in order.
 Require no hold, normal keeper exit, the original successful launcher
 exit and the complete unmount history. Bind exact copies of closure.json,
@@ -46,7 +46,7 @@ credentials into the shutdown or API evidence.
 Only the original freeze.json precedes freeze-2.json. Do not insert
 an intermediate review. Preserve the successor synthetic/bootstrap-target.json
 on the private QA root with its original pin. Use the actual remoteDevice
-and remoteMountId from the final renewal. Keep read-only SSHFS mounts
+and remoteMountId from the final renewal. Before retirement keep read-only SSHFS mounts
 1266 (0:177), 1388 and 1454 (0:200) parked. The sole active checkpoint
 view at /srv/sabalanerp-qa/remote must be a different dedicated writable
 QA-only SSHFS mount, nosuid,nodev,noexec, default_permissions,allow_other.
@@ -55,15 +55,13 @@ probe retains its read-only container bind. Preserve the original
 transport evidence, SSH host identity and independent SFTP readback.
 Neither closure nor API needs to write to the checkpoint transport.
 
-Verify transport processes are outside the successor mount namespace
-before admission. An occupant can prevent an exclusive post-exit scan.
-Do not terminate it, change permissions, move or disconnect a mount.
-Escalate a conflict before shutdown. The keeper binds four exact private
-mountinfo lines in ready.json checkpointViews and checks continuity
-through detach. All four IDs stay outside the unmount order. The API
-operator rechecks that evidence against stopped.json and mountGraph.json
-after normal keeper exit. These checks cover the historic UI namespace.
-They do not change the separate API anchor requirements.
+Before keeper admission follow the independent
+[private transport procedure](ui-private-transport-retirement.md).
+Preserve the five original lines including the additional writable
+1455 alias, verify the retirement history and retain 1266 unchanged.
+The API operator verifies that history, the original shutdown chain
+and the post-retirement mount graph before accepting the preserved UI.
+The separate API anchor requirements remain unchanged.
 
 ## Trust and files
 
@@ -71,7 +69,7 @@ Use the reviewed Git blobs with LF bytes. Verify the entire checkout and toolcha
 
 | Purpose | SHA-256 |
 |---|---|
-| Linux entry `held_api_successor.py` | `39d92892c1b62042bd07e5dce77de4a633563044c481a5e06f18a1d926ca8363` |
+| Linux entry `held_api_successor.py` | `6775c5176a51b263f613e39f62fcc3dc9ad9ab471c2236f96ab3d4cd9a154467` |
 | Offline verifier `held-api-evidence.mjs` | `79e319252572811089119e82c3c1203c5b9e81c6c515ce062c41ae202ac1d1d0` |
 | Windows observer `held-api-physical.ps1` | `e222ab43b9d9dbb73fa19b6e9c53555326f1f019bc00889d144b281b0c8697ef` |
 | Existing API allocator | `4275859e7b392460f10b56c76a72faa4245594117f1d11958b4b15bef7ab443b` |

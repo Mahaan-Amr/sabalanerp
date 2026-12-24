@@ -113,8 +113,7 @@ def review(path, pin):
         gate = capacity[key]
         require(gate['sufficient'] is True and gate['availableBytes'] >= gate['requiredBytes'] > 0)
     physical = capacity['physical']
-    require(physical['qaPlanSha256'] == PINS[S/'fd9/owner.json'] if False else
-            physical['qaPlanSha256'] == '33a788b2be6cd2b85d0f4049302f477a84778114d7ad36e73b8a50c3b1abdad0')
+    require(physical['qaPlanSha256'] == '33a788b2be6cd2b85d0f4049302f477a84778114d7ad36e73b8a50c3b1abdad0')
     require(physical['witness'] == 'ui' and physical['backing']['path'] == str(DISK)
             and physical['backing']['privateAcl'] is True and physical['backing']['bytes'] == 11*1024**3
             and physical['cFree'] >= 4*1024**3 and physical['dFree'] >= 4*1024**3
@@ -298,18 +297,162 @@ ORDER = [1336, 1180, 1229, 1228, 1226, 1357, 1356, 1355, 1351, 1335, 1275,
          1187, 1186, 1185, 833, 832, 830]
 
 
-def topology(remaining):
+ROOTS = (1335, 1185)
+OVERLAYS = {1180, 1336}
+PRIVATE = {
+    1335: 'b6279f9aedf796202b3b94b7180ccf525fd63d55f633b1617bfcbef390280484',
+    1185: '942aa50f6044a366c0488ac4eb82f802b4808fae288a2495207267bc456e2c00',
+}
+PARENTS = {
+    1298: '09bd9383d2f810b2597fc0798486fbcb28f4cd962bf74cd7c6c5e6ce5527cfdd',
+    1375: 'e374c5f3d52d56a0917852336f6189ab30dbfd07bdb220b3460621afb568708c',
+    1182: 'bbbbea8600c01e332871dcdeaf448d63fca93376a012a73e90c0be2bcad218f9',
+}
+PG_VIEWS = {
+    1359: 'cff8ccc414fa31ee7d57561efc9e37057e6d67c2a91f7fc65b7653ccdab70702',
+    1368: 'e4555e5f0a5c16e15d218330b101b01e63ef249fad82c6d6a19c45882d603b3e',
+    1369: '192f235f7d148de6e5ce815e5ceac1347283dccf468bd64a0001c3086fc66390',
+    1370: 'eb947c2867493f986a1b75a4a36a47e50ce3110f4ace4b94d8f03f1204d83896',
+    1371: '0af3e510876a55267f00267051f8beb09863f5a1c2a9286fbe005d706604a0bd',
+}
+
+
+def topology(remaining, shared=frozenset()):
+    require(shared <= remaining and shared <= set(ROOTS) | OVERLAYS)
     lines = Path('/proc/self/mountinfo').read_text().splitlines()
     rows = {int(line.split()[0]): line for line in lines}
+    require(len(rows) == len(lines))
+    for key, pin in PARENTS.items():
+        require(sha(rows[key].encode()) == pin)
     for key in KEEP | remaining:
-        require(key in rows and sha(rows[key].encode()) == MOUNTS[key])
+        pin = PRIVATE[key] if key in ROOTS and key not in shared else MOUNTS[key]
+        require(key in rows and sha(rows[key].encode()) == pin)
     for key, line in rows.items():
         fields = line.split()
-        if fields[2] == '7:2' or int(fields[1]) in ORDER:
+        if fields[2] in ('7:2', '0:187') or int(fields[1]) in ORDER:
             require(key in remaining)
         if key in ORDER:
-            require(key in remaining and fields[6] == '-')
+            tags = ['shared:240' if key in ROOTS else 'shared:274'] if key in shared else []
+            require(key in remaining and fields[6:fields.index('-')] == tags)
     return rows
+
+
+def peer_graph(shared, running):
+    remaining = set(ORDER) if running else set(ORDER) - OVERLAYS
+    require(shared == set(ROOTS) | OVERLAYS if running else shared <= set(ROOTS))
+    rows = topology(remaining, shared)
+    if running:
+        process(61991, 1512283, '/usr/bin/containerd-shim-runc-v2', 4026532942, 4026532866)
+        p = Path('/proc/62014')
+        require(p.stat().st_uid == 70 and os.readlink(p/'exe') == '/usr/local/bin/postgres')
+        require((p/'stat').read_text().rsplit(')', 1)[1].split()[19] == '1512286')
+        require([(p/'ns'/k).stat().st_ino for k in ('mnt', 'net', 'pid')] ==
+                [4026532951, 4026532956, 4026532954])
+    # Read each visible mount namespace from its own root. Never enter a peer.
+    engine, pg = 4026532942, 4026532951
+    views = {engine: rows.values()}
+    if running:
+        views[pg] = Path('/proc/62014/mountinfo').read_text().splitlines()
+    referenced = set()
+    for proc in Path('/proc').glob('[0-9]*'):
+        try:
+            ns = (proc/'ns/mnt').stat().st_ino
+            require(ns != pg or running)
+            if ns not in views:
+                views[ns] = (proc/'mountinfo').read_text().splitlines()
+            for task in (proc/'task').iterdir():
+                try:
+                    require((task/'ns/mnt').stat().st_ino == ns)
+                except (FileNotFoundError, ProcessLookupError):
+                    require(not task.exists())
+            for fd in (proc/'fd').iterdir():
+                try:
+                    link = os.readlink(fd)
+                except (FileNotFoundError, ProcessLookupError):
+                    continue
+                if match := re.fullmatch(r'mnt:\[(\d+)\]', link):
+                    referenced.add(int(match[1]))
+        except (FileNotFoundError, ProcessLookupError):
+            require(not proc.exists())
+    actual = {}
+    for ns, lines in views.items():
+        for line in lines:
+            f = line.split()
+            if ' - nsfs ' in line and (match := re.fullmatch(r'/?mnt:\[(\d+)\]', f[3])):
+                referenced.add(int(match[1]))
+            tags = f[6:f.index('-')]
+            if (ns == engine and int(f[0]) in remaining) or f[2] in ('7:2', '0:187') or any(
+                    re.fullmatch(r'(shared|master|propagate_from):(240|274)', t) for t in tags):
+                key = ns, int(f[0])
+                require(key not in actual)
+                actual[key] = sha(line.encode())
+    require(referenced <= views.keys())
+    expected = {(engine, key): PRIVATE[key] if key in ROOTS and key not in shared else MOUNTS[key]
+                for key in remaining}
+    if running:
+        expected.update({(pg, key): pin for key, pin in PG_VIEWS.items()})
+    require(actual == expected)
+    return rows
+
+
+def isolation_grant(approval):
+    ref = approval['isolation']
+    require(set(ref) == {'file', 'sha256'} and Path(ref['file']).parent == S/'custody-observations')
+    grant = json.loads(private(Path(ref['file']), ref['sha256']))
+    require(canonical(grant) == canonical(dict(format='sabalan-held-ui-propagation/v1', operation=OP,
+                          action='PRIVATE_GUEST_THEN_ENGINE_AFTER_CLEAN_STOP_ONCE',
+                          operatorSha256=approval['operatorSha256'], generation=BASE.name,
+                          verdictSha256=approval['verdict']['sha256'], nonce=approval['nonce'],
+                          issuedAt=approval['issuedAt'], deadline=approval['deadline'],
+                          roots=list(ROOTS), before=[MOUNTS[i] for i in ROOTS],
+                          after=[PRIVATE[i] for i in ROOTS], recursive=False,
+                          releaseAdmission=False, releaseGeneration=False, replay=False)))
+    require(now() < grant['deadline'])
+    return ref['sha256']
+
+
+def isolate(approval, verify):
+    # Linux mount_setattr(2), AT_EMPTY_PATH on the exact O_PATH mount FD.
+    # No AT_RECURSIVE, no remount, no fallback to pathname-based mount.
+    fn = ctypes.CDLL(None, use_errno=True).mount_setattr
+    fn.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_uint, ctypes.c_void_p, ctypes.c_size_t)
+    fn.restype = ctypes.c_int
+    attr = (ctypes.c_uint64 * 4)(0, 0, 1 << 18, 0)  # MS_PRIVATE
+    shared = set(ROOTS)
+    for key in ROOTS:
+        verify()
+        original()
+        closed()
+        disk()
+        rows = peer_graph(shared, False)
+        target = Path(rows[key].split()[4])
+        require(target == (GUEST/'var/lib/docker' if key == 1335 else Path('/var/lib/docker')))
+        require(target.resolve() == target)
+        expected = rows[key].replace(' shared:240 - ', ' - ')
+        require(sha(expected.encode()) == PRIVATE[key])
+        fd = os.open(target, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            def bound():
+                require(os.fstat(fd).st_dev == DEVICE and os.path.samestat(os.fstat(fd), target.stat()))
+                require(re.search(r'^mnt_id:\s+' + str(key) + '$',
+                                  Path('/proc/self/fdinfo/'+str(fd)).read_text(), re.M))
+            bound()
+            pin = isolation_grant(approval)
+            seal('isolation-intent-'+str(key)+'.json', dict(mountId=key, isolation=pin,
+                                                         before=MOUNTS[key], after=PRIVATE[key]))
+            require(peer_graph(shared, False) == rows)
+            verify()
+            bound()
+            require(now() < approval['deadline'])
+            require(fn(fd, b'', 0x1000, ctypes.byref(attr), ctypes.sizeof(attr)) == 0)
+            shared.remove(key)
+            bound()
+            require(peer_graph(shared, False) == {**rows, key: expected})
+            verify()
+            seal('isolated-'+str(key)+'.json', dict(mountId=key, isolation=pin,
+                                                   before=MOUNTS[key], after=PRIVATE[key]))
+        finally:
+            os.close(fd)
 
 
 def disk():
@@ -393,9 +536,9 @@ def detach(generation):
     disk()
     other_views({4026532942})
     ids = {int(row.split()[0]) for row in Path('/proc/self/mountinfo').read_text().splitlines()}
-    # Docker may already have removed the two PostgreSQL overlays.
-    remaining = set(ORDER) - ({1180, 1336} - ids)
-    topology(remaining)
+    require(not ids & OVERLAYS)
+    remaining = set(ORDER) - OVERLAYS
+    peer_graph(set(), False)
     filesystem = os.open(MOUNT, os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         require(os.fstat(filesystem).st_dev == DEVICE)
@@ -418,7 +561,7 @@ def detach(generation):
         command('/usr/bin/umount', '--internal-only', '--no-mtab', '--no-canonicalize', '--', target)
         remaining.remove(key)
         topology(remaining)
-        seal('unmounted-'+str(key)+'.json', dict(mountId=key, line=MOUNTS[key]))
+        seal('unmounted-'+str(key)+'.json', dict(mountId=key, line=PRIVATE.get(key, MOUNTS[key])))
     other_views(set())
     disk()
     for proc in Path('/proc').glob('[0-9]*'):
@@ -467,7 +610,7 @@ def namespace(mount, network):
         require(Path('/proc/self/ns', key).stat().st_ino == ino)
     require(S.resolve() == S and S.stat().st_dev == os.makedev(8, 112) and S.stat().st_uid == 0
             and stat.S_IMODE(S.stat().st_mode) == 0o700 and Path.cwd() == S)
-    require(Path(__file__).resolve() == S/'held_ui_quiescence.py' and Path(__file__).stat().st_dev == S.stat().st_dev
+    require(Path(__file__).resolve() == S/'held_ui_quiescence_v2.py' and Path(__file__).stat().st_dev == S.stat().st_dev
             and Path(__file__).stat().st_uid == 0 and not Path(__file__).stat().st_mode & 0o022)
     os.umask(0o077)
     os.environ.clear()
@@ -494,6 +637,7 @@ def retire_holder(path, pin):
             <= now() < grant['deadline'] <= min(ready['deadline'], grant['issuedAt'] + 300000))
     require(not (OUT/'hold.json').exists())
     require(sha((OUT/'postgres.json').read_bytes()) == ready['stoppedSha256'])
+    require(ready['isolatedSha256'] == [sha((OUT/('isolated-'+str(k)+'.json')).read_bytes()) for k in ROOTS])
     handle = os.pidfd_open(70336)
     original()
     child = process(ready['pid'], ready['birth'], '/usr/bin/python3.12', 4026532942, 4026532866)
@@ -520,6 +664,8 @@ def supervise(path, pin):
     namespace(4026532942, 4026532866)
     require(not os.path.lexists('/proc/self/fd/9'))
     approval = review(path, pin)
+    isolation = isolation_grant(approval)
+    require(hasattr(ctypes.CDLL(None), 'mount_setattr'))
     require(now() + 600000 < approval['deadline'])
     handles = {}
     handles[70336] = os.pidfd_open(70336)
@@ -542,10 +688,11 @@ def supervise(path, pin):
     verify()
     disk()
     evidence()
-    topology(set(ORDER))
+    peer_graph(set(ROOTS) | OVERLAYS, True)
     other_views({4026532942, 4026532951})
     postgres()
     require(review(path, pin) == approval)
+    require(isolation_grant(approval) == isolation)
     original()
     daemon()
     signal.signal(signal.SIGHUP, signal.SIG_IGN)
@@ -554,10 +701,15 @@ def supervise(path, pin):
     OUT.mkdir(mode=0o700)
     try:
         phase = 'stop'
-        seal('intent.json', dict(authorization=pin, verdict=approval['verdict']['sha256'],
+        seal('intent.json', dict(authorization=pin, isolation=isolation, verdict=approval['verdict']['sha256'],
                                  operatorSha256=sha(Path(__file__).read_bytes())))
         verify()
+        peer_graph(set(ROOTS) | OVERLAYS, True)
+        require(review(path, pin) == approval)
         stop_engine(handles)
+        phase = 'isolation'
+        isolate(approval, verify)
+        peer_graph(set(), False)
         phase = 'transfer'
         verify()
         original()
@@ -565,6 +717,8 @@ def supervise(path, pin):
         ready = seal('transfer-ready.json', dict(pid=os.getpid(), birth=(me/'stat').read_text().rsplit(')', 1)[1].split()[19],
                      commandSha256=sha((me/'cmdline').read_bytes()), operatorSha256=sha(Path(__file__).read_bytes()),
                      stoppedSha256=sha((OUT/'postgres.json').read_bytes()),
+                     isolation=isolation,
+                     isolatedSha256=[sha((OUT/('isolated-'+str(k)+'.json')).read_bytes()) for k in ROOTS],
                      authorization=pin, generationFd=generation, deadline=approval['deadline']))
         print('HELD_UI_TRANSFER_READY', ready, flush=True)
         while not (OUT/'holder-exited.json').exists():
@@ -576,6 +730,7 @@ def supervise(path, pin):
         require(json.loads((OUT/'holder-exited.json').read_bytes())['ready'] == ready)
         verify()
         closed()
+        peer_graph(set(), False)
         phase = 'detach'
         seal('offline-fence.json', dict(authorization=pin, holder=ready, detached=False))
         # Last deployment descriptor must close before a normal ext4 unmount.
@@ -589,10 +744,19 @@ def supervise(path, pin):
                        custodyReleased=False, holdsPreserved=True))
         print('HELD_UI_DETACHED', receipt, flush=True)
     except BaseException as exc:
-        seal('hold.json', dict(phase=phase, error=type(exc).__name__))
+        seal('hold.json', dict(phase=phase, error=type(exc).__name__, lines=locations(exc)))
         print('HELD_UI_HOLD', phase, file=sys.stderr, flush=True)
     finally:
         park()
+
+
+def locations(exc):
+    tb, lines = exc.__traceback__, []
+    while tb:
+        if tb.tb_frame.f_code.co_filename == __file__:
+            lines.append(tb.tb_lineno)
+        tb = tb.tb_next
+    return lines
 
 
 if __name__ == '__main__':
@@ -602,4 +766,4 @@ if __name__ == '__main__':
                 and re.fullmatch('[a-f0-9]{64}', sys.argv[3]))
         (supervise if sys.argv[1] == 'supervise' else retire_holder)(Path(sys.argv[2]), sys.argv[3])
     except Exception as exc:
-        sys.exit('HELD_UI_REFUSED:' + phase + ':' + type(exc).__name__)
+        sys.exit('HELD_UI_REFUSED:' + phase + ':' + type(exc).__name__ + ':' + str(locations(exc)))

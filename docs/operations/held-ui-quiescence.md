@@ -19,7 +19,8 @@ Its verdict grants no permission to shut down or release custody.
 
 Use `S=/srv/sabalanerp-qa/ui-64cb7491bd874964ab705bfaed0c321c/synthetic`.
 The controller must be a reviewed root-owned LF copy at
-`$S/held_ui_quiescence.py` on the QA root filesystem. Keep evidence,
+`$S/held_ui_quiescence_v2.py` on the QA root filesystem. Preserve the
+original operator and both refused grants. Keep evidence,
 scripts, process working directories and the controlling terminal off
 loop2. Use a durable operator session. Losing the supervisor can lose
 the inherited kernel locks. Preserve the SSHFS transports, the original
@@ -54,6 +55,7 @@ Only the separate coordinator can issue this shutdown grant.
 | `operatorSha256`, `capacitySha256`, `localSixSha256` | Shutdown script and independently checked storage and local service evidence pins |
 | `capacityFile` | Absolute private path under S for the pinned `held-ui-capacity/v1` report, including actual physical proof under 15 minutes old |
 | `first`, `second`, `decision`, `verdict` | Each has only `file` and `sha256`. Use the original separate decision and its exact original references |
+| `isolation` | Independent propagation grant reference with only absolute `file` under `$S/custody-observations` and exact `sha256` |
 | `nonce`, `issuedAt`, `deadline` | New random 32 bytes as lowercase hex. Unix milliseconds after the verdict, at most 20 minutes validity, over ten minutes left at entry |
 | `preserveSafety`, `preserveMaintenance`, `preserveEvidence`, `transferBothLocks`, `independentReconciliation`, `exclusiveWindow`, `localSixVerified`, `capacityVerified` | Boolean true |
 | `releaseAdmission`, `delete`, `replay`, `releaseGeneration` | Boolean false |
@@ -61,7 +63,7 @@ Only the separate coordinator can issue this shutdown grant.
 The supervisor requires root, WSL distribution `sabalanerp-qa`, cwd S,
 original Engine mount and network namespaces 4026532942 and 4026532866,
 unoccupied FD9 and Python isolated mode. The authorized command form is
-`/usr/bin/python3 -IB "$S/held_ui_quiescence.py" supervise "$grant" "$pin"`.
+`/usr/bin/python3 -IB "$S/held_ui_quiescence_v2.py" supervise "$grant" "$pin"`.
 This cannot run in the default namespace. It duplicates only the original
 deployment FD9 of PID 70336 and generation FD3 of PID 58675 via pidfds.
 It checks the locked descriptions against both named inodes. No new
@@ -77,6 +79,47 @@ file and an unchanged marker, histories, restore payload and both data
 directories. Use SIGTERM only on the verified private dockerd pidfd and
 wait for the identified daemon, containerd and supervisor to exit.
 No signal goes to containerd, the shim or any other Docker project.
+
+## Restricted propagation grant
+
+The original two refusals produced no claim. The first grant lacked
+`capacityFile`. The original operator correctly refused shared mounts
+on the second review. Use fresh requests, independent reconciliation,
+capacity, local service evidence and grants. Obtain explicit independent
+approval for propagation before signing the shutdown grant. Include the
+following exact fields in a separate private 0400 single-link JSON file.
+
+| Field | Required value |
+|---|---|
+| `format` | `sabalan-held-ui-propagation/v1` |
+| `action` | `PRIVATE_GUEST_THEN_ENGINE_AFTER_CLEAN_STOP_ONCE` |
+| `operation`, `generation`, `operatorSha256`, `nonce`, `issuedAt`, `deadline` | Identical to the new shutdown grant |
+| `verdictSha256` | New shutdown grant's `verdict.sha256` |
+| `roots` | [1335, 1185] |
+| `before` | [`2916931b9f39900a0706aefa1b85f9598842eb1d23b7cb3faeaff8676058193f`, `e601268cc77524cc884b9e913988520682032190258b9892df9c5f219eac7895`] |
+| `after` | [`b6279f9aedf796202b3b94b7180ccf525fd63d55f633b1617bfcbef390280484`, `942aa50f6044a366c0488ac4eb82f802b4808fae288a2495207267bc456e2c00`] |
+| `recursive`, `releaseAdmission`, `releaseGeneration`, `replay` | Boolean false |
+
+Before stopping, verify the exact two group 240 roots and two group 274
+overlays (1180 and 1336) in Engine namespace 4026532942. PostgreSQL
+namespace 4026532951 has the sole downstream mount 1371 with master 240.
+Reject unexpected peers, slaves, overlay and loop views. Check all visible
+process mount namespaces and reject unresolved namespace references.
+The scope is the isolated WSL PID namespace. The coordinator must
+independently exclude external namespace owners and concurrent changes.
+
+Keep the original propagation while PostgreSQL is running. After clean
+shutdown require both overlays, all downstream mounts and the PostgreSQL
+namespace gone. Leave any unexpected survivors held. With both locks
+verified, record intent separately for each root, first guest 1335 then
+Engine 1185. Use [mount_setattr](https://man7.org/linux/man-pages/man2/mount_setattr.2.html)
+with an O_PATH descriptor, AT_EMPTY_PATH and only MS_PRIVATE.
+No recursive flag or alternate command is authorized. Recheck descriptor
+mount ID, device, inode, unchanged parent mounts, hidden 1376 and exact
+mount table before and after each step. Only the matching shared:240
+tag may disappear. Preserve both isolation receipts and their hashes in
+`transfer-ready.json`. Any failure after claim leaves the supervisor
+parked. Never repeat or undo an isolation step manually.
 
 ## Second boundary for the existing idle lock owner
 
@@ -96,7 +139,7 @@ Use boolean false for `releaseAdmission`, `releaseGeneration` and `replay`.
 Use integer millisecond `issuedAt` after readiness and a `deadline` within
 five minutes and no later than the first grant deadline. Only when
 explicitly authorized, the holder-side command form is
-`/usr/bin/python3 -IB "$S/held_ui_quiescence.py" retire-holder "$handoff" "$pin"`
+`/usr/bin/python3 -IB "$S/held_ui_quiescence_v2.py" retire-holder "$handoff" "$pin"`
 in the original owner's own namespaces 4026532848 and 4026531833 with
 cwd S. It addresses only the idle owner using a birth-checked pidfd and
 SIGTERM. There is no process injection, lock reopening or fallback.

@@ -598,7 +598,8 @@ def main():
             raw(IN/(name+'.json'),expected)
         raw(handoff,proof_pin)
         raw(UI/'engine-exit.json',mandate['engineExit'])
-        raw(VAULT/'freeze.json',mandate['freeze'])
+        raw(VAULT/'freeze.json',PRIOR_FREEZE)
+        raw(VAULT/'freeze-2.json',mandate['freeze'])
         for name in ('production','qa'):
             raw(IN/(name+'.json'),gates[name]['pin'],16*1024**2)
             fresh(gates[name]['observedAt'])

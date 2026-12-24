@@ -1412,6 +1412,47 @@ function completedReleasePrefix(files: CurrentFile[], applied: ReadonlySet<strin
   return completed;
 }
 
+// A synthetic current operation spans the historical epoch boundary. The
+// eleventh receipt proves zero at commit. The thirteenth then changes both
+// the minimum and the next value. Validate each at its own boundary.
+async function verifyWaybillState(tx: Prisma.TransactionClient, files: CurrentFile[], completed: number,
+  owner: Owner, original: CatalogReceipt & Partial<RetryProof>) {
+  const identity = syntheticIdentity();
+  if (completed < 13 || !identity) return sequenceProof(tx, true);
+  const atZero = 'da9bc530d2227889c496be6b731eba7130f70e56be451c7538bdd82c46ceb8b2';
+  if (identity.stage !== 'current' || identity.operation !== owner.deploymentId
+    || files[10].name !== '20261107000100_restart_dispatch_waybill_sequence_at_zero'
+    || files[12].name !== '20261108000100_start_new_waybill_numbers_at_one'
+    || files[12].sha256 !== '0919aa0d52d804324e5754d2f4b31291567778bb35aa77e6b50ca0fb7281e637'
+    || original.sequenceProofSha256 !== atZero) failure('PROTECTED_CURRENT_RELEASE_SEQUENCE_UNPROVEN');
+  const database = await catalogDatabaseIdentity(tx);
+  if (!sameCatalogDatabase(database, { name:identity.database, oid:identity.oid, systemIdentifier:identity.system })
+    || original.format !== LOGICAL_CATALOG_RECEIPT || !sameCatalogDatabase(original.catalogDatabase, database)) {
+    failure('PROTECTED_CURRENT_RELEASE_SEQUENCE_UNPROVEN');
+  }
+  for (const index of [11,12]) {
+    const rows = await tx.$queryRaw<CatalogReceiptRow[]>`
+      SELECT checksum,finished_at AS finished,logs FROM public._prisma_migrations
+      WHERE migration_name=${files[index].name} AND rolled_back_at IS NULL`;
+    if (rows.length !== 1) failure('PROTECTED_CURRENT_RELEASE_HISTORY_UNPROVEN');
+    const {receipt} = parseProtectedCurrentReleaseReceipt(rows[0],files,index);
+    if (receipt.deploymentId !== owner.deploymentId || receipt.releaseId !== owner.releaseId
+      || receipt.format !== LOGICAL_CATALOG_RECEIPT || !sameCatalogDatabase(receipt.catalogDatabase,database)
+      || receipt.sequenceProofSha256 !== null) failure('PROTECTED_CURRENT_RELEASE_SEQUENCE_UNPROVEN');
+  }
+  await verifyWaybillOne(tx);
+  return atZero;
+}
+
+async function verifyWaybillOne(tx: Prisma.TransactionClient) {
+  const [state] = await tx.$queryRaw<{valid:boolean}[]>`
+    SELECT s.min_value=1 AND s.start_value=1000000001 AND v.last_value=1 AND NOT v.is_called
+      AND NOT EXISTS(SELECT FROM public.accounting_dispatch_waybills WHERE number=1) AS valid
+    FROM pg_catalog.pg_sequences s CROSS JOIN public.accounting_dispatch_waybill_number_seq v
+    WHERE s.schemaname='public' AND s.sequencename='accounting_dispatch_waybill_number_seq'`;
+  if (state?.valid !== true) failure('PROTECTED_CURRENT_RELEASE_SEQUENCE_UNPROVEN');
+}
+
 async function verifyReleasePrefix(tx: Prisma.TransactionClient, files: CurrentFile[], completed: number, owner: Owner | null) {
   const checkGroup = accountingReceiptGroup();
   for (const [index, file] of files.slice(0, completed).entries()) {
@@ -1427,7 +1468,7 @@ async function verifyReleasePrefix(tx: Prisma.TransactionClient, files: CurrentF
       ...(sameOperation && file.name === sepidarInvoiceName && { sepidarSeedSha256: await sepidarSeedProof(tx, 'invoices') }),
       quantityProofSha256: sameOperation && quantityNames.has(file.name) ? await quantityProof(tx, file, false) : null,
       dutyRows: sameOperation && file.name === dutyName ? await dutyProof(tx, true) : null,
-      sequenceProofSha256: sameOperation && file.name === waybillName ? await sequenceProof(tx, true) : null,
+      sequenceProofSha256: sameOperation && file.name === waybillName ? await verifyWaybillState(tx, files, completed, owner!, receipt) : null,
     };
     if (sameOperation && file.name === pickupDispatchName) {
       observed.pickupDispatchRows = await pickupDispatchRows(tx);
@@ -1662,6 +1703,7 @@ async function executeRelease(database: PrismaClient, inputOwner: Owner, files: 
       if (pickupDispatch) await assertPickupDispatchSchema(tx);
     }
     const sequenceProofSha256 = file.name === waybillName ? await sequenceProof(tx, true) : null;
+    if (currentGuard && file.name === '20261108000100_start_new_waybill_numbers_at_one') await verifyWaybillOne(tx);
     const catalogSha256 = logicalCatalogHash(await catalogProjection(tx, currentCatalogScope(files, index)));
     const catalogDatabase = await catalogDatabaseIdentity(tx);
     await assertLease(tx, owner, false); assertBoundary();

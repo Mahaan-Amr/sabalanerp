@@ -116,6 +116,66 @@ Require independent post-expiry review of separate evidence payloads, including
 - localSix, production and qa with both actual preflight JSON results,
   recoveryPoints, isolation and capacity with cFree and dFree.
 
+## Retired 9P mount and Windows identity for 9a9b only
+
+The held loop refers to retired 9P device 0:158. The current /mnt/c is
+9P device 0:159. An empty losetup -j result for the new path does not
+prove detachment. Never probe the old file by opening its content or
+running a sharing challenge on it. Do not compute NTFS IDs from inodes.
+
+Add crossMount to incident.json and mounts.json as the complete pin of
+cross-mount.json. Set bothMountsFenced true in mounts.json. Use existing
+private copies of allocation-v2.json with pin
+709b3c339cee7b952d27af7756ff7d3e8bc3c73fdf2967444e7b530e4306c8c0.
+The receipt supports the original path, 11 GiB size and private ACL only.
+No historical NTFS observation is inferred. Require all four records
+below with external independent review. Use the same generation, verified
+observedAt times after expiry and releaseAdmission false throughout.
+Do not use the historical approval as an active execution mandate.
+
+1. ntfs-observation.json records the independent Windows metadata review
+   with kind ntfs-observation, verified and independentReview true. Use
+   exact path, volume, fileId and parentId from the Windows observation.
+   Include the original observation details under private custody.
+2. windows-identity.json uses interrupted-ui-ntfs/v1, observation pin and
+   the same observedAt. Require decimal volume string 158262914271363137,
+   fileId 0x00000000000000000007000000194926 and parentId
+   0x0000000000000000000c000000194925 on the exact canonical Windows path.
+   Require bytes 11811160064, links 1, privateAcl, noReparsePoints,
+   noOpenBorrowers, independentReview, noAliases and incidentHold true.
+   Set writeAuthorized and detachAuthorized false.
+3. continuity.json uses kind continuity, verified and independentReview true,
+   the same Windows identity fields, allocation and windowsIdentity pins,
+   loopRow, sysfsSha256, noRenameOrReplacement and hostWideHold true.
+   The reviewer must reconcile the full history, cross-host references,
+   absence of replacement and active fences. Matching current IDs alone
+   cannot establish continuity. Any unexplained interval blocks admission.
+4. cross-mount.json uses interrupted-ui-cross-mount/v1, allocation,
+   windowsIdentity and continuity pins. Require the same decision booleans
+   as the Windows identity for independentReview, incidentHold, noAliases,
+   writeAuthorized and detachAuthorized. Require continuityVerified,
+   noReplacement and bothMountsFenced true. Bind currentDevice 0:159,
+   retiredDevice 0:158, inode 1970324838631720, parentInode 3377699722184999,
+   mtimeNs 1798152264025368900 and source under /mnt/c. Use sourceDevice
+   159 in the incident inventory. Bind currentMountSha256 to the exact
+   PID 1 mountinfo row for /mnt/c including its final LF. Child namespaces
+   must share the same 9P device, mount root and filesystem source.
+
+Use loopRow as the eight strings in this exact order, matching NAME,
+BACK-MAJ:MIN, BACK-INO, MAJ:MIN, OFFSET, SIZELIMIT, RO and AUTOCLEAR.
+
+    ["/dev/loop2","0:158","1970324838631720","7:2","0","0","0","0"]
+
+The sysfsSha256 pin is
+ec51566fda76e46ac5e0d0dee8f05446b6dde15d2f0a3845071643413e262164
+for the exact /Users/PC/sabalanerp-qa-9a9bac9b5b2740488a7a0c3dcd03832f/data.ext4
+bytes followed by one LF. Require sectorsWritten 34200248 before and
+after the process scan. RO zero makes continued external write exclusion
+essential. Check both device and inode pairs in maps and descriptors,
+plus block users and all visible mounts. A guest scan cannot see all
+Windows handles or other PID namespaces. Keep the independent host fence
+active. This exception never applies to a newly allocated loop.
+
 ## Admission for one fresh lock
 
 Use the decision fields below. All pins are hashes of complete bytes.

@@ -135,6 +135,104 @@ def pulse(g):
         check(row['ready']==g['custody'] and 0<=now()-row['at']<12000)
 
 
+# Only 9a9b spans the retired 9P mount and the current Windows view.
+RETIRED='/Users/PC/sabalanerp-qa-9a9bac9b5b2740488a7a0c3dcd03832f/data.ext4'
+BACKING_PIN='ec51566fda76e46ac5e0d0dee8f05446b6dde15d2f0a3845071643413e262164'
+ALLOCATION_PIN='709b3c339cee7b952d27af7756ff7d3e8bc3c73fdf2967444e7b530e4306c8c0'
+OLD_INO=1970324838631720
+OLD_PARENT=3377699722184999
+OLD_MTIME=1798152264025368900
+SECTORS=34200248
+LOOP_ROW=['/dev/loop2','0:158',str(OLD_INO),'7:2','0','0','0','0']
+
+
+def current_mount(proc):
+    rows=(proc/'mountinfo').read_bytes().splitlines()
+    row,=[r for r in rows if r.split()[4]==b'/mnt/c']
+    fields=row.split()
+    check(fields[2:5]==[b'0:159',b'/',b'/mnt/c'] and fields[-3]==b'9p')
+    return fields[-3:],sha(row+b'\n')
+
+
+def binding(incident):
+    # The original allocation identifies the requested path only. No NTFS
+    # index is inferred from that receipt or from the Linux file number.
+    grant=read(IN/'cross-mount.json',incident['crossMount'])
+    windows=read(IN/'windows-identity.json',grant['windowsIdentity'])
+    old=read(IN/'allocation-v2.json',ALLOCATION_PIN)
+    check(old['backing']['path']==str(SOURCE) and old['backing']['privateAcl'] is True
+          and old['backing']['bytes']==11*1024**3)
+    check(grant['format']=='interrupted-ui-cross-mount/v1' and grant['allocation']==ALLOCATION_PIN
+          and grant['generation']==GEN and grant['sysfsSha256']==BACKING_PIN
+          and grant['loopRow']==LOOP_ROW and grant['sectorsWritten']==SECTORS)
+    check(UNTIL<windows['observedAt']<=grant['observedAt']<=incident['observedAt']
+          and incident['observedAt']-windows['observedAt']<900000)
+    check(windows['format']=='interrupted-ui-ntfs/v1' and windows['generation']==GEN
+          and windows['path']==r'C:\Users\PC\sabalanerp-qa-9a9bac9b5b2740488a7a0c3dcd03832f\data.ext4'
+          and windows['volume']=='158262914271363137'
+          and windows['fileId']=='0x00000000000000000007000000194926'
+          and windows['parentId']=='0x0000000000000000000c000000194925'
+          and windows['bytes']==11*1024**3 and windows['links']==1)
+    for row in (windows,grant):
+        check(row['independentReview'] is row['noAliases'] is row['incidentHold'] is True
+              and row['releaseAdmission'] is row['writeAuthorized'] is row['detachAuthorized'] is False)
+    check(windows['privateAcl'] is windows['noReparsePoints'] is windows['noOpenBorrowers'] is True)
+    check(grant['continuityVerified'] is grant['noReplacement'] is grant['bothMountsFenced'] is True)
+    check(grant['currentDevice']=='0:159' and grant['retiredDevice']=='0:158'
+          and grant['inode']==OLD_INO and grant['parentInode']==OLD_PARENT
+          and grant['mtimeNs']==OLD_MTIME and grant['source']==str(SOURCE))
+    for key,pin in [('ntfs-observation',windows['observation']),('continuity',grant['continuity'])]:
+        proof=read(IN/(key+'.json'),pin)
+        check(proof['kind']==key and proof['generation']==GEN and proof['independentReview'] is True
+              and proof['verified'] is True and proof['releaseAdmission'] is False)
+        check(proof['fileId']==windows['fileId'] and proof['parentId']==windows['parentId']
+              and proof['volume']==windows['volume'] and proof['path']==windows['path']
+              and UNTIL<proof['observedAt']<=grant['observedAt'])
+        if key=='continuity':
+            check(proof['allocation']==ALLOCATION_PIN and proof['windowsIdentity']==grant['windowsIdentity']
+                  and proof['loopRow']==LOOP_ROW and proof['sysfsSha256']==BACKING_PIN
+                  and proof['noRenameOrReplacement'] is True and proof['hostWideHold'] is True)
+        else:
+            check(proof['observedAt']==windows['observedAt'])
+    check(windows['observation']!=grant['continuity'])
+    initial=incident['guardianInit']
+    check(initial['initBirth']=='5216877' and initial['initMount']=='mnt:[4026532848]'
+          and initial['initNet']=='net:[4026531833]' and initial['pidNamespace']==4026532850)
+    mount,pin=current_mount(Path('/proc/1'))
+    check(pin==grant['currentMountSha256'] and current_mount(Path('/proc/self'))[0]==mount)
+    check(SOURCE.parent.stat().st_dev==os.makedev(0,159) and SOURCE.parent.stat().st_ino==OLD_PARENT)
+    check(incident['sourceDevice']==os.makedev(0,159) and incident['mtimeNs']==OLD_MTIME)
+
+
+def loop_fence():
+    sysroot=Path('/sys/class/block/loop2')
+    raw=(sysroot/'loop/backing_file').read_bytes()
+    check(raw==(RETIRED+'\n').encode() and sha(raw)==BACKING_PIN)
+    check((sysroot/'dev').read_text().strip()=='7:2' and int((sysroot/'size').read_text())*512==11*1024**3)
+    check(int((sysroot/'stat').read_text().split()[6])==SECTORS)
+    check(all(int((sysroot/'loop'/name).read_text())==0 for name in ('offset','sizelimit','autoclear')))
+    check(not any((sysroot/'holders').iterdir()))
+    command=['/usr/sbin/losetup','--list','--noheadings','--raw','--output',
+             'NAME,BACK-MAJ:MIN,BACK-INO,MAJ:MIN,OFFSET,SIZELIMIT,RO,AUTOCLEAR']
+    result=subprocess.run(command,check=True,timeout=5,capture_output=True,env={'LC_ALL':'C'})
+    check(not result.stderr)
+    rows=[line.split() for line in result.stdout.decode('ascii').splitlines()]
+    check(all(len(row)==8 for row in rows))
+    check([row for row in rows if row[0]=='/dev/loop2' or row[3]=='7:2' or row[2]==str(OLD_INO)]==[LOOP_ROW])
+    for file in Path('/sys/class/block').glob('loop*/loop/backing_file'):
+        if file.parent.parent.name!='loop2':
+            check(RETIRED.casefold() not in file.read_text().casefold())
+
+
+def old_mapping(line):
+    fields=line.split(maxsplit=5)
+    device=tuple(int(value,16) for value in fields[3].split(':'))
+    return (device==(7,2) or (device in ((0,158),(0,159)) and int(fields[4])==OLD_INO)
+            or RETIRED.casefold() in line.casefold()
+            or (len(fields)==6 and fields[5].removesuffix(' (deleted)')=='/dev/loop2'))
+
+
+
 def guard_history(incident):
     check(now()>UNTIL)
     check(Path('/proc/1/ns/pid').samefile('/proc/self/ns/pid'))
@@ -153,27 +251,34 @@ def guard_history(incident):
             check(not os.path.lexists(ROOT/folder/(name+'.json')))
     check(SOURCE.resolve(strict=True)==SOURCE and stat.S_ISREG(st.st_mode) and st.st_ino==1970324838631720
           and st.st_size==11*1024**3 and st.st_nlink==1)
-    sysroot=Path('/sys/class/block/loop2')
-    check((sysroot/'loop/backing_file').read_text().strip()==str(SOURCE))
-    check((sysroot/'dev').read_text().strip()=='7:2' and int((sysroot/'size').read_text())*512==st.st_size)
-    check(all(int((sysroot/'loop'/name).read_text())==0 for name in ('offset','sizelimit')))
-    check(not any((sysroot/'holders').iterdir()))
-    check([x.parent.parent.name for x in Path('/sys/class/block').glob('loop*/loop/backing_file')
-           if x.read_text().strip()==str(SOURCE)]==['loop2'])
+    binding(incident)
+    loop_fence()
     for p in Path('/proc').glob('[0-9]*'):
         try:
-            check(not any(line.split()[3]=='07:02' or str(SOURCE) in line
-                          for line in (p/'maps').read_text().splitlines()))
-            check(not any(row.split()[2]=='7:2' for row in (p/'mountinfo').read_text().splitlines()))
+            check(not any(old_mapping(line) for line in (p/'maps').read_text().splitlines()))
+            for line in (p/'mountinfo').read_text().splitlines():
+                fields=line.split()
+                check(fields[2] not in ('7:2','0:158') and RETIRED.casefold() not in line.casefold())
+                if fields[2]=='0:159':
+                    root=fields[3].casefold().rstrip('/')
+                    if not root or RETIRED.casefold().startswith(root+'/'):
+                        check(fields[3:5]==['/','/mnt/c'] and fields[-3]=='9p')
             for fd in (p/'fd').iterdir():
                 try:
+                    link=os.readlink(fd)
+                    check(RETIRED.casefold() not in link.casefold() and link.removesuffix(' (deleted)')!='/dev/loop2')
                     item=fd.stat()
                 except (FileNotFoundError,ProcessLookupError):
                     continue
+                check(not (item.st_dev in (os.makedev(0,158),os.makedev(0,159)) and item.st_ino==OLD_INO))
                 check(not os.path.samestat(item,st) and item.st_dev!=os.makedev(7,2)
                       and not (stat.S_ISBLK(item.st_mode) and item.st_rdev==os.makedev(7,2)))
         except (FileNotFoundError,ProcessLookupError):
             check(not p.exists())
+    end=SOURCE.lstat()
+    check(os.path.samestat(st,end) and end.st_mtime_ns==OLD_MTIME and end.st_nlink==1 and end.st_size==st.st_size)
+    binding(incident)
+    loop_fence()
 
 
 def evidence(g,initial):
@@ -206,6 +311,9 @@ def evidence(g,initial):
     for k in ('reservation','newGeneration','custody','windows','token'):
         check(review[k]==g[k])
     check(UNTIL<incident['observedAt']<=review['observedAt']<=g['issuedAt'] and review['nonce']!=g['nonce'])
+    if initial:
+        cross=read(IN/'cross-mount.json',incident['crossMount'])
+        check(g['deadline']<=read(IN/'windows-identity.json',cross['windowsIdentity'])['observedAt']+900000)
     payloads=set()
     for key in ('clock','support','kernel','oldOwners','mounts','journals','publication','database',
                 'holds','vault64cb','retained9a9b','localSix','production','qa','recoveryPoints','isolation','capacity'):
@@ -226,6 +334,8 @@ def evidence(g,initial):
         if key in ('production','qa'):
             gate=json.loads(raw.read_bytes(),object_pairs_hook=unique)
             check(gate['ok'] is gate['sufficient'] is True and gate['availableBytes']>=gate['requiredBytes']>0)
+        if key=='mounts':
+            check(item['crossMount']==incident['crossMount'] and item['bothMountsFenced'] is True)
         if key=='journals':
             check(item['journals']==records['journals'] and item['apiIdentities']==records['apiIdentities']
                   and item['pending']==0 and item['chainVerified'] is True)

@@ -1,5 +1,7 @@
 # Online deployment implementation and admission
 
+[Same-host passive observation](erp-passive-observation.md) can establish a direct baseline and correlate an already admitted return. It has no release authority.
+
 ## Native ERP release contract
 
 The [protected operator](protected-maintenance-next-update.md) owns release admission under [ADR-0039](../adr/0039-require-verified-zero-data-loss-deployments.md) and [ADR-0144](../adr/0144-make-product-qa-and-periodic-drills-independent-of-release.md). These conditions define the compatible scope. They grant no switching authority. Keep online mutation and publication blocked until the protected controller and evidence for the exact transition satisfy all applicable controls. The historical workflow below stays retired.

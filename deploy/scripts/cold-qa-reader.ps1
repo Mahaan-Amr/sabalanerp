@@ -15,6 +15,6 @@ foreach($p in $rows){
 }
 'No QA distro host observed'
 
-if ((Get-FileHash -LiteralPath "$PSScriptRoot/cold-qa-reader.py").Hash.ToLowerInvariant() -cne '521d3ec090abce45497c3278874b2dd619f3c5f0b843600e26f38990e403567a') {throw 'reader pin'}
+if ((Get-FileHash -LiteralPath "$PSScriptRoot/cold-qa-reader.py").Hash.ToLowerInvariant() -cne 'cf5d309b1b387c441157b20a7e4b4220326a14e9f45f03a2358c2e4f71500786') {throw 'reader pin'}
 & "$env:LOCALAPPDATA\Microsoft\WindowsApps\python.exe" -IBS "$PSScriptRoot/cold-qa-reader.py"
 if ($LASTEXITCODE -ne 0) {throw 'cold inspection refused'}

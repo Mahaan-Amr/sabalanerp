@@ -399,6 +399,173 @@ def examine(read):
         out[path] = dict(related=service_flags, count=len(rows), nameIndex=sha(b'\0'.join(sorted(rows))),
                          sensitiveNames=sum(any(x in row.lower() for x in
                             (b'sabalan', b'docker', b'containerd', b'postgres', b'sshfs', b'recovery')) for row in rows))
+    def static_units(scope):
+        # Union across priorities. Include shadowed definitions to avoid losing
+        # possible starts. Never follow a link outside the fixed census.
+        from collections import Counter, defaultdict
+        counts = Counter()
+        edges = defaultdict(set)
+        details = set()
+        names = set()
+        masks = set()
+        generators = {}
+        evidence = []
+        unit_suffix = (b'.service', b'.timer', b'.socket', b'.path', b'.target', b'.mount',
+                       b'.automount', b'.slice', b'.swap', b'.device', b'.scope')
+        permitted = {b'sabalan-postgres.service', b'sabalan-postgres-check.service',
+                     b'postgresql.service', b'postgresql@.service', b'docker.socket', b'docker.service',
+                     b'containerd.service', b'podman.socket', b'podman.service', b'sshfs.service',
+                     b'snapd.recovery-chooser-trigger.service'}
+        sensitive = re.compile(rb'sabalan|postgres|dockerd?|containerd|podman|sshfs|/srv/sabalanerp-qa', re.I)
+
+        def label(name):
+            return name.decode() if name in permitted else 'other'
+
+        def link(ref):
+            raw = ref[0]
+            require(u(raw, 0, 2) >> 12 == 10 and 0 < size(raw) < 4096, 'link-profile')
+            if not u(raw, 32) & 0x80000:
+                require(size(raw) <= 60, 'inline-link')
+                return raw[40:40+size(raw)]
+            return next(chunks(ref, 1))[:size(raw)]
+
+        def edge(src, dst, kind):
+            edges[src].add(dst)
+            if sensitive.search(dst) or sensitive.search(src):
+                details.add((label(src), kind, label(dst)))
+
+        def unit(name, body, drop=False):
+            counts['dropIns' if drop else 'definitions'] += 1
+            if not drop:
+                names.add(name)
+                for suffix in (b'.socket', b'.timer', b'.path'):
+                    if name.endswith(suffix):
+                        counts[suffix[1:].decode()] += 1
+                        edge(name, name[:-len(suffix)]+b'.service', 'implicit')
+            for raw in body.replace(b'\\\n', b' ').splitlines():
+                line = raw.strip()
+                if not line or line.startswith((b'#', b';')):
+                    continue
+                key, sep, values = line.partition(b'=')
+                if not sep:
+                    continue
+                key = key.strip()
+                if key in (b'Wants', b'Requires', b'BindsTo', b'Upholds', b'OnFailure', b'OnSuccess',
+                           b'Service', b'Unit', b'Sockets', b'Requisite', b'PropagatesStopTo', b'Conflicts'):
+                    for dep in values.split():
+                        if b'%' in dep:
+                            counts['specifierDeps'] += 1
+                        edge(name, dep, key.decode())
+                elif key in (b'After', b'Before', b'PartOf') and sensitive.search(values):
+                    for dep in values.split():
+                        if sensitive.search(dep):
+                            details.add((label(name), key.decode(), label(dep)))
+                elif key.startswith(b'Exec') and sensitive.search(values):
+                    counts['relatedExecLines'] += 1
+                    details.add((label(name), 'exec-reference', 'related'))
+                elif key in (b'WantedBy', b'RequiredBy', b'Also', b'Alias') and (
+                        sensitive.search(values) or sensitive.search(name)):
+                    details.add((label(name), 'install-only', 'related'))
+
+        def collect(prefix, name, info, parent=None, dependency=False, generator=False):
+            ino, kind = info
+            full = prefix+b'/'+name
+            if kind not in (1, 7):
+                counts['unsupportedEntries'] += 1
+                return
+            ref = inode(ino)
+            if kind == 7:
+                dest = link(ref)
+                counts['links'] += 1
+                evidence.append(full+b'='+dest)
+                if dest == b'/dev/null':
+                    masks.add(name)
+                    if generator:
+                        generators.setdefault(name, 'masked')
+                    return
+                target = dest.split(b'/')[-1]
+                if generator:
+                    generators.setdefault(name, 'linked')
+                    return
+                if dependency:
+                    edge(parent, name, 'directory')
+                    if name != target:
+                        edge(name, target, 'alias')
+                elif parent is not None:
+                    counts['linkedDropIns'] += 1
+                    if sensitive.search(dest):
+                        details.add((label(parent), 'linked-dropin', 'related'))
+                else:
+                    edge(name, target, 'alias')
+                    if name == target:
+                        counts['sameNameLinks'] += 1
+                return
+            if generator:
+                generators.setdefault(name, 'executable' if u(ref[0], 0, 2) & 73 else 'inert')
+                return
+            if dependency:
+                counts['nonLinkDependency'] += 1
+                edge(parent, name, 'directory')
+            body = content(ref)
+            evidence.append(full+b'='+sha(body).encode())
+            unit(parent if parent is not None and not dependency else name, body,
+                 parent is not None and not dependency)
+
+        for base in ('etc/systemd/', 'usr/local/lib/systemd/', 'usr/lib/systemd/'):
+            for suffix in ('', '-generators', '-environment-generators'):
+                path = base+scope+suffix
+                folder = lookup(path)
+                if folder is None:
+                    continue
+                prefix = path.encode()
+                for name, info in entries(folder).items():
+                    if suffix:
+                        collect(prefix, name, info, generator=True)
+                    elif name.endswith((b'.wants', b'.requires', b'.upholds', b'.d')):
+                        if info[1] != 2:
+                            counts['unresolvedDirectories'] += 1
+                            continue
+                        parent = name.rsplit(b'.', 1)[0]
+                        dependency = not name.endswith(b'.d')
+                        for sub, value in entries(inode(info[0])).items():
+                            if dependency or sub.endswith(b'.conf'):
+                                collect(prefix+b'/'+name, sub, value, parent, dependency)
+                    elif name.endswith(unit_suffix):
+                        collect(prefix, name, info)
+        reachable = {b'default.target', b'basic.target', b'sockets.target', b'timers.target', b'paths.target'}
+        if scope == 'system':
+            reachable.update((b'multi-user.target', b'graphical.target', b'sysinit.target'))
+        pending = list(reachable)
+        while pending:
+            for dest in edges[pending.pop()] - reachable:
+                pending.append(dest)
+                reachable.add(dest)
+        inputs = {}
+        if scope == 'system':
+            for folder in ('etc/init.d', *(f'etc/rc{x}.d' for x in '0123456S')):
+                directory = lookup(folder)
+                if directory is None:
+                    continue
+                matches = 0
+                for name, (ino, kind) in entries(directory).items():
+                    target = link(inode(ino)) if kind == 7 else b''
+                    if sensitive.search(name) or sensitive.search(target):
+                        matches += 1
+                inputs[folder] = matches
+        gen = sorted(k+b'='+v.encode() for k, v in generators.items())
+        observed = {name.decode(): generators[name] for name in (
+            b'systemd-sysv-generator', b'systemd-fstab-generator', b'systemd-rc-local-generator',
+            b'systemd-gpt-auto-generator', b'systemd-system-update-generator', b'systemd-getty-generator')
+                    if name in generators}
+        def related(group):
+            return sorted(label(x) for x in group if sensitive.search(x))
+
+        return dict(counts=counts, generatorInputs=inputs, generatorKinds=observed,
+                    relatedDefinitions=related(names), relatedMasks=related(masks),
+                    relatedReachable=related(reachable), relatedEdges=sorted(details),
+                    generators=Counter(generators.values()), generatorIndex=sha(b'\0'.join(gen)),
+                    generatorRelated=related(generators), index=sha(b'\0'.join(sorted(evidence))))
+    out['static'] = {scope: static_units(scope) for scope in ('system', 'user')}
     return out
 
 if __name__ == '__main__':

@@ -28,8 +28,8 @@ No symlink traversal. No compressed, encrypted, sparse or unwritten reads.
 Check original receipt hashes before reporting private metadata. Emit only
 counts and digests for boot inputs and a bounded classification of WSL boot
 settings. Never emit command text, contents or other directory entries.
-The systemd index is a partial name census, not a dependency resolution,
-mask analysis, generator evaluation or proof of absent startup. This cannot
+The initial name census is supplemented by the static checks below.
+Generator evaluation and proof of absent startup are outside this reader. This cannot
 supply an approval or establish NTFS continuity. The reader does not audit
 guest enablement comprehensively. Absent checks remain unresolved.
 
@@ -53,7 +53,68 @@ line, no rc.local or ld.so.preload. The recovery-named multi-user link was
 snapd.recovery-chooser-trigger.service. sabalan-postgres.service contains
 WantedBy=multi-user.target and ExecStart. sabalan-postgres-check.service
 contains ExecStart. No direct enablement links for these two were found in
-the scanned trees. This limited check does not exclude indirect activation,
-long aliases, unit overrides, generators, timers, cron, sockets, user sessions,
-host tasks or integration. The independent NTFS incident remains unresolved.
+the scanned trees. The lack of direct links alone does not exclude indirect activation. The independent NTFS incident remains unresolved.
 No guardian start or assignment of new custody is supported by this evidence.
+
+## Supplementary static activation review
+
+The same exclusive VHDX guard was applied for the extended read. System and
+global user unit roots under /etc, /usr/local/lib and /usr/lib were inspected
+without executing binaries. The graph takes the union of definitions,
+drop-ins and activation links, retaining shadowed candidates and treating
+some non-starting dependencies as possible references. It includes named
+aliases, wants/requires/upholds directories, explicit trigger targets and
+implicit same-stem services for sockets, timers and paths. It distinguishes
+ordering and install metadata from active edges. It does not follow arbitrary
+link destinations. It checks matching Exec directives without retaining
+their values in output. The search begins at default, basic, sockets, timers
+and paths targets plus system multi-user, graphical and sysinit targets.
+
+| Tree | Definitions | Drop-ins | Links | Sockets | Timers | Paths |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| System | 278 | 13 | 137 | 19 | 14 | 3 |
+| Global user | 42 | 0 | 13 | 9 | 2 | 0 |
+
+No candidate named Sabalan, PostgreSQL, Docker, containerd, Podman or SSHFS
+was reachable in this static graph. The only two matching unit definitions
+and the only two matching Exec lines belong to the two Sabalan PostgreSQL
+units. The main unit requires and follows the check unit. The check unit
+specifies Before for the main unit. Neither is masked. The main unit has
+WantedBy installation metadata. No corresponding enabled link was found.
+No matching timer, socket, path, drop-in or alias supplied an activation edge.
+
+System unit and link index SHA256
+ba68d308885e8b64a48964b508d97181212a4e6f37d29bb7172d274180c93363.
+Global user index SHA256
+dc818193e6286a0fc9babff9f721646bc05c7fa2bf4ce8f4b06d794c46d310bd.
+These are digests over sorted paths with content hashes or link destinations,
+not filesystem identity proofs.
+
+The generator name census yielded 14 executable system entries, one link
+and one mask, plus two executable global user entries. The GPT auto generator
+is masked. SysV, fstab, rc-local, getty and system-update generators were
+executable. No matching names or link destinations were found in /etc/init.d
+or rc0 through rc6 and rcS directories. No active fstab lines or rc.local
+were found. Executability does not establish output. Generator binaries and
+scripts were never executed. Their runtime products remain unknown.
+
+## Windows scope
+
+cold-qa-windows.ps1 searches only for the exact QA name, registration GUID
+or location. It emits counts only. The existing local Scheduler must already
+be running. No scheduled action, service or shortcut is invoked. No literal
+matches were observed in accessible scheduled task names or executable
+actions, service names or ImagePath, current-user and machine Run, RunOnce
+and policy Run values (including WOW6432Node), or filenames in the two
+standard Startup directories. The current user's default WSL registration
+was different. The scan reported zero caught enumeration errors.
+
+This does not cover indirect wrapper scripts, encoded arguments, resolved
+shortcut targets, hidden or inaccessible principals, COM task handlers,
+event consumers, profile-specific or relocated startup locations, external
+integration or other accounts. Inside the distro, 12 system dependency
+tokens contain specifiers. Instance expansion, arbitrary scripts, runtime
+units, per-user home units, transient overrides, dynamic generators, D-Bus
+activation, restart policies, cron and indirect host launches are unresolved.
+Neither this negative search nor the earlier file matches grant a cold start.
+Retain all incident holds. No admission interface consumes these summaries.

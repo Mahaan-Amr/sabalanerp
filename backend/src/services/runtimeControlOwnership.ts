@@ -4,7 +4,8 @@ import { assertNativeRuntimeControlBoundary } from './runtimeNativeAuthority';
 
 /** Development npm processes do not participate in production control handoff. */
 export function assertRuntimeControlAdmission(environment: NodeJS.ProcessEnv = process.env) {
-  if (environment.NODE_ENV === 'production' || environment.BACKEND_RUNTIME_ROLE === 'control') {
+  if (environment.NODE_ENV === 'production' || environment.BACKEND_RUNTIME_ROLE === 'control'
+    || environment.BACKEND_RUNTIME_ROLE === 'erp-api') {
     assertRuntimeControlOwnership(environment);
   }
 }

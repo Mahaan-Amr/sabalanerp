@@ -11,13 +11,13 @@ import {reviewErpFleet} from './erp-fleet-review.mjs';
 
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../..');
 const serving='f0957f6366df809c5e1ef52571d3385f98a383c9';
-const base='31def77d84fdd26362e087d63040c61f0513d7ae';
-const green='e769e37fab08ed24582a8f41273289236507e7bb';
+const base='5be53e3d03a6ebd16cbb12fb1118f5bba8360a67';
+const green='ccc65d312024a1c65697d6e747b98f9f29a39524';
 const installed='7170ca3b62a0d2486d24186e66ead2da5bb05fce';
 function review() {
   const git=candidateGit(root);
-  const refs={'refs/heads/main':serving,'refs/heads/codex/bg-runtime-base':base,
-    'refs/heads/codex/bg-runtime-green':green};
+  const refs={'refs/heads/main':serving,'refs/heads/codex/bg-release-pair-base':base,
+    'refs/heads/codex/bg-release-pair-green':green};
   const published=execFileSync('git',['ls-remote','--heads','origin',...Object.keys(refs)],
     {cwd:root,encoding:'utf8',timeout:45000}).trim().split(/\r?\n/);
   assert.deepEqual(published.sort(),Object.entries(refs).map(([k,v])=>v+'\t'+k).sort());

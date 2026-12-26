@@ -17,6 +17,19 @@ export function parseNullableAddition(sql) {
 // Limit expansion to a single nullable field in one existing model. Compare
 // complete committed blobs so unrelated edits or appended SQL cannot ride along.
 function expansionFor(git, before, after, migration, backfill) {
+  // A suffix can sort after an existing migration with the same timestamp.
+  const history = git('ls-tree', '-rz', before, '--', 'backend/prisma/migrations/').split('\0');
+  if (history.pop() !== '') return null;
+  let hasMigration = false;
+  for (const entry of history) {
+    const blob = /^100644 blob [a-f0-9]{40}\t(.+)$/.exec(entry);
+    if (!blob) return null;
+    if (blob[1] === 'backend/prisma/migrations/migration_lock.toml') continue;
+    const prior = migrationPath.exec(blob[1]);
+    if (!prior || prior[1].slice(0, 14) >= migration.slice(0, 14)) return null;
+    hasMigration = true;
+  }
+  if (!hasMigration) return null;
   const sql = git('cat-file', 'blob', after + ':backend/prisma/migrations/' + migration + '/migration.sql');
   const match = parseNullableAddition(sql);
   if (!match) return null;
@@ -29,14 +42,23 @@ function expansionFor(git, before, after, migration, backfill) {
   const index = lines.findIndex((line, i) => line !== oldLines[i]);
   if (index < 0 || !new RegExp('^ +'+field+' +'+scalar+'\\? *$').test(lines[index])) return null;
   lines.splice(index, 1);
-  if (lines.join('\n') !== previous) return null;
-  const start = lines.slice(0, index).findLastIndex(line => /^model |^\}/.test(line));
+  if (lines.join('\n') !== previous || previous.includes('/*')) return null;
+  const start = lines.slice(0, index).findLastIndex(line => /[{}]/.test(line));
   const model = /^model (\w+) \{$/.exec(lines[start]);
-  const end = lines.indexOf('}', index);
-  if (!model || end < 0) return null;
+  const end = lines.findIndex((line, i) => i >= index && /[{}]/.test(line));
+  if (!model || lines[end] !== '}') return null;
   const body = lines.slice(start+1, end).join('\n');
   const mapped = /^ +@@map\("(\w+)"\)$/m.exec(body);
-  if ((mapped?.[1] ?? model[1]) !== table || (!mapped && body.includes('@@map'))) return null;
+  if ((mapped?.[1] ?? model[1]) !== table) return null;
+  if (new RegExp('^[ \\t]*' + field + '\\b', 'm').test(body)) return null;
+  // Only an unambiguous table mapping and literal column names are supported.
+  const fields = mapped ? body.replace(mapped[0], '') : body;
+  if (/@@(?:map|schema|ignore)\b/.test(fields)) return null;
+  for (const line of fields.split('\n')) {
+    if (!line.includes('@map')) continue;
+    const column = /@map\("(\w+)"\)/.exec(line);
+    if (!column || column[1] === field || line.replace(column[0], '').includes('@map')) return null;
+  }
   if (backfill && (type !== 'TEXT' || field === 'id' || !/^ +id +(Int|String) +@id *$/m.test(body))) return null;
   return {migration, sqlSha256:createHash('sha256').update(sql).digest('hex'),
     lockTimeoutMs:1000, statementTimeoutMs:5000};

@@ -13,7 +13,7 @@ const schema = 'backend/prisma/schema.prisma';
 const model = 'model Orders {\n  id Int @id\n}\n';
 const api = 'backend/src/routes/orders.ts';
 
-function fixture(t) {
+function fixture(t, originalModel=model) {
   const repo = mkdtempSync(path.join(tmpdir(), 'erp-data-'));
   t.after(() => rmSync(repo, {recursive:true, force:true}));
   const git = (...args) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com',
@@ -28,7 +28,7 @@ function fixture(t) {
     git('commit', '-qm', 'change');
     return git('rev-parse', 'HEAD');
   }
-  const servingCommit = commit({[api]:'v1', [schema]:model,
+  const servingCommit = commit({[api]:'v1', [schema]:originalModel,
     'backend/prisma/migrations/20260101000000_orders/migration.sql':'CREATE TABLE "Orders" (id INTEGER PRIMARY KEY);'});
   function plan(candidateCommit, changes={}, pin) {
     const raw = JSON.stringify({format:'erp-data-review/v1', servingCommit, candidateCommit, stage:'api',
@@ -59,6 +59,31 @@ const migration = '20261215000000_expand_orders';
 const sqlFile = 'backend/prisma/migrations/' + migration + '/migration.sql';
 const sql = 'ALTER TABLE "Orders" ADD COLUMN "externalId" TEXT;\n';
 const expanded = model.replace('}', '  externalId String?\n}');
+for (const timestamp of ['20251231000000', '20260101000000']) {
+  test('private expansion refuses a migration at or before the latest serving timestamp ' + timestamp, t => {
+    const {commit, plan} = fixture(t);
+    const target = commit({[schema]:expanded, ['backend/prisma/migrations/' + timestamp + '_zexpand_orders/migration.sql']:sql});
+    assert.equal(plan(target, {stage:'expand'}).route, 'protected-maintenance');
+  });
+}
+
+for (const conflict of ['externalId String?', 'legacy String? @map("externalId")', '@@schema("other")',
+  '@@map("Orders")\n  @@map("Other")']) {
+  test('private expansion rejects ambiguous Prisma ownership ' + conflict, t => {
+    const original = model.replace('}', '  ' + conflict + '\n}');
+    const {commit, plan} = fixture(t, original);
+    const target = commit({[schema]:original.replace('}', '  externalId String?\n}'), [sqlFile]:sql});
+    assert.equal(plan(target, {stage:'expand'}).route, 'protected-maintenance');
+  });
+}
+
+test('private expansion rejects a field inserted inside a block comment', t => {
+  const original = model.replace('}', '  /*\n  */\n}');
+  const {commit, plan} = fixture(t, original);
+  const target = commit({[schema]:original.replace('  */', '  externalId String?\n  */'), [sqlFile]:sql});
+  assert.equal(plan(target, {stage:'expand'}).route, 'protected-maintenance');
+});
+
 test('expansion pairs one nullable Prisma field with exact new DDL and defers contract', t => {
   const {commit, plan} = fixture(t);
   const target = commit({[schema]:expanded, [sqlFile]:sql});

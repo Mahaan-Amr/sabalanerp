@@ -21,7 +21,7 @@ function pinned(file,pin) {
 }
 
 export function maintenancePin() {
-  const files=['erp_native_release.py','synthetic_maintenance.py','synthetic-maintenance-target.mjs',
+  const files=['prepare-qa-runtime-control.mjs','erp_native_release.py','synthetic_maintenance.py','synthetic-maintenance-target.mjs',
     'native_checkpoint.py','erp-edge-qa-runtime.mjs','protected-erp-target.mjs',
     'erp-edge-qa-capacity.mjs','prepare-synthetic-control.mjs','synthetic-maintenance-capacity.mjs','backup-retention-host.mjs','synthetic-layer.py','synthetic-prelease.py','synthetic-remote-stat.mjs','synthetic-diagnostics.json'];
   const sources=files.map(name=>name+':'+sha(readPinnedContent(fileURLToPath(new URL(name,import.meta.url)))));
@@ -35,9 +35,43 @@ export function inspectControl(qa,review) {
   assert.notEqual(image,qa.backendImage);
   assert.notEqual(target,plan.applicationCommit);
   // Bind these only after independent inspection of the fresh offline build.
-  assert.equal(image,'sha256:36b4d228ceccb0f1adee4c564847bfc8e6ed1342a726655b23499ce80235b5cd','Fresh control image has not been admitted');
-  assert.equal(review.controlInput.sha256,'049bf67167a0b67b663869124e26ceccb5e8da2be17cdeaf7385640823ed172c','Fresh control input has not been admitted');
-  assert.equal(target,'e72a3a787cd6da728c258d319057d8b2c5b06574');
+  let build;
+  if(review.stage==='runtime') {
+    build=pinned(review.buildFile,process.env.SABALAN_QA_ACL_BUILD_SHA256);
+    assert.ok(build.format==='qa-runtime-build/v1' && build.releaseAdmission===false && build.reviewed===true);
+    assert.equal(build.operator,maintenancePin());
+    assert.equal(build.image,image);
+    assert.equal(target,'cf716d5dfdf5d8e040cd33af98de490115e0ebcb');
+    assert.equal(build.target,target);
+    assert.equal(build.payload,'50291996a95edd337a089ee431726f5e9158aa3c2be7522ac3bbc64b2e373fb1');
+    assert.equal(build.engine,plan.engineId);
+    assert.equal(build.plan,process.env.DEPLOYMENT_QA_REHEARSAL_PLAN_SHA256);
+    assert.equal(build.prefix,review.prefixPin);
+    assert.equal(build.claim,review.claim.sha256);
+    assert.equal(build.operation,review.operation);
+    assert.equal(build.input,review.controlInput.sha256);
+    assert.equal(build.layer,review.layer.sha256);
+    assert.match(build.payload,digest);
+    assert.equal(build.rawBytes,409088);
+    assert.equal(build.rawBytes,review.rawBytes);
+    assert.match(build.generation,/^(ui|api)-[a-f0-9]{32}$/);
+    assert.match(build.freeze,digest);
+    if(build.generation.startsWith('ui-')) {
+      assert.equal(build.generation,'ui-9a9bac9b5b2740488a7a0c3dcd03832f');
+      assert.equal(build.engine,'7cadb6b8-bed9-4603-9856-17fed9f6b1dc');
+      assert.equal(build.freeze,'bb26cec71bc816990c01078b900262de3c55d1c9d0bc77ffe98139b87dc7e11f');
+    } else {
+      assert.notEqual(build.engine,'7cadb6b8-bed9-4603-9856-17fed9f6b1dc');
+      // No inherited UI mandate for a future API worker.
+      assert.fail('API_GENERATION_REQUIRES_SEPARATE_REVIEW');
+    }
+    assert.ok(review.prefixFile.startsWith('/srv/sabalanerp-qa/'+build.generation+'/'));
+  } else {
+    assert.equal(image,'sha256:36b4d228ceccb0f1adee4c564847bfc8e6ed1342a726655b23499ce80235b5cd','Fresh control image has not been admitted');
+    assert.equal(review.controlInput.sha256,'049bf67167a0b67b663869124e26ceccb5e8da2be17cdeaf7385640823ed172c','Fresh control input has not been admitted');
+    assert.equal(target,'e72a3a787cd6da728c258d319057d8b2c5b06574');
+  }
+  const rawBytes=build?.rawBytes??320000;
   const [control]=JSON.parse(docker(['image','inspect',image]));
   const input=pinned(review.controlInput.file,review.controlInput.sha256);
   assert.equal(input.format,'sabalan-synthetic-control-input/v1');
@@ -45,11 +79,16 @@ export function inspectControl(qa,review) {
   assert.equal(input.blue,proof.applicationCommit);
   assert.equal(input.image,proof.backendImage);
   assert.equal(input.releaseAdmission,false);
-  assert.equal(input.files.length,10);
-  assert.equal(input.payloadSha256,'ba22f06c6b670f8af2c8595ff31f2c855131fab17af3f4351b655e29ad00c355');
+  assert.equal(input.files.length,build?12:10);
+  assert.equal(input.payloadSha256,build?.payload??'ba22f06c6b670f8af2c8595ff31f2c855131fab17af3f4351b655e29ad00c355');
   assert.equal(sha(JSON.stringify(input.files)),input.payloadSha256);
   const [blue]=JSON.parse(docker(['image','inspect',proof.backendImage]));
   assert.equal(control.Id,image);
+  if(build) {
+    assert.equal(blue.RootFS.Layers.length,48);
+    assert.equal(input.payloadBytes,396783);
+    assert.equal(input.typescript,'5.9.2');
+  }
   assert.deepEqual(control.Config.Entrypoint,['/bin/false']);
   assert.equal(control.Config.Labels['io.sabalan.synthetic.blue'],proof.backendImage);
   assert.equal(control.Config.Labels['io.sabalan.synthetic.payload'],input.payloadSha256);
@@ -59,11 +98,11 @@ export function inspectControl(qa,review) {
   // Engine Size can be compressed. The installed diffID commits to the raw tar.
   assert.match(review.layer.sha256,digest);
   const bytes=qaPrivateFile(review.layer.file,review.layer.sha256,1024**2);
-  const raw=bytes[0]===31 && bytes[1]===139 ? gunzipSync(bytes,{maxOutputLength:320000}) : bytes;
+  const raw=bytes[0]===31 && bytes[1]===139 ? gunzipSync(bytes,{maxOutputLength:rawBytes}) : bytes;
   assert.equal('sha256:'+sha(raw),control.RootFS.Layers.at(-1));
   const measured=JSON.parse(execFileSync('python3',['-I','-B',fileURLToPath(new URL('./synthetic-layer.py',import.meta.url)),
-    JSON.stringify(input.files)],{input:raw,env:nativeEnvironment,stdio:['pipe','pipe','pipe'],timeout:10000}));
-  assert.deepEqual(measured,{layerBytes:320000,payloadBytes:input.payloadBytes,files:10});
+    JSON.stringify(input.files),...(build?[String(rawBytes)]:[])],{input:raw,env:nativeEnvironment,stdio:['pipe','pipe','pipe'],timeout:10000}));
+  assert.deepEqual(measured,{layerBytes:rawBytes,payloadBytes:input.payloadBytes,files:build?12:10});
   assert.equal(control.Config.Labels['io.sabalan.performance.source-commit'],target);
   assert.equal(Object.keys(control.Config.Volumes??{}).length,0);
   return input;
@@ -146,7 +185,7 @@ export function socketView(pg) {
 const interrupted=Symbol('interrupted'), stoppedPlan=Symbol('stoppedPlan');
 async function observe(reviewFile,reviewPin,mode,inspection) {
   assertProtectedLock(root);
-  assert.ok(['identity','grant','checkpoint','check'].includes(mode));
+  assert.ok(['identity','grant','checkpoint','check','sealed','restored'].includes(mode));
   const review=pinned(reviewFile,reviewPin);
   assert.equal(review.format,'sabalan-synthetic-stage-review/v1');
   const historical=inspection===interrupted || inspection===stoppedPlan;
@@ -155,6 +194,7 @@ async function observe(reviewFile,reviewPin,mode,inspection) {
   assert.equal(expected,review.operatorSha256);
   const {stage,operation,target,image,prefixFile,prefixPin}=review;
   const claim=pinned(review.claim.file,review.claim.sha256);
+  if(stage==='runtime') assert.ok(!claim.interrupted && !historical);
   if(claim.interrupted) {
     sameCustody();
     assert.equal(claim.interrupted.identityPin,identityPin);
@@ -172,14 +212,14 @@ async function observe(reviewFile,reviewPin,mode,inspection) {
     }
   }
   const witness=pinned(review.capacity.witness.file,review.capacity.witness.sha256);
-  assert.equal(witness.rawControlLayerBytes,320000);
+  assert.equal(witness.rawControlLayerBytes,stage==='runtime'?review.rawBytes:320000);
   assert.equal(witness.physicalSha256,review.physical.sha256);
   assert.ok(witness.sufficient && !witness.estimate);
   for(const key of ['local','remote','forecast']) {
     const row=pinned(review.capacity[key].file,review.capacity[key].sha256);
     assert.ok(row.ok && row.sufficient);
   }
-  assert.ok(['current','accounting','reader'].includes(stage));
+  assert.ok(['current','accounting','reader','runtime'].includes(stage));
   assert.match(operation,/^deploy-\d{8}T\d{6}Z-[a-f0-9]{16}-release$/);
   assert.match(target,/^[a-f0-9]{40}$/);
   assert.match(image,/^sha256:[a-f0-9]{64}$/);
@@ -195,6 +235,7 @@ async function observe(reviewFile,reviewPin,mode,inspection) {
   assert.equal(witness.manifestSha256,initial.manifest.sha256);
   assert.equal(witness.witness,initial.witness);
   assert.equal(proof.witness,initial.witness);
+  if(stage==='runtime') assert.equal(proof.witness,'ui');
   assert.equal(proof.forecastSha256,initial.capacity.witness.sha256);
   const original=pinned(initial.capacity.witness.file,proof.forecastSha256);
   assert.equal(original.witness,proof.witness);
@@ -250,7 +291,7 @@ async function observe(reviewFile,reviewPin,mode,inspection) {
   const started=pinned(path.join(dir,'prefix-started.json'),proof.startedSha256);
   for (const k of Object.keys(started)) if(k!=='startedAt') assert.deepEqual(started[k],proof[k]);
   await assertProtectedErpRemoteMount('/srv/sabalanerp-qa/remote',plan.backupHost,true);
-  const count={current:439,accounting:548,reader:555}[stage];
+  const count={current:439,accounting:548,reader:555,runtime:556}[stage];
   const live=JSON.parse(sql(`BEGIN READ ONLY;
     SELECT json_build_object('system',(pg_control_system()).system_identifier::text,'oid',oid::text,
       'owner',session_user,'count',(SELECT count(*) FROM public._prisma_migrations),
@@ -281,7 +322,7 @@ async function observe(reviewFile,reviewPin,mode,inspection) {
   }
   if(mode==='identity') {
     assert.equal(live.active,0);
-    const prior={current:[],accounting:['current'],reader:['current','accounting']}[stage];
+    const prior={current:[],accounting:['current'],reader:['current','accounting'],runtime:['current','accounting','reader']}[stage];
     assert.equal(live.operations,prior.length);
     if(prior.length) {
       const completed=JSON.parse(sql(`BEGIN READ ONLY; SELECT coalesce(json_agg(json_build_object(
@@ -289,10 +330,10 @@ async function observe(reviewFile,reviewPin,mode,inspection) {
         ORDER BY "startedAt"),'[]'::json) FROM public.deployment_operations
         WHERE phase='SYNTHETIC_MIGRATIONS_VERIFIED' AND "completedAt" IS NOT NULL AND "activeKey" IS NULL;
         ROLLBACK;`));
-      assert.deepEqual(completed,prior.map(stage=>({stage,pin:prefixPin,target})));
+      assert.deepEqual(completed,prior.map(previous=>({stage:previous,pin:prefixPin,target:stage==='runtime'?'e72a3a787cd6da728c258d319057d8b2c5b06574':target})));
     }
     if(!historical) {
-      const capacity=await assertStageCapacity(qa,{...initial,physical:review.physical},dir,image,stage);
+      const capacity=await assertStageCapacity(qa,{...initial,physical:review.physical,rawBytes:review.rawBytes},dir,image,stage);
       for(const [index,row] of capacity.entries()) {
         assert.ok(row.ok===true && row.sufficient===true && Number.isSafeInteger(row.requiredBytes)
           && row.requiredBytes>0 && Number.isSafeInteger(row.availableBytes) && row.availableBytes>=row.requiredBytes
@@ -329,6 +370,26 @@ async function observe(reviewFile,reviewPin,mode,inspection) {
     return;
   }
   const result={binding,dir,postgresPid:pg.State.Pid,socket,socketDirectory};
+  if(mode==='sealed'||mode==='restored') {
+    assert.equal(stage,'runtime');
+    assert.equal(live.operations,4);
+    assert.equal(live.active,0);
+    const terminal=mode==='sealed'?'SYNTHETIC_RUNTIME_VERIFIED':'SYNTHETIC_RUNTIME_RESTORED';
+    const terminalResult=JSON.parse(sql(`BEGIN READ ONLY;
+      SELECT json_build_object('phase',phase,'proof',"reportJson",'checkpoint',"checkpointJson"->>'checksum')
+        FROM public.deployment_operations WHERE id='${operation}' AND "targetCommit"='${target}'
+        AND "completedAt" IS NOT NULL AND "activeKey" IS NULL AND phase='${terminal}';
+      ROLLBACK;`));
+    assert.equal(terminalResult.phase,terminal);
+    assert.equal(terminalResult.proof.syntheticRuntime.operation,operation);
+    assert.equal(terminalResult.proof.syntheticRuntime.releaseAdmission,false);
+    assert.equal(!!terminalResult.proof.syntheticRuntimeRestore,mode==='restored');
+    result.terminal=terminalResult;
+  }
+  if(stage==='runtime' && mode==='check') {
+    assert.equal(live.count,556);
+    assert.ok([3,4].includes(live.operations));
+  }
   if(mode==='identity') {
     Object.assign(result,controlEnvironment(qa,initial,raw));
   }
@@ -595,8 +656,49 @@ export async function inspectInterrupted(launch,reports) {
   return {...previousClaim,...second};
 }
 
+// Produce a review under the original FD9. No database or controller mutation.
+async function prepareRuntime(file,pin) {
+  assertProtectedLock(root);
+  const review=pinned(file,pin);
+  assert.equal(review.format,'sabalan-synthetic-stage-review/v1');
+  assert.equal(review.operatorSha256,maintenancePin());
+  assert.equal(review.stage,'runtime');
+  assert.match(review.operation,/^deploy-\d{8}T\d{6}Z-[a-f0-9]{16}-release$/);
+  assert.equal(review.capacity,undefined);
+  const prefix=pinned(review.prefixFile,review.prefixPin);
+  const initial=pinned(review.initialReviewFile,prefix.reviewSha256);
+  const qa=observeQaSeedPrefix(root,initial.envFile,true);
+  assert.equal(qa.postgres.Id,initial.postgresId);
+  assert.equal(qa.identity.systemIdentifier,initial.system);
+  inspectControl(qa,review);
+  const reports=path.dirname(review.prefixFile);
+  assert.equal(fs.realpathSync(reports),reports);
+  assert.equal(review.prefixFile,path.join(reports,'prefix-439.json'));
+  const env=qaPrivateFile(initial.envFile,qa.plan.environmentSha256,1024**2).toString();
+  assert.deepEqual([...env.matchAll(/^DEPLOYMENT_REPORT_DIR_HOST=(.+?)\r?$/gm)].map(x=>x[1]),[reports]);
+  const dir=path.join(reports,review.operation+'-capacity');
+  fs.mkdirSync(dir,{mode:0o700});
+  function save(key,row) {
+    const file=path.join(dir,key+'.json'), bytes=Buffer.from(JSON.stringify(row)+'\n');
+    fs.writeFileSync(file,bytes,{flag:'wx',mode:0o400});
+    assert.deepEqual(pinned(file,sha(bytes)),JSON.parse(bytes));
+    return {file,sha256:sha(bytes)};
+  }
+  review.capacity={};
+  await assertStageCapacity(qa,{...initial,physical:review.physical,rawBytes:review.rawBytes},reports,
+    review.image,'runtime',rows=>{
+      for(const [key,value] of Object.entries(rows)) review.capacity[key]=save(key,value);
+    });
+  assertProtectedLock(root);
+  console.log(JSON.stringify(save('review',review)));
+}
+
 if(path.resolve(process.argv[1]??'')===fileURLToPath(import.meta.url)) {
-  try {assert.equal(process.argv.length,5);await observe(...process.argv.slice(2));}
+  try {
+    assert.equal(process.argv.length,5);
+    if(process.argv[4]==='runtime-review') await prepareRuntime(process.argv[2],process.argv[3]);
+    else await observe(...process.argv.slice(2));
+  }
   catch(error) {
     const location=error.stack?.match(/^\s+at .*file:\/\/.*\/(synthetic-maintenance-(?:target|capacity)\.mjs):(\d+):\d+/m);
     console.error('SYNTHETIC_TARGET:'+(location?location[1]+':'+location[2]:'unknown'));

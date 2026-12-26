@@ -98,8 +98,10 @@ export async function assertStageCapacity(qa,review,reports,image,stage,collect)
   assertBackupRetentionCapabilities(backup(settings,'compatibility'),settings.storageRoot);
   assert.ok(witness.sufficient && !witness.estimate);
   // Keep the full verified raw COPY tar in addition to the five packages.
-  const extra=320000+(stage==='current' ? 1024**2 : 0);
-  witness.rawControlLayerBytes=320000;
+  const raw=stage==='runtime'?review.rawBytes:320000;
+  assert.ok(Number.isSafeInteger(raw) && raw>=320000 && raw<=1048576);
+  const extra=raw+(stage==='current' ? 1024**2 : 0);
+  witness.rawControlLayerBytes=raw;
   witness.extraBytes=extra;
   assert.ok(witness.engineFree>=witness.enginePeak+extra
     && (!witness.stateOnEngine || witness.stateFree>=witness.enginePeak+extra)

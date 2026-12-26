@@ -3,16 +3,18 @@
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {readFileSync,statSync} from 'node:fs';
+import {resolve} from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {reviewErpFleet} from './erp-fleet-review.mjs';
 
 const sha = value => createHash('sha256').update(value).digest('hex');
 const hash = /^[a-f0-9]{64}$/;
-function load(path) {
+export function load(path) {
   assert.ok(statSync(path).isFile() && statSync(path).size <= 16384);
   return JSON.parse(readFileSync(path,'utf8').replace(/^\uFEFF/,''));
 }
 
-function correlate(worker,candidate,blue,green,back,inbox) {
+export function verifyPassiveRoute(worker,candidate,blue,green,back) {
   const fleet = reviewErpFleet('.', {browser:worker,api:worker,worker,candidate,retainedApis:[]});
   assert.equal(fleet.route,'private-qualification-only');
   assert.equal(fleet.source.reason,'same-runtime-first-pair');
@@ -43,6 +45,18 @@ function correlate(worker,candidate,blue,green,back,inbox) {
   assert.ok(Array.isArray(back.greenHeads) && back.greenHeads.includes(green.head));
   assert.deepEqual(back.binding,blue.binding);
   assert.deepEqual(back.priorBinding,green.binding);
+  assert.equal(blue.paired,false);
+  assert.equal(green.paired,true);
+  assert.equal(back.paired,false);
+  assert.notEqual(blue.build,green.build);
+  assert.equal(back.priorBuild,green.build);
+  assert.ok(Number.isSafeInteger(blue.heldSms) && blue.heldSms >= 0);
+  assert.ok(0 < blue.observedAt && blue.observedAt < green.observedAt &&
+    green.observedAt < back.observedAt && back.observedAt - blue.observedAt <= 3600);
+}
+
+function correlate(worker,candidate,blue,green,back,inbox) {
+  verifyPassiveRoute(worker,candidate,blue,green,back);
   assert.equal(inbox.phase,'return');
   assert.equal(inbox.productionAdmission,false);
   assert.equal(inbox.blue,blue.build);
@@ -60,10 +74,12 @@ function correlate(worker,candidate,blue,green,back,inbox) {
     providerDeliveryUniqueness:'unproven',allWritesPreserved:'unproven'};
 }
 
-try {
-  assert.equal(process.argv.length,8);
-  console.log(JSON.stringify(correlate(process.argv[2],process.argv[3],...process.argv.slice(4).map(load))));
-} catch {
-  console.error('ERP_PASSIVE_RETURN_INCONCLUSIVE');
-  process.exitCode = 1;
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try {
+    assert.equal(process.argv.length,8);
+    console.log(JSON.stringify(correlate(process.argv[2],process.argv[3],...process.argv.slice(4).map(load))));
+  } catch {
+    console.error('ERP_PASSIVE_RETURN_INCONCLUSIVE');
+    process.exitCode = 1;
+  }
 }

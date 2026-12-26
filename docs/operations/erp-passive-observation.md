@@ -33,3 +33,31 @@ node deploy/scripts/erp-passive-return.mjs $worker $candidate blue.json green.js
 The comparator requires a sequence within one hour, matching linked publications, image and commit bindings, retained API, stable worker claim, database identity and SMS holds at sample times. The observation window is unrelated to the operator's rollback deadline. A missed window, missing entry, logout, access change, different topology or failed read is inconclusive.
 
 These unsigned observations cover one authorized inbox record and separate socket admissions. They cannot establish that Green authored the record, that the UI rendered it, uninterrupted fencing between samples, preservation of every write, provider-side uniqueness or compatibility of future migrations. In particular a held or ambiguous delivery must never be resent to gather evidence. Keep online migration and switching blocked under the [online contract](online-deployment.md) until their independent prerequisites are met.
+
+## One acknowledged cancellation across a code return
+
+This optional, unsigned diagnostic reuses the three armed host observations above. It needs a separately admitted first paired API transition and a normal authorized cancellation of an ordinary sales contract with an existing stored PDF and a cancellation notice. A private frontend return, a direct host, or a retained Blue tab alone cannot supply this observation. Do not generate a contract, cancellation, file, notification or retry for evidence. Never delay a return. Abandon the sample if the scenario does not occur or any check fails.
+
+Use a separate authorized **Green** tab in the same observation window. Keep this tab open through return. Load the reviewed [console snippet](../../deploy/scripts/erp-passive-cancellation.js) once. Use only the build and head strings from the indicated host samples. Keep business identifiers out of command history. Never export the Axios response, cookies, file, debugger state or network logs.
+
+1. After green.json and before the normal action, run the following in that tab. Enter only the already authorized contract ID in the local prompt. The observer reads the current session and contract. The initial state must precede the cancellation by more than the HTTP Date rounding interval.
+
+   ```js
+   await observeErpRollback('start', {green:greenId, head:greenHead, contract:prompt('Contract ID')})
+   ```
+
+2. At the successful Axios response for that action, use the existing response object in scope at the return of the [success interceptor](../../frontend/src/lib/api.ts). For example, use a conditional debugger breakpoint with the following expression, substituting the actual local response variable if renamed. It returns false to avoid pausing. Remove it immediately afterwards. If the response is unavailable, stop. Do not reconstruct it or replay the action.
+
+   ```js
+   response.config.method === 'post' && /^\/sales\/contracts\/[a-zA-Z0-9_-]+\/cancel$/.test(response.config.url) && (void observeErpRollback('accept',response), false)
+   ```
+
+3. Once the ordinary workflow shows a sent notice, call `await observeErpRollback('green')` while Green still serves. It reads the contract, existing static PDF and latest cancellation notice. It never calls the PDF generator. It requires the same actor and session, a fresh cancellation matching the previous status, matching notice time, one completed SENT attempt and a provider message ID. Missing content length, files over 32 MiB, ambiguous outcomes and retries are inconclusive.
+4. Only after independent code return and back.json, call `await observeErpRollback('return',{blue:blueId,head:returnHead})` where returnHead is back.json's head. Save only this final summary privately as cancellation.json. The tab compares per-run salted fingerprints of the contract projection, PDF name and bytes, and notice and attempt identity. Close the tab on completion or abandonment.
+5. Run the separate [rollback comparator](../../deploy/scripts/erp-passive-rollback.mjs) from the operator repository root with the approved exact commits. The inbox diagnostic remains independent.
+
+   ```powershell
+   node deploy/scripts/erp-passive-rollback.mjs $worker $candidate blue.json green.json back.json cancellation.json
+   ```
+
+The comparator checks publication continuity, worker and holds, reviewed source pair, build and head bindings and the one-hour server timeline. The readback covers the selected contract fields, stored file and single recorded submission at sample times. The API exposes only the latest notice. It cannot establish provider-side uniqueness, actual delivery, continuous ownership, all writes or physical storage identity. Preserve holds and independently reconcile provider evidence. No observation authorizes mutation, switching, restoration or admission.

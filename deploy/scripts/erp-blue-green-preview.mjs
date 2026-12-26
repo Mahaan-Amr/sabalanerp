@@ -18,7 +18,8 @@ import {BrowserRoutingStore} from './browser-routing-store.mjs';
 import {archiveDetachedErpEpoch} from './erp-edge-epochs.mjs';
 import {erpFrontendRotationPlan,erpFrontendService,erpFrontendServices,erpFrontendSlotId} from './erp-frontend-slots.mjs';
 
-import {applicationProxyTargets,assertPrivatePreviewIngress,privateGreenIdentity,previewCarrierSpec,previewMemoryLimit as memoryLimit,previewOwnerLabel,previewTmpfs,reconcilePreviewCarrier} from './erp-preview-carriers.mjs';
+import {previewManifestFrom} from './qualified-erp-artifacts.mjs';
+import {assertPrivateReturnable,inspectPreviewCarrier,applicationProxyTargets,assertPrivatePreviewIngress,privateGreenIdentity,previewCarrierSpec,previewMemoryLimit as memoryLimit,previewOwnerLabel,previewTmpfs,reconcilePreviewCarrier} from './erp-preview-carriers.mjs';
 
 const project = 'sabalanerp';
 const hostMemoryReserve = 512 * 1024 ** 2;
@@ -281,7 +282,86 @@ export function erpApiEnvironment({plan,backend,sourceHash,frontend,qaPlanSha256
   return {...environment,PERFORMANCE_RELEASE_INFRASTRUCTURE_HASH:digest,PERFORMANCE_RUNTIME_INFRASTRUCTURE_HASH:digest};
 }
 
-async function preview(mode, repository, envFile, manifestFile, pin, selectedService) {
+// Only the checked systemd worker may borrow the direct arm for a private
+// frontend. Neither the edge preview CLI nor a request file alone can do so.
+function firstOwner(action, repository, envFile, manifestFile, pin, digest) {
+  assertProtectedLock(repository);
+  assert.match(digest,/^[a-f0-9]{64}$/);
+  assert.match(pin,/^[a-f0-9]{64}$/);
+  assert.equal(repository,'/opt/sabalanerp');
+  assert.equal(envFile,repository+'/deploy/.env.prod');
+  const state=repository+'/.deploy-state';
+  const base='/var/lib/sabalan-blue-green';
+  assert.equal(manifestFile,state+'/private-frontend-'+pin+'/preview.json');
+  const read=(file,hash)=>JSON.parse(readPinnedContent(file,hash,{privatePlan:true,maximum:65536}));
+  const request=read(base+'/first-'+digest+'.json',digest);
+  assert.equal(request.format,'sabalan-first-private/v1');
+  assert.equal(request.artifact,pin);
+  assert.match(request.operations,/^[a-f0-9]{40}$/);
+  assert.equal(here,base+'/operator-'+request.operations+'/deploy/scripts');
+  const parentPid=process.ppid;
+  const parent='/proc/'+parentPid;
+  const unit='0::/system.slice/sabalan-erp-'+digest+'.service';
+  const scope=fs.readFileSync(parent+'/cgroup','utf8').trim();
+  assert.equal(scope,unit);
+  assert.equal(fs.readFileSync('/proc/self/cgroup','utf8').trim(),unit);
+  const argv=fs.readFileSync(parent+'/cmdline','utf8').split('\0');
+  assert.ok(argv[4]==='private-pair' || (action==='close' && argv[4]==='private-close'));
+  assert.deepEqual(argv,['/usr/bin/python3','-IB',here+'/erp_release_operator.py','check',argv[4],digest,'']);
+  const anchor=read(base+'/first-run-'+digest+'/prior.json',request.arm);
+  assert.equal(anchor.activeSha256,request.active);
+  const manifest=previewManifestFrom(readPinnedContent(manifestFile,pin,{privatePlan:true,maximum:65536}),pin);
+  assert.equal(manifest.format,'sabalan-erp-private-frontend/v1');
+  assert.equal(manifest.servingCommit,anchor.release.commit);
+  assert.equal(manifest.servingBackend,anchor.fleet.backend.image);
+  assert.equal(manifest.servingFrontend,anchor.fleet.frontend.image);
+  assert.equal(manifest.commit,request.candidate);
+  assert.equal(manifest.images.frontend.archiveGraph.index,request.image);
+  assert.equal(inspectBlueGreenCandidate(repository,manifest.servingCommit,manifest.commit).route,'blue-green-qualification');
+  const docker=args=>nativeCommand(repository,'docker',['--host','unix:///var/run/docker.sock',...args]);
+  const check=()=>{
+    assertProtectedLock(repository);
+    assert.ok(process.ppid===parentPid && parentPid>1);
+    assert.deepEqual(read(base+'/first-active.json'),{review:digest});
+    if (action==='open') assert.ok(Number.isSafeInteger(request.expires) && Date.now()<request.expires*1000);
+    ensureNoRecovery(repository,envFile);
+    for(const file of [state+'/engine.active','/etc/sabalan-runtime/erp-edge.json',
+      base+'/first-run-'+digest+'/complete.json']) assert.equal(fs.lstatSync(file,{throwIfNoEntry:false}),undefined);
+    const rows=JSON.parse(docker(['inspect','--type=container',...Object.values(anchor.fleet).map(r=>r.container)]));
+    for (const [i,row] of rows.entries()) {
+      const expected=Object.values(anchor.fleet)[i];
+      assert.ok(row.Id===expected.container && row.Image===expected.image);
+      // Withdrawal may remove only the private carrier. The direct health
+      // and arm must still be proven by both observers before completion.
+      if (action==='open') assert.ok(row.State.Running && row.State.Health.Status==='healthy');
+    }
+    assertPrivatePreviewIngress(docker,anchor.fleet.nginx.container,'direct');
+  };
+  check();
+  return {check,docker,anchor};
+}
+
+async function closeFirst(repository,envFile,file,pin,digest) {
+  const {check,docker}=firstOwner('close',repository,envFile,file,pin,digest);
+  const root=repository+'/.deploy-state/erp-blue-green';
+  const service='frontend-green';
+  assert.deepEqual(fs.readdirSync(root),['preview-carriers']);
+  const directory=root+'/preview-carriers';
+  const owner=JSON.parse(readPinnedContent(directory+'/'+service+'.json',undefined,{privatePlan:true,maximum:4096}));
+  assert.match(owner.nonce,/^[a-f0-9]{64}$/);
+  assert.equal(owner.spec.pin,pin);
+  assert.equal(owner.spec.predecessor,null);
+  const allowed=[service+'.json',owner.nonce+'.artifact',owner.nonce+'.birth.json'];
+  assert.ok(fs.readdirSync(directory).every(name=>allowed.includes(name)));
+  const sessionFile=ensureNoRecovery(repository,envFile);
+  await reconcilePreviewCarrier({repository,envFile,sessionFile,docker,assertIdle:check},service,{removeOnly:true});
+  check();
+  assert.equal(inspectPreviewCarrier(docker,service),null);
+  assert.equal(fs.existsSync(directory+'/'+service+'.json'),false);
+  return {closed:owner.nonce,releaseAdmission:false};
+}
+
+async function preview(mode, repository, envFile, manifestFile, pin, selectedService, firstDigest) {
   // Remote Docker contexts and virtualized clients cannot attest these host counters.
   assert.ok(process.platform === 'linux', 'ERP_PREVIEW_NATIVE_LINUX_REQUIRED');
   assert.ok(process.getuid() === 0, 'ERP_PREVIEW_PROTECTED_OWNER_REQUIRED');
@@ -290,7 +370,6 @@ async function preview(mode, repository, envFile, manifestFile, pin, selectedSer
   assert.equal(fs.realpathSync(envFile), envFile);
   assert.equal(fs.realpathSync(manifestFile), manifestFile);
 
-  const {previewManifestFrom} = await import('./qualified-erp-artifacts.mjs');
   const manifest = previewManifestFrom(readPinnedContent(manifestFile, pin, {privatePlan:true,maximum:64 * 1024}), pin);
   const candidate = manifest.images.frontend;
   const observeCode = fs.readFileSync(path.join(here, 'erp-frontend-observation.cjs'), 'utf8')
@@ -303,7 +382,13 @@ async function preview(mode, repository, envFile, manifestFile, pin, selectedSer
     const preflight = mode === 'native-preflight';
     const prepareApi = mode==='prepare-api';
     if (prepareApi) assertProtectedLock(repository);
-    if (preflight) assert.equal(manifest.format,'sabalan-erp-private-frontend/v1');
+    const first = mode==='private-first'
+      ? firstOwner('open',repository,envFile,manifestFile,pin,firstDigest) : null;
+    if (first) {
+      assert.equal(fs.lstatSync(repository+'/.deploy-state/erp-blue-green',{throwIfNoEntry:false}),undefined);
+      assert.equal(fs.lstatSync('/etc/sabalan-runtime/private-green.json',{throwIfNoEntry:false}),undefined);
+    }
+    if (preflight || first) assert.equal(manifest.format,'sabalan-erp-private-frontend/v1');
     else assertErpEdgeRecoveryHandoff(repository);
     const target = verifyProtectedErpTarget(repository, envFile);
     const native = Boolean(fs.lstatSync('/etc/sabalan-postgres/pin.json',{throwIfNoEntry:false}));
@@ -311,6 +396,7 @@ async function preview(mode, repository, envFile, manifestFile, pin, selectedSer
       assert.ok(target.qaPlanSha256===null && repository==='/opt/sabalanerp'
         && envFile===repository+'/deploy/.env.prod','ERP_PREVIEW_NATIVE_TARGET_REQUIRED');
     }
+    if (first) assert.ok(native && !target.qaPlanSha256);
     const sessionFile = ensureNoRecovery(repository, envFile);
     const info = parse(['info','--format','{{json .}}']);
     assert.equal(info.OSType, 'linux');
@@ -363,6 +449,8 @@ async function preview(mode, repository, envFile, manifestFile, pin, selectedSer
     const servingService = serving ? erpFrontendService(serving.slotId,serving.id) : 'frontend';
     const running = current[servingService];
     assert.ok(running?.State.Health?.Status === 'healthy' && (!serving || serving.image===running.Image),'ERP_PREVIEW_SERVING_SLOT_CHANGED');
+    if (first) assert.ok(!publication && !detached && !current['erp-release-edge'] && !current['frontend-green']
+      && !current['frontend-staging'] && !Object.keys(current).some(key=>key.startsWith('backend-api-')));
     const planned = erpFrontendRotationPlan(publication);
     assert.ok(planned && !planned.retire,'ERP_PREVIEW_SLOT_RETIREMENT_REQUIRED');
     const slotService = planned.service;
@@ -484,17 +572,23 @@ async function preview(mode, repository, envFile, manifestFile, pin, selectedSer
     const blue = observe(running.Id);
     if (serving) assert.ok(blue.id===serving.id && blue.manifestSha256===serving.manifestSha256,'ERP_PREVIEW_SERVING_BROWSER_CHANGED');
     let before;
-    if (mode === 'prepare' || prepareApi) {
+    if (first || mode === 'prepare' || prepareApi) {
       const artifact = readPinnedContent(manifestFile,pin,{privatePlan:true,maximum:64*1024});
       const desired = previewCarrierSpec(manifest,pin,image,slotService,network.Id,publication?.publicationSha256 ?? null);
       const assertIdle = () => {
+        first?.check();
         assertLock();
         ensureNoRecovery(repository,envFile);
         assertPrivatePreviewIngress(docker,current.nginx.Id,publication ? 'edge' : 'direct');
       };
+      if (first) {
+        assert.equal(image,manifest.images.frontend.archiveGraph.index);
+        await assertPrivateReturnable({repository,envFile,sessionFile,docker,assertIdle},desired);
+      }
       await reconcilePreviewCarrier({repository,envFile,sessionFile,docker,assertIdle},slotService,{
         desired,artifact,create:nonce => {
           before = measure(false);
+          first?.check();
           stageCompose(repository,docker,network,image,slotService,nonce);
         },
       });
@@ -570,6 +664,7 @@ async function preview(mode, repository, envFile, manifestFile, pin, selectedSer
       ? privateGreenIdentity(repository,docker,{commit:baselineCommit,frontend:running.Image,backend:current.backend.Image,
         frontendId:running.Id,backendId:current.backend.Id,nginx:current.nginx.Id})
       : null;
+    first?.check();
     if (recovery) assert.equal(recovery.container,incarnation.id,'ERP_PREVIEW_SLOT_INCARNATION_CHANGED');
     assertLock();
     const api = versioned ? {image:apiImage,backendTree:versioned.backendTree,operationsTree:versioned.operationsTree} : null;
@@ -592,6 +687,15 @@ async function preview(mode, repository, envFile, manifestFile, pin, selectedSer
 if (path.resolve(process.argv[1] ?? '') === fileURLToPath(import.meta.url)) {
   const [mode, ...args] = process.argv.slice(2);
   Promise.resolve().then(async () => {
+    if (['private-first','private-close'].includes(mode)) {
+      assert.equal(args.length,5);
+      const [repository,envFile,file,pin,digest]=args;
+      const result=mode==='private-first'
+        ? await preview(mode,repository,envFile,file,pin,'frontend-green',digest)
+        : await closeFirst(repository,envFile,file,pin,digest);
+      console.log(JSON.stringify(result));
+      return;
+    }
     if (mode==='native-capacity' && args.length===0) {
       const root = nativeCommand(here,'docker',['--host','unix:///var/run/docker.sock','info','--format','{{.DockerRootDir}}']).trim();
       assert.equal(fs.realpathSync(root),root);

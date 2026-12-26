@@ -184,6 +184,18 @@ async function assertUnpublished({repository,sessionFile},spec,{creating=false}=
   assertUnreferencedBuild(spec,await readArchivedErpEpochs(repository,[path.dirname(sessionFile)]));
 }
 
+// Before touching a direct host, establish that this unpublished image
+// is not held by an archive, operation, routing history or recovery point.
+// Removal rechecks the same constraints against the actual container.
+export async function assertPrivateReturnable(context,spec) {
+  context.assertIdle();
+  assert.ok(spec.service==='frontend-green' && spec.predecessor===null);
+  await assertUnpublished(context,spec);
+  assertUnheldMarker(context.repository,spec);
+  await assertUnheldStorage(context,spec);
+  context.assertIdle();
+}
+
 export function assertUnreferencedBuild(spec, epochs) {
   for (const {builds,history} of epochs) {
     for (const build of [...builds,...[...history.promotedFrontends.values(),...history.retiredFrontends.values()].map(entry=>entry.build)]) {

@@ -24,3 +24,25 @@ The Python executable is local and must support Python 3.11 or later. The host n
 The next stage must run the exact Green image privately under verified recovery ownership. Before changing serving state, require the [protected operator](native-erp-operator.md), independently verified fresh checkpoint, immutable predecessor, separate switch authority and pair-specific runtime evidence. Keep only the existing worker. Fail closed on ambiguous delivery. Do not change the dispatch cutoff or replay reader grants. Never exchange the database after accepting new writes. After a separately authorized transition, use [passive observation](erp-passive-observation.md) for additional evidence.
 
 A different API or a migration falls outside this first pair. A published UI keeps its original API binding throughout its support life. Do not reuse the UI identity for a later paired API switch.
+
+## Supervised first private runtime
+
+On an armed direct native host with no edge state, the supervisor can temporarily enroll one frontend-green under the installed private Green recovery policy. This action never creates an API, worker, publication, backup or migration. The old and candidate UI share the existing backend. No public traffic switches. The observations cannot replace adoption evidence.
+
+Use the protected operator's root-owned base directory, exact clean published operator checkout and separate pinned observer tree as described in [the native procedure](native-erp-operator.md). Include the private Green recovery module and its complete import graph. Keep the approved direct recovery files intact. The policy, state and evidence directories must support atomic renames on one filesystem. Require the current direct arm, verified archive, installed immutable private frontend image, and a fresh review for this exact pair. Preserve the existing application checkout.
+
+Place the exact first pair JSON bytes at `first-input-<pairReceipt>.json` under the base. The digest of a new root-owned single-link mode-0400 `first-<digest>.json` covers these fields.
+
+| Field | Binding |
+| --- | --- |
+| format | sabalan-first-private/v1 |
+| operations, observerTreeSha256 | Published operator commit and reviewed private observer tree digest |
+| arm, active, heldSha256 | Direct ARMED pin digest, ACTIVE claim digest and the three-row hold digest |
+| pairReceipt | Digest of the matching private routing observation |
+| artifact | SHA-256 of the installed private frontend preview.json, distinct from the original full package pin |
+| candidate, image | Candidate source commit and frontend OCI index with sha256 prefix |
+| expires | Unix time in seconds, up to 30 minutes from execution |
+
+Invoke `erp_release_operator.py private-pair <digest>` through the native supervisor. Verify the systemd unit and private log. The host lock spans the dual-host storage plan, direct admission, admission of the private carrier, separate arming, withdrawal and verification of the original direct arm. The operator validates ownership and storage holds before launch and again at removal. Keep the installed recovery listener enabled. The brief transitions between observer states are exclusive and may prevent recovery until reconciliation if the host stops.
+
+Never rerun the opening action on a lost response. Inspect the live systemd unit first. After it exits, require `first-run-<digest>/complete.json`, matching prior and closed pins, the private preview and armed receipts, the archived owner and the unchanged directly armed runtime. A closed receipt alone proves no successful Green observation. If the matching first-active.json still holds the operation and no supervisor is running, the only recovery action in this path is `erp_release_operator.py private-close <digest>`. It cannot start Green, publish, extend an expired grant or replace a missing direct arm. It preserves incomplete files and requires the precise original carrier custody. Unknown owners, changed public routing, holds, damaged artifacts or unproven health require protected incident review. Do not remove markers or manually change the listener.

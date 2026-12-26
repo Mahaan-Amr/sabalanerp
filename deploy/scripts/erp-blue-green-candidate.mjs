@@ -2,6 +2,28 @@ import {execFileSync} from 'node:child_process';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 
+// The native host ships Git 2.43 without --no-lazy-fetch. Never retry
+// a failed object lookup. Restrict this compatibility path to a full clone
+// and deny every transport even if configuration changes during inspection.
+function candidateGit(repository) {
+  const options = {
+    cwd: repository, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: {...process.env, GIT_ALLOW_PROTOCOL:'', GIT_NO_LAZY_FETCH:'1', GIT_TERMINAL_PROMPT:'0'},
+  };
+  const run = (...args) => execFileSync('git', args, options);
+  if (!/^git version 2\.43\.\d+$/.test(run('--version').trim())) {
+    return (...args) => run('--no-lazy-fetch', '--no-replace-objects', ...args);
+  }
+  const local = (...args) => run('--no-replace-objects', ...args);
+  const keys = local('config', '--includes', '--null', '--name-only', '--list').split('\0');
+  if (keys.some(key => /^(extensions\.partialclone|remote\..*\.(promisor|partialclonefilter))$/is.test(key))
+      || local('rev-parse', '--is-shallow-repository').trim() !== 'false') {
+    throw new Error('ERP_RELEASE_FULL_CLONE_REQUIRED');
+  }
+  return local;
+}
+
 // This decision routes a candidate to private qualification. Actual installed
 // image identities, browser compatibility, runtime ownership and recovery are
 // observed by the release controller before any traffic change.
@@ -10,10 +32,7 @@ export function inspectBlueGreenCandidate(repository, servingCommit, candidateCo
   if (![servingCommit, candidateCommit].every(value => typeof value === 'string' && sha.test(value))) {
     throw new Error('ERP_RELEASE_EXACT_COMMITS_REQUIRED');
   }
-  const git = (...args) => execFileSync('git', ['--no-lazy-fetch', '--no-replace-objects', ...args], {
-    cwd: repository, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024,
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
+  const git = candidateGit(repository);
   const result = (route, reason) => ({servingCommit, candidateCommit, route, reason});
   const maintenance = reason => result('protected-maintenance', reason);
   for (const id of [servingCommit, candidateCommit]) {
@@ -60,8 +79,8 @@ export function inspectBlueGreenCandidate(repository, servingCommit, candidateCo
 export function inspectPairedUiCandidate(repository,servingCommit,candidateCommit) {
   const ui=inspectBlueGreenCandidate(repository,servingCommit,candidateCommit);
   if (ui.route!=='blue-green-qualification') return ui;
-  const tree=(commit,dir)=>execFileSync('git',['--no-lazy-fetch', '--no-replace-objects','rev-parse','--verify',commit+':'+dir],
-    {cwd:repository,encoding:'utf8',stdio:'pipe'}).trim();
+  const git = candidateGit(repository);
+  const tree=(commit,dir)=>git('rev-parse','--verify',commit+':'+dir).trim();
   const backendTree=tree(servingCommit,'backend'),operationsTree=tree(servingCommit,'deploy');
   if (backendTree!==tree(candidateCommit,'backend') || operationsTree!==tree(candidateCommit,'deploy')) {
     return {...ui,route:'protected-maintenance',reason:'paired-runtime-changed'};
@@ -86,9 +105,7 @@ export function inspectVersionedCandidate(repository, servingCommit, candidateCo
   if (browser.reason !== 'runtime-or-shared-input-changed' || api.reason !== browser.reason) {
     return maintenance('unsupported-version-pair');
   }
-  const git = (...args) => execFileSync('git', ['--no-lazy-fetch', '--no-replace-objects', ...args], {
-    cwd:repository, encoding:'utf8', stdio:'pipe', maxBuffer:8 * 1024 ** 2,
-  });
+  const git = candidateGit(repository);
   const tree = (commit, name) => /^040000 tree ([a-f0-9]{40})\t/.exec(git('ls-tree',commit,'--',name))?.[1];
   // Pins cover all browser source and the actual standalone API predecessor.
   // Changes to API write semantics, file paths, schema, shared packages,

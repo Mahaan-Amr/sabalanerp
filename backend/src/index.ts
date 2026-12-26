@@ -40,6 +40,7 @@ let stopCapacityObservation: ReturnType<typeof startRuntimeCapacityObservation> 
 
 // Start only after interrupted recovery has been finalized or safely rolled back.
 startRuntime(runtimeRole, {
+  isShuttingDown: () => isShuttingDown,
   assertApiOwnership: assertErpApiOwnership,
   assertControlOwnership: assertRuntimeControlAdmission,
   initializeRecovery: () => initializeSystemRecovery(prisma),

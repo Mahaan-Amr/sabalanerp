@@ -146,3 +146,18 @@ test('ERP API dashboard can read the sanitized marker without initializing recov
     assert.deepEqual(erpRecoveryEnvironment(dir), {success:true,data:{sanitizedEnvironment:true}});
   } finally { await fs.rm(dir, {recursive:true}); }
 });
+
+test('shutdown during cutover prevents API listening and standalone worker activation', async () => {
+  for (const role of ['erp-api', 'standalone'] as const) {
+    let draining = false;
+    await startRuntime(role, {
+      isShuttingDown: () => draining,
+      assertApiOwnership: () => {},
+      assertControlOwnership: () => {},
+      initializeRecovery: async () => {},
+      verifyCutover: async () => { draining = true; },
+      startWorkers: () => assert.fail('workers started during drain'),
+      listen: () => assert.fail('listener opened during drain'),
+    });
+  }
+});

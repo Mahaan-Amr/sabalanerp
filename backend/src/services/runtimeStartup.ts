@@ -7,6 +7,7 @@ export function resolveRuntimeRole(value: string | undefined): BackendRuntimeRol
 }
 
 export async function startRuntime(role: BackendRuntimeRole, operations: {
+  isShuttingDown?: () => boolean;
   assertApiOwnership?: () => void;
   assertControlOwnership: () => void;
   initializeRecovery: () => Promise<void>;
@@ -18,6 +19,7 @@ export async function startRuntime(role: BackendRuntimeRole, operations: {
     if (!operations.assertApiOwnership) throw Error('ERP_API_OWNERSHIP_REQUIRED');
     operations.assertApiOwnership();
     await operations.verifyCutover();
+    if (operations.isShuttingDown?.()) return;
     operations.assertApiOwnership();
     operations.listen();
     return;
@@ -25,8 +27,11 @@ export async function startRuntime(role: BackendRuntimeRole, operations: {
   if (role !== 'standalone') throw Error('BACKEND_RUNTIME_ROLE_INVALID');
   operations.assertControlOwnership();
   await operations.initializeRecovery();
+  if (operations.isShuttingDown?.()) return;
   await operations.verifyCutover();
+  if (operations.isShuttingDown?.()) return;
   await operations.startWorkers();
+  if (operations.isShuttingDown?.()) return;
   operations.listen();
 }
 

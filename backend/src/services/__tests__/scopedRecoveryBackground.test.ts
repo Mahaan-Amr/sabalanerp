@@ -23,6 +23,10 @@ test('an unowned or late background binding cannot replace ordinary recovery adm
     await runtime.waitForActiveWrites(1000);
     const previousRole = process.env.BACKEND_RUNTIME_ROLE;
     try {
+      process.env.BACKEND_RUNTIME_ROLE = 'erp-api';
+      await assert.rejects(runtime.withRecoveryBackgroundWrite(async () => ++effects), /RUNTIME_CONTROL_OWNERSHIP_REQUIRED/);
+      assert.throws(() => runtime.acquireRecoveryOperation(), /RUNTIME_CONTROL_OWNERSHIP_REQUIRED/);
+      assert.equal(effects, 1);
       process.env.BACKEND_RUNTIME_ROLE = 'serving';
       await assert.rejects(runtime.withRecoveryBackgroundWrite(async () => ++effects), /SERVING_BACKGROUND_FORBIDDEN/);
       assert.equal(effects, 1);

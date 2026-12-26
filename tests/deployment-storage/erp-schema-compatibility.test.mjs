@@ -106,3 +106,21 @@ test('unproven lineage, missing schema and unsupported modes cannot prove compat
   assert.equal(inspect(git('rev-parse', 'HEAD')).classification, 'uncertain');
   assert.equal(inspect(commit({[schema]:null})).classification, 'uncertain');
 });
+
+for (const [caseName, extra] of [
+  ['ignored model', '  @@ignore'],
+  ['spaced column mapping', '  legacy String? @map( "note" )'],
+  ['unsupported table mapping', '  @@schema("archive")'],
+  ['missing migration history', null],
+]) {
+  test('nullable classification excludes ' + caseName, t => {
+    const {repository, commit} = fixture(t);
+    const previous = extra ? initial.replace('  @@', extra + '\n  @@') : initial;
+    const before = commit(extra ? {[schema]:previous} : {[history]:null});
+    const after = commit({[schema]:previous.replace('  id', '  note String?\n  id'), [migration]:sql});
+    const report = inspectSchemaCompatibility(repository, before, after);
+    assert.equal(report.classification, 'uncertain');
+    assert.equal(report.route, 'protected-maintenance');
+    assert.equal(report.productionAdmission, false);
+  });
+}

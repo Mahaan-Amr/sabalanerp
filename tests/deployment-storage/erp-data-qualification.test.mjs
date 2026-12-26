@@ -511,3 +511,22 @@ test('backfill resumes from committed rows and preserves intervening writes unde
   state.system='999';
   await assert.rejects(resumed.backfill(),/OWNERSHIP_CHANGED/);
 });
+
+test('offline review cannot fetch a missing commit or migration blob from a promisor', t => {
+  const {repo, commit, servingCommit} = fixture(t);
+  const target = commit({[schema]:expanded, [sqlFile]:sql});
+  const partial = mkdtempSync(path.join(tmpdir(), 'erp-partial-'));
+  t.after(() => rmSync(partial, {recursive:true, force:true}));
+  // A local promisor makes any accidental fetch succeed without network access.
+  execFileSync('git', ['config', 'uploadpack.allowFilter', 'true'], {cwd:repo});
+  execFileSync('git', ['clone', '-q', '--no-local', '--no-checkout', '--filter=blob:none', repo, partial]);
+  const later = commit({[api]:'v3'});
+  for (const [candidateCommit, stage] of [[later, 'api'], [target, 'expand']]) {
+    const raw = JSON.stringify({format:'erp-data-review/v1', servingCommit, candidateCommit, stage,
+      supportedClients:'all', writes:'bidirectional', worker:'serving-only'});
+    const file = path.join(partial, 'review.json');
+    writeFileSync(file, raw);
+    assert.throws(() => execFileSync(process.execPath, [cli, partial, servingCommit, candidateCommit, file, sha(raw)],
+      {stdio:'pipe'}), /ERP_DATA_COMPARISON_UNAVAILABLE/);
+  }
+});

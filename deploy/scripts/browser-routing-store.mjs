@@ -12,12 +12,36 @@ const canonical = value => Array.isArray(value) ? value.map(canonical) : value &
 const encode = value => Buffer.from(JSON.stringify(canonical(value)) + '\n');
 const exact = (value, keys) => value && !Array.isArray(value) && Object.keys(value).length === keys.length
   && keys.every(key => Object.hasOwn(value, key));
+const MAXIMUM_ENTRIES = 8192;
 const MAXIMUM_RECORD_BYTES = 4 * 1024 * 1024;
 const MAXIMUM_HISTORY_BYTES = 64 * 1024 * 1024;
 const filename = generation => `published-${String(generation).padStart(8, '0')}.json`;
 const same = (left, right) => encode(left).equals(encode(right));
 const digest = /^[a-f0-9]{64}$/;
 const buildId = /^[a-z][a-z0-9_-]{7,95}$/;
+
+/** Encode an already validated transition against the locked publication inventory. */
+export function encodeBrowserPublication(record, {total, previousCurrent, rollbackBuildId}) {
+  const bytes = encode(record);
+  if (bytes.length > MAXIMUM_RECORD_BYTES || total + bytes.length > MAXIMUM_HISTORY_BYTES) fail('BROWSER_ROUTING_HISTORY_CAPACITY');
+  const {registry, generation} = record;
+  if (registry.format !== ERP_ROUTING_FORMAT || !previousCurrent) return bytes;
+  const target = registry.current.erp === previousCurrent ? rollbackBuildId : previousCurrent;
+  if (!target || registry.current.erp === rollbackBuildId) return bytes;
+  if (generation >= MAXIMUM_ENTRIES) fail('BROWSER_ROUTING_INVENTORY_CAPACITY');
+  // On return the two builds exchange nulls and fixed-width ISO timestamps.
+  // Both digests also keep their widths. Size the normal publication envelope
+  // with the restored id and next generation, excluding any retirement proof.
+  const rollbackBytes = encode({
+    format: 'sabalan-browser-publication/v1', generation: generation + 1,
+    previousPublicationSha256: record.previousPublicationSha256, registryIdentity: record.registryIdentity,
+    registry: {...registry, generation: generation + 1, current: {erp: target}},
+  }).length;
+  if (rollbackBytes > MAXIMUM_RECORD_BYTES || total + bytes.length + rollbackBytes > MAXIMUM_HISTORY_BYTES) {
+    fail('BROWSER_ROUTING_HISTORY_CAPACITY');
+  }
+  return bytes;
+}
 
 /** The writer retains the same already-locked native open file description.
  * Merely opening the named file, a live PID, or a lease timestamp is insufficient.
@@ -121,7 +145,7 @@ export class BrowserRoutingStore {
   async #head() {
     await this.#assertRoot();
     const entries = await fs.readdir(this.#directory);
-    if (entries.length > 8192 || entries.some(name => !/^published-\d{8}\.json$/.test(name)
+    if (entries.length > MAXIMUM_ENTRIES || entries.some(name => !/^published-\d{8}\.json$/.test(name)
       && !/^\.prepared-[a-f0-9-]{36}\.json$/.test(name))) fail('BROWSER_ROUTING_INVENTORY_UNPROVEN');
     const published = entries.filter(name => name.startsWith('published-')).sort();
     if (published.length < this.#maximumObserved) fail('BROWSER_ROUTING_HISTORY_REGRESSED');
@@ -276,7 +300,7 @@ export class BrowserRoutingStore {
       if (prepared.length) fail('BROWSER_ROUTING_PREPARED_OPERATION_REQUIRES_INSPECTION');
       // A temporary intent consumes one entry before its atomic rename. Refuse
       // before creating it so exhausted publication capacity leaves reads live.
-      if ((head?.record.generation ?? 0) >= 8192) fail('BROWSER_ROUTING_INVENTORY_CAPACITY');
+      if ((head?.record.generation ?? 0) >= MAXIMUM_ENTRIES) fail('BROWSER_ROUTING_INVENTORY_CAPACITY');
       if ((head?.sha256 ?? null) !== expectedPublicationSha256) fail('BROWSER_ROUTING_PREDECESSOR_CHANGED');
       if (registry.generation !== (head?.record.generation ?? 0) + 1) fail('BROWSER_ROUTING_GENERATION_INVALID');
       const retirement = readRetirement ? {proof: await readRetirement(), observedAt: new Date(Date.now()).toISOString()} : undefined;
@@ -286,8 +310,7 @@ export class BrowserRoutingStore {
       const record = {format: retirement ? 'sabalan-browser-publication/erp-retirement-v1' : 'sabalan-browser-publication/v1', generation: registry.generation,
         previousPublicationSha256: expectedPublicationSha256, registryIdentity: browserRoutingIdentity(registry), registry};
       if (retirement) record.retirement = retirement;
-      const bytes = encode(record);
-      if (bytes.length > MAXIMUM_RECORD_BYTES || total + bytes.length > MAXIMUM_HISTORY_BYTES) fail('BROWSER_ROUTING_HISTORY_CAPACITY');
+      const bytes = encodeBrowserPublication(record, {total, previousCurrent: head?.record.registry.current.erp, rollbackBuildId});
       await this.#assertOwner();
       for (let directory = this.#directory;; directory = path.dirname(directory)) {
         await this.#syncDirectory(directory); if (directory === path.dirname(directory)) break;

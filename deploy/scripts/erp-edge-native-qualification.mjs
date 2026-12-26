@@ -442,7 +442,7 @@ async function qualify(mode,args) {
   const fixture = qaPrivateFile(fixtureFile,fixtureSha,128 * 1024).toString();
   const password = qaPrivateFile(passwordFile,undefined,4096).toString().trim();
   assert.ok(password.length>=16);
-  const witness = await makeQaBusinessWitness({repository,qa,fixture,password});
+  const witness = await makeQaBusinessWitness({repository,qa,fixture,password,passwordFile});
   const state = path.join(repository,'.deploy-state/erp-blue-green');
   const directory = path.join(state,'publications');
   const store = new BrowserRoutingStore({directory});
@@ -549,6 +549,9 @@ async function qualify(mode,args) {
     trace.runtime.rolledBack = runtime();
     trace.tls.rolledBack = witness.browser(blueBuild.id);
     trace.business.blue = await witness.readAfterRollback(blueBuild.id);
+    for (const [result,buildId] of [[trace.business.green,artifact.browserId],[trace.business.blue,blueBuild.id]]) {
+      assert.deepEqual(result.realtime,{buildId,upgrade:101,engineOpen:true,namespace:true,authorizedRead:200});
+    }
     trace.runtime.completed = runtime();
     assert.deepEqual(await durableHead(),rolledBack,'ERP_EDGE_QA_ROLLBACK_HEAD_CHANGED');
   } finally {

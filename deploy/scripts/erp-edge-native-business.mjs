@@ -1,3 +1,4 @@
+import {socketWitness} from './erp-edge-qa-socket.mjs';
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
@@ -57,7 +58,7 @@ server.listen(9,'127.0.0.1',()=>console.log(JSON.stringify({host:'127.0.0.1',por
 process.stdin.resume();
 `;
 
-export async function makeQaBusinessWitness({repository,qa,fixture,password}) {
+export async function makeQaBusinessWitness({repository,qa,fixture,password,passwordFile}) {
   const input = JSON.parse(fixture);
   assert.equal(input.title,fixtureTitle);
   assert.equal(input.customerId,erpQaCustomer);
@@ -68,11 +69,12 @@ export async function makeQaBusinessWitness({repository,qa,fixture,password}) {
     /^erp_road_fixture_product_\d+$/.test(row.productId)));
   const domain = qa.plan.domain;
   assert.match(domain,/^[a-z0-9-]+\.qa\.test$/);
+  const socket=socketWitness(domain,passwordFile);
   let cookies = [];
   function request(buildId,resource,{method='GET',body,headers=[]}={}) {
     assert.match(buildId,/^erp_[a-z0-9_-]{8,90}$/);
     const deploymentHeader = resource === '/login' ? null : buildId;
-    const raw = qaNative(repository,'curl',['--disable','--noproxy','*','--resolve',domain+':443:127.0.0.1','--max-time','20',
+    const raw = qaNative(repository,'curl',['--disable','--cacert',socket.caFile,'--noproxy','*','--resolve',domain+':443:127.0.0.1','--max-time','20',
       '--silent','--show-error','--include','--write-out','\n%{http_code}|%{remote_ip}|%{ssl_verify_result}',
       '--request',method,...(deploymentHeader?['-H','x-deployment-id: '+deploymentHeader]:[]),
       ...headers.flatMap(value=>['-H',value]),...(cookies.length?['--cookie',cookies.join('; ')]:[]),
@@ -148,6 +150,7 @@ export async function makeQaBusinessWitness({repository,qa,fixture,password}) {
     browser,closeProvider,
     async write(buildId,notes) {
       const login = request(buildId,'/api/auth/login',{method:'POST',body:JSON.stringify({identifier:'road-native',password})});
+      const realtime = await socket.connect(buildId,cookies,request);
       const draft = 'road-qa-'+randomUUID();
       const session = 'road-qa-'+randomUUID();
       const acquire = request(buildId,'/api/sales/contract-edit-sessions/'+draft+'/acquire',{method:'POST',
@@ -180,13 +183,14 @@ export async function makeQaBusinessWitness({repository,qa,fixture,password}) {
         assert.ifError(providerError);
         const after = observeRows();
         if (after.notices[0]?.attempts[0]?.status === 'SENT' && providerReceipts.length) {
-          return {login,write,readback,graph,cancel,before,after,provider:structuredClone(providerReceipts)};
+          return {realtime,login,write,readback,graph,cancel,before,after,provider:structuredClone(providerReceipts)};
         }
         assert.ok(Date.now()<end,'ERP_EDGE_QA_WORKER_EFFECT_UNPROVEN');
         await delay(1500);
       }
     },
     async readAfterRollback(buildId) {
+      const realtime = await socket.connect(buildId,cookies,request);
       assert.ifError(providerError);
       const readback = probeContract(buildId);
       const graph = request(buildId,contracts+'/'+contractId+'/product-graph');
@@ -195,7 +199,7 @@ export async function makeQaBusinessWitness({repository,qa,fixture,password}) {
       await delay(erpQaWorkerPollMs+1000);
       assert.ifError(providerError);
       const after = observeRows();
-      return {readback,graph,notice,after,provider:structuredClone(providerReceipts),observedAt,completedAt:new Date().toISOString()};
+      return {realtime,readback,graph,notice,after,provider:structuredClone(providerReceipts),observedAt,completedAt:new Date().toISOString()};
     },
   };
 }

@@ -161,3 +161,112 @@ test('shutdown during cutover prevents API listening and standalone worker activ
     });
   }
 });
+
+test('shutdown waits for a late worker owner and drains it before disconnecting', async () => {
+  const { drainRuntime } = await import('../runtimeStartup');
+  let finish!: () => void;
+  const starting = new Promise<void>(resolve => { finish = resolve; });
+  const effects: string[] = [];
+  let draining = false;
+  const startup = startRuntime('standalone', {
+    isShuttingDown: () => draining,
+    assertControlOwnership: () => {},
+    initializeRecovery: async () => {},
+    verifyCutover: async () => {},
+    startWorkers: async () => { await starting; effects.push('owner'); },
+    listen: () => assert.fail('listener opened during drain'),
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  draining = true;
+  const stopped = drainRuntime(startup, {
+    drainProducers: async () => { effects.push('producers'); },
+    stopRealtime: async () => { effects.push('realtime'); },
+    closeSockets: async () => { effects.push('sockets'); },
+    disconnect: async () => { effects.push('disconnect'); },
+  }, 1000);
+  assert.deepEqual(effects, []);
+  finish();
+  await stopped;
+  assert.deepEqual(effects, ['owner', 'producers', 'realtime', 'sockets', 'disconnect']);
+});
+
+test('API startup owns the outstanding listener bind until it settles', async () => {
+  let finish!: () => void;
+  const binding = new Promise<void>(resolve => { finish = resolve; });
+  let started = false;
+  const startup = startRuntime('erp-api', {
+    assertApiOwnership: () => {},
+    assertControlOwnership: () => assert.fail('control'),
+    initializeRecovery: async () => assert.fail('recovery'),
+    verifyCutover: async () => {},
+    startWorkers: () => assert.fail('workers'),
+    listen: () => binding,
+  }).then(() => { started = true; });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(started, false);
+  finish();
+  await startup;
+  assert.equal(started, true);
+});
+
+test('readiness cannot report success when admission closes during the database probe', async () => {
+  const { probeRuntimeReadiness } = await import('../erpApiAdmission');
+  let open = true;
+  const ready = await probeRuntimeReadiness(() => open, async () => { open = false; });
+  assert.equal(ready, false);
+  assert.equal(await probeRuntimeReadiness(() => open, async () => assert.fail('closed probe')), false);
+  open = true;
+  assert.equal(await probeRuntimeReadiness(() => open, async () => 1), true);
+});
+
+test('each socket poll and upgrade needs current admission and the selected API build', async () => {
+  const { erpSocketAdmission } = await import('../erpApiAdmission');
+  const env = { ERP_API_BUILD_ID: 'erp_green_v2', ERP_API_EDGE_IPV4: '172.18.0.6' };
+  let open = true;
+  const admit = erpSocketAdmission(() => open, env);
+  const poll = (build: string, transport: string) => {
+    const outcomes: boolean[] = [];
+    admit({ socket: { remoteAddress: '172.18.0.6' }, headers: { 'x-deployment-id': build },
+      method: 'GET', url: '/socket.io/?sid=existing&transport=' + transport },
+      undefined, error => { outcomes.push(!error); });
+    return outcomes;
+  };
+  assert.deepEqual(poll('erp_green_v2', 'polling'), [true]);
+  assert.deepEqual(poll('erp_blue_v1', 'websocket'), [false]);
+  open = false;
+  assert.deepEqual(poll('erp_green_v2', 'polling'), [false]);
+  assert.deepEqual(poll('erp_green_v2', 'websocket'), [false]);
+});
+
+test('late startup completion after drain timeout never resumes teardown', async () => {
+  const { drainRuntime } = await import('../runtimeStartup');
+  let finish!: () => void;
+  const startup = new Promise<void>(resolve => { finish = resolve; });
+  const effects: string[] = [];
+  await assert.rejects(drainRuntime(startup, {
+    drainProducers: async () => { effects.push('producers'); },
+    stopRealtime: async () => { effects.push('realtime'); },
+    closeSockets: async () => { effects.push('sockets'); },
+    disconnect: async () => { effects.push('disconnect'); },
+  }, 10), /RUNTIME_STARTUP_DRAIN_TIMEOUT/);
+  finish();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(effects, []);
+});
+
+test('a late worker owner stops scheduling even if shutdown already timed out', async () => {
+  let stopping = false;
+  const effects: string[] = [];
+  await startRuntime('standalone', {
+    isShuttingDown: () => stopping,
+    assertControlOwnership: () => {},
+    initializeRecovery: async () => {},
+    verifyCutover: async () => {},
+    startWorkers: async () => {
+      stopping = true;
+      return { stopNewTicks: () => { effects.push('stopped'); } };
+    },
+    listen: () => assert.fail('listener opened during drain'),
+  });
+  assert.deepEqual(effects, ['stopped']);
+});

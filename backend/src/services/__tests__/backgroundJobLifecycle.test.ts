@@ -17,3 +17,20 @@ test('drain waits for actual job completion and prevents subsequent work', async
   assert.equal(executions, 1);
   assert.throws(() => group.start({ name: 'later', intervalMs: 1, run: async () => {} }), /STOPPING/);
 });
+
+test('HTTP-only processes cannot register even a delayed delivery timer', async () => {
+  const { startBackgroundJob } = await import('../backgroundJobLifecycle');
+  const previous = process.env.BACKEND_RUNTIME_ROLE;
+  try {
+    for (const role of ['erp-api', 'serving']) {
+      process.env.BACKEND_RUNTIME_ROLE = role;
+      assert.throws(() => startBackgroundJob({
+        name: 'delivery', intervalMs: 60_000, initialDelayMs: 30_000,
+        run: async () => assert.fail('API attempted delivery'),
+      }), /BACKGROUND_FORBIDDEN/);
+    }
+  } finally {
+    if (previous === undefined) delete process.env.BACKEND_RUNTIME_ROLE;
+    else process.env.BACKEND_RUNTIME_ROLE = previous;
+  }
+});

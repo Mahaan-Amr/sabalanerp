@@ -77,7 +77,11 @@ const api = axios.create({
   },
 });
 
-const sessionProbe = axios.create({ baseURL: API_BASE, withCredentials: true });
+// A stalled pre-switch GET must release both shared probe slots and the
+// notification refresh queue. Bound each read to one visible polling period.
+// Never time out or repeat a business command as part of this recovery.
+const recoveryReadTimeout = 30_000;
+const sessionProbe = axios.create({ baseURL: API_BASE, withCredentials: true, timeout: recoveryReadTimeout });
 sessionProbe.interceptors.request.use(config => {bindBrowserBuildRequestIdentity(config.headers); return config;});
 export const browserSessionContinuation = new BrowserSessionContinuation(async expectedUserId => {
   const response = await sessionProbe.get('/auth/me', { headers: expectedUserId ? { 'x-sabalan-expected-user': expectedUserId } : undefined });
@@ -276,7 +280,7 @@ export const authAPI = {
       });
   },
 
-  getMe: (expectedUserId?: string) => api.get('/auth/me', { headers: expectedUserId ? { 'x-sabalan-expected-user': expectedUserId } : undefined }),
+  getMe: (expectedUserId?: string, timeout?: number) => api.get('/auth/me', { timeout, headers: expectedUserId ? { 'x-sabalan-expected-user': expectedUserId } : undefined }),
   logout: () => api.post('/auth/logout').finally(() => browserSessionContinuation.clear()),
   getSessions: () => api.get('/auth/sessions'),
   revokeSession: (id: string) => api.delete(`/auth/sessions/${id}`),
@@ -293,9 +297,9 @@ const notifyReadStateChanged = <T,>(response: T): T => {
 
 const notificationClient = (headers: Record<string, string> = {}) => ({
   list: (params?: { cursor?: string; limit?: number; state?: 'ALL' | 'UNREAD' | 'READ' | 'IMPORTANT'; search?: string; workspace?: string; category?: string }) =>
-    api.get('/notifications', { params, headers }),
-  getUnreadCount: () => api.get('/notifications/unread-count', { headers }),
-  getMetadata: () => api.get('/notifications/metadata', { headers }),
+    api.get('/notifications', { params, headers, timeout: recoveryReadTimeout }),
+  getUnreadCount: () => api.get('/notifications/unread-count', { headers, timeout: recoveryReadTimeout }),
+  getMetadata: () => api.get('/notifications/metadata', { headers, timeout: recoveryReadTimeout }),
   markRead: (id: string) => api.put(`/notifications/${id}/read`, undefined, { headers }).then(notifyReadStateChanged),
   markUnread: (id: string) => api.delete(`/notifications/${id}/read`, { headers }).then(notifyReadStateChanged),
   markAllRead: () => api.put('/notifications/read-all', undefined, { headers }).then(notifyReadStateChanged),
@@ -322,7 +326,7 @@ const notificationClient = (headers: Record<string, string> = {}) => ({
 });
 export const notificationsAPI = notificationClient();
 export const createScopedNotificationsAPI = (userId: string) => createPrivateClient(userId, async () => {
-  const response = await authAPI.getMe(userId);
+  const response = await authAPI.getMe(userId, recoveryReadTimeout);
   return { userId: response.data.data?.id, sessionId: response.data.session?.id };
 }, notificationClient);
 

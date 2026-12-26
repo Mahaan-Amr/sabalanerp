@@ -167,6 +167,12 @@ def hold_online():
 
 if __name__ == "__main__":
     try:
+        if sys.argv[1:] == ["check-serving-catalog"]:
+            identity = pg.verify()
+            check_serving_catalog(identity)
+            print(json.dumps(dict(system=identity['systemIdentifier'], oid=identity['databaseOid'],
+                                  ledger=LEDGER_SHA256, productionAdmission=False)))
+            sys.exit(0)
         if sys.argv[1:] == ["hold-online"]:
             hold_online()
             sys.exit(0)

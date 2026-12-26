@@ -11,6 +11,8 @@ for release authorization and the [handoff](developer-release-handoff.md) to fre
 A change outside the reviewed source pair requires its own compatible proof or protected maintenance
 plan. Defer it when the live topology is unsupported.
 
+The [same-host first pair check](erp-first-pair.md) can reject incompatible direct builds before staging. It cannot issue either native decision.
+
 ## Initial native admission
 
 Use the [synthetic qualification procedure](erp-frontend-cutover.md) to generate

@@ -1,3 +1,4 @@
+import {assertErpLoginBuild} from './erp-frontend-slots.mjs';
 import {socketWitness} from './erp-edge-qa-socket.mjs';
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
@@ -100,7 +101,7 @@ export async function makeQaBusinessWitness({repository,qa,fixture,password,pass
   }
   const browser = buildId => {
     const page = request(buildId,'/login');
-    assert.ok(page.body.includes('dpl='+buildId),'ERP_EDGE_QA_HTTP_BROWSER_CHANGED');
+    assertErpLoginBuild(page.body,buildId,'ERP_EDGE_QA_HTTP_BROWSER_CHANGED');
     return page;
   };
   const providerReceipts = [];

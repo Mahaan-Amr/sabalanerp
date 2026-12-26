@@ -5,7 +5,7 @@ import {execFileSync} from 'node:child_process';
 import {createHash,randomUUID} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import {readPinnedContent} from './prebuilt-release-plan.mjs';
-import {erpFrontendService} from './erp-frontend-slots.mjs';
+import {assertErpLoginBuild,erpFrontendService} from './erp-frontend-slots.mjs';
 import * as routing from './browser-release-routing.mjs';
 import {browserRoutingIdentity} from './browser-release-routing.mjs';
 import {manifestFrom} from './qualified-erp-artifacts.mjs';
@@ -42,8 +42,7 @@ function observation(row,method,resource,buildId,domain) {
   {method,resource,buildId,domain,status:qaResponseStatus(method,resource),remoteIp:'127.0.0.1',tlsVerifyResult:0,
     deploymentHeader:resource === '/login' ? null : buildId},'ERP_EDGE_QA_TLS_INVOCATION_CHANGED');
   if (resource === '/login') {
-    const deployments = [...row.body.matchAll(/(?:\?|&(?:amp;)?)dpl=([^&"'\s<>\\#]*)/g)];
-    assert.ok(deployments.length && deployments.every(match=>match[1]===buildId),'ERP_EDGE_QA_TLS_BROWSER_CHANGED');
+    assertErpLoginBuild(row.body,buildId,'ERP_EDGE_QA_TLS_BROWSER_CHANGED');
   } else assert.equal(row.body.success,true,'ERP_EDGE_QA_HTTP_RESULT_FAILED');
 }
 

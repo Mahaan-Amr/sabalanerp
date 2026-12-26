@@ -87,16 +87,22 @@ export function erpReturnProbes(head, failed) {
   return {...head,registry:{...registry,builds:registry.builds.filter(build=>build.id!==failed)}};
 }
 
+export function assertErpLoginBuild(page, id, code = 'ERP_ROUTING_PUBLIC_BROWSER_NOT_OBSERVED') {
+  assert.ok(typeof page === 'string' && typeof id === 'string' && /^[a-z][a-z0-9_-]{7,95}$/.test(id), code);
+  let found = false;
+  for (const match of page.matchAll(/(?:\?|&(?:amp;)?)dpl=([^&"'\s<>\\#]*)/g)) {
+    assert.equal(match[1], id, code);
+    found = true;
+  }
+  assert.ok(found, code);
+}
+
 export function verifyErpBrowserReadback({registry},get,now=Date.now()) {
-  const assertPage = (page,id) => {
-    const ids = [...page.matchAll(/[?&]dpl=([a-zA-Z0-9_-]+)/g)].map(match=>match[1]);
-    assert.ok(ids.length && ids.every(value=>value===id),'ERP_ROUTING_PUBLIC_BROWSER_NOT_OBSERVED');
-  };
-  assertPage(get('/login'),registry.current.erp);
+  assertErpLoginBuild(get('/login'),registry.current.erp);
   for (const build of registry.builds) {
     if (build.supportUntil && Date.parse(build.supportUntil)<=now) continue;
     const page = get('/login',build.id);
-    assertPage(page,build.id);
+    assertErpLoginBuild(page,build.id);
     const suffix = '?dpl='+build.id;
     const asset = build.assets.filter(item=>item.bytes>0 && item.bytes<=1024**2 && page.includes(item.path+suffix))
       .sort((a,b)=>a.bytes-b.bytes)[0];

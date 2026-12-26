@@ -13,7 +13,7 @@ import {productionImageStore} from './production-image-execution-binding.mjs';
 import {validateMaintenanceBinding} from '../../backend/scripts/maintenance-image-binding.mjs';
 import {loseErpQaAcknowledgement,readErpQaRehearsalAuthority,recordQaErpBootstrap,verifyErpBootstrapAuthority,
   verifyErpNativeQualification} from './erp-edge-native-qualification.mjs';
-import {erpReturnProbes,erpFrontendRotationPlan,erpFrontendService,verifyErpBrowserReadback,verifyErpRestore,verifyRetiredApi} from './erp-frontend-slots.mjs';
+import {assertErpLoginBuild,erpReturnProbes,erpFrontendRotationPlan,erpFrontendService,verifyErpBrowserReadback,verifyErpRestore,verifyRetiredApi} from './erp-frontend-slots.mjs';
 import {openNativeErpRetirementChannel} from './erp-edge-retirement-channel.mjs';
 
 const project = 'sabalanerp';
@@ -490,7 +490,7 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
     const probe=resource=>docker(['exec',baseline.nginx.Id,'wget','-q','-O','-',
       '--header','Host: '+domain,'--header','X-Forwarded-Proto: https','--header','X-Forwarded-For: 127.0.0.1',
       '--header','x-deployment-id: '+id,'http://erp-routing-ingress:3199'+resource]);
-    assert.ok(probe('/login').includes('dpl='+id));
+    assertErpLoginBuild(probe('/login'),id);
     assert.deepEqual(JSON.parse(probe('/api/ready')),readyFor(head.registry,id));
     verifyReaderHealth(probe('/api/health'));
   }
@@ -501,7 +501,7 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
       '--header','Host: '+domain,'--header','X-Forwarded-Proto: https','--header','X-Forwarded-For: 127.0.0.1',
       ...(buildId?['--header','x-deployment-id: '+buildId]:[]),'http://erp-routing-ingress:3199'+resource]);
     const page = probe('/login');
-    assert.ok(page.includes('dpl='+build.id),'ERP_ROUTING_FIRST_BROWSER_NOT_OBSERVED');
+    assertErpLoginBuild(page,build.id,'ERP_ROUTING_FIRST_BROWSER_NOT_OBSERVED');
     const probes = online ? erpReturnProbes(publication,returnSource) : null;
     for (const item of probes?.registry.builds ?? [build]) {
       if (item.supportUntil && Date.parse(item.supportUntil)<=Date.now()) continue;

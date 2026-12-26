@@ -35,8 +35,18 @@ test('classifies the exact source pair, including removed paths and retired pred
     assert.equal(first.rollback.effects,'retain-current');
     assert.equal(inspectVersionedCandidate(repository,paired,ui,base).route,'protected-maintenance');
     assert.equal(inspectPairedUiCandidate(repository,base,ui).route,'protected-maintenance');
+    await commit('frontend/src/lib/helper.ts','export const value = 1');
+    const action = await commit('frontend/src/lib/save.ts',
+      "'use server'; import {value} from './helper'; export async function save() { return value; }");
+    const helper = await commit('frontend/src/lib/helper.ts','export const value = 2');
+    assert.equal(inspectVersionedCandidate(repository,action,helper,action).route,'protected-maintenance');
+    git('rm','--quiet','frontend/src/lib/save.ts');
+    git('commit','--quiet','-m','remove action before testing independent handlers');
     // These run on the Next server even when the backend tree stays identical.
     for (const [file, source] of [
+      ...['sitemap.ts','robots.js','manifest.ts','shop/icon2.tsx','apple-icon.tsx',
+        'shop/opengraph-image.tsx','twitter-image1.jsx'].map(name =>
+        ['frontend/src/app/' + name, 'export default function metadata() {}']),
       ['frontend/src/instrumentation.ts', 'export function register() {}'],
       ['frontend/src/pages/api.ts', 'export default function handle() {}'],
       ['frontend/src/lib/actions.ts', '"use server"; export async function save() {}'],

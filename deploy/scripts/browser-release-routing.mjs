@@ -7,6 +7,9 @@ const identity = /^[a-z][a-z0-9_-]{7,95}$/;
 const nativeIdentity = /^[A-Za-z0-9_-]{1,128}$/;
 const digest = /^[a-f0-9]{64}$/;
 const image = /^sha256:[a-f0-9]{64}$/;
+const validTarget = target => typeof target.slotId === 'string' && identity.test(target.slotId)
+  && typeof target.image === 'string' && image.test(target.image)
+  && typeof target.manifestSha256 === 'string' && digest.test(target.manifestSha256);
 const action = /^(?:[a-f0-9]{40}|[a-f0-9]{42})$/;
 const fail = code => { throw Object.assign(new Error(code), { code }); };
 
@@ -26,8 +29,7 @@ export function compileBrowserRoutingRegistry(input) {
   const nativeBuilds = new Set();
   for (const build of input.builds) {
     if (!build || typeof build.id !== 'string' || !identity.test(build.id) || builds.has(build.id)
-      || !applications.includes(build.application) || !image.test(build.image)
-      || !digest.test(build.manifestSha256) || !identity.test(build.slotId)
+      || !applications.includes(build.application) || !validTarget(build)
       || !Array.isArray(build.actionIds) || build.actionIds.some(id => !action.test(id))
       || new Set(build.actionIds).size !== build.actionIds.length
       || !Array.isArray(build.assets) || build.assets.some(asset => !validAsset(asset))) fail('BROWSER_BUILD_INVALID');
@@ -106,9 +108,8 @@ export function compileBrowserApiBindings(builds,input) {
     if(!binding || Array.isArray(binding) || Object.keys(binding).length!==keys.length
       || keys.some(key=>!Object.hasOwn(binding,key))
       || typeof binding.buildId !== 'string' || !identity.test(binding.buildId)
-      || Object.hasOwn(bindings,binding.buildId) || !identity.test(binding.slotId)
-      || !/^backend_[a-z0-9_-]+$/.test(binding.slotId) || !image.test(binding.image)
-      || !digest.test(binding.manifestSha256))fail('BROWSER_API_BINDING_INVALID');
+      || Object.hasOwn(bindings,binding.buildId) || !validTarget(binding)
+      || !/^backend_[a-z0-9_-]+$/.test(binding.slotId) || typeof binding.browserManifestSha256 !== 'string')fail('BROWSER_API_BINDING_INVALID');
     const build=Object.hasOwn(builds,binding.buildId)?builds[binding.buildId]:null;
     if(!build || build.application!=='erp' || build.manifestSha256!==binding.browserManifestSha256)fail('BROWSER_API_BINDING_BUILD_MISMATCH');
     bindings[binding.buildId]=Object.freeze({...binding});
@@ -126,7 +127,7 @@ function timestamp(value) {
 function validAsset(asset) {
   return asset && typeof asset.path === 'string' && asset.path.startsWith('/_next/static/')
     && !/[\\?#%\u0000-\u0020]/.test(asset.path) && !asset.path.slice(1).split('/').some(part=>part==='.'||part==='..'||part==='')
-    && digest.test(asset.sha256) && Number.isSafeInteger(asset.bytes) && asset.bytes >= 0;
+    && typeof asset.sha256 === 'string' && digest.test(asset.sha256) && Number.isSafeInteger(asset.bytes) && asset.bytes >= 0;
 }
 
 const single = (value, code) => {

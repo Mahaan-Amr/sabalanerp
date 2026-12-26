@@ -1,3 +1,4 @@
+import { assertSmsWorkerOwner } from './recoveryRuntime';
 import { settleExitWithin } from './salesDispatchInvoice/settlement';
 import { hasManagerialLoadingAuthority } from './managerialLoadingAuthority';
 import { registerDispatchFinancialFollowup } from './dispatchFinancialFollowup';
@@ -471,6 +472,7 @@ export class PhysicalGateExitService {
   }
 
   async deliverBuyerSms(intentId: string) {
+    assertSmsWorkerOwner();
     if (!this.dependencies.sendBuyerSms) throw new PhysicalGateExitValidationError('The buyer SMS gateway is not configured.');
     const at = this.now();
     const { intent, phoneNumber } = await this.prisma.$transaction(async (tx) => {
@@ -484,19 +486,24 @@ export class PhysicalGateExitService {
         || current.availableAt > at || !phoneNumber) {
         throw new PhysicalGateExitConflictError('The buyer SMS intent is not ready for delivery.');
       }
-      const intent = await tx.dispatchBuyerSmsIntent.update({ where: { id: current.id }, data: { status: DispatchBuyerSmsStatus.SENDING, attemptCount: { increment: 1 }, lastAttemptAt: at } });
+      const intent = await tx.dispatchBuyerSmsIntent.update({ where: {
+        id: current.id, status: current.status, attemptCount: current.attemptCount, unknownAt: null, availableAt: { lte: at },
+      }, data: { status: DispatchBuyerSmsStatus.SENDING, attemptCount: { increment: 1 }, lastAttemptAt: at } });
       return { intent, phoneNumber };
     });
     let result: SmsResult;
     try { result = await this.dependencies.sendBuyerSms({ intentId: intent.id, phoneNumber, dispatchNumber: intent.dispatchNumber,
       vehiclePlate: intent.vehiclePlate, idempotencyKey: intent.idempotencyKey }); }
-    catch (error) { result = { outcome: 'FAILED', retryable: true, detail: error instanceof Error ? error.message : 'SMS gateway failure' }; }
+    catch { result = { outcome: 'UNKNOWN', detail: 'Buyer SMS submission outcome could not be established.' }; }
     const completedAt = this.now();
     return this.prisma.$transaction(async (tx) => {
       const status = result.outcome === 'SENT' ? DispatchBuyerSmsStatus.SENT
         : result.outcome === 'UNKNOWN' ? DispatchBuyerSmsStatus.UNKNOWN
           : result.retryable ? DispatchBuyerSmsStatus.RETRY : DispatchBuyerSmsStatus.NEEDS_ATTENTION;
-      const updated = await tx.dispatchBuyerSmsIntent.update({ where: { id: intent.id }, data: {
+      // Stale recovery may have already held this attempt for reconciliation.
+      const updated = await tx.dispatchBuyerSmsIntent.update({ where: {
+        id: intent.id, status: DispatchBuyerSmsStatus.SENDING, attemptCount: intent.attemptCount, lastAttemptAt: intent.lastAttemptAt,
+      }, data: {
         status, sentAt: result.outcome === 'SENT' ? completedAt : undefined,
         providerMessageId: result.outcome === 'SENT' ? result.providerMessageId : undefined,
         unknownAt: result.outcome === 'UNKNOWN' ? completedAt : undefined,

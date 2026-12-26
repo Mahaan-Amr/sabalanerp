@@ -1,4 +1,5 @@
 import { Prisma, type PrismaClient } from '@prisma/client';
+import { smsSubmissionIsUnknown } from './smsSubmission';
 
 export const CANDIDATE_SMS_REPORT_WINDOW_MS = 24 * 60 * 60_000;
 export const CANDIDATE_SMS_RETRY_COOLDOWN_MS = 2 * 60_000;
@@ -35,7 +36,7 @@ export const candidateSmsInitialState = (input: {
 }): CandidateSmsDeliveryState => {
   if (input.success) return input.messageId == null ? 'UNKNOWN' : 'ACCEPTED';
   if (input.failureKind === 'NETWORK') return 'UNKNOWN';
-  if (input.failureKind === 'HTTP' && Number(input.httpStatus) >= 500) return 'UNKNOWN';
+  if (input.failureKind === 'HTTP' && smsSubmissionIsUnknown(input)) return 'UNKNOWN';
   return 'FAILED';
 };
 

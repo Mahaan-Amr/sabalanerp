@@ -25,8 +25,4 @@ export function resolveCancellationRecipient(phones: CurrentMobile[], selected?:
 
 export const cancellationNoticeRetryStatuses = ['PENDING', 'RETRY', 'NEEDS_PHONE', 'NEEDS_SELECTION', 'FAILED', 'UNKNOWN'];
 
-export function cancellationSubmissionIsUnknown(result: { success: boolean; failureKind?: string; errorCode?: string; httpStatus?: number }) {
-  return !result.success && (result.failureKind === 'NETWORK'
-    && ['ECONNRESET', 'ETIMEDOUT', 'ECONNABORTED', 'EPIPE', 'UND_ERR_SOCKET'].includes(result.errorCode || '')
-    || result.failureKind === 'HTTP' && (result.httpStatus === 408 || Number(result.httpStatus) >= 500));
-}
+export { smsSubmissionIsUnknown as cancellationSubmissionIsUnknown } from './smsSubmission';

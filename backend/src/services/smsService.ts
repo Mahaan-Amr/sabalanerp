@@ -49,6 +49,7 @@ export const buildHiringCorrectionTemplateParameters = (
 
 type SmsSendResult = {
   success: boolean;
+  submissionSkipped?: boolean;
   messageId?: number;
   error?: string;
   rawResponse?: unknown;
@@ -358,7 +359,7 @@ class SmsService {
   async sendContractCancellationMessage(params: { phoneNumber: string; contractNumber: string }): Promise<SmsSendResult> {
     if (this.environment === 'sandbox' && !this.apiKey) return { success: true };
     if (!Number.isInteger(this.contractCancellationTemplateId) || this.contractCancellationTemplateId <= 0) {
-      return { success: false, error: 'قالب پیامک لغو قرارداد تنظیم نشده است.' };
+      return { success: false, submissionSkipped: true, error: 'قالب پیامک لغو قرارداد تنظیم نشده است.' };
     }
     return this.sendTemplate(this.formatPhoneNumber(params.phoneNumber), this.contractCancellationTemplateId,
       [{ name: 'ContractNumber', value: params.contractNumber }]);
@@ -434,12 +435,18 @@ class SmsService {
             Accept: 'text/plain',
             'x-api-key': this.apiKey
           },
+          // A 307/308 can replay the POST after the first endpoint received it.
+          maxRedirects: 0,
           timeout: this.requestTimeoutMs,
           httpAgent: this.httpAgent,
           httpsAgent: this.httpsAgent
         }
       );
 
+      if (!Number.isInteger(response.data?.status) || (response.data.status === 1 &&
+        (!Number.isSafeInteger(response.data.data?.messageId) || Number(response.data.data?.messageId) <= 0))) {
+        return { success: false, failureKind: 'NETWORK', error: 'Unrecognized SMS submission response.' };
+      }
       if (response.data.status === 1) {
         console.info('[sms.ir] template SMS accepted', {
           templateId,
@@ -519,7 +526,7 @@ class SmsService {
   async sendDispatchExitNotice(params: { phoneNumber: string; dispatchNumber: string; vehiclePlate: string }): Promise<SmsSendResult> {
     if (this.environment === 'sandbox' && !this.apiKey) return { success: true, messageId: undefined };
     if (!Number.isInteger(this.dispatchExitTemplateId) || this.dispatchExitTemplateId <= 0) {
-      return { success: false, error: 'Dispatch exit SMS template is not configured.' };
+      return { success: false, submissionSkipped: true, error: 'Dispatch exit SMS template is not configured.' };
     }
     return this.sendTemplate(
       this.formatPhoneNumber(params.phoneNumber),
@@ -531,11 +538,11 @@ class SmsService {
   async sendDispatchDeliveryReceipt(params: {
     phoneNumber: string; reference: string; code: string; expiresAt: Date;
   }): Promise<SmsSendResult> {
-    if (!/^\d{6}(?:\d{2})?$/.test(params.code)) return { success: false, error: 'Invalid dispatch delivery code.' };
+    if (!/^\d{6}(?:\d{2})?$/.test(params.code)) return { success: false, submissionSkipped: true, error: 'Invalid dispatch delivery code.' };
     if (captureLocalDispatchSms({ ...params, kind: 'DELIVERY_RECEIPT' })) return { success: true };
     if (this.environment === 'sandbox' && !this.apiKey) return { success: true };
     if (!Number.isSafeInteger(this.dispatchDeliveryReceiptTemplateId) || this.dispatchDeliveryReceiptTemplateId <= 0) {
-      return { success: false, error: 'Dispatch delivery receipt SMS template is not configured.' };
+      return { success: false, submissionSkipped: true, error: 'Dispatch delivery receipt SMS template is not configured.' };
     }
     return this.sendTemplate(this.formatPhoneNumber(params.phoneNumber), this.dispatchDeliveryReceiptTemplateId, [
       { name: 'CODE', value: params.code },
@@ -549,7 +556,7 @@ class SmsService {
   async sendSalesInvoiceBuyerConfirmation(params: {
     phoneNumber: string; invoiceNumber: string; token: string; code: string; expiresAt?: Date;
   }): Promise<SmsSendResult> {
-    if (!this.hasSalesInvoiceBuyerTemplate()) return { success: false, error: 'Buyer invoice SMS template is not configured.' };
+    if (!this.hasSalesInvoiceBuyerTemplate()) return { success: false, submissionSkipped: true, error: 'Buyer invoice SMS template is not configured.' };
     const parameters = buildSalesInvoiceBuyerTemplateParameters(params.invoiceNumber, params.token, params.code);
     if (captureLocalDispatchSms({ ...params, kind: 'BUYER', reference: params.invoiceNumber })) return { success: true };
     if (this.environment === 'sandbox' && !this.apiKey) return { success: true };

@@ -6,7 +6,7 @@ import { once } from 'node:events';
 import { createApplication } from './application';
 import { assertErpApiOwnership } from './services/erpApiAdmission';
 import { drainRuntime, resolveRuntimeRole, startRuntime } from './services/runtimeStartup';
-import { assertRuntimeControlAdmission } from './services/runtimeControlOwnership';
+import { assertRuntimeControlAdmission, assertRuntimeControlOwnership } from './services/runtimeControlOwnership';
 import { runtimeHttpRequests } from './services/httpRequestLifecycle';
 import { disconnectDatabase, prisma } from './lib/prisma';
 import { getRecoveryRuntimeState, initializeRecoveryRuntime, waitForActiveWrites, waitForRecoveryOperationDrain } from './services/recoveryRuntime';
@@ -36,6 +36,19 @@ const { closeExternalAdmission, server, io, realtimeDelivery, hrRedesignCutoverS
 const PORT = process.env.PORT || 5000;
 
 let applicationWorkers: Awaited<ReturnType<typeof startOrdinaryApplicationWorkers>> | undefined;
+// Process observations only. The wrapper still owns the terminal SQL and
+// descendant closure evidence and retains FD9 beyond this process's drain.
+function logWorkerState(phase: 'listening' | 'drained') {
+  if (process.env.NODE_ENV !== 'production') return;
+  const controlLock = runtimeRole === 'standalone' ? assertRuntimeControlOwnership() : null;
+  const workerClaim = runtimeRole === 'standalone' ? process.env.BACKEND_NATIVE_CLAIM_SHA256 : process.env.ERP_API_WORKER_SHA256;
+  console.info(JSON.stringify({
+    kind: 'backend_worker_state', phase, at: new Date().toISOString(),
+    commit: accountingMeasurementCommit(process.env.APP_COMMIT), pid: process.pid,
+    runtimeRole, controlLock, schedulerStarted: !!applicationWorkers,
+    workerClaimSha256: workerClaim && /^[a-f0-9]{64}$/.test(workerClaim) ? workerClaim : null,
+  }));
+}
 let stopCapacityObservation: ReturnType<typeof startRuntimeCapacityObservation> | undefined;
 
 // Start only after interrupted recovery has been finalized or safely rolled back.
@@ -72,6 +85,7 @@ const startup = startRuntime(runtimeRole, {
         poolMetrics: async () => getRecoveryRuntimeState().mode === 'NORMAL' ? observedPrisma.$metrics?.json() : undefined,
       });
     }
+    logWorkerState('listening');
     logStartup('listening');
     console.log(`? Server running on port ${PORT}`);
     console.log(`? Health check: http://localhost:${PORT}/api/health`);
@@ -113,6 +127,7 @@ const shutdown = async (signal: NodeJS.Signals) => {
       },
       disconnect: disconnectDatabase,
     }, 240_000);
+    logWorkerState('drained');
     process.exit(0);
   } catch (error) {
     console.error("Graceful shutdown failed:", error);

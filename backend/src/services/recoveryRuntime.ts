@@ -35,6 +35,16 @@ export const bindScopedRecoveryBackgroundOwner = (boundary: RuntimeWorkBoundary)
   scopedBackground = { boundary, assertOwner };
 };
 
+/** A batch can outlive its initial admission. Check the same native owner
+ * before claiming more SMS work and at the irreversible provider boundary.
+ * Already submitted attempts must still be allowed to record their result. */
+export function assertSmsWorkerOwner() {
+  const role = process.env.BACKEND_RUNTIME_ROLE || 'standalone';
+  if (role === 'control' && scopedBackground) scopedBackground.assertOwner();
+  else if (role === 'standalone' && !scopedBackground) assertRuntimeControlAdmission();
+  else throw new Error('SMS_WORKER_OWNER_REQUIRED');
+}
+
 /** Background mutations share the same maintenance admission and drain as HTTP writes.
  * Check and register synchronously, before awaiting work; recovery cannot see a
  * drained system while an admitted background write is still running. */

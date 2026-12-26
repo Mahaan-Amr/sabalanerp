@@ -34,5 +34,6 @@ export function assertRuntimeControlOwnership(environment: NodeJS.ProcessEnv = p
     const locks = [...info.matchAll(/^lock:\s+\d+:\s+FLOCK\s+ADVISORY\s+WRITE\s+\S+\s+[0-9a-f]+:[0-9a-f]+:(\d+)\s+0\s+EOF\s*$/gm)];
     if (!locks.some(lock => lock[1] === inherited.ino.toString())) throw failure();
     assertNativeRuntimeControlBoundary(environment);
+    return { device: inherited.dev.toString(), inode: inherited.ino.toString() };
   } catch { throw failure(); }
 }

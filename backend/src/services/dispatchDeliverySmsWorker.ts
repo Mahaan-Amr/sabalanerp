@@ -1,7 +1,8 @@
 import type { DispatchDeliveryCodeDelivery, PrismaClient } from '@prisma/client';
 import { startBackgroundJob } from './backgroundJobLifecycle';
 import { dispatchDeliveryReceiptsEffectiveAt, prepareDispatchDeliveryCode } from './dispatchDeliveryReceipts';
-import { getRecoveryRuntimeState } from './recoveryRuntime';
+import { assertSmsWorkerOwner, getRecoveryRuntimeState } from './recoveryRuntime';
+import { smsSubmissionIsUnknown } from './smsSubmission';
 import smsService from './smsService';
 
 const POLL_INTERVAL_MS = 15_000;
@@ -37,6 +38,7 @@ async function deliver(db: PrismaClient, row: DispatchDeliveryCodeDelivery, now:
 
   const where = { ...identity, status: 'SENDING' as const, attemptCount: row.attemptCount + 1 };
   try {
+    assertSmsWorkerOwner();
     const reply = await send(message);
     if (reply.success) {
       await db.dispatchDeliveryCodeDelivery.updateMany({
@@ -44,11 +46,9 @@ async function deliver(db: PrismaClient, row: DispatchDeliveryCodeDelivery, now:
       });
       return;
     }
-    const ambiguous = /timeout|socket hang up/i.test(reply.error ?? '') ||
-      (reply.failureKind === 'NETWORK' && ['ETIMEDOUT', 'ECONNABORTED', 'ECONNRESET', 'EPIPE', 'UND_ERR_SOCKET']
-        .includes(String(reply.errorCode ?? '').toUpperCase()));
+    const ambiguous = smsSubmissionIsUnknown(reply);
     const retryable = !ambiguous &&
-      (reply.failureKind === 'NETWORK' || (reply.failureKind === 'HTTP' && (reply.httpStatus === 429 || Number(reply.httpStatus) >= 500)));
+      (reply.failureKind === 'NETWORK' || (reply.failureKind === 'HTTP' && reply.httpStatus === 429));
     const attempt = row.attemptCount + 1;
     const retryAt = new Date(now.getTime() + attempt * 60_000);
     const retry = retryable && attempt < MAX_ATTEMPTS && retryAt < row.expiresAt;
@@ -67,6 +67,7 @@ async function deliver(db: PrismaClient, row: DispatchDeliveryCodeDelivery, now:
 
 export async function deliverPendingDispatchDeliverySms(db: PrismaClient, now = new Date(), send: Send = message =>
   smsService.sendDispatchDeliveryReceipt(message)) {
+  assertSmsWorkerOwner();
   const effectiveAt = await dispatchDeliveryReceiptsEffectiveAt(db, now);
   if (!effectiveAt || now < effectiveAt) return;
   await db.dispatchDeliveryCodeDelivery.updateMany({
@@ -79,6 +80,7 @@ export async function deliverPendingDispatchDeliverySms(db: PrismaClient, now = 
     orderBy: [{ availableAt: 'asc' }, { receiptId: 'asc' }, { generation: 'asc' }], take: 50,
   });
   for (const delivery of ready) {
+    assertSmsWorkerOwner();
     try {
       await deliver(db, delivery, now, send);
     } catch (error) {

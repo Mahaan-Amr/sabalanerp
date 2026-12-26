@@ -1,7 +1,7 @@
 import { startBackgroundJob } from './backgroundJobLifecycle';
 import { Prisma, type PrismaClient } from '@prisma/client';
 import smsService from './smsService';
-import { getRecoveryRuntimeState, withRecoveryBackgroundWrite } from './recoveryRuntime';
+import { assertSmsWorkerOwner, getRecoveryRuntimeState, withRecoveryBackgroundWrite } from './recoveryRuntime';
 import { cancellationNoticeRetryStatuses, cancellationSubmissionIsUnknown, normalizeCancellationMobile, resolveCancellationRecipient } from './contractCancellationNoticePolicy';
 
 type Transaction = Prisma.TransactionClient;
@@ -103,6 +103,7 @@ export async function retryContractCancellationNotice(tx: Transaction, input: {
 export type Gateway = Pick<typeof smsService, 'sendContractCancellationMessage'>;
 
 export async function deliverContractCancellationNotice(database: PrismaClient, noticeId: string, gateway: Gateway = smsService) {
+  assertSmsWorkerOwner();
   const claimed = await database.$transaction(async tx => {
     const initial = await tx.contractCancellationNotice.findUnique({ where: { id: noticeId } });
     if (!initial) return null;
@@ -138,6 +139,7 @@ export async function deliverContractCancellationNotice(database: PrismaClient, 
     await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "contract_cancellation_notices" WHERE "id" = ${noticeId} FOR UPDATE`);
     const current = await tx.contractCancellationNotice.findUniqueOrThrow({ where: { id: noticeId } });
     const { contract, recipient } = await readRecipient(tx, current.contractId, current.selectedPhone, current.customerId);
+    if (current.attemptCount !== claimed.attempt.sequence || current.status === 'UNKNOWN') return;
     if (current.status !== 'SENDING' || contract && contract.status !== 'CANCELLED' || recipient.phoneNumber !== claimed.attempt.phoneNumber) {
       await tx.contractCancellationNoticeAttempt.update({ where: { id: claimed.attempt.id }, data: { status: 'SUPPRESSED', completedAt: new Date() } });
       if (current.status === 'SENDING') await tx.contractCancellationNotice.update({ where: { id: current.id }, data: {
@@ -146,6 +148,7 @@ export async function deliverContractCancellationNotice(database: PrismaClient, 
       return;
     }
     let result: Awaited<ReturnType<Gateway['sendContractCancellationMessage']>>;
+    assertSmsWorkerOwner();
     try { result = await gateway.sendContractCancellationMessage({ phoneNumber: claimed.attempt.phoneNumber, contractNumber: current.contractNumber }); }
     catch { result = { success: false, error: 'نتیجه ارسال پیامک مشخص نیست.', failureKind: 'NETWORK', errorCode: 'ECONNRESET' }; }
     const unknown = cancellationSubmissionIsUnknown(result);
@@ -162,6 +165,7 @@ export async function deliverContractCancellationNotice(database: PrismaClient, 
 }
 
 export async function deliverPendingContractCancellationNotices(database: PrismaClient, gateway: Gateway = smsService) {
+  assertSmsWorkerOwner();
   const stale = await database.contractCancellationNotice.findMany({ where: { status: 'SENDING',
     lastAttemptAt: { lt: new Date(Date.now() - 5 * 60_000) } }, take: 50 });
   for (const notice of stale) await database.$transaction(async tx => {

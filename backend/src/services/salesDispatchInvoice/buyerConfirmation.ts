@@ -2,6 +2,7 @@ import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto
 import type { Prisma, SalesInvoiceBuyerConfirmation } from '@prisma/client';
 import { prisma } from '../../lib/prisma';
 import smsService from '../smsService';
+import { assertSmsWorkerOwner } from '../recoveryRuntime';
 import { readSalesInvoicePresentationPdf, type IssuedInvoiceSnapshot } from './render';
 import { readSepidarInvoiceNumbers } from '../sepidarDispatchInvoices';
 import { auditSalesInvoice } from './lifecycle';
@@ -82,6 +83,7 @@ type ConfirmationDelivery = Pick<SalesInvoiceBuyerConfirmation, 'id' | 'codeGene
 export async function sendBuyerInvoiceConfirmation(row: ConfirmationDelivery, invoiceNumber: string, db = prisma):
   ReturnType<typeof smsService.sendSalesInvoiceBuyerConfirmation> {
   if (await dispatchDeliveryReceiptsAreActive(db)) return { success: false, failureKind: 'PROVIDER_REJECTION', error: 'Buyer invoice links are retired.' };
+  assertSmsWorkerOwner();
   return smsService.sendSalesInvoiceBuyerConfirmation({
     phoneNumber: row.phoneNumber, invoiceNumber, token: linkToken(row.id), code: currentCode(row), expiresAt: row.codeExpiresAt,
   });
@@ -234,8 +236,8 @@ async function queueBuyerInvoiceCode(tx: Prisma.TransactionClient, row: SalesInv
   const availableAt = buyerInvoiceResendAvailableAt(row, at);
   if (!availableAt || availableAt > at) return false;
   const reset = await tx.dispatchBuyerSmsIntent.updateMany({
-    where: { id: row.initialSmsIntentId, status: { not: 'SENDING' } },
-    data: { status: 'PENDING', availableAt: at, providerMessageId: null, sentAt: null, unknownAt: null, lastError: null },
+    where: { id: row.initialSmsIntentId, status: { notIn: ['SENDING', 'UNKNOWN'] }, unknownAt: null },
+    data: { status: 'PENDING', availableAt: at, providerMessageId: null, sentAt: null, lastError: null },
   });
   if (!reset.count) return false;
   await tx.salesInvoiceBuyerConfirmation.update({ where: { id: row.id }, data: {

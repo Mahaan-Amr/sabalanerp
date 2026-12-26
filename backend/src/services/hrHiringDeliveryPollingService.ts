@@ -1,7 +1,7 @@
 import { startBackgroundJob } from './backgroundJobLifecycle';
 import type { PrismaClient } from '@prisma/client';
 import hrHiringSmsGateway, { type HiringSmsResult } from './hrHiringSmsGateway';
-import { getRecoveryRuntimeState } from './recoveryRuntime';
+import { assertSmsWorkerOwner, getRecoveryRuntimeState } from './recoveryRuntime';
 import { publishNotificationEvent } from './notificationService';
 import { activeHrActionPermissionsForUser } from './hrAuthorizationService';
 import { finalizeCandidateSmsAttempt, mapSmsIrDeliveryState } from './hrCandidateSmsDelivery';
@@ -17,6 +17,7 @@ export async function dispatchQueuedHiringInvitation(
   prisma: PrismaClient,
   send = (message: { phoneNumber: string; code: string }) => hrHiringSmsGateway.sendInvitation(message),
 ) {
+  assertSmsWorkerOwner();
   const attempt = await prisma.hrCandidateSmsAttempt.findFirst({
     where: { purpose: 'INVITATION', dispatchQueuedAt: { not: null }, providerDeliveryState: 'PENDING' },
     orderBy: [{ dispatchQueuedAt: 'asc' }, { id: 'asc' }],
@@ -43,6 +44,7 @@ export async function dispatchQueuedHiringInvitation(
     result = { success: false, failureKind: 'PROVIDER_REJECTION', error: 'دعوت‌نامه دیگر قابل ارسال نیست.' };
   } else {
     try {
+      assertSmsWorkerOwner();
       result = await send({ phoneNumber: invitation.mobileSnapshot, code });
     } catch {
       result = { success: false, failureKind: 'NETWORK', error: 'نتیجه ارسال پیامک مشخص نیست.' };

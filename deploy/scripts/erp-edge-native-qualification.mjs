@@ -137,6 +137,8 @@ function assertBusinessEvidence(run,greenBuild,blueBuild,qa) {
     'ERP_EDGE_QA_ROLLBACK_STALE_ATTEMPT');
   assert.equal(green.provider.length,1);
   assert.deepEqual(blue.provider,green.provider,'ERP_EDGE_QA_ROLLBACK_PROVIDER_CHANGED');
+  assert.deepEqual(blue.providerEnd,{status:'closed',receiptCount:1,stdoutDrained:true,exitCode:0},
+    'ERP_EDGE_QA_PROVIDER_END_UNPROVEN');
   const [provider] = green.provider;
   assert.equal(provider.sequence,1);
   assert.equal(provider.mobile,attempt.phone,'ERP_EDGE_QA_PROVIDER_MOBILE_CHANGED');

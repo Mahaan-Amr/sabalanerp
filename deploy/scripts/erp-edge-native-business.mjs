@@ -3,7 +3,6 @@ import {socketWitness} from './erp-edge-qa-socket.mjs';
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
-import {createInterface} from 'node:readline';
 import {setTimeout as delay} from 'node:timers/promises';
 import {erpQaActor,erpQaCustomer,erpQaPhone,nativeEnvironment,qaNative} from './erp-edge-qa-runtime.mjs';
 
@@ -51,13 +50,117 @@ const server = http.createServer(async(req,res)=>{
       remoteIp:req.socket.remoteAddress,path:req.url,workedAt:new Date().toISOString()}));
     res.end(JSON.stringify({status:1,data:{messageId:providerMessageId}}));
   } catch {
+    process.exitCode=1;
     res.statusCode=422;
     res.end(JSON.stringify({status:0,message:'Unknown synthetic fixture'}));
   }
 });
+server.on('clientError',(_error,socket)=>{
+  process.exitCode=1;
+  socket.destroy();
+});
 server.listen(9,'127.0.0.1',()=>console.log(JSON.stringify({host:'127.0.0.1',port:9})));
-process.stdin.resume();
+let command = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data',part=>{
+  command+=part;
+  assert.ok(command.length<=128);
+});
+process.stdin.on('end',()=>{
+  const {finish} = JSON.parse(command);
+  assert.match(finish,/^[a-f0-9-]{36}$/);
+  assert.equal(command,JSON.stringify({finish})+'\n');
+  server.close(error=>{
+    assert.ifError(error);
+    console.log(JSON.stringify({closed:finish,receiptCount:sequence}));
+  });
+});
 `;
+
+// Synchronous SQL and TLS probes can leave receipts buffered in the pipe.
+// Only a reply to the post-SQL challenge can close the receipt stream.
+export function trackQaProvider(child,timeout=8000) {
+  const receipts = [];
+  let buffer='', started=false, challenge, acknowledgement, failure;
+  let markReady, markFailed;
+  const ready = new Promise(resolve=>{markReady=resolve;});
+  const failed = new Promise(resolve=>{markFailed=resolve;});
+  const fail = error => {
+    failure ??= error;
+    markFailed();
+  };
+  const check = () => {if (failure) throw failure;};
+  async function waitFor(promise) {
+    let timer;
+    try {
+      const deadline = new Promise((_,reject)=>{
+        timer=setTimeout(()=>reject(new Error('ERP_EDGE_QA_PROVIDER_TIMEOUT')),timeout);
+      });
+      const result = await Promise.race([promise,failed,deadline]);
+      check();
+      return result;
+    } finally {clearTimeout(timer);}
+  }
+  function accept(line) {
+    if (!child.qaPid) {
+      assert.match(line,/^[1-9][0-9]*$/,'ERP_EDGE_QA_PROVIDER_PID_REQUIRED');
+      child.qaPid=line;
+      return;
+    }
+    const row=JSON.parse(line);
+    if (!started) {
+      assert.deepEqual(row,{host:'127.0.0.1',port:9},'ERP_EDGE_QA_PROVIDER_START_FAILED');
+      started=true;
+      markReady();
+      return;
+    }
+    assert.ok(!acknowledgement,'ERP_EDGE_QA_PROVIDER_TRAILING_OUTPUT');
+    if (Object.hasOwn(row,'closed')) {
+      assert.ok(challenge && receipts.length===1,'ERP_EDGE_QA_PROVIDER_PREMATURE_END');
+      assert.deepEqual(row,{closed:challenge,receiptCount:receipts.length},'ERP_EDGE_QA_PROVIDER_END_CHANGED');
+      acknowledgement=row;
+    } else {
+      assert.ok(!receipts.length && row.sequence===1 && Number.isInteger(row.providerMessageId)
+        && typeof row.workedAt==='string' && typeof row.contractNumber==='string'
+        && row.mobile===erpQaPhone && row.templateId===774074 && row.remoteIp==='127.0.0.1'
+        && row.path==='/send/verify','ERP_EDGE_QA_PROVIDER_RECEIPT_INVALID');
+      receipts.push(row);
+    }
+  }
+  for (const stream of [child,child.stdin,child.stdout]) stream.on('error',fail);
+  child.stdout.setEncoding('utf8');
+  child.stdout.on('data',part=>{
+    if (failure) return;
+    try {
+      buffer+=part;
+      assert.ok(buffer.length<=8192,'ERP_EDGE_QA_PROVIDER_OUTPUT_OVERSIZE');
+      const lines=buffer.split('\n');
+      buffer=lines.pop();
+      for (const line of lines) accept(line);
+    } catch (error) {fail(error);}
+  });
+  const drained = new Promise(resolve=>child.stdout.once('end',()=>{
+    if (!acknowledgement || buffer) fail(new Error('ERP_EDGE_QA_PROVIDER_EOF'));
+    resolve();
+  }));
+  const closed = new Promise(resolve=>child.once('close',(code,signal)=>{
+    if (code!==0 || signal || !challenge) fail(new Error('ERP_EDGE_QA_PROVIDER_EXIT'));
+    resolve(code);
+  }));
+  return {
+    ready:()=>waitFor(ready),check,
+    snapshot() {check(); return structuredClone(receipts);},
+    async finish() {
+      check();
+      assert.ok(started && !challenge,'ERP_EDGE_QA_PROVIDER_STATE');
+      challenge=randomUUID();
+      child.stdin.end(JSON.stringify({finish:challenge})+'\n');
+      const [exitCode]=await waitFor(Promise.all([closed,drained]));
+      return {provider:structuredClone(receipts),providerEnd:{status:'closed',
+        receiptCount:acknowledgement.receiptCount,stdoutDrained:true,exitCode}};
+    },
+  };
+}
 
 export async function makeQaBusinessWitness({repository,qa,fixture,password,passwordFile}) {
   const input = JSON.parse(fixture);
@@ -104,32 +207,20 @@ export async function makeQaBusinessWitness({repository,qa,fixture,password,pass
     assertErpLoginBuild(page.body,buildId,'ERP_EDGE_QA_HTTP_BROWSER_CHANGED');
     return page;
   };
-  const providerReceipts = [];
+  let provider;
   let child;
-  let output;
   let contractId;
   let contractNumber;
-  let providerError;
   const startProvider = async () => {
     const dockerExec = ['--host','unix:///var/run/docker.sock','exec','-i',qa.backend.Id,
       'sh','-ec','echo $$; exec node -e "$1" -- "$2"','erp-edge-qa-provider',observer,contractNumber];
     child = spawn('docker',dockerExec,{cwd:repository,env:nativeEnvironment,stdio:['pipe','pipe','ignore']});
-    child.on('error',error=>{providerError=error;});
-    child.stdin.on('error',error=>{providerError=error;});
-    output = createInterface({input:child.stdout})[Symbol.asyncIterator]();
-    const line = () => Promise.race([output.next(),delay(8000,undefined,{ref:false})]);
-    const pid = (await line())?.value;
-    assert.match(pid ?? '',/^[1-9][0-9]*$/,'ERP_EDGE_QA_PROVIDER_PID_REQUIRED');
-    child.qaPid = pid;
-    assert.deepEqual(JSON.parse((await line())?.value ?? 'null'),{host:'127.0.0.1',port:9},'ERP_EDGE_QA_PROVIDER_START_FAILED');
-    void (async () => {
-      try {for await (const line of output) providerReceipts.push(JSON.parse(line));}
-      catch(error) {providerError=error;}
-    })();
+    provider = trackQaProvider(child);
+    await provider.ready();
   };
   const closeProvider = async () => {
     if (!child) return;
-    child.stdin.end();
+    if (!child.stdin.writableEnded) child.stdin.end();
     if (child.exitCode === null && child.signalCode === null) {
       if (child.qaPid) qa.docker(['exec',qa.backend.Id,'kill','-TERM',child.qaPid]);
       else child.kill('SIGTERM');
@@ -181,10 +272,10 @@ export async function makeQaBusinessWitness({repository,qa,fixture,password,pass
       const cancel = request(buildId,contracts+'/'+contractId+'/cancel',{method:'POST',body:'{}'});
       const end = Date.now()+120000;
       for (;;) {
-        assert.ifError(providerError);
+        const receipts = provider.snapshot();
         const after = observeRows();
-        if (after.notices[0]?.attempts[0]?.status === 'SENT' && providerReceipts.length) {
-          return {realtime,login,write,readback,graph,cancel,before,after,provider:structuredClone(providerReceipts)};
+        if (after.notices[0]?.attempts[0]?.status === 'SENT' && receipts.length) {
+          return {realtime,login,write,readback,graph,cancel,before,after,provider:receipts};
         }
         assert.ok(Date.now()<end,'ERP_EDGE_QA_WORKER_EFFECT_UNPROVEN');
         await delay(1500);
@@ -192,15 +283,17 @@ export async function makeQaBusinessWitness({repository,qa,fixture,password,pass
     },
     async readAfterRollback(buildId) {
       const realtime = await socket.connect(buildId,cookies,request);
-      assert.ifError(providerError);
+      provider.check();
       const readback = probeContract(buildId);
       const graph = request(buildId,contracts+'/'+contractId+'/product-graph');
       const notice = request(buildId,contracts+'/'+contractId+'/cancellation-notice');
       const observedAt = new Date().toISOString();
       await delay(erpQaWorkerPollMs+1000);
-      assert.ifError(providerError);
+      provider.check();
       const after = observeRows();
-      return {realtime,readback,graph,notice,after,provider:structuredClone(providerReceipts),observedAt,completedAt:new Date().toISOString()};
+      const completedAt = new Date().toISOString();
+      const delivery = await provider.finish();
+      return {realtime,readback,graph,notice,after,...delivery,observedAt,completedAt};
     },
   };
 }

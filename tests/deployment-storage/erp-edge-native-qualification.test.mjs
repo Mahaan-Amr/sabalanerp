@@ -83,6 +83,7 @@ function rehearsal(rotating=false,versioned=false) {
     ({method,resource,body,buildId,domain:plan.domain,status:200,remoteIp:'127.0.0.1',tlsVerifyResult:0,
       deploymentHeader:resource==='/login'?null:buildId});
   const api = (buildId,resource,data,method) => route(buildId,resource,{success:true,data},method);
+  const realtime = buildId => ({buildId,upgrade:101,engineOpen:true,namespace:true,authorizedRead:200});
   const contractURL = '/api/sales/contracts/'+contract.id;
   const products = {source:'canonical',graph:{rows:[{productRowId:'row-1'}]}};
   const before = {...row,status:'DRAFT',notices:[]};
@@ -104,12 +105,12 @@ function rehearsal(rotating=false,versioned=false) {
       {operation:'observe',predecessor:promoted.sha256,result:promoted.sha256},
       {operation:'rollback',predecessor:promoted.sha256,result:'acknowledgement-lost'},
       {operation:'observe-rollback',predecessor:promoted.sha256,result:rolledBack.sha256}],
-    business:{green:{login:route(greenBuild,'/api/auth/login',{success:true,userId:database.syntheticActor},'POST'),
+    business:{green:{realtime:realtime(greenBuild),login:route(greenBuild,'/api/auth/login',{success:true,userId:database.syntheticActor},'POST'),
       write:{...api(greenBuild,'/api/sales/contracts',contract,'POST'),status:201},readback:api(greenBuild,contractURL,contract),
       graph:api(greenBuild,contractURL+'/product-graph',products),
       cancel:api(greenBuild,contractURL+'/cancel',{contractId:contract.id,status:'CANCELLED'},'POST'),
       before,after,provider},
-    blue:{readback:api(blueBuild,contractURL,{...contract,status:'CANCELLED'}),
+    blue:{realtime:realtime(blueBuild),readback:api(blueBuild,contractURL,{...contract,status:'CANCELLED'}),
       graph:api(blueBuild,contractURL+'/product-graph',structuredClone(products)),
       notice:api(blueBuild,contractURL+'/cancellation-notice',{...notice,contractId:contract.id,
         attempts:[{...attempt,phoneNumber:attempt.phone}]}),after,provider,
@@ -235,4 +236,20 @@ test('the rehearsed API stays paired through rollback with one unchanged worker'
   changed.api.id=changed.backend.id;
   fixture.run.runtime.completed=changed;
   assert.throws(()=>enroll(fixture),/READBACK_REPLACED_RUNTIME/);
+});
+
+test('enrollment requires socket and authorized read evidence for each serving build through rollback', () => {
+  for (const versioned of [false,true]) {
+    const fixture = rehearsal(true,versioned);
+    for (const phase of ['green','blue']) {
+      const other = phase==='green'?'blue':'green';
+      const proof = fixture.run.business[phase].realtime;
+      for (const invalid of [undefined,fixture.run.business[other].realtime,
+        {...proof,upgrade:200},{...proof,engineOpen:false},{...proof,namespace:false},{...proof,authorizedRead:403}]) {
+        const changed = structuredClone(fixture);
+        changed.run.business[phase].realtime = invalid;
+        assert.throws(() => enroll(changed),/ERP_EDGE_QA_REALTIME_UNPROVEN/);
+      }
+    }
+  }
 });

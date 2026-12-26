@@ -56,8 +56,16 @@ function promotionMarker(run) {
   return 'erp-edge-qa:'+run.runId+':'+run.publications.promoted.sha256;
 }
 
+function assertRealtimeEvidence({green,blue},greenBuild,blueBuild) {
+  for (const [result,buildId] of [[green,greenBuild],[blue,blueBuild]]) {
+    assert.deepEqual(result.realtime,{buildId,upgrade:101,engineOpen:true,namespace:true,authorizedRead:200},
+      'ERP_EDGE_QA_REALTIME_UNPROVEN');
+  }
+}
+
 function assertBusinessEvidence(run,greenBuild,blueBuild,qa) {
   const {green,blue} = run.business;
+  assertRealtimeEvidence(run.business,greenBuild,blueBuild);
   const marker = promotionMarker(run);
   for (const row of [green.write.body.data,green.readback.body.data,blue.readback.body.data,
     green.before,green.after,blue.after]) {
@@ -549,9 +557,7 @@ async function qualify(mode,args) {
     trace.runtime.rolledBack = runtime();
     trace.tls.rolledBack = witness.browser(blueBuild.id);
     trace.business.blue = await witness.readAfterRollback(blueBuild.id);
-    for (const [result,buildId] of [[trace.business.green,artifact.browserId],[trace.business.blue,blueBuild.id]]) {
-      assert.deepEqual(result.realtime,{buildId,upgrade:101,engineOpen:true,namespace:true,authorizedRead:200});
-    }
+    assertRealtimeEvidence(trace.business,artifact.browserId,blueBuild.id);
     trace.runtime.completed = runtime();
     assert.deepEqual(await durableHead(),rolledBack,'ERP_EDGE_QA_ROLLBACK_HEAD_CHANGED');
   } finally {

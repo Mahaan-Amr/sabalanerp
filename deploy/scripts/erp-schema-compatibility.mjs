@@ -1,5 +1,5 @@
 import {execFileSync} from 'node:child_process';
-import {parseNullableAddition} from './erp-data-qualification.mjs';
+import {matchNullableAddition} from './erp-data-qualification.mjs';
 
 const schema = 'backend/prisma/schema.prisma';
 const migration = /^backend\/prisma\/migrations\/(\d{14})_[a-z0-9_]+\/migration\.sql$/;
@@ -13,30 +13,6 @@ function catalog(tree) {
     files.set(match[2], match[1]);
   }
   return files.has(schema) ? files : null;
-}
-
-function matchAddition(previous, current, sql) {
-  const statement = parseNullableAddition(sql);
-  if (!statement) return null;
-  const [, table, column, type] = statement;
-  const scalar = {TEXT:'String', BOOLEAN:'Boolean', INTEGER:'Int'}[type];
-  const lines = current.split('\n');
-  const old = previous.split('\n');
-  const index = lines.findIndex((line, i) => line !== old[i]);
-  if (index < 0 || !new RegExp('^ +'+column+' +'+scalar+'\\? *$').test(lines[index])) return null;
-  lines.splice(index, 1);
-  if (lines.join('\n') !== previous || previous.includes('/*')) return null;
-  const start = lines.slice(0, index).findLastIndex(line => /[{}]/.test(line));
-  const model = /^model (\w+) \{$/.exec(lines[start]);
-  const end = lines.findIndex((line, i) => i >= index && /[{}]/.test(line));
-  if (!model || lines[end] !== '}') return null;
-  const body = lines.slice(start + 1, end);
-  const mappings = body.filter(line => line.includes('@@map'));
-  const name = mappings.length ? /^ +@@map\("(\w+)"\)$/.exec(mappings[0])?.[1] : model[1];
-  if (mappings.length > 1 || name !== table || body.some(line =>
-    line.includes('@@schema') || new RegExp('^\\s*'+column+'\\s').test(line) ||
-    line.includes('@map("'+column+'")'))) return null;
-  return {table, column, type};
 }
 
 export function inspectSchemaCompatibility(repository, servingCommit, candidateCommit) {
@@ -82,7 +58,7 @@ export function inspectSchemaCompatibility(repository, servingCommit, candidateC
       return maintenance('incompatible', 'breaking-ddl-indicator');
     }
     if (!changed.length) return maintenance('uncertain', 'migration-without-schema');
-    const addition = matchAddition(read(before.get(schema)), read(after.get(schema)), sql);
+    const addition = latest && matchNullableAddition(read(before.get(schema)), read(after.get(schema)), sql);
     if (addition) return {...maintenance('nullable-addition', 'single-optional-field'), addition, migration:added[0]};
   }
   return maintenance('uncertain', 'unsupported-schema-change');

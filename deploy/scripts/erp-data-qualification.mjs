@@ -14,29 +14,11 @@ export function parseNullableAddition(sql) {
   return /^ALTER TABLE "([A-Za-z_]\w{0,62})" ADD COLUMN "([A-Za-z_]\w{0,62})" (TEXT|BOOLEAN|INTEGER);\n?$/.exec(sql);
 }
 
-// Limit expansion to a single nullable field in one existing model. Compare
-// complete committed blobs so unrelated edits or appended SQL cannot ride along.
-function expansionFor(git, before, after, migration, backfill) {
-  // A suffix can sort after an existing migration with the same timestamp.
-  const history = git('ls-tree', '-rz', before, '--', 'backend/prisma/migrations/').split('\0');
-  if (history.pop() !== '') return null;
-  let hasMigration = false;
-  for (const entry of history) {
-    const blob = /^100644 blob [a-f0-9]{40}\t(.+)$/.exec(entry);
-    if (!blob) return null;
-    if (blob[1] === 'backend/prisma/migrations/migration_lock.toml') continue;
-    const prior = migrationPath.exec(blob[1]);
-    if (!prior || prior[1].slice(0, 14) >= migration.slice(0, 14)) return null;
-    hasMigration = true;
-  }
-  if (!hasMigration) return null;
-  const sql = git('cat-file', 'blob', after + ':backend/prisma/migrations/' + migration + '/migration.sql');
+export function matchNullableAddition(previous, current, sql, backfill = false) {
   const match = parseNullableAddition(sql);
   if (!match) return null;
   const [, table, field, type] = match;
   const scalar = {TEXT:'String', BOOLEAN:'Boolean', INTEGER:'Int'}[type];
-  const previous = git('cat-file', 'blob', before + ':' + schema);
-  const current = git('cat-file', 'blob', after + ':' + schema);
   const lines = current.split('\n');
   const oldLines = previous.split('\n');
   const index = lines.findIndex((line, i) => line !== oldLines[i]);
@@ -60,6 +42,29 @@ function expansionFor(git, before, after, migration, backfill) {
     if (!column || column[1] === field || line.replace(column[0], '').includes('@map')) return null;
   }
   if (backfill && (type !== 'TEXT' || field === 'id' || !/^ +id +(Int|String) +@id *$/m.test(body))) return null;
+  return {table, column:field, type};
+}
+
+// Limit expansion to a single nullable field in one existing model. Compare
+// complete committed blobs so unrelated edits or appended SQL cannot ride along.
+function expansionFor(git, before, after, migration, backfill) {
+  // A suffix can sort after an existing migration with the same timestamp.
+  const history = git('ls-tree', '-rz', before, '--', 'backend/prisma/migrations/').split('\0');
+  if (history.pop() !== '') return null;
+  let hasMigration = false;
+  for (const entry of history) {
+    const blob = /^100644 blob [a-f0-9]{40}\t(.+)$/.exec(entry);
+    if (!blob) return null;
+    if (blob[1] === 'backend/prisma/migrations/migration_lock.toml') continue;
+    const prior = migrationPath.exec(blob[1]);
+    if (!prior || prior[1].slice(0, 14) >= migration.slice(0, 14)) return null;
+    hasMigration = true;
+  }
+  if (!hasMigration) return null;
+  const sql = git('cat-file', 'blob', after + ':backend/prisma/migrations/' + migration + '/migration.sql');
+  const previous = git('cat-file', 'blob', before + ':' + schema);
+  const current = git('cat-file', 'blob', after + ':' + schema);
+  if (!matchNullableAddition(previous, current, sql, backfill)) return null;
   return {migration, sqlSha256:createHash('sha256').update(sql).digest('hex'),
     lockTimeoutMs:1000, statementTimeoutMs:5000};
 }
@@ -76,7 +81,7 @@ export function plan(repository, servingCommit, candidateCommit, file, reviewSha
   if (base.route !== 'protected-maintenance' || base.reason !== 'runtime-or-shared-input-changed') {
     return maintenance(base.reason);
   }
-  const git = (...args) => execFileSync('git', ['--no-replace-objects', ...args], {
+  const git = (...args) => execFileSync('git', ['--no-lazy-fetch', '--no-replace-objects', ...args], {
     cwd:repository, encoding:'utf8', stdio:'pipe', maxBuffer:8 * 1024 ** 2,
   });
   const diff = git('diff', '--raw', '-z', '--no-renames', '--no-ext-diff', '--ignore-submodules=none',

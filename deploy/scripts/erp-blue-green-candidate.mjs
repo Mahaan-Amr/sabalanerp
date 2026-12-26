@@ -10,7 +10,7 @@ export function inspectBlueGreenCandidate(repository, servingCommit, candidateCo
   if (![servingCommit, candidateCommit].every(value => typeof value === 'string' && sha.test(value))) {
     throw new Error('ERP_RELEASE_EXACT_COMMITS_REQUIRED');
   }
-  const git = (...args) => execFileSync('git', ['--no-replace-objects', ...args], {
+  const git = (...args) => execFileSync('git', ['--no-lazy-fetch', '--no-replace-objects', ...args], {
     cwd: repository, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -60,7 +60,7 @@ export function inspectBlueGreenCandidate(repository, servingCommit, candidateCo
 export function inspectPairedUiCandidate(repository,servingCommit,candidateCommit) {
   const ui=inspectBlueGreenCandidate(repository,servingCommit,candidateCommit);
   if (ui.route!=='blue-green-qualification') return ui;
-  const tree=(commit,dir)=>execFileSync('git',['--no-replace-objects','rev-parse','--verify',commit+':'+dir],
+  const tree=(commit,dir)=>execFileSync('git',['--no-lazy-fetch', '--no-replace-objects','rev-parse','--verify',commit+':'+dir],
     {cwd:repository,encoding:'utf8',stdio:'pipe'}).trim();
   const backendTree=tree(servingCommit,'backend'),operationsTree=tree(servingCommit,'deploy');
   if (backendTree!==tree(candidateCommit,'backend') || operationsTree!==tree(candidateCommit,'deploy')) {
@@ -86,7 +86,7 @@ export function inspectVersionedCandidate(repository, servingCommit, candidateCo
   if (browser.reason !== 'runtime-or-shared-input-changed' || api.reason !== browser.reason) {
     return maintenance('unsupported-version-pair');
   }
-  const git = (...args) => execFileSync('git', ['--no-replace-objects', ...args], {
+  const git = (...args) => execFileSync('git', ['--no-lazy-fetch', '--no-replace-objects', ...args], {
     cwd:repository, encoding:'utf8', stdio:'pipe', maxBuffer:8 * 1024 ** 2,
   });
   const tree = (commit, name) => /^040000 tree ([a-f0-9]{40})\t/.exec(git('ls-tree',commit,'--',name))?.[1];

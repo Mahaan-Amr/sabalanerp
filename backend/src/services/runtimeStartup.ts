@@ -12,8 +12,8 @@ export async function startRuntime(role: BackendRuntimeRole, operations: {
   assertControlOwnership: () => void;
   initializeRecovery: () => Promise<void>;
   verifyCutover: () => Promise<void>;
-  startWorkers: () => void | Promise<void>;
-  listen: () => void;
+  startWorkers: () => void | Promise<void | { stopNewTicks: () => void }>;
+  listen: () => void | Promise<void>;
 }) {
   if (role === 'erp-api') {
     if (!operations.assertApiOwnership) throw Error('ERP_API_OWNERSHIP_REQUIRED');
@@ -21,8 +21,7 @@ export async function startRuntime(role: BackendRuntimeRole, operations: {
     await operations.verifyCutover();
     if (operations.isShuttingDown?.()) return;
     operations.assertApiOwnership();
-    operations.listen();
-    return;
+    return operations.listen();
   }
   if (role !== 'standalone') throw Error('BACKEND_RUNTIME_ROLE_INVALID');
   operations.assertControlOwnership();
@@ -30,9 +29,12 @@ export async function startRuntime(role: BackendRuntimeRole, operations: {
   if (operations.isShuttingDown?.()) return;
   await operations.verifyCutover();
   if (operations.isShuttingDown?.()) return;
-  await operations.startWorkers();
-  if (operations.isShuttingDown?.()) return;
-  operations.listen();
+  const workers = await operations.startWorkers();
+  if (operations.isShuttingDown?.()) {
+    workers?.stopNewTicks();
+    return;
+  }
+  return operations.listen();
 }
 
 /** Separate from the normal entry point. The native caller owns admission
@@ -60,4 +62,30 @@ export function privateRuntimePurpose(environment: string | undefined, scope?: {
     if (scope.purpose === 'jobs' && scope.role === 'control' && scope.worker) return 'jobs';
   }
   throw new Error('PRIVATE_RUNTIME_SCOPE_REQUIRED');
+}
+
+/** Admission must already be closed. Startup can still be using the pool or
+ * returning its worker handle. Never continue teardown after a failed stage. */
+export async function drainRuntime(startup: Promise<void>, operations: {
+  drainProducers: (timeoutMs: number) => Promise<void>;
+  stopRealtime: (timeoutMs: number) => Promise<void>;
+  closeSockets: () => Promise<void>;
+  disconnect: () => Promise<void>;
+}, timeoutMs: number) {
+  const deadline = performance.now() + timeoutMs;
+  const wait = async (stage: (remaining: number) => Promise<void>, code: string) => {
+    const remaining = deadline - performance.now();
+    if (!Number.isFinite(remaining) || remaining <= 0) throw new Error(code);
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      await Promise.race([stage(remaining), new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(code)), remaining);
+      })]);
+    } finally { if (timer) clearTimeout(timer); }
+  };
+  await wait(() => startup, 'RUNTIME_STARTUP_DRAIN_TIMEOUT');
+  await wait(operations.drainProducers, 'RUNTIME_PRODUCER_DRAIN_TIMEOUT');
+  await wait(operations.stopRealtime, 'REALTIME_DRAIN_TIMEOUT');
+  await wait(operations.closeSockets, 'RUNTIME_SOCKET_DRAIN_TIMEOUT');
+  await wait(operations.disconnect, 'RUNTIME_DISCONNECT_TIMEOUT');
 }

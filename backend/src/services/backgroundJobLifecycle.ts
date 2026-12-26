@@ -62,5 +62,9 @@ export class BackgroundJobGroup {
 }
 
 const backgroundJobs = new BackgroundJobGroup(withRecoveryBackgroundWrite);
-export const startBackgroundJob = (job: Job) => backgroundJobs.start(job);
+export const startBackgroundJob = (job: Job) => {
+  const role = process.env.BACKEND_RUNTIME_ROLE;
+  if (role === 'erp-api' || role === 'serving') throw new Error('SERVING_BACKGROUND_FORBIDDEN');
+  return backgroundJobs.start(job);
+};
 export const stopBackgroundJobs = (timeoutMs = 120_000) => backgroundJobs.stop(timeoutMs);

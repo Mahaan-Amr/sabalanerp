@@ -2,10 +2,10 @@ import 'dotenv/config';
 import type { Prisma, PrismaClient } from '@prisma/client';
 import { startOrdinaryApplicationWorkers } from './services/applicationWorkers';
 import { readFile } from 'fs/promises';
-import { performance } from 'node:perf_hooks';
+import { once } from 'node:events';
 import { createApplication } from './application';
 import { assertErpApiOwnership } from './services/erpApiAdmission';
-import { resolveRuntimeRole, startRuntime } from './services/runtimeStartup';
+import { drainRuntime, resolveRuntimeRole, startRuntime } from './services/runtimeStartup';
 import { assertRuntimeControlAdmission } from './services/runtimeControlOwnership';
 import { runtimeHttpRequests } from './services/httpRequestLifecycle';
 import { disconnectDatabase, prisma } from './lib/prisma';
@@ -30,7 +30,7 @@ if (runtimeRole === 'standalone') {
   initializeRecoveryRuntime();
 }
 let isShuttingDown = false;
-const { app, server, io, realtimeDelivery, hrRedesignCutoverStartup } = createApplication({
+const { closeExternalAdmission, server, io, realtimeDelivery, hrRedesignCutoverStartup } = createApplication({
   runtimeRole, isShuttingDown: () => isShuttingDown,
 });
 const PORT = process.env.PORT || 5000;
@@ -39,7 +39,7 @@ let applicationWorkers: Awaited<ReturnType<typeof startOrdinaryApplicationWorker
 let stopCapacityObservation: ReturnType<typeof startRuntimeCapacityObservation> | undefined;
 
 // Start only after interrupted recovery has been finalized or safely rolled back.
-startRuntime(runtimeRole, {
+const startup = startRuntime(runtimeRole, {
   isShuttingDown: () => isShuttingDown,
   assertApiOwnership: assertErpApiOwnership,
   assertControlOwnership: assertRuntimeControlAdmission,
@@ -57,9 +57,14 @@ startRuntime(runtimeRole, {
     if (getRecoveryRuntimeState().mode === 'NORMAL') {
       applicationWorkers = await startOrdinaryApplicationWorkers(prisma,
         (userId, notification) => realtimeDelivery.notify(userId, notification.id));
+      return applicationWorkers;
     }
   },
-  listen: () => server.listen(PORT, () => {
+  listen: async () => {
+    const bound = once(server, 'listening');
+    server.listen(PORT);
+    await bound;
+    if (isShuttingDown) return;
     if (process.env.RUNTIME_CAPACITY_OBSERVATION === '1') {
       const observedPrisma = prisma as PrismaClient & { $metrics?: { json(): Promise<Prisma.Metrics> } };
       stopCapacityObservation = startRuntimeCapacityObservation({
@@ -70,8 +75,11 @@ startRuntime(runtimeRole, {
     logStartup('listening');
     console.log(`? Server running on port ${PORT}`);
     console.log(`? Health check: http://localhost:${PORT}/api/health`);
-  }),
-}).catch((error) => {
+  },
+});
+void startup.catch((error) => {
+  closeExternalAdmission();
+  applicationWorkers?.stopNewTicks();
   logStartup('blocked');
   console.error("Backend startup blocked:", error);
   process.exitCode = 1;
@@ -81,32 +89,30 @@ startRuntime(runtimeRole, {
 const shutdown = async (signal: NodeJS.Signals) => {
   if (isShuttingDown) return;
   isShuttingDown = true;
+  closeExternalAdmission();
   applicationWorkers?.stopNewTicks();
   stopCapacityObservation?.();
   console.log(`Received ${signal}; draining connections before shutdown.`);
 
   try {
-    const deadline = performance.now() + 240_000;
-    const remaining = () => Math.max(0, deadline - performance.now());
-    // Stop admission before closing sockets; callbacks already running must finish.
-    await Promise.all([
-      applicationWorkers?.stopAndDrain(240_000),
-      waitForRecoveryOperationDrain(240_000),
-      waitForActiveWrites(240_000),
-      runtimeHttpRequests.waitForDrain(240_000),
-    ]);
-    await realtimeDelivery.stop(remaining());
-    if (server.listening) {
-      let timeout: NodeJS.Timeout | undefined;
-      try {
-        await Promise.race([new Promise<void>((resolve, reject) => {
-          io.close((error) => (error ? reject(error) : resolve()));
-        }), new Promise<never>((_, reject) => {
-          timeout = setTimeout(() => reject(new Error('RUNTIME_SOCKET_DRAIN_TIMEOUT')), remaining());
-        })]);
-      } finally { if (timeout) clearTimeout(timeout); }
-    }
-    await disconnectDatabase();
+    await drainRuntime(startup, {
+      drainProducers: async timeoutMs => {
+        await Promise.all([
+          applicationWorkers?.stopAndDrain(timeoutMs),
+          waitForRecoveryOperationDrain(timeoutMs),
+          waitForActiveWrites(timeoutMs),
+          runtimeHttpRequests.waitForDrain(timeoutMs),
+        ]);
+      },
+      stopRealtime: timeoutMs => realtimeDelivery.stop(timeoutMs),
+      closeSockets: async () => {
+        if (!server.listening) return;
+        await new Promise<void>((resolve, reject) => {
+          io.close(error => error ? reject(error) : resolve());
+        });
+      },
+      disconnect: disconnectDatabase,
+    }, 240_000);
     process.exit(0);
   } catch (error) {
     console.error("Graceful shutdown failed:", error);
@@ -116,7 +122,8 @@ const shutdown = async (signal: NodeJS.Signals) => {
   }
 };
 
-process.once("SIGTERM", () => void shutdown("SIGTERM"));
-process.once("SIGINT", () => void shutdown("SIGINT"));
+// A repeated signal must not restore the default exit while work is draining.
+process.on("SIGTERM", () => void shutdown("SIGTERM"));
+process.on("SIGINT", () => void shutdown("SIGINT"));
 
 export { io };

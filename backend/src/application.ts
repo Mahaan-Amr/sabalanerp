@@ -7,7 +7,7 @@ import path from 'path';
 import { createServer } from 'http';
 import { Server } from 'socket.io';
 import { protect } from './middleware/auth';
-import { erpRecoveryEnvironment, allowErpApiRequest, assertErpApiOwnership } from './services/erpApiAdmission';
+import { erpRecoveryEnvironment, allowErpApiRequest, assertErpApiOwnership, erpSocketAdmission, probeRuntimeReadiness } from './services/erpApiAdmission';
 import { prisma } from './lib/prisma';
 import { RuntimeWorkBoundary } from './services/runtimeWorkBoundary';
 import { assertPrivateRuntimeOwner } from './services/privateRuntimeOwner';
@@ -151,8 +151,6 @@ function createHttpApplication({ runtimeRole, isShuttingDown }: {
     } catch { return false; }
   };
   const io = new Server(server, {
-    ...(runtimeRole === 'erp-api' ? { allowRequest: (request: import('http').IncomingMessage,
-      done: (error: string | null, success: boolean) => void) => done(null, apiReady() && allowErpApiRequest(request)) } : {}),
     // The private HTTP qualifier has no cross-slot realtime publisher.
     ...(runtimeRole === 'serving' ? { allowRequest: (_request: unknown,
       done: (error: string | null, success: boolean) => void) => done(null, false) } : {}),
@@ -162,6 +160,7 @@ function createHttpApplication({ runtimeRole, isShuttingDown }: {
       credentials: true,
     },
   });
+  if (runtimeRole === 'erp-api') io.engine.use(erpSocketAdmission(apiReady));
   const accepting = () => {
     if (runtimeRole === 'erp-api' && !apiReady()) return false;
     if (isShuttingDown() || getRecoveryRuntimeState().mode !== 'NORMAL'
@@ -198,8 +197,12 @@ function createHttpApplication({ runtimeRole, isShuttingDown }: {
       try { assertPrivateRuntimeOwner('http'); }
       catch { res.status(503).json({ ready: false }); return; }
     }
-    const probe = req.path === '/api/health' || req.path === '/api/ready';
-    if (!probe && (externalAdmissionClosed || isShuttingDown())) {
+    // Both probes use Prisma. Neither may enter after the final HTTP drain.
+    if (externalAdmissionClosed || isShuttingDown()) {
+      if (req.path === '/api/ready') {
+        res.status(503).json({ ready: false, reason: 'SHUTTING_DOWN' });
+        return;
+      }
       res.status(503).json({ success: false, error: 'RUNTIME_DRAINING',
         message: 'سامانه در حال آماده‌سازی نسخه است؛ کمی بعد دوباره تلاش کنید.' });
       return;
@@ -377,12 +380,15 @@ app.use("/api/security", securityRoutes);
   });
 
   app.get("/api/ready", async (req, res) => {
-    if (externalAdmissionClosed || isShuttingDown()) {
-      res.status(503).json({ ready: false, reason: "SHUTTING_DOWN" });
-      return;
-    }
     try {
-      await prisma.$queryRaw`SELECT 1`;
+      const ready = await probeRuntimeReadiness(
+        runtimeRole === 'erp-api' ? apiReady : () => !externalAdmissionClosed && !isShuttingDown(),
+        () => prisma.$queryRaw`SELECT 1`,
+      );
+      if (!ready) {
+        res.status(503).json({ ready: false });
+        return;
+      }
       res.json({ ready: true, runtimeRole });
     } catch (error) {
       res.status(503).json({ ready: false });

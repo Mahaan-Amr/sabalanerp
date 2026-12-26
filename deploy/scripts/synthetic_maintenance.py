@@ -1,0 +1,367 @@
+"""Private Maintenance implementation. Invoked only by the FD9 owner, never by the edge."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import select
+import stat
+import sys
+import subprocess
+import tempfile
+
+import native_checkpoint as archive
+from native_advisory import InheritedHost
+from native_provision import _write
+from docker_engine_controller import require
+
+HERE = Path(__file__).resolve().parent
+ROOT = Path('/opt/sabalanerp')
+STATE = ROOT / '.deploy-state'
+VOLUMES = Path('/var/lib/docker/volumes')
+COORD = VOLUMES / 'sabalanerp_recovery_coordination/_data'
+PACKAGES = VOLUMES / 'sabalanerp_backend_recovery/_data/packages'
+REMOTE = Path('/srv/sabalanerp-qa/remote')
+DOCKER = ['docker', '--host', 'unix:///var/run/docker.sock']
+ENV = {'PATH': '/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin', 'LC_ALL': 'C'}
+PREFIX = '6af61eefc035a0e625ddffb53a005ea581082bcf47650582539d55fe974bdd60'
+SETS = {
+    'current': ('sabalan-synthetic-current-grant/v1', '7f954e2ab03186cf9274b1032e4406b83e25b33700e5c6ef69070b638f28b137', 548),
+    'accounting': ('sabalan-native-accounting-grant/v1', 'f24570908e300567f1f8483ab95e7ecbc58049bdb7e0e8a98c4bf5f07fa31040', 555),
+    'reader': ('sabalan-native-reader-grant/v1', '34c90df54747ea75225774c571792e1ebbe7aba27506de9feb96aaf07b761370', 556),
+}
+
+
+def sha(raw):
+    return hashlib.sha256(raw).hexdigest()
+
+
+def read(path, mode):
+    info = archive._snapshot(path)
+    require(info.st_uid == 0 and stat.S_IMODE(info.st_mode) == mode and 0 < info.st_size <= 64 * 1024**2)
+    raw = path.read_bytes()
+    require(archive._identity(archive._snapshot(path)) == archive._identity(info))
+    return raw
+
+
+def observed(script, command, **options):
+    # Both Python and the outer owner apply the same pinned, finite vocabulary.
+    rules = archive._parse((HERE / 'synthetic-diagnostics.json').read_bytes())
+    rule = rules[script]
+    allowed = set(rules['common']) | set(rule['codes']) | set(rule.get('lines', {}))
+    code = 'CONTROL_CHILD_EXIT'
+    try:
+        result = subprocess.run(command, stderr=subprocess.PIPE, **options)
+        if result.returncode == 0:
+            return result
+        try:
+            last = result.stderr.splitlines()[-1]
+            if script in ('retention-host', 'retention-local'):
+                if last == rule['codes'][0].encode('ascii'):
+                    code = rule['codes'][0]
+            else:
+                envelope = archive._parse(last)
+                if envelope.get('ok') is False:
+                    value = envelope.get('code')
+                    code = value if isinstance(value, str) and value in allowed else 'CONTROL_CODE_UNLISTED'
+        except (ValueError, TypeError, IndexError, AttributeError, RuntimeError):
+            pass
+    except subprocess.TimeoutExpired:
+        code = 'CONTROL_CHILD_TIMEOUT'
+    except OSError:
+        pass
+    require(code in allowed)
+    print('SYNTHETIC_DIAG:' + script + ':' + code, file=sys.stderr)
+    raise RuntimeError('SYNTHETIC_CONTROL_FAILED')
+
+
+class Stage:
+    def __init__(self, host, review, pin):
+        require(type(host) is InheritedHost and re.fullmatch('[a-f0-9]{64}', pin))
+        self.host, self.review, self.pin = host, review, pin
+        self.selector = {**ENV, **{key: os.environ[key] for key in
+                         ('DEPLOYMENT_QA_REHEARSAL_PLAN_FILE', 'DEPLOYMENT_QA_REHEARSAL_PLAN_SHA256')}}
+        if 'WSL_INTEROP' in os.environ:
+            self.selector['WSL_INTEROP'] = os.environ['WSL_INTEROP']
+        self.live = self.observe('identity')
+        self.binding = self.live['binding']
+        self.stage = self.binding['stage']
+        self.operation = self.binding['operation']
+        self.release = self.operation.removeprefix('deploy-')
+        self.directory = Path(self.live['dir'])
+        self.identity = STATE / ('synthetic-' + self.operation + '.json')
+        self.grant = STATE / ('native-accounting-grant-' + self.operation + '.json')
+        require(re.fullmatch('[a-f0-9]{64}', self.binding['postgres']))
+        self.proc_socket = Path('/proc') / str(self.live['postgresPid']) / 'root/run/postgresql'
+        self.socket = Path('/var/lib/docker/rootfs/overlayfs') / self.binding['postgres'] / 'run/postgresql'
+        self.recheck_socket()
+        self.token = None
+        self.retention = {}
+        self.advisory = None
+        self.grant_sha = None
+        self.lock_identity = None
+        for path in [self.identity, self.grant, self.directory / 'active-deployment-session.json',
+                     self.directory / 'active-deployment.jsonl', COORD / 'deployment-maintenance.json',
+                     self.directory / (self.operation + '.journal.jsonl')]:
+            require(not os.path.lexists(path))
+        raw = archive._canonical(self.binding)
+        self.binding_sha = sha(raw)
+        _write(self.identity, raw, 0o400)
+
+    def observe(self, mode):
+        self.host.check()
+        with tempfile.TemporaryFile(dir=STATE) as result:
+            fd = result.fileno()
+            require(fd > 2 and fd != 9)
+            subprocess.run(['node', HERE / 'synthetic-maintenance-target.mjs', self.review, self.pin, mode],
+                           cwd=ROOT, env=dict(self.selector, SABALAN_OBSERVATION_FD=str(fd)), check=True,
+                           pass_fds=(9, fd), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, timeout=180)
+            result.seek(0)
+            data = archive._parse(result.read(64 * 1024**2))
+        self.host.check()
+        if mode != 'identity':
+            require(all(data[key] == self.live[key] for key in ('binding', 'dir', 'postgresPid', 'socket', 'socketDirectory')))
+        return data
+
+    def recheck_socket(self):
+        require(self.socket.resolve(strict=True) == self.socket)
+        for directory in (self.proc_socket, self.socket):
+            for name, kind, key in (('', stat.S_ISDIR, 'socketDirectory'), ('.s.PGSQL.5432', stat.S_ISSOCK, 'socket')):
+                info = (directory / name).lstat()
+                require(kind(info.st_mode) and [str(info.st_dev), str(info.st_ino)] == self.live[key])
+
+    def check(self):
+        self.host.check()
+        self.recheck_socket()
+        require(self.advisory is not None and self.advisory.poll() is None)
+        require(sha(read(self.identity, 0o400)) == self.binding_sha)
+
+    def acquire(self):
+        self.host.check()
+        require(self.advisory is None)
+        cmd = DOCKER + ['exec', '-i', '-e', 'PGAPPNAME=sabalan-lock-' + self.operation,
+                        self.binding['postgres'], 'psql', '-XAtq', '-v', 'ON_ERROR_STOP=1',
+                        '-U', 'sabalan_qa_control', '-d', 'postgres']
+        self.advisory = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                         stderr=subprocess.DEVNULL, env=ENV, cwd=ROOT)
+        self.advisory.stdin.write(
+            b"SELECT pg_backend_pid(),extract(epoch FROM backend_start)::numeric(24,6)::text,"
+            b"(pg_control_system()).system_identifier::text FROM pg_stat_activity WHERE pid=pg_backend_pid() "
+            b"AND inet_server_addr() IS NULL AND session_user=current_user AND pg_try_advisory_lock(741936425::bigint);\n")
+        self.advisory.stdin.flush()
+        require(select.select([self.advisory.stdout], [], [], 10)[0])
+        pid, birth, system = self.advisory.stdout.readline().decode('ascii').strip().split('|')
+        require(system == self.binding['system'] and re.fullmatch(r'\d+\.\d{6}', birth))
+        self.lock_identity = (int(pid), birth)
+        self.check()
+
+    def close(self):
+        if self.advisory is not None:
+            self.advisory.stdin.close()
+            require(self.advisory.wait(timeout=15) == 0)
+            self.advisory.stdout.close()
+        self.host.check()
+
+    def checkpoint(self, mode):
+        self.check()
+        lease = self.observe(mode)['lease']
+        expected = 'REMOTE_CHECKPOINT_VERIFIED' if mode == 'checkpoint' else 'MUTATION_STARTED'
+        session = archive._parse(read(self.directory / 'active-deployment-session.json', 0o600))
+        marker = archive._parse(read(COORD / 'deployment-maintenance.json', 0o600))
+        b, cp = self.binding, lease['checkpoint']
+        require(session['phase'] == expected and not session['bootstrap']
+                and session['deploymentId'] == marker['deploymentId'] == cp['deploymentId'] == self.operation
+                and session['releaseId'] == marker['releaseId'] == lease['release'] == cp['releaseId'] == self.release
+                and session['leaseToken'] == self.token and lease['tokenSha256'] == sha(self.token.encode('ascii'))
+                and session['targetCommit'] == lease['target'] == cp['targetCommit'] == b['target']
+                and session['controlImage'] == b['image'] and session['rollbackReleaseSet'] == cp['rollbackReleaseSet']
+                and cp['rollbackReleaseSet']['backend'] == b['previous']
+                and cp['sourceDatabase'] == dict(name=b['database'], oid=b['oid'], systemIdentifier=b['system'])
+                and cp['syntheticBinding'] == self.binding_sha and (lease['pid'], lease['birth']) == self.lock_identity)
+        retirement = cp['inquiryRetirementArchive']
+        require(retirement == cp['manifest']['inquiryRetirementArchive']
+                and retirement['format'] == 'sabalan-retired-inquiry-archive/v1'
+                and all(re.fullmatch('[a-f0-9]{64}', retirement[key]) for key in
+                        ('archiveSha256','plaintextSqliteSha256','rollbackCheckpointSha256'))
+                and retirement['rollbackCheckpointSha256'] != cp['checksum'])
+        if self.stage == 'current':
+            require(retirement['deploymentId'] == self.operation)
+            require(cp['syntheticPrefixSha256'] == b['prefixPin'] and cp['syntheticSeedDigest'] == PREFIX)
+        path = self.operation + '.sabrec'
+        if mode == 'checkpoint':
+            archive._verify(PACKAGES / path, REMOTE / self.release / path, COORD / 'deployment-checkpoint.json',
+                            self.check, current=cp, synthetic_seed=self.binding_sha if self.stage == 'current' else None)
+        self.check()
+        return cp
+
+    def bind_accounting_command(self, checked, plan):
+        # Same immutable grant and native SQL lock as Maintenance. The sealed
+        # Postgres-only generation proves delivery isolation without a fake worker.
+        cp = self.checkpoint('grant')
+        require(cp == checked and plan['stage'] == self.stage and plan['releaseAdmission'] is False)
+        b = self.binding
+        fmt, release_set, count = SETS[self.stage]
+        require(plan['after'] == count)
+        if self.stage == 'current':
+            require('accountingRowsSha256' not in cp and 'directCatalogReceiptSha256' not in cp)
+            rows = PREFIX
+        elif self.stage == 'accounting':
+            rows = cp['accountingRowsSha256']
+            require(plan['accountingRowsSha256'] == rows and 'directCatalogReceiptSha256' not in cp)
+        else:
+            rows = cp['directCatalogReceiptSha256']
+            require('accountingRowsSha256' not in cp)
+        require(re.fullmatch('[a-f0-9]{64}', rows))
+        pid, birth = self.lock_identity
+        ticket = archive._canonical(dict(format=fmt, operation=self.operation, target=b['target'],
+            tokenSha256=sha(self.token.encode('ascii')), system=b['system'], oid=b['oid'], pid=pid, birth=birth,
+            image=b['image'], previous=b['previous'], delivery=b['delivery'], checkpoint=cp['checksum'],
+            rows=rows, releaseSet=release_set, binding=self.binding_sha, database=b['database']))
+        self.check()
+        _write(self.grant, ticket, 0o400)
+        require(read(self.grant, 0o400) == ticket)
+        self.check()
+        self.grant_sha = sha(ticket)
+
+    def control(self, script, *args, phase=None):
+        self.check()
+        b = self.binding
+        require(script in ('control', 'retention-local', 'checkpoint', 'synthetic-migrations'))
+        env = dict(self.live['environment'])
+        require(env['BACKEND_RUNTIME_ROLE'] == 'control' and env['SABALAN_BACKUP_TARGET'] == 'qa'
+                and env['SABALAN_QA_PLAN_SHA256'] == b['plan'] and env['NODE_ENV'] == 'production'
+                and env['DEPLOYMENT_CHECKPOINT_RUNTIME_USER'] == 'sabalan_application_runtime')
+        env.update(APP_COMMIT=b['target'], DEPLOYMENT_MODE='release', DEPLOYMENT_OWNER='synthetic-maintenance',
+                   DEPLOYMENT_CONTROL_IMAGE=b['image'], DEPLOYMENT_ID=self.operation,
+                   DEPLOYMENT_TARGET_COMMIT=b['target'], DEPLOYMENT_RELEASE_ID=self.release,
+                   DEPLOYMENT_PREVIOUS_BACKEND_IMAGE=b['previous'], DEPLOYMENT_LEASE_MS='1200000',
+                   DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY='erp-only', DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY='erp-only',
+                   SABALAN_DATABASE_TRANSPORT='native-postgres-v1', SABALAN_SYNTHETIC_MAINTENANCE_SHA256=self.binding_sha)
+        for key in ('FRONTEND', 'POSTGRES', 'NGINX', 'CLAMAV'):
+            image = self.live['settings'].get(key)
+            if key == 'CLAMAV' and not image:
+                continue
+            require(re.fullmatch('sha256:[a-f0-9]{64}', image))
+            env['DEPLOYMENT_PREVIOUS_' + key + '_IMAGE'] = image
+        if self.stage == 'reader':
+            env['SABALAN_DIRECT_TARGET'] = b['target']
+        if self.token:
+            env['DEPLOYMENT_LEASE_TOKEN'] = self.token
+        if phase:
+            env['DEPLOYMENT_PHASE'] = phase
+        env.update(self.retention)
+        cmd = DOCKER + ['run', '--rm', '--pull', 'never', '--network', 'none', '--read-only',
+                        '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
+                        '--tmpfs', '/tmp:rw,nodev,nosuid,mode=1777', '--entrypoint', '/bin/sh']
+        for mount in self.live['mounts']:
+            source, target = mount['source'], mount['target']
+            require(not any(c in source + target for c in ',\r\n'))
+            cmd.extend(['--mount', f"type={mount['type']},source={source},target={target}" +
+                        (',readonly' if mount['ro'] else '')])
+        cmd.extend(['--mount', f'type=bind,source={self.socket},target=/run/sabalan-postgres,readonly',
+                    '--mount', f'type=bind,source={self.identity},target=/run/sabalan-synthetic-maintenance.json,readonly'])
+        if script == 'synthetic-migrations' and args in (('--apply',), ('--seal',)):
+            require(self.grant_sha and sha(read(self.grant, 0o400)) == self.grant_sha)
+            env['DEPLOYMENT_ACCOUNTING_GRANT_SHA256'] = self.grant_sha
+            cmd.extend(['--mount', f'type=bind,source={self.grant},target=/run/sabalan-native-accounting.json,readonly'])
+        for key, value in env.items():
+            require(re.fullmatch('[A-Z][A-Z0-9_]*', key) and isinstance(value, str)
+                    and not key.startswith(('DOCKER_', 'LD_', 'COMPOSE_')) and key not in ('PATH', 'NODE_OPTIONS', 'NODE_PATH'))
+            cmd.extend(['--env', key])
+        runner = '''set -eu
+umask 077
+lock=/app/recovery-coordination/deployment-runtime-control.lock
+[ ! -L "$lock" ] && { [ ! -e "$lock" ] || [ -f "$lock" ]; } || exit 64
+exec 9>>"$lock"
+flock --nonblock 9 || exit 75
+export BACKEND_CONTROL_LOCK_FD=9 BACKEND_CONTROL_LOCK_FILE="$lock"
+exec node "$@"'''
+        cmd.extend([b['image'], '-ec', runner, 'synthetic', '/app/dist/scripts/deployment-' + script + '.js', *args])
+        self.check()
+        # Do not expose the active session, checkpoint contents or service secrets in logs.
+        result = observed(script, cmd, cwd=ROOT, env={**ENV, **env}, stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, timeout=1000)
+        self.check()
+        return result.stdout
+
+    def frozen_plan(self):
+        # The installed Blue image verifies its own sources without the
+        # private selector, DDL grant, network egress or a writable mount.
+        self.check()
+        self.observe('check')
+        settings = self.live['environment']
+        env = {k: settings[k] for k in ('NODE_ENV', 'BACKEND_RUNTIME_ROLE', 'DEPLOYMENT_CHECKPOINT_RUNTIME_USER',
+                                        'SMS_IR_API_URL', 'SMS_IR_API_KEY')}
+        env.update(DATABASE_URL=self.live['blueUrl'], PGOPTIONS='-c default_transaction_read_only=on')
+        cmd = DOCKER + ['run', '--rm', '--pull', 'never', '--network', self.live['blueNetwork'],
+                        '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--entrypoint', 'node']
+        for k in env:
+            cmd.extend(['--env', k])
+        cmd.extend([self.binding['previous'], '/app/dist/scripts/deployment-owned-migrations.js', '--verify-plan'])
+        result = observed('owned-migrations', cmd, env={**ENV, **env}, cwd=ROOT, stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, timeout=180)
+        require(archive._parse(result.stdout) == {'protectedMigrationPlanVerified': True, 'pending': []})
+        _write(self.directory / (self.operation + '.blue-plan.json'), result.stdout, 0o400)
+        self.check()
+
+    def retention_gate(self, step):
+        require(step in ('BEFORE_CHECKPOINT', 'AFTER_CHECKPOINT'))
+        self.control('retention-local', 'export-holds', step)
+        receipt = self.directory / f'remote-retention-{self.operation}-{step}.json'
+        holds = self.directory / f'retention-holds-{self.operation}-{step}.json'
+        require(not os.path.lexists(receipt) and sha(read(Path(self.live['envFile']), 0o400)) == self.live['envPin'])
+        observed('retention-host', ['node', HERE / 'backup-retention-host.mjs', self.live['envFile'], self.operation,
+                 step, receipt, holds], cwd=ROOT, env=self.selector, pass_fds=(9,),
+                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, timeout=300)
+        self.check()
+        self.retention = dict(DEPLOYMENT_REMOTE_RETENTION_RECEIPT='/app/deployment-reports/' + receipt.name,
+                              DEPLOYMENT_REMOTE_RETENTION_RECEIPT_SHA256=sha(read(receipt, 0o400)))
+        if step == 'AFTER_CHECKPOINT':
+            self.control('retention-local', 'apply', step)
+
+    def advance(self, phase):
+        self.control('control', 'transition', phase=phase)
+
+    def run(self):
+        plan = archive._parse(self.control('synthetic-migrations', '--plan'))
+        require(plan['stage'] == self.stage and plan['releaseAdmission'] is False)
+        self.observe('check')
+        for name in ('active-deployment-session.json', 'active-deployment.jsonl'):
+            require(not os.path.lexists(self.directory / name))
+        self.control('control', 'prepare')
+        session = archive._parse(read(self.directory / 'active-deployment-session.json', 0o600))
+        require(session['deploymentId'] == self.operation and session['phase'] == 'PREFLIGHT')
+        self.token = session['leaseToken']
+        require(re.fullmatch('[a-f0-9]{64}', self.token))
+        self.control('control', 'acquire')
+        self.advance('MAINTENANCE_REQUESTED')
+        self.control('control', 'maintenance-on')
+        self.observe('check')
+        self.advance('TRAFFIC_BLOCKED')
+        self.advance('SERVICES_DRAINED')
+        self.retention_gate('BEFORE_CHECKPOINT')
+        self.control('control', 'heartbeat')
+        self.control('checkpoint')
+        self.advance('LOCAL_CHECKPOINT_VERIFIED')
+        self.advance('REMOTE_CHECKPOINT_VERIFIED')
+        self.control('control', 'heartbeat')
+        self.retention_gate('AFTER_CHECKPOINT')
+        self.control('control', 'heartbeat')
+        checked = self.checkpoint('checkpoint')
+        self.control('control', 'heartbeat')
+        self.advance('MUTATION_STARTED')
+        self.bind_accounting_command(checked, plan)
+        self.control('synthetic-migrations', '--apply')
+        self.control('control', 'heartbeat')
+        self.control('synthetic-migrations', '--readback')
+        if self.stage == 'reader':
+            self.frozen_plan()
+        self.advance('MIGRATIONS_APPLIED')
+        self.observe('check')
+        sealed = archive._parse(self.control('synthetic-migrations', '--seal').splitlines()[-1])
+        require(sealed['phase'] == 'SYNTHETIC_MIGRATIONS_VERIFIED' and sealed['stage'] == self.stage
+                and sealed['verifiedCount'] == SETS[self.stage][2] and sealed['releaseAdmission'] is False)
+        self.observe('check')
+        require(not os.path.lexists(COORD / 'deployment-maintenance.json')
+                and not os.path.lexists(self.directory / 'active-deployment-session.json'))
+        return sealed

@@ -1,3 +1,4 @@
+import { syntheticIdentity, seedDigest } from './syntheticMaintenanceIdentity';
 import { nativeAccountingAuthority } from './nativeAccountingAuthority';
 import fs from 'node:fs';
 import { protectedMigrationDirectory } from './protectedMigrationDirectory';
@@ -1411,6 +1412,47 @@ function completedReleasePrefix(files: CurrentFile[], applied: ReadonlySet<strin
   return completed;
 }
 
+// A synthetic current operation spans the historical epoch boundary. The
+// eleventh receipt proves zero at commit. The thirteenth then changes both
+// the minimum and the next value. Validate each at its own boundary.
+async function verifyWaybillState(tx: Prisma.TransactionClient, files: CurrentFile[], completed: number,
+  owner: Owner, original: CatalogReceipt & Partial<RetryProof>) {
+  const identity = syntheticIdentity();
+  if (completed < 13 || !identity) return sequenceProof(tx, true);
+  const atZero = 'da9bc530d2227889c496be6b731eba7130f70e56be451c7538bdd82c46ceb8b2';
+  if (identity.stage !== 'current' || identity.operation !== owner.deploymentId
+    || files[10].name !== '20261107000100_restart_dispatch_waybill_sequence_at_zero'
+    || files[12].name !== '20261108000100_start_new_waybill_numbers_at_one'
+    || files[12].sha256 !== '0919aa0d52d804324e5754d2f4b31291567778bb35aa77e6b50ca0fb7281e637'
+    || original.sequenceProofSha256 !== atZero) failure('PROTECTED_CURRENT_RELEASE_SEQUENCE_UNPROVEN');
+  const database = await catalogDatabaseIdentity(tx);
+  if (!sameCatalogDatabase(database, { name:identity.database, oid:identity.oid, systemIdentifier:identity.system })
+    || original.format !== LOGICAL_CATALOG_RECEIPT || !sameCatalogDatabase(original.catalogDatabase, database)) {
+    failure('PROTECTED_CURRENT_RELEASE_SEQUENCE_UNPROVEN');
+  }
+  for (const index of [11,12]) {
+    const rows = await tx.$queryRaw<CatalogReceiptRow[]>`
+      SELECT checksum,finished_at AS finished,logs FROM public._prisma_migrations
+      WHERE migration_name=${files[index].name} AND rolled_back_at IS NULL`;
+    if (rows.length !== 1) failure('PROTECTED_CURRENT_RELEASE_HISTORY_UNPROVEN');
+    const {receipt} = parseProtectedCurrentReleaseReceipt(rows[0],files,index);
+    if (receipt.deploymentId !== owner.deploymentId || receipt.releaseId !== owner.releaseId
+      || receipt.format !== LOGICAL_CATALOG_RECEIPT || !sameCatalogDatabase(receipt.catalogDatabase,database)
+      || receipt.sequenceProofSha256 !== null) failure('PROTECTED_CURRENT_RELEASE_SEQUENCE_UNPROVEN');
+  }
+  await verifyWaybillOne(tx);
+  return atZero;
+}
+
+async function verifyWaybillOne(tx: Prisma.TransactionClient) {
+  const [state] = await tx.$queryRaw<{valid:boolean}[]>`
+    SELECT s.min_value=1 AND s.start_value=1000000001 AND v.last_value=1 AND NOT v.is_called
+      AND NOT EXISTS(SELECT FROM public.accounting_dispatch_waybills WHERE number=1) AS valid
+    FROM pg_catalog.pg_sequences s CROSS JOIN public.accounting_dispatch_waybill_number_seq v
+    WHERE s.schemaname='public' AND s.sequencename='accounting_dispatch_waybill_number_seq'`;
+  if (state?.valid !== true) failure('PROTECTED_CURRENT_RELEASE_SEQUENCE_UNPROVEN');
+}
+
 async function verifyReleasePrefix(tx: Prisma.TransactionClient, files: CurrentFile[], completed: number, owner: Owner | null) {
   const checkGroup = accountingReceiptGroup();
   for (const [index, file] of files.slice(0, completed).entries()) {
@@ -1426,7 +1468,7 @@ async function verifyReleasePrefix(tx: Prisma.TransactionClient, files: CurrentF
       ...(sameOperation && file.name === sepidarInvoiceName && { sepidarSeedSha256: await sepidarSeedProof(tx, 'invoices') }),
       quantityProofSha256: sameOperation && quantityNames.has(file.name) ? await quantityProof(tx, file, false) : null,
       dutyRows: sameOperation && file.name === dutyName ? await dutyProof(tx, true) : null,
-      sequenceProofSha256: sameOperation && file.name === waybillName ? await sequenceProof(tx, true) : null,
+      sequenceProofSha256: sameOperation && file.name === waybillName ? await verifyWaybillState(tx, files, completed, owner!, receipt) : null,
     };
     if (sameOperation && file.name === pickupDispatchName) {
       observed.pickupDispatchRows = await pickupDispatchRows(tx);
@@ -1599,7 +1641,9 @@ export async function preflightProtectedCurrentRelease(database: PrismaClient, f
  * receipt covers the complete cumulative catalog, including later changes to
  * an earlier table, so an interrupted retry cannot adopt partial schema. */
 export async function applyProtectedCurrentRelease(database: PrismaClient, inputOwner: Owner, files: CurrentFile[], applied: Set<string>) {
-  return executeRelease(database, inputOwner, files, applied);
+  const isolated = syntheticIdentity();
+  const guard = isolated ? nativeAccountingAuthority(inputOwner, sha(files.map(f => f.sha256).join('\n')), false, true) : undefined;
+  return executeRelease(database, inputOwner, files, applied, undefined, guard);
 }
 
 // Compile the seven files here. A caller cannot supply different statements
@@ -1616,7 +1660,8 @@ export async function applyNativeAccountingRelease(database: PrismaClient, input
 }
 
 async function executeRelease(database: PrismaClient, inputOwner: Owner, files: CurrentFile[], applied: Set<string>,
-  authority?: ReturnType<typeof nativeAccountingAuthority>) {
+  authority?: ReturnType<typeof nativeAccountingAuthority>,
+  currentGuard?: ReturnType<typeof nativeAccountingAuthority>) {
   const completed = completedReleasePrefix(files, applied, !!authority);
   if (authority && completed !== protectedCurrentReleaseNames.length) failure('PROTECTED_ACCOUNTING_PARTIAL_EPOCH');
   const owner = Object.freeze({ ...inputOwner }), assertBoundary = protectedBoundary(owner);
@@ -1658,6 +1703,7 @@ async function executeRelease(database: PrismaClient, inputOwner: Owner, files: 
       if (pickupDispatch) await assertPickupDispatchSchema(tx);
     }
     const sequenceProofSha256 = file.name === waybillName ? await sequenceProof(tx, true) : null;
+    if (currentGuard && file.name === '20261108000100_start_new_waybill_numbers_at_one') await verifyWaybillOne(tx);
     const catalogSha256 = logicalCatalogHash(await catalogProjection(tx, currentCatalogScope(files, index)));
     const catalogDatabase = await catalogDatabaseIdentity(tx);
     await assertLease(tx, owner, false); assertBoundary();
@@ -1684,6 +1730,20 @@ async function executeRelease(database: PrismaClient, inputOwner: Owner, files: 
         set_config('search_path','public',true)`;
       const [lock] = await tx.$queryRaw<Array<{ owned: boolean }>>`SELECT pg_try_advisory_xact_lock(741936426::bigint) AS owned`;
       if (!lock?.owned) failure('PROTECTED_CURRENT_RELEASE_ALREADY_RUNNING');
+      if (currentGuard) {
+        await currentGuard(tx, await assertLease(tx, owner, false));
+        await tx.$executeRaw`LOCK TABLE public._prisma_migrations IN SHARE ROW EXCLUSIVE MODE`;
+        const [baseline] = await tx.$queryRaw<{ digest: string; total: bigint; valid: boolean }[]>`
+          SELECT encode(sha256(convert_to(string_agg(migration_name||':'||checksum,chr(10)
+            ORDER BY migration_name COLLATE "C") FILTER (WHERE migration_name COLLATE "C" <= '20261017100000_attendance_review_and_clock'),'UTF8')),'hex') AS digest,
+            count(*) AS total, bool_and(finished_at IS NOT NULL AND rolled_back_at IS NULL) AS valid
+          FROM public._prisma_migrations`;
+        if (!baseline.valid || baseline.total !== BigInt(439 + start) || baseline.digest !== seedDigest) {
+          failure('SYNTHETIC_PREFIX_INVALID');
+        }
+        if (start) await verifyReleasePrefix(tx, files, start, owner);
+        assertBoundary();
+      }
       let sourceDigest: string | undefined;
       let checkpointChecksum: string | undefined;
       if (accounting) {
@@ -1705,6 +1765,10 @@ async function executeRelease(database: PrismaClient, inputOwner: Owner, files: 
         }
       }
       for (let index = start; index < end; index++) await applyFile(tx, index);
+      if (currentGuard) {
+        await currentGuard(tx, await assertLease(tx, owner));
+        assertBoundary();
+      }
       if (accounting) {
         await accountingHistory(tx, true);
         await verifyReleasePrefix(tx, files, end, owner);

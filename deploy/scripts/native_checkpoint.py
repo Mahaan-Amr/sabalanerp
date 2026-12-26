@@ -64,7 +64,7 @@ def _header(data):
     require(len(base64.b64decode(remote['wrappedKey'], validate=True)) >= 256)
 
 
-def _verify(local, remote, coordination, check, *, current=None):
+def _verify(local, remote, coordination, check, *, current=None, synthetic_seed=None):
     side = Path(str(local)+'.json')
     other = Path(str(remote)+'.json')
     files = {path: _snapshot(path) for path in (local, remote, side, other, coordination)}
@@ -92,7 +92,9 @@ def _verify(local, remote, coordination, check, *, current=None):
     require(_canonical(transport) == _canonical(expected))
     if current is not None:
         require(_canonical(metadata) == _canonical(current))
-    _validate(metadata, historical=historical)
+    if synthetic_seed is not None:
+        require(current is not None and not historical and current['syntheticBinding'] == synthetic_seed)
+    _validate(metadata, historical=historical, synthetic_seed=synthetic_seed)
     size = metadata['size']
     fingerprint = metadata['remoteFingerprint']
     require(type(size) is int and size > 0 and fingerprint['size'] == size
@@ -124,7 +126,7 @@ def readback(local, remote, coordination):
     _verify(local, remote, coordination, lambda: None)
 
 
-def _validate(metadata, *, historical=False):
+def _validate(metadata, *, historical=False, synthetic_seed=None):
     operation = metadata['id']
     release = metadata['releaseId']
     local = f'/app/storage/recovery/packages/{operation}.sabrec'
@@ -174,8 +176,20 @@ def _validate(metadata, *, historical=False):
         require(paths.get('inquiry/inquiry.db', 0) > 0)
     roles = {'database/protected-role-acls.json',
              'recovery-coordination/deployment-protected-dormant-acl.json'} & paths.keys()
-    require(len(roles) == 1 and paths[roles.pop()] > 0 and paths.get('database/main.dump', 0) > 0
-            and paths.get('recovery-coordination/deployment-protected-catalog-source.json', 0) > 0)
+    require(len(roles) == 1 and paths[roles.pop()] > 0 and paths.get('database/main.dump', 0) > 0)
+    catalog = 'recovery-coordination/deployment-protected-catalog-source.json'
+    if synthetic_seed is None:
+        require(paths.get(catalog, 0) > 0)
+    else:
+        # No protected SQL has ever run at 439. Require its own encrypted
+        # prefix observation and restored ledger instead of a later receipt.
+        require(not historical and re.fullmatch('[a-f0-9]{64}', synthetic_seed)
+                and metadata['sourceDatabase']['name'] == 'sabalanerp_qa_road_legacy'
+                and metadata['syntheticSeedDigest'] == '6af61eefc035a0e625ddffb53a005ea581082bcf47650582539d55fe974bdd60'
+                and re.fullmatch('[a-f0-9]{64}', metadata['syntheticPrefixSha256'])
+                and metadata['syntheticBinding'] == synthetic_seed and catalog not in paths
+                and paths.get('database/protected-role-acls.json', 0) > 0
+                and paths.get('recovery-coordination/deployment-synthetic-seed.json', 0) > 0)
 
 
 _REMOTE = Path('/mnt/sabalanerp-independent-recovery')

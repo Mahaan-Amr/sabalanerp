@@ -1,13 +1,76 @@
+import { randomUUID } from 'node:crypto';
+
+const phases = ['baseline', 'promotion', 'return'];
+const validBuild = value => typeof value === 'string' && /^erp_[a-z0-9_-]{8,90}$/.test(value);
+const ordered = (...values) => values.every((value, i) =>
+  Number.isSafeInteger(value) && value > 0 && (!i || value > values[i - 1]));
+
+// Check local event chronology only. A matching observer ID correlates
+// snapshots but cannot authenticate their source or the server behind a route.
+export function validateNotificationRecovery(snapshots) {
+  const missing = [];
+  const result = () => ({
+    status: missing.length ? 'incomplete' : 'sequence-observed', missing,
+    serverVerified: false, identityVerified: false, admission: false,
+  });
+  if (!Array.isArray(snapshots) || snapshots.length !== phases.length) {
+    missing.push('three-snapshots');
+    return result();
+  }
+  const first = snapshots[0];
+  for (const [i, name] of phases.entries()) {
+    const current = snapshots[i], previous = snapshots[i - 1];
+    const requireEvidence = (ok, reason) => { if (!ok) missing.push(name + '.' + reason); };
+    if (!current || current.name !== name) {
+      requireEvidence(false, 'phase');
+      continue;
+    }
+    const e = current.events ?? {};
+    requireEvidence(validBuild(current.buildId) && current.buildId === first?.buildId, 'build');
+    requireEvidence(typeof current.observerId === 'string'
+      && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(current.observerId)
+      && current.observerId === first?.observerId, 'observer');
+    requireEvidence(current.invalid === false && current.navigated === true
+      && current.admission === false, 'scope');
+    requireEvidence(current.transport === 'websocket'
+      && ordered(current.start, e.websocket, e.open, e.namespace, current.end), 'handshake');
+    if (i === 0) {
+      requireEvidence(current.previousClose === null && current.previousWebsocket === null, 'initial');
+    } else {
+      requireEvidence(current.previousWebsocket === previous?.events?.websocket
+        && ordered(previous?.end, current.start, current.previousClose, e.websocket), 'disconnect');
+      requireEvidence(current.hintReadsObserved === true
+        && ordered(e.namespace, e.hint, current.end), 'notification');
+    }
+    requireEvidence(current.readsObserved === true, 'reads');
+    const orders = i ? [e.hint] : [];
+    for (const kind of ['badge', 'inbox']) {
+      const read = e[kind], after = e[kind + 'AfterHint'];
+      requireEvidence(ordered(e.namespace, read?.start, read?.finish, current.end), kind);
+      orders.push(read?.start, read?.finish);
+      if (i) {
+        // A single read can satisfy both conditions when the hint arrived first.
+        requireEvidence(ordered(e.hint, after?.start, after?.finish, current.end)
+          && (read?.start === after?.start ? read?.finish === after?.finish
+            : ordered(read?.start, e.hint) && ordered(read?.finish, after?.finish)), kind + 'AfterHint');
+        if (read?.start !== after?.start) orders.push(after?.start, after?.finish);
+      }
+    }
+    requireEvidence(new Set(orders).size === orders.length, 'distinct-events');
+  }
+  return result();
+}
+
 // Passive Playwright Page observer. Never initiate traffic, mutate the page,
 // retain packet bodies in receipts or grant release admission.
 export function observeNotificationRecovery(page, { origin, buildId }) {
   const site = new URL(origin);
   if (site.origin !== origin || !['https:', 'http:'].includes(site.protocol)
-    || typeof buildId !== 'string' || !/^erp_[a-z0-9_-]{8,90}$/.test(buildId)) {
+    || !validBuild(buildId)) {
     throw Error('INVALID_RECOVERY_TARGET');
   }
   const wsOrigin = origin.replace(/^http/, 'ws');
-  const phases = ['baseline', 'promotion', 'return'];
+  const observerId = randomUUID();
   const requests = new WeakMap();
   const cleanup = new Set();
   let index = -1, serial = 0, pending = Promise.resolve(), stopped = false;
@@ -52,7 +115,7 @@ export function observeNotificationRecovery(page, { origin, buildId }) {
       link.sid = sid;
       connection = link;
       phase.transport = link.kind;
-      phase.events = { open: order };
+      phase.events = { websocket: link.websocket ?? null, open: order };
     } else if (connection === link && link.sid) {
       if (data.startsWith('40{')) {
         const { sid } = JSON.parse(data.slice(2));
@@ -73,14 +136,14 @@ export function observeNotificationRecovery(page, { origin, buildId }) {
     // Do not attribute its frames to a fresh WebSocket session.
     if (url.searchParams.has('sid')) return;
     const link = { kind: 'websocket' };
-    enqueue(() => { link.phase = phase; });
+    enqueue(order => { link.phase = phase; link.websocket = order; });
     const offFrame = listen(socket, 'framereceived', ({ payload }) => {
       enqueue(order => packet(link, payload, order));
     });
     const offClose = listen(socket, 'close', () => {
       offFrame();
       offClose();
-      enqueue(order => closed(link, order));
+      enqueue(order => { link.socketClose = order; closed(link, order); });
     });
   });
   listen(page, 'request', request => {
@@ -160,8 +223,9 @@ export function observeNotificationRecovery(page, { origin, buildId }) {
       enqueue(order => {
         const e = phase.events;
         const eligible = navigated && !invalid && connection;
-        result = structuredClone({ buildId, ...phase, end: order, invalid, navigated,
-          previousClose: predecessor?.closed ?? null,
+        result = structuredClone({ buildId, observerId, ...phase, end: order, invalid, navigated,
+          previousWebsocket: predecessor?.websocket ?? null,
+          previousClose: predecessor?.socketClose ?? null,
           readsObserved: Boolean(eligible && e.badge && e.inbox),
           hintReadsObserved: Boolean(eligible && e.badgeAfterHint && e.inboxAfterHint),
           admission: false });

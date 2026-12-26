@@ -77,6 +77,31 @@ No new handshake, an unidentified legacy build, or a polling-to-WebSocket
 upgrade without observed namespace acceptance leaves coverage unverified.
 Never force a disconnect, send a notification or replay a write for evidence.
 
+### Check the three snapshots offline
+
+Import `validateNotificationRecovery` from the same module and call
+`validateNotificationRecovery([baseline, promotion, returned])` on the saved
+snapshots in capture order. Use the same observer throughout. Start each
+transition window **before** the old socket closes and independently correlate
+the new handshake with the actual routing change. A late start loses evidence.
+
+The validator requires one observer ID and browser build, a fresh WebSocket
+creation, Engine.IO open, namespace acceptance and distinct successful badge
+and inbox reads in each window. For promotion and return it also requires
+the previous snapshot's WebSocket to close during the new window before the
+next WebSocket is created. Namespace disconnect packets alone do not count.
+Both reads must also be observed after a received notification in each of
+these two windows. A read begun after the hint can satisfy both requirements.
+Polling remains diagnostic only. Older snapshots lacking connection and
+observer references are incomplete.
+
+`status: "incomplete"` lists gaps in `missing`. Preserve them without filling
+in inferred events. `status: "sequence-observed"` describes local event order
+only. The random observer ID does not authenticate a receipt. Verify the
+server, routing boundary, browser artifact, session identity and natural
+origin of any hint independently. The validator always returns
+`serverVerified: false`, `identityVerified: false` and `admission: false`.
+
 The browser bounds each notification list, metadata and badge GET and both
 session probes on that path to 30 seconds per request. The shared session
 probe also precedes other API operations. A stalled probe fails before the

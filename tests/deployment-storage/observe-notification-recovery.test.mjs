@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import test from 'node:test';
-import { observeNotificationRecovery } from '../../deploy/scripts/observe-notification-recovery.mjs';
+import { observeNotificationRecovery, validateNotificationRecovery } from '../../deploy/scripts/observe-notification-recovery.mjs';
 
 // Synthetic event streams only. No browser, application, credentials or network.
 test('only fresh scoped reads follow namespace admission in each observation window', async () => {
@@ -41,7 +41,8 @@ test('only fresh scoped reads follow namespace admission in each observation win
   inbox()();
   assert.equal((await observer.snapshot()).readsObserved, false);
   badge()();
-  assert.equal((await observer.snapshot()).readsObserved, true);
+  const baseline = await observer.snapshot();
+  assert.equal(baseline.readsObserved, true);
   const late = inbox();
   observer.begin('promotion');
   first.socket.emit('close');
@@ -60,12 +61,53 @@ test('only fresh scoped reads follow namespace admission in each observation win
   assert.equal(receipt.admission, false);
   assert.doesNotMatch(JSON.stringify(receipt), /private/);
   observer.begin('return');
+  second.send('41');
+  assert.equal((await observer.snapshot()).previousClose, null);
   second.socket.emit('close');
   start(base + '&transport=polling', '0{"sid":"private-poll"}')();
   start(base + '&transport=polling&sid=private-poll', '40{"sid":"private-namespace"}')();
   badge()();
   inbox()();
-  assert.equal((await observer.snapshot()).readsObserved, true);
+  const polling = await observer.snapshot();
+  assert.equal(polling.readsObserved, true);
+  assert.equal(validateNotificationRecovery([baseline, receipt, polling]).status, 'incomplete');
+  const third = connect();
+  third.send('42["notification.created",{}]');
+  badge()();
+  inbox()();
+  const snapshots = [baseline, receipt, await observer.snapshot()];
+  assert.deepEqual(validateNotificationRecovery(JSON.parse(JSON.stringify(snapshots))), {
+    status: 'sequence-observed', missing: [], serverVerified: false, identityVerified: false, admission: false,
+  });
+  for (const change of [
+    rows => rows.pop(),
+    rows => rows.reverse(),
+    rows => { rows[0] = null; },
+    rows => { rows[1].buildId = 'erp_different'; },
+    rows => { rows[2].observerId = '9101e837-dd02-4c64-b6d8-b31713057956'; },
+    rows => { rows[0].invalid = true; },
+    rows => { rows[1].transport = 'polling'; },
+    rows => { rows[2].previousWebsocket = rows[0].events.websocket; },
+    rows => { rows[1].previousClose = null; },
+    rows => { rows[1].previousClose = rows[1].events.websocket; },
+    rows => { rows[2].start = rows[1].end; },
+    rows => { delete rows[0].events.namespace; },
+    rows => { rows[1].events.badge.start = rows[1].events.open; },
+    rows => { rows[0].events.inbox.finish = rows[0].end; },
+    rows => { rows[0].events.inbox = rows[0].events.badge; },
+    rows => { delete rows[1].events.hint; },
+    rows => { rows[2].events.hint = '10'; },
+    rows => { rows[1].events.inboxAfterHint = rows[1].events.inbox; },
+    rows => { delete rows[2].events.badgeAfterHint; },
+    rows => { rows[2].admission = true; },
+  ]) {
+    const altered = structuredClone(snapshots);
+    change(altered);
+    const result = validateNotificationRecovery(altered);
+    assert.equal(result.status, 'incomplete', String(change));
+    assert.ok(result.missing.length);
+    assert.equal(result.admission, false);
+  }
   start('/api/notifications?limit=25', { success: true, data: [] }, 'another-session')();
   assert.equal((await observer.snapshot()).readsObserved, false);
   await observer.stop();

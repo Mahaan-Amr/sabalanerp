@@ -75,3 +75,23 @@ test('versioned application routes survive return without rebinding retained bro
     assert.throws(() => apiRoutingSnapshot(published), /BROWSER_ERP_BACKEND_CHANGED/);
   }
 });
+
+test('empty ERP version selectors cannot fall back to the current or legacy build after rollback', () => {
+  const ui = compileBrowserRoutingRegistry(release('erp_blue_v1','erp_green_v2',3));
+  assert.equal(selectBrowserRelease(ui, {application:'erp'}).buildId, 'erp_blue_v1');
+  assert.throws(() => selectBrowserRelease(ui, {application:'erp', deploymentId:''}), /BROWSER_HEADER_ID_INVALID/);
+  assert.throws(() => selectBrowserRelease(ui, {application:'erp', isRsc:true, deploymentId:''}), /BROWSER_HEADER_ID_INVALID/);
+  assert.throws(() => selectBrowserRelease(ui, {application:'erp', assetDeploymentId:''}), /BROWSER_ASSET_ID_INVALID/);
+});
+
+test('rollback publication rejects non-string build selectors before UI and API lookup can coerce them', () => {
+  for (const alter of [
+    p => {p.legacy.erp = ['erp_green_v2'];},
+    p => {p.apiBindings[1].buildId = ['erp_green_v2'];},
+    p => {p.builds[1].id = ['erp_green_v2'];},
+  ]) {
+    const published = release('erp_blue_v1','erp_green_v2',3);
+    alter(published);
+    assert.throws(() => apiRoutingSnapshot(published), /BROWSER_(LEGACY_BUILD|API_BINDING|BUILD)_INVALID/);
+  }
+});

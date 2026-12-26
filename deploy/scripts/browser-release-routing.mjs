@@ -25,7 +25,7 @@ export function compileBrowserRoutingRegistry(input) {
   const builds = new Map();
   const nativeBuilds = new Set();
   for (const build of input.builds) {
-    if (!build || !identity.test(build.id) || builds.has(build.id)
+    if (!build || typeof build.id !== 'string' || !identity.test(build.id) || builds.has(build.id)
       || !applications.includes(build.application) || !image.test(build.image)
       || !digest.test(build.manifestSha256) || !identity.test(build.slotId)
       || !Array.isArray(build.actionIds) || build.actionIds.some(id => !action.test(id))
@@ -52,7 +52,7 @@ export function compileBrowserRoutingRegistry(input) {
     const current = builds.get(input.current?.[application]);
     if (!current || current.application !== application || current.retiredAt !== null) fail('BROWSER_CURRENT_BUILD_INVALID');
     const legacy = input.legacy?.[application];
-    if (legacy !== null && (!identity.test(legacy) || (builds.has(legacy) ? builds.get(legacy).application !== application : !erpOnly))) {
+    if (legacy !== null && (typeof legacy !== 'string' || !identity.test(legacy) || (builds.has(legacy) ? builds.get(legacy).application !== application : !erpOnly))) {
       fail('BROWSER_LEGACY_BUILD_INVALID');
     }
   }
@@ -104,7 +104,8 @@ export function compileBrowserApiBindings(builds,input) {
   for(const binding of input){
     const keys=['buildId','browserManifestSha256','slotId','image','manifestSha256'];
     if(!binding || Array.isArray(binding) || Object.keys(binding).length!==keys.length
-      || keys.some(key=>!Object.hasOwn(binding,key)) || !identity.test(binding.buildId)
+      || keys.some(key=>!Object.hasOwn(binding,key))
+      || typeof binding.buildId !== 'string' || !identity.test(binding.buildId)
       || Object.hasOwn(bindings,binding.buildId) || !identity.test(binding.slotId)
       || !/^backend_[a-z0-9_-]+$/.test(binding.slotId) || !image.test(binding.image)
       || !digest.test(binding.manifestSha256))fail('BROWSER_API_BINDING_INVALID');
@@ -134,6 +135,7 @@ const single = (value, code) => {
   return value;
 };
 const selectedIdentity = (registry, value, code) => {
+  if (registry.erpOnly && value === '') fail(code);
   if (value === undefined || value === null || value === '') return null;
   if (typeof value !== 'string' || !nativeIdentity.test(value)) fail(code);
   if (Object.hasOwn(registry.builds,value)) return value;

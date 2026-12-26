@@ -22,9 +22,17 @@ const accountingMigrations = [
 
 function migrationFiles() {
   const directory = path.resolve(__dirname, '../../../prisma/migrations');
-  return new Map(fs.readdirSync(directory, { withFileTypes: true })
+  const files = new Map(fs.readdirSync(directory, { withFileTypes: true })
     .filter(entry => entry.isDirectory())
-    .map(({ name }) => [name, fs.readFileSync(path.join(directory, name, 'migration.sql'))]));
+    .map(({ name }) => [name, fs.readFileSync(path.join(directory, name, 'migration.sql'))] as const));
+  // These historical planners predate the reader. Pin the entire current
+  // ledger before reconstructing their exact input, including drift checks.
+  const hash = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
+  assert.equal(files.size, 556);
+  assert.equal(hash([...files.keys()].sort().map(name => name + ':' + hash(files.get(name)!)).join('\n')),
+    'd800ed4ee218927668218adc39f6a23d78f73525ccb740c51449023a2b449616');
+  assert.equal(files.delete('20261223080000_attendance_reader_diagnostics'), true);
+  return files;
 }
 
 test('the December 21 accounting delta is byte-pinned for offline planning only', async () => {

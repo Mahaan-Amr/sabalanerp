@@ -1,7 +1,7 @@
 import type { ProtectedCatalogSource } from './protectedCatalogPortability';
 
 // Private control runtime only. This does not opt a serving process into Maintenance.
-const completedEpoch = '20261221160100_project_return_posting_runtime_permission';
+const completedEpoch = '20261223080000_attendance_reader_diagnostics';
 
 export function directMaintenance(target: unknown) {
   const candidate = process.env.SABALAN_DIRECT_TARGET;
@@ -18,7 +18,7 @@ export function directMaintenance(target: unknown) {
 }
 
 export function directCatalogReceipt(source: ProtectedCatalogSource | undefined) {
-  if (!source || source.deploymentId !== process.env.DEPLOYMENT_ID || source.migrationName !== completedEpoch
+  if (!source || source.format !== 'sabalan-protected-catalog-source/v1' || source.deploymentId !== process.env.DEPLOYMENT_ID || source.migrationName !== completedEpoch
     || source.accountingRowsSha256 !== undefined || !/^[a-f0-9]{64}$/.test(source.receiptSha256)
     || source.database.name !== 'sabalanerp' || source.physicalColumns !== null) {
     throw new Error('DIRECT_MAINTENANCE_CATALOG_UNPROVEN');

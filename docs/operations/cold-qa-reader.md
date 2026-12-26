@@ -118,3 +118,79 @@ units, per-user home units, transient overrides, dynamic generators, D-Bus
 activation, restart policies, cron and indirect host launches are unresolved.
 Neither this negative search nor the earlier file matches grant a cold start.
 Retain all incident holds. No admission interface consumes these summaries.
+
+## Instance and activation input review
+
+The graph also maps an observed instance name back to its installed template.
+All 12 specifier tokens were %i in template dependencies. No corresponding
+source template was reached from the static roots, including this extra
+instance-to-template edge. The following counts are tokens, not distinct units.
+
+| Count | Source and direction | Static classification |
+| ---: | --- | --- |
+| 5 | journald service Requires two sockets and names one in Sockets. Both socket templates name the journald service | Fixed journald and varlink families |
+| 1 | fsck BindsTo %i.device | Device unit |
+| 2 | pcrfs and growfs BindsTo %i.mount | Mount units |
+| 1 | serial-getty BindsTo dev-%i.device | Terminal device |
+| 1 | e2scrub OnFailure e2scrub_fail@%i.service | Fixed scrub failure handler |
+| 1 | user Requires user-runtime-dir@%i.service | User runtime setup |
+| 1 | coredump OnSuccess apport-coredump-hook@%i.service | Fixed crash handler |
+
+None expands directly to the two Sabalan service names or a Docker or
+containerd service. This does not exclude subsequent execution by a handler,
+a new login, or a mount or device dependency created at runtime. No instance
+value was taken from the host or substituted into a guest command.
+
+The following generator classification covers the observed effective names.
+The checks inspect static inputs and directory metadata. They never run
+a generator or read network credentials, cloud data or snap state contents.
+
+| Generator family | Observation | Remaining uncertainty |
+| --- | --- | --- |
+| fstab, cryptsetup, integritysetup, veritysetup | No active fstab line and the three table files absent | Kernel parameters and generated mounts |
+| gpt-auto, rc-local, sysv | GPT auto masked, rc.local absent, no related init or runlevel names or link destinations | Wrapper behavior |
+| system-update, hibernate-resume, getty | No system-update marker at either checked path | Actual kernel, resume, console and session inputs |
+| debug and run | Executable | Kernel and credential supplied actions cannot be excluded |
+| netplan | Link basename generate and no entries in /etc/netplan | Other input roots and generated services |
+| cloud-init | No disabled marker, four configuration entries, no current instance path | Datasource and boot hooks unknown |
+| snapd and snapd-env | State file present | Generated snap units and environment unknown |
+| user environment and XDG autostart | Three environment directory entries, three global desktop files without related matches | User settings and session input unknown |
+
+The restricted literal scan found no target names in two regular cron tables,
+six periodic scripts, twelve system and six session D-Bus service files.
+No @reboot line appeared in the two tables. One session D-Bus link points
+outside the simple same-directory check and was not followed. No related
+literal was found in its name or destination. Cron wrappers, per-home D-Bus
+activation, indirect clients and generated files remain unresolved.
+
+cold-qa-integration.ps1 inspects only the two WSL integration fields in
+three fixed local Desktop settings locations. It never requests Docker
+status. Both fields were absent from settings-store.json and neither legacy
+settings.json nor the checked admin-settings.json existed. Earlier registry
+review found a different default distro. Effective integration is UNKNOWN.
+A missing preference cannot establish a disabled policy.
+
+## Independent pre-start requirements
+
+Keep the cold boundary closed. No checks in this reader replace the protected
+review or grant a start. Before reconsidering the boundary, require:
+
+1. Independently authenticated, current evidence for the exact registration,
+   VHDX identity and boot. Establish uninterrupted exclusion of other launchers,
+   writers and old generation access through the proposed start. Resolve the
+   separate NTFS and incident review with its owner. No clean exit is inferred.
+2. An independently verified effective Desktop policy excluding this exact
+   distro, including default-distro behavior and enforced overrides. Require
+   equivalent independent coverage of Windows task wrappers, integrations
+   and other principals. A screen preference alone does not provide a fence.
+3. Prove the delivered kernel arguments, credentials, generator and wrapper
+   inputs, unit search roots, account and session hooks, mounts and restart
+   policies cannot initiate the protected workloads or touch held objects.
+   Where static proof is unavailable require documented, independently
+   verified enforcement already in effect before PID 1 that denies those
+   launches and access, with no external delivery. Require separate review
+   of the enforcement and its coverage. No such mechanism was verified here.
+   A guest observer that runs after init cannot establish this property.
+4. Retain all other admission, evidence freshness, support, capacity and
+   independent authorization requirements. No policy change, guest start
+   or test launch is part of this procedure.

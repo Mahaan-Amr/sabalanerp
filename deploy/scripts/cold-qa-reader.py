@@ -409,6 +409,21 @@ def examine(read):
         names = set()
         masks = set()
         generators = {}
+        expressions = []
+        generatorLinks = {}
+
+        public_templates = {
+            b'systemd-journald@.service', b'systemd-journald@%i.socket', b'systemd-journald-varlink@%i.socket',
+            b'systemd-journald@.socket', b'systemd-journald-varlink@.socket', b'systemd-journald@%i.service',
+            b'systemd-fsck@.service', b'%i.device', b'systemd-pcrfs@.service', b'%i.mount',
+            b'serial-getty@.service', b'dev-%i.device', b'e2scrub@.service', b'e2scrub_fail@%i.service',
+            b'systemd-growfs@.service', b'user@.service', b'user-runtime-dir@%i.service',
+            b'systemd-coredump@.service', b'apport-coredump-hook@%i.service',
+        }
+
+        def public_unit(value):
+            return value.decode() if value in public_templates else 'other'
+
         evidence = []
         unit_suffix = (b'.service', b'.timer', b'.socket', b'.path', b'.target', b'.mount',
                        b'.automount', b'.slice', b'.swap', b'.device', b'.scope')
@@ -455,6 +470,7 @@ def examine(read):
                     for dep in values.split():
                         if b'%' in dep:
                             counts['specifierDeps'] += 1
+                            expressions.append((name, key, dep))
                         edge(name, dep, key.decode())
                 elif key in (b'After', b'Before', b'PartOf') and sensitive.search(values):
                     for dep in values.split():
@@ -486,6 +502,7 @@ def examine(read):
                 target = dest.split(b'/')[-1]
                 if generator:
                     generators.setdefault(name, 'linked')
+                    generatorLinks[name] = target
                     return
                 if dependency:
                     edge(parent, name, 'directory')
@@ -537,7 +554,13 @@ def examine(read):
             reachable.update((b'multi-user.target', b'graphical.target', b'sysinit.target'))
         pending = list(reachable)
         while pending:
-            for dest in edges[pending.pop()] - reachable:
+            source = pending.pop()
+            candidates = edges[source].copy()
+            if b'@' in source and b'@.' not in source and b'.' in source:
+                template = source.split(b'@', 1)[0]+b'@.'+source.rsplit(b'.', 1)[1]
+                if template in names:
+                    candidates.add(template)
+            for dest in candidates - reachable:
                 pending.append(dest)
                 reachable.add(dest)
         inputs = {}
@@ -553,19 +576,125 @@ def examine(read):
                         matches += 1
                 inputs[folder] = matches
         gen = sorted(k+b'='+v.encode() for k, v in generators.items())
-        observed = {name.decode(): generators[name] for name in (
-            b'systemd-sysv-generator', b'systemd-fstab-generator', b'systemd-rc-local-generator',
-            b'systemd-gpt-auto-generator', b'systemd-system-update-generator', b'systemd-getty-generator')
-                    if name in generators}
+
+        known_generators = {
+            b'cloud-init-generator', b'netplan', b'generate', b'snapd-env-generator', b'snapd-generator',
+            b'systemd-cryptsetup-generator', b'systemd-debug-generator', b'systemd-fstab-generator',
+            b'systemd-getty-generator', b'systemd-gpt-auto-generator', b'systemd-hibernate-resume-generator',
+            b'systemd-integritysetup-generator', b'systemd-rc-local-generator', b'systemd-run-generator',
+            b'systemd-system-update-generator', b'systemd-sysv-generator', b'systemd-veritysetup-generator',
+            b'30-systemd-environment-d-generator', b'systemd-xdg-autostart-generator',
+        }
+
+        def standard_gen(name):
+            return name.decode() if name in known_generators else 'other'
+
+        observed = sorted((standard_gen(name), status, standard_gen(generatorLinks.get(name, b'')))
+                          for name, status in generators.items())
+        tokens = [dict(unit=public_unit(name), directive=key.decode(), dependency=public_unit(dep),
+                       escapes=sorted(set(x.decode() for x in re.findall(rb'%[a-zA-Z%]', dep))),
+                       template=b'@.' in name, literalSourceInGraph=name in reachable,
+                       sensitiveLiteral=bool(sensitive.search(name) or sensitive.search(dep)))
+                  for name, key, dep in expressions]
+
         def related(group):
             return sorted(label(x) for x in group if sensitive.search(x))
 
-        return dict(counts=counts, generatorInputs=inputs, generatorKinds=observed,
+        return dict(counts=counts, tokens=tokens, generatorInputs=inputs, generatorKinds=observed,
                     relatedDefinitions=related(names), relatedMasks=related(masks),
                     relatedReachable=related(reachable), relatedEdges=sorted(details),
                     generators=Counter(generators.values()), generatorIndex=sha(b'\0'.join(gen)),
                     generatorRelated=related(generators), index=sha(b'\0'.join(sorted(evidence))))
     out['static'] = {scope: static_units(scope) for scope in ('system', 'user')}
+    def activation_inputs():
+        from collections import Counter
+        pattern = re.compile(rb'sabalan|postgres|dockerd?|containerd|podman|sshfs|/srv/sabalanerp-qa', re.I)
+        report = {}
+
+        def scan(kind, ref, filename=b''):
+            stats = report.setdefault(kind, Counter())
+            raw = ref[0]
+            if u(raw, 0, 2) >> 12 != 8 or size(raw) > 65536:
+                stats['notRead'] += 1
+                return
+            body = content(ref)
+            stats['files'] += 1
+            if pattern.search(filename):
+                stats['named'] += 1
+            for line in body.splitlines():
+                line = line.strip()
+                if not line or line.startswith((b'#', b';')):
+                    continue
+                stats['lines'] += 1
+                if kind == 'cron' and line.lower().startswith(b'@reboot'):
+                    stats['reboot'] += 1
+                if pattern.search(line):
+                    stats['related'] += 1
+                    if kind.startswith('dbus') and line.startswith((b'Exec=', b'SystemdService=')):
+                        stats['activation'] += 1
+
+        def directory(kind, path, suffix=b''):
+            ref = lookup(path)
+            if ref is None:
+                return
+            if u(ref[0], 0, 2) >> 12 != 4:
+                report.setdefault(kind, Counter())['unresolvedDir'] += 1
+                return
+            for name, (ino, typ) in entries(ref).items():
+                if name.startswith(b'.') or not name.endswith(suffix):
+                    continue
+                if typ == 1:
+                    scan(kind, inode(ino), name)
+                elif typ == 7 and kind.startswith('dbus'):
+                    link_ref = inode(ino)
+                    raw = link_ref[0]
+                    require(0 < size(raw) < 4096, 'dbus-link')
+                    target = (next(chunks(link_ref, 1))[:size(raw)]
+                              if u(raw, 32) & 0x80000 else raw[40:40+min(size(raw), 60)])
+                    stats = report.setdefault(kind, Counter())
+                    if target == b'/dev/null':
+                        stats['masked'] += 1
+                    elif target and target.split(b'/')[-1] in entries(ref) and (
+                            b'/' not in target or target.rsplit(b'/', 1)[0] == b'/'+path.encode()):
+                        stats['sameDirAlias'] += 1
+                    elif target.startswith((b'/usr/', b'/etc/', b'../')):
+                        stats['otherLink'] += 1
+                    else:
+                        stats['notRead'] += 1
+                    if pattern.search(name) or pattern.search(target):
+                        stats['relatedLink'] += 1
+                else:
+                    report.setdefault(kind, Counter())['notRead'] += 1
+
+        for path, kind in (('etc/crontab', 'cron'), ('etc/anacrontab', 'cron'),
+                           ('etc/crypttab', 'crypttab'), ('etc/veritytab', 'veritytab'),
+                           ('etc/integritytab', 'integritytab')):
+            ref = lookup(path)
+            if ref:
+                scan(kind, ref)
+            else:
+                report.setdefault(kind, Counter())['absent'] += 1
+        for path in ('etc/cron.d', 'var/spool/cron/crontabs'):
+            directory('cron', path)
+        for period in ('hourly', 'daily', 'weekly', 'monthly'):
+            directory('periodic', 'etc/cron.'+period)
+        for base in ('etc/dbus-1/', 'usr/local/share/dbus-1/', 'usr/share/dbus-1/'):
+            for sub in ('system-services', 'services'):
+                directory('dbus-'+sub, base+sub, b'.service')
+        directory('xdg', 'etc/xdg/autostart', b'.desktop')
+        for path in ('system-update', 'etc/system-update', 'etc/cloud/cloud-init.disabled',
+                     'var/lib/cloud/instance', 'var/lib/snapd/state.json'):
+            report[path] = lookup(path) is not None
+        for path in ('etc/netplan', 'etc/environment.d', 'usr/lib/environment.d', 'etc/cloud/cloud.cfg.d'):
+            ref = lookup(path)
+            if ref and u(ref[0], 0, 2) >> 12 == 4:
+                names = entries(ref)
+                report[path] = dict(count=len(names), named=sum(bool(pattern.search(x)) for x in names))
+            else:
+                report[path] = 'unresolved' if ref else 'absent'
+        return report
+
+    out['activationInputs'] = activation_inputs()
     return out
 
 if __name__ == '__main__':

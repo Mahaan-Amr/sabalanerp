@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {execFileSync} from 'node:child_process';
+import {candidateGit} from './erp-blue-green-candidate.mjs';
 import {createHash} from 'node:crypto';
 import {parseNullableAddition, plan} from './erp-data-qualification.mjs';
 import path from 'node:path';
@@ -11,9 +11,7 @@ const directory = 'backend/prisma/migrations/';
 
 // Hash Git blobs, never a working tree or a caller-provided migration catalog.
 function catalog(repository, commit, migration) {
-  const git = (args, input) => execFileSync('git',['--no-lazy-fetch','--no-replace-objects',...args],{
-    cwd:repository, input, maxBuffer:64*1024*1024, stdio:'pipe',
-  });
+  const git = candidateGit(repository,{binary:true});
   const paths = git(['ls-tree','--full-tree','-rz',commit,'--',directory]).toString().split('\0').filter(Boolean);
   const blobs = paths.filter(path=>!path.endsWith('\t'+directory+'migration_lock.toml')).map(path=>{
     const match = /^100644 blob ([a-f0-9]{40})\tbackend\/prisma\/migrations\/(\d{14}_[a-z0-9_]+)\/migration\.sql$/.exec(path);

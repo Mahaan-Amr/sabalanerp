@@ -22,7 +22,7 @@ const run = (program,args,input) => execFileSync(program,args,{
 const ssh = (command,input) => run('ssh',['-T','-o','BatchMode=yes','-o','StrictHostKeyChecking=yes',
   '-o','ConnectTimeout=15','sabalan-prod',command],input);
 
-function armed(expected,arm) {
+export function armed(expected,arm) {
   const output = ssh('/usr/bin/python3 -IB /etc/sabalan-runtime/same-release-host.py check');
   assert.ok(output.startsWith('ARMED '+arm+' '));
   const pin = JSON.parse(output.slice(('ARMED '+arm+' ').length));
@@ -35,7 +35,7 @@ function armed(expected,arm) {
 
 // Run the same catalog reader the protected controller uses. The installed
 // PostgreSQL observer and the lock helper must match the reviewed local bytes.
-function catalog(live,candidate) {
+export function catalog(live,candidate) {
   const script=name=>fs.readFileSync(path.join(here,name));
   const observer=sha(script('native_postgres.py'));
   const helper=sha(script('native_host_packages.py'));
@@ -166,7 +166,7 @@ async function main() {
     remaining:['private-runtime','checkpoint-and-independent-readback','controlled-return','separate-switch-admission']}));
 }
 
-main().catch(error=>{
+if (process.argv[1] && path.resolve(process.argv[1])===fileURLToPath(import.meta.url)) main().catch(error=>{
   const frame=error.stack?.split('\n').find(line=>line.includes('erp-first-pair.mjs:'));
   console.error('ERP_FIRST_PAIR_INCONCLUSIVE',frame?.match(/mjs:\d+:\d+/)?.[0] ?? 'input');
   process.exitCode=1;

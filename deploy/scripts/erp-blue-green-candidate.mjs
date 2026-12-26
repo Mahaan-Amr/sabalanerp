@@ -5,15 +5,18 @@ import {fileURLToPath} from 'node:url';
 // The native host ships Git 2.43 without --no-lazy-fetch. Never retry
 // a failed object lookup. Restrict this compatibility path to a full clone
 // and deny every transport even if configuration changes during inspection.
-export function candidateGit(repository) {
+export function candidateGit(repository, {binary=false}={}) {
   const options = {
     cwd: repository, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024,
     stdio: ['ignore', 'pipe', 'pipe'],
     env: {...process.env, GIT_ALLOW_PROTOCOL:'', GIT_NO_LAZY_FETCH:'1', GIT_TERMINAL_PROMPT:'0'},
   };
   const run = (...args) => execFileSync('git', args, options);
+  const client = flags => binary
+    ? (args,input) => execFileSync('git',[...flags,...args],{...options,stdio:'pipe',input,encoding:null,maxBuffer:64*1024**2})
+    : (...args) => run(...flags,...args);
   if (!/^git version 2\.43\.\d+$/.test(run('--version').trim())) {
-    return (...args) => run('--no-lazy-fetch', '--no-replace-objects', ...args);
+    return client(['--no-lazy-fetch','--no-replace-objects']);
   }
   const local = (...args) => run('--no-replace-objects', ...args);
   const keys = local('config', '--includes', '--null', '--name-only', '--list').split('\0');
@@ -21,7 +24,7 @@ export function candidateGit(repository) {
       || local('rev-parse', '--is-shallow-repository').trim() !== 'false') {
     throw new Error('ERP_RELEASE_FULL_CLONE_REQUIRED');
   }
-  return local;
+  return client(['--no-replace-objects']);
 }
 
 // This decision routes a candidate to private qualification. Actual installed

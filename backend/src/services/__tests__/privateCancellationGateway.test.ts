@@ -8,17 +8,20 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
-test.before(async t => {
+let cleanup: (() => Promise<void>) | undefined;
+test.after(async () => { await cleanup?.(); });
+
+test.before(async () => {
   const parent = await fs.realpath(os.tmpdir());
   const directory = await fs.mkdtemp(path.join(parent, 'sabalan-private-cancellation-'));
   const previous = process.env.RECOVERY_COORDINATION_DIR;
   process.env.RECOVERY_COORDINATION_DIR = directory;
-  t.after(async () => {
+  cleanup = async () => {
     if (previous === undefined) delete process.env.RECOVERY_COORDINATION_DIR;
     else process.env.RECOVERY_COORDINATION_DIR = previous;
     assert.equal(path.dirname(await fs.realpath(directory)), parent);
     await fs.rm(directory, { recursive: true });
-  });
+  };
   const recovery = await import('../recoveryRuntime');
   assert.equal(recovery.RECOVERY_COORDINATION_DIR, directory);
   recovery.initializeRecoveryRuntime();
@@ -109,6 +112,8 @@ test('pending scan records uncertain private attempts as UNKNOWN and keeps ordin
   const { deliverPendingContractCancellationNotices } = await import('../contractCancellationNotice');
   const { default: smsService } = await import('../smsService');
   const ordinary = t.mock.method(smsService, 'sendContractCancellationMessage', async () => ({ success: true, messageId: 404 }));
+  const recovery = await import('../recoveryRuntime');
+  assert.equal(recovery.getRecoveryRuntimeState().mode, 'NORMAL');
   const pending = pendingNotice();
   const uncertain = t.mock.fn(async () => { throw Error('PRIVATE_RECEIPT_UNPROVEN'); });
   for (let scan = 0; scan < 2; scan++) {

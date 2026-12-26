@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import test from 'node:test';
+import {EventEmitter} from 'node:events';
+import {PassThrough} from 'node:stream';
+import {trackQaProvider} from '../../deploy/scripts/erp-edge-native-business.mjs';
 import {ERP_ROUTING_FORMAT,browserRoutingIdentity} from '../../deploy/scripts/browser-release-routing.mjs';
 import {readErpQaRehearsalAuthority,verifyErpNativeRehearsalEvidence} from '../../deploy/scripts/erp-edge-native-qualification.mjs';
 
@@ -117,6 +120,7 @@ function rehearsal(rotating=false,versioned=false) {
       graph:api(blueBuild,contractURL+'/product-graph',structuredClone(products)),
       notice:api(blueBuild,contractURL+'/cancellation-notice',{...notice,contractId:contract.id,
         attempts:[{...attempt,phoneNumber:attempt.phone}]}),after,provider,
+      providerEnd:{status:'closed',receiptCount:1,stdoutDrained:true,exitCode:0},
       observedAt:'2026-12-14T10:01:05.000Z',completedAt:'2026-12-14T10:01:21.000Z'}},
   };
   return {decision,run,artifact};
@@ -140,6 +144,90 @@ test('lost acknowledgement must reconcile the exact durable publication before r
   const fixture = rehearsal();
   fixture.run.publications.reconciled = fixture.run.publications.before;
   assert.throws(() => enroll(fixture),/ERP_EDGE_QA_LOST_ACK_REPLAY_CHANGED/);
+});
+
+const receipt = rehearsal().run.business.green.provider[0];
+async function providerSession(timeout=1000,first=receipt) {
+  const child = Object.assign(new EventEmitter(),{stdin:new PassThrough(),stdout:new PassThrough()});
+  const session = trackQaProvider(child,timeout);
+  child.stdout.write('123\n{"host":"127.0.0.1","port":9}\n');
+  await session.ready();
+  child.stdout.write(JSON.stringify(first)+'\n');
+  return {child,session};
+}
+
+test('provider finish waits for the matching count, stdout EOF and successful close', async () => {
+  const {child,session} = await providerSession();
+  const result = session.finish();
+  const {finish} = JSON.parse(child.stdin.read().toString());
+  assert.match(finish,/^[a-f0-9-]{36}$/);
+  child.stdout.end(JSON.stringify({closed:finish,receiptCount:1})+'\n');
+  const pending = Symbol();
+  assert.equal(await Promise.race([result,new Promise(resolve=>setImmediate(resolve,pending))]),pending);
+  child.emit('close',0,null);
+  assert.deepEqual(await result,{provider:[receipt],
+    providerEnd:{status:'closed',receiptCount:1,stdoutDrained:true,exitCode:0}});
+});
+
+test('buffered duplicates, incorrect counts and trailing protocol data invalidate delivery', async () => {
+  for (const output of [
+    ack=>JSON.stringify({...receipt,sequence:2})+'\n'+ack,
+    ack=>ack.replace('"receiptCount":1','"receiptCount":2'),
+    ack=>ack.replace('"closed":"','"closed":"old-'),
+    ack=>ack+'{"sequence":2}\n',
+    ack=>ack+'partial',
+    ack=>ack.trimEnd(),
+    ack=>'not JSON\n'+ack,
+  ]) {
+    const {child,session} = await providerSession();
+    assert.equal(session.snapshot().length,1);
+    const result = session.finish();
+    const {finish} = JSON.parse(child.stdin.read().toString());
+    child.stdout.end(output(JSON.stringify({closed:finish,receiptCount:1})+'\n'));
+    child.emit('close',0,null);
+    await assert.rejects(result);
+  }
+});
+
+test('early EOF and a failed observer exit cannot certify a receipt', async () => {
+  const early = await providerSession();
+  early.child.stdout.end();
+  await new Promise(resolve=>early.child.stdout.once('end',resolve));
+  await assert.rejects(early.session.finish(),/PROVIDER_EOF/);
+  for (const [code,signal] of [[1,null],[null,'SIGTERM']]) {
+    const {child,session} = await providerSession();
+    const result = session.finish();
+    const {finish} = JSON.parse(child.stdin.read().toString());
+    child.stdout.end(JSON.stringify({closed:finish,receiptCount:1})+'\n');
+    child.emit('close',code,signal);
+    await assert.rejects(result,/PROVIDER_EXIT/);
+  }
+});
+
+test('missing EOF or process close times out even with a valid final count', async () => {
+  for (const missing of ['EOF','close']) {
+    const {child,session} = await providerSession(25);
+    const result = session.finish();
+    const {finish} = JSON.parse(child.stdin.read().toString());
+    child.stdout.write(JSON.stringify({closed:finish,receiptCount:1})+'\n');
+    if (missing==='EOF') child.emit('close',0,null);
+    else child.stdout.end();
+    await assert.rejects(result,/PROVIDER_TIMEOUT/);
+  }
+});
+
+test('a provider cannot send a malformed receipt as an apparent first delivery', async () => {
+  const {session} = await providerSession(25,{sequence:1,unexpected:true});
+  assert.throws(()=>session.snapshot(),/PROVIDER_RECEIPT_INVALID/);
+});
+
+test('Blue evidence requires a drained observer with one acknowledged receipt and clean exit', () => {
+  for (const change of [null,{receiptCount:2},{exitCode:1},{stdoutDrained:false},{status:'open'}]) {
+    const fixture = rehearsal();
+    const blue = fixture.run.business.blue;
+    blue.providerEnd = change && {...blue.providerEnd,...change};
+    assert.throws(() => enroll(fixture),/ERP_EDGE_QA_PROVIDER_END_UNPROVEN/);
+  }
 });
 
 test('a duplicated provider attempt or changed data after rollback refuses enrollment', () => {

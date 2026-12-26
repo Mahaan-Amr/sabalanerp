@@ -11,10 +11,15 @@ def require(condition):
         raise ValueError("synthetic layer mismatch")
 
 
-def verify(raw, rows):
+def verify(raw, rows, runtime=None):
     directories = {"app", "app/dist", "app/dist/scripts", "app/dist/services"}
     expected = {"app/" + row["file"]: row for row in rows}
-    require(len(expected) == len(rows) == 10 and len(raw) == 320000)
+    if runtime is None:
+        require(len(expected) == len(rows) == 10 and len(raw) == 320000)
+    else:
+        require(len(expected) == len(rows) == 12 and len(raw) == runtime and 320000 < runtime <= 1048576)
+        require("app/dist/scripts/deployment-synthetic-acl.js" in expected)
+        require("app/dist/services/protectedDatabaseRoleRecovery.js" in expected)
     seen = set()
     total = 0
     with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as layer:
@@ -31,10 +36,10 @@ def verify(raw, rows):
             data = layer.extractfile(member).read()
             require(len(data) == member.size and hashlib.sha256(data).hexdigest() == row["sha256"])
             total += member.size
-        require(not expected and total == 308543)
+        require(not expected and total == (308543 if runtime is None else sum(r["bytes"] for r in rows)))
         require(len(raw) - layer.offset >= 1024 and not any(raw[layer.offset:]))
     return {"layerBytes": len(raw), "payloadBytes": total, "files": len(rows)}
 
 
 if __name__ == "__main__":
-    print(json.dumps(verify(sys.stdin.buffer.read(320001), json.loads(sys.argv[1]))))
+    print(json.dumps(verify(sys.stdin.buffer.read(1048577), json.loads(sys.argv[1]), *map(int, sys.argv[2:]))))

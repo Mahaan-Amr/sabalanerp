@@ -41,6 +41,48 @@ If the session is unavailable, record authenticated delivery as unverified.
 Check the worker's ordinary monitoring cycles for recurrence of
 `PERFORMANCE_MAINTENANCE_FAILED` after the combined release.
 
+## Passive browser observation for a separately authorized private run
+
+The [observer](../../deploy/scripts/observe-notification-recovery.mjs) takes a
+Playwright Page in an already authorized context. Use one fresh, blank page
+per identified browser build, without request interception, service workers,
+trace capture or HTTP recording. Supply the actual same-origin ERP origin and
+the compiled build ID from the independently verified artifact. Attach before
+the first navigation to `/dashboard/personal/notifications`. Keep that page
+visible and untouched through both changes. A full navigation after the first,
+changed account or session, or mismatched producer invalidates observation.
+
+| Caller action | Observation boundary |
+| --- | --- |
+| `const watch = observeNotificationRecovery(page, { origin, buildId })` | Starts baseline before navigation |
+| `await watch.snapshot()` | Save the baseline once connected and both reads finish |
+| `watch.begin('promotion')` | Start a new window at the independently observed promotion boundary |
+| `await watch.snapshot()` | Save promotion observations before starting return |
+| `watch.begin('return')` | Start a new window at the independently observed return boundary |
+| `await watch.snapshot()` | Save return observations |
+| `await watch.stop()` | Always detach in the caller's finally block |
+
+Bound the caller's wait and preserve incomplete snapshots. Each window needs
+a fresh Engine.IO open and default namespace acceptance on that connection.
+Event numbers give local order within one observer. Check `previousClose`
+against the prior snapshot and current `open` for direct disconnect evidence.
+A null value leaves disconnect unverified. Compare `namespace` with
+both GET start and finish numbers. `readsObserved` requires successful scoped
+badge and first inbox page responses after acceptance. `hintReadsObserved`
+also requires fresh reads after a natural notification. A periodic read can
+coincide with a hint. These observations cannot establish causation, rendered
+content, delivery completeness, HTTP 101, backend slot, drain or admission.
+Keep separate protected route and artifact receipts for both boundaries.
+No new handshake, an unidentified legacy build, or a polling-to-WebSocket
+upgrade without observed namespace acceptance leaves coverage unverified.
+Never force a disconnect, send a notification or replay a write for evidence.
+
+The browser bounds each notification list, metadata and badge GET and both
+session probes on that path to 30 seconds per request. The shared session
+probe also precedes other API operations. A stalled probe fails before the
+command is sent. Only later read hints can refresh the inbox. A timeout is
+never evidence that work on the server has finished.
+
 ## Historical hold
 
 The 23 December 2026 archive records **256 UNKNOWN** outcomes. Its independent

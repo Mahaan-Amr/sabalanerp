@@ -35,6 +35,19 @@ test('classifies the exact source pair, including removed paths and retired pred
     assert.equal(first.rollback.effects,'retain-current');
     assert.equal(inspectVersionedCandidate(repository,paired,ui,base).route,'protected-maintenance');
     assert.equal(inspectPairedUiCandidate(repository,base,ui).route,'protected-maintenance');
+    // These run on the Next server even when the backend tree stays identical.
+    for (const [file, source] of [
+      ['frontend/src/instrumentation.ts', 'export function register() {}'],
+      ['frontend/src/pages/api.ts', 'export default function handle() {}'],
+      ['frontend/src/lib/actions.ts', '"use server"; export async function save() {}'],
+    ]) {
+      const current = git('rev-parse','HEAD');
+      const changed = await commit(file,source);
+      assert.equal(inspectVersionedCandidate(repository,current,changed,current).route,'protected-maintenance',file);
+      git('rm','--quiet',file);
+      git('commit','--quiet','-m','remove server entry');
+      assert.equal(inspectBlueGreenCandidate(repository,changed,git('rev-parse','HEAD')).route,'protected-maintenance',file);
+    }
     const schema = await commit('backend/prisma/schema.prisma', 'changed\n');
     assert.equal(inspectVersionedCandidate(repository,ui,schema,ui).route,'protected-maintenance');
     assert.equal(inspectVersionedCandidate(repository, ui, schema, base).route, 'protected-maintenance');

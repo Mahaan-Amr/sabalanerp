@@ -29,12 +29,25 @@ export function inspectBlueGreenCandidate(repository, servingCommit, candidateCo
     servingCommit, candidateCommit, '--').split('\0');
   if (entries.pop() !== '' || entries.length % 2 !== 0) throw new Error('ERP_RELEASE_DIFF_INVALID');
   if (!entries.length) return maintenance('same-tree');
+  const sources = [];
   for (let i = 0; i < entries.length; i += 2) {
     const header = /^:(000000|100644) (000000|100644) [0-9a-f]+ [0-9a-f]+ [AMD]$/.exec(entries[i]);
     const file = entries[i+1];
     if (!header || !/^frontend\/(src\/|public\/)/.test(file)) return maintenance('runtime-or-shared-input-changed');
-    if (/^frontend\/src\/(?:app\/api\/|pages\/api\/)|\/(?:route|middleware|proxy)\.[jt]sx?$/.test(file)) {
+    if (/^frontend\/src\/(?:app\/api\/|pages\/api(?:\/|\.)|instrumentation\.)|\/(?:route|middleware|proxy)\.[cm]?[jt]sx?$/.test(file)) {
       return maintenance('server-handler-changed');
+    }
+    if (file.startsWith('frontend/src/') && /\.[cm]?[jt]sx?$/.test(file)) sources.push(':(literal)' + file);
+  }
+  // Inspect both sides, including removed actions. A server directive can
+  // occur inside a component, outside the conventional API directories.
+  for (let start = 0; start < sources.length; start += 64) {
+    try {
+      git('grep', '-q', '-F', '-e', '"use server"', '-e', "'use server'",
+        servingCommit, candidateCommit, '--', ...sources.slice(start, start + 64));
+      return maintenance('server-handler-changed');
+    } catch (error) {
+      if (error.status !== 1) throw error;
     }
   }
   return result('blue-green-qualification', 'frontend-only-source-change');

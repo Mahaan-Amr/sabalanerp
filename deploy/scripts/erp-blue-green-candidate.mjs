@@ -29,22 +29,24 @@ export function inspectBlueGreenCandidate(repository, servingCommit, candidateCo
     servingCommit, candidateCommit, '--').split('\0');
   if (entries.pop() !== '' || entries.length % 2 !== 0) throw new Error('ERP_RELEASE_DIFF_INVALID');
   if (!entries.length) return maintenance('same-tree');
-  const sources = [];
+  let sourceChanged = false;
   for (let i = 0; i < entries.length; i += 2) {
     const header = /^:(000000|100644) (000000|100644) [0-9a-f]+ [0-9a-f]+ [AMD]$/.exec(entries[i]);
     const file = entries[i+1];
     if (!header || !/^frontend\/(src\/|public\/)/.test(file)) return maintenance('runtime-or-shared-input-changed');
-    if (/^frontend\/src\/(?:app\/api\/|pages\/api(?:\/|\.)|instrumentation\.)|\/(?:route|middleware|proxy)\.[cm]?[jt]sx?$/.test(file)) {
+    const metadata = file.startsWith('frontend/src/app/')
+      && /\/(?:sitemap|robots|manifest|(?:icon|apple-icon|opengraph-image|twitter-image)\d*)\.[cm]?[jt]sx?$/.test(file);
+    if (metadata || /^frontend\/src\/(?:app\/api\/|pages\/api(?:\/|\.)|instrumentation\.)|\/(?:route|middleware|proxy)\.[cm]?[jt]sx?$/.test(file)) {
       return maintenance('server-handler-changed');
     }
-    if (file.startsWith('frontend/src/') && /\.[cm]?[jt]sx?$/.test(file)) sources.push(':(literal)' + file);
+    if (file.startsWith('frontend/src/') && /\.[cm]?[jt]sx?$/.test(file)) sourceChanged = true;
   }
-  // Inspect both sides, including removed actions. A server directive can
-  // occur inside a component, outside the conventional API directories.
-  for (let start = 0; start < sources.length; start += 64) {
+  // A changed helper may feed an unchanged server action. Conservatively
+  // scan both source trees for directives without inferring an import graph.
+  if (sourceChanged) {
     try {
       git('grep', '-q', '-F', '-e', '"use server"', '-e', "'use server'",
-        servingCommit, candidateCommit, '--', ...sources.slice(start, start + 64));
+        servingCommit, candidateCommit, '--', ':(literal)frontend/src');
       return maintenance('server-handler-changed');
     } catch (error) {
       if (error.status !== 1) throw error;

@@ -95,3 +95,17 @@ test('rollback publication rejects non-string build selectors before UI and API 
     assert.throws(() => apiRoutingSnapshot(published), /BROWSER_(LEGACY_BUILD|API_BINDING|BUILD)_INVALID/);
   }
 });
+
+test('rollback publication requires string slots, images and digests for every retained target', () => {
+  for (const group of ['builds','apiBindings']) {
+    for (const key of ['slotId','image','manifestSha256']) {
+      const published = release('erp_blue_v1','erp_green_v2',3);
+      const target = published[group][1];
+      target[key] = [target[key]];
+      assert.throws(() => apiRoutingSnapshot(published), /BROWSER_(API_BINDING|BUILD)_INVALID/, group + '.' + key);
+    }
+  }
+  const published = release('erp_blue_v1','erp_green_v2',3);
+  published.builds[1].assets.push({path:'/_next/static/chunk.js', sha256:['a'.repeat(64)], bytes:128});
+  assert.throws(() => apiRoutingSnapshot(published), /BROWSER_BUILD_INVALID/);
+});

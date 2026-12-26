@@ -7,7 +7,7 @@ import path from 'path';
 import { createServer } from 'http';
 import { Server } from 'socket.io';
 import { protect } from './middleware/auth';
-import { erpRecoveryEnvironment, allowErpApiRequest, assertErpApiOwnership, erpSocketAdmission, probeRuntimeReadiness } from './services/erpApiAdmission';
+import { erpRecoveryEnvironment, allowErpApiRequest, assertErpApiOwnership, erpSocketAdmission, registerRuntimeProbes } from './services/erpApiAdmission';
 import { prisma } from './lib/prisma';
 import { RuntimeWorkBoundary } from './services/runtimeWorkBoundary';
 import { assertPrivateRuntimeOwner } from './services/privateRuntimeOwner';
@@ -360,40 +360,10 @@ app.use("/api/security", securityRoutes);
     res.status(204).end();
   });
 
-  // Health check
-  app.get("/api/health", async (req, res) => {
-    try {
-      await prisma.$queryRaw`SELECT 1`;
-      res.json({
-        status: "OK",
-        database: "OK",
-        timestamp: new Date().toISOString(),
-        uptime: process.uptime(),
-      });
-    } catch (error) {
-      res.status(503).json({
-        status: "DEGRADED",
-        database: "DOWN",
-        timestamp: new Date().toISOString(),
-      });
-    }
-  });
-
-  app.get("/api/ready", async (req, res) => {
-    try {
-      const ready = await probeRuntimeReadiness(
-        runtimeRole === 'erp-api' ? apiReady : () => !externalAdmissionClosed && !isShuttingDown(),
-        () => prisma.$queryRaw`SELECT 1`,
-      );
-      if (!ready) {
-        res.status(503).json({ ready: false });
-        return;
-      }
-      res.json({ ready: true, runtimeRole });
-    } catch (error) {
-      res.status(503).json({ ready: false });
-    }
-  });
+  registerRuntimeProbes(app, runtimeRole,
+    runtimeRole === 'erp-api' ? apiReady : () => !externalAdmissionClosed && !isShuttingDown(),
+    () => prisma.$queryRaw`SELECT 1`,
+  );
 
   // Socket.io connections use the same authoritative, revocable session cookie as HTTP.
   io.use(async (socket, next) => {

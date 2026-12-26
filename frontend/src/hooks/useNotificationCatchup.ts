@@ -1,7 +1,7 @@
 'use client';
 import { useCallback, useEffect, useRef } from 'react';
 import type { RealtimeHints } from './useSocket';
-import { NotificationCatchup } from '@/lib/notificationCatchup';
+import { NotificationCatchup, subscribeNotificationHints } from '@/lib/notificationCatchup';
 export { isPrivateClientScopeFailure as isNotificationScopeFailure } from '@/lib/privateClientScope';
 
 export function useNotificationCatchup(socket: RealtimeHints | null, read: () => Promise<void>, enabled = true) {
@@ -30,22 +30,7 @@ export function useNotificationCatchup(socket: RealtimeHints | null, read: () =>
 
   useEffect(() => {
     if (!enabled) return;
-    const visible = () => { if (document.visibilityState === 'visible') refresh(); };
-    socket?.on('connect', refresh);
-    socket?.on('notification.created', refresh);
-    if (socket?.connected) refresh();
-    window.addEventListener('focus', visible);
-    window.addEventListener('notifications:read-state-changed', refresh);
-    document.addEventListener('visibilitychange', visible);
-    const interval = window.setInterval(visible, 30_000);
-    return () => {
-      window.clearInterval(interval);
-      socket?.off('connect', refresh);
-      socket?.off('notification.created', refresh);
-      window.removeEventListener('focus', visible);
-      window.removeEventListener('notifications:read-state-changed', refresh);
-      document.removeEventListener('visibilitychange', visible);
-    };
+    return subscribeNotificationHints(socket, refresh, window, document);
   }, [enabled, refresh, socket]);
 
   return refresh;

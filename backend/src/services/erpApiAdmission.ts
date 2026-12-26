@@ -48,3 +48,32 @@ export function assertErpApiOwnership() {
     throw Error('ERP_API_OWNERSHIP_REQUIRED');
   }
 }
+
+export function registerRuntimeProbes(app: import('express').Application, runtimeRole: string,
+  admit: () => boolean, probe: () => Promise<unknown>) {
+  app.get('/api/health', async (_req, res) => {
+    try {
+      if (!await probeRuntimeReadiness(admit, probe)) {
+        res.status(503).json({ status: 'DEGRADED', reason: 'ADMISSION_CLOSED', timestamp: new Date().toISOString() });
+        return;
+      }
+      res.json({
+        status: 'OK', database: 'OK', timestamp: new Date().toISOString(), uptime: process.uptime(),
+      });
+    } catch {
+      res.status(503).json({ status: 'DEGRADED', database: 'DOWN', timestamp: new Date().toISOString() });
+    }
+  });
+
+  app.get('/api/ready', async (_req, res) => {
+    try {
+      if (!await probeRuntimeReadiness(admit, probe)) {
+        res.status(503).json({ ready: false });
+        return;
+      }
+      res.json({ ready: true, runtimeRole });
+    } catch {
+      res.status(503).json({ ready: false });
+    }
+  });
+}

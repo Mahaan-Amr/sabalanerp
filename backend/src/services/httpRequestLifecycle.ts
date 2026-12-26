@@ -37,9 +37,10 @@ export class HttpRequestLifecycle {
   readonly middleware: RequestHandler = (req, res, next) => {
     this.observedRequest = true;
     const pathname = req.originalUrl.split('?')[0];
-    if (pathname === '/api/health' || pathname === '/api/ready') return next();
+    const probe = (req.method === 'GET' || req.method === 'HEAD')
+      && (pathname === '/api/health' || pathname === '/api/ready');
     const work: RequestWork = { responseDone: false, mutation: !['GET', 'HEAD', 'OPTIONS'].includes(req.method),
-      writeAdmitted: this.canAdmitWrite(), writes: 0, handlers: new Set(), onFinish: new Set() };
+      writeAdmitted: !probe && this.canAdmitWrite(), writes: 0, handlers: new Set(), onFinish: new Set() };
     this.requests.set(req, work);
     this.active.add(work);
     const done = () => { work.responseDone = true; this.releaseIfDone(work); };
@@ -49,7 +50,9 @@ export class HttpRequestLifecycle {
       this.releaseIfDone(work);
     });
     res.once('close', done);
-    if (!this.acquireOwnership) return next();
+    // Probes need no business lease, but their database reads must finish
+    // before retirement, even when the response closes early.
+    if (probe || !this.acquireOwnership) return next();
     const admission = Symbol();
     work.handlers.add(admission);
     // Dispatch belongs to this reservation, even when the client disconnects
@@ -108,8 +111,7 @@ export class HttpRequestLifecycle {
   private invoke(handler: Function, receiver: unknown, parameters: unknown[], req: Request, res: Response, next: NextFunction) {
     const work = this.requests.get(req);
     if (!work) {
-      // Health/readiness probes do not participate in retirement, but their
-      // Express 4 middleware still needs promise rejection forwarding.
+      // Middleware before lifecycle admission also needs rejection forwarding.
       try {
         const result = handler.apply(receiver, [...parameters, next]);
         return result !== null && result !== undefined && typeof result.then === 'function'

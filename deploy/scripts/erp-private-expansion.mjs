@@ -1,43 +1,9 @@
 import assert from 'node:assert/strict';
-import {execFileSync} from 'node:child_process';
 import {createHash, randomUUID} from 'node:crypto';
-import {parseNullableAddition, plan} from './erp-data-qualification.mjs';
+import {reviewMigration, reconcileMigrationLedger} from './erp-migration-review.mjs';
 import {checkpointCanonicalBytes} from './online-checkpoint-finalization.mjs';
 
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
-const directory = 'backend/prisma/migrations/';
-
-// Hash Git blobs, never a working tree or a caller-provided migration catalog.
-function catalog(repository, commit, expansion) {
-  const git = (args, input) => execFileSync('git',['--no-replace-objects',...args],{
-    cwd:repository, input, maxBuffer:64*1024*1024, stdio:'pipe',
-  });
-  const paths = git(['ls-tree','-rz',commit,'--',directory]).toString().split('\0').filter(Boolean);
-  const blobs = paths.filter(path=>!path.endsWith('\t'+directory+'migration_lock.toml')).map(path=>{
-    const match = /^100644 blob ([a-f0-9]{40})\tbackend\/prisma\/migrations\/(\d{14}_[a-z0-9_]+)\/migration\.sql$/.exec(path);
-    assert.ok(match,'ERP_MIGRATION_CATALOG_UNSUPPORTED');
-    return {oid:match[1],name:match[2]};
-  });
-  assert.equal(blobs.at(-1)?.name,expansion.migration,'ERP_MIGRATION_APPEND_REQUIRED');
-  const batch = git(['cat-file','--batch'],blobs.map(row=>row.oid+'\n').join(''));
-  let offset = 0;
-  const checksums = new Map();
-  let sql;
-  for (const {oid,name} of blobs) {
-    const end = batch.indexOf(10,offset);
-    const [id,type,size] = batch.toString('ascii',offset,end).split(' ');
-    assert.ok(end>=offset && id===oid && type==='blob' && /^\d+$/.test(size));
-    const blob = batch.subarray(end+1,end+1+Number(size));
-    offset = end+2+Number(size);
-    assert.equal(batch[offset-1],10);
-    checksums.set(name,sha(blob));
-    if (name===expansion.migration) sql=blob.toString();
-  }
-  assert.equal(offset,batch.length);
-  assert.equal(checksums.get(expansion.migration),expansion.sqlSha256);
-  const [,table,column,type] = parseNullableAddition(sql);
-  return {checksums,table,column,type};
-}
 
 export function assertPrivateCheckpoint(checkpoint,candidateCommit,
   {deploymentId,releaseId,systemIdentifier,checkpointSha256,databaseName,databaseOid}) {
@@ -75,11 +41,11 @@ export function privateOperationTransaction({db,owner,candidateCommit,phase,chec
 export function openPrivateExpansion({repository,servingCommit,candidateCommit,reviewFile,reviewSha256,
   db,owner,controller}) {
   owner=structuredClone(owner);
-  const proposal = plan(repository,servingCommit,candidateCommit,reviewFile,reviewSha256);
-  assert.ok(proposal.route==='private-data-qualification' && proposal.stage==='expand','ERP_EXPANSION_REFUSED');
+  const {proposal,report} = reviewMigration(repository,servingCommit,candidateCommit,reviewFile,reviewSha256);
+  assert.ok(proposal?.route==='private-data-qualification' && proposal.stage==='expand','ERP_EXPANSION_REFUSED');
   const {expansion} = proposal;
   const {migration,sqlSha256} = expansion;
-  const {checksums,table,column,type} = catalog(repository,candidateCommit,expansion);
+  const {table,column,type} = report.addition;
   const {deploymentId,releaseId,systemIdentifier,checkpointSha256} = owner;
   const {databaseName,databaseOid} = owner;
   assert.match(databaseName,/^qa_application_(?:native|restored)_[a-f0-9]{32}$/,'ERP_PRIVATE_DATABASE_REQUIRED');
@@ -90,18 +56,7 @@ export function openPrivateExpansion({repository,servingCommit,candidateCommit,r
   async function inspect(tx) {
     const rows = await tx.$queryRaw`SELECT migration_name, checksum, finished_at IS NOT NULL AS finished,
       rolled_back_at IS NOT NULL AS rolled_back, applied_steps_count, logs FROM public._prisma_migrations`;
-    const seen = new Set();
-    for (const row of rows) {
-      if (row.rolled_back && row.migration_name!==migration) continue;
-      if (row.migration_name===migration) {
-        assert.ok(row.applied_steps_count===1 && row.logs===null,'ERP_MIGRATION_HISTORY_CHANGED');
-      }
-      assert.ok(row.finished && !row.rolled_back && !seen.has(row.migration_name)
-        && checksums.get(row.migration_name)===row.checksum,'ERP_MIGRATION_HISTORY_CHANGED');
-      seen.add(row.migration_name);
-    }
-    const applied = seen.has(migration);
-    assert.equal(seen.size,checksums.size-(applied?0:1),'ERP_MIGRATION_HISTORY_INCOMPLETE');
+    const applied = reconcileMigrationLedger(report,rows)==='expanded';
     const columns = await tx.$queryRaw`SELECT format_type(a.atttypid,a.atttypmod) AS type,
       NOT a.attnotnull AS nullable, NOT a.atthasdef AND a.attgenerated='' AND a.attidentity='' AS plain
       FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid=a.attrelid
@@ -117,6 +72,16 @@ export function openPrivateExpansion({repository,servingCommit,candidateCommit,r
       deploymentId,releaseId,systemIdentifier,checkpointSha256}));
     return privateOperationTransaction({db,owner,candidateCommit,phase,checkpoint},async tx=>{
       await tx.$executeRawUnsafe('LOCK TABLE public._prisma_migrations IN SHARE ROW EXCLUSIVE MODE');
+      // Pin the relation before checking it. A missing column alone cannot
+      // distinguish an ordinary table from a view or inherited relation.
+      await tx.$executeRawUnsafe(`LOCK TABLE ONLY public."${table}" IN SHARE UPDATE EXCLUSIVE MODE`);
+      const target = await tx.$queryRaw`SELECT c.relkind='r' AND c.relpersistence='p'
+        AND NOT c.relrowsecurity AND NOT c.relforcerowsecurity AND NOT c.relhasrules
+        AND NOT EXISTS (SELECT FROM pg_catalog.pg_inherits WHERE inhrelid=c.oid OR inhparent=c.oid)
+        AND NOT EXISTS (SELECT FROM pg_catalog.pg_trigger WHERE tgrelid=c.oid AND NOT tgisinternal)
+        AS eligible FROM pg_catalog.pg_class c
+        WHERE c.relnamespace='public'::regnamespace AND c.relname=${table}`;
+      assert.deepEqual(target,[{eligible:true}],'ERP_EXPANSION_TARGET_UNPROVEN');
       return work(tx,await inspect(tx));
     });
   }

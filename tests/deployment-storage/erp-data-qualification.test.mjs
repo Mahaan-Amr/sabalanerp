@@ -59,6 +59,38 @@ const migration = '20261215000000_expand_orders';
 const sqlFile = 'backend/prisma/migrations/' + migration + '/migration.sql';
 const sql = 'ALTER TABLE "Orders" ADD COLUMN "externalId" TEXT;\n';
 const expanded = model.replace('}', '  externalId String?\n}');
+
+test('migration review binds all producers and both ledger states to the reviewed Git blobs',async t=>{
+  const {reviewMigrationFleet,reconcileMigrationLedger}=await import('../../deploy/scripts/erp-migration-review.mjs');
+  const {repo,commit,servingCommit,plan}=fixture(t);
+  const candidate=commit({[schema]:expanded,[sqlFile]:sql});
+  const fleet={api:servingCommit,worker:servingCommit,retainedApis:[],candidate};
+  const review=[path.join(repo,'review.json'),plan(candidate,{stage:'expand'}).reviewSha256];
+  assert.equal(reviewMigrationFleet(repo,fleet).route,'protected-maintenance');
+  assert.throws(()=>reviewMigrationFleet(repo,fleet,review[0],sha('other')));
+  for (const change of [{worker:candidate},{retainedApis:[candidate]}]) {
+    assert.equal(reviewMigrationFleet(repo,{...fleet,...change},...review).route,'protected-maintenance');
+  }
+  const report=reviewMigrationFleet(repo,fleet,...review);
+  assert.equal(report.route,'private-expansion-only');
+  assert.equal(report.productionAdmission,false);
+  assert.equal(report.onlineMutation,false);
+  const old={migration_name:'20260101000000_orders',finished:true,rolled_back:false,
+    checksum:sha('CREATE TABLE "Orders" (id INTEGER PRIMARY KEY);')};
+  const next={...old,migration_name:migration,checksum:sha(sql),applied_steps_count:1,logs:null};
+  assert.deepEqual(report.before,{count:1,sha256:sha(old.migration_name+':'+old.checksum)});
+  assert.deepEqual(report.after,{count:2,sha256:sha(old.migration_name+':'+old.checksum+'\n'+migration+':'+sha(sql))});
+  assert.equal(reconcileMigrationLedger(report,[old]),'baseline');
+  assert.equal(reconcileMigrationLedger(report,[next,old]),'expanded');
+  for (const bad of [[old,old],[old,{...next,rolled_back:true}],[{...old,checksum:sha('other')}],[next]]) {
+    assert.throws(()=>reconcileMigrationLedger(report,bad),/ERP_MIGRATION_HISTORY/);
+  }
+  const unchanged=reviewMigrationFleet(repo,{...fleet,candidate:commit({[api]:'v3'}),api:candidate,
+    worker:candidate});
+  assert.equal(unchanged.route,'no-migration');
+  assert.deepEqual(unchanged.before,report.after);
+  assert.throws(()=>reconcileMigrationLedger(unchanged,[old]),/ERP_MIGRATION_HISTORY/);
+});
 for (const timestamp of ['20251231000000', '20260101000000']) {
   test('private expansion refuses a migration at or before the latest serving timestamp ' + timestamp, t => {
     const {commit, plan} = fixture(t);
@@ -131,6 +163,7 @@ async function privateFixture(t, database=databaseName, review={}) {
       if (statement.includes('deployment_operations')) return [{checkpointJson:state.checkpoint,
         database:databaseName, oid:'123', system:state.system}];
       if (statement.includes('_prisma_migrations')) return state.ledger;
+      if (statement.includes('pg_inherits')) return [{eligible:state.eligible ?? true}];
       if (statement.includes('pg_attribute')) return state.columns;
       assert.fail(statement);
     },
@@ -233,6 +266,13 @@ test('rejects a different checkpoint even if both controller and database report
   await runner.expand();
   state.checkpoint.captureId='replacement';
   await assert.rejects(runner.expand(),/ERP_PRIVATE_CHECKPOINT_CHANGED/);
+});
+
+test('private migration refuses an unproven physical target before DDL',async t=>{
+  const {runner,state}=await privateFixture(t);
+  state.eligible=false;
+  await assert.rejects(runner.expand(),/ERP_EXPANSION_TARGET_UNPROVEN/);
+  assert.equal(state.ddl,0);
 });
 
 test('missing independent recovery, untracked columns and partial migration history block DDL',async t=>{

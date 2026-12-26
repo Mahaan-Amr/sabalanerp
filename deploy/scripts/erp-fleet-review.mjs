@@ -1,7 +1,6 @@
-import {execFileSync} from 'node:child_process';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {inspectVersionedCandidate, inspectPairedUiCandidate} from './erp-blue-green-candidate.mjs';
+import {candidateGit, inspectVersionedCandidate, inspectPairedUiCandidate} from './erp-blue-green-candidate.mjs';
 import {inspectSchemaCompatibility} from './erp-schema-compatibility.mjs';
 
 // Offline source review only. The caller must inventory all retained API
@@ -27,8 +26,8 @@ export function reviewErpFleet(repository, input) {
   if (split && api !== browser) blockers.push('unproven-browser-api-pair');
   // A prior paired API may run newer code than the worker. Never silently
   // substitute the worker as the rollback API or assume its writes match.
-  const backend = id => execFileSync('git', ['--no-lazy-fetch','--no-replace-objects',
-    'rev-parse','--verify',id+':backend'], {cwd:repository, encoding:'utf8', stdio:'pipe'}).trim();
+  const git = candidateGit(repository);
+  const backend = id => git('rev-parse','--verify',id+':backend').trim();
   const currentTree = backend(api);
   if (split && backend(worker) !== currentTree) blockers.push('worker-compatibility-review');
   if ([...new Set(retainedApis)].some(id => backend(id) !== currentTree)) blockers.push('retained-api-review');

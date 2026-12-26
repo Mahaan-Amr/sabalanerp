@@ -1,4 +1,4 @@
-import {execFileSync} from 'node:child_process';
+import {candidateGit} from './erp-blue-green-candidate.mjs';
 import {matchNullableAddition} from './erp-data-qualification.mjs';
 
 const schema = 'backend/prisma/schema.prisma';
@@ -20,9 +20,7 @@ export function inspectSchemaCompatibility(repository, servingCommit, candidateC
   if (!commits.every(id => typeof id === 'string' && /^[a-f0-9]{40}$/.test(id))) {
     throw Error('ERP_RELEASE_EXACT_COMMITS_REQUIRED');
   }
-  const git = (...args) => execFileSync('git', ['--no-lazy-fetch', '--no-replace-objects', ...args], {
-    cwd:repository, encoding:'utf8', stdio:'pipe', maxBuffer:8 * 1024 ** 2,
-  });
+  const git = candidateGit(repository);
   for (const id of commits) {
     if (git('cat-file', '-t', id).trim() !== 'commit') throw Error('ERP_RELEASE_COMMIT_INVALID');
   }

@@ -5,7 +5,7 @@ import {fileURLToPath} from 'node:url';
 // The native host ships Git 2.43 without --no-lazy-fetch. Never retry
 // a failed object lookup. Restrict this compatibility path to a full clone
 // and deny every transport even if configuration changes during inspection.
-function candidateGit(repository) {
+export function candidateGit(repository) {
   const options = {
     cwd: repository, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024,
     stdio: ['ignore', 'pipe', 'pipe'],

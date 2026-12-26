@@ -1,10 +1,9 @@
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {isDeepStrictEqual} from 'node:util';
-import {inspectBlueGreenCandidate} from './erp-blue-green-candidate.mjs';
+import {candidateGit, inspectBlueGreenCandidate} from './erp-blue-green-candidate.mjs';
 import {BROWSER_SUPPORT_MS} from './browser-release-routing.mjs';
 
 const schema = 'backend/prisma/schema.prisma';
@@ -81,9 +80,7 @@ export function plan(repository, servingCommit, candidateCommit, file, reviewSha
   if (base.route !== 'protected-maintenance' || base.reason !== 'runtime-or-shared-input-changed') {
     return maintenance(base.reason);
   }
-  const git = (...args) => execFileSync('git', ['--no-lazy-fetch', '--no-replace-objects', ...args], {
-    cwd:repository, encoding:'utf8', stdio:'pipe', maxBuffer:8 * 1024 ** 2,
-  });
+  const git = candidateGit(repository);
   const diff = git('diff', '--raw', '-z', '--no-renames', '--no-ext-diff', '--ignore-submodules=none',
     servingCommit, candidateCommit, '--').split('\0');
   if (diff.pop() !== '' || !diff.length || diff.length % 2) throw Error('invalid diff');

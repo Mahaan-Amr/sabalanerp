@@ -23,6 +23,19 @@ export function resolveCancellationRecipient(phones: CurrentMobile[], selected?:
     status: phoneNumber ? 'PENDING' : available.length ? 'NEEDS_SELECTION' : 'NEEDS_PHONE' };
 }
 
-export const cancellationNoticeRetryStatuses = ['PENDING', 'RETRY', 'NEEDS_PHONE', 'NEEDS_SELECTION', 'FAILED', 'UNKNOWN'];
+const pendingStatuses = ['PENDING', 'RETRY', 'NEEDS_PHONE', 'NEEDS_SELECTION'];
+export const cancellationNoticeRetryStatuses = [...pendingStatuses, 'FAILED'];
+
+// Older versions could requeue UNKNOWN. Check the entire ledger even when
+// the notice itself now looks ready. Only a completed rejection or a known
+// pre-submission suppression permits another attempt.
+export function cancellationNoticeEligibility(action: 'manual' | 'worker' | 'suppress') {
+  return {
+    status: { in: action === 'worker' ? pendingStatuses : cancellationNoticeRetryStatuses },
+    attempts: { every: {
+      status: { in: ['FAILED', 'SUPPRESSED'] }, providerMessageId: null, completedAt: { not: null },
+    } },
+  };
+}
 
 export { smsSubmissionIsUnknown as cancellationSubmissionIsUnknown } from './smsSubmission';

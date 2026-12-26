@@ -7,7 +7,7 @@ import { reactivateOrdinaryContract } from '../ordinaryContractReactivation';
 import { expireOrdinaryContracts } from '../ordinaryContractLifecycle';
 import smsService from '../smsService';
 import { deliverContractCancellationNotice, deliverPendingContractCancellationNotices,
-  retryContractCancellationNotice } from '../contractCancellationNotice';
+  readContractCancellationNotice, retryContractCancellationNotice, suppressContractCancellationNotices } from '../contractCancellationNotice';
 
 test('cancellation intents commit atomically, retain current recipients, serialize delivery and honor activation periods', async () => {
   const target = new URL(process.env.DATABASE_URL || '');
@@ -142,6 +142,19 @@ test('cancellation intents commit atomically, retain current recipients, seriali
     await Promise.all([deliverContractCancellationNotice(prisma, uncertainNotice.id, gateway),
       deliverContractCancellationNotice(prisma, uncertainNotice.id, gateway)]);
     assert.equal(sent.length, submissions, 'An uncertain submission is never automatically retried');
+    const assertHeld = async () => {
+      const view = await readContractCancellationNotice(prisma, uncertain.id);
+      assert.equal(view?.canRetry, false);
+      await assert.rejects(prisma.$transaction(tx => retryContractCancellationNotice(tx, {
+        contractId: uncertain.id, actorId: source.createdBy, phoneNumber: '09120000004',
+      })), /قابل ارسال مجدد نیست/);
+    };
+    await assertHeld();
+    // An older manual action could reset the notice while retaining an UNKNOWN attempt.
+    await prisma.contractCancellationNotice.update({ where: { id: uncertainNotice.id }, data: { status: 'PENDING' } });
+    await assertHeld();
+    await deliverContractCancellationNotice(prisma, uncertainNotice.id, gateway);
+    assert.equal(sent.length, submissions);
     await prisma.contractCancellationNotice.update({ where: { id: uncertainNotice.id }, data: {
       status: 'SENDING', lastAttemptAt: new Date(Date.now() - 6 * 60_000) } });
     await prisma.contractCancellationNoticeAttempt.updateMany({ where: { noticeId: uncertainNotice.id },
@@ -161,6 +174,12 @@ test('cancellation intents commit atomically, retain current recipients, seriali
     assert.equal(sent.length, submissions, 'Crash recovery must not resubmit an interrupted provider request');
     assert.equal((await prisma.contractCancellationNotice.findUniqueOrThrow({ where: { id: uncertainNotice.id } })).status, 'UNKNOWN');
     assert.equal((await prisma.contractCancellationNoticeAttempt.findFirstOrThrow({ where: { noticeId: uncertainNotice.id } })).status, 'UNKNOWN');
+    const evidence = () => prisma.contractCancellationNotice.findUniqueOrThrow({
+      where: { id: uncertainNotice.id }, include: { attempts: true },
+    });
+    const before = await evidence();
+    await prisma.$transaction(tx => suppressContractCancellationNotices(tx, uncertain.id));
+    assert.deepEqual(await evidence(), before);
   } finally {
     const notices = await prisma.contractCancellationNotice.findMany({ where: { contractId: { in: contractIds } }, select: { id: true } });
     await prisma.contractCancellationNoticeAttempt.deleteMany({ where: { noticeId: { in: notices.map(notice => notice.id) } } });

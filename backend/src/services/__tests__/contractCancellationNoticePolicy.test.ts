@@ -1,6 +1,21 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { cancellationSubmissionIsUnknown, normalizeCancellationMobile, resolveCancellationRecipient } from '../contractCancellationNoticePolicy';
+import { cancellationNoticeEligibility, cancellationSubmissionIsUnknown, normalizeCancellationMobile, resolveCancellationRecipient } from '../contractCancellationNoticePolicy';
+
+test('cancellation retry, scanning and suppression all protect uncertain attempts, including legacy requeues', () => {
+  for (const action of ['manual', 'worker', 'suppress'] as const) {
+    const filter = cancellationNoticeEligibility(action);
+    for (const blocked of ['UNKNOWN', 'SENDING', 'SENT', 'SUPPRESSED']) {
+      assert.equal(filter.status.in.includes(blocked), false, action + ' ' + blocked);
+    }
+    assert.ok(filter.status.in.includes('PENDING'));
+    assert.ok(filter.status.in.includes('RETRY'));
+    assert.equal(filter.status.in.includes('FAILED'), action !== 'worker');
+    assert.deepEqual(filter.attempts.every, {
+      status: { in: ['FAILED', 'SUPPRESSED'] }, providerMessageId: null, completedAt: { not: null },
+    });
+  }
+});
 
 const mobile = (number: string, isPrimary = false, isActive = true) => ({ number, isPrimary, isActive, type: 'mobile' });
 test('primary and sole active mobile win over historical, inactive and landline records', () => {

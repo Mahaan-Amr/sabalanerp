@@ -13,16 +13,16 @@ const required = (key: string) => {
 };
 
 async function main() {
-  const day = process.argv.length === 3 && process.argv[2] === '--apply-native-attendance-day';
+  const paper = process.argv.length === 3 && process.argv[2] === '--apply-native-paper-receipt';
   const reader = process.argv.length === 3 && process.argv[2] === '--apply-native-reader';
   const nativeAccounting = process.argv.length === 3 && process.argv[2] === '--apply-native-accounting';
   const verifyCurrent = process.argv.length === 3 && process.argv[2] === '--verify-current';
   const verifyPlan = process.argv.length === 3 && process.argv[2] === '--verify-plan';
   const inspectAccounting = process.argv.length === 3 && process.argv[2] === '--inspect-accounting-source';
-  if (!day && !reader && !nativeAccounting && !inspectAccounting && !verifyCurrent && !verifyPlan && process.argv.length !== 2) fail('PROTECTED_MIGRATION_ARGUMENTS_UNSUPPORTED');
+  if (!paper && !reader && !nativeAccounting && !inspectAccounting && !verifyCurrent && !verifyPlan && process.argv.length !== 2) fail('PROTECTED_MIGRATION_ARGUMENTS_UNSUPPORTED');
   const direct = directMaintenance(process.env.DEPLOYMENT_TARGET_COMMIT);
   // No generic DDL command is admitted for a direct release.
-  if (reader || (day && !direct) || (direct && !day && !verifyPlan && !verifyCurrent)) fail('DIRECT_DDL_FORBIDDEN');
+  if (reader || (paper && !direct) || (direct && !paper && !verifyPlan && !verifyCurrent)) fail('DIRECT_DDL_FORBIDDEN');
   const owner = verifyCurrent || verifyPlan || inspectAccounting ? null : {
     deploymentId: required('DEPLOYMENT_ID'), releaseId: required('DEPLOYMENT_RELEASE_ID'), leaseToken: required('DEPLOYMENT_LEASE_TOKEN'),
   };
@@ -50,12 +50,12 @@ async function main() {
   }
   if (direct || applied.has('20261223080000_attendance_reader_diagnostics')) {
     const bridge = migrations ?? await import('../services/protectedBridgeMigrations');
-    if (day && direct && owner) {
-      await bridge.applyDayCompletion(prisma, owner, files, applied);
+    if (paper && direct && owner) {
+      await bridge.applyPaperReceipt(prisma, owner, files, applied);
       console.log(JSON.stringify({ protectedMigrationsCompleted: true, pendingCount: 0 }));
       return;
     }
-    const pending = await bridge.verifyDayCompletion(prisma, files, applied);
+    const pending = await bridge.verifyPaperReceipt(prisma, files, applied);
     if (pending.length && !verifyPlan) fail('DIRECT_CATALOG_CHANGED');
     if (nativeAccounting) fail('DIRECT_DDL_FORBIDDEN');
     console.log(JSON.stringify(verifyPlan ? { protectedMigrationPlanVerified: true, pending }

@@ -1,7 +1,7 @@
 import type { ProtectedCatalogSource } from './protectedCatalogPortability';
 
 // Private control runtime only. This does not opt a serving process into Maintenance.
-const completedEpoch = '20261223080000_attendance_reader_diagnostics';
+const completedEpoch = '20261227090000_attendance_day_completion';
 
 export function directMaintenance(target: unknown) {
   const candidate = process.env.SABALAN_DIRECT_TARGET;

@@ -9,7 +9,7 @@ type Owner = { deploymentId: string; releaseId: string; leaseToken: string };
 
 // Mounted by the host for the single migration command, outside writable
 // recovery state. A flag, a SQL plan, or a stale grant cannot authorize DDL.
-export function nativeAccountingAuthority(owner: Owner, releaseSet: string, reader: boolean | 'day' = false) {
+export function nativeAccountingAuthority(owner: Owner, releaseSet: string, reader: boolean | 'day' | 'paper' = false) {
   const env = process.env;
   if (process.platform !== 'linux' || env.BACKEND_RUNTIME_ROLE !== 'control'
     || env.NODE_ENV !== 'production' || env.SABALAN_DATABASE_TRANSPORT !== 'native-postgres-v1'
@@ -35,7 +35,9 @@ export function nativeAccountingAuthority(owner: Owner, releaseSet: string, read
     } finally { fs.closeSync(fd); }
   };
   const grant = read();
-  if (grant.format !== (reader === 'day' ? 'sabalan-native-attendance-day-grant/v1' : reader ? 'sabalan-native-reader-grant/v1' : 'sabalan-native-accounting-grant/v1')
+  const format = reader === 'paper' ? 'sabalan-native-paper-receipt-grant/v1'
+    : reader === 'day' ? 'sabalan-native-attendance-day-grant/v1' : reader ? 'sabalan-native-reader-grant/v1' : 'sabalan-native-accounting-grant/v1';
+  if (grant.format !== format
     || (reader && grant.target !== env.SABALAN_DIRECT_TARGET) || grant.operation !== owner.deploymentId
     || grant.tokenSha256 !== sha(owner.leaseToken) || grant.releaseSet !== releaseSet
     || !/^[0-9a-f]{40}$/.test(grant.target) || grant.target !== env.DEPLOYMENT_TARGET_COMMIT

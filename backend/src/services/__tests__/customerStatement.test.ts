@@ -29,12 +29,53 @@ test('print and workbook identify customer, contract, linked receipt and cheque 
   const html = statementHtml(report);
   for (const text of ['&lt;نام&gt;', 'C-8', 'R-9', 'CH-7', 'مانده پایان دوره', 'بستانکار']) assert.ok(html.includes(text));
   assert.ok(html.includes('رسید <bdi dir="auto">R-9</bdi>'));
-  assert.ok(html.includes('<td class="amount" dir="ltr">' + (-2n).toLocaleString('fa-IR') + '</td>'));
+  assert.ok(html.includes('<td class="amount" dir="ltr">' + '۰٫۲' + '</td>'));
   const book = XLSX.read(statementWorkbook(report));
   const rows = XLSX.utils.sheet_to_json<Record<string, string>>(book.Sheets[book.SheetNames[0]]);
-  assert.deepEqual(rows.map(row => row['مانده']), ['-2', '-1']);
+  assert.deepEqual(rows.map(row => row['مانده']), ['۰٫۲', '۰٫۱']);
   assert.equal(rows[0]['پروژه'], "'=ABC");
   assert.equal(rows[0]['رسید'], 'R-9');
   assert.equal(rows[0]['چک'], 'CH-7');
-  assert.equal(XLSX.utils.sheet_to_json<Record<string, string>>(book.Sheets[book.SheetNames[1]])[0]['مانده پایان دوره'], '-1');
+  assert.equal(XLSX.utils.sheet_to_json<Record<string, string>>(book.Sheets[book.SheetNames[1]])[0]['مانده پایان دوره'], '۰٫۱');
+});
+
+test('allocation and its reversal leave no statement rows or gross sums', () => {
+  const report = customerStatement('مشتری', [
+    { ...movements[1], debit:'90', credit:'90' },
+    { ...movements[1], id:'reverse', debit:'90', credit:'90' },
+    movements[2],
+  ], range);
+  assert.deepEqual(report.rows.map(row => row.id), ['2']);
+  assert.deepEqual([report.debit, report.credit, report.closing], ['1','0','1']);
+});
+
+test('filter and export the same unpaid invoice without rewriting historical balances', () => {
+  const sale = {...movements[2], kind:'SALE', contract:'A-40', dispatchNumber:'123', unpaidRials:'1'};
+  const data = [...movements.slice(0,2), sale, {...sale,id:'returned',kind:'RETURN',debit:'0',credit:'3',unpaidRials:null}];
+  const report = customerStatement('مشتری', data, {...range,kind:'UNPAID', search:'۱۲۳'});
+  assert.deepEqual(report.rows.map(row => row.balance), ['-1']);
+  assert.deepEqual([report.debit,report.credit,report.closing],['1','0','-4']);
+  assert.deepEqual(customerStatement('',data,{...range,kind:'RETURN',search:'a-۴۰'}).rows.map(row=>row.id), ['returned']);
+  const book = XLSX.read(statementWorkbook(report));
+  const rows = XLSX.utils.sheet_to_json<Record<string,string>>(book.Sheets[book.SheetNames[0]]);
+  assert.deepEqual(rows.map(row=>row['فاکتور خروج']),['123']);
+  assert.equal(rows[0]['تسویه‌نشده'],'۰٫۱');
+  assert.ok(statementHtml(report).includes('۰٫۱'));
+});
+
+import { statementInvoiceLinks } from '../customerStatement';
+
+test('sales, posted credits and their corrections retain the original dispatch link', () => {
+  const links = statementInvoiceLinks([
+    {id:'sale',referenceInvoiceId:null,dispatchInvoice:{number:88n},number:'S1'},
+    {id:'credit',referenceInvoiceId:'sale',dispatchInvoice:null,number:'R2'},
+  ], [
+    {id:'a',invoiceId:'sale',sourceKind:'SALE'},
+    {id:'b',invoiceId:'credit',sourceKind:'SALE'},
+    {id:'c',invoiceId:null,sourceKind:'PROJECT_RETURN_REVERSAL'},
+    {id:'d',invoiceId:null,sourceKind:'DISPATCH_CORRECTION',correctionInvoiceId:'sale'},
+  ], [{creditItemId:'b',lines:[{openItemId:'c'}]}]);
+  assert.deepEqual([...links.values()].map(link=>[link.kind,link.invoiceId,link.dispatchNumber]),[
+    ['SALE','sale','88'],['RETURN','sale','88'],['CORRECTION','sale','88'],['CORRECTION','sale','88'],
+  ]);
 });

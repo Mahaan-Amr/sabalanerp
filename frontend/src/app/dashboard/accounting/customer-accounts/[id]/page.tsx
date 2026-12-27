@@ -345,17 +345,28 @@ type Statement = {
   snapshot?: { at:string; ledgerClosing:string|null; measures:CustomerAccount["measures"] };
   opening: string; closing: string; debit: string; credit: string;
   rows: Array<CustomerAccount['movements'][number] & {
+    invoiceId:string|null; dispatchNumber:string; unpaidRials:string|null; kind:string;
     receiptVoucherId: string | null; receipt: string; cheque: string; contract: string; project: string; voucher: string;
   }>;
 };
 
-function StatementPanel({ profileId, canExport, exporting, download, evidenceLoading, openEvidence }: {
+function statementBalance(value:string) {
+  const sign = BigInt(value);
+  return <ErpBadge tone={sign > BigInt(0) ? 'danger' : sign < BigInt(0) ? 'success' : 'neutral'}>
+    {accountMoney(value.replace(/^-/, ''))} · {accountBalanceLabel(value)}
+  </ErpBadge>;
+}
+
+function StatementPanel({ renderSale, profileId, canExport, exporting, download, evidenceLoading, openEvidence }: {
+  renderSale: (row: Statement['rows'][number]) => ReactNode;
   profileId: string; canExport: boolean; exporting: boolean; evidenceLoading: boolean;
   download: (format: 'pdf' | 'xlsx', range: StatementRange) => void; openEvidence: (id: string) => void;
 }) {
   const [from, setFrom] = useState('');
   const [through, setThrough] = useState('');
   const [basis, setBasis] = useState('');
+  const [kind, setKind] = useState('');
+  const [search, setSearch] = useState('');
   const [report, setReport] = useState<{ data: Statement; range: StatementRange }>();
   const [failure, setFailure] = useState('');
   const [retry, setRetry] = useState(0);
@@ -368,19 +379,34 @@ function StatementPanel({ profileId, canExport, exporting, download, evidenceLoa
     if (invalid) return;
     const now = new Date().toISOString();
     const cutoff = basis && basis + "T23:59:59.999Z";
-    const range = { asOf: cutoff && cutoff < now ? cutoff : now, from: from ? from + 'T00:00:00.000Z' : undefined,
+    const range = { kind, search:search.trim(), asOf: cutoff && cutoff < now ? cutoff : now, from: from ? from + 'T00:00:00.000Z' : undefined,
       through: through ? through + 'T23:59:59.999Z' : undefined };
-    accountingAPI.getCustomerStatement(profileId, range).then(response => {
+    const timer = setTimeout(() => accountingAPI.getCustomerStatement(profileId, range).then(response => {
       if (active) setReport({ data: response.data.data, range });
     }).catch(reason => {
       if (active) setFailure(accountingFailureMessage(reason, 'صورتحساب بارگیری نشد.'));
-    });
-    return () => { active = false; };
-  }, [profileId, from, through, basis, invalid, retry]);
+    }), search ? 250 : 0);
+    return () => { active = false; clearTimeout(timer); };
+  }, [profileId, from, through, basis, invalid, retry, kind, search]);
 
-  return <ErpSection title="ریزگردش قطعی" description="تخصیص وجه خالص مانده را تغییر نمی‌دهد.">
+  return <ErpSection title="ریزگردش قطعی" description={kind || search.trim() ? "جمع‌ها برای ردیف‌های انتخاب‌شده و مانده‌ها برای کل حساب هستند." : undefined}>
     <div className="space-y-4">
       <div className="grid gap-3 sm:grid-cols-2">
+        <ErpField label="نوع گردش">
+          <ErpSelect value={kind} onChange={event => setKind(event.target.value)}>
+            <option value="">همه</option>
+            <option value="SALE">فروش</option>
+            <option value="RECEIPT">دریافت</option>
+            <option value="RETURN">برگشت فروش</option>
+            <option value="REFUND">استرداد</option>
+            <option value="CORRECTION">اصلاح</option>
+            <option value="TRANSFER">انتقال اعتبار</option>
+            <option value="UNPAID">تسویه‌نشده</option>
+          </ErpSelect>
+        </ErpField>
+        <ErpField label="جستجوی قرارداد یا فاکتور">
+          <ErpInput type="search" value={search} onChange={event => setSearch(event.target.value)} />
+        </ErpField>
         <ErpPersianDateField persianDigits label="تاریخ گزارش و شاخص‌ها" valueFormat="iso-date" value={basis} onChange={setBasis} disableFutureDates />
         <ErpPersianDateField persianDigits label="از تاریخ" valueFormat="iso-date" value={from} onChange={setFrom} disableFutureDates
           aria-invalid={invalid} aria-describedby={invalid ? rangeErrorId : undefined} />
@@ -399,30 +425,46 @@ function StatementPanel({ profileId, canExport, exporting, download, evidenceLoa
         : !report ? <ErpInlineState kind="empty" title="در حال بارگیری صورتحساب…" />
         : <>
           <ErpSummaryGrid columns={4} items={[
-            { label: 'مانده اول دوره · ' + accountBalanceLabel(report.data.opening), value: accountMoney(report.data.opening) },
+            { label: 'مانده اول دوره', value: statementBalance(report.data.opening) },
             { label: 'جمع بدهکار', value: accountMoney(report.data.debit) },
             { label: 'جمع بستانکار', value: accountMoney(report.data.credit) },
-            { label: 'مانده پایان دوره · ' + accountBalanceLabel(report.data.closing), value: accountMoney(report.data.closing) },
+            { label: 'مانده پایان دوره', value: statementBalance(report.data.closing) },
           ]} />
           {report.data.snapshot && <>
-            <p className="text-sm">مانده دفتر پایان دوره · {accountMoney(report.data.snapshot.ledgerClosing)} · {report.data.snapshot.ledgerClosing===report.data.closing?'منطبق با صورتحساب':'نیازمند بررسی'}</p>
+            <p className="text-sm">مانده دفتر پایان دوره · {report.data.snapshot.ledgerClosing === null ? 'نامشخص' : statementBalance(report.data.snapshot.ledgerClosing)} · {report.data.snapshot.ledgerClosing===report.data.closing?'منطبق با صورتحساب':'نیازمند بررسی'}</p>
             <ErpDisclosure title={'شاخص‌های حساب در '+dateFa(report.data.snapshot.at)}>
               <AccountMeasures measures={report.data.snapshot.measures} openEvidence={openEvidence} evidenceLoading={evidenceLoading} />
             </ErpDisclosure>
           </>}
-          <AccountCards items={report.data.rows} empty="در این دوره گردش مالی قطعی وجود ندارد" render={row =>
-            <ErpCard key={row.id} className="space-y-3 p-4">
-              <div className="flex flex-wrap justify-between gap-3"><strong>{row.label}</strong><span>{dateFa(row.at.slice(0, 10))}</span></div>
-              <p className="break-words text-sm sds-text-secondary">{[row.project && 'پروژه ' + row.project, row.contract && 'قرارداد ' + row.contract,
-                row.receipt && 'رسید ' + row.receipt, row.cheque && 'چک ' + row.cheque, row.voucher && row.voucher !== row.receipt && 'سند ' + row.voucher].filter(Boolean).join(' · ')}</p>
-              <ErpSummaryGrid columns={3} items={[{ label: 'بدهکار', value: accountMoney(row.debit) }, { label: 'بستانکار', value: accountMoney(row.credit) },
-                { label: 'مانده · ' + accountBalanceLabel(row.balance), value: accountMoney(row.balance) }]} />
-              <div className="flex flex-wrap gap-2">
-                {row.voucherId && <ErpButton label="مشاهده سند و مستندات" onClick={() => openEvidence(row.voucherId!)} disabled={evidenceLoading} tone="neutral" />}
-                {row.receiptVoucherId && row.receiptVoucherId !== row.voucherId && <ErpButton label="سند دریافت مرتبط" onClick={() => openEvidence(row.receiptVoucherId!)} disabled={evidenceLoading} tone="neutral" />}
-                {row.contractId && <ErpButton label="رسیدگی مالی قرارداد" href={'/dashboard/accounting/contracts/' + row.contractId} tone="neutral" />}
-              </div>
-            </ErpCard>} />
+          {!report.data.rows.length ? <ErpEmptyState title="گردشی با این شرایط پیدا نشد" /> :
+            <div className="max-w-full overflow-x-auto" role="region" aria-label="جدول ریزگردش" tabIndex={0}>
+              <table className="w-full text-right text-sm">
+                <thead><tr>{['تاریخ','شرح و مستندات','بدهکار','بستانکار','مانده حساب','تسویه‌نشده'].map(title =>
+                  <th scope="col" key={title} className="whitespace-nowrap p-3">{title}</th>)}</tr></thead>
+                <tbody>{report.data.rows.map(row => <tr key={row.id} className="border-t align-top">
+                  <td className="whitespace-nowrap p-3">{dateFa(row.at.slice(0,10))}</td>
+                  <td className="min-w-64 space-y-2 p-3">
+                    <strong>{row.label}</strong>
+                    <p className="break-words sds-text-secondary">{[
+                      row.dispatchNumber && 'فاکتور خروج ' + row.dispatchNumber,
+                      row.project && 'پروژه ' + row.project, row.contract && 'قرارداد ' + row.contract,
+                      row.receipt && 'رسید ' + row.receipt, row.cheque && 'چک ' + row.cheque,
+                      row.voucher && row.voucher !== row.receipt && 'سند ' + row.voucher,
+                    ].filter(Boolean).join(' · ')}</p>
+                    <div className="flex flex-wrap gap-2">
+                      {row.voucherId && <ErpButton label="مشاهده سند و مستندات" onClick={() => openEvidence(row.voucherId!)} disabled={evidenceLoading} tone="neutral" />}
+                      {row.receiptVoucherId && row.receiptVoucherId !== row.voucherId && <ErpButton label="سند دریافت مرتبط" onClick={() => openEvidence(row.receiptVoucherId!)} disabled={evidenceLoading} tone="neutral" />}
+                      {row.contractId && <ErpButton label="رسیدگی مالی قرارداد" href={'/dashboard/accounting/contracts/' + row.contractId} tone="neutral" />}
+                    </div>
+                    {row.invoiceId && renderSale(row)}
+                  </td>
+                  <td className="whitespace-nowrap p-3">{accountMoney(row.debit)}</td>
+                  <td className="whitespace-nowrap p-3">{accountMoney(row.credit)}</td>
+                  <td className="min-w-40 p-3">{statementBalance(row.balance)}</td>
+                  <td className="whitespace-nowrap p-3">{row.unpaidRials == null ? '—' : accountMoney(row.unpaidRials)}</td>
+                </tr>)}</tbody>
+              </table>
+            </div>}
         </>}
     </div>
   </ErpSection>;

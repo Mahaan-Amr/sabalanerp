@@ -110,6 +110,16 @@ function DashboardEntry({ role, workspaces }: { role: string; workspaces: Worksp
 
   if (destination || (!managerial && !noPartnerRoute)) return <ErpLoading />;
   if (!managerial) return <ErpEmptyState icon={FaFileContract} title="اطلاعاتی برای نمایش وجود ندارد" />;
+  if (!workspaces.some(workspace => workspace.id === 'sales')) {
+    return (
+      <ErpWorkspaceLanding fill>
+        <ErpWorkspaceLandingHeader title="داشبورد اصلی" primaryAction={{
+          label: 'پیگیری مدیریتی رسیدهای تحویل', href: '/dashboard/delivery-receipt-management', icon: FaClipboardList,
+        }} />
+        <WorkspaceSwitcher variant="grid" compact />
+      </ErpWorkspaceLanding>
+    );
+  }
   return <ManagementDashboard admin={role === 'ADMIN'} />;
 }
 

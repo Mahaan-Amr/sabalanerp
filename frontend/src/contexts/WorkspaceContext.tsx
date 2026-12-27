@@ -155,6 +155,7 @@ interface WorkspaceContextType {
   hasPermission: (workspace: WORKSPACES, permission: WORKSPACE_PERMISSIONS) => boolean;
   getWorkspacePermission: (workspace: WORKSPACES) => WORKSPACE_PERMISSIONS | null;
   refreshPermissions: () => Promise<void>;
+  hasAccountingProfile: boolean | undefined;
   permissionsReady: boolean;
   loading: boolean;
 }
@@ -187,6 +188,7 @@ export const WorkspaceProvider: React.FC<WorkspaceProviderProps> = ({ children }
   const [currentWorkspace, setCurrentWorkspaceState] = useState<WORKSPACES | null>(null);
   const [userPermissions, setUserPermissions] = useState<Record<WORKSPACES, WORKSPACE_PERMISSIONS[]>>({} as Record<WORKSPACES, WORKSPACE_PERMISSIONS[]>);
   const [accessibleWorkspaces, setAccessibleWorkspaces] = useState<WorkspaceInfo[]>([]);
+  const [hasAccountingProfile, setHasAccountingProfile] = useState<boolean>();
   const [permissionOwner, setPermissionOwner] = useState<string>();
   const permissionRequest = useRef(0);
   const [loading, setLoading] = useState(true);
@@ -215,6 +217,7 @@ export const WorkspaceProvider: React.FC<WorkspaceProviderProps> = ({ children }
       if (request !== permissionRequest.current) return;
       
       if (response.data.success) {
+        setHasAccountingProfile(response.data.hasAccountingProfile);
         const workspacePermissions = response.data.data;
         const permissions = initializePermissions();
         
@@ -319,6 +322,7 @@ export const WorkspaceProvider: React.FC<WorkspaceProviderProps> = ({ children }
     hasPermission,
     getWorkspacePermission,
     refreshPermissions,
+    hasAccountingProfile: permissionsReady && accessibleWorkspaces.length ? hasAccountingProfile : undefined,
     permissionsReady,
     loading: loading || Boolean(actorId && pathname.startsWith('/dashboard') && !permissionsReady)
   };

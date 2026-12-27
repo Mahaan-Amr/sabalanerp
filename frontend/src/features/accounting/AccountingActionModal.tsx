@@ -163,7 +163,6 @@ export default function AccountingActionModal({
                     ariaLabel={field.label}
                     placeholder="انتخاب ساعت"
                     precision="second"
-                    presentation="inline"
                     disabled={busy}
                   />
                 ) : field.type === 'number' ? (

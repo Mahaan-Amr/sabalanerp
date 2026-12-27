@@ -32,6 +32,7 @@ export interface PersianCalendarProps {
   className?: string;
   disabled?: boolean;
   showTime?: boolean;
+  requireTime?: boolean;
   autoCommitDateTime?: boolean;
   enableYearSelection?: boolean;
   minYear?: number;
@@ -62,6 +63,7 @@ export default function PersianCalendarComponent({
   className = '',
   disabled = false,
   showTime = false,
+  requireTime = false,
   autoCommitDateTime = false,
   enableYearSelection = false,
   minYear = 1300,
@@ -213,6 +215,8 @@ export default function PersianCalendarComponent({
     onChange(showTime && time ? `${storedDate} ${time}` : storedDate);
     setOpen(false);
   };
+
+  const canConfirm = Boolean(draftDate && (!requireTime || draftTime));
 
   const chooseDate = (date: string) => {
     if (isPast(date) || isFuture(date)) return;
@@ -436,8 +440,8 @@ export default function PersianCalendarComponent({
 
         {showTime && (
           <div className="mt-4 border-t border-[var(--sds-border-subtle)] pt-4">
-            <span className="mb-2 block text-xs font-semibold sds-text-muted">زمان</span>
-            <PersianTimePicker value={draftTime} onChange={chooseTime} className="w-full" presentation="inline" />
+            <span className="mb-2 block text-xs font-semibold sds-text-muted">زمان{requireTime && !draftTime ? ' (الزامی)' : ''}</span>
+            <PersianTimePicker value={draftTime} onChange={chooseTime} className="w-full" />
           </div>
         )}
 
@@ -448,7 +452,7 @@ export default function PersianCalendarComponent({
           </div>
           <div className="flex items-center gap-1">
           {showTime && !autoCommitDateTime && (
-            <ErpPressable type="button" onClick={() => draftDate && commit(draftDate)} disabled={!draftDate} tone="primary" variant="solid" className="min-h-11 px-4 font-bold"><FaCheck />تأیید</ErpPressable>
+            <ErpPressable type="button" onClick={() => canConfirm && commit(draftDate)} disabled={!canConfirm} tone="primary" variant="solid" className="min-h-11 px-4 font-bold"><FaCheck />تأیید</ErpPressable>
           )}
             <ErpPressable type="button" onClick={() => setOpen(false)} className="inline-flex h-11 w-11 items-center justify-center p-0" aria-label="بستن"><FaTimes /></ErpPressable>
           </div>

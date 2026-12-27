@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { ErpBadge, ErpButton, ErpField, ErpInlineState, ErpInput, ErpSheet } from "@/components/erp";
+import { ErpBadge, ErpButton, ErpField, ErpFieldView, ErpTextarea, ErpInlineState, ErpInput, ErpSheet } from "@/components/erp";
 import { userFacingError } from "@/features/dispatch/userFacingError";
 import type { createSecurityAPI } from "@/lib/api";
 
@@ -12,6 +12,12 @@ export type GuardDeliveryReceipt = {
   occurredAt: string;
   status: "PENDING" | "CONFIRMED" | "RETURNED";
   outcomeVersion: number;
+  paperConfirmed?: boolean;
+  canCancelPaper?: boolean;
+  paperDetails?: {
+    driverName: string | null; plate: string | null; customerName: string | null;
+    projectName: string | null; invoiceNumber: string | null;
+  };
   canViewSentCode?: boolean;
   canReturn: boolean;
   canRecover: boolean;
@@ -33,8 +39,18 @@ const actions = {
     label: "نمایش کد",
     description: "مشاهدهٔ کد با نام شما در رویدادهای نوبت ثبت می‌شود. برای ثبت تحویل، تأیید خریدار را بگیرید.",
   },
+  "confirm-paper": {
+    title: "تأیید رسید کاغذی",
+    label: "رسید کاغذی را دریافت و بررسی کردم",
+    description: "مشخصات خروج را با رسید تطبیق دهید. در برگشت جزئی، تأیید فقط برای بخش تحویل‌شده است.",
+  },
+  "cancel-paper": {
+    title: "لغو تأیید رسید کاغذی",
+    label: "لغو تأیید و بازگشایی خروج",
+    description: "خروج دوباره در انتظار تأیید قرار می‌گیرد. کد قبلی تا پایان مهلت اصلی قابل استفاده است.",
+  },
   verify: {
-    title: "ثبت رسید تحویل",
+    title: "ثبت کد تحویل",
     label: "ثبت رسید",
     description: "",
   },
@@ -71,6 +87,7 @@ export default function GuardDeliveryReceipts({ receipts, securityAPI, onChanged
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const [codeError, setCodeError] = useState("");
+  const [reason, setReason] = useState("");
   const [code, setCode] = useState("");
   const [revealed, setRevealed] = useState<{ code: string; expiresAt: string } | null>(null);
   useEffect(() => {
@@ -100,6 +117,7 @@ export default function GuardDeliveryReceipts({ receipts, securityAPI, onChanged
     setCodeError("");
     setStale(false);
     setCode("");
+    setReason("");
     setRevealed(null);
     setSent(false);
     setDestination(null);
@@ -142,7 +160,10 @@ export default function GuardDeliveryReceipts({ receipts, securityAPI, onChanged
         return;
       }
       if (action === "verify") await securityAPI.verifyDeliveryReceipt(receipt.receiptId, code.trim());
-      else await securityAPI.changeDeliveryReceipt(receipt.receiptId, action, receipt.outcomeVersion);
+      else if (action === "cancel-paper") {
+        if (!reason.trim()) return;
+        await securityAPI.changeDeliveryReceipt(receipt.receiptId, action, receipt.outcomeVersion, reason.trim());
+      } else await securityAPI.changeDeliveryReceipt(receipt.receiptId, action, receipt.outcomeVersion);
       setSelected(null);
       onChanged();
     } catch (failure) {
@@ -161,12 +182,18 @@ export default function GuardDeliveryReceipts({ receipts, securityAPI, onChanged
       {receipts.map(receipt => (
         <div key={receipt.receiptId} className="mt-2 flex flex-wrap items-center gap-2">
           <time dateTime={receipt.occurredAt} className="text-sm sds-text-secondary">خروج {formatTime(receipt.occurredAt)}</time>
-          <ErpBadge tone={outcomes[receipt.status].tone}>{outcomes[receipt.status].label}</ErpBadge>
+          <ErpBadge tone={outcomes[receipt.status].tone}>{receipt.paperConfirmed ? "تأیید خریدار با رسید کاغذی" : outcomes[receipt.status].label}</ErpBadge>
           {receipt.canViewSentCode && (
             <ErpButton label="مشاهده کد خریدار" variant="outline" onClick={() => start(receipt, "view")} />
           )}
           {receipt.canRecover && (
             <ErpButton label={actions.verify.title} variant="outline" onClick={() => start(receipt, "verify")} />
+          )}
+          {receipt.paperDetails && receipt.status === "PENDING" && (
+            <ErpButton label={actions["confirm-paper"].title} variant="outline" onClick={() => start(receipt, "confirm-paper")} />
+          )}
+          {receipt.canCancelPaper && (
+            <ErpButton label={actions["cancel-paper"].title} variant="outline" tone="warning" onClick={() => start(receipt, "cancel-paper")} />
           )}
           {(receipt.canResend ?? receipt.canRecover) && (
             <ErpButton label={actions.resend.title} variant="outline" onClick={() => start(receipt, "resend")} />
@@ -196,8 +223,8 @@ export default function GuardDeliveryReceipts({ receipts, securityAPI, onChanged
         }}
         footer={details && !sent && !revealed && (
           <ErpButton label={selected?.action === "resend" && changed ? "اصلاح شماره و ارسال کد" : details.label}
-            disabled={pending || stale || (selected?.action === "resend" && (!destination || !validPhone)) || (selected?.action === "verify" && !/^[0-9۰-۹٠-٩]{6}(?:[0-9۰-۹٠-٩]{2})?$/.test(code.trim()))}
-            tone={selected?.action === "view" || selected?.action === "verify" || selected?.action === "resend" ? "primary" : "warning"} onClick={submit} />
+            disabled={pending || stale || (selected?.action === "cancel-paper" && !reason.trim()) || (selected?.action === "resend" && (!destination || !validPhone)) || (selected?.action === "verify" && !/^[0-9۰-۹٠-٩]{6}(?:[0-9۰-۹٠-٩]{2})?$/.test(code.trim()))}
+            tone={selected?.action === "confirm-paper" || selected?.action === "view" || selected?.action === "verify" || selected?.action === "resend" ? "primary" : "warning"} onClick={submit} />
         )}>
         {selected && details && (
           <div className="space-y-3">
@@ -205,6 +232,22 @@ export default function GuardDeliveryReceipts({ receipts, securityAPI, onChanged
               خروج {formatTime(selected.receipt.occurredAt)}
             </time>
             {!sent && details.description && <p className="text-sm sds-text-primary">{details.description}</p>}
+            {(selected.action === "confirm-paper" || selected.action === "cancel-paper") && selected.receipt.paperDetails && (
+              <div data-sensitive="true" data-support-private="true" className="space-y-2">
+                <ErpFieldView label="راننده" value={selected.receipt.paperDetails.driverName || "—"} />
+                <ErpFieldView label="پلاک" value={<bdi>{selected.receipt.paperDetails.plate || "—"}</bdi>} />
+                <ErpFieldView label="خریدار" value={selected.receipt.paperDetails.customerName || "—"} />
+                <ErpFieldView label="پروژه" value={selected.receipt.paperDetails.projectName || "—"} />
+                <ErpFieldView label="شماره فاکتور فروش" value={selected.receipt.paperDetails.invoiceNumber || "—"} />
+              </div>
+            )}
+            {selected.action === "cancel-paper" && (
+              <ErpField label="دلیل لغو تأیید" hint={selected.receipt.admissionOverridden
+                ? "رفع قفل مدیریتی قبلی حفظ می‌شود." : "قفل این خروج برای پذیرش‌های بعدی برمی‌گردد."}>
+                <ErpTextarea required maxLength={500} disabled={pending || stale} value={reason}
+                  onChange={event => setReason(event.target.value)} />
+              </ErpField>
+            )}
             {selected.action === "resend" && (
               <div data-sensitive="true" data-support-private="true" className="space-y-2">
                 {!destination && pending && <p role="status">در حال دریافت شمارهٔ خریدار…</p>}

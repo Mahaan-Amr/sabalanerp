@@ -1,5 +1,6 @@
 import { queueHistorySearch } from '../services/guardHistorySearch';
 import { actualDepartureAllocation, actualDispatchDepartures } from '../services/dispatchActualDeparture';
+import { projectAccountingDispatchCandidateSummary } from '../services/accountingDispatchCandidatePresentation';
 import { canAccessGuardReceipt } from '../services/partnerSales/fulfillment/guardReceiptScope';
 import { readPartnerSnapshot } from '../services/partnerSales/authorization/readSnapshot';
 import { DriverDeliveryAdmissionError, visibleDriverDeliveryBlocks } from '../services/dispatchDeliveryAdmission';
@@ -135,18 +136,29 @@ const queueTurnSummary = {
   availableAt: true, reservedAt: true, finalizedAt: true, exitedAt: true, closedAt: true, voidedAt: true,
 } satisfies Prisma.GuardDriverQueueTurnSelect;
 
-const receiptSummary = { select: { id: true, status: true, outcomeVersion: true, admissionOverrideAt: true } } as const;
-const exitAllocation = { select: { ...actualDepartureAllocation.select, id: true } } as const;
+const receiptSummary = { select: { id: true, status: true, paperConfirmed: true, outcomeVersion: true, admissionOverrideAt: true } } as const;
+const exitAllocation = { select: {
+  ...actualDepartureAllocation.select, id: true, snapshot: true,
+  loading: { select: { salesDispatchInvoices: {
+    select: { id: true, number: true, queueTurnId: true, issuedAt: true, voidedAt: true },
+    orderBy: { issuedAt: 'desc' },
+  } } },
+} } as const;
 const exitWaybill = { select: { number: true } } as const;
 const historicalQueueTurn = {
   ...queueTurnSummary,
-  physicalExit: { select: { id: true, occurredAt: true, allocationRevision: exitAllocation, waybill: exitWaybill, deliveryReceipt: receiptSummary } },
-  manualOutageExit: { select: { id: true, actualOccurredAt: true, allocationRevision: exitAllocation, waybill: exitWaybill, status: true, deliveryReceipt: receiptSummary } },
+  physicalExit: { select: { id: true, occurredAt: true, snapshot: true, allocationRevision: exitAllocation, waybill: exitWaybill, deliveryReceipt: receiptSummary } },
+  manualOutageExit: { select: { id: true, actualOccurredAt: true, snapshot: true, allocationRevision: exitAllocation, waybill: exitWaybill, status: true, deliveryReceipt: receiptSummary } },
 } satisfies Prisma.GuardDriverQueueTurnSelect;
 
 type DeliveryReceiptHistory = {
   receiptId: string; exitId: string; source: 'PHYSICAL' | 'MANUAL_OUTAGE'; occurredAt: Date;
   status: 'PENDING' | 'RETURNED' | 'CONFIRMED'; outcomeVersion: number; canReturn: boolean;
+  paperConfirmed: boolean; canCancelPaper: boolean;
+  paperDetails?: {
+    driverName: string | null; plate: string | null; customerName: string | null;
+    projectName: string | null; invoiceNumber: string | null;
+  };
   canResend?: boolean; canRecover: boolean; canReopen: boolean; admissionOverridden: boolean; canOverrideAdmission: boolean;
 };
 type DeliveryHistoryTurn = {
@@ -218,8 +230,10 @@ router.get('/canonical-driver-queue', protect, canonicalQueueRead, async (req: W
       return res.status(400).json({ success: false, error: 'صفحه یا اندازهٔ صفحه نامعتبر است.' });
     }
 
+    const canManage = hasManagerialLoadingAuthority(req.user?.role);
     const actionableReceipt: Prisma.DispatchDeliveryReceiptWhereInput = { OR: [
-      { status: 'RETURNED' }, { status: 'PENDING', ...(!managementResend && { admissionOverrideAt: null }) },
+      { status: 'RETURNED' }, { status: 'PENDING', ...(!managementResend && !canManage && { admissionOverrideAt: null }) },
+      ...(canManage ? [{ paperConfirmed: true }] : []),
     ] };
     const actor = { actorId: req.user!.id, correlationId: randomUUID() };
     const search = managerOnly ? [] : await queueHistorySearch(prisma, redacted ? undefined : actor, req.query.search);
@@ -235,7 +249,6 @@ router.get('/canonical-driver-queue', protect, canonicalQueueRead, async (req: W
       ] }],
     };
     const skip = (page - 1) * pageSize;
-    const canManage = hasManagerialLoadingAuthority(req.user?.role);
     const { history, total } = await readPartnerSnapshot(prisma, async tx => {
       const total = await tx.guardDriverQueueTurn.count({ where });
       const rows = skip < total ? await tx.guardDriverQueueTurn.findMany({
@@ -265,16 +278,35 @@ router.get('/canonical-driver-queue', protect, canonicalQueueRead, async (req: W
         const departures = actualDispatchDepartures({ physicalExit, manualOutageExit });
         const deliveryReceipts: DeliveryReceiptHistory[] = [];
         if (!redacted && (turn.driverSource === 'INTERNAL' || turn.driverSource === 'EXTERNAL')) {
-          for (const { id, source, occurredAt, allocationRevision, deliveryReceipt } of departures) {
+          for (const { id, source, occurredAt, allocationRevision, deliveryReceipt, snapshot } of departures) {
             if (!deliveryReceipt) continue;
             if (!await hasReceiptAccess(allocationRevision, managerOnly ? 'MANAGER_GUARD_READ' : 'GUARD_READ')) continue;
             const pending = deliveryReceipt.status === 'PENDING';
             const guardCanEdit = !managerOnly && pending && await hasReceiptAccess(allocationRevision, 'GUARD_RECEIPT_WRITE');
-            const managerCanEdit = canManage && (deliveryReceipt.status === 'RETURNED' ||
-              (pending && deliveryReceipt.admissionOverrideAt === null)) && await hasReceiptAccess(allocationRevision, 'MANAGER_GUARD_WRITE');
+            const managerCanEdit = canManage && (pending || deliveryReceipt.paperConfirmed || deliveryReceipt.status === 'RETURNED')
+              && await hasReceiptAccess(allocationRevision, 'MANAGER_GUARD_WRITE');
+            const canConfirmPaper = pending && isDispatchDeliveryReceiptEligible(turn.driverSource, occurredAt, effectiveAt)
+              && (canManage ? managerCanEdit : guardCanEdit);
+            const canCancelPaper = managerCanEdit && deliveryReceipt.paperConfirmed;
+            let paperDetails: DeliveryReceiptHistory['paperDetails'];
+            if (canConfirmPaper || canCancelPaper) {
+              const summary = projectAccountingDispatchCandidateSummary(allocationRevision.snapshot);
+              const admission = projectAccountingDispatchCandidateSummary({ queueTurn: turn });
+              const boundId = snapshot && typeof snapshot === 'object' && !Array.isArray(snapshot) && snapshot.salesInvoiceId;
+              const invoices = allocationRevision.loading.salesDispatchInvoices;
+              const invoice = typeof boundId === 'string' ? invoices.find(item => item.id === boundId)
+                : invoices.find(item => (!item.queueTurnId || item.queueTurnId === turn.id)
+                  && item.issuedAt <= occurredAt && (!item.voidedAt || item.voidedAt > occurredAt));
+              paperDetails = {
+                driverName: summary.driverName || admission.driverName, plate: summary.plate || admission.plate,
+                customerName: summary.customerName,
+                projectName: summary.projectName || summary.projectAddress, invoiceNumber: invoice?.number.toString() ?? null,
+              };
+            }
             deliveryReceipts.push({
               receiptId: deliveryReceipt.id, exitId: id, source, occurredAt, status: deliveryReceipt.status,
               outcomeVersion: deliveryReceipt.outcomeVersion, canReturn: guardCanEdit,
+              paperConfirmed: deliveryReceipt.paperConfirmed, paperDetails, canCancelPaper,
               ...(guardCanEdit && !allowResend && { canResend: false }),
               ...(managementResend && pending && isDispatchDeliveryReceiptEligible(turn.driverSource, occurredAt, effectiveAt)
                 && await hasReceiptAccess(allocationRevision, 'GUARD_RECEIPT_WRITE') && { canResend: true }),
@@ -287,7 +319,7 @@ router.get('/canonical-driver-queue', protect, canonicalQueueRead, async (req: W
             });
           }
         }
-        if (managerOnly && !deliveryReceipts.some(receipt => receipt.canResend || receipt.canReopen || receipt.canOverrideAdmission)) continue;
+        if (managerOnly && !deliveryReceipts.some(receipt => receipt.paperDetails || receipt.canResend || receipt.canReopen || receipt.canOverrideAdmission)) continue;
         history.push({
           turn,
           driverPhone: redacted || managerOnly ? undefined : admittedDriverPhone(turn.admissionSnapshot)
@@ -384,7 +416,7 @@ for (const action of ['verify', 'resend', 'destination'] as const) {
   });
 }
 
-for (const action of ['return', 'reopen', 'override-admission'] as const) {
+for (const action of ['return', 'reopen', 'override-admission', 'confirm-paper', 'cancel-paper'] as const) {
   router.post(`/delivery-receipts/:receiptId/${action}`, protect, action === 'return' ? guardEdit : exitDeskAccess(guardEdit), async (req: WorkspaceRequest, res) => {
     try {
       const outcomeVersion: unknown = req.body?.outcomeVersion;
@@ -393,6 +425,7 @@ for (const action of ['return', 'reopen', 'override-admission'] as const) {
       }
       const data = await changeGuardDeliveryReceipt(prisma, {
         receiptId: req.params.receiptId, outcomeVersion, actorId: req.user!.id, action,
+        managerAccess: hasManagerialLoadingAuthority(req.user!.role), reason: req.body?.reason,
       });
       return res.json({ success: true, data });
     } catch (error) {

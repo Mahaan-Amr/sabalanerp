@@ -158,12 +158,16 @@ export function manageAccountingDeliveryCode(db: PrismaClient, input: {
       where: { id: input.receiptId },
       select: {
         status: true, confirmationPhone: true, deliveryGeneration: true, outcomeVersion: true,
+        confirmedBy: true, confirmedAt: true, paperConfirmed: true, historicalConfirmationCutoff: true,
         codeDeliveries: {
           orderBy: { generation: 'desc' }, take: 1,
           select: { status: true, expiresAt: true, generation: true, outcomeVersion: true },
         },
       },
     });
+    const confirmer = receipt.confirmedBy ? await tx.user.findUnique({
+      where: { id: receipt.confirmedBy }, select: { firstName: true, lastName: true },
+    }) : null;
     const [delivery] = receipt.codeDeliveries;
     const recoveries = await tx.dispatchDeliveryCodeRecovery.findMany({
       where: { receiptId: input.receiptId }, orderBy: { generation: 'desc' }, take: 25,
@@ -171,6 +175,10 @@ export function manageAccountingDeliveryCode(db: PrismaClient, input: {
     });
     return {
       status: receipt.status, confirmationPhone: receipt.confirmationPhone, recoveries,
+      confirmedAt: receipt.confirmedAt,
+      confirmedByName: confirmer ? [confirmer.firstName, confirmer.lastName].join(' ').trim() : null,
+      confirmationSource: receipt.status !== 'CONFIRMED' ? null : receipt.historicalConfirmationCutoff
+        ? 'HISTORICAL_MANAGEMENT' : receipt.paperConfirmed ? 'PAPER' : 'SMS',
       deliveryStatus: delivery?.generation === receipt.deliveryGeneration && delivery.outcomeVersion === receipt.outcomeVersion
         ? (delivery.expiresAt <= new Date() ? 'EXPIRED' : delivery.status) : null,
     };

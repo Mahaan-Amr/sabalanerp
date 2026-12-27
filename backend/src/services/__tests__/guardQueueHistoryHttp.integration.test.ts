@@ -5,6 +5,8 @@ import type { GuardDriverQueueTurnStatus } from '@prisma/client';
 import express from 'express';
 import { prisma } from '../../lib/prisma';
 import router from '../../routes/security';
+import { createDispatchDeliveryReceiptRouter } from '../../routes/public-delivery-receipts';
+import workspaceRouter from '../../routes/workspace-permissions';
 import accountingRouter from '../../routes/accounting';
 import dispatchConfirmationRouter from '../../routes/dispatch-confirmation';
 import { deliverPendingDispatchDeliverySms } from '../dispatchDeliverySmsWorker';
@@ -129,8 +131,10 @@ test('Guard live queue, historical pages and selected event timeline preserve sc
 
     const app = express();
     app.use(express.json());
+    app.use('/api/workspace-permissions', workspaceRouter);
     app.use('/api/accounting', accountingRouter);
     app.use('/api/security', router);
+    app.use('/api/public', createDispatchDeliveryReceiptRouter(prisma));
     app.use('/api/dispatch-confirmation', dispatchConfirmationRouter);
     server = app.listen(0, '127.0.0.1');
     await new Promise<void>(resolve => server!.once('listening', resolve));
@@ -226,7 +230,8 @@ test('Guard live queue, historical pages and selected event timeline preserve sc
     assert.deepEqual(pending, {
       receiptId: pending.receiptId, exitId: actualExit.id, source: 'PHYSICAL', occurredAt: occurredAt.toISOString(),
       status: 'PENDING', outcomeVersion: 0, canReturn: true, canReopen: false, canRecover: true,
-      admissionOverridden: false, canOverrideAdmission: false,
+      admissionOverridden: false, canOverrideAdmission: false, paperConfirmed: false, canCancelPaper: false,
+      paperDetails: { driverName: 'راننده آزمون', plate: null, customerName: null, projectName: null, invoiceNumber: null },
     });
     assert.equal(await guardReceipt(viewer), undefined);
     const managementHistory = await read('?history=true&receiptManagement=true', manager);
@@ -414,6 +419,19 @@ test('Guard live queue, historical pages and selected event timeline preserve sc
       headers: { cookie: `${SESSION_COOKIE}=${token}`, 'content-type': 'application/json' },
       body: payload ? JSON.stringify(payload) : undefined,
     });
+    // Dispatch oversight alone does not grant access to the financial dashboard.
+    const accountingProfile = async (token: string) => {
+      const response = await authenticated(apiBase + 'workspace-permissions/user-workspaces', token);
+      assert.equal(response.status, 200);
+      return (await response.json() as any).hasAccountingProfile;
+    };
+    assert.equal((await authenticated(apiBase + 'accounting/dashboard', accounting)).status, 403);
+    assert.equal(await accountingProfile(accounting), false);
+    const profiled = await createActor('delivery-profiled-admin', undefined, 'ADMIN');
+    await prisma.workspacePermission.create({ data: {
+      userId: 'delivery-profiled-admin', workspace: 'accounting', permissionLevel: 'view',
+    } });
+    assert.equal(await accountingProfile(profiled), true);
     const readSms = async (exitId = actualExit.id) => {
       await deliverPendingDispatchDeliverySms(prisma);
       const response = await authenticated(`${apiBase}dispatch-confirmation/sandbox/sms-inbox`, accounting);
@@ -464,7 +482,40 @@ test('Guard live queue, historical pages and selected event timeline preserve sc
     assert.equal((await confirm(corrected.code)).status, 422);
     const wrongExit = await post(`/delivery-receipts/${anotherExit.deliveryReceipt!.id}/verify`, guard, { code: latest.code });
     assert.equal(wrongExit.status, 422);
+    const currentCodeEvidence = () => prisma.dispatchDeliveryCodeDelivery.findFirstOrThrow({
+      where: { receiptId: pending.receiptId }, orderBy: { generation: 'desc' },
+      select: { generation: true, expiresAt: true, createdAt: true, sentAt: true },
+    });
+    const originalCode = await currentCodeEvidence();
+    assert.equal(originalCode.expiresAt.getTime() - originalCode.createdAt.getTime(), 24 * 60 * 60_000);
+    const paperPath = `/delivery-receipts/${pending.receiptId}`;
+    const cancelPaper = (token: string, reason: string, outcomeVersion = 3) =>
+      post(`${paperPath}/cancel-paper`, token, { reason, outcomeVersion });
+    assert.equal((await post(`${paperPath}/confirm-paper`, viewer, { outcomeVersion: 2 })).status, 403);
+    assert.equal((await post(`${paperPath}/confirm-paper`, guard, { outcomeVersion: 2 })).status, 200);
+    assert.equal((await guardReceipt(manager)).canCancelPaper, true);
+    assert.equal((await guardReceipt(guard)).canCancelPaper, false);
+    assert.deepEqual(await accountingOutcome(), [true, false]);
+    const paperDetail = (await (await authenticated(accountingReceipt, accounting)).json() as any).data;
+    assert.equal(paperDetail.confirmationSource, 'PAPER');
+    assert.ok(paperDetail.confirmedAt);
+    assert.equal((await confirm(latest.code)).status, 422);
+    assert.equal((await change('return', guard, 3)).status, 409);
+    assert.equal((await cancelPaper(workspaceAdmin, 'اشتباه')).status, 403);
+    assert.equal((await cancelPaper(manager, '  ')).status, 400);
+    assert.equal((await cancelPaper(manager, 'اشتباه در انتخاب خروج')).status, 200);
+    assert.deepEqual(await currentCodeEvidence(), originalCode);
+    const paperEvents = await read(`/${recordedTurn.id}/events`, manager);
+    assert.deepEqual(paperEvents.body.data.filter((event: any) => event.eventType.startsWith('DELIVERY_PAPER_'))
+      .map((event: any) => [event.eventType, event.actorId, event.reason]), [
+      ['DELIVERY_PAPER_CONFIRMED', 'guard-read-editor', null],
+      ['DELIVERY_PAPER_CANCELLED', 'delivery-return-manager', 'اشتباه در انتخاب خروج'],
+    ]);
+    assert.equal((await guardReceipt(guard)).admissionOverridden, true);
+    assert.deepEqual(await accountingOutcome(), [false, false]);
+    assert.equal((await confirm(corrected.code)).status, 422);
     assert.equal((await confirm(latest.code)).status, 200);
+    assert.equal((await cancelPaper(manager, 'اشتباه', 5)).status, 409);
     assert.equal((await confirm(latest.code)).status, 422);
     assert.equal((await resend(guard)).status, 409);
     assert.equal((await change('return', guard, 2)).status, 409);
@@ -510,6 +561,22 @@ test('Guard live queue, historical pages and selected event timeline preserve sc
       assert.equal(result.body.data.find((turn: any) => turn.id === 'history-b')?.deliveryReceipts[0].canResend, true);
       assert.equal((await destination(token)).status, 200);
     }
+    const internalPaper = (outcomeVersion: number) =>
+      post(`${internalReceiptPath}/confirm-paper`, guard, { outcomeVersion });
+    const undoInternalPaper = (outcomeVersion: number) =>
+      post(`${internalReceiptPath}/cancel-paper`, manager, { outcomeVersion, reason: 'اصلاح رسید' });
+    const internalBlocked = async () => {
+      const options = await read('/admission-options', guard);
+      const driver = options.body.data.internalAssignments.find((item: any) => item.driverId === internalDriver.id);
+      assert.ok(driver);
+      return Boolean(driver.blockingExits?.some((exit: any) => exit.exitId === anotherExit.id));
+    };
+    // This exit has no SMS yet and no permanent admission override.
+    assert.equal(await internalBlocked(), true);
+    assert.equal((await internalPaper(2)).status, 200);
+    assert.equal(await internalBlocked(), false);
+    assert.equal((await undoInternalPaper(3)).status, 200);
+    assert.equal(await internalBlocked(), true);
     const before = (await (await destination(guard)).json() as any).data;
     assert.equal(before.confirmationPhone, '09120000546');
     const correction = {
@@ -520,7 +587,26 @@ test('Guard live queue, historical pages and selected event timeline preserve sc
     assert.equal((await (await destination(company)).json() as any).data.confirmationPhone, '09121110546');
     const internalSms = await readSms(anotherExit.id);
     assert.equal(internalSms.recipient, '0912••••46');
-    assert.equal((await post(`${internalReceiptPath}/verify`, guard, { code: internalSms.code })).status, 200);
+    // Simulate the original 24-hour window ending while paper confirmation holds.
+    assert.equal((await internalPaper(4)).status, 200);
+    const expiredAt = new Date(Date.now() - 60_000);
+    await prisma.dispatchDeliveryCodeDelivery.update({
+      where: { receiptId_generation: { receiptId: anotherExit.deliveryReceipt!.id, generation: before.deliveryGeneration + 1 } },
+      data: { createdAt: new Date(expiredAt.getTime() - 24 * 60 * 60_000), expiresAt: expiredAt },
+    });
+    assert.equal((await undoInternalPaper(5)).status, 200);
+    assert.equal((await post(`${internalReceiptPath}/verify`, guard, { code: internalSms.code })).status, 422);
+    assert.equal((await post(`${internalReceiptPath}/resend`, guard, {})).status, 200);
+    const freshSms = await readSms(anotherExit.id);
+    assert.notEqual(freshSms.code, internalSms.code);
+    const driverVerify = () => fetch(`${apiBase}public/delivery-receipts/verify`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code: freshSms.code }),
+    });
+    assert.equal((await internalPaper(6)).status, 200);
+    assert.equal((await driverVerify()).status, 400);
+    assert.equal((await undoInternalPaper(7)).status, 200);
+    assert.equal((await driverVerify()).status, 200);
+    assert.equal((await driverVerify()).status, 400);
     assert.equal((await post('/canonical-driver-queue', guard, { source: 'INTERNAL', driverId: internalDriver.id })).status, 201);
     await prisma.guardDriverQueueTurn.update({ where: { id: 'history-exit' }, data: { status: 'LOADING_FINALIZED' } });
     const withActualExit = await read('?history=true', guard);

@@ -7,6 +7,13 @@ import { ErpButton, ErpEmptyState, ErpField, ErpFieldView, ErpFilters, ErpInline
 import { userFacingError } from "@/features/dispatch/userFacingError";
 import type { useActorScopedHttp } from "@/hooks/useActorScopedHttp";
 
+const confirmationLabels = {
+  HISTORICAL_MANAGEMENT: "تأیید تاریخی به اعلام مدیریت",
+  EXIT_AUTHORIZATION: "مجوز خروج",
+  PAPER: "رسید کاغذی",
+  SMS: "کد پیامکی",
+} as const;
+
 type Departure = {
   id: string;
   driverName: string | null;
@@ -15,7 +22,7 @@ type Departure = {
   occurredAt: string;
   salesInvoiceNumber: string | null;
   buyerConfirmed: boolean;
-  buyerConfirmationSource?: "HISTORICAL_MANAGEMENT" | null;
+  buyerConfirmationSource?: keyof typeof confirmationLabels | null;
   returned: boolean;
   receiptId: string | null;
 };
@@ -40,8 +47,10 @@ const columns: ErpColumn<Departure>[] = [
     <time dateTime={row.occurredAt}>{exitTime.format(new Date(row.occurredAt))}</time> },
   { id: "invoice", header: "شماره فاکتور فروش", cell: row => row.salesInvoiceNumber ?? placeholder },
   { id: "confirmed", header: "تأیید خریدار", align: "center", cell: row =>
-    row.buyerConfirmationSource === "HISTORICAL_MANAGEMENT" ? <span>تأیید تاریخی به اعلام مدیریت</span> :
-      <ResultMark marked={row.buyerConfirmed} label="تأیید خریدار" /> },
+    row.buyerConfirmed ? <span className="inline-flex items-center gap-1">
+      <ResultMark marked label="تأیید خریدار" />
+      {row.buyerConfirmationSource && confirmationLabels[row.buyerConfirmationSource]}
+    </span> : row.returned ? placeholder : "در انتظار تأیید" },
   { id: "returned", header: "برگشت خورده", align: "center", cell: row =>
     <ResultMark marked={row.returned} label="برگشت خورده" /> },
 ];
@@ -57,6 +66,9 @@ const deliveryLabels = {
 } as const;
 
 type RecoveryDetail = {
+  confirmationSource: keyof typeof confirmationLabels | null;
+  confirmedAt: string | null;
+  confirmedByName: string | null;
   status: "PENDING" | "CONFIRMED" | "RETURNED";
   confirmationPhone: string | null;
   deliveryStatus: keyof typeof deliveryLabels | null;
@@ -133,6 +145,11 @@ function DeliveryRecovery({ api, receiptId, departure, onClose }: {
       {notice && <ErpInlineState kind="success" title={notice} />}
       {!detail && !error && <ErpLoading />}
       {detail && <>
+        {detail.status === "CONFIRMED" && detail.confirmationSource && <>
+          <ErpFieldView label="روش تأیید" value={confirmationLabels[detail.confirmationSource]} />
+          <ErpFieldView label="ثبت‌کننده" value={detail.confirmedByName || (detail.confirmationSource === "SMS" ? "صفحهٔ عمومی راننده" : placeholder)} />
+          <ErpFieldView label="زمان تأیید" value={detail.confirmedAt ? exitTime.format(new Date(detail.confirmedAt)) : placeholder} />
+        </>}
         <ErpFieldView label="شمارهٔ فعلی خریدار" value={<bdi>{detail.confirmationPhone ?? placeholder}</bdi>} />
         {detail.status === "PENDING" ? <>
           <ErpFieldView label="وضعیت کد" value={detail.deliveryStatus ? deliveryLabels[detail.deliveryStatus] : "بدون کد فعال"} />

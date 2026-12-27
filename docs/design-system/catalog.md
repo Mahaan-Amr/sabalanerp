@@ -15,6 +15,7 @@ Import from `@/components/erp`. Prefer a workflow-sized composition over rebuild
 | Mobile workspace navigation | `ErpMobileBottomNavigation`, including `variant="compact"` for up to five icon-only destinations |
 | Guided workflows | `ErpGlassWorkflowProgress` and `ErpNeumorphicWorkflowLayout appearance="glass"` for a connected desktop rail and a mobile stage picker |
 | Fields | `ErpField`, `ErpInput`, `ErpSelect`, `ErpSearchableSelect` for searchable option lists, `ErpTextarea`, `ErpCheckbox`, `ErpCheckboxControl` |
+| Time | `ErpTimePicker` for direct 24-hour entry and scroll wheels, with `precision="second"` when needed. Use `ErpPersianDateField` with `valueFormat="local-datetime"` for combined local dates and times. |
 | Choice | `ErpSegmentedControl`; focused product compositions may use `CompactSegmentedControl`, `CompactSwitch`, and `CompactUnitSwitch` |
 | Selectable records | `ErpSelectionCard` for customer, project, product, or other record choices with a clear border and an explicit selected state |
 | Data and summaries | `ErpListPage`, `ErpCard`, `ErpMetricGrid`, `ErpSummaryGrid`, `ErpFieldView`, `ErpStatusSummary` |

@@ -1,7 +1,8 @@
 import type { PrismaClient } from '@prisma/client';
-import { appendQueueEvent, GuardQueueConflictError } from './guardDriverQueue';
+import { appendQueueEvent, GuardQueueConflictError, GuardQueueValidationError } from './guardDriverQueue';
 import { hasManagerialLoadingAuthority } from './managerialLoadingAuthority';
 import { randomUUID } from 'node:crypto';
+import { dispatchDeliveryReceiptsEffectiveAt, isDispatchDeliveryReceiptEligible } from './dispatchDeliveryReceipts';
 import { readReceiptDeparture } from './dispatchActualDeparture';
 import { canAccessGuardReceipt } from './partnerSales/fulfillment/guardReceiptScope';
 import { readPartnerSnapshot } from './partnerSales/authorization/readSnapshot';
@@ -11,24 +12,35 @@ export class DeliveryReceiptOutcomeError extends Error {
 }
 
 export async function changeGuardDeliveryReceipt(database: PrismaClient, input: {
-  receiptId: string; outcomeVersion: number; actorId: string; action: 'return' | 'reopen' | 'override-admission';
+  receiptId: string; outcomeVersion: number; actorId: string; action: 'return' | 'reopen' | 'override-admission' | 'confirm-paper' | 'cancel-paper';
+  reason?: unknown; managerAccess?: boolean;
 }) {
   const reopening = input.action === 'reopen';
   const overriding = input.action === 'override-admission';
-  const from = reopening ? 'RETURNED' : 'PENDING';
-  const status = reopening ? 'PENDING' : 'RETURNED';
+  const confirming = input.action === 'confirm-paper';
+  const cancelling = input.action === 'cancel-paper';
+  const managerial = reopening || overriding || cancelling || (confirming && input.managerAccess);
+  const reason = typeof input.reason === 'string' ? input.reason.trim() : '';
+  if (cancelling && (!reason || reason.length > 500)) {
+    throw new GuardQueueValidationError('دلیل لغو را در ۱ تا ۵۰۰ نویسه وارد کنید.');
+  }
+  const from = cancelling ? 'CONFIRMED' : reopening ? 'RETURNED' : 'PENDING';
+  const status = confirming ? 'CONFIRMED' : cancelling || reopening ? 'PENDING' : 'RETURNED';
   return readPartnerSnapshot(database, async tx => {
     const departure = await readReceiptDeparture(tx, input.receiptId);
     if (!departure || !await canAccessGuardReceipt(tx, {
       actorId: input.actorId, correlationId: randomUUID(), reason: 'ثبت نتیجه یا رفع قفل رسید تحویل',
-    }, departure.allocationRevision, reopening || overriding ? 'MANAGER_GUARD_WRITE' : 'GUARD_RECEIPT_WRITE')) return null;
+    }, departure.allocationRevision, managerial ? 'MANAGER_GUARD_WRITE' : 'GUARD_RECEIPT_WRITE')) return null;
     const turn = departure.queueTurn;
-    if (reopening || overriding) {
+    if (confirming && !isDispatchDeliveryReceiptEligible(turn.driverSource, departure.occurredAt,
+      await dispatchDeliveryReceiptsEffectiveAt(tx))) return null;
+    if (managerial) {
       const [actor] = await tx.$queryRaw<{ role: string; isActive: boolean }[]>`
         SELECT role, "isActive" FROM users WHERE id = ${input.actorId} FOR SHARE
       `;
       if (!actor?.isActive || !hasManagerialLoadingAuthority(actor.role)) {
-        throw new DeliveryReceiptOutcomeError(403, overriding
+        throw new DeliveryReceiptOutcomeError(403, cancelling || confirming
+          ? 'این عملیات به اختیار مدیریتی نیاز دارد.' : overriding
           ? 'رفع قفل پذیرش در اختیار مدیر یا ادمین است.'
           : 'اصلاح برگشت بار در اختیار مدیر یا ادمین است.');
       }
@@ -57,17 +69,34 @@ export async function changeGuardDeliveryReceipt(database: PrismaClient, input: 
 
     // Both code verification and outcome changes use the same receipt row and version.
     const changed = await tx.dispatchDeliveryReceipt.updateMany({
-      where: { id: input.receiptId, status: from, outcomeVersion: input.outcomeVersion },
-      data: { status, outcomeVersion: { increment: 1 } },
+      where: { id: input.receiptId, status: from, outcomeVersion: input.outcomeVersion,
+        ...(cancelling && { paperConfirmed: true, historicalConfirmationCutoff: null }) },
+      data: { status, outcomeVersion: { increment: 1 },
+        ...(confirming && { paperConfirmed: true, confirmedAt: new Date(), confirmedBy: input.actorId }),
+        ...(cancelling && { paperConfirmed: false, confirmedAt: null, confirmedBy: null }) },
     });
     if (changed.count !== 1) {
       throw new GuardQueueConflictError('نتیجهٔ این خروج تغییر کرده است. سوابق تردد را دوباره بررسی کنید.');
     }
 
     const outcomeVersion = input.outcomeVersion + 1;
+    if (cancelling) {
+      // Only carry forward the generation valid immediately before paper confirmation.
+      // Keep the original secret, expiry, send history and attempt limits.
+      const { deliveryGeneration } = await tx.dispatchDeliveryReceipt.findUniqueOrThrow({
+        where: { id: input.receiptId }, select: { deliveryGeneration: true },
+      });
+      await tx.dispatchDeliveryCodeDelivery.updateMany({
+        where: { receiptId: input.receiptId, generation: deliveryGeneration, outcomeVersion: input.outcomeVersion - 1,
+          codeDigest: { not: null }, expiresAt: { gt: new Date() } },
+        data: { outcomeVersion },
+      });
+    }
     await appendQueueEvent(tx, {
       turnId: turn.id, actorId: input.actorId, fromStatus: turn.status, toStatus: turn.status,
-      eventType: reopening ? 'DELIVERY_RECEIPT_REOPENED' : 'DELIVERY_RECEIPT_RETURNED',
+      reason: cancelling ? reason : null,
+      eventType: confirming ? 'DELIVERY_PAPER_CONFIRMED' : cancelling ? 'DELIVERY_PAPER_CANCELLED' :
+        reopening ? 'DELIVERY_RECEIPT_REOPENED' : 'DELIVERY_RECEIPT_RETURNED',
       payload: {
         ...evidence, previousOutcome: from, outcome: status, outcomeVersion,
       },

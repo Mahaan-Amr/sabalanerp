@@ -16,7 +16,7 @@ const lockSettlementContracts = async (tx: Prisma.TransactionClient, openItemIds
   const ids = [...new Set(items.map(item => item.contractId).filter((id): id is string => Boolean(id)))].sort();
   if (ids.length) await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "sales_contracts" WHERE "id" IN (${Prisma.join(ids)}) ORDER BY "id" FOR UPDATE`);
 };
-import { customerStatement, statementHtml, statementWorkbook } from './customerStatement';
+import { statementInvoiceLinks, customerStatement, statementHtml, statementWorkbook } from './customerStatement';
 import {
   AccountingCustomerTreasuryError,
   requireCustomerReversalManager,
@@ -560,19 +560,27 @@ export async function issueCustomerTaxWithin(tx: Prisma.TransactionClient, input
 
 // Evidence admission is owned separately by legacy manual sales and trip settlement.
 // Dispatch metadata is never read from a client command.
-export type CustomerSalePosting = Omit<CustomerSaleRecognitionCommand, 'policy'> & {
+type AssessedLine = CustomerSaleRecognitionCommand['lines'][number];
+export type CommercialSaleLine = AssessedLine | (Omit<AssessedLine, 'taxRule'> & { taxRule:null });
+export type CustomerSalePosting = Omit<CustomerSaleRecognitionCommand, 'policy' | 'lines'> & {
+  lines: readonly CommercialSaleLine[];
   policy: CustomerSaleRecognitionCommand['policy'] | { id: 'ADR-0159'; version:1; recognitionPoint:'GUARD_EXIT'; reviewedPolicies: unknown[] }
 };
 export async function postCustomerSaleWithin(tx: Prisma.TransactionClient, command: CustomerSalePosting,
   profile: import('@prisma/client').AccountingCustomerProfile, postingRule: import('@prisma/client').AccountingCustomerPostingRule,
   authoritativeEvidence: CustomerSaleRecognitionCommand['evidence'], commandHash: string,
-  dispatch?: { invoiceId: string; exitHash: string; recordedBy: string; reason: string; ruleId: string }) {
+  dispatch?: { invoiceId: string; exitHash: string; recordedBy: string; reason: string; ruleId: string; taxDeferred?:boolean }) {
   const recognizedAt = authoritativeEvidence.occurredAt;
   const book = { legalEntityId: profile.legalEntityId };
   const netRials = command.lines.reduce((total, line) => total + line.netRials, 0n);
   const taxRials = command.lines.reduce((total, line) => total + line.taxRials, 0n);
   const costRials = command.lines.reduce((total, line) => total + line.costRials, 0n);
+  const assessed: AssessedLine[] = [];
   for (const line of command.lines) {
+    if (dispatch?.taxDeferred && line.taxRule===null && line.taxRials===0n) continue;
+    if (!line.taxRule || dispatch?.taxDeferred)
+      throw new AccountingCustomerTreasuryError('TAX_RULE_MISMATCH','وضعیت مالیاتی ردیف‌ها منطبق نیست.',400);
+    assessed.push(line);
     const persistedRule = await tx.accountingTaxRule.findUnique({ where: { legalEntityId_code_version: {
       legalEntityId: book.legalEntityId, code: line.taxRule.id, version: line.taxRule.version,
     } } });
@@ -612,10 +620,10 @@ export async function postCustomerSaleWithin(tx: Prisma.TransactionClient, comma
   const invoiceId = `customer-invoice-${randomUUID()}`;
   const taxInvoiceId = `tax-invoice-${randomUUID()}`;
   const taxInvoice = dispatch ? null : await issueCustomerTaxWithin(tx, { taxInvoiceId, invoiceId, legalEntityId: book.legalEntityId,
-    voucherId: voucher.id, recognizedAt, netRials, taxRials, lines: command.lines });
+    voucherId: voucher.id, recognizedAt, netRials, taxRials, lines: assessed });
   const invoice = await tx.accountingCommercialCustomerInvoice.create({ data: { id: invoiceId, profileId: profile.id,
     contractId: command.contractId, contractVersion: command.contractVersion, dispatchInvoiceId: dispatch?.invoiceId, number: command.commercialInvoiceNumber,
-    ledgerVoucherId: voucher.id, taxInvoiceId, controlPolicyId: command.policy.id, controlPolicyVersion: command.policy.version,
+    ledgerVoucherId: voucher.id, taxInvoiceId: dispatch?.taxDeferred ? null : taxInvoiceId, controlPolicyId: command.policy.id, controlPolicyVersion: command.policy.version,
     controlEvidenceType: authoritativeEvidence.type, controlEvidenceId: authoritativeEvidence.id,
     controlEvidenceVersion: authoritativeEvidence.version, controlEvidenceHash: authoritativeEvidence.hash!, commandHash, netRials: netRials.toString(),
     taxRials: taxRials.toString(), grossRials: (netRials + taxRials).toString(), issuedAt: recognizedAt, dueAt: command.dueAt } });
@@ -623,7 +631,7 @@ export async function postCustomerSaleWithin(tx: Prisma.TransactionClient, comma
     contractId: command.contractId, kind: 'RECEIVABLE', originalRials: (netRials + taxRials).toString(), dueAt: command.dueAt, postedAt: voucher.postedAt! } });
   if (dispatch) await tx.accountingExceptionCase.create({ data: {
     code: 'DISPATCH_COST_PENDING', sourceType: 'COMMERCIAL_INVOICE', sourceVersion: 1, sourceId: invoice.id,
-    evidenceHash: commandHash, assignedProfile:'ACCOUNTING_MANAGER', messagePersian:'شاهد بهای موجودی و تکمیل صورتحساب مالیاتی خروج لازم است.',
+    evidenceHash: commandHash, assignedProfile:'ACCOUNTING_MANAGER', messagePersian:dispatch.taxDeferred ? 'شاهد بهای موجودی لازم است. بررسی مالیات این فروش جداگانه انجام شود.' : 'شاهد بهای موجودی و تکمیل صورتحساب مالیاتی خروج لازم است.',
   } });
   return { kind: 'POSTED' as const, invoice, openItem, voucher, taxInvoice };
 }
@@ -1736,7 +1744,7 @@ export const readTaxInvoiceAttemptsPrisma = async (database: PrismaClient, id: s
   return invoice;
 };
 
-type StatementQuery = { actorId?:string; profileId: string; asOf: Date; from?: Date; through?: Date };
+type StatementQuery = { kind?: string; search?: string; actorId?:string; profileId: string; asOf: Date; from?: Date; through?: Date };
 
 export async function readCustomerStatement(database: Database, input: StatementQuery) {
   const resolved = await resolveCustomerWorkspace(database, input.profileId,input.actorId ? {actorId:input.actorId} : undefined);
@@ -1746,7 +1754,7 @@ export async function readCustomerStatement(database: Database, input: Statement
   const projection = await projectCustomerAccountPrisma(database, input);
   const end = input.through ?? input.asOf;
   const movements = customerStatementMovements(projection);
-  const [contracts, vouchers, checks] = await Promise.all([
+  const [contracts, vouchers, checks, invoices] = await Promise.all([
     database.salesContract.findMany({ where: { customerId: projection.profile.partySourceId, partnerKind: null, partnerCaseId: null,
       id: { in: movements.flatMap(row => row.contractId ? [row.contractId] : []) } },
       select: { id: true, contractNumber: true, contractData: true } }),
@@ -1755,6 +1763,10 @@ export async function readCustomerStatement(database: Database, input: Statement
     database.accountingCheckInstrument.findMany({ where: { profileId: input.profileId },
       select: { id: true, serialNumber: true, bankName: true, amountRials: true, dueAt: true,
         events: { where: { occurredAt: { lte: end } }, select: { sequence: true, eventType: true, occurredAt: true, evidence: true } } } }),
+    database.accountingCommercialCustomerInvoice.findMany({
+      where:{profileId:input.profileId,id:{in:projection.activityItems.flatMap(item=>item.invoiceId ? [item.invoiceId] : [])}},
+      select:{id:true,number:true,referenceInvoiceId:true,dispatchInvoice:{select:{number:true}}},
+    }),
   ]);
   const contractById = new Map(contracts.map(row => [row.id, row]));
   const voucherById = new Map(vouchers.map(row => [row.id, row.referenceNumber]));
@@ -1781,6 +1793,9 @@ export async function readCustomerStatement(database: Database, input: Statement
       if (refund.reversalVoucherId) receiptByMovement.set(refund.id + ':offset', source);
     }
   }
+  const links = statementInvoiceLinks(invoices,projection.activityItems,projection.creditAllocations);
+  const items = new Map(projection.activityItems.map(item => [item.id,item]));
+  const refunds = new Set(projection.refunds.flatMap(row=>[row.id,row.id+':offset']));
   const details = movements.map(row => {
     const id = row.id.replace(/:reverse$/, '');
     const receipt = receiptByMovement.get(id);
@@ -1792,7 +1807,13 @@ export async function readCustomerStatement(database: Database, input: Statement
       snapshot && status[snapshot.status]].filter(Boolean).join(' ') : '';
     const linked = [...new Set([row.contractId, receipt?.contractId, ...contractsByAllocation.get(id) ?? []])]
       .flatMap(key => key && contractById.has(key) ? [contractById.get(key)!] : []);
-    return { ...row, contractId: linked.length === 1 ? linked[0].id : null,
+    const item = items.get(id);
+    const link = links.get(id);
+    const kind = link?.kind ?? (refunds.has(id) ? 'REFUND' : receipt?.id === id ? 'RECEIPT' : 'CORRECTION');
+    const label = kind === 'RETURN' ? 'برگشت فروش · ' + row.label : kind === 'SALE' ? 'فروش · ' + row.label : row.label;
+    return { ...row, ...link, kind, label, invoiceId:link?.invoiceId ?? null, dispatchNumber:link?.dispatchNumber ?? '',
+      unpaidRials:item?.kind === 'RECEIVABLE' ? String(item.remainingRials) : null,
+      contractId: linked.length === 1 ? linked[0].id : null,
       contract: linked.map(contract => contract.contractNumber).join('، '),
       project: linked.flatMap(contract => {
         const name = (contract.contractData as { project?: { projectName?: unknown } } | null)?.project?.projectName;
@@ -1805,7 +1826,7 @@ export async function readCustomerStatement(database: Database, input: Statement
     resolved.book?.id,input.asOf,[],[]);
   const measures = customerMeasures(projection,position.contracts,position.checkBalances,audit?.ledgerRows ?? null,input.asOf);
   const periodNet = audit?.ledgerRows?.filter(row=>row.at<=end).reduce((sum,row)=>sum+row.amountRials,0n);
-  return customerStatement(projection.profile.displayName, details, { from: input.from, asOf: end },
+  return customerStatement(projection.profile.displayName, details, { from: input.from, asOf: end, kind:input.kind, search:input.search },
     { at:input.asOf.toISOString(), measures, ledgerClosing:periodNet?.toString() ?? null });
 }
 

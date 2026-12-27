@@ -47,3 +47,9 @@ nonpersistent, row-secured, rule-bearing or user-triggered tables. A complete
 expanded state skips DDL. Keep the expanded ledger, files, effects and current
 writes on code rollback. Stop on uncertainty. Follow the
 [protected procedure](protected-maintenance-next-update.md) for production.
+
+## Day-completion epoch
+
+For the direct 557-entry baseline, the native checkpoint and the serving catalog check also compare the live attendance_day_completions structure with the reviewed migration. The PostgreSQL 15 check covers all eleven column definitions in order, nullability, default expression, six constraints, foreign-key action and three exact ready and valid index definitions. A different canonical rendering is inconclusive until reviewed. Do not copy new expected definitions from the live database to clear a mismatch. Review the pinned SQL and the independently observed catalog together.
+
+The check runs in the existing read-only transaction. It neither exercises online DDL nor proves a write through a new API. The day-completion and day-green pair has no pending migration. Await separate expansion qualification for any subsequent schema change.

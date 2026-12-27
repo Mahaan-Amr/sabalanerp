@@ -23,6 +23,61 @@ READER = '20261223080000_attendance_reader_diagnostics'
 READER_SHA256 = '34c90df54747ea75225774c571792e1ebbe7aba27506de9feb96aaf07b761370'
 
 
+def day_shape_sql():
+    """Compare PostgreSQL 15 canonical definitions under search_path=pg_catalog.
+    Only reviewed constants enter this query. An unreviewed rendering fails closed.
+    """
+    columns = [
+        'id:text:true:', 'personnelId:text:true:', 'date:timestamp(3) without time zone:true:',
+        'workingDay:boolean:false:', 'startTime:text:false:', 'endTime:text:false:',
+        'hasRest:boolean:false:', 'evidenceHash:text:true:', 'createdBy:text:true:',
+        'reason:text:true:', 'createdAt:timestamp(3) without time zone:true:CURRENT_TIMESTAMP',
+    ]
+    table = 'public.attendance_day_completions'
+    indexes = [
+        f'CREATE UNIQUE INDEX attendance_day_completions_pkey ON {table} USING btree (id)',
+        f'CREATE UNIQUE INDEX "attendance_day_completions_personnelId_date_key" ON {table} '
+        'USING btree ("personnelId", date)',
+        f'CREATE INDEX attendance_day_completions_date_idx ON {table} USING btree (date)',
+    ]
+    time = "'^(0[0-9]|1[0-9]|2[0-3]):[0-5][0-9]$'::text"
+    constraints = [
+        'PRIMARY KEY (id)',
+        'FOREIGN KEY ("personnelId") REFERENCES public.personnel(id) ON UPDATE CASCADE ON DELETE RESTRICT',
+        'CHECK (((length(TRIM(BOTH FROM reason)) >= 1) AND (length(TRIM(BOTH FROM reason)) <= 2000)))',
+        'CHECK ((("workingDay" IS DISTINCT FROM false) OR ("hasRest" IS NULL)))',
+        'CHECK ((("workingDay" IS NOT NULL) OR ("hasRest" IS NOT NULL)))',
+        'CHECK (\nCASE\n    WHEN ("workingDay" IS TRUE) THEN (("startTime" IS NOT NULL) AND '
+        '("endTime" IS NOT NULL) AND ("startTime" <> "endTime") AND '
+        f'("startTime" ~ {time}) AND ("endTime" ~ {time}))\n'
+        '    ELSE (("startTime" IS NULL) AND ("endTime" IS NULL))\nEND)',
+    ]
+
+    def literals(items):
+        return 'ARRAY[' + ','.join("'" + item.replace("'", "''") + "'" for item in items) + ']::text[]'
+
+    return f"""(SELECT c.relpersistence='p' AND NOT c.relhasrules AND NOT c.relforcerowsecurity
+      AND (SELECT array_agg(a.attname || ':' || format_type(a.atttypid,a.atttypmod) || ':' ||
+          a.attnotnull::text || ':' || coalesce(pg_get_expr(d.adbin,d.adrelid),'') ORDER BY a.attnum)
+          = {literals(columns)} COLLATE "C"
+        AND bool_and(NOT a.attisdropped AND NOT a.atthasmissing AND a.attidentity=''
+          AND a.attgenerated='' AND a.attcollation=t.typcollation)
+        FROM pg_attribute a LEFT JOIN pg_type t ON t.oid=a.atttypid
+          LEFT JOIN pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum
+        WHERE a.attrelid=c.oid AND a.attnum>0)
+      AND (SELECT array_agg(pg_get_constraintdef(k.oid) ORDER BY pg_get_constraintdef(k.oid) COLLATE "C")
+          = {literals(sorted(constraints))} COLLATE "C"
+        AND bool_and(k.convalidated AND NOT k.condeferrable AND NOT k.condeferred)
+        FROM pg_constraint k WHERE k.conrelid=c.oid)
+      AND (SELECT array_agg(pg_get_indexdef(i.indexrelid) ORDER BY pg_get_indexdef(i.indexrelid) COLLATE "C")
+          = {literals(sorted(indexes))} COLLATE "C"
+        AND bool_and(i.indisready AND i.indisvalid AND i.indislive AND i.indimmediate)
+        FROM pg_index i WHERE i.indrelid=c.oid)
+      AND NOT EXISTS (SELECT FROM pg_trigger g JOIN pg_constraint k ON k.oid=g.tgconstraint
+        WHERE k.conrelid=c.oid AND k.contype='f' AND g.tgenabled NOT IN ('O','A'))
+      FROM pg_class c WHERE c.oid='{table}'::regclass)"""
+
+
 def serving_catalog_sql():
     """Only the completed reader and attendance day catalog can enter this edge epoch."""
     return f"""(SELECT count(*) = 557 AND count(DISTINCT migration_name) = 557
@@ -48,6 +103,7 @@ def serving_catalog_sql():
           AND m.logs::jsonb->'catalogDatabase'=jsonb_build_object('name',current_database(),
             'oid',(SELECT oid::text FROM pg_database WHERE datname=current_database()),
             'systemIdentifier',(pg_control_system()).system_identifier::text)))
+      AND {day_shape_sql()}
       AND EXISTS (SELECT FROM pg_class c WHERE c.oid='public.attendance_day_completions'::regclass
         AND c.relkind='r' AND NOT c.relispartition AND NOT c.relrowsecurity
         AND has_table_privilege('sabalan_application_runtime',c.oid,'SELECT')

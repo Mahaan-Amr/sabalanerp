@@ -4,7 +4,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
 import type { Prisma, PrismaClient } from '@prisma/client';
-import { compileProtectedBridgeMigration, compileProtectedCurrentRelease, planProtectedCurrentRelease,
+import { planDayCompletion, compileProtectedBridgeMigration, compileProtectedCurrentRelease, planProtectedCurrentRelease,
   applyProtectedCurrentRelease, planOfflineAccountingRelease, parseProtectedCurrentReleaseReceipt,
   assertProtectedCurrentReleaseRetryEvidence,
   preflightProtectedCurrentRelease,
@@ -28,6 +28,9 @@ function migrationFiles() {
   // These historical planners predate the reader. Pin the entire current
   // ledger before reconstructing their exact input, including drift checks.
   const hash = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
+  assert.equal(files.size, 557);
+  assert.equal(hash(files.get('20261227090000_attendance_day_completion')!), '70751c377ddefd4457a093ad35c7d38de994afcb7bbf2a1dc42fa37be609174e');
+  files.delete('20261227090000_attendance_day_completion');
   assert.equal(files.size, 556);
   assert.equal(hash([...files.keys()].sort().map(name => name + ':' + hash(files.get(name)!)).join('\n')),
     'd800ed4ee218927668218adc39f6a23d78f73525ccb740c51449023a2b449616');
@@ -519,4 +522,20 @@ test('the seven new accounting migrations have no implicit protected bridge auth
     const bytes = fs.readFileSync(path.resolve(__dirname, '../../../prisma/migrations', name, 'migration.sql'));
     assert.throws(() => compileProtectedBridgeMigration(name, bytes), /MIGRATION_UNSUPPORTED/);
   }
+});
+
+test('day completion admits only the pinned successor of the completed reader catalog', () => {
+  const sources = migrationFiles();
+  const day = '20261227090000_attendance_day_completion';
+  const reader = '20261223080000_attendance_reader_diagnostics';
+  for (const name of [reader,day]) sources.set(name, fs.readFileSync(path.resolve(__dirname, '../../../prisma/migrations', name, 'migration.sql')));
+  const applied = new Set(sources.keys());
+  assert.deepEqual(planDayCompletion(sources, applied).pending, []);
+  applied.delete(day);
+  assert.deepEqual(planDayCompletion(sources, applied).pending, [day]);
+  assert.throws(() => planDayCompletion(sources, new Set([...applied,'unreviewed'])));
+  assert.throws(() => planDayCompletion(new Map(sources).set(day, Buffer.from('SELECT 1;')), applied));
+  assert.throws(() => planDayCompletion(new Map(sources).set(reader, Buffer.from('SELECT 1;')), applied));
+  applied.delete(reader);
+  assert.throws(() => planDayCompletion(sources, applied));
 });

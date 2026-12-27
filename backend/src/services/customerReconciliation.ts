@@ -259,9 +259,12 @@ function matchCommercialDebts(customerId: string, invoices: Map<string, Financia
     if (invoice?.sepidarAmount == null) flags.push('MISSING_SEPIDAR');
     const incomplete = flags.length;
     if (overpaidRials > 0n) flags.push('OVERPAID');
-    if (invoice?.sepidarAmount != null && (sepidarRials == null || sepidarRials !== invoiceRials)) flags.push('SEPIDAR_MISMATCH');
-    if (invoice && (invoiceRials == null || (debt && invoiceRials !== originalRials))) flags.push('INVOICE_MISMATCH');
-    if (debt && (originalRials == null || remainingRials == null || paidRials == null || paidRials < 0n || remainingRials < 0n
+    if ((invoice && invoiceRials == null) || (invoice?.sepidarAmount != null && sepidarRials == null)
+      || (debt && (originalRials == null || remainingRials == null || paidRials == null))) flags.push('UNREPRESENTABLE_AMOUNT');
+    // Both source amounts share the invoice currency. Compare before converting to whole rials.
+    if (invoice?.sepidarAmount != null && !invoice.sepidarAmount.eq(invoice.amount)) flags.push('SEPIDAR_MISMATCH');
+    if (invoiceRials != null && originalRials != null && invoiceRials !== originalRials) flags.push('INVOICE_MISMATCH');
+    if (originalRials != null && remainingRials != null && paidRials != null && (paidRials < 0n || remainingRials < 0n
       || paidRials + remainingRials !== originalRials)) flags.push('BALANCE_MISMATCH');
     if (invoice && (invoice.status === 'VOIDED' || (debt && invoice.contractId !== debt.contractId)
       || candidates.some(item => item.financialRecordId && item.financialRecordId !== invoice.id))) flags.push('SOURCE_MISMATCH');

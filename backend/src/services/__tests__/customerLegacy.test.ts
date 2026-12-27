@@ -99,3 +99,13 @@ test('statement exports warn even when there are no posted movements and do not 
   const book = xlsx.read(statementWorkbook(statement));
   assert.match(xlsx.utils.sheet_to_csv(book.Sheets['خلاصه تومانی']), /۱ سابقه تجاری نیازمند بررسی/);
 });
+
+test('equal fractional rial sources require a precision decision, not a Sepidar discrepancy', async () => {
+  const record = { ...invoice, currency: 'IRR', amount: money('120.25'), sepidarAmount: money('120.25') };
+  const report = await readCustomerReconciliation({} as Prisma.TransactionClient, null, [], 'owner', undefined, at, [record], []);
+  const row = report!.commercial[0];
+  assert.ok(row.flags.includes('UNREPRESENTABLE_AMOUNT'));
+  assert.ok(!row.flags.includes('SEPIDAR_MISMATCH'));
+  assert.equal(row.invoiceRials, null);
+  assert.equal(row.verifiedRemainingRials, null);
+});

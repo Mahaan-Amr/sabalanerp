@@ -25,6 +25,7 @@ const warnings: Record<string, string> = {
   MISSING_SEPIDAR: 'مبلغ سپیدار ثبت نشده است',
   NO_POSTING: 'سند قطعی مرتبط پیدا نشد',
   OVERPAID: 'اضافه‌پرداخت تجاری',
+  UNREPRESENTABLE_AMOUNT: 'مبلغ کسری ریال یا واحد نامشخص است. سند مبنا را بررسی کنید.',
   SEPIDAR_MISMATCH: 'مغایرت مبلغ سپیدار با فاکتور',
   INVOICE_MISMATCH: 'مغایرت مبلغ فاکتور و دریافتنی',
   BALANCE_MISMATCH: 'مغایرت پرداخت و مانده با مبلغ اولیه',

@@ -560,19 +560,27 @@ export async function issueCustomerTaxWithin(tx: Prisma.TransactionClient, input
 
 // Evidence admission is owned separately by legacy manual sales and trip settlement.
 // Dispatch metadata is never read from a client command.
-export type CustomerSalePosting = Omit<CustomerSaleRecognitionCommand, 'policy'> & {
+type AssessedLine = CustomerSaleRecognitionCommand['lines'][number];
+export type CommercialSaleLine = AssessedLine | (Omit<AssessedLine, 'taxRule'> & { taxRule:null });
+export type CustomerSalePosting = Omit<CustomerSaleRecognitionCommand, 'policy' | 'lines'> & {
+  lines: readonly CommercialSaleLine[];
   policy: CustomerSaleRecognitionCommand['policy'] | { id: 'ADR-0159'; version:1; recognitionPoint:'GUARD_EXIT'; reviewedPolicies: unknown[] }
 };
 export async function postCustomerSaleWithin(tx: Prisma.TransactionClient, command: CustomerSalePosting,
   profile: import('@prisma/client').AccountingCustomerProfile, postingRule: import('@prisma/client').AccountingCustomerPostingRule,
   authoritativeEvidence: CustomerSaleRecognitionCommand['evidence'], commandHash: string,
-  dispatch?: { invoiceId: string; exitHash: string; recordedBy: string; reason: string; ruleId: string }) {
+  dispatch?: { invoiceId: string; exitHash: string; recordedBy: string; reason: string; ruleId: string; taxDeferred?:boolean }) {
   const recognizedAt = authoritativeEvidence.occurredAt;
   const book = { legalEntityId: profile.legalEntityId };
   const netRials = command.lines.reduce((total, line) => total + line.netRials, 0n);
   const taxRials = command.lines.reduce((total, line) => total + line.taxRials, 0n);
   const costRials = command.lines.reduce((total, line) => total + line.costRials, 0n);
+  const assessed: AssessedLine[] = [];
   for (const line of command.lines) {
+    if (dispatch?.taxDeferred && line.taxRule===null && line.taxRials===0n) continue;
+    if (!line.taxRule || dispatch?.taxDeferred)
+      throw new AccountingCustomerTreasuryError('TAX_RULE_MISMATCH','وضعیت مالیاتی ردیف‌ها منطبق نیست.',400);
+    assessed.push(line);
     const persistedRule = await tx.accountingTaxRule.findUnique({ where: { legalEntityId_code_version: {
       legalEntityId: book.legalEntityId, code: line.taxRule.id, version: line.taxRule.version,
     } } });
@@ -612,10 +620,10 @@ export async function postCustomerSaleWithin(tx: Prisma.TransactionClient, comma
   const invoiceId = `customer-invoice-${randomUUID()}`;
   const taxInvoiceId = `tax-invoice-${randomUUID()}`;
   const taxInvoice = dispatch ? null : await issueCustomerTaxWithin(tx, { taxInvoiceId, invoiceId, legalEntityId: book.legalEntityId,
-    voucherId: voucher.id, recognizedAt, netRials, taxRials, lines: command.lines });
+    voucherId: voucher.id, recognizedAt, netRials, taxRials, lines: assessed });
   const invoice = await tx.accountingCommercialCustomerInvoice.create({ data: { id: invoiceId, profileId: profile.id,
     contractId: command.contractId, contractVersion: command.contractVersion, dispatchInvoiceId: dispatch?.invoiceId, number: command.commercialInvoiceNumber,
-    ledgerVoucherId: voucher.id, taxInvoiceId, controlPolicyId: command.policy.id, controlPolicyVersion: command.policy.version,
+    ledgerVoucherId: voucher.id, taxInvoiceId: dispatch?.taxDeferred ? null : taxInvoiceId, controlPolicyId: command.policy.id, controlPolicyVersion: command.policy.version,
     controlEvidenceType: authoritativeEvidence.type, controlEvidenceId: authoritativeEvidence.id,
     controlEvidenceVersion: authoritativeEvidence.version, controlEvidenceHash: authoritativeEvidence.hash!, commandHash, netRials: netRials.toString(),
     taxRials: taxRials.toString(), grossRials: (netRials + taxRials).toString(), issuedAt: recognizedAt, dueAt: command.dueAt } });
@@ -623,7 +631,7 @@ export async function postCustomerSaleWithin(tx: Prisma.TransactionClient, comma
     contractId: command.contractId, kind: 'RECEIVABLE', originalRials: (netRials + taxRials).toString(), dueAt: command.dueAt, postedAt: voucher.postedAt! } });
   if (dispatch) await tx.accountingExceptionCase.create({ data: {
     code: 'DISPATCH_COST_PENDING', sourceType: 'COMMERCIAL_INVOICE', sourceVersion: 1, sourceId: invoice.id,
-    evidenceHash: commandHash, assignedProfile:'ACCOUNTING_MANAGER', messagePersian:'شاهد بهای موجودی و تکمیل صورتحساب مالیاتی خروج لازم است.',
+    evidenceHash: commandHash, assignedProfile:'ACCOUNTING_MANAGER', messagePersian:dispatch.taxDeferred ? 'شاهد بهای موجودی لازم است. بررسی مالیات این فروش جداگانه انجام شود.' : 'شاهد بهای موجودی و تکمیل صورتحساب مالیاتی خروج لازم است.',
   } });
   return { kind: 'POSTED' as const, invoice, openItem, voucher, taxInvoice };
 }

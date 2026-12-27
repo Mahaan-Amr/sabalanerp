@@ -1,3 +1,4 @@
+import { assessDispatchTax } from './dispatchTax';
 import { Prisma, type PrismaClient } from '@prisma/client';
 import { AccountingCustomerTreasuryError, hashCustomerTreasuryEvidence, type CustomerTreasuryActor } from '../accountingCustomerTreasury';
 import { AccountingLedgerError, hashAccountingEvidence } from '../accountingLedgerFoundation';
@@ -150,11 +151,6 @@ async function settle(tx:Tx,exit:Exit,invoiceId:string,reason:string,reviewer?:C
   const [rule,...others] = await tx.accountingCustomerPostingRule.findMany({where:effective});
   if (!period || periods.length || !rule || others.length) return conflict('دوره باز و قاعده مؤثر و یکتای ثبت مشتری لازم است.');
   const taxes = await tx.accountingTaxRule.findMany({where:{...effective,invoiceType:'SALE',invoicePattern:{in:['DISPATCH','ORIGINAL']}}});
-  const direct = taxes.filter(row=>row.invoicePattern==='DISPATCH');
-  const [tax,...rest] = direct.length ? direct : taxes;
-  const rateBasisPoints = Number((tax?.components as {rateBasisPoints?:number})?.rateBasisPoints);
-  if (!tax || rest.length || !Number.isInteger(rateBasisPoints) || rateBasisPoints<0 || rateBasisPoints>10000)
-    return conflict('قاعده مالیاتی مؤثر فروش خروج را در دفتر تعریف یا رفع ابهام کنید.');
   const actor = reviewer ?? {id:rule.createdBy,profile:'ACCOUNTANT' as const};
   if (partner) {
     await tx.$queryRaw`SELECT id FROM partner_sale_cases WHERE id = ${partner.caseId} FOR UPDATE`;
@@ -199,17 +195,15 @@ async function settle(tx:Tx,exit:Exit,invoiceId:string,reason:string,reviewer?:C
     await requireNewCustomerSaleAfterOpening(tx,{profileId:profile.id,customerId,contractId,recognizedAt:at,invoiceNumber:commercialInvoiceNumber});
     if (await tx.accountingCommercialCustomerInvoice.findFirst({where:{contractId,referenceInvoiceId:null,dispatchInvoiceId:null}}))
       return conflict('فروش پیشین قرارداد باید تطبیق شود.');
-    const lines = snapshot.lines.flatMap(line=>{
+    const commercial = snapshot.lines.flatMap(line=>{
       const row = revision.lines.find(row=>row.id===line.key)!;
       if ((partner?.id ?? row.sourceContractId)!==contractId) return [];
-      const value=amounts.get(line.key)!, rate=BigInt(rateBasisPoints);
-      const netRials = tax.allocationRule==='INCLUSIVE' ? (value*10000n+(10000n+rate)/2n)/(10000n+rate) : value;
-      const taxRials = tax.exempt?0n:(netRials*rate+5000n)/10000n;
-      if (tax.allocationRule==='INCLUSIVE' && netRials+taxRials!==value) return conflict('گرد کردن مالیات با مبلغ فاکتور منطبق نیست.');
       return [{id:line.key,productRowId:row.productRowId,quantity:row.quantity.toFixed(),description:'فروش خروج',
-        netRials,taxRials,costRials:0n,taxRule:{id:tax.code,version:tax.version,citation:tax.citation,exempt:tax.exempt,rateBasisPoints}}];
+        netRials:amounts.get(line.key)!,taxRials:0n,costRials:0n,taxRule:null}];
     });
-    if (amountRials<=0n || lines.reduce((s,l)=>s+l.netRials+(tax.allocationRule==='INCLUSIVE'?l.taxRials:0n),0n)!==amountRials)
+    const assessment=assessDispatchTax(commercial.map(row=>row.netRials),taxes);
+    const lines=commercial.map((row,index)=>assessment ? {...row,...assessment[index]} : row);
+    if (amountRials<=0n || lines.reduce((s,l)=>s+l.netRials+l.taxRials,0n)!==amountRials)
       return conflict('جمع ردیف‌های فروش با سهم قرارداد سازگار نیست.');
     const witness = {id:exit.id,version:1,type:'GUARD_EXIT',occurredAt:at,contractId,contractVersion,
       productRows:lines.map(row=>({id:row.productRowId,quantity:row.quantity}))};
@@ -219,7 +213,7 @@ async function settle(tx:Tx,exit:Exit,invoiceId:string,reason:string,reviewer?:C
       accounts:{receivable:rule.receivableAccountId,revenue:rule.revenueAccountId,outputTax:rule.outputTaxAccountId,
         inventory:rule.inventoryAccountId,cost:rule.costAccountId},correlationId:exit.id,idempotencyKey:'dispatch:' +hashAccountingEvidence([exit.id,contractId])};
     const result=await postCustomerSaleWithin(tx,command,profile,rule,command.evidence,hashCustomerTreasuryEvidence(command),
-      {invoiceId,exitHash:exit.integrityHash,recordedBy:exit.recordedBy,reason,ruleId:rule.id});
+      {invoiceId,exitHash:exit.integrityHash,recordedBy:exit.recordedBy,reason,ruleId:rule.id,...(!assessment && {taxDeferred:true})});
     targets.set(contractId,result.openItem.id);
     postingIds.push(result.invoice.id);
   }

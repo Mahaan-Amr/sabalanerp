@@ -126,7 +126,8 @@ export async function readCustomerAllocationIntent(database: PrismaClient, accou
   if (pending.ownerId !== actor.id) return actor.profile === 'ACCOUNTING_MANAGER'
     ? { status: 'BLOCKED' as const, reconciliationId: pending.id }
     : { status: 'BLOCKED' as const };
-  return { status: 'PENDING' as const, accountId: pending.profileId, idempotencyKey: pending.idempotencyKey, command: pending.command };
+  return { status: 'PENDING' as const, accountId: pending.profileId, createdAt: pending.createdAt.toISOString(),
+    idempotencyKey: pending.idempotencyKey, command: pending.command };
 }
 
 export async function reconcileCustomerAllocationIntent(database: PrismaClient, accountId: string, input: {

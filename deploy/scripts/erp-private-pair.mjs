@@ -18,10 +18,10 @@ const root='/opt/sabalanerp', state=root+'/.deploy-state', base='/var/lib/sabala
 const here=path.dirname(fileURLToPath(import.meta.url));
 const sha=b=>createHash('sha256').update(b).digest('hex');
 const project='sabalanerp', net=project+'_app_network', owner='io.sabalan.private-observation';
-const control=base+'/operator-c433422e731901908c3de701e2dbb97ed72e9c20';
-const pin='6ae10094a9bc3499c9a2e941cf388131bf3ae642e1b2942f78042bc3bceca964', target='6a17504294512786b017ca017743cd3392e31051';
+const control=base+'/operator-b75a17557349045c66b5d2a8b9e54a603776d1c1';
+const pin='3d133cc818d346ba28afe44d25f6810715f957cecc4313e4bf9409a7bd5d380e', target='0607764cfee13baed3ee7638acd966e5e711daaf';
 const label='com.docker.compose.service',ui='frontend-green';
-const worker='fbf8f8ec11ff8a381ad5b37eea27323a47bfb765e8135a23afbccf5b6d8b1ae5';
+const worker='f7dc4933b1f9cd0107ae9d0e73f266c68ab04257d4db267167c97096e532e27b';
 const digest=/^[0-9a-f]{64}$/;
 let phase='entry';
 function command(bin,args,input,cwd=root,timeout=330000) {
@@ -170,8 +170,8 @@ async function run(){
   guard();
   assert.equal(verifyProtectedErpTarget(root,root+'/deploy/.env.prod').qaPlanSha256,null);
   phase='images';
-  const blue=load('90e5cc6a5cb8291a37ba994f1429004e06b552e13c8b964f32746c21715d89c6'),green=load(pin);
-  assert.equal(blue.commit,'d641446529dbdae284727b0f813492dc1ef17e1b');assert.equal(green.commit,target);
+  const blue=load('21ab0d15bb0c2805f9f7715571eceac6f504c1e0230c761989974206f9fe421a'),green=load(pin);
+  assert.equal(blue.commit,'c7cc8358d2a742f1d1623508d14060eabdbc0585');assert.equal(green.commit,target);
   assert.notEqual(blue.browserId,green.browserId);
   phase='fleet';
   const before=inspectFleet(),prior=identity(before),backend=before.active.backend;

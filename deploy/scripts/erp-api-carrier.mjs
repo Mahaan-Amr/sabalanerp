@@ -99,7 +99,21 @@ export function erpWorkerSha256(backend) {
   return sha(raw);
 }
 
-export function verifyErpApiCarrier({row,binding,workerSha256,edgeAddress,interrupted=false,rebinding=false,returnSource,qaPlanSha256}) {
+export function verifyErpApiCarrier(input) {
+  return verifyCarrier(input,'unless-stopped');
+}
+
+export function verifyEphemeralApi({row,binding,workerSha256,edgeAddress,nonce}) {
+  assert.match(nonce,digest);
+  assert.equal(row.Config.Labels['io.sabalan.private-observation'],nonce);
+  assert.equal(row.RestartCount,0);
+  assert.ok(row.Mounts.every(m=>!m.RW || m.Destination===coordination+'/erp-api/'+sha(binding.buildId)));
+  assert.equal(envOf(row).SMS_IR_API_URL,'http://127.0.0.1:9');
+  assert.match(envOf(row).SMS_IR_API_KEY,/^disabled-[a-f0-9]{64}$/);
+  return verifyCarrier({row,binding,workerSha256,edgeAddress},'no');
+}
+
+function verifyCarrier({row,binding,workerSha256,edgeAddress,interrupted=false,rebinding=false,returnSource,qaPlanSha256},restart) {
   const {Config:config,HostConfig:host,State:state}=row;
   assertServingContext(row);
   const labels=config.Labels, env=envOf(row);
@@ -116,7 +130,7 @@ export function verifyErpApiCarrier({row,binding,workerSha256,edgeAddress,interr
     && env.ERP_API_BUILD_ID===buildId && env.ERP_API_EDGE_IPV4===edgeAddress && digest.test(env.ERP_API_WORKER_SHA256)
     && !host.Privileged && !host.PidMode && !host.PublishAllPorts && !host.Init
     && !Object.keys(host.PortBindings??{}).length && !Object.values(row.NetworkSettings.Ports??{}).some(Boolean)
-    && host.RestartPolicy.Name==='unless-stopped' && state.Running && state.Pid>1
+    && host.RestartPolicy.Name===restart && state.Running && state.Pid>1
     && Object.keys(row.NetworkSettings.Networks).join()===network
     && row.NetworkSettings.Networks[network].Aliases.includes(service)
     && (interrupted || rebinding || buildId===returnSource || state.Health.Status==='healthy'),'ERP_API_CARRIER_CHANGED');

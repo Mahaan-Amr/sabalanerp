@@ -164,8 +164,8 @@ function ensureNoRecovery(repository, envFile) {
   return sessionFile;
 }
 
-function stageCompose(repository, docker, network, image, slotService, nonce) {
-  const compose = JSON.stringify({
+export function previewGraph(network, image, slotService, nonce) {
+  return {
     name:project,
     services:{[slotService]:{
       image, pull_policy:'never', restart:'unless-stopped', mem_limit:memoryLimit,
@@ -180,7 +180,11 @@ function stageCompose(repository, docker, network, image, slotService, nonce) {
       },
     }},
     networks:{app_network:{external:true,name:network.Name}},
-  });
+  };
+}
+
+function stageCompose(repository, docker, network, image, slotService, nonce) {
+  const compose = JSON.stringify(previewGraph(network,image,slotService,nonce));
   const base = ['compose', '--project-directory', repository, '--env-file', '/dev/null', '-p', project, '-f', '-'];
   const resolved = JSON.parse(docker([...base, 'config', '--format', 'json'], compose));
   assert.deepEqual(Object.keys(resolved.services), [slotService]);
@@ -251,7 +255,7 @@ function checkCapacity(root, withCandidate, {max,reserved,clients,locks}) {
 
 // A read-only capacity check can run while standalone recovery remains armed.
 // It never creates a slot, acquires a release lease or changes public routing.
-function nativeCapacity(root, withCandidate) {
+export function nativeCapacity(root, withCandidate) {
   assert.ok(process.platform==='linux' && process.getuid()===0,'ERP_PREVIEW_PROTECTED_OWNER_REQUIRED');
   const {identity,observation} = JSON.parse(nativeCommand(here,'/usr/bin/python3',
     ['-IB',path.join(here,'erp_preview_capacity.py')]));

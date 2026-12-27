@@ -16,7 +16,7 @@ const lockSettlementContracts = async (tx: Prisma.TransactionClient, openItemIds
   const ids = [...new Set(items.map(item => item.contractId).filter((id): id is string => Boolean(id)))].sort();
   if (ids.length) await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "sales_contracts" WHERE "id" IN (${Prisma.join(ids)}) ORDER BY "id" FOR UPDATE`);
 };
-import { customerStatement, statementHtml, statementWorkbook } from './customerStatement';
+import { statementInvoiceLinks, customerStatement, statementHtml, statementWorkbook } from './customerStatement';
 import {
   AccountingCustomerTreasuryError,
   requireCustomerReversalManager,
@@ -1744,7 +1744,7 @@ export const readTaxInvoiceAttemptsPrisma = async (database: PrismaClient, id: s
   return invoice;
 };
 
-type StatementQuery = { actorId?:string; profileId: string; asOf: Date; from?: Date; through?: Date };
+type StatementQuery = { kind?: string; search?: string; actorId?:string; profileId: string; asOf: Date; from?: Date; through?: Date };
 
 export async function readCustomerStatement(database: Database, input: StatementQuery) {
   const resolved = await resolveCustomerWorkspace(database, input.profileId,input.actorId ? {actorId:input.actorId} : undefined);
@@ -1754,7 +1754,7 @@ export async function readCustomerStatement(database: Database, input: Statement
   const projection = await projectCustomerAccountPrisma(database, input);
   const end = input.through ?? input.asOf;
   const movements = customerStatementMovements(projection);
-  const [contracts, vouchers, checks] = await Promise.all([
+  const [contracts, vouchers, checks, invoices] = await Promise.all([
     database.salesContract.findMany({ where: { customerId: projection.profile.partySourceId, partnerKind: null, partnerCaseId: null,
       id: { in: movements.flatMap(row => row.contractId ? [row.contractId] : []) } },
       select: { id: true, contractNumber: true, contractData: true } }),
@@ -1763,6 +1763,10 @@ export async function readCustomerStatement(database: Database, input: Statement
     database.accountingCheckInstrument.findMany({ where: { profileId: input.profileId },
       select: { id: true, serialNumber: true, bankName: true, amountRials: true, dueAt: true,
         events: { where: { occurredAt: { lte: end } }, select: { sequence: true, eventType: true, occurredAt: true, evidence: true } } } }),
+    database.accountingCommercialCustomerInvoice.findMany({
+      where:{profileId:input.profileId,id:{in:projection.activityItems.flatMap(item=>item.invoiceId ? [item.invoiceId] : [])}},
+      select:{id:true,number:true,referenceInvoiceId:true,dispatchInvoice:{select:{number:true}}},
+    }),
   ]);
   const contractById = new Map(contracts.map(row => [row.id, row]));
   const voucherById = new Map(vouchers.map(row => [row.id, row.referenceNumber]));
@@ -1789,6 +1793,9 @@ export async function readCustomerStatement(database: Database, input: Statement
       if (refund.reversalVoucherId) receiptByMovement.set(refund.id + ':offset', source);
     }
   }
+  const links = statementInvoiceLinks(invoices,projection.activityItems,projection.creditAllocations);
+  const items = new Map(projection.activityItems.map(item => [item.id,item]));
+  const refunds = new Set(projection.refunds.flatMap(row=>[row.id,row.id+':offset']));
   const details = movements.map(row => {
     const id = row.id.replace(/:reverse$/, '');
     const receipt = receiptByMovement.get(id);
@@ -1800,7 +1807,13 @@ export async function readCustomerStatement(database: Database, input: Statement
       snapshot && status[snapshot.status]].filter(Boolean).join(' ') : '';
     const linked = [...new Set([row.contractId, receipt?.contractId, ...contractsByAllocation.get(id) ?? []])]
       .flatMap(key => key && contractById.has(key) ? [contractById.get(key)!] : []);
-    return { ...row, contractId: linked.length === 1 ? linked[0].id : null,
+    const item = items.get(id);
+    const link = links.get(id);
+    const kind = link?.kind ?? (refunds.has(id) ? 'REFUND' : receipt?.id === id ? 'RECEIPT' : 'CORRECTION');
+    const label = kind === 'RETURN' ? 'برگشت فروش · ' + row.label : kind === 'SALE' ? 'فروش · ' + row.label : row.label;
+    return { ...row, ...link, kind, label, invoiceId:link?.invoiceId ?? null, dispatchNumber:link?.dispatchNumber ?? '',
+      unpaidRials:item?.kind === 'RECEIVABLE' ? String(item.remainingRials) : null,
+      contractId: linked.length === 1 ? linked[0].id : null,
       contract: linked.map(contract => contract.contractNumber).join('، '),
       project: linked.flatMap(contract => {
         const name = (contract.contractData as { project?: { projectName?: unknown } } | null)?.project?.projectName;
@@ -1813,7 +1826,7 @@ export async function readCustomerStatement(database: Database, input: Statement
     resolved.book?.id,input.asOf,[],[]);
   const measures = customerMeasures(projection,position.contracts,position.checkBalances,audit?.ledgerRows ?? null,input.asOf);
   const periodNet = audit?.ledgerRows?.filter(row=>row.at<=end).reduce((sum,row)=>sum+row.amountRials,0n);
-  return customerStatement(projection.profile.displayName, details, { from: input.from, asOf: end },
+  return customerStatement(projection.profile.displayName, details, { from: input.from, asOf: end, kind:input.kind, search:input.search },
     { at:input.asOf.toISOString(), measures, ledgerClosing:periodNet?.toString() ?? null });
 }
 

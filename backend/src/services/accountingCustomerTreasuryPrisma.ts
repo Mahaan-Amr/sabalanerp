@@ -16,7 +16,7 @@ const lockSettlementContracts = async (tx: Prisma.TransactionClient, openItemIds
   const ids = [...new Set(items.map(item => item.contractId).filter((id): id is string => Boolean(id)))].sort();
   if (ids.length) await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "sales_contracts" WHERE "id" IN (${Prisma.join(ids)}) ORDER BY "id" FOR UPDATE`);
 };
-import { statementInvoiceLinks, customerStatement, statementHtml, statementWorkbook } from './customerStatement';
+import { statementPeriodEnd, statementInvoiceLinks, customerStatement, statementHtml, statementWorkbook } from './customerStatement';
 import {
   AccountingCustomerTreasuryError,
   requireCustomerReversalManager,
@@ -1752,7 +1752,9 @@ export async function readCustomerStatement(database: Database, input: Statement
   if (!profile || profile.id !== input.profileId)
     throw new AccountingCustomerTreasuryError('CUSTOMER_PROFILE_NOT_FOUND', 'پرونده مالی مشتری پیدا نشد.', 404);
   const projection = await projectCustomerAccountPrisma(database, input);
-  const end = input.through ?? input.asOf;
+  const end = statementPeriodEnd(input);
+  // Measures use the chosen snapshot, while later settlements must not clear period-end debts.
+  const period = end < input.asOf ? await projectCustomerAccountPrisma(database,{...input,asOf:end}) : projection;
   const movements = customerStatementMovements(projection);
   const [contracts, vouchers, checks, invoices] = await Promise.all([
     database.salesContract.findMany({ where: { customerId: projection.profile.partySourceId, partnerKind: null, partnerCaseId: null,
@@ -1794,7 +1796,7 @@ export async function readCustomerStatement(database: Database, input: Statement
     }
   }
   const links = statementInvoiceLinks(invoices,projection.activityItems,projection.creditAllocations);
-  const items = new Map(projection.activityItems.map(item => [item.id,item]));
+  const items = new Map(period.activityItems.map(item => [item.id,item]));
   const refunds = new Set(projection.refunds.flatMap(row=>[row.id,row.id+':offset']));
   const details = movements.map(row => {
     const id = row.id.replace(/:reverse$/, '');

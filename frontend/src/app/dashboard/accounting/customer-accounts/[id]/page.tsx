@@ -308,7 +308,7 @@ export default function CustomerAccountDetailPage() {
       {tab === 'statement' && <PendingDepartures key={accountId} account={data} refresh={refreshAllocation}/>}
       {tab === 'statement' && (data.profile
         ? <StatementPanel key={data.profile.id+':'+statementVersion}
-            renderSale={row=>row.invoiceId && <SaleActions account={data} invoiceId={row.invoiceId} open={setItemId} refresh={refreshAllocation}
+            renderSale={row=>row.invoiceId && <SaleActions account={data} invoiceId={row.invoiceId} relatedItemIds={row.relatedItemIds} open={setItemId} refresh={refreshAllocation}
               receive={targets=>setOperation({kind:'RECEIPT',targets})}
               allocate={targets=>{setAllocationSource(current=>({keys:[],exclusive:true,targets,revision:(current?.revision??0)+1}));setTab('allocation');}}
               release={(allocationId,invoiceRelease)=>setOperation({kind:'REVERSE_ALLOCATION',allocationId,invoiceRelease})}/>} profileId={data.profile.id} canExport={data.capabilities.canExport}
@@ -354,7 +354,7 @@ type Statement = {
   snapshot?: { at:string; ledgerClosing:string|null; measures:CustomerAccount["measures"] };
   opening: string; closing: string; debit: string; credit: string;
   rows: Array<CustomerAccount['movements'][number] & {
-    invoiceId:string|null; dispatchNumber:string; unpaidRials:string|null; kind:string;
+    invoiceId:string|null; relatedItemIds?:string[]; dispatchNumber:string; unpaidRials:string|null; kind:string;
     receiptVoucherId: string | null; receipt: string; cheque: string; contract: string; project: string; voucher: string;
   }>;
 };

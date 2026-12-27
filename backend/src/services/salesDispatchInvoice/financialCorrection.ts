@@ -1,4 +1,4 @@
-import { parseManualCorrection, planManualCorrection, type ManualCorrection } from './manualCorrection';
+import { hasActiveReturn, keepManualAmount, parseManualCorrection, planManualCorrection, type ManualCorrection } from './manualCorrection';
 import type { Prisma, PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import { createAccountingLedgerApplication, hashAccountingEvidence, IRR_ROUNDING_RULE_V1, AccountingLedgerError } from '../accountingLedgerFoundation';
@@ -100,16 +100,23 @@ async function postDifference(tx:Tx,{actorId,source,correctionId,reason}:Correct
     const last=prior.at(-1)?.sourcePayload as {netRials:string;taxRials:string;sourceHash:string;manual?:unknown}|undefined;
     // Reissuing the same economic evidence must not undo the accountant's adjustment.
     const pricingHash=manual ? last?.sourceHash ?? original.sourceHash : invoiceSourceHash(source);
-    if (!manual && last?.manual && last.sourceHash===pricingHash) continue;
     const deferred=dispatch.taxDeferred===true;
     if (assessedLines.some(line=>!amounts.has(line.id) || (line.taxRule===null)!==deferred)) return invalid();
+    const hasReturn=async ()=>{
+      const returns=await tx.accountingCommercialCustomerInvoice.findMany({
+        where:{referenceInvoiceId:invoice.id},select:{id:true,status:true}});
+      if (!returns.length) return false;
+      const withdrawn=await tx.projectReturnCreditReversal.findMany({
+        where:{creditInvoiceId:{in:returns.map(row=>row.id)}},select:{creditInvoiceId:true}});
+      return hasActiveReturn(returns,withdrawn);
+    };
     let net=0n,tax=0n;
     if (manual) {
       if (profile.partySourceKind==='PARTNER') await partnerOwner(tx,profile.partySourceId,{actorId,write:true});
       const rate=deferred ? null : assessedLines[0].taxRule.exempt ? 0 : assessedLines[0].taxRule.rateBasisPoints;
       if (!deferred && assessedLines.some(line=>(line.taxRule.exempt ? 0 : line.taxRule.rateBasisPoints)!==rate)) return invalid();
       const plan=planManualCorrection(manual.request,{id:sale.id,rateBasisPoints:rate,open:sale.period.status==='OPEN',
-        hasReturn:!!await tx.accountingCommercialCustomerInvoice.count({where:{referenceInvoiceId:invoice.id,status:'POSTED'}})},prior);
+        hasReturn:await hasReturn()},prior);
       if (plan.replayed) return plan;
       ({net,tax}=plan);
     } else for (const line of assessedLines) {
@@ -127,6 +134,7 @@ async function postDifference(tx:Tx,{actorId,source,correctionId,reason}:Correct
       net+=taxable;
       tax+=inclusive ? value-taxable : (taxable*rate+5000n)/10000n;
     }
+    if (!manual && keepManualAmount({netRials:invoice.netRials.toFixed(),taxRials:invoice.taxRials.toFixed()},prior,net,tax)) continue;
     const netDelta=net-BigInt(last?.netRials ?? invoice.netRials.toFixed());
     const taxDelta=tax-BigInt(last?.taxRials ?? invoice.taxRials.toFixed());
     const delta=netDelta+taxDelta;
@@ -137,7 +145,7 @@ async function postDifference(tx:Tx,{actorId,source,correctionId,reason}:Correct
     const actor=manual?.actor ?? await manager(tx,actorId);
     if (!manual && profile.partySourceKind==='PARTNER') await partnerOwner(tx,profile.partySourceId,{actorId,write:true});
     await requireAllocationReservationWithin(tx,profile.id);
-    if (!manual && (sale.period.status!=='OPEN' || await tx.accountingCommercialCustomerInvoice.count({where:{referenceInvoiceId:invoice.id,status:'POSTED'}})))
+    if (!manual && (sale.period.status!=='OPEN' || await hasReturn()))
       throw new SalesInvoiceError('ابتدا دوره مالی یا برگشت فروش وابسته به فاکتور را تعیین تکلیف کنید.');
     const documentDate=new Date();
     const description='اصلاح فاکتور خروج '+invoice.number+' · '+reason;

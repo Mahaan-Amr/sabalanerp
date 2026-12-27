@@ -7,17 +7,20 @@ export async function customerDispatchTrips(tx: Prisma.TransactionClient, contra
   const numbers = new Map(contracts.map(c => [c.id,c.contractNumber]));
   const ids = [...numbers.keys()];
   if (!ids.length) return [];
+  const waybill={select:{id:true,number:true,documentArtifacts:{
+    where:{kind:'WAYBILL' as const,publishedAt:{lte:asOf}},orderBy:{publishedAt:'desc' as const},take:1,select:{id:true},
+  }}};
   const revisions = await tx.logisticsAllocationRevision.findMany({
     where: {
       ...(partner ? {partnerInternalRecordId:{in:ids}} : {partnerCaseId:null,
         lines:{some:{sourceContractId:{in:ids}},every:{sourceContractId:{in:ids}}}}),
       OR:[{physicalExit:{occurredAt:{lte:asOf},recordedAt:{lte:asOf}}},
-        {manualOutageExit:{status:'REGISTERED',actualOccurredAt:{lte:asOf}}}],
+        {manualOutageExit:{status:'REGISTERED',recordedAt:{lte:asOf},actualOccurredAt:{lte:asOf}}}],
     },
     select:{id:true,loadingId:true,queueTurnId:true,partnerInternalRecordId:true,
       lines:{select:{sourceContractId:true}},loading:{select:{loadingNumber:true}},
-      physicalExit:{select:{id:true,occurredAt:true,waybill:{select:{number:true}}}},
-      manualOutageExit:{select:{id:true,actualOccurredAt:true,waybill:{select:{number:true}}}}},
+      physicalExit:{select:{id:true,occurredAt:true,waybill}},
+      manualOutageExit:{select:{id:true,actualOccurredAt:true,waybill}}},
   });
   const exits = revisions.flatMap(r=>{
     const exit=r.physicalExit ?? r.manualOutageExit;
@@ -25,6 +28,7 @@ export async function customerDispatchTrips(tx: Prisma.TransactionClient, contra
     if (!exit || keys.some(k=>!k || !numbers.has(k))) return [];
     return [{exitId:exit.id,at:'occurredAt' in exit?exit.occurredAt:exit.actualOccurredAt,
       contracts:[...new Set(keys.map(k=>numbers.get(k!)!))],waybill:String(exit.waybill.number),
+      waybillId:exit.waybill.id,waybillArtifactId:exit.waybill.documentArtifacts[0]?.id,
       loadingId:r.loadingId,loadingNumber:r.loading.loadingNumber,turn:r.queueTurnId,revision:r.id}];
   });
   if (!exits.length) return [];

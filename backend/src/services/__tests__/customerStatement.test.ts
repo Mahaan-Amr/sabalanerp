@@ -1,8 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { customerStatement } from '../customerStatement';
+import { customerStatement, statementPeriodEnd } from '../customerStatement';
 
 const range = { from: new Date('2026-10-02'), asOf: new Date('2026-10-03T23:59:59.999Z') };
+test('period outstanding amounts stop at through and never project beyond asOf', () => {
+  assert.equal(statementPeriodEnd({...range,through:range.from}),range.from);
+  assert.equal(statementPeriodEnd({...range,through:new Date('2026-10-04')}),range.asOf);
+  assert.equal(statementPeriodEnd(range),range.asOf);
+});
 const movements = [
   ['2026-10-01', '9007199254740993', '0'],
   ['2026-10-02', '0', '9007199254740995'],
@@ -75,6 +80,7 @@ test('sales, posted credits and their corrections retain the original dispatch l
     {id:'c',invoiceId:null,sourceKind:'PROJECT_RETURN_REVERSAL'},
     {id:'d',invoiceId:null,sourceKind:'DISPATCH_CORRECTION',correctionInvoiceId:'sale'},
   ], [{creditItemId:'b',lines:[{openItemId:'c'}]}]);
+  assert.deepEqual(links.get('a')?.relatedItemIds,['b','c','d']);
   assert.deepEqual([...links.values()].map(link=>[link.kind,link.invoiceId,link.dispatchNumber]),[
     ['SALE','sale','88'],['RETURN','sale','88'],['CORRECTION','sale','88'],['CORRECTION','sale','88'],
   ]);

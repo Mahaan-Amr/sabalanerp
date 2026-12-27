@@ -13,6 +13,10 @@ type Movement = {
   voucherId: string | null; contractId: string | null; receiptVoucherId: string | null;
 };
 
+export function statementPeriodEnd({asOf,through}:{asOf:Date;through?:Date}) {
+  return through && through < asOf ? through : asOf;
+}
+
 export function customerStatement(name: string, movements: Movement[], range: { from?: Date; asOf: Date; kind?:string; search?:string },
   snapshot?: { at:string; measures:ReturnType<typeof import('./customerMeasures').customerMeasures>; ledgerClosing:string|null }) {
   const from = range.from?.toISOString();
@@ -125,7 +129,8 @@ export function statementInvoiceLinks(
   const byItem = new Map(items.map(item => [item.id,item]));
   const reversedCredits = new Map(settlements.flatMap(link =>
     link.lines.map(line => [line.openItemId,link.creditItemId] as const)));
-  const links = new Map<string,{kind:string; invoiceId:string|null; invoiceNumber:string; dispatchNumber:string}>();
+  const related = new Map<string,string[]>();
+  const links = new Map<string,{relatedItemIds?:string[]; kind:string; invoiceId:string|null; invoiceNumber:string; dispatchNumber:string}>();
   for (const item of items) {
     const reversal = item.sourceKind === 'PROJECT_RETURN_REVERSAL';
     const credit = reversal ? byItem.get(reversedCredits.get(item.id) ?? '') : item;
@@ -134,8 +139,16 @@ export function statementInvoiceLinks(
     const kind = reversal || item.sourceKind === 'DISPATCH_CORRECTION' || item.sourceKind === 'SET_BALANCE' ? 'CORRECTION'
       : invoice?.referenceInvoiceId || item.sourceKind === 'PROJECT_RETURN' ? 'RETURN'
       : item.sourceKind.startsWith('TRANSFER_') ? 'TRANSFER' : item.sourceKind;
+    if (original && (reversal || invoice?.referenceInvoiceId || item.correctionInvoiceId)) {
+      const ids=related.get(original.id) ?? [];
+      ids.push(item.id);
+      related.set(original.id,ids);
+    }
     links.set(item.id,{ kind, invoiceId:original?.id ?? null,
       invoiceNumber:original?.number ?? '', dispatchNumber:original?.dispatchInvoice?.number.toString() ?? '' });
+  }
+  for (const link of links.values()) {
+    if (link.kind==='SALE' && link.invoiceId) link.relatedItemIds=related.get(link.invoiceId);
   }
   return links;
 }

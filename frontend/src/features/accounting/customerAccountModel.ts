@@ -6,7 +6,15 @@ export type CustomerAccountRow = {
 export type OperationAvailability = { status: 'CLOSED'; message: string } | { status: 'AVAILABLE' };
 export type CollectionPlan = { note: string; reminderDate: string | null; promiseDate: string | null; amountRials: string | null };
 export type CollectionEvent = CollectionPlan & { id: string; createdAt: string; ownerId: string; ownerName: string };
+export type DispatchTrip = {
+  exitId:string; at:string; invoiceId?:string|null; number?:string; loadingId:string; loadingNumber:string;
+  waybill:string; contracts:string[]; message?:string; amount?:string|null; currency?:string;
+  drivers:{name:string;plate:string}[];
+  lines:{label:string;quantity:string;unit:string;netAmount:string;discountAmount:string}[];
+  postings:{id:string;contractId:string;grossRials:string;expectedVoucherId:string}[];
+};
 export type CustomerAccount = {
+  dispatchTrips?:DispatchTrip[];
   exitedSales?: Array<{ id:string; label:string; amountRials:string; contractId:string|null; at:string; voucherId:string|null }>;
   measures?: Array<{ key:string; label:string; amountRials:string|null; rows:Array<{
     id:string; at:string; label:string; amountRials:string; groupId?:string|null; receiptId?:string|null; creditItemId?:string|null;
@@ -44,7 +52,7 @@ export type CustomerAccount = {
   openingSources?: Array<{ priorSettlementRials?: string; designatedRials?: string; id: string; kind: 'RECEIVABLE' | 'CREDIT'; description: string | null; amountRials: string; contractId: string | null; voucherId: string | null }>;
   creditAllocations?: Array<{ id: string; creditItemId: string; reversalAvailable?: boolean; occurredAt: string; reversedAt: string | null; ledgerVoucherId: string | null;
     lines: Array<{ openItemId: string; amountRials: string }> }>;
-  capabilities: { canViewEvidence?: boolean; canExport: boolean; canManageTreasury: boolean; canReverseSettlement?: boolean; canManageAccount: boolean; canRefund: boolean };
+  capabilities: { canReviewDispatch?:boolean; canViewEvidence?: boolean; canExport: boolean; canManageTreasury: boolean; canReverseSettlement?: boolean; canManageAccount: boolean; canRefund: boolean };
   contracts: Array<{ salesTerms?: { historical: boolean; rows: Array<{
     paymentMethod: string | null; cashType: string | null; amount: string | null; currency: string;
     paymentDate: string | null; handoverDate: string | null; checkNumber: string | null; checkOwnerName: string | null;

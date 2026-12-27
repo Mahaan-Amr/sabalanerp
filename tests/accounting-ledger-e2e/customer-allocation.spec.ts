@@ -753,3 +753,24 @@ test('sales payment terms stay grouped by contract and separate from receipts', 
   await assertNoHorizontalOverflow(page);
   expect(commands).toHaveLength(0);
 });
+
+test('statement shows pending departures and posts only the selected trip once', async ({page})=>{
+  const trips=['2','3'].map(number=>({number,exitId:'exit'+number,invoiceId:'doc'+number,at:'2026-12-22T10:00:00Z',
+    loadingId:'loading',loadingNumber:'L-0'+number,waybill:'B-'+number,amount:'100800000',currency:'تومان',drivers:[],contracts:['100904'],lines:[],postings:[]}));
+  const {commands}=await openWorkspace(page,data=>({...data,dispatchTrips:trips,capabilities:{...data.capabilities,canReviewDispatch:true}}));
+  await page.route('**/customer-sales/dispatch-reviews/*/reconcile',route=>{
+    commands.push(route.request().postDataJSON());
+    trips.shift();
+    return route.fulfill({json:{success:true,data:{kind:'POSTED',invoiceId:'doc2',postingIds:['posting']}}});
+  });
+  await page.route('**/customer-profiles/*/statement**',route=>route.fulfill({json:{success:true,data:{opening:'0',closing:'0',debit:'0',credit:'0',rows:[]}}}));
+  await page.getByRole('button',{name:'ریزگردش',exact:true}).click();
+  const panel=page.getByRole('region',{name:'خروج‌های در انتظار ثبت'});
+  await expect(panel).toContainText('۱۰۰٬۸۰۰٬۰۰۰ تومان');
+  const post=panel.getByRole('button',{name:'ثبت در حساب مشتری',exact:true});
+  await expect(post).toHaveCount(2);
+  await post.first().click();
+  await expect(post).toHaveCount(1);
+  expect(commands).toHaveLength(1);
+  expect(commands[0].invoiceId).toBe('doc2');
+});

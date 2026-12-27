@@ -6,6 +6,22 @@ const sample={format:'sabalan-write-window/v1',productionAdmission:false,databas
   since:111000,until:120000,observed:120900,attendance:{count:1,digest:a},events:{count:0,digest:null}};
 const returned={...sample,arm:a,observed:143000};
 const green={arm:b,observedAt:110},back={arm:a,observedAt:140};
+test('preserve buyer code creation, attempts, provider acceptance and recovery on older receipts',()=>{
+  const empty={count:0,digest:null}, row={count:1,digest:a};
+  const keys=['buyerCodes','buyerAttempts','buyerSent','buyerRecoveries','smsIntents','smsAttempts','smsSent','smsUnknown'];
+  const first={...sample,format:'sabalan-write-window/v3',attendance:empty,deliveries:empty,
+    paper:empty,notices:empty,attempts:empty,...Object.fromEntries(keys.map(k=>[k,empty]))};
+  const second={...first,arm:a,observed:143000};
+  assert.throws(()=>compareWindow(green,back,first,second),/ERP_EMPTY_WINDOW/);
+  for(const key of keys){
+    const before={...first,[key]:row}, after={...second,[key]:row};
+    assert.equal(compareWindow(green,back,before,after),1);
+    for (const change of [empty,{...row,digest:b},undefined])
+      assert.throws(()=>compareWindow(green,back,before,{...after,[key]:change}));
+    assert.throws(()=>compareWindow(green,back,before,{...after,format:'sabalan-write-window/v2'}));
+    assert.throws(()=>compareWindow(green,back,{...before,paper:undefined},{...after,paper:undefined}));
+  }
+});
 test('compare the exact frozen set after return, ignoring later additions outside the window',()=>{
   assert.equal(compareWindow(green,back,sample,returned),1);
 });

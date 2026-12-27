@@ -6,9 +6,11 @@ import {load,verifyPassiveRoute} from './erp-passive-return.mjs';
 
 export function compareWindow(green,back,first,second) {
   const hex=/^[0-9a-f]{64}$/;
-  assert.ok(['sabalan-write-window/v1','sabalan-write-window/v2'].includes(first.format));
+  assert.ok(['sabalan-write-window/v1','sabalan-write-window/v2','sabalan-write-window/v3'].includes(first.format));
   const groups=['attendance','events'];
-  if(first.format==='sabalan-write-window/v2') groups.push('deliveries','paper','notices','attempts');
+  if(first.format!=='sabalan-write-window/v1') groups.push('deliveries','paper','notices','attempts');
+  if(first.format==='sabalan-write-window/v3') groups.push(
+    'buyerCodes','buyerAttempts','buyerSent','buyerRecoveries','smsIntents','smsAttempts','smsSent','smsUnknown');
   for(const [sample,route] of [[first,green],[second,back]]) {
     assert.equal(sample.format,first.format);
     assert.equal(sample.productionAdmission,false);
@@ -39,9 +41,9 @@ if(process.argv[1] && resolve(process.argv[1])===fileURLToPath(import.meta.url))
     assert.equal(process.argv.length,9);
     const [worker,candidate,...files]=process.argv.slice(2);
     const [blue,green,back,first,second]=files.map(load);
-    assert.equal(first.format,'sabalan-write-window/v2');
+    assert.equal(first.format,'sabalan-write-window/v3');
     verifyPassiveRoute(worker,candidate,blue,green,back);
-    console.log(JSON.stringify({format:'sabalan-write-window-readback/v2',
+    console.log(JSON.stringify({format:'sabalan-write-window-readback/v3',providerDeliveryUniqueness:'unproven',
       matchingObservations:compareWindow(green,back,first,second),productionAdmission:false,
       greenWriterAttribution:'unproven',allWritesPreserved:'unproven'}));
   }catch{console.error('ERP_WRITE_WINDOW_INCONCLUSIVE');process.exitCode=1}

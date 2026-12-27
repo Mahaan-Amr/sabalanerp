@@ -85,7 +85,9 @@ Use this optional, read-only diagnostic only after the release owner has authori
 node deploy/scripts/erp-write-window.mjs "$worker" "$candidate" blue.json green.json back.json window-green.json window-back.json
 ~~~
 
-The query compares counts and ordered aggregate hashes of entire attendance_day_completions and notification_events rows using database createdAt. It emits no row contents. A later commit carrying an earlier timestamp or a legitimate edit may also change the result. A match does not attribute individual requests to Green, prove that all writes survived, or cover files, delivery or socket behavior. Correlate with independently authorized application acknowledgments. These unsigned samples confer no admission.
+Use v3 on both reads. The query compares counts and ordered aggregate hashes of whole rows for attendance, notifications, delivery receipts, paper confirmations, cancellation notices and attempts, delivery codes, code recoveries and buyer SMS intents. It emits no row contents. Separate timestamp filters include the latest attempt, recorded send and uncertain SMS outcome on older rows. A row may contribute to several groups. The total counts observations, and cannot establish how many messages reached a provider.
+
+A later commit carrying an earlier timestamp or a legitimate edit may change the result. A match cannot attribute individual requests to Green, prove that all writes survived, or cover files, provider delivery or socket behavior. Correlate with independently authorized application acknowledgments. These unsigned samples confer no admission.
 
 ## Match a normal cancellation to the same committed rows
 

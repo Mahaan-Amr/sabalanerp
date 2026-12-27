@@ -107,6 +107,15 @@ def read_window():
         ('paper', 'dispatch_delivery_receipts', 'confirmedAt', 't."paperConfirmed" IS TRUE'),
         ('notices', 'contract_cancellation_notices', 'createdAt', 'TRUE'),
         ('attempts', 'contract_cancellation_notice_attempts', 'createdAt', 'TRUE'),
+        # A retry, acknowledgement or reconciliation may affect an older generation.
+        ('buyerCodes', 'dispatch_delivery_code_deliveries', 'createdAt', 'TRUE'),
+        ('buyerAttempts', 'dispatch_delivery_code_deliveries', 'lastAttemptAt', 'TRUE'),
+        ('buyerSent', 'dispatch_delivery_code_deliveries', 'sentAt', 'TRUE'),
+        ('buyerRecoveries', 'dispatch_delivery_code_recoveries', 'createdAt', 'TRUE'),
+        ('smsIntents', 'dispatch_buyer_sms_intents', 'createdAt', 'TRUE'),
+        ('smsAttempts', 'dispatch_buyer_sms_intents', 'lastAttemptAt', 'TRUE'),
+        ('smsSent', 'dispatch_buyer_sms_intents', 'sentAt', 'TRUE'),
+        ('smsUnknown', 'dispatch_buyer_sms_intents', 'unknownAt', 'TRUE'),
     ]
     for key, table, column, predicate in groups:
         fields.append(f"""'{key}', (SELECT json_build_object('count',count(*),
@@ -153,7 +162,7 @@ def read_window():
                     database=digest((system + ':' + oid).encode()), arm=arm, head=edge['head'],
                     greenHead=event[0], link=event[1], since=int(left), until=int(right), observed=row['observed'])
     require(all(0 <= row[k]['count'] <= 10000 for k, *_ in groups))
-    return dict(row, format='sabalan-write-window/v2', productionAdmission=False, arm=arm,
+    return dict(row, format='sabalan-write-window/v3', productionAdmission=False, arm=arm,
                 database=digest((system + ':' + oid).encode()), since=int(left), until=int(right))
 
 

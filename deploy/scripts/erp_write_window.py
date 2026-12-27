@@ -18,14 +18,32 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def cancellation_template(container):
+    """Emit only a fixed verdict, never the container environment."""
+    require(re.fullmatch('[a-f0-9]{64}', container))
+    fmt = ('{{if .State.Running}}running:{{end}}{{range .Config.Env}}'
+           '{{if eq (index (split . "=") 0) "SMS_IR_CONTRACT_CANCEL_TEMPLATE_ID"}}'
+           '{{if eq . "SMS_IR_CONTRACT_CANCEL_TEMPLATE_ID=774074"}}expected{{else}}other{{end}}'
+           '{{end}}{{end}}')
+    result = subprocess.run(['/usr/bin/docker', '--host', 'unix:///var/run/docker.sock',
+                             'inspect', '--type=container', '--format', fmt, container],
+                            env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'}, timeout=5,
+                            stdin=subprocess.DEVNULL, capture_output=True, check=True)
+    require(result.stdout.strip() == b'running:expected' and not result.stderr)
+    return 774074
+
+
 def cancellation_fields(left, right, head, link):
     """Match one opaque browser acknowledgement. Never return business values."""
     require(all(re.fullmatch('[1-9][0-9]{12}', x) for x in (left, right)) and int(left) < int(right))
     require(all(re.fullmatch('[a-f0-9]{64}', x) for x in (head, link)))
-    return f"""'sample', (SELECT json_build_object('matches',count(*),'digest',
-             CASE WHEN count(*)=1 THEN min(fingerprint) ELSE NULL END)
+    return f"""'sample', (SELECT json_build_object('matches',count(*),
+             'providerReferenceCount',CASE WHEN count(*)=1 THEN min(ref_count) ELSE NULL END,
+             'digest',CASE WHEN count(*)=1 THEN min(fingerprint) ELSE NULL END)
         FROM (SELECT encode(sha256(convert_to(jsonb_build_array('{head}',to_jsonb(c),
-                 to_jsonb(n),to_jsonb(a))::text,'UTF8')),'hex') AS fingerprint
+                 to_jsonb(n),to_jsonb(a))::text,'UTF8')),'hex') AS fingerprint,
+            (SELECT count(*) FROM public.contract_cancellation_notice_attempts ref
+              WHERE ref."providerMessageId"=a."providerMessageId") AS ref_count
           FROM public.contract_cancellation_notices n
           JOIN public.sales_contracts c ON n."contractId"=c.id AND n."sourceContractId"=c.id
             AND n."customerId"=c."customerId" AND n."contractNumber"=c."contractNumber"
@@ -89,6 +107,8 @@ def read_window():
             LIMIT 10001) hashes)""")
     if event:
         edge = pin['release']['erpEdge']
+        worker = pin['fleet']['backend']['container']
+        template = cancellation_template(worker)
         require(re.fullmatch('[a-f0-9]{64}', edge['head']))
         fields = [cancellation_fields(left, right, *event)]
     sql = f"""BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
@@ -115,8 +135,11 @@ def read_window():
             and host.owner.read_state(authority)[0] == pin and _lock() == lock)
     if event:
         sample = row['sample']
-        require(sample['matches'] == 1 and re.fullmatch('[a-f0-9]{64}', sample['digest']))
-        return dict(sample, format='sabalan-cancellation-rows/v1', productionAdmission=False,
+        require(sample['matches'] == 1 and sample['providerReferenceCount'] == 1
+                and re.fullmatch('[a-f0-9]{64}', sample['digest']))
+        require(cancellation_template(worker) == template and _lock() == lock)
+        return dict(sample, format='sabalan-cancellation-rows/v2', productionAdmission=False,
+                    template=template,
                     database=digest((system + ':' + oid).encode()), arm=arm, head=edge['head'],
                     greenHead=event[0], link=event[1], since=int(left), until=int(right), observed=row['observed'])
     require(all(0 <= row[k]['count'] <= 10000 for k in ('events','attendance')))

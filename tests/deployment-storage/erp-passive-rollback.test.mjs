@@ -76,15 +76,16 @@ test('refuses preexisting cancellation, scope changes, content drift and uncerta
   }
 });
 
-test('require one same-database match on both armed heads and a full subsequent poll',async()=>{
+test('require one same-database match on both armed heads and a full subsequent poll interval',async()=>{
   const sample=await observe();
   const g={...green,arm:'1'.repeat(64)},b={...back,arm:'2'.repeat(64)};
-  const first={format:'sabalan-cancellation-rows/v1',productionAdmission:false,arm:g.arm,head:g.head,
+  const first={format:'sabalan-cancellation-rows/v2',template:774074,providerReferenceCount:1,productionAdmission:false,arm:g.arm,head:g.head,
     greenHead:g.head,link:sample.before.link,since:112001,until:117000,observed:121000,
     database:'3'.repeat(64),matches:1,digest:'4'.repeat(64)};
   const second={...first,arm:b.arm,head:b.head,observed:157000};
   verifyCancellationRows(blue,g,b,sample,first,second);
-  for(const delta of [{database:g.arm},{matches:0},{matches:2},{digest:b.arm},{link:g.arm},{arm:g.arm},
+  for(const delta of [{format:'sabalan-cancellation-rows/v1'},{template:0},{providerReferenceCount:2},
+    {database:g.arm},{matches:0},{matches:2},{digest:b.arm},{link:g.arm},{arm:g.arm},
     {since:112000},{until:116000},{observed:154999},{head:g.head},{greenHead:b.head},{productionAdmission:true}])
     assert.throws(()=>verifyCancellationRows(blue,g,b,sample,first,{...second,...delta}));
   assert.throws(()=>verifyCancellationRows(blue,g,b,sample,{...first,observed:141000},second));

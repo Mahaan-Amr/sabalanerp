@@ -30,7 +30,9 @@ export function verifyCancellationRows(blue,green,back,sample,first,second) {
   assert.notEqual(green.arm,back.arm);
   assert.notEqual(green.head,back.head);
   for(const [row,point] of [[first,green],[second,back]]) {
-    assert.equal(row.format,'sabalan-cancellation-rows/v1');
+    assert.equal(row.format,'sabalan-cancellation-rows/v2');
+    assert.equal(row.template,774074);
+    assert.equal(row.providerReferenceCount,1);
     assert.equal(row.productionAdmission,false);
     for(const key of ['database','digest','link','head','arm','greenHead'])
       assert.match(row[key],/^[a-f0-9]{64}$/);
@@ -55,7 +57,9 @@ export function observeRollback(worker,candidate,blue,green,back,sample,...reads
   verifyRollbackSample(blue,green,back,sample);
   assert.ok(reads.length===0||reads.length===2);
   if(reads.length) verifyCancellationRows(blue,green,back,sample,...reads);
-  return {sampledDatabaseRows:reads.length?'matched':'unproven',format:'sabalan-passive-rollback/v1',productionAdmission:false,worker,candidate,
+  return {sampledDatabaseRows:reads.length?'matched':'unproven',
+    cancellationProviderReference:reads.length?'unique-at-samples':'unproven',
+    format:'sabalan-passive-rollback/v1',productionAdmission:false,worker,candidate,
     blueHead:blue.head,greenHead:green.head,returnHead:back.head,heldSms:blue.heldSms,
     routeReturned:true,workerClaimUnchangedAtSamples:true,acknowledgedCancellationPreserved:true,
     sameStoredPdfBytes:true,sameSingleSentAttempt:true,providerDeliveryUniqueness:'unproven',

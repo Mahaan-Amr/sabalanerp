@@ -4,9 +4,7 @@ import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import test from 'node:test';
 import express from 'express';
-import { customerFinanceData } from '../../services/__tests__/customerFinanceFixture';
 import { createTemporaryConcurrencyDatabase } from '../../services/__tests__/shipmentStatementConcurrency/database';
-import { createAuthoritativeSession, SESSION_COOKIE } from '../../services/identitySessionService';
 
 const sourceDatabaseUrl = process.env.ACCOUNTING_LEDGER_TEST_DATABASE_URL;
 
@@ -22,7 +20,12 @@ test('cheque and atomic mixed receipts require Treasury access and preserve exac
   let disconnectRuntime: (() => Promise<void>) | undefined;
   let closeServer: (() => Promise<void>) | undefined;
   try {
-    disconnectRuntime = (await import('../../lib/prisma')).disconnectDatabase;
+    const runtime = await import('../../lib/prisma');
+    disconnectRuntime = runtime.disconnectDatabase;
+    const [{ name }] = await runtime.prisma.$queryRaw<{ name: string }[]>`SELECT current_database() AS name`;
+    assert.equal(name, temporary.databaseName);
+    const { customerFinanceData } = await import('../../services/__tests__/customerFinanceFixture');
+    const { createAuthoritativeSession, SESSION_COOKIE } = await import('../../services/identitySessionService');
     const { default: router } = await import('../accountingLedger');
     const { FEATURES } = await import('../../middleware/feature');
     const { recordCustomerAccountOperation } = await import('../../services/accountingCustomerWorkspace');

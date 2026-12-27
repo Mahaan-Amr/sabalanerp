@@ -401,6 +401,25 @@ const wrappedCurrentReleaseMigrations = new Set([
   deliveryReceiptsName, deliveryCodesName, deliveryFenceName, crmProspectiveContactsName,
   crmFollowUpReviewsName, crmFirstSaleName, dispatchTripName,
 ]);
+const dayName = '20261227090000_attendance_day_completion';
+const dayHash = '70751c377ddefd4457a093ad35c7d38de994afcb7bbf2a1dc42fa37be609174e';
+function dayFile(bytes: Buffer | undefined) {
+  if (!bytes) failure('DAY_SOURCE_MISSING');
+  return compileReleaseFiles([[dayName, bytes]], [dayName], { [dayName]: [dayHash, 3] })[0];
+}
+
+export function planDayCompletion(sources: ReadonlyMap<string, Buffer>, applied: ReadonlySet<string>) {
+  const prior = new Map(sources);
+  const day = dayFile(prior.get(dayName));
+  prior.delete(dayName);
+  const installed = new Set(applied);
+  const done = installed.delete(dayName);
+  if (prior.size !== 556 || installed.size !== 556 || [...prior.keys()].some(name => !installed.has(name))
+      || sha([...prior.keys()].sort().map(name => name + ':' + sha(prior.get(name)!)).join('\n')) !==
+        'd800ed4ee218927668218adc39f6a23d78f73525ccb740c51449023a2b449616') failure('DAY_PREDECESSOR_INVALID');
+  return { pending: done ? [] : [dayName], files: [...readerRelease(prior, installed), day] };
+}
+
 const readerName = '20261223080000_attendance_reader_diagnostics';
 const readerHash = '34c90df54747ea75225774c571792e1ebbe7aba27506de9feb96aaf07b761370';
 function readerFile(bytes: Buffer | undefined) {
@@ -413,13 +432,15 @@ const releaseSetSha256 = (files: CurrentFile[], index: number) => {
   const names = Object.keys(offlineAccountingRelease);
   const start = protectedReleaseEpochEnds.at(-1)!;
   const accountingEnd = start + names.length;
-  const reader = files.length === accountingEnd + 1 && files[accountingEnd].name === readerName
+  const day = files.length === accountingEnd + 2 && files[accountingEnd + 1].name === dayName
+    && files[accountingEnd + 1].sha256 === dayHash;
+  const reader = (day || files.length === accountingEnd + 1) && files[accountingEnd].name === readerName
     && files[accountingEnd].sha256 === readerHash;
   if ((!reader && files.length !== accountingEnd) || index >= files.length
     || names.some((name, offset) => files[start + offset].name !== name)) {
     return failure('PROTECTED_CURRENT_RELEASE_EPOCH_UNPROVEN');
   }
-  return sha(files.slice(0, index < accountingEnd ? accountingEnd : files.length).map(file => file.sha256).join('\n'));
+  return sha(files.slice(0, index < accountingEnd ? accountingEnd : index + 1).map(file => file.sha256).join('\n'));
 };
 
 /** Split only byte-pinned PostgreSQL source, respecting quoted bodies. */
@@ -926,7 +947,7 @@ async function reviewedLatestCatalogReceipt(tx: Prisma.TransactionClient): Promi
   const rows = await tx.$queryRaw<Array<CatalogReceiptRow & { migrationName: string }>>(Prisma.sql`
     SELECT migration_name AS "migrationName", checksum, finished_at IS NOT NULL AS finished, logs
     FROM public._prisma_migrations WHERE rolled_back_at IS NULL
-      AND migration_name IN (${Prisma.join([...names, readerName])})`);
+      AND migration_name IN (${Prisma.join([...names, readerName, dayName])})`);
   if (!rows.length) return undefined;
   const read = (name: string) => [name, fs.readFileSync(path.join(protectedMigrationDirectory, name, 'migration.sql'))] as const;
   const files = compileProtectedCurrentRelease(protectedCurrentReleaseNames.map(read));
@@ -937,9 +958,11 @@ async function reviewedLatestCatalogReceipt(tx: Prisma.TransactionClient): Promi
       files.push(...compileReleaseFiles(accounting.map(read), accounting, offlineAccountingRelease));
     }
   }
-  if (rows.some(row => row.migrationName === readerName)) {
-    if (rows.length !== names.length + 1 || group.length !== accounting.length) failure('DIRECT_READER_HISTORY_INVALID');
+  const hasDay = rows.some(row => row.migrationName === dayName);
+  if (hasDay || rows.some(row => row.migrationName === readerName)) {
+    if (rows.length !== names.length + (hasDay ? 2 : 1) || group.length !== accounting.length) failure('DIRECT_READER_HISTORY_INVALID');
     files.push(readerFile(read(readerName)[1]));
+    if (hasDay) files.push(dayFile(read(dayName)[1]));
   }
   const checkGroup = accountingReceiptGroup();
   const index = rows.length - 1;
@@ -1482,7 +1505,7 @@ async function assertAccountingPredecessor(tx: Prisma.TransactionClient) {
 // Re-read under the migration transaction so a different history cannot inherit that review.
 const accountingPredecessorHistory = '7826ac877fa40a456bcdb7bc0d515c9b2ca4ff47e6de9c176669607e6e516a71';
 const accountingReleaseDigest = 'f24570908e300567f1f8483ab95e7ecbc58049bdb7e0e8a98c4bf5f07fa31040';
-async function accountingHistory(tx: Prisma.TransactionClient, committed: boolean, reader = false) {
+async function accountingHistory(tx: Prisma.TransactionClient, committed: boolean, reader = false, day = false) {
   const rows = await tx.$queryRaw<Array<{ name: string; checksum: string; finished: boolean }>>`
     SELECT migration_name AS name, checksum, finished_at IS NOT NULL AS finished
     FROM public._prisma_migrations WHERE rolled_back_at IS NULL ORDER BY migration_name COLLATE "C"`;
@@ -1490,7 +1513,11 @@ async function accountingHistory(tx: Prisma.TransactionClient, committed: boolea
   if (diagnostics.length !== (reader ? 1 : 0) || diagnostics.some(row => row.checksum !== readerHash || !row.finished)) {
     failure('DIRECT_READER_HISTORY_INVALID');
   }
-  const prior = rows.filter(row => row.name !== readerName && !accountingMigration(row.name));
+  const completions = rows.filter(row => row.name === dayName);
+  if (completions.length !== Number(day) || completions.some(row => row.checksum !== dayHash || !row.finished)) {
+    failure('DAY_HISTORY_INVALID');
+  }
+  const prior = rows.filter(row => row.name !== dayName && row.name !== readerName && !accountingMigration(row.name));
   const historySha256 = sha(JSON.stringify(canonical(prior)));
   if (prior.length !== 548 || historySha256 !== accountingPredecessorHistory) {
     failure('PROTECTED_ACCOUNTING_PREDECESSOR_HISTORY_CHANGED');
@@ -1745,7 +1772,8 @@ function readerRelease(files: ReadonlyMap<string, Buffer>, applied: ReadonlySet<
 }
 
 async function readerState(tx: Prisma.TransactionClient, files: CurrentFile[], installed: boolean, owner: Owner | null) {
-  await accountingHistory(tx, true, installed);
+  const day = installed && files.at(-1)?.name === dayName;
+  await accountingHistory(tx, true, installed, day);
   const [table] = await tx.$queryRaw<{ ready: boolean }[]>`
     SELECT relkind='r' AND NOT relispartition AND NOT EXISTS
       (SELECT FROM pg_inherits WHERE inhparent=c.oid OR inhrelid=c.oid)
@@ -1823,6 +1851,89 @@ export async function applyReaderDiagnostics(database: PrismaClient, owner: Owne
   }, { maxWait: 1000, timeout: 180000 });
   await database.$transaction(async tx => {
     await readerState(tx, files, true, owner);
+    await authority(tx, await assertLease(tx, owner));
+    assertBoundary();
+  }, { maxWait: 1000, timeout: 60000 });
+}
+
+const dayAcl = 'GRANT SELECT, INSERT ON TABLE public.attendance_day_completions TO sabalan_application_runtime';
+const dayGrantDigest = sha(dayHash + '\n' + dayAcl);
+
+async function dayState(tx: Prisma.TransactionClient, files: CurrentFile[], installed: boolean, owner: Owner | null) {
+  await readerState(tx, installed ? files : files.slice(0, -1), true, owner);
+  const [state] = await tx.$queryRaw<{ absent: boolean; ready: boolean }[]>`
+    SELECT to_regclass('public.attendance_day_completions') IS NULL AS absent,
+      EXISTS (SELECT FROM pg_class c WHERE c.oid=to_regclass('public.attendance_day_completions')
+        AND c.relkind='r' AND NOT c.relispartition AND NOT c.relrowsecurity
+        AND has_table_privilege('sabalan_application_runtime',c.oid,'SELECT')
+        AND has_table_privilege('sabalan_application_runtime',c.oid,'INSERT')
+        AND NOT has_any_column_privilege('sabalan_application_runtime',c.oid,'UPDATE')
+        AND NOT has_table_privilege('sabalan_application_runtime',c.oid,'DELETE,TRUNCATE,TRIGGER,REFERENCES')
+        AND NOT EXISTS (SELECT FROM pg_inherits WHERE inhparent=c.oid OR inhrelid=c.oid)
+        AND NOT EXISTS (SELECT FROM pg_trigger WHERE tgrelid=c.oid AND NOT tgisinternal)
+        AND (SELECT count(*) FROM pg_index WHERE indrelid=c.oid AND indisvalid AND indisready)=3) AS ready`;
+  if (!state || (installed ? !state.ready : !state.absent)) failure('DAY_SCHEMA_INVALID');
+  if (!installed) {
+    const [existing] = await tx.$queryRaw<{ present: boolean }[]>`
+      SELECT EXISTS (SELECT FROM public._prisma_migrations WHERE migration_name=${dayName}) AS present`;
+    if (existing?.present !== false) failure('DAY_HISTORY_INVALID');
+  }
+}
+
+export async function verifyDayCompletion(database: PrismaClient, sources: ReadonlyMap<string, Buffer>,
+  applied: ReadonlySet<string>) {
+  const { files, pending } = planDayCompletion(sources, applied);
+  await database.$transaction(async tx => {
+    await tx.$executeRaw`SET TRANSACTION READ ONLY`;
+    await dayState(tx, files, pending.length === 0, null);
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, maxWait: 1000, timeout: 60000 });
+  return pending;
+}
+
+export async function applyDayCompletion(database: PrismaClient, owner: Owner, sources: ReadonlyMap<string, Buffer>,
+  applied: ReadonlySet<string>) {
+  const { files, pending } = planDayCompletion(sources, applied);
+  if (pending.length !== 1) failure('DAY_ALREADY_INSTALLED');
+  const index = files.length - 1;
+  const assertBoundary = protectedBoundary(owner);
+  const authority = nativeAccountingAuthority(owner, dayGrantDigest, 'day');
+  assertBoundary();
+  await database.$transaction(async tx => {
+    await tx.$queryRaw`SELECT set_config('lock_timeout','1000ms',true), set_config('statement_timeout','90000ms',true),
+      set_config('search_path','public',true)`;
+    const [lock] = await tx.$queryRaw<{ owned: boolean }[]>`SELECT pg_try_advisory_xact_lock(741936426::bigint) AS owned`;
+    if (!lock?.owned) failure('PROTECTED_CURRENT_RELEASE_ALREADY_RUNNING');
+    const checkpoint = await assertLease(tx, owner, false);
+    await authority(tx, checkpoint);
+    await tx.$executeRaw`LOCK TABLE public._prisma_migrations IN SHARE ROW EXCLUSIVE MODE`;
+    await tx.$executeRaw`LOCK TABLE ONLY public.personnel IN SHARE ROW EXCLUSIVE MODE`;
+    await dayState(tx, files, false, owner);
+    const catalogDatabase = await catalogDatabaseIdentity(tx);
+    const [prior] = await tx.$queryRaw<{ logs: string }[]>`
+      SELECT logs
+      FROM public._prisma_migrations WHERE migration_name=${files[index-1].name} AND rolled_back_at IS NULL`;
+    if (!prior?.logs || catalogHash(prior.logs) !== checkpoint.directCatalogReceiptSha256
+      || !isCatalogDatabaseIdentity(checkpoint.sourceDatabase)
+      || !sameCatalogDatabase(checkpoint.sourceDatabase, catalogDatabase)) failure('DAY_CHECKPOINT_MISMATCH');
+    await authority(tx, await assertLease(tx, owner, false));
+    assertBoundary();
+    // Exact table, two indexes and the two runtime privileges share one transaction.
+    for (const statement of files[index].statements) await tx.$executeRawUnsafe(statement);
+    await tx.$executeRawUnsafe(dayAcl);
+    const catalogSha256 = logicalCatalogHash(await catalogProjection(tx, currentCatalogScope(files, index)));
+    const receipt = JSON.stringify({ format: LOGICAL_CATALOG_RECEIPT, sqlSha256: dayHash,
+      releaseSetSha256: releaseSetSha256(files, index), order: index, catalogSha256, catalogDatabase,
+      deploymentId: owner.deploymentId, releaseId: owner.releaseId,
+      quantityProofSha256: null, dutyRows: null, sequenceProofSha256: null });
+    await tx.$executeRaw`INSERT INTO public._prisma_migrations
+      (id,checksum,finished_at,migration_name,logs,started_at,applied_steps_count)
+      VALUES (${randomUUID()},${dayHash},clock_timestamp(),${dayName},${receipt},clock_timestamp(),1)`;
+    await dayState(tx, files, true, owner);
+    await authority(tx, await assertLease(tx, owner));
+    assertBoundary();
+  }, { maxWait: 1000, timeout: 180000 });
+  await database.$transaction(async tx => {
+    await dayState(tx, files, true, owner);
     await authority(tx, await assertLease(tx, owner));
     assertBoundary();
   }, { maxWait: 1000, timeout: 60000 });

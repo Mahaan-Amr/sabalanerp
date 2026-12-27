@@ -38,6 +38,7 @@ import { collectedCustomerCheckRials, effectiveCustomerReceiptRials, customerChe
 import { requireNewCustomerSaleAfterOpening } from './accountingCustomerSaleOpeningGuard';
 import { requireCustomerReceiptSourceDate } from './accountingCustomerReceiptSource';
 import { assertCustomerFinanceTransaction } from './customerFinanceTransaction';
+import { invoiceReturnDiscount } from './projectReturnDiscount';
 import { requireAllocationReservationWithin } from './accountingCustomerAllocationFence';
 
 type Database = PrismaClient | Prisma.TransactionClient;
@@ -645,6 +646,7 @@ export type CustomerReturnRecognitionInput = {
 };
 
 export type StoneReturnPostingContext = {
+  returnDiscount?: import('./projectReturnDiscount').ReturnDiscount;
   caseId: string;
   finalizedAt: Date;
   customerId: string;
@@ -852,7 +854,12 @@ export const recognizeCustomerReturnWithin = async (
   if (toBigInt(priorCredits._sum.grossRials ?? 0) + standardGrossRials > toBigInt(original.grossRials)) {
     throw new AccountingCustomerTreasuryError('RETURN_EXCEEDS_INVOICE', 'جمع برگشت‌ها از صورتحساب مرجع بیشتر است.', 409);
   }
-  const customerCreditRials = negotiatedCredit?.agreedGrossRials ?? standardGrossRials;
+  // Stone returns carry their net terms from the validated posting context.
+  // The direct guard recognition route has no price editor and must apply the same share here.
+  const grossCredit = negotiatedCredit?.agreedGrossRials ?? standardGrossRials;
+  const returnDiscount = stoneReturn ? undefined : await invoiceReturnDiscount(tx, original.id,
+    grossCredit, 0n, 'guard:' + input.idempotencyKey);
+  const customerCreditRials = grossCredit - BigInt(returnDiscount?.shareRials ?? '0');
   const commercialDifferenceRials = customerCreditRials - standardGrossRials;
   if (negotiatedCredit && (standardGrossRials + costRials + (commercialDifferenceRials > 0n ? commercialDifferenceRials : 0n)) >= 10n ** 20n) {
     throw new AccountingCustomerTreasuryError('NEGOTIATED_RETURN_CREDIT_INVALID', 'جمع سند برگشت از ظرفیت مبلغ سند حسابداری بیشتر است.', 400);
@@ -866,7 +873,7 @@ export const recognizeCustomerReturnWithin = async (
       costRials: line.costRials, taxRule: line.taxRule,
     })),
   };
-  const payload = { originalInvoiceId: original.id, evidence: evidenceRows.map((row) => ({ id: row.id,
+  const payload = { ...(returnDiscount && { returnDiscount }), originalInvoiceId: original.id, evidence: evidenceRows.map((row) => ({ id: row.id,
     sourceType: row.sourceType, sourceId: row.sourceId, sourceVersion: row.sourceVersion, integrityHash: row.integrityHash })),
     ...(stoneReturn ? { stoneReturn, originalTaxInvoiceId: originalTaxInvoice.id, originalAmounts: derivedLines } : {}),
     ...(negotiatedEvidence ? { negotiatedCredit: negotiatedEvidence } : {}) };
@@ -889,7 +896,11 @@ export const recognizeCustomerReturnWithin = async (
         evidence: lineEvidence('CUSTOMER_RETURN_COMMERCIAL_DIFFERENCE', input.idempotencyKey, 1, negotiatedEvidence),
         description: 'اختلاف مبلغ توافقی برگشت با مبلغ مرجع',
       })] : []),
-      ...(!negotiatedCredit || customerCreditRials > 0n ? [
+      ...(returnDiscount && !negotiatedEvidence && commercialDifferenceRials < 0n ? [
+        ledgerLine({ accountId: postingRule.revenueAccountId, creditRials: -commercialDifferenceRials,
+          evidence, description: 'سهم تخفیف تسویه در برگشت فروش' }),
+      ] : []),
+      ...(customerCreditRials > 0n ? [
         ledgerLine({ accountId: postingRule.receivableAccountId, creditRials: customerCreditRials,
           partyId: original.profile.accountingPartyId, evidence, description: 'بستانکاری مشتری بابت برگشت' }),
       ] : []),
@@ -926,7 +937,7 @@ export const recognizeCustomerReturnWithin = async (
   await tx.accountingReturnEvidenceConsumption.createMany({ data: derivedLines.map((line) => ({ evidenceId: line.evidenceId,
     creditInvoiceId: credit.id, originalInvoiceId: original.id, originalLineId: line.originalLineId,
     productRowId: line.productRowId, quantity: line.quantity })) });
-  if (!negotiatedCredit || customerCreditRials > 0n) {
+  if (customerCreditRials > 0n) {
     await tx.accountingCustomerOpenItem.create({ data: { profileId: original.profileId, invoiceId: credit.id,
       contractId: original.contractId, kind: 'CREDIT', originalRials: customerCreditRials.toString(), dueAt: input.returnedAt,
       postedAt: voucher.postedAt! } });

@@ -71,7 +71,7 @@ export type ProjectReturnPriorPosting = {
 export type ProjectReturnAllocationReview = {
   exchange?: import('./projectReturnReceiptApi').ExchangeResult;
   settlementPreview?: { message?: string; groups: Array<{
-    contractNumber: string; freeRials: string; designatedRials: string; offsetRials: string;
+    discountRials?: string; amountRials?: string; contractNumber: string; freeRials: string; designatedRials: string; offsetRials: string;
     rows: Array<{ unit: string; finalQuantity: string; reopenedQuantity: string; pendingRedeliveryQuantity: string;
       redeliveryRials: string; finalRials: string; product: string }>;
   }> };
@@ -96,10 +96,11 @@ export type ProjectReturnAllocationReview = {
   allocationStatus: ProjectReturnAllocationStatus;
   postingBlock: { code: string; message: string } | null;
   canFinalize?: boolean;
+  financialBlock?: string | null;
   options?: Array<{ book: { namePersian: string }; periods: Array<{ id: string; titlePersian: string }>;
     rules: Array<{ id: string; code: string; version: number }> }>;
   postings?: Array<{ id: string; draftId: string | null; kind: 'POST' | 'CORRECT' | 'CANCEL';
-    createdAt: string; amountRials: string; reason: string;
+    discountRials?: string; createdAt: string; amountRials: string; reason: string;
     redeliveries?: Array<{ revisionLineId: string; evidenceId: string; quantity: string; unit: string; loadingNumber: string;
       invoiceNumber: string | null; released: boolean; occurredAt: string; agreement: { rateRials: string; reference: string } | null }>;
     documents: Array<{ voucherId: string; number: number | null; status: string; pending?: boolean;

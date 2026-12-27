@@ -11,7 +11,7 @@ export type DispatchTrip = {
   waybill:string; waybillId:string; waybillArtifactId?:string; contracts:string[]; contractIds?:string[]; message?:string; amount?:string|null; currency?:string;
   drivers:{name:string;plate:string}[];
   lines:{label:string;quantity:string;unit:string;netAmount:string;discountAmount:string}[];
-  postings:{id:string;discounts?:{id:string;postedAt:string;amountRials:string;reason:string;reverseId:string|null}[];contractId:string;grossRials:string;expectedVoucherId:string}[];
+  postings:{id:string;discounts?:{id:string;returnBlock?:string;postedAt:string;amountRials:string;reason:string;reverseId:string|null}[];contractId:string;grossRials:string;expectedVoucherId:string}[];
 };
 export type CustomerAccount = {
   dispatchTrips?:DispatchTrip[];

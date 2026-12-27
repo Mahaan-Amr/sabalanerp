@@ -1,6 +1,6 @@
 import { redeliveryHistory } from './projectReturnRedelivery';
 import { randomUUID } from 'node:crypto';
-import type { Prisma, PrismaClient } from '@prisma/client';
+import type { Prisma, PrismaClient, ProjectReturnPosting } from '@prisma/client';
 import { hashAccountingEvidence } from './accountingLedgerFoundation';
 import { requireCustomerReversalManager, type CustomerTreasuryActor } from './accountingCustomerTreasury';
 import { lockInventoryIdentities } from './inventoryIdentityLock';
@@ -9,7 +9,7 @@ import { lockProjectReturnCase, withProjectReturnCaseTransaction } from './proje
 import { dependencies } from './projectReturnOperations';
 import { postingOptions } from './stoneReturnFinalization';
 import { StoneReturnAllocationError } from './stoneReturnAllocationRules';
-import { applyProjectReturnWithin, planProjectReturnWithin, reverseProjectReturnWithin } from './projectReturnSettlement';
+import { type ReturnGroup, applyProjectReturnWithin, planProjectReturnWithin, reverseProjectReturnWithin } from './projectReturnSettlement';
 import { postReturnGroup, reverseReturnDocument, type ReturnDocument } from './accountingProjectReturnFinance';
 import { reverseLegacyDeliveryWithin } from './projectReturnDelivery';
 import { readCurrentProjectReturnLegacyBase } from './projectReturnLegacyBase';
@@ -19,12 +19,34 @@ const conflict = (message = 'وضعیت پرونده تغییر کرده است.
   throw new StoneReturnAllocationError(409, message);
 };
 
+async function financialBlock(tx: Tx, review: ProjectReturnReview, previous?: ProjectReturnPosting) {
+  if (previous?.kind === 'CANCEL') return null;
+  if (review.receipt.visit) {
+    const state = await dependencies(tx, review.receipt);
+    if (state.stockBlock || state.reservations.length) return state.stockBlock || 'موجودی مرجوعی رزرو فعال دارد.';
+  }
+  if (!previous) return review.correctionBlocks.find(row => row.code !== 'CORRECTION_WITH_LOGISTICS')?.message ?? null;
+  for (const effect of previous.effects as unknown as Awaited<ReturnType<typeof applyProjectReturnWithin>>) {
+    if (!effect.creditItemId || !effect.command) continue;
+    const credit = await tx.accountingCustomerOpenItem.findUnique({ where: { id: effect.creditItemId },
+      include: { sourceSettlements: true, allocationLines: true, advanceMovements: true } });
+    if (!credit || credit.allocationLines.length || credit.sourceSettlements.length !== effect.command.allocationIds.length ||
+        credit.advanceMovements.length !== effect.command.movementIds.length ||
+        credit.sourceSettlements.some(row => row.reversedById || !effect.command!.allocationIds.includes(row.id))) {
+      return 'ابتدا تسویه یا مصرف بستانکاری مرجوعی قبلی را تعیین تکلیف کنید.';
+    }
+  }
+  return null;
+}
+
 export async function projectReturnPostingDetails(tx: Tx, review: ProjectReturnReview) {
   const history = await tx.projectReturnPosting.findMany({ where: { caseId: review.receipt.id }, orderBy: { number: 'desc' } });
   const books = await tx.accountingBook.findMany({ where: { isPrimary: true, baseCurrency: 'IRR' } });
   const options = await Promise.all(books.map(book => postingOptions(tx, book.id, new Date())));
   const postings = await Promise.all(history.map(async entry => ({
     id: entry.id, kind: entry.kind, versionId: entry.versionId, draftId: entry.draftId, previousId: entry.previousId,
+    discountRials: String((entry.plan as unknown as ReturnGroup[]).reduce((sum, group) =>
+      sum + BigInt(group.returnDiscount?.shareRials ?? '0'), 0n)),
     reason: entry.reason, actorId: entry.actorId, createdAt: entry.createdAt, amountRials: entry.amountRials.toFixed(),
     redeliveries: entry.draftId ? await redeliveryHistory(tx, entry.draftId) : [],
     documents: await Promise.all((entry.documents as unknown as ReturnDocument[]).map(async document => {
@@ -34,7 +56,16 @@ export async function projectReturnPostingDetails(tx: Tx, review: ProjectReturnR
         tax: tax && { serial: tax.internalSerial, externalId: tax.externalUniqueTaxId, reference: tax.referenceTaxInvoiceId, status: tax.status } };
     })),
   })));
-  return { postings, options };
+  const latest = postings[0];
+  let block = await financialBlock(tx, review, history[0]);
+  if (!block && latest?.redeliveries.some(row => !row.released)) {
+    block = 'ابتدا بارگیری وابسته به ارسال مجدد را تعیین تکلیف کنید.';
+  }
+  if (!block && latest?.kind !== 'CANCEL' && latest?.documents.some(doc =>
+    !doc.reversesVoucherId && doc.tax && (doc.tax.status !== 'QUEUED' || doc.tax.externalId))) {
+    block = 'سند مالیاتی مرجوعی قبلی در صف قابل لغو نیست. وضعیت ارسال را بررسی کنید.';
+  }
+  return { postings, options, financialBlock: block };
 }
 
 export async function finalizeProjectReturn(db: PrismaClient, caseId: string, actor: CustomerTreasuryActor, input: unknown) {
@@ -88,7 +119,7 @@ export async function finalizeProjectReturn(db: PrismaClient, caseId: string, ac
     if (previous) {
       await reverseProjectReturnWithin(tx, previous.effects as unknown as Awaited<ReturnType<typeof applyProjectReturnWithin>>, context, reason);
       for (const doc of previous.documents as unknown as ReturnDocument[]) {
-        if (doc.creditItemId) documents.push(await reverseReturnDocument(tx, doc, context));
+        if (!doc.reversesVoucherId) documents.push(await reverseReturnDocument(tx, doc, context));
       }
     } else if (receipt.legacyFinalizationId) {
       const base = await readCurrentProjectReturnLegacyBase(tx, receipt.legacyFinalizationId, true);
@@ -102,6 +133,10 @@ export async function finalizeProjectReturn(db: PrismaClient, caseId: string, ac
       }
     }
     const plan = cancel ? [] : await planProjectReturnWithin(tx, review);
+    const discount = plan.reduce((sum, group) => sum + BigInt(group.returnDiscount?.shareRials ?? '0'), 0n);
+    if (!cancel && (body.expectedDiscountRials ?? '0') !== String(discount)) {
+      return conflict('سهم تخفیف تسویه تغییر کرده است. پیش‌نمایش را دوباره بررسی کنید.');
+    }
     const credits: Awaited<ReturnType<typeof postReturnGroup>>[] = [];
     for (const group of plan) {
       const doc = await postReturnGroup(tx, group, context);
@@ -110,7 +145,7 @@ export async function finalizeProjectReturn(db: PrismaClient, caseId: string, ac
     }
     const effects = cancel ? [] : await applyProjectReturnWithin(tx, plan, credits, context);
     const amount = plan.reduce((sum, group) => sum + BigInt(group.amountRials), 0n).toString();
-    if (!cancel && [review.issuedTotalRials, review.referencedTotalRials].some(value => value !== null && value !== amount)) {
+    if (!cancel && [review.issuedTotalRials, review.referencedTotalRials].some(value => value !== null && value !== String(BigInt(amount) + discount))) {
       return conflict('مبلغ سند چاپی یا ارجاع سپیدار با مبلغ جاری مغایرت دارد.');
     }
     await tx.projectReturnPosting.create({ data: {

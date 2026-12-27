@@ -1,4 +1,5 @@
-import type { Prisma } from '@prisma/client';
+import { parseManualCorrection, planManualCorrection, type ManualCorrection } from './manualCorrection';
+import type { Prisma, PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import { createAccountingLedgerApplication, hashAccountingEvidence, IRR_ROUNDING_RULE_V1, AccountingLedgerError } from '../accountingLedgerFoundation';
 import { createAccountingLedgerPrismaRepository } from '../accountingLedgerPrismaRepository';
@@ -14,7 +15,7 @@ import { bytesHash, invoiceSourceHash, sourceHash, SalesInvoiceError, type Invoi
 import type { IssuedInvoiceSnapshot } from './render';
 
 type Tx = Prisma.TransactionClient;
-type Evidence = {dispatch:{invoiceId:string;ruleId:string};assessedLines:CustomerSaleRecognitionCommand['lines']};
+type Evidence = {dispatch:{invoiceId:string;ruleId:string;taxDeferred?:boolean};assessedLines:CustomerSaleRecognitionCommand['lines']};
 type Correction = {actorId:string;source:InvoiceSource;correctionId:string;reason:string};
 const invalid = ():never => {throw new SalesInvoiceError('شواهد فروش و تسویه این سفر برای اصلاح مالی نیاز به تطبیق دارد.');};
 
@@ -39,7 +40,29 @@ export async function correctPostedTrip(tx:Tx,input:Correction) {
   }
 }
 
-async function postDifference(tx:Tx,{actorId,source,correctionId,reason}:Correction) {
+export async function correctCommercialInvoice(db:PrismaClient,invoiceId:string,actorId:string,body:Record<string,unknown>) {
+  const request=parseManualCorrection(body);
+  try {
+    return await db.$transaction(async tx=>{
+      const actor=manual?.actor ?? await manager(tx,actorId);
+      const invoice=await tx.accountingCommercialCustomerInvoice.findUnique({where:{id:invoiceId},include:{dispatchInvoice:true}});
+      if (!invoice?.dispatchInvoice || invoice.referenceInvoiceId) return invalid();
+      const {number,issuedAt,replacesNumber,pdfLayoutVersion,documentStatus,...source}=
+        invoice.dispatchInvoice.snapshot as unknown as IssuedInvoiceSnapshot;
+      const result=await postDifference(tx,{actorId,source,reason:request.reason,correctionId:randomUUID()},{invoiceId,request,actor});
+      return result ?? invalid();
+    },{isolationLevel:'Serializable',timeout:30000});
+  } catch (error) {
+    if ((error as {code?:string})?.code==='P2002')
+      throw new AccountingCustomerTreasuryError('DISPATCH_CORRECTION_STALE','سند هم‌زمان تغییر کرد. اطلاعات فاکتور را به‌روز کنید.');
+    if (error instanceof SalesInvoiceError)
+      throw new AccountingCustomerTreasuryError('DISPATCH_CORRECTION_REJECTED',error.message,error.status);
+    throw error;
+  }
+}
+
+async function postDifference(tx:Tx,{actorId,source,correctionId,reason}:Correction,
+  manual?:{invoiceId:string;request:ManualCorrection;actor:Awaited<ReturnType<typeof manager>>}) {
   const evidence=source.evidence[0];
   if (!evidence || source.evidence.length!==1) return invalid();
   const exit=await tx.guardPhysicalExit.findUnique({where:{waybillId:evidence.waybillId}}) ??
@@ -53,6 +76,7 @@ async function postDifference(tx:Tx,{actorId,source,correctionId,reason}:Correct
   const portions=await invoicePortions(tx,source,amounts);
   if (portions.length!==posted.length || exit.allocationRevisionId!==evidence.revisionId) return invalid();
   for (const invoice of posted) {
+    if (manual && manual.invoiceId!==invoice.id) continue;
     const {profile,contractId,dispatchInvoice:original}=invoice;
     if (!original || original.loadingId!==source.loadingId || original.queueTurnId!==exit.queueTurnId ||
         invoice.status!=='POSTED' || !portions.some(p=>p.contractId===contractId) || invoice.openItems.length!==1 ||
@@ -70,10 +94,31 @@ async function postDifference(tx:Tx,{actorId,source,correctionId,reason}:Correct
     if (dispatch.invoiceId!==original.id || !assessedLines.length) return invalid();
     const rule=await tx.accountingCustomerPostingRule.findUniqueOrThrow({where:{id:dispatch.ruleId}});
     if (rule.legalEntityId!==profile.legalEntityId) return invalid();
+    const prior=await tx.accountingLedgerVoucher.findMany({where:{sourceType:'DISPATCH_CORRECTION',sourceId:invoice.id},
+      orderBy:{sourceVersion:'asc'}});
+    if (prior.some((row,i)=>row.status!=='POSTED' || row.sourceVersion!==i+1 || row.sourceHash!==hashAccountingEvidence(row.sourcePayload))) return invalid();
+    const last=prior.at(-1)?.sourcePayload as {netRials:string;taxRials:string;sourceHash:string;manual?:unknown}|undefined;
+    // Reissuing the same economic evidence must not undo the accountant's adjustment.
+    const pricingHash=manual ? last?.sourceHash ?? original.sourceHash : invoiceSourceHash(source);
+    if (!manual && last?.manual && last.sourceHash===pricingHash) continue;
+    const deferred=dispatch.taxDeferred===true;
+    if (assessedLines.some(line=>!amounts.has(line.id) || (line.taxRule===null)!==deferred)) return invalid();
     let net=0n,tax=0n;
-    for (const line of assessedLines) {
+    if (manual) {
+      if (profile.partySourceKind==='PARTNER') await partnerOwner(tx,profile.partySourceId,{actorId,write:true});
+      const rate=deferred ? null : assessedLines[0].taxRule.exempt ? 0 : assessedLines[0].taxRule.rateBasisPoints;
+      if (!deferred && assessedLines.some(line=>(line.taxRule.exempt ? 0 : line.taxRule.rateBasisPoints)!==rate)) return invalid();
+      const plan=planManualCorrection(manual.request,{id:sale.id,rateBasisPoints:rate,open:sale.period.status==='OPEN',
+        hasReturn:!!await tx.accountingCommercialCustomerInvoice.count({where:{referenceInvoiceId:invoice.id,status:'POSTED'}})},prior);
+      if (plan.replayed) return plan;
+      ({net,tax}=plan);
+    } else for (const line of assessedLines) {
       const value=amounts.get(line.id);
       if (value===undefined) return invalid();
+      if (deferred) {
+        net+=value;
+        continue;
+      }
       const taxRule=await tx.accountingTaxRule.findUniqueOrThrow({where:{legalEntityId_code_version:{
         legalEntityId:rule.legalEntityId,code:line.taxRule.id,version:line.taxRule.version}}});
       const rate=BigInt(line.taxRule.exempt?0:line.taxRule.rateBasisPoints);
@@ -82,26 +127,27 @@ async function postDifference(tx:Tx,{actorId,source,correctionId,reason}:Correct
       net+=taxable;
       tax+=inclusive ? value-taxable : (taxable*rate+5000n)/10000n;
     }
-    const prior=await tx.accountingLedgerVoucher.findMany({where:{sourceType:'DISPATCH_CORRECTION',sourceId:invoice.id},
-      orderBy:{sourceVersion:'asc'}});
-    if (prior.some((row,i)=>row.status!=='POSTED' || row.sourceVersion!==i+1 || row.sourceHash!==hashAccountingEvidence(row.sourcePayload))) return invalid();
-    const last=prior.at(-1)?.sourcePayload as {netRials:string;taxRials:string}|undefined;
     const netDelta=net-BigInt(last?.netRials ?? invoice.netRials.toFixed());
     const taxDelta=tax-BigInt(last?.taxRials ?? invoice.taxRials.toFixed());
     const delta=netDelta+taxDelta;
-    if (!netDelta && !taxDelta) continue;
+    if ((!netDelta && !taxDelta) || (manual && !delta)) {
+      if (manual) throw new SalesInvoiceError('مبلغ جدید با مبلغ جاری فاکتور تفاوت ندارد.');
+      continue;
+    }
     const actor=await manager(tx,actorId);
-    if (profile.partySourceKind==='PARTNER') await partnerOwner(tx,profile.partySourceId,{actorId,write:true});
+    if (!manual && profile.partySourceKind==='PARTNER') await partnerOwner(tx,profile.partySourceId,{actorId,write:true});
     await requireAllocationReservationWithin(tx,profile.id);
-    if (sale.period.status!=='OPEN' || await tx.accountingCommercialCustomerInvoice.count({where:{referenceInvoiceId:invoice.id,status:'POSTED'}}))
+    if (!manual && (sale.period.status!=='OPEN' || await tx.accountingCommercialCustomerInvoice.count({where:{referenceInvoiceId:invoice.id,status:'POSTED'}})))
       throw new SalesInvoiceError('ابتدا دوره مالی یا برگشت فروش وابسته به فاکتور را تعیین تکلیف کنید.');
     const documentDate=new Date();
     const description='اصلاح فاکتور خروج '+invoice.number+' · '+reason;
-    const payload={correctionId,originalVoucherId:sale.id,dispatchInvoiceId:original.id,exitId:exit.id,contractId,
+    const payload={correctionId,...(deferred && {taxDeferred:true}),
+      ...(manual && {manual:{...manual.request,totalRials:manual.request.totalRials.toString()}}),
+      originalVoucherId:sale.id,dispatchInvoiceId:original.id,exitId:exit.id,contractId,
       priorVoucherId:prior.at(-1)?.id ?? sale.id,invoiceId:invoice.id,netRials:net.toString(),taxRials:tax.toString(),
-      sourceHash:invoiceSourceHash(source),reason,actorId};
+      sourceHash:pricingHash,reason,actorId};
     const witness={type:'DISPATCH_CORRECTION',id:invoice.id,version:prior.length+1,payload,hash:hashAccountingEvidence(payload)};
-    const taxAccount=await tx.accountingLedgerAccount.findUniqueOrThrow({where:{id:rule.outputTaxAccountId}});
+    const taxAccount=taxDelta && await tx.accountingLedgerAccount.findUniqueOrThrow({where:{id:rule.outputTaxAccountId}});
     const line=(accountId:string,value:bigint,party=false)=>{
       const absolute=(value<0n?-value:value).toString();
       return value ? [{accountId,debitRials:value>0n?value:0n,creditRials:value<0n?-value:0n,
@@ -113,7 +159,7 @@ async function postDifference(tx:Tx,{actorId,source,correctionId,reason}:Correct
     const draft=await app.createManualDraft({...context,source:witness,occurredAt:documentDate,description,
       idempotencyKey:'dispatch-correction:'+witness.hash,correlationId:correctionId,lines:[
         ...line(rule.receivableAccountId,delta,true),...line(rule.revenueAccountId,-netDelta),
-        ...line(rule.outputTaxAccountId,-taxDelta,taxAccount.partyRequirement==='REQUIRED')]});
+        ...line(rule.outputTaxAccountId,-taxDelta,!!taxAccount && taxAccount.partyRequirement==='REQUIRED')]});
     const voucher=await app.postVoucher({voucherId:draft.id,actor,reason:description});
     let reversed:string[]=[];
     if (delta) {
@@ -128,5 +174,6 @@ async function postDifference(tx:Tx,{actorId,source,correctionId,reason}:Correct
       }
     }
     await auditSalesInvoice(tx,original.id,'FINANCIAL_CORRECTION',{...payload,reversed,voucherId:voucher.id},actorId);
+    if (manual) return {voucherId:voucher.id,replayed:false};
   }
 }

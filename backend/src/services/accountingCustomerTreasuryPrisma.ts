@@ -1,6 +1,7 @@
 import { customerPosition } from './customerPosition';
 import { customerMeasures } from './customerMeasures';
-import { readCustomerReconciliation } from './customerReconciliation';
+import { ordinaryAccountingScope } from './partnerSales/accounting/readScope';
+import { customerCommercialSources, readCustomerReconciliation } from './customerReconciliation';
 import { requiresTripRecognition } from './salesDispatchInvoice/recognitionOwner';
 import { returnCreditBacking } from './customerCheckDishonour';
 import { pendingOpeningSources, requireVerifiedOpeningSource, usageKind } from './customerOpeningUsage';
@@ -1827,12 +1828,18 @@ export async function readCustomerStatement(database: Database, input: Statement
       cheque, receiptVoucherId, receipt: voucherById.get(receiptVoucherId ?? '') ?? '', voucher: voucherById.get(row.voucherId ?? '') ?? '' };
   });
   const position = await customerPosition(database,resolved,projection,input);
-  const audit = await readCustomerReconciliation(database,projection,position.checkBalances,resolved.customerId,
-    resolved.book?.id,input.asOf,[],[]);
+  const [records, debts] = resolved.sourceKind === 'CUSTOMER'
+    ? await customerCommercialSources(await ordinaryAccountingScope(database), resolved.customerId,
+      position.contracts.filter(row => row.createdAt <= end).map(row => row.id), end)
+    : [[], []];
+  const periodAudit = await readCustomerReconciliation(database, period, position.checkBalances, resolved.customerId,
+    resolved.book?.id, end, records, debts);
+  const audit = period === projection ? periodAudit : await readCustomerReconciliation(database, projection,
+    position.checkBalances, resolved.customerId, resolved.book?.id, input.asOf, [], []);
   const measures = customerMeasures(projection,position.contracts,position.checkBalances,audit?.ledgerRows ?? null,input.asOf);
-  const periodNet = audit?.ledgerRows?.filter(row=>row.at<=end).reduce((sum,row)=>sum+row.amountRials,0n);
+  const periodNet = periodAudit?.ledgerRials;
   return customerStatement(projection.profile.displayName, details, { from: input.from, asOf: end, kind:input.kind, search:input.search },
-    { at:input.asOf.toISOString(), measures, ledgerClosing:periodNet?.toString() ?? null });
+    { at:input.asOf.toISOString(), measures, commercial: periodAudit?.commercial, ledgerClosing:periodNet?.toString() ?? null });
 }
 
 export const exportCustomerStatementPrisma = async (database: PrismaClient, input: StatementQuery & {

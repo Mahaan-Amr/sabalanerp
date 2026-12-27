@@ -20,6 +20,7 @@ import { recordForPostedItem } from '@/features/accounting/customerPostedLinks';
 import { balanceFilters, customerBalanceEntries, type BalanceFilter } from '@/features/accounting/customerBalanceEntries';
 import CustomerAccountOperationFlow from '@/features/accounting/CustomerAccountOperationFlow';
 import AccountingLedgerEvidence from '@/features/accounting/AccountingLedgerEvidence';
+import { CommercialReconciliation } from '@/features/accounting/CustomerReconciliation';
 import CustomerAccountAnalytics, { AccountMeasures } from '@/features/accounting/CustomerAccountAnalytics';
 import CustomerReceiptTrace from '@/features/accounting/CustomerReceiptTrace';
 import CustomerCollections, { collectionDay, collectionReminder } from '@/features/accounting/CustomerCollections';
@@ -274,6 +275,8 @@ export default function CustomerAccountDetailPage() {
         const response = await accountingAPI.recordCustomerCollection(profileId, plan);
         setData(current => current?.profile?.id === profileId ? { ...current, collections: response.data.data } : current);
       }} />}
+      {(tab === 'overview' || tab === 'records' || (tab === 'statement' && !data.profile)) &&
+        <CommercialReconciliation rows={data.reconciliation?.commercial} />}
       {tab === 'analytics' && <CustomerAccountAnalytics account={data} openEvidence={openEvidence} evidenceLoading={evidenceLoading} />}
       {tab === 'items' && <>
         <ErpField label="جستجوی بدهی و اعتبار"><ErpInput type="search" value={itemSearch} onChange={event => setItemSearch(event.target.value)} placeholder="فاکتور یا قرارداد" /></ErpField>
@@ -398,7 +401,7 @@ export default function CustomerAccountDetailPage() {
 
 type StatementRange = { kind?: string; search?: string; from?: string; through?: string; asOf: string };
 type Statement = {
-  snapshot?: { at:string; ledgerClosing:string|null; measures:CustomerAccount["measures"] };
+  snapshot?: { commercial?: NonNullable<CustomerAccount['reconciliation']>['commercial']; at:string; ledgerClosing:string|null; measures:CustomerAccount["measures"] };
   opening: string; closing: string; debit: string; credit: string;
   rows: Array<CustomerAccount['movements'][number] & {
     invoiceId:string|null; relatedItemIds?:string[]; dispatchNumber:string; unpaidRials:string|null; kind:string;
@@ -490,6 +493,7 @@ function StatementPanel({ renderSale, version, profileId, canExport, exporting, 
           ]} />
           {report.data.snapshot && <>
             <p className="text-sm">مانده دفتر پایان دوره · {report.data.snapshot.ledgerClosing === null ? 'نامشخص' : statementBalance(report.data.snapshot.ledgerClosing)} · {report.data.snapshot.ledgerClosing===report.data.closing?'منطبق با صورتحساب':'نیازمند بررسی'}</p>
+            <CommercialReconciliation rows={report.data.snapshot.commercial} />
             <ErpDisclosure title={'شاخص‌های حساب در '+dateFa(report.data.snapshot.at)}>
               <AccountMeasures measures={report.data.snapshot.measures} openEvidence={openEvidence} evidenceLoading={evidenceLoading} />
             </ErpDisclosure>

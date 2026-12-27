@@ -13,6 +13,12 @@ export type DispatchTrip = {
   lines:{label:string;quantity:string;unit:string;netAmount:string;discountAmount:string}[];
   postings:{id:string;discounts?:{id:string;postedAt:string;amountRials:string;reason:string;reverseId:string|null}[];contractId:string;grossRials:string;expectedVoucherId:string}[];
 };
+export type CommercialRow = {
+  status: 'EXACT' | 'CONFLICT' | 'UNPROVEN'; flags: string[]; itemId: string; linkedItemId: string | null;
+  invoiceNumber: string | null; voucherId: string | null; originalRials: string | null; paidRials: string | null;
+  remainingRials: string | null; invoiceRials: string | null; sepidarRials: string | null; overpaidRials: string;
+  ledgerRials: string | null; verifiedRemainingRials: string | null;
+};
 export type CustomerAccount = {
   dispatchTrips?:DispatchTrip[];
   exitedSales?: Array<{ id:string; label:string; amountRials:string; contractId:string|null; at:string; voucherId:string|null }>;
@@ -29,6 +35,7 @@ export type CustomerAccount = {
     actorId: string; occurredAt: string; deltaRials: string; reservedDeltaRials: string; reason: string; commandKey: string }>;
   collections?: CollectionEvent[];
   reconciliation?: {
+    commercial?: CommercialRow[];
     ledgerRials: string | null; allocatableRials: string; appliedRials: string; refundedRials: string;
     recognition?: Array<{ status: 'EXACT' | 'CONFLICT' | 'UNPROVEN'; itemId: string; voucherId: string | null;
       invoiceNumber: string | null; originalRials: string | null; ledgerRials: string | null; remainingRials: string | null }>;

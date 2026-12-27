@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import CustomerReconciliation from './CustomerReconciliation';
+import CustomerReconciliation, { CommercialReconciliation } from './CustomerReconciliation';
 
 test('a bank mismatch names the receipt, the expected amount and the action, even without debt', () => {
   const html = renderToStaticMarkup(<CustomerReconciliation report={{ ledgerRials: '-20', allocatableRials: '20',
@@ -25,4 +25,15 @@ test('invoice matching separates ledger conflicts and uncertain usage even when 
   for (const label of ['تطبیق قطعی', 'مغایرت سند', 'نیازمند بررسی منشأ و مصرف', 'sale-1', 'voucher-1', '۱۰٫۱ تومان', '۰٫۱ تومان'])
     assert.ok(html.includes(label), label);
   assert.doesNotMatch(html, /مغایرتی پیدا نشد/);
+});
+
+test('customer overview and empty statement separate commercial evidence from verified ledger credit', () => {
+  const html = renderToStaticMarkup(<CommercialReconciliation rows={[{
+    itemId: 'legacy', invoiceNumber: 'I-1', status: 'CONFLICT', flags: ['NO_POSTING', 'OVERPAID', 'SEPIDAR_MISMATCH'],
+    linkedItemId: null, voucherId: null, originalRials: '101', paidRials: '105', remainingRials: '0',
+    invoiceRials: '101', sepidarRials: '102', overpaidRials: '4', ledgerRials: null, verifiedRemainingRials: null,
+  }]} />);
+  for (const text of ['مانده تجاری', 'مانده قطعی', 'پرداخت تجاری', '۱۰٫۵ تومان', 'سپیدار', '۱۰٫۲ تومان',
+    'اضافه‌پرداخت', '۰٫۴ تومان', 'مغایرت مبلغ سپیدار', 'سند قطعی مرتبط پیدا نشد', 'نامشخص'])
+    assert.ok(html.includes(text), text);
 });

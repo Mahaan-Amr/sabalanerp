@@ -386,3 +386,27 @@ test('Persian cheque collection and partial dishonour retry preserve exact rials
   expect(commands[0].idempotencyKey).toBeTruthy();
   expect(commands[1]).toEqual(commands[0]);
 });
+
+test('legacy overpayment stays separate and an outgoing transfer opens only a manager preview', async ({page}) => {
+  await login(page);
+  const commands = await installFixture(page, {
+    capabilities: { ...fixture.capabilities, canReverseSettlement: true },
+    activityItems: [debt, { ...debt, id:'out', description:'انتقال آزمایشی', sourceKind:'TRANSFER_OUT',
+      ledgerVoucherId:'transfer-12345678', remainingRials:'0' }],
+    reconciliation: { issues: [], recognition: [], commercial: [{
+      status:'CONFLICT', flags:['OVERPAID'], itemId:'legacy', invoiceNumber:'۱۲۳۴', originalRials:'101',
+      paidRials:'105', remainingRials:'0', invoiceRials:'101', sepidarRials:'101', overpaidRials:'4',
+      ledgerRials:null, verifiedRemainingRials:null,
+    }] },
+  });
+  await page.getByRole('button',{name:/تطبیق سوابق تجاری/}).click();
+  await expect(page.getByText('اضافه‌پرداخت', {exact:true})).toBeVisible();
+  await expect(page.getByText('مغایرت سند', {exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'سایر عملیات',exact:true}).click();
+  await page.getByRole('button',{name:'برگشت انتقال اعتبار',exact:true}).click();
+  await page.getByRole('combobox',{name:'انتقال خروجی',exact:true}).click();
+  await page.getByRole('option',{name:/انتقال آزمایشی/}).click();
+  await expect(page.getByText('مبلغ برگشت به منبع اولیه',{exact:true})).toBeVisible();
+  await expect(page.getByRole('button',{name:'ثبت قطعی',exact:true})).toBeDisabled();
+  expect(commands).toHaveLength(0);
+});

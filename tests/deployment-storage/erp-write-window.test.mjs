@@ -18,3 +18,18 @@ test('refuse empty, changed, differently timed or unbound reads',()=>{
     assert.throws(()=>compareWindow(green,back,{...sample,...delta},{...returned,...delta,observed:143000}));
   }
 });
+
+test('558 compares paper confirmations and message attempts, including those on older records',()=>{
+  const empty={count:0,digest:null}, row={count:1,digest:a};
+  const frozen={...sample,format:'sabalan-write-window/v2',attendance:empty,deliveries:empty,
+    paper:row,notices:empty,attempts:row};
+  const later={...frozen,arm:a,observed:143000};
+  assert.equal(compareWindow(green,back,frozen,later),2);
+  for (const key of ['deliveries','paper','notices','attempts']){
+    assert.throws(()=>compareWindow(green,back,frozen,{...later,[key]:{count:1,digest:b}}));
+    assert.throws(()=>compareWindow(green,back,{...frozen,[key]:undefined},{...later,[key]:undefined}));
+  }
+  assert.throws(()=>compareWindow(green,back,frozen,returned));
+  assert.throws(()=>compareWindow(green,back,{...frozen,paper:empty,attempts:empty},
+    {...later,paper:empty,attempts:empty}));
+});

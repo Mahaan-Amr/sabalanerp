@@ -6,8 +6,11 @@ import {load,verifyPassiveRoute} from './erp-passive-return.mjs';
 
 export function compareWindow(green,back,first,second) {
   const hex=/^[0-9a-f]{64}$/;
+  assert.ok(['sabalan-write-window/v1','sabalan-write-window/v2'].includes(first.format));
+  const groups=['attendance','events'];
+  if(first.format==='sabalan-write-window/v2') groups.push('deliveries','paper','notices','attempts');
   for(const [sample,route] of [[first,green],[second,back]]) {
-    assert.equal(sample.format,'sabalan-write-window/v1');
+    assert.equal(sample.format,first.format);
     assert.equal(sample.productionAdmission,false);
     assert.match(sample.arm,hex);
     assert.match(sample.database,hex);
@@ -15,7 +18,7 @@ export function compareWindow(green,back,first,second) {
     assert.ok([sample.since,sample.until,sample.observed].every(Number.isSafeInteger));
     assert.ok(sample.since>0 && sample.since<sample.until && sample.until<sample.observed);
     assert.ok(sample.observed-sample.since<=3600000);
-    for(const k of ['attendance','events']) {
+    for(const k of groups) {
       const {count,digest}=sample[k];
       assert.ok(Number.isInteger(count) && count>=0 && count<=10000);
       if(count) assert.match(digest,hex);
@@ -25,8 +28,8 @@ export function compareWindow(green,back,first,second) {
   assert.notEqual(first.arm,second.arm);
   assert.ok(first.since>=(green.observedAt+1)*1000 && first.observed<back.observedAt*1000);
   assert.ok(second.observed>=(back.observedAt+1)*1000);
-  for(const k of ['since','until','database','attendance','events']) assert.deepEqual(first[k],second[k]);
-  const count=first.attendance.count+first.events.count;
+  for(const k of ['since','until','database',...groups]) assert.deepEqual(first[k],second[k]);
+  const count=groups.reduce((total,k)=>total+first[k].count,0);
   assert.ok(count>0,'ERP_EMPTY_WINDOW');
   return count;
 }
@@ -36,9 +39,10 @@ if(process.argv[1] && resolve(process.argv[1])===fileURLToPath(import.meta.url))
     assert.equal(process.argv.length,9);
     const [worker,candidate,...files]=process.argv.slice(2);
     const [blue,green,back,first,second]=files.map(load);
+    assert.equal(first.format,'sabalan-write-window/v2');
     verifyPassiveRoute(worker,candidate,blue,green,back);
-    console.log(JSON.stringify({format:'sabalan-write-window-readback/v1',
-      matchingRows:compareWindow(green,back,first,second),productionAdmission:false,
+    console.log(JSON.stringify({format:'sabalan-write-window-readback/v2',
+      matchingObservations:compareWindow(green,back,first,second),productionAdmission:false,
       greenWriterAttribution:'unproven',allWritesPreserved:'unproven'}));
   }catch{console.error('ERP_WRITE_WINDOW_INCONCLUSIVE');process.exitCode=1}
 }

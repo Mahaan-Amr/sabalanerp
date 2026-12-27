@@ -98,12 +98,22 @@ def read_window():
     require(identity['database'] == 'sabalanerp' and identity['auth'] == 'scram'
             and identity['peerRole'] == identity['operator'])
     fields = []
-    for key, table in [('attendance', 'attendance_day_completions'), ('events', 'notification_events')]:
+    # A paper confirmation can apply to a receipt created before the switch.
+    # Group counts can overlap. They do not prove an external delivery.
+    groups = [
+        ('attendance', 'attendance_day_completions', 'createdAt', 'TRUE'),
+        ('events', 'notification_events', 'createdAt', 'TRUE'),
+        ('deliveries', 'dispatch_delivery_receipts', 'createdAt', 'TRUE'),
+        ('paper', 'dispatch_delivery_receipts', 'confirmedAt', 't."paperConfirmed" IS TRUE'),
+        ('notices', 'contract_cancellation_notices', 'createdAt', 'TRUE'),
+        ('attempts', 'contract_cancellation_notice_attempts', 'createdAt', 'TRUE'),
+    ]
+    for key, table, column, predicate in groups:
         fields.append(f"""'{key}', (SELECT json_build_object('count',count(*),
             'digest',encode(sha256(string_agg(h,''::bytea ORDER BY h)),'hex'))
           FROM (SELECT sha256(convert_to(to_jsonb(t)::text,'UTF8')) AS h
-            FROM public.{table} t WHERE t."createdAt" >= to_timestamp({left}/1000.0) AT TIME ZONE 'UTC'
-            AND t."createdAt" < to_timestamp({right}/1000.0) AT TIME ZONE 'UTC'
+            FROM public.{table} t WHERE {predicate} AND t."{column}" >= to_timestamp({left}/1000.0) AT TIME ZONE 'UTC'
+            AND t."{column}" < to_timestamp({right}/1000.0) AT TIME ZONE 'UTC'
             LIMIT 10001) hashes)""")
     if event:
         edge = pin['release']['erpEdge']
@@ -142,8 +152,8 @@ def read_window():
                     template=template,
                     database=digest((system + ':' + oid).encode()), arm=arm, head=edge['head'],
                     greenHead=event[0], link=event[1], since=int(left), until=int(right), observed=row['observed'])
-    require(all(0 <= row[k]['count'] <= 10000 for k in ('events','attendance')))
-    return dict(row, format='sabalan-write-window/v1', productionAdmission=False, arm=arm,
+    require(all(0 <= row[k]['count'] <= 10000 for k, *_ in groups))
+    return dict(row, format='sabalan-write-window/v2', productionAdmission=False, arm=arm,
                 database=digest((system + ':' + oid).encode()), since=int(left), until=int(right))
 
 

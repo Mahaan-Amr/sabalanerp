@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useAuth } from '@/contexts/AuthContext';
 import { useParams, useSearchParams } from 'next/navigation';
 import { FaClock, FaChevronLeft, FaFileContract, FaFileInvoiceDollar, FaWallet, FaEye, FaFileExcel, FaFilePdf, FaMoneyBillWave, FaSync } from 'react-icons/fa';
 import { customerAccountHistory } from '@/features/accounting/customerAccountHistory';
@@ -20,6 +21,7 @@ import { recordForPostedItem } from '@/features/accounting/customerPostedLinks';
 import { balanceFilters, customerBalanceEntries, type BalanceFilter } from '@/features/accounting/customerBalanceEntries';
 import CustomerAccountOperationFlow from '@/features/accounting/CustomerAccountOperationFlow';
 import AccountingLedgerEvidence from '@/features/accounting/AccountingLedgerEvidence';
+import { CommercialReconciliation } from '@/features/accounting/CustomerReconciliation';
 import CustomerAccountAnalytics, { AccountMeasures } from '@/features/accounting/CustomerAccountAnalytics';
 import CustomerReceiptTrace from '@/features/accounting/CustomerReceiptTrace';
 import CustomerCollections, { collectionDay, collectionReminder } from '@/features/accounting/CustomerCollections';
@@ -80,6 +82,7 @@ function AccountHistory({ account, open, busy }: { account: CustomerAccount; ope
 }
 
 export default function CustomerAccountDetailPage() {
+  const { user } = useAuth();
   const params = useParams<{ id: string }>();
   const searchParams = useSearchParams();
   const accountId = decodeURIComponent(params.id);
@@ -194,7 +197,7 @@ export default function CustomerAccountDetailPage() {
     return { label: accountOperationLabels[kind], onClick: () => openOperation(kind), disabled: !!reason, title: reason };
   };
   const operations: ErpAction[] = data ? [
-    ...(data.sourceKind!=='PARTNER' && data.capabilities.canRefund && data.capabilities.canReverseSettlement ? [operationAction('TRANSFER')] : []),
+    ...(data.sourceKind!=='PARTNER' && data.capabilities.canRefund && data.capabilities.canReverseSettlement ? [operationAction('TRANSFER'), ...(data.activityItems.some(row => row.sourceKind === 'TRANSFER_OUT' && !row.transferReversed) ? [operationAction('REVERSE_TRANSFER')] : [])] : []),
     ...(data.capabilities.canRefund ? [{ label: accountOperationLabels.REFUND, onClick: () => openOperation('REFUND') }, operationAction('REVERSE_REFUND')] : []),
     ...(data.capabilities.canManageTreasury ? (['ALLOCATION', 'CORRECT_RECEIPT', ...(data.capabilities.canReverseSettlement ? ['CANCEL_RECEIPT'] : []), 'RESOLVE_RECEIPT', 'CHECK_DEPOSIT', 'CHECK_REPLACE', 'CHECK_SETTLE', 'CHECK_ENDORSE', 'CHECK_RECIPIENT_RETURN'] as AccountOperationKind[]).map(operationAction) : []),
     ...(data.capabilities.canManageAccount ? (['DEBIT', 'CREDIT', ...(data.sourceKind==='PARTNER'?[]:['OPENING']), 'SET_BALANCE', ...(data.openingReview ? ['ATTRIBUTION' as const] : [])] as AccountOperationKind[]).map(operationAction) : []),
@@ -264,16 +267,20 @@ export default function CustomerAccountDetailPage() {
             </ErpCard>} />}
         </ErpSection>
       </div>}
-      <div hidden={tab !== 'allocation'}>
-        {data.capabilities.canManageTreasury && chequeReceipts.length > 0 && <div className="mb-4">
+      <div hidden={tab !== 'allocation' && tab !== 'overview'}>
+        {tab === 'allocation' && data.capabilities.canManageTreasury && chequeReceipts.length > 0 && <div className="mb-4">
           <ErpButton label="تخصیص دریافت چکی" onClick={() => openOperation('ALLOCATE_CHEQUE')} />
         </div>}
-        <CustomerAllocationWorkspace key={accountId} accountId={accountId} account={data} onRefresh={refreshAllocation} onReviewExits={()=>{setDetailKey(undefined);setTab('records');}} sourceSelection={allocationSource} /></div>
+        <CustomerAllocationWorkspace key={JSON.stringify([accountId, user?.id, data.capabilities.canManageTreasury])} accountId={accountId} account={data} onRefresh={refreshAllocation}
+          onReviewAllocation={tab === 'overview' ? () => setTab('allocation') : undefined}
+          onReviewExits={()=>{setDetailKey(undefined);setTab('records');}} sourceSelection={allocationSource} /></div>
       {tab === 'collections' && <CustomerCollections key={accountId} account={data} today={today} save={async plan => {
         const profileId = data.profile!.id;
         const response = await accountingAPI.recordCustomerCollection(profileId, plan);
         setData(current => current?.profile?.id === profileId ? { ...current, collections: response.data.data } : current);
       }} />}
+      {(tab === 'overview' || tab === 'records' || (tab === 'statement' && !data.profile)) &&
+        <CommercialReconciliation rows={data.reconciliation?.commercial} />}
       {tab === 'analytics' && <CustomerAccountAnalytics account={data} openEvidence={openEvidence} evidenceLoading={evidenceLoading} />}
       {tab === 'items' && <>
         <ErpField label="جستجوی بدهی و اعتبار"><ErpInput type="search" value={itemSearch} onChange={event => setItemSearch(event.target.value)} placeholder="فاکتور یا قرارداد" /></ErpField>
@@ -398,7 +405,7 @@ export default function CustomerAccountDetailPage() {
 
 type StatementRange = { kind?: string; search?: string; from?: string; through?: string; asOf: string };
 type Statement = {
-  snapshot?: { at:string; ledgerClosing:string|null; measures:CustomerAccount["measures"] };
+  snapshot?: { commercial?: NonNullable<CustomerAccount['reconciliation']>['commercial']; at:string; ledgerClosing:string|null; measures:CustomerAccount["measures"] };
   opening: string; closing: string; debit: string; credit: string;
   rows: Array<CustomerAccount['movements'][number] & {
     invoiceId:string|null; relatedItemIds?:string[]; dispatchNumber:string; unpaidRials:string|null; kind:string;
@@ -490,6 +497,7 @@ function StatementPanel({ renderSale, version, profileId, canExport, exporting, 
           ]} />
           {report.data.snapshot && <>
             <p className="text-sm">مانده دفتر پایان دوره · {report.data.snapshot.ledgerClosing === null ? 'نامشخص' : statementBalance(report.data.snapshot.ledgerClosing)} · {report.data.snapshot.ledgerClosing===report.data.closing?'منطبق با صورتحساب':'نیازمند بررسی'}</p>
+            <CommercialReconciliation rows={report.data.snapshot.commercial} />
             <ErpDisclosure title={'شاخص‌های حساب در '+dateFa(report.data.snapshot.at)}>
               <AccountMeasures measures={report.data.snapshot.measures} openEvidence={openEvidence} evidenceLoading={evidenceLoading} />
             </ErpDisclosure>

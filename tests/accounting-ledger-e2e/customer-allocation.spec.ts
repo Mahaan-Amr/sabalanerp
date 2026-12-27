@@ -712,6 +712,23 @@ test('destinations follow checked receipts and reallocation after a release uses
   expect(posted[0].designations).toMatchObject([{receiptId:'bank',amountRials:'5000',contractId:'c1'}]);
 });
 
+test('a contract-only pending intent can be reviewed from the overview without a posting', async ({page}) => {
+  const {workspace,commands} = await openWorkspace(page, data => data, {
+    kind:'ALLOCATION', amountRials:'0', allocations:[], sourceAllocations:[],
+    designations:[{receiptId:'cash',contractId:'c1',version:'a'.repeat(64),amountRials:'7531'}],
+    occurredAt:'2026-03-21T00:15:00.000Z', periodId:'period', postingRuleId:'rule',
+    reason:'تخصیص با مدرک مشتری', reference:'نامه تخصیص', confirmed:true, idempotencyKey:'11c890ec-4697-418e-8bd7-08d502cb1100',
+  });
+  const details = /۷۵۳٫۱ تومان.*۱۴۰۵\/۰۱\/۰۱.*۰۳:۴۵.*حسابدار آزمون/;
+  await expect(workspace.getByText(details)).toBeVisible();
+  await page.getByRole('button',{name:'خلاصه',exact:true}).click();
+  await expect(page.getByText(details)).toBeVisible();
+  await page.getByRole('button',{name:'بررسی در تخصیص'}).click();
+  await workspace.getByRole('button',{name:'ادامه بررسی درخواست قبلی'}).click();
+  await expect(page.getByRole('dialog').getByText('۷۵۳٫۱ تومان',{exact:true})).toBeVisible();
+  expect(commands).toHaveLength(0);
+});
+
 test('a pending request older than the release is explained and canceled without posting',async ({page})=>{
   const command={
     kind:'ALLOCATION',amountRials:'0',allocations:[],sourceAllocations:[{receiptId:'cash',allocations:[{openItemId:'d1',amountRials:'5000'}]}],
@@ -858,6 +875,11 @@ test('guard posting refreshes visible customer balances without posting an old d
   await expect(total).toContainText('۱٬۱۰۵٬۰۰۰٬۰۰۰');
   await expect(workspace.getByText(/فاکتور ۳ · قرارداد ۱۰۰۹۰۶ · ۳۲۱٬۰۰۰٬۰۰۰ تومان/)).toBeVisible();
   await workspace.getByRole('button',{name:'مشاهده در رکوردها و دریافتنی‌ها'}).click();
+  await expect(page.getByRole('region',{name:'خروج‌های در انتظار ثبت'})).toBeVisible();
+  await page.getByRole('button',{name:'تخصیص',exact:true}).click();
+  await page.getByRole('button',{name:'خلاصه',exact:true}).click();
+  await expect(page.getByText('۱ خروج در انتظار ثبت در حساب مشتری')).toBeVisible();
+  await page.getByRole('button',{name:'مشاهده در رکوردها و دریافتنی‌ها'}).click();
   await expect(page.getByRole('region',{name:'خروج‌های در انتظار ثبت'})).toBeVisible();
   await page.getByRole('button',{name:'تخصیص',exact:true}).click();
   posted=true;

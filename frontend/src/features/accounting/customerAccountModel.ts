@@ -11,7 +11,13 @@ export type DispatchTrip = {
   waybill:string; waybillId:string; waybillArtifactId?:string; contracts:string[]; contractIds?:string[]; message?:string; amount?:string|null; currency?:string;
   drivers:{name:string;plate:string}[];
   lines:{label:string;quantity:string;unit:string;netAmount:string;discountAmount:string}[];
-  postings:{id:string;discounts?:{id:string;postedAt:string;amountRials:string;reason:string;reverseId:string|null}[];contractId:string;grossRials:string;expectedVoucherId:string}[];
+  postings:{id:string;discounts?:{id:string;returnBlock?:string;postedAt:string;amountRials:string;reason:string;reverseId:string|null}[];contractId:string;grossRials:string;expectedVoucherId:string}[];
+};
+export type CommercialRow = {
+  status: 'EXACT' | 'CONFLICT' | 'UNPROVEN'; flags: string[]; itemId: string; linkedItemId: string | null;
+  invoiceNumber: string | null; voucherId: string | null; originalRials: string | null; paidRials: string | null;
+  remainingRials: string | null; invoiceRials: string | null; sepidarRials: string | null; overpaidRials: string;
+  ledgerRials: string | null; verifiedRemainingRials: string | null;
 };
 export type CustomerAccount = {
   dispatchTrips?:DispatchTrip[];
@@ -29,6 +35,7 @@ export type CustomerAccount = {
     actorId: string; occurredAt: string; deltaRials: string; reservedDeltaRials: string; reason: string; commandKey: string }>;
   collections?: CollectionEvent[];
   reconciliation?: {
+    commercial?: CommercialRow[];
     ledgerRials: string | null; allocatableRials: string; appliedRials: string; refundedRials: string;
     recognition?: Array<{ status: 'EXACT' | 'CONFLICT' | 'UNPROVEN'; itemId: string; voucherId: string | null;
       invoiceNumber: string | null; originalRials: string | null; ledgerRials: string | null; remainingRials: string | null }>;
@@ -77,11 +84,11 @@ export type CustomerAccount = {
   receiptHistory?: Array<{ id: string; amountRials: string; effectiveAmountRials: string; occurredAt: string; postedVoucherId: string; resolutionOccurredAt: string;
     adjustments: Array<{ id: string; reason: string; reference: string; deltaRials: string; occurredAt: string; ledgerVoucherId: string }> }>;
 };
-export type AccountItem = { invoiceId?: string | null; correctionInvoiceId?: string | null; checkInstrumentId?: string | null; refundableRials?: string; freeRials?: string; id: string; kind: string; sourceKind: string; description: string | null; invoiceNumber: string;
+export type AccountItem = { transferReversed?: boolean; occurredAt?: string; invoiceId?: string | null; correctionInvoiceId?: string | null; checkInstrumentId?: string | null; refundableRials?: string; freeRials?: string; id: string; kind: string; sourceKind: string; description: string | null; invoiceNumber: string;
   contractId: string | null; financialRecordId?: string | null; originalRials: string; remainingRials: string; dueAt: string; postedAt: string; ledgerVoucherId: string; agingDays: number };
-export type AccountOperationKind = 'RECEIPT' | 'ALLOCATION' | 'ALLOCATE_CHEQUE' | 'REVERSE_ALLOCATION' | 'OPENING' | 'DEBIT' | 'CREDIT' | 'SET_BALANCE' | 'TRANSFER' | 'REFUND' | 'REVERSE_REFUND' | 'CORRECT_RECEIPT' | 'CANCEL_RECEIPT' | 'CHECK_DEPOSIT' | 'CHECK_SETTLE' | 'CHECK_REPLACE' | 'ATTRIBUTION' | 'RESOLVE_RECEIPT' | 'CHECK_ENDORSE' | 'CHECK_RECIPIENT_RETURN';
+export type AccountOperationKind = 'RECEIPT' | 'ALLOCATION' | 'ALLOCATE_CHEQUE' | 'REVERSE_ALLOCATION' | 'OPENING' | 'DEBIT' | 'CREDIT' | 'SET_BALANCE' | 'TRANSFER' | 'REVERSE_TRANSFER' | 'REFUND' | 'REVERSE_REFUND' | 'CORRECT_RECEIPT' | 'CANCEL_RECEIPT' | 'CHECK_DEPOSIT' | 'CHECK_SETTLE' | 'CHECK_REPLACE' | 'ATTRIBUTION' | 'RESOLVE_RECEIPT' | 'CHECK_ENDORSE' | 'CHECK_RECIPIENT_RETURN';
 export const accountOperationLabels: Record<AccountOperationKind, string> = { RECEIPT: 'ثبت دریافت', ALLOCATION: 'تخصیص اعتبار', ALLOCATE_CHEQUE: 'تخصیص دریافت چکی', REVERSE_ALLOCATION: 'برگشت تخصیص',
-  TRANSFER: 'انتقال اعتبار به مشتری دیگر', OPENING: 'مانده افتتاحیه', DEBIT: 'ثبت بدهکاری', CREDIT: 'ثبت بستانکاری', SET_BALANCE: 'تنظیم مانده', REFUND: 'استرداد وجه', REVERSE_REFUND: 'برگشت استرداد',
+  REVERSE_TRANSFER: 'برگشت انتقال اعتبار', TRANSFER: 'انتقال اعتبار به مشتری دیگر', OPENING: 'مانده افتتاحیه', DEBIT: 'ثبت بدهکاری', CREDIT: 'ثبت بستانکاری', SET_BALANCE: 'تنظیم مانده', REFUND: 'استرداد وجه', REVERSE_REFUND: 'برگشت استرداد',
   CORRECT_RECEIPT: 'اصلاح دریافت', CANCEL_RECEIPT: 'لغو دریافت', CHECK_DEPOSIT: 'واگذاری چک به بانک', CHECK_REPLACE: 'جایگزینی چک با وجه و چک', CHECK_SETTLE: 'وصول / عدم پرداخت چک', ATTRIBUTION: 'تطبیق انتساب افتتاحیه',
   RESOLVE_RECEIPT: 'تطبیق ابزار یا اصلاح بانک دریافت', CHECK_ENDORSE: 'خرج‌کردن چک مشتری', CHECK_RECIPIENT_RETURN: 'بازگشت چک از گیرنده' };
 export const accountStatusLabels: Record<string, string> = {

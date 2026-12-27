@@ -12,7 +12,7 @@ import CustomerOpeningFields from './CustomerOpeningFields';
 import CustomerChequeReceiptFields from './CustomerChequeReceiptFields';
 
 import { chequeNonpaymentPreview, reversalPermissionBlocker, requiredConsumptionReversal, eligibleCheckReceipt, cancellationBlocker, cancellationPreview, operationBlocker } from './customerReceiptCancellation';
-import { transferPreview } from './customerTransfer';
+import { transferPreview, outgoingTransfers } from './customerTransfer';
 import type { CustomerAccountRow } from './customerAccountModel';
 import { accountBalanceLabel } from './customerAccountModel';
 
@@ -97,6 +97,9 @@ export default function CustomerAccountOperationFlow({ accountId, account, kind,
     }, 300);
     return () => { active = false; clearTimeout(timer); };
   }, [transfer, search, account.customerId]);
+  const reverseTransfer = kind === 'REVERSE_TRANSFER';
+  const transfers = reverseTransfer ? outgoingTransfers(account.activityItems) : [];
+  const selectedTransfer = transfers.find(row => row.ledgerVoucherId === source);
   const reverseRefund = kind === 'REVERSE_REFUND';
   const refunds = account.refunds.filter(row => !row.legacyRefundId && !row.reversalVoucherId);
   const selectedRefund = reverseRefund ? refunds.find(row => row.id === source) : undefined;
@@ -122,7 +125,7 @@ export default function CustomerAccountOperationFlow({ accountId, account, kind,
     && bankOptions.ledgerAccounts.some(row => row.id === bankId);
   const invalidPartAccount = (isResolution || isMixedReceipt)
     && parts.some(part => !receiptPartAccounts(context, part, date).some(row => row.id === part.financialId));
-  const hasAmount = !!invoiceRelease || !isReplacement && !reverseRefund && !isMixedReceipt && !['ALLOCATE_CHEQUE', 'REVERSE_ALLOCATION', 'CANCEL_RECEIPT', 'CHECK_DEPOSIT', 'ATTRIBUTION', 'RESOLVE_RECEIPT', 'CHECK_ENDORSE', 'CHECK_RECIPIENT_RETURN'].includes(kind);
+  const hasAmount = !!invoiceRelease || !isReplacement && !reverseTransfer && !reverseRefund && !isMixedReceipt && !['ALLOCATE_CHEQUE', 'REVERSE_ALLOCATION', 'CANCEL_RECEIPT', 'CHECK_DEPOSIT', 'ATTRIBUTION', 'RESOLVE_RECEIPT', 'CHECK_ENDORSE', 'CHECK_RECIPIENT_RETURN'].includes(kind);
   const isBalance = kind === 'OPENING' || kind === 'SET_BALANCE';
   const debts = account.openItems.filter(row => row.kind === 'RECEIVABLE');
   const receiptSources = isChequeAllocation ? allocatableChequeReceipts(account) : account.receipts.filter(row => {
@@ -139,7 +142,7 @@ export default function CustomerAccountOperationFlow({ accountId, account, kind,
   const transferCredit = creditSources.find(row => source === `credit:${row.id}`);
   const transferSummary = transfer && transferPreview(value, receipt ? refundableReceiptRials(receipt)
     : transferCredit?.freeRials ?? transferCredit?.remainingRials);
-  const transferBlocked = transfer && (!transferSummary || !destination || !customerRequest.trim());
+  const transferBlocked = (reverseTransfer && !selectedTransfer) || transfer && (!transferSummary || !destination || !customerRequest.trim());
   const preview = kind === 'CANCEL_RECEIPT' && receipt ? cancellationPreview(receipt, account.netBalanceRials) : undefined;
   const check = account.treasuryChecks.find(row => row.id === (receipt?.checkInstrumentId ?? receipt?.source?.id));
   const replacementSources = isReplacement ? account.receipts.filter(row => row.id !== receipt?.id
@@ -223,8 +226,9 @@ export default function CustomerAccountOperationFlow({ accountId, account, kind,
       throw new Error('مبلغ تخصیص برای بدهی‌ها و مانده دریافت معتبر باشد.');
     }
     payload = { ...(replacement ? { replacements: replacement.replacements, disposition: replacement.disposition } : {}),
+      ...(selectedTransfer ? { transferVoucherId: selectedTransfer.ledgerVoucherId, managerApproved: confirmed } : {}),
       ...(transfer ? { customerRequest, destinationId, managerApproved: confirmed } : {}),
-      kind: invoiceRelease ? 'RELEASE_INVOICE' : isChequeAllocation ? 'ALLOCATION' : kind, refundId: selectedRefund?.id, amountRials: selectedRefund?.amountRials ?? normalized, periodId, postingRuleId: ruleId, counterAccountId: counterId || undefined,
+      kind: invoiceRelease ? 'RELEASE_INVOICE' : isChequeAllocation ? 'ALLOCATION' : kind, refundId: selectedRefund?.id, amountRials: selectedTransfer?.originalRials ?? selectedRefund?.amountRials ?? normalized, periodId, postingRuleId: ruleId, counterAccountId: counterId || undefined,
       ...(isBankReceipt && replacementId.trim() ? { replacesCancellationVoucherId: replacementId.trim() } : {}),
       bankLedgerId: isChequeReceipt || isMixedReceipt ? undefined : bankReceipt?.bankLedgerId ?? (bankId || undefined), financialAccountId: bankReceipt?.financialAccountId ?? (financialId || undefined),
       receiptId: source.startsWith('receipt:') ? source.slice(8) : undefined, creditItemId: source.startsWith('credit:') ? source.slice(7) : undefined,
@@ -306,6 +310,12 @@ export default function CustomerAccountOperationFlow({ accountId, account, kind,
           {(isCash || isBankReceipt) && <ErpField label={kind === 'REFUND' ? 'حساب پرداخت وجه' : isBankReceipt ? 'حساب بانکی دریافت' : 'حساب دریافت وجه'} required><ErpSearchableSelect value={financialId} onChange={event => setFinancialId(event.target.value)} required aria-label={isBankReceipt ? 'حساب بانکی دریافت' : 'حساب مالی'}>
             <option value="">انتخاب حساب</option>{(isBankReceipt || isCheckBank ? bankOptions.financialAccounts : context.financialAccounts.filter(row => row.currency === 'IRR')).map(row => <option key={row.id} value={row.id}>{row.titlePersian}</option>)}
           </ErpSearchableSelect></ErpField>}
+          {reverseTransfer && <ErpField label="انتقال خروجی" required hint="کل مبلغ به منبع اولیه برمی‌گردد. اگر مقصد اعتبار را مصرف یا رزرو کرده باشد، برگشت انجام نمی‌شود.">
+            <ErpSearchableSelect required aria-label="انتقال خروجی" value={source} onChange={event => setSource(event.target.value)}>
+              <option value="">انتخاب انتقال</option>
+              {transfers.map(row => <option key={row.id} value={row.ledgerVoucherId}>{row.description} · {dateFa(row.occurredAt ?? row.postedAt)} · {accountMoney(row.originalRials)} · {row.ledgerVoucherId.slice(-8)}</option>)}
+            </ErpSearchableSelect>
+          </ErpField>}
           {reverseRefund && <ErpField label="استرداد ثبت‌شده" required hint="فقط برای پرداخت اشتباه یا وجه برگشتی با مدرک معتبر. کل استرداد انتخابی به همان منبع برمی‌گردد.">
             <ErpSearchableSelect required aria-label="استرداد ثبت‌شده" value={source} onChange={event => setSource(event.target.value)}>
               <option value="">انتخاب استرداد</option>{refunds.map(row => <option key={row.id} value={row.id}>{dateFa(row.occurredAt)} · {accountMoney(row.amountRials)} · {row.postedVoucherId.slice(-8)}</option>)}
@@ -330,7 +340,7 @@ export default function CustomerAccountOperationFlow({ accountId, account, kind,
               <ErpTextarea required value={customerRequest} onChange={event => setCustomerRequest(event.target.value)} />
             </ErpField>
           </>}
-          {!transfer && !isTreasury && !['REFUND', 'REVERSE_REFUND', 'ATTRIBUTION'].includes(kind) && <ErpField label="حساب مقابل" required><ErpSearchableSelect value={counterId} onChange={event => setCounterId(event.target.value)} required aria-label="حساب مقابل">
+          {!transfer && !reverseTransfer && !isTreasury && !['REFUND', 'REVERSE_REFUND', 'ATTRIBUTION'].includes(kind) && <ErpField label="حساب مقابل" required><ErpSearchableSelect value={counterId} onChange={event => setCounterId(event.target.value)} required aria-label="حساب مقابل">
             <option value="">انتخاب حساب</option>{context.accounts.filter(row => row.financialAccountRequirement !== 'REQUIRED').map(row => <option key={row.id} value={row.id}>{row.code} · {row.titlePersian}</option>)}
           </ErpSearchableSelect></ErpField>}
         </div>
@@ -465,15 +475,20 @@ export default function CustomerAccountOperationFlow({ accountId, account, kind,
           { label: 'کاهش رزرو فاکتورها', value: accountMoney(nonpayment.reserved) },
           { label: 'تعهد معوق جدید با حفظ تسویه‌های قبلی', value: accountMoney(nonpayment.overdue) },
         ]} /> : null}
+        {selectedTransfer && <ErpSummaryGrid items={[
+          { label: 'انتقال اصلی', value: selectedTransfer.description ?? selectedTransfer.ledgerVoucherId },
+          { label: 'مبلغ برگشت به منبع اولیه', value: accountMoney(selectedTransfer.originalRials) },
+          { label: 'مانده خالص مبدأ پس از برگشت', value: accountMoney((BigInt(account.netBalanceRials) - BigInt(selectedTransfer.originalRials)).toString()) },
+        ]} />}
         {transferSummary && destination && <ErpSummaryGrid items={[
           { label: 'مبدأ', value: account.displayName }, { label: 'مقصد', value: destination.displayName },
           { label: 'مانده قابل انتقال منبع', value: accountMoney(transferSummary.remaining) },
           { label: 'مانده خالص مقصد پس از انتقال', value: accountMoney((BigInt(destination.netBalanceRials) - BigInt(transferSummary.amount)).toString()) },
         ]} />}
-        <ErpCheckbox checked={confirmed} onChange={event => setConfirmed(event.target.checked)} label={transfer ? "درخواست مشتری و مدرک را بررسی کردم و به‌عنوان مدیر حسابداری انتقال را تأیید می‌کنم." : "اطلاعات و اثر مالی را بررسی کردم؛ ثبت قطعی انجام شود."} />
+        <ErpCheckbox checked={confirmed} onChange={event => setConfirmed(event.target.checked)} label={reverseTransfer ? "به‌عنوان مدیر حسابداری برگشت کامل این انتقال را تأیید می‌کنم." : transfer ? "درخواست مشتری و مدرک را بررسی کردم و به‌عنوان مدیر حسابداری انتقال را تأیید می‌کنم." : "اطلاعات و اثر مالی را بررسی کردم؛ ثبت قطعی انجام شود."} />
         {error && <ErpInlineState kind="error" title={error} />}
         <div className="flex flex-wrap justify-end gap-3"><ErpButton label="انصراف" tone="neutral" onClick={onClose} disabled={pending} />
-          <ErpButton type="submit" label={pending ? 'در حال ثبت…' : 'ثبت قطعی'} tone={kind === 'CANCEL_RECEIPT' || reverseRefund ? 'danger' : ['REFUND', 'REVERSE_ALLOCATION', 'CHECK_SETTLE'].includes(kind) ? 'warning' : 'primary'} disabled={invalidPartAccount || invalidRelease || replacementBlocked || transferBlocked || pending || supplierItemsPending || !confirmed || (reverseRefund && !selectedRefund) || !!reversalDenied || (kind === 'CANCEL_RECEIPT' && !preview) || (isBankReceipt && !validBankSelection) || (isChequeReceipt && !validChequeSelection) || (isChequeAllocation && (!receipt || !Object.values(debtAmounts).some(amount => amount.trim()))) || (kind !== 'ATTRIBUTION' && (!periodId || !selectedRule)) || (kind === 'OPENING' && (!opening || !identityConfirmed || !totalConfirmed))} /></div>
+          <ErpButton type="submit" label={pending ? 'در حال ثبت…' : 'ثبت قطعی'} tone={kind === 'CANCEL_RECEIPT' || reverseTransfer || reverseRefund ? 'danger' : ['REFUND', 'REVERSE_ALLOCATION', 'CHECK_SETTLE'].includes(kind) ? 'warning' : 'primary'} disabled={invalidPartAccount || invalidRelease || replacementBlocked || transferBlocked || pending || supplierItemsPending || !confirmed || (reverseRefund && !selectedRefund) || !!reversalDenied || (kind === 'CANCEL_RECEIPT' && !preview) || (isBankReceipt && !validBankSelection) || (isChequeReceipt && !validChequeSelection) || (isChequeAllocation && (!receipt || !Object.values(debtAmounts).some(amount => amount.trim()))) || (kind !== 'ATTRIBUTION' && (!periodId || !selectedRule)) || (kind === 'OPENING' && (!opening || !identityConfirmed || !totalConfirmed))} /></div>
         </>}
       </fieldset></form>}
   </ErpSheet>;

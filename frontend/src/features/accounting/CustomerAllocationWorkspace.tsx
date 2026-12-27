@@ -14,6 +14,7 @@ import CustomerAccountOperationFlow from './CustomerAccountOperationFlow';
 import { contractBalances, allocationTotals, assignedShares, type InvoiceRelease } from './customerAssigned';
 import { allocationBalances, redirectPlan, type RedirectDraft, customerAllocationData, customerAllocationPlan, emptyAllocationDraft, fillCustomerAllocation, shareKey, tomanInput, tomanMoney, tomanRials, ZERO, type AllocationDraft } from './customerAllocationPlan';
 import { readPendingAllocation, reservePendingAllocation, retirePendingAllocation, type PendingAllocation } from './customerAllocationPending';
+import { allocationCommandTotal, pendingAllocationSummary } from './pendingAllocationSummary';
 import styles from './customerAllocation.module.css';
 
 const todayTehran = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tehran' }).format(new Date());
@@ -38,10 +39,6 @@ function responseCode(error: unknown) {
 function matchesAllocationAccount(savedId: string, routeId: string, customerId: string, profileId?: string) {
   return savedId === routeId || savedId === profileId || savedId === `customer:${customerId}`;
 }
-function allocationCommandTotal(command: AllocationCommand) {
-  return (command.designations ?? []).reduce((total, row) => total + BigInt(row.amountRials), ZERO) + command.sourceAllocations.reduce((total, source) => total + source.allocations.reduce(
-    (sum, line) => sum + BigInt(line.amountRials), ZERO), ZERO);
-}
 function accountingContextAt(context: CustomerFinanceContext | undefined, date: string) {
   const at = new Date(`${date}T00:00:00.000Z`).getTime();
   return {
@@ -53,8 +50,8 @@ function preferredContextId(current: string, choices: { id: string }[]) {
   return choices.some(row => row.id === current) ? current : choices.length === 1 ? choices[0].id : '';
 }
 
-export default function CustomerAllocationWorkspace({ accountId, account, onRefresh, onReviewExits, sourceSelection }: {
-  accountId: string; account: CustomerAccount; onRefresh: () => Promise<void>; onReviewExits: () => void; sourceSelection?: { keys: string[]; targets?:string[]; exclusive?: boolean; revision: number };
+export default function CustomerAllocationWorkspace({ accountId, account, onRefresh, onReviewExits, onReviewAllocation, sourceSelection }: {
+  accountId: string; account: CustomerAccount; onRefresh: () => Promise<void>; onReviewExits: () => void; onReviewAllocation?: () => void; sourceSelection?: { keys: string[]; targets?:string[]; exclusive?: boolean; revision: number };
 }) {
   const { user } = useAuth();
   const ownerRef = useRef(user?.id);
@@ -139,6 +136,7 @@ export default function CustomerAllocationWorkspace({ accountId, account, onRefr
     setReconciliationOpen(false); setReconciliationReason('');
     durableRequest.current = undefined; request.current = undefined;
     setUncertain(false); setRecovered(false); setPosted(false);
+    if (!canAllocate) { setStorageState('ready'); return; }
     if (!user?.id || !account.bookId || !account.customerId) { setStorageState('blocked'); return; }
     const owner = user.id, bookId = account.bookId, customerId = account.customerId;
     void (async () => {
@@ -152,7 +150,7 @@ export default function CustomerAllocationWorkspace({ accountId, account, onRefr
         assertOwner();
         let saved = await readPendingAllocation(bookId, customerId, assertOwner);
         assertOwner();
-        if ((!saved || saved.owner !== owner) && canAllocate) {
+        if (!saved || saved.owner !== owner) {
           const response = await accountingAPI.discoverCustomerAllocationIntent(accountId, lease);
           assertOwner();
           const intent = response.data?.data;
@@ -475,6 +473,16 @@ export default function CustomerAllocationWorkspace({ accountId, account, onRefr
     <ErpButton label="تکمیل مانده انتخاب‌شده" tone="neutral" disabled={!canAllocate || locked || !draft.selected.length || plan.capacity === ZERO || Boolean(Object.keys(plan.sourceErrors).length)} onClick={() => changeDraft(fillCustomerAllocation(data, draft))} />
     <ErpButton label={pending && !review ? 'در حال ثبت…' : 'ثبت تخصیص'} variant="solid" disabled={!canAllocate || locked || Boolean(redirect) || !plan.valid || !validEvidence} onClick={() => void save()} />
   </div></div></>;
+  const summary = uncertain && retainedCommand && pendingAllocationSummary(retainedCommand, durableRequest.current?.owner, user, canAllocate);
+  const pendingTitle = summary && `درخواست تخصیص معلق · ${summary.amount} · زمان عملیات ${summary.time} · مالک ${summary.owner}`;
+  if (onReviewAllocation) return <>
+    {(pendingTitle || (canAllocate && reconciliationId)) && <ErpInlineState kind="stale"
+      title={pendingTitle || 'درخواست معلق این مشتری باید تعیین تکلیف شود.'}
+      action={{ label: 'بررسی در تخصیص', onClick: onReviewAllocation }} />}
+    {pendingTrips.length > 0 && <ErpInlineState kind="stale"
+      title={pendingTrips.length.toLocaleString('fa-IR') + ' خروج در انتظار ثبت در حساب مشتری'}
+      action={{ label: 'مشاهده در رکوردها و دریافتنی‌ها', onClick: onReviewExits }} />}
+  </>;
   return <section aria-label="تخصیص به بدهی‌های مشتری" className={styles.workspace}>
     <h2 className={styles.heading}>تخصیص به قرارداد، فاکتور و تعهدات مالی قبلی</h2>
     <ErpSummaryGrid columns={4} items={[
@@ -497,7 +505,8 @@ export default function CustomerAllocationWorkspace({ accountId, account, onRefr
       action={reconciliationId ? { label: 'تعیین تکلیف درخواست معلق', onClick: () => setReconciliationOpen(true) } : undefined} />}
     {storageState === 'closed' && <ErpInlineState kind="stale" title="ثبت تخصیص گروهی در حال حاضر در دسترس نیست." />}
     {!canAllocate && <ErpInlineState kind="permission" title="دسترسی ثبت تخصیص برای این حساب ندارید." />}
-    {uncertain && <ErpInlineState kind="error" title={staleTime ? timeWarning : "نتیجه درخواست قبلی هنوز مشخص نیست؛ پیش‌نویس آن حفظ شده است."} action={{ label: 'ادامه بررسی درخواست قبلی', onClick: () => setReview(true) }} />}
+    {staleTime && summary && <ErpInlineState kind="error" title={timeWarning} />}
+    {pendingTitle && <ErpInlineState kind="stale" title={pendingTitle} action={{ label: 'ادامه بررسی درخواست قبلی', onClick: () => setReview(true) }} />}
     {posted && <ErpInlineState kind="stale" title="تخصیص ثبت شده است؛ مانده‌ها باید بازخوانی شوند." action={{ label: 'به‌روزرسانی مانده‌ها', onClick: () => void refreshPosted() }} />}
     <ErpDisclosure title={`منابع قابل تخصیص · ${draft.enabled.length.toLocaleString('fa-IR')} منبع انتخاب‌شده`} expanded>
       <div className={styles.sourceBudgets}>

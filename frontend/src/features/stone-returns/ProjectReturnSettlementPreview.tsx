@@ -10,6 +10,10 @@ export function ProjectReturnSettlementPreview({ preview }: { preview: ProjectRe
       {preview?.groups.map((group, index) => <ErpSection key={index}
         title={`پیش‌نمایش تسویه · قرارداد ${group.contractNumber}`}>
         <ProjectReturnFacts className="grid-cols-1 md:grid-cols-3" items={[
+          ...(group.discountRials && group.discountRials !== '0' ? [
+            { label: 'سهم تخفیف تسویه', value: displayReturnToman(group.discountRials) },
+          ] : []),
+          ...(group.amountRials ? [{ label: 'بستانکاری خالص', value: displayReturnToman(group.amountRials) }] : []),
           { label: 'تهاتر بدهی', value: displayReturnToman(group.offsetRials) },
           { label: 'اعتبار آزاد', value: displayReturnToman(group.freeRials) },
           { label: 'اختصاص به قرارداد', value: displayReturnToman(group.designatedRials) },

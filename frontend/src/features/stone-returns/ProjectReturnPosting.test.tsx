@@ -14,3 +14,14 @@ test('views voucher, tax reference, Persian date and exact toman credit without 
   for (const text of ['۱۲۳٫۴ تومان', '۱۴۰۵', '۵۱۲', 'voucher-512', 'return-note', 'sale-tax', 'QUEUED']) assert.ok(html.includes(text), text);
   assert.doesNotMatch(html, /لغو کامل|ریال/);
 });
+
+test('shows blocked settlement and prevents confirmation when the preview failed', () => {
+  const review = { items: [], draft: {id:'draft'}, canFinalize:true, settlementPreview:{groups:[],message:'تطبیق لازم است'},
+    options:[] } as unknown as ProjectReturnAllocationReview;
+  const html = renderToStaticMarkup(<ProjectReturnPosting review={review} disabled={false} reload={()=>{}} />);
+  assert.doesNotMatch(html,/ثبت قطعی/);
+  const blocked = renderToStaticMarkup(<ProjectReturnPosting review={{...review,settlementPreview:undefined,
+    financialBlock:'موجودی مرجوعی رزرو فعال دارد.'}} disabled={false} reload={()=>{}} />);
+  assert.match(blocked,/موجودی مرجوعی رزرو فعال دارد/);
+  assert.doesNotMatch(blocked,/ثبت قطعی/);
+});

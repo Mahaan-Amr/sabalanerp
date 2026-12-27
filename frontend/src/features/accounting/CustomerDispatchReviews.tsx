@@ -8,7 +8,7 @@ import { accountingFailureMessage, dateFa } from './accountingUi';
 import { accountMoney } from './customerAccountModel';
 
 type Review = {
-  id:string; exitId:string; occurredAt:string; message:string; loadingNumber:string; waybillNumber:string;
+  id:string; code:string; exitId:string; occurredAt:string; message:string; loadingNumber:string; waybillNumber:string;
   invoice:{id:string;number:string}|null; postingId?:string; portionNumber?:string; amountRials?:string;
 };
 
@@ -37,8 +37,8 @@ export default function CustomerDispatchReviews({onClose}:{onClose:()=>void}) {
     setNotice('');
     try {
       if (row.postingId) {
-        const response=await accountingAPI.completeDispatchCost(row.postingId);
-        setNotice('بهای انبار ثبت شد · '+accountMoney(response.data.data.costRials));
+        const response=await accountingAPI.completeDispatchCost(row.postingId,row.code==='DISPATCH_DOCUMENT_PENDING');
+        setNotice(row.code==='DISPATCH_DOCUMENT_PENDING'?'مرجع صورتحساب تکمیل شد.':'بهای انبار ثبت شد · '+accountMoney(response.data.data.costRials));
       } else if (row.invoice) {
         await accountingAPI.reconcileDispatchExit(row.exitId,row.invoice.id,reason[row.id].trim());
         setNotice('فروش خروج و مصرف رزروها ثبت شد.');
@@ -55,7 +55,7 @@ export default function CustomerDispatchReviews({onClose}:{onClose:()=>void}) {
       {error && <ErpInlineState kind="error" title={error} action={{label:'بازخوانی',onClick:()=>setVersion(value=>value+1)}} />}
       {!rows && !error && <ErpInlineState kind="empty" title="در حال بارگیری خروج‌ها…" />}
       {rows?.length===0 && <ErpInlineState kind="empty" title="خروج در انتظار رسیدگی وجود ندارد." />}
-      {rows?.map(row=><ErpDisclosure key={row.id} title={toPersianDigits('بارنامه '+row.waybillNumber+' · '+(row.postingId?'تکمیل بهای فروش '+row.portionNumber:'تطبیق خروج'))}>
+      {rows?.map(row=><ErpDisclosure key={row.id} title={toPersianDigits('بارنامه '+row.waybillNumber+' · '+(row.code==='DISPATCH_DOCUMENT_PENDING'?'تطبیق مرجع فروش '+row.portionNumber:row.postingId?'تکمیل بهای فروش '+row.portionNumber:'تطبیق خروج'))}>
         <div className="space-y-3">
           <ErpSummaryGrid items={[
             {label:'تاریخ خروج',value:dateFa(row.occurredAt)},
@@ -64,8 +64,8 @@ export default function CustomerDispatchReviews({onClose}:{onClose:()=>void}) {
             ...(row.amountRials?[{label:'مبلغ فروش',value:accountMoney(row.amountRials)}]:[]),
           ]} />
           <ErpInlineState kind="stale" title={toPersianDigits(row.message)} />
-          {row.postingId ? <>
-            <p>با تأیید، آخرین بهای مستند انبار و صورتحساب مالیاتی همین فروش ثبت می‌شوند.</p>
+          {row.postingId && row.code==='DISPATCH_DOCUMENT_PENDING' ? <ErpButton disabled={pending} label="تأیید تطبیق و صدور صورتحساب اصلی" onClick={()=>complete(row)}/> : row.postingId ? <>
+            <p>با تأیید، بهای مستند انبار ثبت می‌شود. صدور صورتحساب به وجود مرجع معتبر وابسته است.</p>
             <ErpButton disabled={pending} label="تأیید و ثبت بهای مستند" onClick={()=>complete(row)} />
           </> : <>
             <div className="flex flex-wrap gap-2">

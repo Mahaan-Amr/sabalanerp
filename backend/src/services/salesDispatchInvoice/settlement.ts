@@ -39,12 +39,12 @@ const exceptionKey = (sourceId:string) => ({sourceId, sourceType:'DISPATCH_EXIT'
 export async function dispatchReviews(db:PrismaClient,actor:CustomerTreasuryActor) {
   manager(actor);
   return db.$transaction(async tx=>{
-    const pending=await tx.accountingExceptionCase.findMany({where:{status:'OPEN',code:{in:['DISPATCH_REVIEW','DISPATCH_COST_PENDING']}},
+    const pending=await tx.accountingExceptionCase.findMany({where:{status:'OPEN',code:{in:['DISPATCH_REVIEW','DISPATCH_COST_PENDING','DISPATCH_DOCUMENT_PENDING']}},
       orderBy:[{createdAt:'asc'},{id:'asc'}]});
     const rows:Array<{id:string;code:string;message:string;loadingId:string;queueTurnId:string;exitId:string;waybillId:string;
       loadingNumber:string;waybillNumber:string;occurredAt:Date;portionNumber?:string;invoice:{id:string;number:bigint}|null;postingId?:string;amountRials?:string;createdAt:Date}>=[];
     for (const item of pending) {
-      const posting=item.code==='DISPATCH_COST_PENDING' ? await tx.accountingCommercialCustomerInvoice.findUniqueOrThrow({where:{id:item.sourceId}}) : null;
+      const posting=item.code!=='DISPATCH_REVIEW' ? await tx.accountingCommercialCustomerInvoice.findUniqueOrThrow({where:{id:item.sourceId}}) : null;
       const exitId=posting?.controlEvidenceId ?? item.sourceId;
       const exit=await tx.guardPhysicalExit.findUnique({where:{id:exitId},include:{allocationRevision:{include:{loading:true}}}}) ??
         await tx.manualOutageExit.findUniqueOrThrow({where:{id:exitId},include:{allocationRevision:{include:{loading:true}}}});

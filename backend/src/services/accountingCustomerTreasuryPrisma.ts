@@ -623,7 +623,7 @@ export async function postCustomerSaleWithin(tx: Prisma.TransactionClient, comma
     voucherId: voucher.id, recognizedAt, netRials, taxRials, lines: assessed });
   const invoice = await tx.accountingCommercialCustomerInvoice.create({ data: { id: invoiceId, profileId: profile.id,
     contractId: command.contractId, contractVersion: command.contractVersion, dispatchInvoiceId: dispatch?.invoiceId, number: command.commercialInvoiceNumber,
-    ledgerVoucherId: voucher.id, taxInvoiceId: dispatch?.taxDeferred ? null : taxInvoiceId, controlPolicyId: command.policy.id, controlPolicyVersion: command.policy.version,
+    ledgerVoucherId: voucher.id, taxInvoiceId, controlPolicyId: command.policy.id, controlPolicyVersion: command.policy.version,
     controlEvidenceType: authoritativeEvidence.type, controlEvidenceId: authoritativeEvidence.id,
     controlEvidenceVersion: authoritativeEvidence.version, controlEvidenceHash: authoritativeEvidence.hash!, commandHash, netRials: netRials.toString(),
     taxRials: taxRials.toString(), grossRials: (netRials + taxRials).toString(), issuedAt: recognizedAt, dueAt: command.dueAt } });

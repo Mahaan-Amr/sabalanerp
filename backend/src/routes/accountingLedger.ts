@@ -158,6 +158,9 @@ router.post('/customer-sales/dispatch-invoices/:id/corrections', ...dispatchMana
   run(req=>correctCommercialInvoice(prisma,req.params.id,actorOf(req).id,req.body)));
 router.post('/customer-sales/dispatch-postings/:id/cost', ...dispatchManagerAccess,
   run(req=>completeDispatchCost(prisma,{invoiceId:req.params.id,actor:actorOf(req)})));
+router.post('/customer-sales/dispatch-postings/:id/document', ...dispatchManagerAccess,
+  requireNarrowFeatureAccess(FEATURES.ACCOUNTING_TAX_SUBMISSIONS_MANAGE, FEATURE_PERMISSIONS.EDIT),
+  run(req=>completeDispatchCost(prisma,{invoiceId:req.params.id,actor:actorOf(req),reconcileDocument:true})));
 
 router.post('/customer-sales/recognize', ...customerPostingAccess, run((req) => {
   const evidence = { ...req.body.evidence, occurredAt: validDate(req.body.evidence?.occurredAt, 'زمان شاهد انتقال کنترل') };

@@ -85,22 +85,18 @@ const wholeScope = (input: OperationsInput) =>
     ? input.lengthMeters
     : String(input.quantity));
 
-const ensureWholeProductGroup = (input: OperationsInput) => {
-  if (input.groups.length > 0) {
-    return {
-      groups: input.groups,
-      operationGroupId: input.groups[0].operationGroupId
-    };
-  }
-  const operationGroupId = parseStableIdentity(
-    'operation-group',
-    draftIdentity('operation-group')
-  );
+// Empty groups carry no coverage intent, including those left in older drafts.
+export const groupsForNewOperation = (
+  input: OperationsInput,
+  uncoveredScope?: CanonicalDecimal
+): readonly OperationGroupDraft[] => {
+  const active = input.tools.length > 0 || input.finishings.length > 0;
+  if (active && (!uncoveredScope || uncoveredScope === '0')) return input.groups;
   const group: OperationGroupDraft = {
-    operationGroupId,
-    scope: wholeScope(input)
+    operationGroupId: parseStableIdentity('operation-group', draftIdentity('operation-group')),
+    scope: active && uncoveredScope ? uncoveredScope : wholeScope(input)
   };
-  return { groups: [group], operationGroupId };
+  return active ? [...input.groups, group] : [group];
 };
 
 function CatalogResults({
@@ -282,23 +278,17 @@ export function OperationCollectionsSection<Input extends OperationsInput>({
     }
     return 'اطلاعات این عملیات را بررسی و اصلاح کنید';
   };
-  const groupsCoveringWholeProduct = () => {
-    const ensured = ensureWholeProductGroup(input);
-    if (!calculation.ok || calculation.result.noOperationScope === '0') {
-      return ensured.groups;
-    }
-    const automaticGroup = calculation.result.groups.find(
-      group => group.automaticNoOperations
-    );
-    return automaticGroup
-      ? [
-          ...input.groups,
-          {
-            operationGroupId: automaticGroup.operationGroupId,
-            scope: automaticGroup.scope
-          }
-        ]
-      : ensured.groups;
+  const groupsCoveringWholeProduct = () => groupsForNewOperation(
+    input, calculation.ok ? calculation.result.noOperationScope : undefined
+  );
+
+  const removeSelection = (kind: 'tool' | 'finishing', id: string) => {
+    const tools = kind === 'tool' ? input.tools.filter(item => item.toolSelectionId !== id) : input.tools;
+    const finishings = kind === 'finishing'
+      ? input.finishings.filter(item => item.finishingSelectionId !== id) : input.finishings;
+    if (overrideEditing === id) setOverrideEditing(null);
+    if (splitDraft?.selectionId === id) setSplitDraft(null);
+    onChange({ ...input, tools, finishings, groups: tools.length || finishings.length ? input.groups : [] });
   };
 
   const addTool = (item: OperationCatalogItem) => {
@@ -544,12 +534,7 @@ export function OperationCollectionsSection<Input extends OperationsInput>({
                 </ErpPressable>
                 <ErpPressable
                   type="button"
-                  onClick={() => onChange({
-                    ...input,
-                    tools: input.tools.filter(
-                      item => item.toolSelectionId !== tool.toolSelectionId
-                    )
-                  })}
+                  onClick={() => removeSelection('tool', tool.toolSelectionId)}
                   className="text-[var(--sds-danger)]"
                 >
                   حذف
@@ -788,13 +773,7 @@ export function OperationCollectionsSection<Input extends OperationsInput>({
                 </ErpPressable>
                 <ErpPressable
                   type="button"
-                  onClick={() => onChange({
-                    ...input,
-                    finishings: input.finishings.filter(
-                      item => item.finishingSelectionId !==
-                        finishing.finishingSelectionId
-                    )
-                  })}
+                  onClick={() => removeSelection('finishing', finishing.finishingSelectionId)}
                   className="text-[var(--sds-danger)]"
                 >
                   حذف

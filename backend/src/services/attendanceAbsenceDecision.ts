@@ -5,24 +5,46 @@ import { loadPersonnelAttendanceAccounting } from './personnelAttendanceAccounti
 import { restReason } from './attendanceRestPolicy';
 import { parseSecurityBusinessDate, securityDateKey, securityDateKeyFromInstant } from '../utils/securityBusinessDate';
 
-export async function unresolvedAbsenceDays(db: Prisma.TransactionClient, now = new Date()) {
+// A past unresolved absence can be a day with no duty. Never override an approved
+// authorization, an actual movement, or a decision on the basis of missing scans.
+export function mayDeclareNoDuty(a: { issues: string[]; applicableAuthorization: boolean }, date: string, today: string) {
+  return date < today && !a.applicableAuthorization && a.issues.includes('MISSING_PRESENCE') &&
+    a.issues.includes('REST_UNASSIGNED') && a.issues.every(i => ['MISSING_PRESENCE', 'REST_UNASSIGNED'].includes(i));
+}
+
+export async function unresolvedAbsenceDays(db: Prisma.TransactionClient, now = new Date(), scope: 'guard' | 'hr' = 'guard') {
   const first = await db.attendanceRestPolicy.findFirst({ orderBy: { effectiveFrom: 'asc' } });
   const today = parseSecurityBusinessDate(undefined, now);
   if (!first || first.effectiveFrom > today) return [];
-  const cases: Array<{ personnelId: string; name: string; date: string; evidenceHash: string; issues: string[]; issueLabels: string[]; requiredMinutes: number | null; canConfirm: boolean; handoverRequired: boolean }> = [];
+  const cases: Array<{ personnelId: string; name: string; date: string; evidenceHash: string; issues: string[]; issueLabels: string[]; requiredMinutes: number | null; canConfirm: boolean; canDeclareNoDuty?: boolean; handoverRequired: boolean }> = [];
   for (let from = first.effectiveFrom; from <= today; from = new Date(from.getTime() + 93 * 86400000)) {
     const end = new Date(Math.min(today.getTime(), from.getTime() + 92 * 86400000));
     const options = parsePersonnelAttendanceReportOptions({ startDate: securityDateKey(from), endDate: securityDateKey(end), mergeMatchingNames: false });
     const report = await loadPersonnelAttendanceAccounting(db, options, now);
     for (const person of report.people) for (const day of person.days) {
       const a = day.accounting;
-      if (!a || a.issues.includes('OPEN_DAY')) continue;
+      if (!a) continue;
+      const gaps = a.issues.filter(issue => ['SCHEDULE_UNCONFIGURED', 'REST_UNASSIGNED'].includes(issue));
       const unknown = day.intervals.filter(i => !i.enteredAt || !i.exitedAt || i.exitUnknown || i.exitedAt <= i.enteredAt);
+      const stillInside = (a.issues.includes('OPEN_DAY') || (day.date === securityDateKey(today) && !a.scheduleWindow)) &&
+        unknown.length === 1 && unknown[0].enteredAt && !unknown[0].exitedAt && !unknown[0].exitUnknown;
       const exitReviewComplete = unknown.length > 0 && unknown.every(i => i.enteredAt && i.unknownExitConfirmed);
-      const issues = a.issues.filter(issue => issue !== 'UNKNOWN_TIME' || !exitReviewComplete);
-      if (!issues.some(issue => ['MISSING_PRESENCE', 'UNKNOWN_TIME', 'OVERLAPPING_ATTENDANCE', 'LEAVE_PRESENCE_CONFLICT', 'OVERLAPPING_LEAVE', 'PENDING_AUTHORITY'].includes(issue))) continue;
+      const issues = scope === 'hr' ? gaps : a.issues.filter(issue =>
+        issue !== 'OPEN_DAY' && (issue !== 'UNKNOWN_TIME' || !(stillInside || exitReviewComplete)));
+      const authorityReview = issues.some(issue => ['OVERLAPPING_LEAVE', 'PENDING_AUTHORITY'].includes(issue));
+      const guardAction = issues.some(issue => ['UNKNOWN_TIME', 'OVERLAPPING_ATTENDANCE', 'LEAVE_PRESENCE_CONFLICT', 'AMBIGUOUS_DEVICE'].includes(issue));
+      const missing = issues.includes('MISSING_PRESENCE');
+      const canConfirm = missing && a.issues.every(issue => issue === 'MISSING_PRESENCE');
+      if (scope === 'hr' ? !gaps.length : !guardAction && !missing && !authorityReview && !(day.intervals.length && gaps.length)) continue;
+      const deferred = onlyDeferredUnknownTimes(day.intervals, securityDateKeyFromInstant(now)) &&
+        !issues.some(issue => ['OVERLAPPING_ATTENDANCE', 'LEAVE_PRESENCE_CONFLICT', 'AMBIGUOUS_DEVICE'].includes(issue));
       const issueLabels = a.issueLabels.filter((_, index) => issues.includes(a.issues[index]));
-      cases.push({ personnelId: person.personnelIds[0], name: person.name, date: day.date, evidenceHash: a.evidenceHash, issues, issueLabels, requiredMinutes: a.requiredMinutes, handoverRequired: !(onlyDeferredUnknownTimes(day.intervals, securityDateKeyFromInstant(now)) && !issues.some(issue => ['MISSING_PRESENCE', 'OVERLAPPING_ATTENDANCE', 'LEAVE_PRESENCE_CONFLICT', 'OVERLAPPING_LEAVE', 'PENDING_AUTHORITY', 'AMBIGUOUS_DEVICE'].includes(issue))), canConfirm: a.issues.includes('MISSING_PRESENCE') && a.issues.every(issue => issue === 'MISSING_PRESENCE') });
+      cases.push({
+        personnelId: person.personnelIds[0], name: person.name, date: day.date, evidenceHash: a.evidenceHash,
+        issues, issueLabels, requiredMinutes: a.requiredMinutes, canConfirm,
+        ...(scope === 'hr' && { canDeclareNoDuty: mayDeclareNoDuty(a, day.date, securityDateKey(today)) }),
+        handoverRequired: scope === 'guard' && (canConfirm || (guardAction && !deferred)),
+      });
     }
   }
   return cases;

@@ -848,7 +848,7 @@ function AccountingDispatchWorkspace({ actorId, managerial }: { actorId: string;
           rowActionMode="menu" columns={dispatchTableColumns(false)} sortHeaderAppearance="plain" isLoading={loading && !candidateRows.length}
           emptyState={noRows("پرونده‌ای برای صدور بارنامه وجود ندارد")}
           rowActions={row => rowActions(row.owner)}
-          footer={totalPages > 1 && <ErpPagination currentPage={currentPage} totalPages={totalPages}
+          footer={totalPages > 1 && <ErpPagination scrollToTop currentPage={currentPage} totalPages={totalPages}
             totalItems={totalCandidates} itemsPerPage={dispatchPageSize} onPageChange={setPage} itemLabel="پرونده" />} />
       </>}
 

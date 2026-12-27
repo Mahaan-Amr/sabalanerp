@@ -1,0 +1,19 @@
+{
+  "id": "/delivery-receipt",
+  "name": "ثبت تحویل بار",
+  "short_name": "ثبت تحویل بار",
+  "start_url": "/delivery-receipt",
+  "scope": "/delivery-receipt",
+  "display": "standalone",
+  "background_color": "#074747",
+  "theme_color": "#074747",
+  "lang": "fa",
+  "dir": "rtl",
+  "icons": [
+    {
+      "src": "/brand/logo-project.png",
+      "sizes": "1181x1181",
+      "type": "image/png"
+    }
+  ]
+}

@@ -9,6 +9,8 @@ import { SessionContinuationHost } from '@/components/SessionContinuationHost'
 
 export const metadata: Metadata = {
   metadataBase: new URL('https://sabalanerp.com'),
+  manifest: '/manifest.json',
+  other: { 'apple-mobile-web-app-title': 'سبلان ERP' },
   title: 'Sabalan ERP - سیستم برنامه‌ریزی منابع سازمانی',
   description: 'سامانه یکپارچه مدیریت فرایندهای سازمانی سبلان',
   icons: {
@@ -38,13 +40,11 @@ export default function RootLayout({
   return (
     <html lang="fa" dir="rtl">
       <head>
-        <link rel="manifest" href="/manifest.json" />
         <link rel="icon" href="/brand/logo-project.png" />
         <link rel="apple-touch-icon" href="/brand/logo-project.png" />
         <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
         <meta name="mobile-web-app-capable" content="yes" />
         <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-        <meta name="apple-mobile-web-app-title" content="سبلان ERP" />
       </head>
       <body className="font-vazir">
         <ThemeProvider>

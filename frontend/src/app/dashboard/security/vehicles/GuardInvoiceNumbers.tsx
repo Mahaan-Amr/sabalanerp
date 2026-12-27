@@ -13,12 +13,16 @@ function GuardSepidarInvoiceNumbers({ numbers }: { numbers?: string[] }) {
   );
 }
 
-export default function GuardInvoiceNumbers({ salesInvoiceNumber, sepidarInvoiceNumbers }: {
+export default function GuardInvoiceNumbers({ salesInvoiceNumber, sepidarInvoiceNumbers, waybillNumber }: {
+  waybillNumber?: string;
   salesInvoiceNumber?: string;
   sepidarInvoiceNumbers?: string[];
 }) {
   return (
     <>
+      {waybillNumber && (
+        <p className="mt-1 text-sm sds-text-secondary">شماره بارنامه <bdi dir="ltr">{waybillNumber}</bdi></p>
+      )}
       {salesInvoiceNumber && (
         <p className="mt-1 text-sm sds-text-secondary">
           شماره فاکتور فروش{" "}

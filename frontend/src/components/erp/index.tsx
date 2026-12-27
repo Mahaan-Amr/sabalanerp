@@ -977,7 +977,8 @@ export function ErpSegmentedControl<T extends string>({ options, value, onChange
   );
 }
 
-export function ErpPagination({ currentPage, totalPages, totalItems, itemsPerPage, onPageChange, itemLabel = 'مورد' }: {
+export function ErpPagination({ scrollToTop = false, currentPage, totalPages, totalItems, itemsPerPage, onPageChange, itemLabel = 'مورد' }: {
+  scrollToTop?: boolean;
   currentPage: number;
   totalPages: number;
   totalItems?: number;
@@ -986,6 +987,11 @@ export function ErpPagination({ currentPage, totalPages, totalItems, itemsPerPag
   itemLabel?: string;
 }) {
   if (totalPages <= 1 && !totalItems) return null;
+
+  const changePage = (page: number) => {
+    onPageChange(page);
+    if (scrollToTop && page !== currentPage) window.scrollTo({ top: 0, behavior: "smooth" });
+  };
 
   const pages = Array.from({ length: totalPages }, (_, index) => index + 1).filter((page) => {
     if (totalPages <= 7) return true;
@@ -1004,7 +1010,7 @@ export function ErpPagination({ currentPage, totalPages, totalItems, itemsPerPag
       <div className="flex flex-wrap gap-1 sm:justify-end">
         <button
           type="button"
-          onClick={() => onPageChange(Math.max(currentPage - 1, 1))}
+          onClick={() => changePage(Math.max(currentPage - 1, 1))}
           disabled={currentPage === 1}
           className="min-h-10 rounded-lg border border-[var(--sds-border-default)] bg-[var(--sds-surface-raised)] px-3 py-2 text-sm font-semibold text-[var(--sds-text-primary)] transition hover:border-[var(--sds-accent)]/40 hover:text-[var(--sds-accent)] disabled:cursor-not-allowed disabled:opacity-50 dark:border-[var(--sds-border-strong)] dark:bg-[var(--sds-surface-raised)] dark:text-[var(--sds-text-primary)]"
         >
@@ -1018,7 +1024,7 @@ export function ErpPagination({ currentPage, totalPages, totalItems, itemsPerPag
               {needsGap && <span className="px-2 py-2 text-sm text-[var(--sds-text-muted)]">...</span>}
               <button
                 type="button"
-                onClick={() => onPageChange(page)}
+                onClick={() => changePage(page)}
                 className={cx(
                   'min-h-10 min-w-10 rounded-lg border px-3 py-2 text-sm font-semibold transition',
                   page === currentPage
@@ -1033,7 +1039,7 @@ export function ErpPagination({ currentPage, totalPages, totalItems, itemsPerPag
         })}
         <button
           type="button"
-          onClick={() => onPageChange(Math.min(currentPage + 1, totalPages))}
+          onClick={() => changePage(Math.min(currentPage + 1, totalPages))}
           disabled={currentPage === totalPages}
           className="min-h-10 rounded-lg border border-[var(--sds-border-default)] bg-[var(--sds-surface-raised)] px-3 py-2 text-sm font-semibold text-[var(--sds-text-primary)] transition hover:border-[var(--sds-accent)]/40 hover:text-[var(--sds-accent)] disabled:cursor-not-allowed disabled:opacity-50 dark:border-[var(--sds-border-strong)] dark:bg-[var(--sds-surface-raised)] dark:text-[var(--sds-text-primary)]"
         >

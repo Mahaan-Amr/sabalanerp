@@ -1,4 +1,6 @@
 import { assertSmsWorkerOwner } from './recoveryRuntime';
+import type { PartnerLoadingActor } from './partnerSales/fulfillment/loadingAuthority';
+import { readGuardLoadingInvoiceNumbers } from './partnerSales/fulfillment/guardReadScope';
 import { settleExitWithin } from './salesDispatchInvoice/settlement';
 import { hasManagerialLoadingAuthority } from './managerialLoadingAuthority';
 import { registerDispatchFinancialFollowup } from './dispatchFinancialFollowup';
@@ -301,7 +303,7 @@ export class PhysicalGateExitService {
     });
   }
 
-  async listCurrentlyAuthorized(loadingId?: string) {
+  async listCurrentlyAuthorized(loadingId?: string, guard?: PartnerLoadingActor) {
     const at = this.now();
     const authorizations = await this.prisma.dispatchExitAuthorization.findMany({ where: {
       status: 'ACTIVE', validUntil: { gt: at }, waybill: { status: AccountingDispatchWaybillStatus.ISSUED,
@@ -316,14 +318,25 @@ export class PhysicalGateExitService {
       if (await this.prisma.dispatchCommercialPricing.findUnique({ where: { revisionId: revision.id }, select: { revisionId: true } })) return true;
       return ordinaryDispatchSourcesEligible(this.prisma, revision.lines.map(line => line.sourceContractId));
     }));
-    return authorizations.filter((_authorization, index) => eligible[index]).map((authorization) => ({ id: authorization.id, waybillId: authorization.waybillId,
-      dispatchNumber: authorization.waybill.number.toString(), validUntil: authorization.validUntil,
-      method: authorization.method, queueTurnId: authorization.waybill.candidate.allocationRevision.queueTurnId,
-      sepidarInvoiceNumbers: authorization.waybill.candidate.allocationRevision.loading.sepidarInvoices.map(({ number }) => number),
-      ...(authorization.driverSource === 'PERSONAL_PICKUP' ? {
-        summary: projectAccountingDispatchCandidateSummary(authorization.waybill.candidate.allocationRevision.snapshot),
-      } : {}),
-      admissionSnapshot: authorization.waybill.candidate.allocationRevision.queueTurn.admissionSnapshot }));
+    const active = authorizations.filter((_authorization, index) => eligible[index]);
+    const invoices = guard && await readGuardLoadingInvoiceNumbers(this.prisma, guard,
+      active.map(item => item.waybill.candidate.allocationRevision.loadingId));
+    return active.map((authorization) => {
+      const revision = authorization.waybill.candidate.allocationRevision;
+      const trip = invoices?.get(JSON.stringify([revision.loadingId, revision.queueTurnId]));
+      const salesInvoiceNumber = trip?.salesInvoiceNumber
+        ?? invoices?.get(revision.loadingId)?.salesInvoiceNumber;
+      return {
+        ...(salesInvoiceNumber && { salesInvoiceNumber }), id: authorization.id, waybillId: authorization.waybillId,
+        dispatchNumber: authorization.waybill.number.toString(), validUntil: authorization.validUntil,
+        method: authorization.method, queueTurnId: revision.queueTurnId,
+        sepidarInvoiceNumbers: revision.loading.sepidarInvoices.map(({ number }) => number),
+        ...(authorization.driverSource === 'PERSONAL_PICKUP' ? {
+          summary: projectAccountingDispatchCandidateSummary(revision.snapshot),
+        } : {}),
+        admissionSnapshot: revision.queueTurn.admissionSnapshot,
+      };
+    });
   }
 
   async recordExit(input: { authorizationId: string; actorId: string; effectiveAuthority: unknown; idempotencyKey?: string;

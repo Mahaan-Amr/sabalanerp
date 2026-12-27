@@ -8,7 +8,7 @@ import {
   PartnerTechnicalDraftSchema, previewPartnerTechnicalDraft,
   type Money, type PartnerTechnicalDraft, type PartnerTechnicalFamily, type PartnerTechnicalOperation, type PartnerTechnicalProduct,
 } from '@sabalanerp/partner-sales-contracts';
-import { parseCanonicalDecimal, parseStableIdentity, resolveStaircaseQuantity, stairMandatoryDefaults, type LongitudinalTechnicalCalculation, type LongitudinalTechnicalInput, type ProductOperationsTechnicalInput, type SlabTechnicalInput } from '@sabalanerp/contract-product-graph';
+import { calculateLongitudinalTechnical, longitudinalOperationsQuantity, parseCanonicalDecimal, parseStableIdentity, resolveStaircaseQuantity, stairMandatoryDefaults, type LongitudinalTechnicalCalculation, type LongitudinalTechnicalInput, type ProductOperationsTechnicalInput, type SlabTechnicalInput } from '@sabalanerp/contract-product-graph';
 import { ErpBadge, ErpButton, ErpCard, ErpCheckbox, ErpCombobox, ErpField, ErpInlineState, ErpInput, ErpPressable, ErpRialInput, ErpAdaptiveSelect } from '@/components/erp';
 import { formatDisplayNumber, formatPrice, formatSquareMeters } from '@/lib/numberFormat';
 import { PreparedProductSection } from '../components/product-modal-system/PreparedProductSection';
@@ -81,6 +81,30 @@ export function syncPartnerFullCoverageGroup<T extends Extract<PartnerTechnicalD
   if ((previousQuantity === undefined || groupScope !== Number(previousQuantity)) && groupScope <= nextQuantity) return row;
   return { ...row, operations: { ...row.operations!, groups: [{ ...groups[0], scope: String(nextQuantity) }] } };
 }
+type LongitudinalRow = Extract<PartnerTechnicalDraft['rows'][number], { family: 'longitudinal' }>;
+
+export function syncPartnerLongitudinalCoverage(
+  row: LongitudinalRow,
+  previousScope: string | undefined,
+  next: LongitudinalTechnicalInput
+): LongitudinalRow {
+  const operations = row.operations;
+  if (!operations || operations.groups.length !== 1) return row;
+  const [group] = operations.groups;
+  if (group.scope !== previousScope) {
+    // Preserve partial coverage and the existing correction for excessive piece counts.
+    return row.configuration.quantity !== undefined && next.quantity !== undefined
+      ? syncPartnerFullCoverageGroup(row, next.quantity) : row;
+  }
+  // Area and width edits can change the resolved length without changing the length field.
+  const calculation = calculateLongitudinalTechnical(next);
+  if (!calculation.ok) return row;
+  const scope = String(longitudinalOperationsQuantity(calculation.result) ?? calculation.result.lengthMeters);
+  return scope === group.scope ? row : { ...row, operations: {
+    ...operations, groups: [{ ...group, scope }],
+  } };
+}
+
 export function overridePartnerStairQuantity(draft: PartnerTechnicalDraft, productRowId: string, text: string) {
   const next = commitText(draft, productRowId, 'quantity', text);
   const row = next.rows.find(item => item.productRowId === productRowId);
@@ -120,7 +144,7 @@ export function updatePartnerStairSystemQuantity(draft: PartnerTechnicalDraft, s
           operations: resize(side.operations, item.layersPerParentPiece ?? 1)! })) } : item),
     stairSystems: (draft.stairSystems ?? []).map(item => item.stairSystemId === stairSystemId ? { ...item, quantity } : item) });
 }
-const longitudinalTechnicalConfiguration = (configuration: Extract<PartnerTechnicalDraft['rows'][number], { family: 'longitudinal' }>['configuration']) => {
+const longitudinalTechnicalConfiguration = <T extends LongitudinalRow['configuration'],>(configuration: T) => {
   const { mandatoryEnabled: _enabled, mandatoryPercentage: _percentage, ...technical } = configuration;
   void _enabled; void _percentage;
   return technical;
@@ -356,6 +380,8 @@ function PartnerProductConfigurationFlow({ state, products, operations, sawKerfM
   onClose: () => void;
   onSave: () => void;
 }) {
+  // A cleared field temporarily has no valid geometry. Keep the last basis for this row only.
+  const lastCoverage = useRef<{ rowId: string; scope: string } | null>(null);
   const minimumRetailCatalog = React.useContext(RetailOperationCatalog);
   const row = state.draft.rows.find(item => item.productRowId === state.productRowId);
   const product = row && products.find(item => item.catalogItemId === row.catalogItemId
@@ -424,8 +450,17 @@ function PartnerProductConfigurationFlow({ state, products, operations, sawKerfM
             mandatoryPercentage: value.percentage } }))}
         calculation={(calculation as LongitudinalTechnicalCalculation | undefined) ?? null}
         showValidation onChange={input => { const { inputRevision, motherWidthMeters, sawKerfMeters: _kerf, ...configuration } = input;
-          void inputRevision; void motherWidthMeters; void _kerf;
-          const updated = syncPartnerFullCoverageGroup(row, configuration.quantity);
+          const previous = calculation as LongitudinalTechnicalCalculation | undefined;
+          if (previous?.ok) {
+            lastCoverage.current = { rowId: row.productRowId,
+              scope: String(longitudinalOperationsQuantity(previous.result) ?? previous.result.lengthMeters) };
+          }
+          const previousScope = lastCoverage.current?.rowId === row.productRowId
+            ? lastCoverage.current.scope : undefined;
+          const updated = syncPartnerLongitudinalCoverage(row, previousScope, {
+            ...longitudinalTechnicalConfiguration(configuration),
+            inputRevision, motherWidthMeters, sawKerfMeters: _kerf,
+          });
           onDraftChange(replaceRow(state.draft, { ...updated, configuration: { ...row.configuration,
             ...configuration } as typeof row.configuration })); }} />}
       {row.family === 'slab' && <SlabProductSection retailPriceControl={retailPriceControl} input={partnerSlabTechnicalInput(row.configuration, state.draft.inputRevision, sawKerfMeters)}
@@ -653,7 +688,8 @@ export function createPartnerTechnicalOperationInput({ inputRevision, productRow
 }): ProductOperationsTechnicalInput {
   const length = String(calculation.lengthMeters ?? '0');
   const width = String(calculation.widthMeters ?? calculation.crossDimensionMeters ?? '0');
-  const quantity = typeof calculation.quantity === 'number' ? calculation.quantity : undefined;
+  const quantity = calculation.quantityMode !== 'total-linear-meters' && typeof calculation.quantity === 'number'
+    ? calculation.quantity : undefined;
   const operationCatalog = catalog.filter((item): item is Extract<PartnerTechnicalOperation, { kind: 'TOOL' | 'FINISHING' }> => item.kind !== 'LAYER');
   return { inputRevision: inputRevision, operationScopeId, productRowId: parseStableIdentity('product-row', productRowId),
     lengthMeters: parseCanonicalDecimal(length), widthMeters: parseCanonicalDecimal(width), quantity,

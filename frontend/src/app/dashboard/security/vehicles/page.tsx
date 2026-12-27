@@ -107,6 +107,27 @@ type AuthorizedExit = {
   };
 };
 
+function ExitDocumentNumbers({ authorization }: { authorization: AuthorizedExit }) {
+  return (
+    <div className="grid gap-2 sm:grid-cols-2">
+      {authorization.salesInvoiceNumber && (
+        <ErpFieldView label="شماره فاکتور فروش" value={
+          <bdi dir="ltr" className="text-lg">{authorization.salesInvoiceNumber}</bdi>
+        } />
+      )}
+      <ErpFieldView label="شماره بارنامه" value={
+        <bdi dir="ltr" className="text-lg">{authorization.dispatchNumber}</bdi>
+      } />
+      {!!authorization.sepidarInvoiceNumbers?.length && (
+        <ErpFieldView label="شماره فاکتور سپیدار" value={
+          <span className="flex flex-wrap gap-2">{authorization.sepidarInvoiceNumbers.map(number =>
+            <bdi key={number} dir="ltr" className="[overflow-wrap:anywhere]">{number}</bdi>)}</span>
+        } />
+      )}
+    </div>
+  );
+}
+
 const emptyPair = {
   firstName: "",
   lastName: "",
@@ -225,6 +246,19 @@ function SecurityVehicleWorkspace({ actorId, canViewQueue, canEditQueue, permiss
   const [movements, setMovements] = useState<any[]>([]);
   const [queueTurns, setQueueTurns] = useState<any[]>([]);
   const [queueHistory, setQueueHistory] = useState<any[]>([]);
+  const [historySearch, setHistorySearch] = useState("");
+  const [historyQuery, setHistoryQuery] = useState("");
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      const next = normalizeDigits(historySearch.trim());
+      if (next !== historyQuery) {
+        setMovements([]);
+        setHistoryQuery(next);
+      }
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [historySearch, historyQuery]);
+
   const [queueSearch, setQueueSearch] = useState("");
   const [canonicalQueue, setCanonicalQueue] = useState<any[]>([]);
   const [historyRefresh, setHistoryRefresh] = useState(0);
@@ -315,7 +349,7 @@ function SecurityVehicleWorkspace({ actorId, canViewQueue, canEditQueue, permiss
         await applyRead(securityAPI.getAuthorizedPhysicalExits(), setAuthorizedExits);
         break;
       case "movements":
-        await applyRead(securityAPI.getVehicleMovements({ limit: 50 }), setMovements);
+        await applyRead(securityAPI.getVehicleMovements({ limit: 50, search: historyQuery || undefined }), setMovements);
         break;
       case "registry":
         await Promise.all([
@@ -326,7 +360,7 @@ function SecurityVehicleWorkspace({ actorId, canViewQueue, canEditQueue, permiss
         break;
     }
     if (request === readSequence.current) setLoading(false);
-  }, [canEditQueue, canViewQueue, securityAPI]);
+  }, [canEditQueue, canViewQueue, historyQuery, securityAPI]);
 
   const refreshSection = () => {
     if (currentSection.current === "movements") setHistoryRefresh(refresh => refresh + 1);
@@ -1129,6 +1163,7 @@ function SecurityVehicleWorkspace({ actorId, canViewQueue, canEditQueue, permiss
           >
             <div className="space-y-4">
               {error && <ErpInlineState kind="error" title={error} />}
+              {exitTarget && <ExitDocumentNumbers authorization={exitTarget} />}
               <p className="text-sm leading-7 sds-text-muted">
                 این فرمان مجوز یک‌بارمصرف را مصرف می‌کند و عبور محموله از گیت را
                 به‌صورت تغییرناپذیر ثبت می‌کند.
@@ -1400,9 +1435,6 @@ function SecurityVehicleWorkspace({ actorId, canViewQueue, canEditQueue, permiss
                       <ErpCard key={authorization.id} className="p-4">
                         <div className="flex flex-wrap items-start justify-between gap-3 [&>*]:min-w-0 [&>*]:max-w-full [&>*]:break-words">
                           <div>
-                            <p className="font-semibold sds-text-primary">
-                              بارنامه <bdi dir="ltr">{authorization.dispatchNumber}</bdi>
-                            </p>
                             <p className="mt-1 text-sm sds-text-muted">
                               {snapshot.driver?.firstName}{" "}
                               {snapshot.driver?.lastName} ·{" "}
@@ -1422,17 +1454,9 @@ function SecurityVehicleWorkspace({ actorId, canViewQueue, canEditQueue, permiss
                           </div>
                           <ErpBadge tone="success">مجوز معتبر</ErpBadge>
                         </div>
-                        {!!authorization.sepidarInvoiceNumbers?.length && (
-                          <div className="mt-3">
-                            <ErpFieldView label="شماره فاکتور سپیدار" value={
-                              <div className="flex flex-wrap gap-x-3 gap-y-1">
-                                {authorization.sepidarInvoiceNumbers.map((number) => (
-                                  <bdi key={number} dir="ltr" className="min-w-0 [overflow-wrap:anywhere]">{number}</bdi>
-                                ))}
-                              </div>
-                            } />
-                          </div>
-                        )}
+                        <div className="mt-3">
+                          <ExitDocumentNumbers authorization={authorization} />
+                        </div>
                         {canEditQueue && (
                           <div className="mt-3">
                             <ErpButton
@@ -1456,7 +1480,13 @@ function SecurityVehicleWorkspace({ actorId, canViewQueue, canEditQueue, permiss
           {activeSection === "movements" && (
             <ErpSection title="سوابق تردد">
               <div className="space-y-3">
-                {canViewQueue && <CanonicalQueueHistory refresh={historyRefresh} securityAPI={securityAPI} />}
+                <ErpField label="جست‌وجو در سوابق تردد">
+                  <ErpInput type="search" value={historySearch} maxLength={100}
+                    onChange={event => setHistorySearch(event.target.value)}
+                    placeholder="نام، پلاک، تلفن، شماره تردد یا شماره فاکتور" />
+                </ErpField>
+                {canViewQueue && <CanonicalQueueHistory key={historyQuery} search={historyQuery || undefined}
+                  hasMovements={loading || movements.length > 0} refresh={historyRefresh} securityAPI={securityAPI} />}
                 {loading && !movements.length && <ErpSkeleton lines={3} />}
                 {movements.map((movement) => (
                   <ErpCard key={movement.id} className="p-4">

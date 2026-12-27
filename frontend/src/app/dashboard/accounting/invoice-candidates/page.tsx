@@ -275,7 +275,7 @@ export default function AccountingInvoiceCandidatesPage() {
       rowActions={rowActions}
       isLoading={state.status === 'loading'}
       suspendRowActions={actionsBlocked || Boolean(actionLoading)}
-      footer={<ErpPagination currentPage={pagination.page} totalPages={Math.max(Math.ceil(pagination.total / pagination.pageSize), 1)} totalItems={pagination.total} itemsPerPage={pagination.pageSize} onPageChange={(page) => updateQuery({ page })} itemLabel="رکورد" />}
+      footer={<ErpPagination scrollToTop currentPage={pagination.page} totalPages={Math.max(Math.ceil(pagination.total / pagination.pageSize), 1)} totalItems={pagination.total} itemsPerPage={pagination.pageSize} onPageChange={(page) => updateQuery({ page })} itemLabel="رکورد" />}
       emptyState={state.data !== null ? <ErpEmptyState icon={FaFileInvoice} title="صورتحسابی در این فیلتر وجود ندارد" description="این نتیجه خالی، جمعیت انتخاب‌شده در داشبورد یا فیلترهای فعلی را نشان می‌دهد." /> : null}
     >
       {Boolean(planCandidates?.length) && <div className="space-y-3">

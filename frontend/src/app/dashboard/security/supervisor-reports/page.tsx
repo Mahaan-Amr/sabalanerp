@@ -33,7 +33,8 @@ export default function SecuritySupervisorReportsPage() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState('');
-  const [error, setError] = useState('');
+  const [loadError, setLoadError] = useState('');
+  const [actionError, setActionError] = useState('');
   const [participantPickerOpen, setParticipantPickerOpen] = useState(false);
   const [readOnly, setReadOnly] = useState(false);
   const [entrySheetOpen, setEntrySheetOpen] = useState(false);
@@ -63,7 +64,7 @@ export default function SecuritySupervisorReportsPage() {
 
   const loadData = async (silent = false) => {
     if (!silent) setLoading(true);
-    setError('');
+    if (!silent) setActionError('');
     try {
       const results = await Promise.allSettled([
         securityAPI.getInstantReportCategories(false),
@@ -82,12 +83,15 @@ export default function SecuritySupervisorReportsPage() {
         setSession(logResponse.data.data.session);
         setPersonnel(logResponse.data.data.personnel);
         setReadOnly(Boolean(logResponse.data.data.readOnly));
-        setError('');
       }
       if (participantResponse?.data.success) setParticipants(participantResponse.data.data || []);
-      if (results.some((result) => result.status === 'rejected')) setError('بخشی از اطلاعات گزارش شیفت دریافت نشد؛ اطلاعات موفق نمایش داده می‌شود.');
+      setLoadError(!logResponse?.data.success
+        ? 'دریافت گزارش شیفت ناموفق بود.'
+        : !typesResponse?.data.success || !participantResponse?.data.success
+          ? 'بخشی از اطلاعات گزارش شیفت دریافت نشد.'
+          : '');
     } catch (err: any) {
-      setError(err.response?.data?.error || 'دریافت گزارش شیفت ناموفق بود.');
+      setLoadError(err.response?.data?.error || 'دریافت گزارش شیفت ناموفق بود.');
     } finally {
       setLoading(false);
     }
@@ -105,7 +109,8 @@ export default function SecuritySupervisorReportsPage() {
 
   const createEntry = async () => {
     setSaving(true);
-    setError('');
+    setMessage('');
+    setActionError('');
     try {
       const payload = new FormData();
       payload.append('categoryId', form.categoryId);
@@ -120,7 +125,7 @@ export default function SecuritySupervisorReportsPage() {
       setEntrySheetOpen(false);
       await loadData();
     } catch (err: any) {
-      setError(err.response?.data?.error || 'ثبت گزارش لحظه‌ای ناموفق بود.');
+      setActionError(err.response?.data?.error || 'ثبت گزارش لحظه‌ای ناموفق بود.');
     } finally {
       setSaving(false);
     }
@@ -130,13 +135,14 @@ export default function SecuritySupervisorReportsPage() {
     const reason = await askSecurityAction({ title: 'ابطال گزارش', inputLabel: `دلیل ابطال ردیف ${entry.rowNumber.toLocaleString('fa-IR')}` });
     if (!reason?.trim()) return;
     setSaving(true);
-    setError('');
+    setMessage('');
+    setActionError('');
     try {
       await securityAPI.voidShiftLogEntry(entry.id, reason.trim());
       setMessage('گزارش باطل شد.');
       await loadData();
     } catch (err: any) {
-      setError(err.response?.data?.error || 'ابطال گزارش ناموفق بود.');
+      setActionError(err.response?.data?.error || 'ابطال گزارش ناموفق بود.');
     } finally {
       setSaving(false);
     }
@@ -144,13 +150,14 @@ export default function SecuritySupervisorReportsPage() {
 
   const startPatrol = async () => {
     setSaving(true);
-    setError('');
+    setMessage('');
+    setActionError('');
     try {
       await securityAPI.startPatrol();
       setMessage('گشت‌زنی شروع شد.');
       await loadData();
     } catch (err: any) {
-      setError(err.response?.data?.error || 'شروع گشت‌زنی ناموفق بود.');
+      setActionError(err.response?.data?.error || 'شروع گشت‌زنی ناموفق بود.');
     } finally {
       setSaving(false);
     }
@@ -159,14 +166,15 @@ export default function SecuritySupervisorReportsPage() {
   const finishPatrol = async () => {
     if (!activePatrol || !patrolDescription.trim()) return;
     setSaving(true);
-    setError('');
+    setMessage('');
+    setActionError('');
     try {
       await securityAPI.finishPatrol(activePatrol.id, patrolDescription.trim());
       setPatrolDescription('');
       setMessage('گشت‌زنی پایان یافت.');
       await loadData();
     } catch (err: any) {
-      setError(err.response?.data?.error || 'پایان گشت‌زنی ناموفق بود.');
+      setActionError(err.response?.data?.error || 'پایان گشت‌زنی ناموفق بود.');
     } finally {
       setSaving(false);
     }
@@ -185,7 +193,8 @@ export default function SecuritySupervisorReportsPage() {
     <ErpWorkspacePage className="guard-workspace" title="گزارش شیفت" context={session ? `${dateTimeFa(session.slot?.startsAt)} تا ${dateTimeFa(session.slot?.endsAt)}` : undefined} primaryAction={!readOnly && session ? { label: 'ثبت گزارش', icon: FaPlus, onClick: () => setEntrySheetOpen(true), variant: 'solid' } : undefined} secondaryActions={[{ label: 'به‌روزرسانی', icon: FaRedo, onClick: () => loadData() }]}>
       {loading && !session ? <ErpSkeleton lines={6} /> : <>
       {!readOnly && message && <ErpInlineState kind="success" title={message} />}
-      {error && <ErpInlineState kind={session ? 'stale' : 'error'} title={session ? 'آخرین به‌روزرسانی ناموفق بود؛ گزارش قبلی نمایش داده می‌شود.' : error} action={{ label: 'تلاش مجدد', onClick: () => loadData() }} />}
+      {actionError && <ErpInlineState kind="error" title={actionError} />}
+      {loadError && <ErpInlineState kind={session ? 'stale' : 'error'} title={loadError} action={{ label: 'تلاش مجدد', onClick: () => loadData() }} />}
       {readOnly && session && <div className="flex items-center gap-2"><ErpStatus label="فقط‌خواندنی مدیر" tone="info" /><span className="text-xs sds-text-muted">کنترل‌های عملیاتی در دسترس نیست.</span></div>}
       {session?.corrections?.length > 0 && (
         <ErpSection title="اصلاح زمان‌های شیفت">

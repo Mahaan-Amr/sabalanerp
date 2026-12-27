@@ -17,7 +17,7 @@ import {
   calculateProductOperations,
   repairRecoverableLegacyProductSemantics
 } from '@sabalanerp/contract-product-graph';
-import { getDeliverableProductEntries, reconcileDeliveryProductReferences } from '../utils/deliveryScheduleController';
+import { deliveryMetreConflict, getDeliverableProductEntries, reconcileDeliveryProductReferences } from '../utils/deliveryScheduleController';
 import { normalizeMandatoryLongitudinalCuttingPricing } from '../utils/mandatoryCuttingPricing';
 import { hasUnresolvedLegacyRemainingChildAddOns } from '../services/remainingStoneChildAddOnService';
 import { reconcileContractProductPricing, serializeContractProductMonetaryAmounts } from '../utils/contractProductPricing';
@@ -381,6 +381,13 @@ export const useContractSubmission = (options: UseContractSubmissionOptions) => 
           )
         })).filter((delivery) => delivery.products.length > 0);
       
+      const metreConflict = deliveryMetreConflict(normalizedProducts, contractDeliveries);
+      if (metreConflict) {
+        setErrors({ deliveries: metreConflict });
+        setCurrentStep(5);
+        return;
+      }
+
       // Create/update contract
       const contractData = {
         ...(isEditMode && wizardData.signature?.cancellationPending ? { cancelContract: true } : {}),

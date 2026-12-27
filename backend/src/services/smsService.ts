@@ -537,6 +537,8 @@ class SmsService {
 
   async sendDispatchDeliveryReceipt(params: {
     phoneNumber: string; reference: string; code: string; expiresAt: Date;
+    driverName: string | null; vehiclePlate: string | null;
+    projectName: string | null; invoiceNumber: string | null;
   }): Promise<SmsSendResult> {
     if (!/^\d{6}(?:\d{2})?$/.test(params.code)) return { success: false, submissionSkipped: true, error: 'Invalid dispatch delivery code.' };
     if (captureLocalDispatchSms({ ...params, kind: 'DELIVERY_RECEIPT' })) return { success: true };
@@ -544,7 +546,12 @@ class SmsService {
     if (!Number.isSafeInteger(this.dispatchDeliveryReceiptTemplateId) || this.dispatchDeliveryReceiptTemplateId <= 0) {
       return { success: false, submissionSkipped: true, error: 'Dispatch delivery receipt SMS template is not configured.' };
     }
+    const field = (value: string | null) => value?.replace(/[\s\u202A-\u202E\u2066-\u2069]+/gu, ' ').trim() || 'ثبت نشده';
     return this.sendTemplate(this.formatPhoneNumber(params.phoneNumber), this.dispatchDeliveryReceiptTemplateId, [
+      { name: 'DRIVER', value: field(params.driverName) },
+      { name: 'PLATE', value: field(params.vehiclePlate) },
+      { name: 'PROJECT', value: field(params.projectName) },
+      { name: 'INVOICENO', value: field(params.invoiceNumber) },
       { name: 'CODE', value: params.code },
     ]);
   }

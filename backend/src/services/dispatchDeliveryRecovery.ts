@@ -1,7 +1,9 @@
+import { companyManagementAuthority } from './companyManagementAuthority';
+import { appendQueueEvent } from './guardDriverQueue';
 import type { Prisma, PrismaClient } from '@prisma/client';
 import {
   dispatchDeliveryReceiptsEffectiveAt, enqueueDispatchDeliveryCode, isDispatchDeliveryReceiptEligible,
-  normalizeDispatchDeliveryPhone,
+  normalizeDispatchDeliveryPhone, prepareDispatchDeliveryCode,
 } from './dispatchDeliveryReceipts';
 import { readPartnerDispatchAccountingCapability, readPartnerDispatchAccountingViewCapability } from './partnerSales/accounting/capabilities';
 import { createAuditedPartnerAuthorization } from './partnerSales/authorization/audited';
@@ -29,12 +31,56 @@ export async function canRecoverGuardReceipt(tx: Prisma.TransactionClient, recei
   }, revision, 'GUARD_RECEIPT_WRITE');
 }
 
-async function resendCode(tx: Prisma.TransactionClient, input: { receiptId: string; actorId: string; phoneNumber?: string }) {
+export async function deliveryCodeViewer(tx: Prisma.TransactionClient, actorId: string) {
+  const actor = await tx.user.findFirst({
+    where: { id: actorId, isActive: true, erasedAt: null }, select: { id: true, role: true },
+  });
+  return actor && companyManagementAuthority(tx, actor);
+}
+
+export function viewSentDeliveryCode(db: PrismaClient, receiptId: string, actorId: string) {
+  return readPartnerSnapshot(db, async tx => {
+    const authority = await deliveryCodeViewer(tx, actorId);
+    if (!authority) return null;
+    const departure = await readReceiptDeparture(tx, receiptId);
+    if (!departure || !await canAccessGuardReceipt(tx, {
+      actorId, correlationId: randomUUID(), reason: 'مشاهدهٔ کد ارسال‌شده به خریدار',
+    }, departure.allocationRevision, 'GUARD_READ') || !isDispatchDeliveryReceiptEligible(
+      departure.queueTurn.driverSource, departure.occurredAt, await dispatchDeliveryReceiptsEffectiveAt(tx),
+    )) throw new DispatchDeliveryRecoveryError(404, 'رسید خروج یافت نشد.');
+
+    await tx.$queryRaw`SELECT id FROM dispatch_delivery_receipts WHERE id = ${receiptId} FOR SHARE`;
+    const receipt = await tx.dispatchDeliveryReceipt.findUniqueOrThrow({
+      where: { id: receiptId }, select: { status: true, deliveryGeneration: true, outcomeVersion: true },
+    });
+    const delivery = receipt.status === 'PENDING' && await tx.dispatchDeliveryCodeDelivery.findUnique({
+      where: { receiptId_generation: { receiptId, generation: receipt.deliveryGeneration } },
+      select: { status: true, sentAt: true, expiresAt: true, outcomeVersion: true, codeSeed: true, codeDigest: true },
+    });
+    const code = delivery && delivery.status === 'SENT' && delivery.sentAt && delivery.expiresAt > new Date()
+      && delivery.outcomeVersion === receipt.outcomeVersion && prepareDispatchDeliveryCode(delivery);
+    if (!delivery || !code) throw new DispatchDeliveryRecoveryError(409, 'برای این خروج کد ارسال‌شده و معتبر وجود ندارد.');
+    const { queueTurn } = departure;
+    await appendQueueEvent(tx, {
+      actorId, turnId: queueTurn.id, fromStatus: queueTurn.status, toStatus: queueTurn.status,
+      eventType: 'DELIVERY_RECEIPT_CODE_VIEWED',
+      payload: { receiptId, exitId: departure.id, loadingId: departure.allocationRevision.loadingId,
+        generation: receipt.deliveryGeneration, authority },
+    });
+    return { code, expiresAt: delivery.expiresAt };
+  });
+}
+
+async function resendCode(tx: Prisma.TransactionClient, input: { receiptId: string; actorId: string; phoneNumber?: string; expectedGeneration?: number; expectedOutcomeVersion?: number }) {
   // Capture the before value under the same row lock as generation issuance.
   await tx.$queryRaw`SELECT id FROM dispatch_delivery_receipts WHERE id = ${input.receiptId} FOR UPDATE`;
   const receipt = await tx.dispatchDeliveryReceipt.findUniqueOrThrow({ where: { id: input.receiptId } });
   if (receipt.status !== 'PENDING') {
     throw new DispatchDeliveryRecoveryError(409, 'نتیجهٔ این خروج ثبت شده است.');
+  }
+  if (input.expectedGeneration !== undefined && (receipt.deliveryGeneration !== input.expectedGeneration ||
+    receipt.outcomeVersion !== input.expectedOutcomeVersion)) {
+    throw new DispatchDeliveryRecoveryError(409, 'اطلاعات رسید تغییر کرده است. پنجره را ببندید و شماره را دوباره بررسی کنید.');
   }
   const phoneNumber = input.phoneNumber ?? receipt.confirmationPhone;
   if (!phoneNumber) throw new DispatchDeliveryRecoveryError(409, 'شمارهٔ خریدار باید در حسابداری ثبت شود.');
@@ -43,17 +89,37 @@ async function resendCode(tx: Prisma.TransactionClient, input: { receiptId: stri
   await tx.dispatchDeliveryCodeRecovery.create({
     data: {
       receiptId: receipt.id, generation: result.generation, actorId: input.actorId,
-      action: input.phoneNumber === undefined ? 'RESEND' : 'CORRECT_PHONE',
+      action: phoneNumber === receipt.confirmationPhone ? 'RESEND' : 'CORRECT_PHONE',
       previousPhone: receipt.confirmationPhone, phoneNumber, createdAt: now,
     },
   });
   return result;
 }
 
-export function resendGuardDeliveryCode(db: PrismaClient, input: { receiptId: string; actorId: string }) {
+export function guardDeliveryDestination(db: PrismaClient, receiptId: string, actorId: string) {
+  return readPartnerSnapshot(db, async tx => {
+    if (!await canRecoverGuardReceipt(tx, receiptId, actorId)) throw new DispatchDeliveryRecoveryError(404, 'رسید خروج یافت نشد.');
+    const receipt = await tx.dispatchDeliveryReceipt.findUniqueOrThrow({
+      where: { id: receiptId },
+      select: { status: true, confirmationPhone: true, deliveryGeneration: true, outcomeVersion: true },
+    });
+    if (receipt.status !== 'PENDING') throw new DispatchDeliveryRecoveryError(409, 'نتیجهٔ این خروج ثبت شده است.');
+    return receipt;
+  });
+}
+
+export function resendGuardDeliveryCode(db: PrismaClient, input: {
+  receiptId: string; actorId: string; phoneNumber?: unknown; expectedGeneration?: number; expectedOutcomeVersion?: number;
+}) {
   return readPartnerSnapshot(db, async tx => {
     if (!await canRecoverGuardReceipt(tx, input.receiptId, input.actorId)) return null;
-    return resendCode(tx, { receiptId: input.receiptId, actorId: input.actorId });
+    if (input.phoneNumber === undefined) return resendCode(tx, { receiptId: input.receiptId, actorId: input.actorId });
+    const phoneNumber = typeof input.phoneNumber === 'string' && input.phoneNumber.length <= 40
+      ? normalizeDispatchDeliveryPhone(input.phoneNumber) : null;
+    if (!phoneNumber || !Number.isSafeInteger(input.expectedGeneration) || !Number.isSafeInteger(input.expectedOutcomeVersion)) {
+      throw new DispatchDeliveryRecoveryError(400, 'شمارهٔ همراه یا اطلاعات رسید معتبر نیست.');
+    }
+    return resendCode(tx, { ...input, phoneNumber });
   }).then(result => {
     if (!result) throw new DispatchDeliveryRecoveryError(404, 'رسید خروج یافت نشد.');
     return result;

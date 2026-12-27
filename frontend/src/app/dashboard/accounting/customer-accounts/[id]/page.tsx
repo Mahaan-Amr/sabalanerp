@@ -29,7 +29,7 @@ function AccountCards<T>({ items, render, empty }: { items: T[]; render: (item: 
   const current = Math.min(page, Math.ceil(items.length / 15));
   return <div className="space-y-3">{items.slice((current - 1) * 15, current * 15).map(render)}
     {items.length > 15 && <div className="flex flex-wrap items-center justify-between gap-3"><span className="text-sm sds-text-secondary">صفحه {current.toLocaleString('fa-IR')} از {Math.ceil(items.length / 15).toLocaleString('fa-IR')}</span><div className="flex gap-2">
-      <ErpButton label="قبلی" tone="neutral" disabled={current === 1} onClick={() => setPage(current - 1)} /><ErpButton label="بعدی" tone="neutral" disabled={current * 15 >= items.length} onClick={() => setPage(current + 1)} />
+      <ErpButton label="قبلی" tone="neutral" disabled={current === 1} onClick={() => { setPage(current - 1); window.scrollTo({ top: 0, behavior: "smooth" }); }} /><ErpButton label="بعدی" tone="neutral" disabled={current * 15 >= items.length} onClick={() => { setPage(current + 1); window.scrollTo({ top: 0, behavior: "smooth" }); }} />
     </div></div>}</div>;
 }
 const overviewStyle = {

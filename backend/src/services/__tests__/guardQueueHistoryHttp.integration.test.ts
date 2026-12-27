@@ -498,8 +498,28 @@ test('Guard live queue, historical pages and selected event timeline preserve sc
     assert.deepEqual((await admissionAfterConcurrentReopen.json() as any).blockingExits, [
       { exitId: anotherExit.id, source: 'PHYSICAL', occurredAt: occurredAt.toISOString() },
     ]);
-    assert.equal((await post(`${internalReceiptPath}/resend`, guard, {})).status, 200);
+    const company = await createActor('delivery-company-manager');
+    await prisma.hrHiringAuthority.create({ data: {
+      userId: 'delivery-company-manager', authority: 'COMPANY_MANAGER', createdBy: 'guard-read-editor',
+    } });
+    const destination = (token: string) => post(`${internalReceiptPath}/destination`, token, {});
+    assert.equal((await destination(viewer)).status, 403);
+    assert.equal((await destination(manager)).status, 403);
+    for (const token of [company, accounting]) {
+      const result = await read('?history=true&receiptManagement=true', token);
+      assert.equal(result.body.data.find((turn: any) => turn.id === 'history-b')?.deliveryReceipts[0].canResend, true);
+      assert.equal((await destination(token)).status, 200);
+    }
+    const before = (await (await destination(guard)).json() as any).data;
+    assert.equal(before.confirmationPhone, '09120000546');
+    const correction = {
+      phoneNumber: '۰۹۱۲۱۱۱۰۵۴۶', expectedGeneration: before.deliveryGeneration, expectedOutcomeVersion: before.outcomeVersion,
+    };
+    assert.equal((await post(`${internalReceiptPath}/resend`, guard, correction)).status, 200);
+    assert.equal((await post(`${internalReceiptPath}/resend`, company, correction)).status, 409);
+    assert.equal((await (await destination(company)).json() as any).data.confirmationPhone, '09121110546');
     const internalSms = await readSms(anotherExit.id);
+    assert.equal(internalSms.recipient, '0912••••46');
     assert.equal((await post(`${internalReceiptPath}/verify`, guard, { code: internalSms.code })).status, 200);
     assert.equal((await post('/canonical-driver-queue', guard, { source: 'INTERNAL', driverId: internalDriver.id })).status, 201);
     await prisma.guardDriverQueueTurn.update({ where: { id: 'history-exit' }, data: { status: 'LOADING_FINALIZED' } });

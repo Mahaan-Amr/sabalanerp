@@ -180,10 +180,10 @@ export function PersonnelReviewDialogs({ state, person, initial, onClose, onSave
   </>;
 }
 
-export function AttendanceReviewToolbar({ state, onSaved }: { state: State | null; onSaved: () => Promise<void> }) {
+export function AttendanceReviewToolbar({ state, onSaved, onDay }: { onDay: (id: string, date: string) => void; state: State | null; onSaved: () => Promise<void> }) {
   if (!state) return null;
   return <div className="space-y-3" id="device-attendance">
-    {state.capabilities.review && <AttendanceAbsenceCases assignees={state.assignees} onChange={onSaved} />}
+    {state.capabilities.review && <AttendanceAbsenceCases assignees={state.assignees} onChange={onSaved} onDay={onDay} />}
     {state.reviewCount > 0 && <ErpStatus tone="warning" label={`${state.reviewCount.toLocaleString('fa-IR')} شاهد دستگاه نیازمند رسیدگی`} />}
     <div className="flex flex-wrap gap-2">{state.capabilities.manage && <ErpButton label="مدیریت دستگاه‌ها" href="/dashboard/hr/attendance-devices" variant="ghost" />}{state.capabilities.report && <ErpButton label="گزارش کارکرد پرسنل" href="/dashboard/security/reports/personnel-attendance" variant="ghost" />}</div>
     {state.handovers[0] && <p className="text-xs sds-text-secondary">آخرین تحویل به {state.assignees.find(a => a.userId === state.handovers[0].assigneeId)?.user.firstName || 'مسئول پیگیری'}: {state.handovers[0].reason}</p>}

@@ -16,6 +16,16 @@ export function metreRowIds(data: unknown) {
   return ids;
 }
 
+// A complete wizard save creates a new commercial revision even when its
+// predecessor was signed. Partial writes cannot upgrade untouched deliveries.
+export function sealEditedContractMetres(snapshot: RecordData, previous: {
+  partnerKind: unknown; contractData: unknown;
+}, submission: { contractData?: unknown; _relations?: { deliveries?: unknown } }) {
+  const replacingSchedule = record(submission.contractData) && Array.isArray(submission._relations?.deliveries);
+  return sealContractMetres(snapshot, !previous.partnerKind &&
+    (replacingSchedule || usesCentimetrePolicy(previous.contractData)));
+}
+
 // Only the server selects the revision policy. Never upgrade a signed snapshot on replay.
 export function sealContractMetres(data: RecordData, enabled: boolean) {
   const { longitudinalMetrePolicy: _clientPolicy, ...snapshot } = data;

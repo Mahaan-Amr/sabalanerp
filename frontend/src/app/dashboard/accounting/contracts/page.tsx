@@ -574,7 +574,7 @@ export default function AccountingContractsPage() {
       isLoading={loading || searchInput.trim() !== query.search}
       emptyState={<AccountingContractsFeedback error={loadError} onRetry={loadContracts} />}
       footer={
-        !loadError && <ErpPagination
+        !loadError && <ErpPagination scrollToTop
           currentPage={pagination.page}
           totalPages={Math.max(Math.ceil(pagination.total / pagination.pageSize), 1)}
           totalItems={pagination.total}

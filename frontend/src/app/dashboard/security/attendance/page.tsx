@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import {
   FaCalendarAlt,
@@ -224,6 +224,11 @@ export default function AttendancePage() {
   const [intervalDialog, setIntervalDialog] = useState<IntervalDialogState | null>(null);
   const [expandedRecordId, setExpandedRecordId] = useState<string | null>(null);
 
+  const [focusPerson, setFocusPerson] = useState('');
+  const [loadedScope, setLoadedScope] = useState('');
+  const scope = selectedDate + ':' + departmentId;
+  const activeScope = useRef(scope);
+  activeScope.current = scope;
   const fetchAttendanceData = async (silent = false) => {
     try {
       if (!silent) setLoading(true);
@@ -234,15 +239,18 @@ export default function AttendancePage() {
         departmentId: departmentId || undefined,
       });
 
+      if (scope !== activeScope.current) return;
       if (attendanceResponse.data.success) {
+        setLoadedScope(scope);
         setAttendanceRecords(attendanceResponse.data.data.attendanceSummary || []);
         setStats(attendanceResponse.data.data.stats);
       }
     } catch (requestError: any) {
+      if (scope !== activeScope.current) return;
       console.error('Error fetching attendance data:', requestError);
       setError(requestError.response?.data?.error || 'خطا در دریافت اطلاعات');
     } finally {
-      if (!silent) setLoading(false);
+      if (!silent && scope === activeScope.current) setLoading(false);
     }
   };
 
@@ -252,6 +260,7 @@ export default function AttendancePage() {
     if (query.date) setSelectedDate(query.date);
     setStatusFilter(query.status);
     setConditionFilter(query.condition);
+    setFocusPerson(params.get('person') || '');
     setSearchTerm(params.get('q') || '');
     setDepartmentId(params.get('department') || '');
     setQueryInitialized(true);
@@ -296,7 +305,7 @@ export default function AttendancePage() {
     loadFilters();
   }, []);
 
-  const filteredRecords = useMemo(() => attendanceRecords.filter((record) => {
+  const filteredRecords = useMemo(() => loadedScope !== scope ? [] : attendanceRecords.filter((record) => {
     const search = searchTerm.trim().toLowerCase();
     const matchesSearch = !search ||
       record.employee.firstName.toLowerCase().includes(search) ||
@@ -304,7 +313,17 @@ export default function AttendancePage() {
       (record.employee.username || '').toLowerCase().includes(search);
     const matchesStatus = matchesAttendanceFilter(record, statusFilter, conditionFilter);
     return matchesSearch && matchesStatus;
-  }), [attendanceRecords, searchTerm, statusFilter, conditionFilter]);
+  }), [attendanceRecords, searchTerm, statusFilter, conditionFilter, loadedScope, scope]);
+
+  useEffect(() => {
+    if (!focusPerson || loadedScope !== scope || loading) return;
+    const target = filteredRecords.find(record => record.employee.id === focusPerson);
+    if (target) {
+      setExpandedRecordId(target.id);
+      document.querySelector<HTMLElement>(`[data-personnel-id="${CSS.escape(focusPerson)}"]`)?.scrollIntoView({ block: 'center' });
+    } else notifySecurity('این فرد در فهرست تاریخ انتخاب‌شده نیست.', 'error');
+    setFocusPerson('');
+  }, [filteredRecords, focusPerson, loadedScope, loading, scope]);
 
   const openAttendanceDialog = (record: AttendanceRecord, action: AttendanceAction) => {
     const defaultTime = currentTimeValue();
@@ -423,7 +442,10 @@ export default function AttendancePage() {
       </ErpSection>
 
       <ErpSection title="کارکنان" actions={[]}>
-            <AttendanceReviewToolbar state={device.state} onSaved={async () => { await device.load(); await fetchAttendanceData(true); }} />
+            <AttendanceReviewToolbar state={device.state} onDay={(id, date) => {
+              setPendingOnly(false); setStatusFilter('ALL'); setConditionFilter(null);
+              setSearchTerm(''); setDepartmentId(''); setSelectedDate(date); setFocusPerson(id);
+            }} onSaved={async () => { await device.load(); await fetchAttendanceData(true); }} />
             {device.error && <ErpInlineState kind="error" title={device.error} />}
             <ErpCheckbox label="فقط موارد نیازمند رسیدگی" checked={pendingOnly} onChange={e => setPendingOnly(e.target.checked)} />
 

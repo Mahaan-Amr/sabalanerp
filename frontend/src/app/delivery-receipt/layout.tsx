@@ -3,6 +3,8 @@ import type { ReactNode } from 'react';
 
 export const metadata: Metadata = {
   title: 'رسید تحویل محموله',
+  manifest: '/delivery-receipt.webmanifest',
+  other: { 'apple-mobile-web-app-title': 'ثبت تحویل بار' },
   robots: { index: false, follow: false },
   referrer: 'no-referrer',
 };

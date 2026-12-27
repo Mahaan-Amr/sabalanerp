@@ -1,3 +1,4 @@
+import { authorizeHrUser } from '../services/hrAuthorizationService';
 import { connectionFailure, readerHealth, readerObservations } from '../services/attendanceReaderHealth';
 import { actionableAttendanceIntervals, overlappingAttendanceIds } from '../services/attendanceReviewScope';
 import { DAY_ROLLOVER_SOURCE, isUnknownExitConfirmed, onlyDeferredUnknownTimes } from '../services/attendanceDayBoundary';
@@ -189,7 +190,9 @@ router.get('/absence-cases', protect, attendanceDeviceReview, async (req: AuthRe
     const snapshot = await prisma.$transaction(async db => {
       const data = await unresolvedAbsenceDays(db);
       const handoverRequired = await isReviewHandoverRequired(db, req.user!.id, data);
-      return { data, handoverRequired };
+      const canManageDays = data.some(row => row.issues.some(issue => ['SCHEDULE_UNCONFIGURED', 'REST_UNASSIGNED'].includes(issue))) &&
+        (await authorizeHrUser(db, req.user!.id, { workspaceLevel: 'EDIT', feature: { code: 'PERSONNEL', level: 'EDIT' }, actionPermissionCodes: ['MANAGE_PERSONNEL_SCHEDULE'] })).allowed;
+      return { data, handoverRequired, canManageDays };
     }, { isolationLevel: 'RepeatableRead', timeout: 30000 });
     res.json({ success: true, ...snapshot });
   }

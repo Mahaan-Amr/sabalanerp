@@ -1860,15 +1860,23 @@ export const createSecurityAPI = (api: RequestClient) => ({
   getVehiclePairPhoto: (photoId: string) => api.get(`/security/vehicle-pairs/photos/${photoId}`, { responseType: 'blob' }),
   getDriverQueue: (history = false) => api.get('/security/driver-queue', { params: { history } }),
   getCanonicalDriverQueue: () => api.get('/security/canonical-driver-queue'),
-  getCanonicalDriverQueueHistory: (page: number, signal?: AbortSignal, receiptManagement?: boolean) =>
-    api.get('/security/canonical-driver-queue', { params: { history: true, page, receiptManagement }, signal }),
+  getCanonicalDriverQueueHistory: (page: number, signal?: AbortSignal, receiptManagement?: boolean, search?: string) =>
+    api.get('/security/canonical-driver-queue', { params: { history: true, page, receiptManagement, search }, signal }),
   getCanonicalDriverQueueEvents: (id: string, signal?: AbortSignal) =>
     api.get(`/security/canonical-driver-queue/${encodeURIComponent(id)}/events`, { signal }),
+  viewSentDeliveryCode: (receiptId: string) =>
+    api.post<{ data: { code: string; expiresAt: string } }>(
+      `/security/delivery-receipts/${encodeURIComponent(receiptId)}/view-sent-code`, {}),
   verifyDeliveryReceipt: (receiptId: string, code: string) =>
     api.post(`/security/delivery-receipts/${encodeURIComponent(receiptId)}/verify`, { code }),
-  resendDeliveryReceiptCode: (receiptId: string) =>
+  getDeliveryDestination: (receiptId: string) =>
+    api.post<{ data: { confirmationPhone: string | null; deliveryGeneration: number; outcomeVersion: number } }>(
+      `/security/delivery-receipts/${encodeURIComponent(receiptId)}/destination`, {}),
+  resendDeliveryReceiptCode: (receiptId: string, input: {
+    phoneNumber: string; expectedGeneration: number; expectedOutcomeVersion: number;
+  }) =>
     api.post<{ data: { status: "PENDING" | "NEEDS_ATTENTION" } }>(
-      `/security/delivery-receipts/${encodeURIComponent(receiptId)}/resend`, {}),
+      `/security/delivery-receipts/${encodeURIComponent(receiptId)}/resend`, input),
   changeDeliveryReceipt: (receiptId: string, action: 'return' | 'reopen' | 'override-admission', outcomeVersion: number) =>
     api.post(`/security/delivery-receipts/${encodeURIComponent(receiptId)}/${action}`, { outcomeVersion }),
   getCanonicalQueueAdmissionOptions: () =>

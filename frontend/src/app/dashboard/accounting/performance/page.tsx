@@ -120,7 +120,7 @@ export default function AccountingPerformancePage() {
       rowKey={(row) => row.accountant?.id || row.accountant?.username}
       columns={columns}
       isLoading={loading}
-      footer={<ErpPagination currentPage={pagination.page} totalPages={Math.max(Math.ceil(pagination.total / pagination.pageSize), 1)} totalItems={pagination.total} itemsPerPage={pagination.pageSize} onPageChange={(page) => updateQuery({ page })} itemLabel="حسابدار" />}
+      footer={<ErpPagination scrollToTop currentPage={pagination.page} totalPages={Math.max(Math.ceil(pagination.total / pagination.pageSize), 1)} totalItems={pagination.total} itemsPerPage={pagination.pageSize} onPageChange={(page) => updateQuery({ page })} itemLabel="حسابدار" />}
       emptyState={<ErpEmptyState icon={FaUserClock} title="داده عملکردی وجود ندارد" description="پس از ثبت اقدام‌های حسابداری، عملکرد حسابداران در این صفحه نمایش داده می‌شود." />}
     >
       <ErpSection>

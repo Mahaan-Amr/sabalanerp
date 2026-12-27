@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { accountingMetreWitnesses, sealEditedContractMetres, usesCentimetrePolicy } from '../contractMetres';
 import { normalizeCurrentContractDiscountEligibilityEvidence } from '../contractService';
 import { recoverAuditedDiscountEligibility } from '../contractDiscountEvidence';
 import test from 'node:test';
@@ -1315,6 +1316,37 @@ const optimizerDerivedSourceFixture = () => {
   (source.leaf.invoiceItems as any)[0] = { ...source.leaf.invoiceItems[0], quantity: '0' };
   return source;
 };
+
+for (const rounding of ['rounding-v1', 'rounding-v2'] as const) {
+  test(`a signed predecessor retains its evidence while a full edit seals centimetres under ${rounding}`, () => {
+    const source = optimizerDerivedSourceFixture();
+    const previous = { status: 'SIGNED', partnerKind: null, contractData: source.contract.contractData };
+    const data = structuredClone(previous.contractData) as any;
+    const raw = '3333.333333333333';
+    Object.assign(data.products[0].smartCutPlan, {
+      totalRequestedLengthM: raw, productionPieces: [{ lengthM: raw, quantity: 1 }],
+    });
+    data.deliveries[0].products[0].quantity = '3333.33';
+    const submission = { contractData: data, _relations: { deliveries: data.deliveries } };
+    const revised = sealEditedContractMetres(data, previous, submission);
+    assert.equal(usesCentimetrePolicy(revised), true);
+    assert.equal(usesCentimetrePolicy(previous.contractData), false);
+    assert.equal(usesCentimetrePolicy(sealEditedContractMetres(revised, previous, {})), false);
+    source.contract.contractData = revised;
+    source.contract.productGraph!.roundingPolicy = rounding;
+    (source.contract.productGraph!.rows as any)[0].requestedLengthMeters = '3333.3333333333333333';
+    const invoice = source.leaf.sourceSnapshot as any;
+    invoice.longitudinalMetresByRow = accountingMetreWitnesses(revised);
+    invoice.deliveries[0].products[0].quantity = '3333.33';
+    const version = buildApprovedPricingVersion(source, 1, 'signed-edit-centimetres');
+    assert.equal(version.rows[0]?.contractedQuantity, '3333.330');
+    const evidence = (version.sourceEvidence.quantityNormalizations as any[])[0];
+    assert.equal(evidence.sealedQuantity, '3333.33');
+    assert.equal(evidence.compatibility.rawOptimizerQuantity, raw);
+    invoice.deliveries[0].products[0].quantity = '3333.34';
+    assert.throws(() => buildApprovedPricingVersion(source, 1, 'different-delivery'), /persisted Delivery quantity conflicts/);
+  });
+}
 
 test('reads the optimizer meter witness from an immutable legacy canonical graph row', () => {
   assert.equal(canonicalOptimizerDerivedLengthWitness({

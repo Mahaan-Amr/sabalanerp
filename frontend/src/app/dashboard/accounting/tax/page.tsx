@@ -155,7 +155,7 @@ export default function AccountingTaxPage() {
       rowActions={rowActions}
       isLoading={state.status === 'loading'}
       suspendRowActions={actionsBlocked || Boolean(actionLoading)}
-      footer={<ErpPagination currentPage={pagination.page} totalPages={Math.max(Math.ceil(pagination.total / pagination.pageSize), 1)} totalItems={pagination.total} itemsPerPage={pagination.pageSize} onPageChange={(page) => updateQuery({ page })} itemLabel="پرونده" />}
+      footer={<ErpPagination scrollToTop currentPage={pagination.page} totalPages={Math.max(Math.ceil(pagination.total / pagination.pageSize), 1)} totalItems={pagination.total} itemsPerPage={pagination.pageSize} onPageChange={(page) => updateQuery({ page })} itemLabel="پرونده" />}
       emptyState={state.data !== null ? <ErpEmptyState icon={FaBalanceScale} title="پرونده مالیاتی ثبت نشده است" description="با ایجاد پیش‌نویس صورتحساب، پرونده مالیاتی و آمادگی سامانه مودیان ایجاد می‌شود." /> : null}
     >
       <AccountingRegisterFeedback state={state} retry={loadRows} />

@@ -10,48 +10,47 @@ import {candidateGit} from './erp-blue-green-candidate.mjs';
 import {reviewErpFleet} from './erp-fleet-review.mjs';
 
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../..');
-const serving='f0957f6366df809c5e1ef52571d3385f98a383c9';
-const base='878589cc63b03c5e58fa3f6915930824123fb244';
-const green='8c6ce6496992fede2fdf7d58ec88a0a7c777f1c4';
-const installed='7170ca3b62a0d2486d24186e66ead2da5bb05fce';
+const main='1d4b28935b46602b371aebf5052606ee98c5f66b';
+const base='d641446529dbdae284727b0f813492dc1ef17e1b';
+const green='6a17504294512786b017ca017743cd3392e31051';
+const installed='05343ff97d45230aba0289b8cb017f352935a4e3';
 function review() {
   const git=candidateGit(root);
-  const refs={'refs/heads/main':serving,'refs/heads/codex/bg-current-catalog-base':base,
-    'refs/heads/codex/bg-current-catalog-green':green};
+  const refs={'refs/heads/main':main,'refs/heads/ferpheri':main,
+    'refs/heads/codex/bg-day-completion':base,'refs/heads/codex/bg-day-green':green};
   const published=execFileSync('git',['ls-remote','--heads','origin',...Object.keys(refs)],
     {cwd:root,encoding:'utf8',timeout:45000}).trim().split(/\r?\n/);
   assert.deepEqual(published.sort(),Object.entries(refs).map(([k,v])=>v+'\t'+k).sort());
-  for(const [from,to] of [[serving,base],[base,green]]) {
-    git('merge-base','--is-ancestor',from,to);
-    for(const dir of ['backend/prisma','deploy']) {
-      assert.equal(git('rev-parse',from+':'+dir),git('rev-parse',to+':'+dir));
-    }
-    assert.equal(git('ls-tree',to,'--','apps/sabalan-inquiry'),'');
+  git('merge-base','--is-ancestor',main,base);
+  git('merge-base','--is-ancestor',base,green);
+  for(const commit of [base,green]) {
+    assert.equal(git('ls-tree',commit,'--','apps/sabalan-inquiry'),'');
   }
-  assert.equal(git('rev-parse',base+':backend'),git('rev-parse',green+':backend'));
-  const check=(api,candidate)=>reviewErpFleet(root,{api,browser:api,worker:api,candidate,retainedApis:[]});
-  const first=check(serving,base), second=check(base,green);
-  assert.equal(first.route,'protected-maintenance');
-  assert.equal(second.route,'private-qualification-only');
-  assert.equal(second.source.reason,'same-runtime-first-pair');
-  assert.ok([first,second].every(r=>!r.productionAdmission && r.schema.every(s=>s.classification==='unchanged')));
+  for(const dir of ['backend','backend/prisma','deploy']) {
+    assert.equal(git('rev-parse',base+':'+dir),git('rev-parse',green+':'+dir));
+  }
+  const fleet={api:base,browser:base,worker:base,candidate:green,retainedApis:[]};
+  const pair=reviewErpFleet(root,fleet);
+  assert.equal(pair.route,'private-qualification-only');
+  assert.equal(pair.source.reason,'same-runtime-first-pair');
+  assert.ok(!pair.productionAdmission && pair.schema.every(s=>s.classification==='unchanged'));
   const migration=reviewMigrationFleet(root,{api:base,worker:base,candidate:green,retainedApis:[]});
   assert.equal(migration.route,'no-migration');
   assert.equal(migration.onlineMutation,false);
-  assert.equal(migration.after.count,556);
+  assert.equal(migration.after.count,557);
   const ledger=migration.after.sha256;
   const [arm,worker,holds]=process.argv.slice(2);
   assert.equal(process.argv.length,5);
   for(const id of [arm,worker,holds]) assert.match(id,/^[a-f0-9]{64}$/);
-  const live=armed(serving,arm);
+  const live=armed(base,arm);
   assert.equal(live.activeSha256,worker);
   assert.deepEqual(live.release.heldBuyerSms,{count:3,sha256:holds});
   assert.equal(catalog(live,installed),ledger);
-  assert.deepEqual(armed(serving,arm),live);
+  assert.deepEqual(armed(base,arm),live);
   return {format:'sabalan-runtime-source-review/v1',productionAdmission:false,onlineDdl:false,
-    serving,base,green,arm,worker,holds,ledger,migrations:556,inquiry:'absent',
-    baselineRoute:first.route,pairRoute:second.route,backendTree:second.source.backendTree,
-    proposedReturn:second.rollback,liveApiPair:false};
+    serving:base,base,green,arm,worker,holds,ledger,migrations:557,inquiry:'absent',
+    pairRoute:pair.route,backendTree:pair.source.backendTree,
+    proposedReturn:pair.rollback,liveApiPair:false};
 }
 
 try { console.log(JSON.stringify(review())); }

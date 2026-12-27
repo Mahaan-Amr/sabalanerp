@@ -44,6 +44,24 @@ test('print and workbook identify customer, contract, linked receipt and cheque 
   assert.equal(XLSX.utils.sheet_to_json<Record<string, string>>(book.Sheets[book.SheetNames[1]])[0]['مانده پایان دوره'], '۰٫۱');
 });
 
+test('workbook preserves exact rials alongside fractional Persian tomans beyond safe integer precision', () => {
+  const at = movements[1].at;
+  const amountRials = '9007199254740995';
+  const label = 'مجموع دریافت‌ها';
+  const report = customerStatement('مشتری', [movements[1]], range, {
+    at, ledgerClosing: null, measures: [{ key: 'receipts', label, amountRials,
+      rows: [{ id: 'receipt', at, label: 'واریز بانکی', amountRials }] }],
+  });
+  const book = XLSX.read(statementWorkbook(report));
+  for (const sheet of ['شاخص‌ها', 'گردش شاخص‌ها']) {
+    const [row] = XLSX.utils.sheet_to_json<Record<string, string>>(book.Sheets[sheet]);
+    assert.equal(row['ریال'], '9007199254740995');
+    assert.equal(row['تومان'], '۹۰۰٬۷۱۹٬۹۲۵٬۴۷۴٬۰۹۹٫۵');
+  }
+  const [entry] = XLSX.utils.sheet_to_json<Record<string, string>>(book.Sheets['صورتحساب مشتری']);
+  assert.equal(entry['بستانکار'], '۹۰۰٬۷۱۹٬۹۲۵٬۴۷۴٬۰۹۹٫۵');
+});
+
 test('allocation and its reversal leave no statement rows or gross sums', () => {
   const report = customerStatement('مشتری', [
     { ...movements[1], debit:'90', credit:'90' },

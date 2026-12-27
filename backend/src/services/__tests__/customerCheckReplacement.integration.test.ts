@@ -9,7 +9,7 @@ import { customerFinanceFixture, signedCustomerContract } from './customerFinanc
 import { readCustomerWorkspace, recordCustomerAccountOperation, recordCustomerWorkspaceTreasury } from '../accountingCustomerWorkspace';
 
 const url = process.env.ACCOUNTING_LEDGER_TEST_DATABASE_URL;
-test('pre-maturity cash and multiple replacement cheques retire exposure once in stages', { skip: !url, timeout: 300000 }, async () => {
+test('pre-maturity bank transfer and multiple replacement cheques retire exposure once in stages', { skip: !url, timeout: 300000 }, async () => {
   const f = await customerFinanceFixture(url!);
   try {
     const id = await f.customer();
@@ -20,7 +20,7 @@ test('pre-maturity cash and multiple replacement cheques retire exposure once in
       await post({ ...f.common, kind: 'RECEIPT', amountRials, idempotencyKey: randomUUID(), allocations: [], parts: [
         serial ? { ...row, kind: 'CHECK', ledgerAccountId: f.checks.id,
           check: { serialNumber: serial, bankName: 'بانک', dueAt: new Date('2026-12-30') } }
-          : { ...row, kind: 'CASH', ledgerAccountId: f.bank.id },
+          : { ...row, kind: 'BANK', ledgerAccountId: f.bank.id },
       ] });
       return (await read()).receipts.find(r => r.amountRials === amountRials)!;
     };
@@ -33,14 +33,16 @@ test('pre-maturity cash and multiple replacement cheques retire exposure once in
     const exported = await exportCustomerStatementPrisma(f.db, { profileId: dated.profile!.id,
       asOf: new Date('2026-10-10'), actorId: f.actor.id, format: 'xlsx' });
     const details = XLSX.read(exported.bytes).Sheets['گردش شاخص‌ها'];
-    const rows = XLSX.utils.sheet_to_json<string[]>(details, { header: 1 });
-    assert.ok(rows.some(row => row[0] === uncollected.label && row[3] === '5000' && row[11] === original.checkInstrumentId));
+    const rows = XLSX.utils.sheet_to_json<Record<string, string>>(details);
+    const cheque = rows.find(row => row['شاخص'] === uncollected.label && row['چک'] === original.checkInstrumentId);
+    assert.equal(cheque?.['ریال'], '5000');
+    assert.equal(cheque?.['تومان'], '۵۰۰');
     const debt = (await read()).openItems[0];
     await post({ ...f.common, kind: 'ALLOCATION', receiptId: original.id, amountRials: 0n,
       idempotencyKey: randomUUID(), allocations: [{ openItemId: debt.id, amountRials: 5000n }] });
-    const cash = await receive(1234n);
+    const transfer = await receive(1234n);
     const first = { ...f.common, kind: 'CHECK_REPLACE' as const, receiptId: original.id, amountRials: 1234n, expectedSequence: 1,
-      disposition: 'HELD' as const, idempotencyKey: randomUUID(), allocations: [], replacements: [{ receiptId: cash.id, amountRials: 1234n }] };
+      disposition: 'HELD' as const, idempotencyKey: randomUUID(), allocations: [], replacements: [{ receiptId: transfer.id, amountRials: 1234n }] };
     await assert.rejects(post({ ...first, actor: { ...f.actor, profile: 'VIEWER' } }), { code: 'ACCOUNTING_WRITE_FORBIDDEN' });
     const saved = await post(first);
     assert.deepEqual(await post(first), saved);

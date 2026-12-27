@@ -30,7 +30,7 @@ function parseOpening(md) {
 }
 function review(original,paid,remaining) {
   const delta = new D(original).sub(paid)
-  return { over:D.max(0,delta.neg()).toFixed(), mismatch:!D.max(0,delta).eq(remaining) }
+  return { over:D.max(0,delta.neg()).toFixed(), mismatch:new D(paid).lt(0) || new D(remaining).lt(0) || !delta.eq(remaining) }
 }
 module.exports = { parseOpening, review }
 

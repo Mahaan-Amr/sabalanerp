@@ -8,8 +8,9 @@ function inconsistent(): never {
 
 // Round the cumulative target once. Out-of-order cancellation can leave one
 // rial already accounted for, so never issue a negative deduction.
-export function returnDiscountShare(basis: bigint, discount: bigint, gross: bigint, redelivery: bigint,
-  returned: bigint, applied: bigint) {
+export function returnDiscountShare({ basis, discount, gross, redelivery, returned, applied }: {
+  basis: bigint; discount: bigint; gross: bigint; redelivery: bigint; returned: bigint; applied: bigint;
+}) {
   if (basis <= 0n || discount < 0n || discount > basis || redelivery < 0n || redelivery > gross ||
       returned < 0n || applied < 0n || applied > discount) return inconsistent();
   const final = gross - redelivery;
@@ -27,25 +28,27 @@ export function priceDiscountedReturn(basis: bigint, discounts: { id: string; am
   if (gross === redelivery) return;
   const prior = history.filter(entry => entry.caseId !== caseId);
   const voucherIds = discounts.map(row => row.id);
-  if (prior.some(entry => entry.voucherIds.some(id => !voucherIds.includes(id)))) return inconsistent();
+  if (prior.some(entry => entry.voucherIds.length !== voucherIds.length || entry.voucherIds.some(id => !voucherIds.includes(id)))) return inconsistent();
   if (!discounts.length) return;
   const discount = discounts.reduce((sum, row) => sum + row.amount, 0n);
-  const share = returnDiscountShare(basis, discount, gross, redelivery,
-    prior.reduce((sum, row) => sum + BigInt(row.finalRials), 0n),
-    prior.reduce((sum, row) => sum + BigInt(row.shareRials), 0n));
+  const share = returnDiscountShare({
+    basis, discount, gross, redelivery,
+    returned: prior.reduce((sum, row) => sum + BigInt(row.finalRials), 0n),
+    applied: prior.reduce((sum, row) => sum + BigInt(row.shareRials), 0n),
+  });
   return { caseId, voucherIds, basisRials: String(basis), discountRials: String(discount),
     finalRials: String(gross - redelivery), shareRials: String(share) };
 }
 
 type Tx = Prisma.TransactionClient;
-export const discountReturnBlock = 'ابتدا مرجوعی قطعی وابسته به تخفیف تسویه را اصلاح یا لغو کنید.';
+export const discountReturnBlock = 'برای تغییر تخفیف تسویه، ابتدا مرجوعی قطعی این فاکتور را اصلاح یا لغو کنید.';
 
-export async function activeReturnDiscounts(tx: Tx, invoiceIds: string[], asOf?: Date) {
+export async function activeFinalReturns(tx: Tx, invoiceIds: string[], asOf?: Date) {
   if (!invoiceIds.length) return [];
   const notes = await tx.accountingCommercialCustomerInvoice.findMany({
     where: { referenceInvoiceId: { in: invoiceIds }, status: 'CREDIT_NOTE',
       controlEvidenceType: { in: ['PROJECT_RETURN','EXCESS_RETURN_FINALIZED','GUARD_RETURN_VERIFIED'] } },
-    select: { id: true, ledgerVoucherId: true },
+    select: { id: true, ledgerVoucherId: true, referenceInvoiceId: true },
   });
   if (!notes.length) return [];
   const reversals = await tx.projectReturnCreditReversal.findMany({
@@ -66,10 +69,16 @@ export async function activeReturnDiscounts(tx: Tx, invoiceIds: string[], asOf?:
     const voucher = vouchers.find(v => v.id === row.ledgerVoucherId);
     if (!voucher && asOf) return [];
     if (!voucher || voucher.sourceHash !== hashAccountingEvidence(voucher.sourcePayload)) return inconsistent();
-    const payload = voucher.sourcePayload as { returnDiscount?: ReturnDiscount; group?: { returnDiscount?: ReturnDiscount }; stoneReturn?: { returnDiscount?: ReturnDiscount } };
+    const payload = voucher.sourcePayload as { returnDiscount?: ReturnDiscount; group?: { returnDiscount?: ReturnDiscount; rows?: { amountRials: string; redeliveryRials: string }[] }; stoneReturn?: { returnDiscount?: ReturnDiscount } };
     const application = payload.group?.returnDiscount ?? payload.stoneReturn?.returnDiscount ?? payload.returnDiscount;
-    return application ? [application] : [];
+    const rows = payload.group?.rows;
+    if (!application && rows?.length && rows.every(line => line.amountRials === line.redeliveryRials)) return [];
+    return [{ invoiceId: row.referenceInvoiceId!, application }];
   });
+}
+
+export async function activeReturnDiscounts(tx: Tx, invoiceIds: string[], asOf?: Date) {
+  return (await activeFinalReturns(tx,invoiceIds,asOf)).flatMap(row => row.application ?? []);
 }
 
 export async function invoiceReturnDiscount(tx: Tx, invoiceId: string, gross: bigint, redelivery: bigint,

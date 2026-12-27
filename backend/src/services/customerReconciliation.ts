@@ -237,20 +237,31 @@ function matchCommercialDebts(customerId: string, invoices: Map<string, Financia
     counts.set(key, (counts.get(key) ?? 0) + 1);
   }
   const posted = new Map(recognition.map(row => [row.itemId, row]));
-  const commercial = sources.map(({ debt, invoice }) => {
+  // Resolve both identifiers before assigning any posted amount to a claimant.
+  const claims = new Map<string, number>();
+  const matches = sources.map(({ debt, invoice }) => {
+    const number = invoice?.systemInvoiceNumber?.trim();
+    const candidates = invoice ? items.filter(item => item.financialRecordId === invoice.id
+      || (item.invoiceId && number && item.invoiceNumber?.trim() === number && item.contractId === invoice.contractId)) : [];
+    for (const item of candidates) claims.set(item.id, (claims.get(item.id) ?? 0) + 1);
+    return { debt, invoice, candidates };
+  });
+  const commercial = matches.map(({ debt, invoice, candidates }) => {
     const originalRials = debt ? exactRials(debt.originalAmount, debt.currency) : null;
     const remainingRials = debt ? exactRials(debt.remainingAmount, debt.currency) : null;
     const paidRials = debt ? exactRials(debt.paidAmount, debt.currency) : null;
     const invoiceRials = invoice ? exactRials(invoice.amount, invoice.currency) : null;
     const sepidarRials = invoice?.sepidarAmount != null ? exactRials(invoice.sepidarAmount, invoice.currency) : null;
     const overpaidRials = paidRials != null && originalRials != null && paidRials > originalRials ? paidRials - originalRials : 0n;
-    const candidates = invoice ? items.filter(item => item.financialRecordId === invoice.id
-      || (item.invoiceId && item.invoiceNumber === invoice.systemInvoiceNumber && item.contractId === invoice.contractId)) : [];
-    const ambiguous = candidates.length > 1 || (invoice && (counts.get(identity(invoice)) ?? 0) > 1);
-    // Keep an ambiguous posting visible once on its own, never once per claimant.
-    if (ambiguous) for (const item of candidates) posted.get(item.id)!.status = 'CONFLICT';
-    const linked = !ambiguous && candidates.length === 1 ? posted.get(candidates[0].id) : undefined;
-    const verified = linked && linked.status !== 'CONFLICT' && linked.ledgerRials != null;
+    const ambiguous = candidates.length > 1 || candidates.some(item => claims.get(item.id)! > 1)
+      || (invoice && (counts.get(identity(invoice)) ?? 0) > 1);
+    const mismatch = invoice && (invoice.status === 'VOIDED' || (debt && invoice.contractId !== debt.contractId)
+      || candidates.some(item => (item.financialRecordId && item.financialRecordId !== invoice.id)
+        || (item.invoiceId && item.invoiceNumber?.trim() && invoice.systemInvoiceNumber?.trim()
+          && item.invoiceNumber.trim() !== invoice.systemInvoiceNumber.trim())));
+    // Keep a disputed posting visible once on its own.
+    if (ambiguous || mismatch) for (const item of candidates) posted.get(item.id)!.status = 'CONFLICT';
+    const linked = !ambiguous && !mismatch && candidates.length === 1 ? posted.get(candidates[0].id) : undefined;
     const opening = candidates[0]?.sourceKind === 'OPENING';
     const flags: string[] = [];
     if (!debt) flags.push('MISSING_RECEIVABLE');
@@ -266,14 +277,14 @@ function matchCommercialDebts(customerId: string, invoices: Map<string, Financia
     if (invoiceRials != null && originalRials != null && invoiceRials !== originalRials) flags.push('INVOICE_MISMATCH');
     if (originalRials != null && remainingRials != null && paidRials != null && (paidRials < 0n || remainingRials < 0n
       || paidRials + remainingRials !== originalRials)) flags.push('BALANCE_MISMATCH');
-    if (invoice && (invoice.status === 'VOIDED' || (debt && invoice.contractId !== debt.contractId)
-      || candidates.some(item => item.financialRecordId && item.financialRecordId !== invoice.id))) flags.push('SOURCE_MISMATCH');
+    if (mismatch) flags.push('SOURCE_MISMATCH');
     if (ambiguous) flags.push('AMBIGUOUS');
     if (linked && (linked.status === 'CONFLICT' || (debt && (linked.originalRials !== (opening ? remainingRials : originalRials)
       || (!opening && linked.remainingRials !== remainingRials))))) flags.push('LEDGER_MISMATCH');
     const status: Recognition['status'] = flags.length > incomplete ? 'CONFLICT'
       : linked && debt && !flags.includes('MISSING_INVOICE') ? 'EXACT' : 'UNPROVEN';
     if (linked) linked.status = status;
+    const verified = linked && status !== 'CONFLICT' && linked.ledgerRials != null;
     const row = { status, itemId: debt?.id ?? invoice!.id, voucherId: linked?.voucherId ?? null,
       invoiceNumber: invoice?.systemInvoiceNumber ?? null, originalRials, remainingRials, ledgerRials: verified ? linked.ledgerRials : null };
     if (debt) recognition.push(row);

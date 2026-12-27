@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { ErpButton, ErpCheckbox, ErpDisclosure, ErpField, ErpInlineState, ErpInput, ErpSection, ErpTextarea } from '@/components/erp';
 import api, { accountingAPI } from '@/lib/api';
 import { toPersianDigits as fa } from '@/lib/numberFormat';
@@ -168,15 +168,16 @@ function DiscountForm({posting,remaining,refresh,reverse}:{posting:Posting;remai
 
 function Discounts({posting,remaining,manage,refresh}:{posting:Posting;remaining:bigint;manage:boolean;refresh:()=>Promise<unknown>}) {
   const rows=posting.discounts ?? [];
+  const returnBlock=posting.returnBlock ?? rows.find(row=>row.returnBlock)?.returnBlock;
   const total=rows.reduce((sum,d)=>sum+(d.reverseId?-BigInt(d.amountRials):BigInt(d.amountRials)),ZERO);
   return <div className="space-y-2">
     <p>مانده فاکتور {accountMoney(String(remaining))} · خالص تخفیف تسویه {accountMoney(String(total))}</p>
-    {manage && remaining>ZERO && <DiscountForm posting={posting} remaining={remaining} refresh={refresh}/>}
+    {manage && returnBlock && <ErpInlineState kind="stale" title={returnBlock}/>}
+    {manage && !returnBlock && remaining>ZERO && <DiscountForm posting={posting} remaining={remaining} refresh={refresh}/>}
     {rows.map(d=><div key={d.id} className="space-y-2 text-sm">
       <strong>{d.reverseId?'برگشت تخفیف تسویه':'تخفیف تسویه'} · {accountMoney(d.amountRials)}</strong>
       <p className="sds-text-secondary">{dateFa(d.postedAt)} · {d.reason}</p>
-      {manage && d.returnBlock && <ErpInlineState kind="stale" title={d.returnBlock}/>}
-      {manage && !d.returnBlock && !d.reverseId && !rows.some(r=>r.reverseId===d.id) &&
+      {manage && !returnBlock && !d.reverseId && !rows.some(r=>r.reverseId===d.id) &&
         <DiscountForm posting={posting} remaining={remaining} reverse={d} refresh={refresh}/>}
     </div>)}
   </div>;

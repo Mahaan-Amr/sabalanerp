@@ -362,7 +362,7 @@ type Statement = {
 function statementBalance(value:string) {
   const sign = BigInt(value);
   return <ErpBadge tone={sign > BigInt(0) ? 'danger' : sign < BigInt(0) ? 'success' : 'neutral'}>
-    {accountMoney(value.replace(/^-/, ''))} · {accountBalanceLabel(value)}
+    {accountMoney(value.replace(/^-/, ''))} · {sign===BigInt(0)?'تسویه':accountBalanceLabel(value)}
   </ErpBadge>;
 }
 

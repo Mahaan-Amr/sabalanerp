@@ -95,3 +95,11 @@ Use the same allocation screen for partial or complete settlement of prior finan
 Enter, display and confirm operational amounts in tomans with Persian digits and dates in the Jalali calendar. Keep API and ledger values in exact whole rials. A draft restored after an uncertain command must round-trip ۱۲۳٫۴ tomans as 1234 rials exactly once.
 
 With one receipt of 500 tomans, designate 200, apply 150 to an invoice and 100 to a prior obligation of 300 in one command. Replay must leave 50 free and 200 outstanding on the obligation. Reserve 80 of the designation and verify independent totals of 500 and 80. Consumption or release returns reservations to zero with receipts still at 500.
+
+## Customer statement amendment (#567)
+
+Recognize a verified departure at its commercial total once. Missing tax configuration leaves fiscal evidence pending without inventing a rate or exemption. Preserve the document identity for reconciliation. Prior departures require explicit individual or batch posting with independent outcomes. Consume only matching contract reservations.
+
+The statement includes balance movements only. Keep neutral allocations and releases in history. Corrections post the difference against the current voucher and preserve the original. Active dependent credit notes prevent repricing. A physical return requires a confirmed financial document to change the balance. Show confirmed credits and reversals against the original sale and keep cash refunds separate.
+
+See the [accountant walkthrough](../operations/customer-statement-fa.md).

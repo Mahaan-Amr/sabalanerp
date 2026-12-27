@@ -47,7 +47,7 @@ export function customerStatement(name: string, movements: Movement[], range: { 
 
 type Report = ReturnType<typeof customerStatement>;
 const date = (value: string) => new Date(value).toLocaleDateString('fa-IR', { timeZone: 'UTC' });
-const side = (amount: string) => BigInt(amount) > 0n ? 'بدهکار' : BigInt(amount) < 0n ? 'بستانکار' : 'تراز';
+const side = (amount: string) => BigInt(amount) > 0n ? 'بدهکار' : BigInt(amount) < 0n ? 'بستانکار' : 'تسویه';
 const money = (text: string) => {
   const value = BigInt(text);
   const absolute = value < 0n ? -value : value;

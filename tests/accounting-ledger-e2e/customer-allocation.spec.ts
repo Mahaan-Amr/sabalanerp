@@ -774,3 +774,27 @@ test('statement shows pending departures and posts only the selected trip once',
   expect(commands).toHaveLength(1);
   expect(commands[0].invoiceId).toBe('doc2');
 });
+
+test('statement shows pending balance, linked return and directs settlement to the invoice', async ({page})=>{
+  const sale={...debts[0],sourceKind:'SALE',invoiceId:'posting'};
+  const {workspace}=await openWorkspace(page,data=>({...data, dispatchTrips:[{
+    number:'2',exitId:'exit',invoiceId:'doc',at:'2026-12-22T10:00:00Z',loadingId:'load',loadingNumber:'L-1',
+    waybill:'B-1',contracts:['100904'],amount:'100800000',currency:'تومان',drivers:[],lines:[],
+    postings:[{id:'posting',contractId:'c1',expectedVoucherId:'voucher',grossRials:'1008000000'}],
+  }],openItems:[sale], activityItems:[sale,{...credit,id:'return1',sourceKind:'PROJECT_RETURN',invoiceId:'credit',originalRials:'5000'}],
+    capabilities:{...data.capabilities,canReviewDispatch:true}}));
+  await page.route('**/customer-profiles/*/statement**',route=>route.fulfill({json:{success:true,data:{
+    opening:'-1008005000',closing:'-5000',debit:'1008000000',credit:'0',rows:[{
+      id:'d1',at:'2026-12-22',label:'فروش',invoiceId:'posting',debit:'1008000000',credit:'0',balance:'-5000',
+      kind:'SALE',dispatchNumber:'2',unpaidRials:'700000000',relatedItemIds:['return1'],
+    }]}}}));
+  await page.getByRole('button',{name:'ریزگردش',exact:true}).click();
+  await expect(page.getByRole('region',{name:'جدول ریزگردش'})).toContainText('۵۰۰ تومان · بستانکار');
+  await page.getByRole('button',{name:/بار و تسویه فاکتور/}).click();
+  await expect(page.getByRole('button',{name:/برگشت فروش ۵۰۰ تومان/})).toBeVisible();
+  await page.getByRole('button',{name:/اصلاح مبلغ فروش/}).click();
+  await expect(page.getByRole('button',{name:'ثبت سند اختلاف'})).toBeDisabled();
+  await page.getByRole('button',{name:'تسویه از اعتبار موجود'}).click();
+  await workspace.getByRole('checkbox',{name:/^نقدی/}).check();
+  await expect(workspace.getByRole('checkbox',{name:'انتخاب فاکتور ۹۸۷',exact:true})).toBeChecked();
+});

@@ -84,11 +84,11 @@ export type CustomerAccount = {
   receiptHistory?: Array<{ id: string; amountRials: string; effectiveAmountRials: string; occurredAt: string; postedVoucherId: string; resolutionOccurredAt: string;
     adjustments: Array<{ id: string; reason: string; reference: string; deltaRials: string; occurredAt: string; ledgerVoucherId: string }> }>;
 };
-export type AccountItem = { invoiceId?: string | null; correctionInvoiceId?: string | null; checkInstrumentId?: string | null; refundableRials?: string; freeRials?: string; id: string; kind: string; sourceKind: string; description: string | null; invoiceNumber: string;
+export type AccountItem = { transferReversed?: boolean; occurredAt?: string; invoiceId?: string | null; correctionInvoiceId?: string | null; checkInstrumentId?: string | null; refundableRials?: string; freeRials?: string; id: string; kind: string; sourceKind: string; description: string | null; invoiceNumber: string;
   contractId: string | null; financialRecordId?: string | null; originalRials: string; remainingRials: string; dueAt: string; postedAt: string; ledgerVoucherId: string; agingDays: number };
-export type AccountOperationKind = 'RECEIPT' | 'ALLOCATION' | 'ALLOCATE_CHEQUE' | 'REVERSE_ALLOCATION' | 'OPENING' | 'DEBIT' | 'CREDIT' | 'SET_BALANCE' | 'TRANSFER' | 'REFUND' | 'REVERSE_REFUND' | 'CORRECT_RECEIPT' | 'CANCEL_RECEIPT' | 'CHECK_DEPOSIT' | 'CHECK_SETTLE' | 'CHECK_REPLACE' | 'ATTRIBUTION' | 'RESOLVE_RECEIPT' | 'CHECK_ENDORSE' | 'CHECK_RECIPIENT_RETURN';
+export type AccountOperationKind = 'RECEIPT' | 'ALLOCATION' | 'ALLOCATE_CHEQUE' | 'REVERSE_ALLOCATION' | 'OPENING' | 'DEBIT' | 'CREDIT' | 'SET_BALANCE' | 'TRANSFER' | 'REVERSE_TRANSFER' | 'REFUND' | 'REVERSE_REFUND' | 'CORRECT_RECEIPT' | 'CANCEL_RECEIPT' | 'CHECK_DEPOSIT' | 'CHECK_SETTLE' | 'CHECK_REPLACE' | 'ATTRIBUTION' | 'RESOLVE_RECEIPT' | 'CHECK_ENDORSE' | 'CHECK_RECIPIENT_RETURN';
 export const accountOperationLabels: Record<AccountOperationKind, string> = { RECEIPT: 'ثبت دریافت', ALLOCATION: 'تخصیص اعتبار', ALLOCATE_CHEQUE: 'تخصیص دریافت چکی', REVERSE_ALLOCATION: 'برگشت تخصیص',
-  TRANSFER: 'انتقال اعتبار به مشتری دیگر', OPENING: 'مانده افتتاحیه', DEBIT: 'ثبت بدهکاری', CREDIT: 'ثبت بستانکاری', SET_BALANCE: 'تنظیم مانده', REFUND: 'استرداد وجه', REVERSE_REFUND: 'برگشت استرداد',
+  REVERSE_TRANSFER: 'برگشت انتقال اعتبار', TRANSFER: 'انتقال اعتبار به مشتری دیگر', OPENING: 'مانده افتتاحیه', DEBIT: 'ثبت بدهکاری', CREDIT: 'ثبت بستانکاری', SET_BALANCE: 'تنظیم مانده', REFUND: 'استرداد وجه', REVERSE_REFUND: 'برگشت استرداد',
   CORRECT_RECEIPT: 'اصلاح دریافت', CANCEL_RECEIPT: 'لغو دریافت', CHECK_DEPOSIT: 'واگذاری چک به بانک', CHECK_REPLACE: 'جایگزینی چک با وجه و چک', CHECK_SETTLE: 'وصول / عدم پرداخت چک', ATTRIBUTION: 'تطبیق انتساب افتتاحیه',
   RESOLVE_RECEIPT: 'تطبیق ابزار یا اصلاح بانک دریافت', CHECK_ENDORSE: 'خرج‌کردن چک مشتری', CHECK_RECIPIENT_RETURN: 'بازگشت چک از گیرنده' };
 export const accountStatusLabels: Record<string, string> = {

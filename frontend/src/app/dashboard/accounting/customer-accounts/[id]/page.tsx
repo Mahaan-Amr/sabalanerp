@@ -195,7 +195,7 @@ export default function CustomerAccountDetailPage() {
     return { label: accountOperationLabels[kind], onClick: () => openOperation(kind), disabled: !!reason, title: reason };
   };
   const operations: ErpAction[] = data ? [
-    ...(data.sourceKind!=='PARTNER' && data.capabilities.canRefund && data.capabilities.canReverseSettlement ? [operationAction('TRANSFER')] : []),
+    ...(data.sourceKind!=='PARTNER' && data.capabilities.canRefund && data.capabilities.canReverseSettlement ? [operationAction('TRANSFER'), ...(data.activityItems.some(row => row.sourceKind === 'TRANSFER_OUT' && !row.transferReversed) ? [operationAction('REVERSE_TRANSFER')] : [])] : []),
     ...(data.capabilities.canRefund ? [{ label: accountOperationLabels.REFUND, onClick: () => openOperation('REFUND') }, operationAction('REVERSE_REFUND')] : []),
     ...(data.capabilities.canManageTreasury ? (['ALLOCATION', 'CORRECT_RECEIPT', ...(data.capabilities.canReverseSettlement ? ['CANCEL_RECEIPT'] : []), 'RESOLVE_RECEIPT', 'CHECK_DEPOSIT', 'CHECK_REPLACE', 'CHECK_SETTLE', 'CHECK_ENDORSE', 'CHECK_RECIPIENT_RETURN'] as AccountOperationKind[]).map(operationAction) : []),
     ...(data.capabilities.canManageAccount ? (['DEBIT', 'CREDIT', ...(data.sourceKind==='PARTNER'?[]:['OPENING']), 'SET_BALANCE', ...(data.openingReview ? ['ATTRIBUTION' as const] : [])] as AccountOperationKind[]).map(operationAction) : []),

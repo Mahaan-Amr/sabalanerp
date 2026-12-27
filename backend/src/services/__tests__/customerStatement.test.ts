@@ -85,3 +85,15 @@ test('sales, posted credits and their corrections retain the original dispatch l
     ['SALE','sale','88'],['RETURN','sale','88'],['CORRECTION','sale','88'],['CORRECTION','sale','88'],
   ]);
 });
+
+test('statement counts only financial effects including separate discounts, cheques and returns', () => {
+  const events = [
+    ['قرارداد',0,0],['فروش خالص',1000,0],['دریافت وجه',0,200],['دریافت چک',0,300],
+    ['تخصیص',200,200],['تخفیف مستقل',0,50],['برگشت فروش',0,100],['عدم پرداخت چک',300,0],
+  ] as const;
+  const report=customerStatement('مشتری',events.map(([label,d,c],index)=>({
+    ...movements[1],id:String(index),label,debit:String(d),credit:String(c),
+  })),range);
+  assert.deepEqual(report.rows.map(row=>row.balance),['1000','800','500','450','350','650']);
+  assert.deepEqual([report.debit,report.credit,report.closing],['1300','650','650']);
+});

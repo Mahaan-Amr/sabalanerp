@@ -5,7 +5,7 @@ import { useParams, useSearchParams } from 'next/navigation';
 import { FaClock, FaChevronLeft, FaFileContract, FaFileInvoiceDollar, FaWallet, FaEye, FaFileExcel, FaFilePdf, FaMoneyBillWave, FaSync } from 'react-icons/fa';
 import { customerAccountHistory } from '@/features/accounting/customerAccountHistory';
 import { customerOverview, rialText, type OverviewCard } from '@/features/accounting/customerOverview';
-import { PendingDepartures, SaleActions } from '@/features/accounting/CustomerStatementTrips';
+import { PendingDepartures, SaleActions, SaleDocuments } from '@/features/accounting/CustomerStatementTrips';
 import type { InvoiceRelease } from '@/features/accounting/customerAssigned';
 import { ErpSelect, ErpPressable, ErpBadge, ErpButton, ErpCard, ErpDisclosure, ErpEmptyState, ErpField, ErpInlineState, ErpInput, ErpPersianDateField, ErpSection, ErpSegmentedControl, ErpSheet, ErpSummaryGrid, ErpPage, type ErpAction } from '@/components/erp';
 import { accountingAPI } from '@/lib/api';
@@ -198,11 +198,11 @@ export default function CustomerAccountDetailPage() {
     {/* Refresh keeps mounted drafts and their unresolved command identities. */}
     {data && <>
       <div className="flex flex-wrap gap-2">
-        {data.capabilities.canManageTreasury && <><ErpButton label="ثبت دریافت" icon={FaMoneyBillWave} tone="success" variant="solid" onClick={() => openOperation('RECEIPT')} /><ErpButton label="تخصیص به بدهی" onClick={() => openOperation('ALLOCATION')} /></>}
-        {(operations.length > 0 || data.capabilities.canExport) && <ErpButton label="سایر عملیات" tone="neutral" onClick={() => setOperationsOpen(true)} />}
+        {tab !== 'statement' && data.capabilities.canManageTreasury && <><ErpButton label="ثبت دریافت" icon={FaMoneyBillWave} tone="success" variant="solid" onClick={() => openOperation('RECEIPT')} /><ErpButton label="تخصیص به بدهی" onClick={() => openOperation('ALLOCATION')} /></>}
+        {tab !== 'statement' && (operations.length > 0 || data.capabilities.canExport) && <ErpButton label="سایر عملیات" tone="neutral" onClick={() => setOperationsOpen(true)} />}
         <ErpButton label="به‌روزرسانی" icon={FaSync} tone="neutral" onClick={() => void load()} />
       </div>
-      {reminder && tab !== 'collections' && <ErpInlineState kind="stale" title={reminder}
+      {reminder && tab !== 'statement' && tab !== 'collections' && <ErpInlineState kind="stale" title={reminder}
         action={{ label: 'پیگیری وصول', onClick: () => setTab('collections') }} />}
       <ErpSegmentedControl appearance="toolbar" mobileDensity="compact" value={tab} onChange={next => { if (detailKey) setItemFilter("all"); setDetailKey(undefined); setTab(next); }} options={[
         {value:'overview',label:'خلاصه'}, {value:'allocation',label:'تخصیص'}, {value:'items',label:'بدهی و اعتبار'}, {value:'receipts',label:'دریافت‌ها و چک‌ها'},
@@ -279,6 +279,14 @@ export default function CustomerAccountDetailPage() {
           <CustomerPostedItems account={data} items={data.activityItems.filter(item => item.contractId === row.id)} title={`اقلام قطعی قرارداد ${row.contractNumber}`} onEvidence={id => void openEvidence(id)} evidenceLoading={evidenceLoading} />
         </ErpCard>} /></div></ErpSection>}
       {tab === 'records' && <>
+        <PendingDepartures key={accountId} account={data} refresh={refreshAllocation}/>
+        {data.dispatchTrips?.some(trip=>trip.postings.length>0) && <ErpSection title="عملیات فاکتورهای خروج">
+          <AccountCards items={data.dispatchTrips.flatMap(trip=>trip.postings)} empty="فاکتور خروج ثبت نشده است"
+            render={posting=><SaleActions key={posting.id} account={data} invoiceId={posting.id} refresh={refreshAllocation}
+              receive={targets=>setOperation({kind:'RECEIPT',targets})}
+              allocate={targets=>{setAllocationSource(current=>({keys:[],exclusive:true,targets,revision:(current?.revision??0)+1}));setTab('allocation');}}
+              release={(allocationId,invoiceRelease)=>setOperation({kind:'REVERSE_ALLOCATION',allocationId,invoiceRelease})}/>} />
+        </ErpSection>}
         <ErpSection title="رکوردهای مالی قراردادها" description="مبلغ و وضعیت اصلی صورتحساب حفظ می‌شود؛ اقلام دفتر مالی و تخصیص‌های مرتبط زیر همان رکورد نمایش داده می‌شوند."><AccountCards items={data.financialRecords} empty="رکورد مالی ثبت نشده است" render={row => <ErpCard key={row.id} className="p-4"><div className="flex flex-wrap justify-between gap-3"><strong>{accountStatusLabels[row.kind] || 'رکورد مالی'} {row.systemInvoiceNumber}</strong><StatusBadge status={row.status} label={accountStatusLabels[row.status] || row.status} /></div><ErpSummaryGrid columns={3} items={[{ label: 'مبلغ', value: accountMoney(row.amount, row.currency) }, { label: 'قرارداد', value: contractName(row.contractId) }, { label: 'ثبت', value: dateFa(row.createdAt) }]} /><div className="mt-3 flex gap-2">{contractLink(row.contractId).map(action => <ErpButton key={action.label} {...action} tone="neutral" />)}</div><CustomerPostedItems account={data} items={data.activityItems.filter(item => recordForPostedItem(data, item)?.id === row.id)} title={`اقلام قطعی فاکتور ${row.systemInvoiceNumber || row.id}`} onEvidence={id => void openEvidence(id)} evidenceLoading={evidenceLoading} /></ErpCard>} /></ErpSection>
         <CustomerPostedItems account={data} items={data.activityItems.filter(item => !recordForPostedItem(data, item))} title="اقلام قطعی بدون انتساب دقیق به فاکتور" onEvidence={id => void openEvidence(id)} evidenceLoading={evidenceLoading} />
         <ErpSection title="سوابق دریافتنی عملیاتی" description="این سوابق با اقلام قطعی دفتر مالی بالا جمع نمی‌شوند."><AccountCards items={data.receivables} empty="رکورد عملیاتی جداگانه‌ای ثبت نشده است" render={row => <ErpCard key={row.id} className="p-4"><div className="flex flex-wrap justify-between gap-3"><strong>{contractName(row.contractId)}</strong><StatusBadge status={row.status} label={accountStatusLabels[row.status] || row.status} /></div><ErpSummaryGrid columns={3} items={[{ label: 'مانده', value: accountMoney(row.remainingAmount, row.currency) }, { label: 'دریافت‌شده', value: accountMoney(row.paidAmount, row.currency) }, { label: 'سررسید', value: dateFa(row.dueDate) }]} /><div className="mt-3"><ErpButton label="رسیدگی دریافتنی" href={`/dashboard/accounting/receivables?recordId=${row.id}`} tone="neutral" /></div></ErpCard>} /></ErpSection>
@@ -305,13 +313,10 @@ export default function CustomerAccountDetailPage() {
             ? [{ label: 'اصل چک', value: 'نزد تأمین‌کننده تا ثبت بازگشت از گیرنده' }] : []), { label: 'سررسید', value: dateFa(row.dueAt) }, { label: 'جهت', value: ['INBOUND', 'RECEIVABLE'].includes(row.direction) ? 'دریافتی' : 'پرداختی' }]} />{data.sourceKind !== 'PARTNER' && <ErpButton label="پیگیری در خزانه" href={`/dashboard/accounting/treasury?checkId=${row.id}`} tone="neutral" />}</ErpCard>} /></ErpSection>
         <ErpSection title="دریافت‌ها و چک‌های قرارداد"><AccountCards items={data.payments} empty="دریافت یا چکی در قراردادها ثبت نشده است" render={row => <ErpCard key={row.id} className="p-4"><div className="flex flex-wrap justify-between gap-3"><strong>{accountStatusLabels[row.method] || 'دریافت'} {row.checkNumber}</strong><StatusBadge status={row.checkStatus || row.status} label={accountStatusLabels[row.checkStatus || row.status] || row.checkStatus || row.status} /></div><ErpSummaryGrid columns={3} items={[{ label: 'مبلغ', value: accountMoney(row.amount, row.currency) }, { label: 'قرارداد', value: contractName(row.contractId) }, { label: row.method === 'CHECK' ? 'سررسید چک' : 'تاریخ دریافت', value: dateFa(row.checkDueDate || row.occurredAt) }]} /><div className="mt-3"><ErpButton label="پیگیری دریافت / چک" href={`/dashboard/accounting/payments?recordId=${row.id}`} tone="neutral" /></div></ErpCard>} /></ErpSection>
       </>}
-      {tab === 'statement' && <PendingDepartures key={accountId} account={data} refresh={refreshAllocation}/>}
       {tab === 'statement' && (data.profile
         ? <StatementPanel key={data.profile.id+':'+statementVersion}
-            renderSale={row=>row.invoiceId && <SaleActions account={data} invoiceId={row.invoiceId} relatedItemIds={row.relatedItemIds} open={setItemId} refresh={refreshAllocation}
-              receive={targets=>setOperation({kind:'RECEIPT',targets})}
-              allocate={targets=>{setAllocationSource(current=>({keys:[],exclusive:true,targets,revision:(current?.revision??0)+1}));setTab('allocation');}}
-              release={(allocationId,invoiceRelease)=>setOperation({kind:'REVERSE_ALLOCATION',allocationId,invoiceRelease})}/>} profileId={data.profile.id} canExport={data.capabilities.canExport}
+            renderSale={row=>row.invoiceId && <SaleDocuments account={data} invoiceId={row.invoiceId} relatedItemIds={row.relatedItemIds} open={openEvidence}/>}
+            profileId={data.profile.id} canExport={data.capabilities.canExport}
             exporting={exporting} download={download} evidenceLoading={evidenceLoading} openEvidence={openEvidence} />
         : <ErpEmptyState title="گردش مالی قطعی وجود ندارد" />)}
     </>}
@@ -463,7 +468,6 @@ function StatementPanel({ renderSale, profileId, canExport, exporting, download,
                     <div className="flex flex-wrap gap-2">
                       {row.voucherId && <ErpButton label="مشاهده سند و مستندات" onClick={() => openEvidence(row.voucherId!)} disabled={evidenceLoading} tone="neutral" />}
                       {row.receiptVoucherId && row.receiptVoucherId !== row.voucherId && <ErpButton label="سند دریافت مرتبط" onClick={() => openEvidence(row.receiptVoucherId!)} disabled={evidenceLoading} tone="neutral" />}
-                      {row.contractId && <ErpButton label="رسیدگی مالی قرارداد" href={'/dashboard/accounting/contracts/' + row.contractId} tone="neutral" />}
                     </div>
                     {row.invoiceId && renderSale(row)}
                   </td>

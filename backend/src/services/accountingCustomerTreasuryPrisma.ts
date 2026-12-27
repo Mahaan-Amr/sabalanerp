@@ -1812,7 +1812,8 @@ export async function readCustomerStatement(database: Database, input: Statement
     const item = items.get(id);
     const link = links.get(id);
     const kind = link?.kind ?? (refunds.has(id) ? 'REFUND' : receipt?.id === id ? 'RECEIPT' : 'CORRECTION');
-    const label = kind === 'RETURN' ? 'برگشت فروش · ' + row.label : kind === 'SALE' ? 'فروش · ' + row.label : row.label;
+    const label = kind === 'RETURN' ? 'برگشت فروش · ' + row.label : kind === 'SALE' ? 'فروش · ' + row.label
+      : kind === 'RECEIPT' && (check || (receipt && 'componentKind' in receipt && receipt.componentKind === 'CHECK')) ? 'دریافت چک' : row.label;
     return { ...row, ...link, kind, label, invoiceId:link?.invoiceId ?? null, dispatchNumber:link?.dispatchNumber ?? '',
       unpaidRials:item?.kind === 'RECEIVABLE' ? String(item.remainingRials) : null,
       contractId: linked.length === 1 ? linked[0].id : null,

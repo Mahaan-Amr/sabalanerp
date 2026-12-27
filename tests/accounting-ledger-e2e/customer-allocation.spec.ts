@@ -754,7 +754,7 @@ test('sales payment terms stay grouped by contract and separate from receipts', 
   expect(commands).toHaveLength(0);
 });
 
-test('statement shows pending departures and posts only the selected trip once', async ({page})=>{
+test('statement shows pending departures only in records and posts only the selected trip once', async ({page})=>{
   const trips=['2','3'].map(number=>({number,exitId:'exit'+number,invoiceId:'doc'+number,at:'2026-12-22T10:00:00Z',
     loadingId:'loading',loadingNumber:'L-0'+number,waybill:'B-'+number,amount:'100800000',currency:'تومان',drivers:[],contracts:['100904'],lines:[],postings:[]}));
   const {commands}=await openWorkspace(page,data=>({...data,dispatchTrips:trips,capabilities:{...data.capabilities,canReviewDispatch:true}}));
@@ -766,6 +766,10 @@ test('statement shows pending departures and posts only the selected trip once',
   await page.route('**/customer-profiles/*/statement**',route=>route.fulfill({json:{success:true,data:{opening:'0',closing:'0',debit:'0',credit:'0',rows:[]}}}));
   await page.getByRole('button',{name:'ریزگردش',exact:true}).click();
   const panel=page.getByRole('region',{name:'خروج‌های در انتظار ثبت'});
+  await expect(page.getByText('ریزگردش قطعی',{exact:true})).toBeVisible();
+  await expect(panel).toHaveCount(0);
+  await expect(page.getByRole('button',{name:/ثبت در حساب مشتری|ثبت انتخاب‌شده‌ها|ثبت دریافت|تخصیص به بدهی|سایر عملیات/})).toHaveCount(0);
+  await page.getByRole('button',{name:/رکوردها و دریافتنی‌ها/}).click();
   await expect(panel).toContainText('۱۰۰٬۸۰۰٬۰۰۰ تومان');
   const post=panel.getByRole('button',{name:'ثبت در حساب مشتری',exact:true});
   await expect(post).toHaveCount(2);
@@ -782,7 +786,10 @@ test('statement shows pending balance, linked return and directs settlement to t
     waybill:'B-1',contracts:['100904'],amount:'100800000',currency:'تومان',drivers:[],lines:[],
     postings:[{id:'posting',contractId:'c1',expectedVoucherId:'voucher',grossRials:'1008000000'}],
   }],openItems:[sale], activityItems:[sale,{...credit,id:'return1',sourceKind:'PROJECT_RETURN',invoiceId:'credit',originalRials:'5000'}],
-    capabilities:{...data.capabilities,canReviewDispatch:true}}));
+    capabilities:{...data.capabilities,canReviewDispatch:true,canViewEvidence:true}}));
+  await page.route('**/vouchers/v-credit/evidence**',route=>route.fulfill({json:{success:true,data:{
+    sourceType:'CUSTOMER_SALE',description:'سند آزمایشی برگشت فروش',sourceVersion:1,lines:[],
+  }}}));
   await page.route('**/customer-profiles/*/statement**',route=>route.fulfill({json:{success:true,data:{
     opening:'-1008005000',closing:'-5000',debit:'1008000000',credit:'0',rows:[{
       id:'d1',at:'2026-12-22',label:'فروش',invoiceId:'posting',debit:'1008000000',credit:'0',balance:'-5000',
@@ -790,8 +797,15 @@ test('statement shows pending balance, linked return and directs settlement to t
     }]}}}));
   await page.getByRole('button',{name:'ریزگردش',exact:true}).click();
   await expect(page.getByRole('region',{name:'جدول ریزگردش'})).toContainText('۵۰۰ تومان · بستانکار');
-  await page.getByRole('button',{name:/بار و تسویه فاکتور/}).click();
+  await page.getByRole('button',{name:/جزئیات بار و فاکتور/}).click();
   await expect(page.getByRole('button',{name:/برگشت فروش ۵۰۰ تومان/})).toBeVisible();
+  await page.getByRole('button',{name:/برگشت فروش ۵۰۰ تومان/}).click();
+  await expect(page.getByText('سند آزمایشی برگشت فروش',{exact:true})).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('button',{name:/مشاهده و چاپ فاکتور/})).toBeVisible();
+  await expect(page.getByRole('button',{name:/ثبت دریافت|اصلاح مبلغ فروش|تسویه از اعتبار موجود|آزادسازی دریافت|برگشت اعتبار|سایر عملیات/})).toHaveCount(0);
+  await page.getByRole('button',{name:/رکوردها و دریافتنی‌ها/}).click();
+  await page.getByRole('button',{name:/بار و تسویه فاکتور/}).click();
   await page.getByRole('button',{name:/اصلاح مبلغ فروش/}).click();
   await expect(page.getByRole('button',{name:'ثبت سند اختلاف'})).toBeDisabled();
   await page.getByRole('button',{name:'تسویه از اعتبار موجود'}).click();

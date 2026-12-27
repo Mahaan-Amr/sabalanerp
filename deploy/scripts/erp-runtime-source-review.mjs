@@ -18,8 +18,23 @@ function review() {
   const git=candidateGit(root);
   const refs={'refs/heads/main':main,'refs/heads/ferpheri':main,
     'refs/heads/codex/bg-558-paper-base':base,'refs/heads/codex/bg-558-paper-green':green};
-  const published=execFileSync('git',['ls-remote','--heads','origin',...Object.keys(refs)],
-    {cwd:root,encoding:'utf8',timeout:45000}).trim().split(/\r?\n/);
+  const names=Object.keys(refs);
+  const remote=execFileSync('git',['remote','get-url','origin'],{cwd:root,encoding:'utf8'}).trim();
+  assert.equal(remote,'https://github.com/Mahaan-Amr/sabalanerp.git');
+  // One read of all four refs. Reject API errors, missing branches and non-commit targets.
+  const aliases=names.map((name,i)=>'r'+i+':ref(qualifiedName:'+JSON.stringify(name)+'){name prefix target{ __typename oid }}');
+  const query='query { repository(owner:"Mahaan-Amr",name:"sabalanerp"){nameWithOwner '+aliases.join(' ')+' } }';
+  const reply=JSON.parse(execFileSync('gh',['api','--hostname','github.com','graphql','-F','query=@-'],
+    {cwd:root,encoding:'utf8',timeout:45000,input:query}));
+  assert.equal(reply.errors,undefined);
+  const repo=reply.data.repository;
+  assert.equal(repo.nameWithOwner,'Mahaan-Amr/sabalanerp');
+  const published=names.map((name,i)=>{
+    const row=repo['r'+i];
+    assert.equal(row.prefix+row.name,name);
+    assert.equal(row.target.__typename,'Commit');
+    return row.target.oid+'\t'+name;
+  });
   assert.deepEqual(published.sort(),Object.entries(refs).map(([k,v])=>v+'\t'+k).sort());
   git('merge-base','--is-ancestor',main,base);
   git('merge-base','--is-ancestor',base,green);

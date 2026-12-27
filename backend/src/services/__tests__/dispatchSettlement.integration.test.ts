@@ -8,7 +8,7 @@ import { recordCustomerWorkspaceTreasury, readCustomerWorkspace } from '../accou
 import { createSalesInvoiceService } from '../salesDispatchInvoice/service';
 
 const url = process.env.ACCOUNTING_LEDGER_TEST_DATABASE_URL;
-test('exit consumes only the exact invoice reservations across two contracts', { skip: !url, timeout: 350000 }, async () => {
+for (const configured of [false,true]) test('exit consumes only exact reservations with '+(configured?'inclusive':'deferred')+' tax', { skip: !url, timeout: 350000 }, async () => {
   const f = await customerFinanceFixture(url!);
   try {
     const db = f.db;
@@ -37,7 +37,7 @@ test('exit consumes only the exact invoice reservations across two contracts', {
     const { id } = await issue();
     const manager = { id: actor.id, profile:'ACCOUNTING_MANAGER' as const };
     const effectiveFrom = common.occurredAt;
-    await createAccountingTaxRulePrisma(db, { legalEntityId:f.book.legalEntityId, actor:manager, code:'dispatch',
+    if (configured) await createAccountingTaxRulePrisma(db, { legalEntityId:f.book.legalEntityId, actor:manager, code:'dispatch',
       version:1, effectiveFrom, exempt:false, rateBasisPoints:2500, citation:'synthetic',
       invoiceType:'SALE', invoicePattern:'ORIGINAL', allocationRule:'INCLUSIVE', roundingRule:'HALF_UP_IRR' });
     const tripLines=await db.logisticsAllocationRevisionLine.findMany({where:{revisionId:candidate.allocationRevision.id}});
@@ -72,7 +72,7 @@ test('exit consumes only the exact invoice reservations across two contracts', {
     const result = await reconcile();
     assert.equal(result.kind,'POSTED');
     const invoices=await db.accountingCommercialCustomerInvoice.findMany({where:{dispatchInvoiceId:id}});
-    assert.deepEqual(invoices.map(row=>[row.netRials.toFixed(),row.taxRials.toFixed(),row.grossRials.toFixed()]),[['80','20','100'],['80','20','100']]);
+    assert.deepEqual(invoices.map(row=>[row.netRials.toFixed(),row.taxRials.toFixed(),row.grossRials.toFixed()]),configured ? [['80','20','100'],['80','20','100']] : [['100','0','100'],['100','0','100']]);
     assert.deepEqual(await reconcile(),result);
     const after = await read();
     assert.deepEqual(after.exitedSales.map(row => row.amountRials), ['100','100']);
@@ -100,6 +100,13 @@ test('exit consumes only the exact invoice reservations across two contracts', {
     assert.equal(cost.costRials,'5');
     assert.deepEqual(await complete(),cost);
     assert.equal((await read()).netBalanceRials,-250n);
+    if (!configured) {
+      assert.equal(cost.taxInvoiceId,null);
+      assert.ok(invoices.every(row=>row.taxInvoiceId===null));
+      assert.equal(await db.accountingTaxInvoice.count({where:{commercialInvoiceId:{in:result.postingIds}}}),0);
+      return;
+    }
+    assert.ok(cost.taxInvoiceId);
     const first = await db.accountingDispatchCandidate.findUniqueOrThrow({where:{id:candidates[0]},include:{allocationRevision:true}});
     const firstBill=await db.accountingDispatchWaybill.findFirstOrThrow({where:{candidateId:first.id}});
     const pastScope={queueTurnId:first.allocationRevision.queueTurnId,allocationRevisionId:first.allocationRevision.id,waybillId:firstBill.id};

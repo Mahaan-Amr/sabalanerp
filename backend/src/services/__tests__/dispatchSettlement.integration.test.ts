@@ -101,6 +101,27 @@ for (const configured of [false,true]) test('exit consumes only exact reservatio
     assert.deepEqual(await complete(),cost);
     assert.equal((await read()).netBalanceRials,-250n);
     if (!configured) {
+      const {correctCommercialInvoice}=await import('../salesDispatchInvoice/financialCorrection');
+      const portion=invoices.find(row=>row.contractId!==closing.sourceContractId)!;
+      const correction={reason:'بازبینی سهم فاکتور',commandId:randomUUID(),expectedVoucherId:portion.ledgerVoucherId,totalRials:'60'};
+      const submit=(body=correction)=>correctCommercialInvoice(db,portion.id,actor.id,body);
+      const reduction=await submit();
+      assert.equal(reduction.replayed,false);
+      assert.deepEqual(await submit(),{voucherId:reduction.voucherId,replayed:true});
+      await assert.rejects(submit({...correction,totalRials:'90'}),{code:'IDEMPOTENCY_KEY_REUSED'});
+      await assert.rejects(submit({...correction,commandId:randomUUID()}),{code:'DISPATCH_CORRECTION_STALE'});
+      const reducedAccount=await read();
+      assert.equal(reducedAccount.netBalanceRials,-290n);
+      assert.equal(reducedAccount.debitOpenRials,0n);
+      const released=reducedAccount.advanceMovements.filter(row=>row.kind==='RESTORE');
+      assert.ok(released.every(row=>row.contractId===portion.contractId && row.invoiceId===id));
+      assert.equal(released.reduce((sum,row)=>sum+row.deltaRials,0n),40n);
+      await submit({...correction,expectedVoucherId:reduction.voucherId,commandId:randomUUID(),totalRials:'80'});
+      const raised=await read();
+      assert.equal(raised.netBalanceRials,-270n);
+      assert.equal(raised.debitOpenRials,20n);
+      assert.deepEqual(await submit(),{voucherId:reduction.voucherId,replayed:true});
+      assert.deepEqual(await db.accountingCommercialCustomerInvoice.findUnique({where:{id:portion.id}}),portion);
       assert.equal(cost.taxInvoiceId,null);
       assert.ok(invoices.every(row=>row.taxInvoiceId===null));
       assert.equal(await db.accountingTaxInvoice.count({where:{commercialInvoiceId:{in:result.postingIds}}}),0);

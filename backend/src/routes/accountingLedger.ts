@@ -143,6 +143,7 @@ router.patch('/customer-relationships/:id/cancel', ...managerAccess, run((req) =
 })));
 
 import { reconcileDispatchExit, dispatchReviews } from '../services/salesDispatchInvoice/settlement';
+import { correctCommercialInvoice } from '../services/salesDispatchInvoice/financialCorrection';
 import { completeDispatchCost } from '../services/salesDispatchInvoice/dispatchCost';
 
 const dispatchManagerAccess = [...managerAccess,
@@ -153,6 +154,8 @@ router.get('/customer-sales/dispatch-reviews', ...dispatchManagerAccess, prevent
 router.post('/customer-sales/dispatch-reviews/:id/reconcile', ...dispatchManagerAccess,
   run(req=>reconcileDispatchExit(prisma,{exitId:req.params.id,invoiceId:String(req.body.invoiceId||''),
     reason:String(req.body.reason||''),actor:actorOf(req)})));
+router.post('/customer-sales/dispatch-invoices/:id/corrections', ...dispatchManagerAccess,
+  run(req=>correctCommercialInvoice(prisma,req.params.id,actorOf(req).id,req.body)));
 router.post('/customer-sales/dispatch-postings/:id/cost', ...dispatchManagerAccess,
   run(req=>completeDispatchCost(prisma,{invoiceId:req.params.id,actor:actorOf(req)})));
 

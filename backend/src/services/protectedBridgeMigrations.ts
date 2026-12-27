@@ -420,6 +420,24 @@ export function planDayCompletion(sources: ReadonlyMap<string, Buffer>, applied:
   return { pending: done ? [] : [dayName], files: [...readerRelease(prior, installed), day] };
 }
 
+const paperName = '20261227100000_paper_delivery_receipt';
+const paperHash = '1e7d8668b3c91d453817f782f470dae7960f56664b0a68ee1f5edbc5b671ad6a';
+function paperFile(bytes: Buffer | undefined) {
+  if (!bytes) failure('PAPER_SOURCE_MISSING');
+  return compileReleaseFiles([[paperName, bytes]], [paperName], { [paperName]: [paperHash, 1] })[0];
+}
+
+export function planPaperReceipt(sources: ReadonlyMap<string, Buffer>, applied: ReadonlySet<string>) {
+  const prior = new Map(sources);
+  const paper = paperFile(prior.get(paperName));
+  prior.delete(paperName);
+  const installed = new Set(applied);
+  const done = installed.delete(paperName);
+  const day = planDayCompletion(prior, installed);
+  if (day.pending.length) failure('PAPER_PREDECESSOR_INVALID');
+  return { pending: done ? [] : [paperName], files: [...day.files, paper] };
+}
+
 const readerName = '20261223080000_attendance_reader_diagnostics';
 const readerHash = '34c90df54747ea75225774c571792e1ebbe7aba27506de9feb96aaf07b761370';
 function readerFile(bytes: Buffer | undefined) {
@@ -432,7 +450,9 @@ const releaseSetSha256 = (files: CurrentFile[], index: number) => {
   const names = Object.keys(offlineAccountingRelease);
   const start = protectedReleaseEpochEnds.at(-1)!;
   const accountingEnd = start + names.length;
-  const day = files.length === accountingEnd + 2 && files[accountingEnd + 1].name === dayName
+  const paper = files.length === accountingEnd + 3 && files[accountingEnd + 2].name === paperName
+    && files[accountingEnd + 2].sha256 === paperHash;
+  const day = (paper || files.length === accountingEnd + 2) && files[accountingEnd + 1].name === dayName
     && files[accountingEnd + 1].sha256 === dayHash;
   const reader = (day || files.length === accountingEnd + 1) && files[accountingEnd].name === readerName
     && files[accountingEnd].sha256 === readerHash;
@@ -901,6 +921,7 @@ export function parseProtectedCurrentReleaseReceipt(row: CatalogReceiptRow | und
   let receipt: any;
   try { receipt = JSON.parse(logs); } catch { failure('PROTECTED_CURRENT_RELEASE_HISTORY_UNPROVEN'); }
   if (![LEGACY_CATALOG_RECEIPT, LOGICAL_CATALOG_RECEIPT].includes(receipt?.format)
+    || (file.name === paperName && receipt.format !== LOGICAL_CATALOG_RECEIPT)
     || receipt.sqlSha256 !== file.sha256 || receipt.order !== index || receipt.releaseSetSha256 !== releaseSetSha256(files, index)
     || typeof receipt.catalogSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(receipt.catalogSha256)
     || (receipt.format === LOGICAL_CATALOG_RECEIPT && !isCatalogDatabaseIdentity(receipt.catalogDatabase))
@@ -947,7 +968,7 @@ async function reviewedLatestCatalogReceipt(tx: Prisma.TransactionClient): Promi
   const rows = await tx.$queryRaw<Array<CatalogReceiptRow & { migrationName: string }>>(Prisma.sql`
     SELECT migration_name AS "migrationName", checksum, finished_at IS NOT NULL AS finished, logs
     FROM public._prisma_migrations WHERE rolled_back_at IS NULL
-      AND migration_name IN (${Prisma.join([...names, readerName, dayName])})`);
+      AND migration_name IN (${Prisma.join([...names, readerName, dayName, paperName])})`);
   if (!rows.length) return undefined;
   const read = (name: string) => [name, fs.readFileSync(path.join(protectedMigrationDirectory, name, 'migration.sql'))] as const;
   const files = compileProtectedCurrentRelease(protectedCurrentReleaseNames.map(read));
@@ -958,11 +979,15 @@ async function reviewedLatestCatalogReceipt(tx: Prisma.TransactionClient): Promi
       files.push(...compileReleaseFiles(accounting.map(read), accounting, offlineAccountingRelease));
     }
   }
+  const hasPaper = rows.some(row => row.migrationName === paperName);
   const hasDay = rows.some(row => row.migrationName === dayName);
+  if (hasPaper && !hasDay) failure('PAPER_PREDECESSOR_INVALID');
   if (hasDay || rows.some(row => row.migrationName === readerName)) {
-    if (rows.length !== names.length + (hasDay ? 2 : 1) || group.length !== accounting.length) failure('DIRECT_READER_HISTORY_INVALID');
+    if (rows.length !== names.length + 1 + Number(hasDay) + Number(hasPaper)
+      || group.length !== accounting.length) failure('DIRECT_READER_HISTORY_INVALID');
     files.push(readerFile(read(readerName)[1]));
     if (hasDay) files.push(dayFile(read(dayName)[1]));
+    if (hasPaper) files.push(paperFile(read(paperName)[1]));
   }
   const checkGroup = accountingReceiptGroup();
   const index = rows.length - 1;
@@ -1505,7 +1530,7 @@ async function assertAccountingPredecessor(tx: Prisma.TransactionClient) {
 // Re-read under the migration transaction so a different history cannot inherit that review.
 const accountingPredecessorHistory = '7826ac877fa40a456bcdb7bc0d515c9b2ca4ff47e6de9c176669607e6e516a71';
 const accountingReleaseDigest = 'f24570908e300567f1f8483ab95e7ecbc58049bdb7e0e8a98c4bf5f07fa31040';
-async function accountingHistory(tx: Prisma.TransactionClient, committed: boolean, reader = false, day = false) {
+async function accountingHistory(tx: Prisma.TransactionClient, committed: boolean, reader = false, day = false, paper = false) {
   const rows = await tx.$queryRaw<Array<{ name: string; checksum: string; finished: boolean }>>`
     SELECT migration_name AS name, checksum, finished_at IS NOT NULL AS finished
     FROM public._prisma_migrations WHERE rolled_back_at IS NULL ORDER BY migration_name COLLATE "C"`;
@@ -1517,7 +1542,12 @@ async function accountingHistory(tx: Prisma.TransactionClient, committed: boolea
   if (completions.length !== Number(day) || completions.some(row => row.checksum !== dayHash || !row.finished)) {
     failure('DAY_HISTORY_INVALID');
   }
-  const prior = rows.filter(row => row.name !== dayName && row.name !== readerName && !accountingMigration(row.name));
+  const receipts = rows.filter(row => row.name === paperName);
+  if (receipts.length !== Number(paper) || receipts.some(row => row.checksum !== paperHash || !row.finished)) {
+    failure('PAPER_HISTORY_INVALID');
+  }
+  const prior = rows.filter(row => row.name !== paperName && row.name !== dayName
+    && row.name !== readerName && !accountingMigration(row.name));
   const historySha256 = sha(JSON.stringify(canonical(prior)));
   if (prior.length !== 548 || historySha256 !== accountingPredecessorHistory) {
     failure('PROTECTED_ACCOUNTING_PREDECESSOR_HISTORY_CHANGED');
@@ -1772,8 +1802,9 @@ function readerRelease(files: ReadonlyMap<string, Buffer>, applied: ReadonlySet<
 }
 
 async function readerState(tx: Prisma.TransactionClient, files: CurrentFile[], installed: boolean, owner: Owner | null) {
-  const day = installed && files.at(-1)?.name === dayName;
-  await accountingHistory(tx, true, installed, day);
+  const paper = installed && files.at(-1)?.name === paperName;
+  const day = installed && files.at(paper ? -2 : -1)?.name === dayName;
+  await accountingHistory(tx, true, installed, day, paper);
   const [table] = await tx.$queryRaw<{ ready: boolean }[]>`
     SELECT relkind='r' AND NOT relispartition AND NOT EXISTS
       (SELECT FROM pg_inherits WHERE inhparent=c.oid OR inhrelid=c.oid)
@@ -1937,4 +1968,93 @@ export async function applyDayCompletion(database: PrismaClient, owner: Owner, s
     await authority(tx, await assertLease(tx, owner));
     assertBoundary();
   }, { maxWait: 1000, timeout: 60000 });
+}
+
+async function paperState(tx: Prisma.TransactionClient, files: CurrentFile[], installed: boolean, owner: Owner | null) {
+  // Before ALTER the day receipt proves the cumulative catalog. Afterwards the
+  // paper receipt proves it, including the changed dispatch table and trigger.
+  await dayState(tx, installed ? files : files.slice(0, -1), true, owner);
+  const [state] = await tx.$queryRaw<{ ready: boolean; absent: boolean; valid: boolean }[]>`
+    SELECT c.relkind='r' AND NOT c.relispartition AND NOT c.relrowsecurity
+      AND NOT EXISTS (SELECT FROM pg_inherits WHERE inhparent=c.oid OR inhrelid=c.oid)
+      AND has_table_privilege('sabalan_application_runtime',c.oid,'SELECT')
+      AND has_table_privilege('sabalan_application_runtime',c.oid,'INSERT')
+      AND has_table_privilege('sabalan_application_runtime',c.oid,'UPDATE')
+      AND EXISTS (SELECT FROM pg_trigger WHERE tgrelid=c.oid AND NOT tgisinternal
+        AND tgname='dispatch_delivery_receipt_admission_block' AND tgenabled='O') AS ready,
+      a.attnum IS NULL AND k.oid IS NULL AS absent,
+      a.atttypid='boolean'::regtype AND a.attnotnull AND a.attgenerated='' AND a.attidentity=''
+        AND pg_get_expr(d.adbin,d.adrelid)='false'
+        AND k.contype='c' AND k.convalidated AND a.attnum=ANY(k.conkey) AS valid
+    FROM pg_class c
+    LEFT JOIN pg_attribute a ON a.attrelid=c.oid AND a.attname='paperConfirmed' AND NOT a.attisdropped
+    LEFT JOIN pg_attrdef d ON d.adrelid=c.oid AND d.adnum=a.attnum
+    LEFT JOIN pg_constraint k ON k.conrelid=c.oid AND k.conname='dispatch_delivery_paper_confirmation_evidence'
+    WHERE c.oid='public.dispatch_delivery_receipts'::regclass`;
+  if (!state?.ready || (installed ? !state.valid : !state.absent)) failure('PAPER_SCHEMA_INVALID');
+  const [history] = await tx.$queryRaw<{ count: number }[]>`
+    SELECT count(*)::int AS count FROM public._prisma_migrations WHERE migration_name=${paperName}`;
+  if (history?.count !== Number(installed)) failure('PAPER_HISTORY_INVALID');
+}
+
+export async function verifyPaperReceipt(database: PrismaClient, sources: ReadonlyMap<string, Buffer>,
+  applied: ReadonlySet<string>) {
+  const { files, pending } = planPaperReceipt(sources, applied);
+  await database.$transaction(async tx => {
+    await tx.$executeRaw`SET TRANSACTION READ ONLY`;
+    await paperState(tx, files, pending.length === 0, null);
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, maxWait: 1000, timeout: 60000 });
+  return pending;
+}
+
+export async function applyPaperReceipt(database: PrismaClient, owner: Owner, sources: ReadonlyMap<string, Buffer>,
+  applied: ReadonlySet<string>) {
+  const { files, pending } = planPaperReceipt(sources, applied);
+  if (pending.length !== 1) failure('PAPER_ALREADY_INSTALLED');
+  const index = files.length - 1;
+  const assertBoundary = protectedBoundary(owner);
+  const authority = nativeAccountingAuthority(owner, paperHash, 'paper');
+  assertBoundary();
+  const committedReceipt = await database.$transaction(async tx => {
+    await tx.$queryRaw`SELECT set_config('lock_timeout','1000ms',true), set_config('statement_timeout','90000ms',true),
+      set_config('search_path','public',true)`;
+    const [lock] = await tx.$queryRaw<{ owned: boolean }[]>`SELECT pg_try_advisory_xact_lock(741936426::bigint) AS owned`;
+    if (!lock?.owned) failure('PROTECTED_CURRENT_RELEASE_ALREADY_RUNNING');
+    const checkpoint = await assertLease(tx, owner, false);
+    await authority(tx, checkpoint);
+    await tx.$executeRaw`LOCK TABLE public._prisma_migrations IN SHARE ROW EXCLUSIVE MODE`;
+    await tx.$executeRaw`LOCK TABLE ONLY public.dispatch_delivery_receipts IN ACCESS EXCLUSIVE MODE`;
+    await paperState(tx, files, false, owner);
+    const catalogDatabase = await catalogDatabaseIdentity(tx);
+    const [prior] = await tx.$queryRaw<{ logs: string }[]>`
+      SELECT logs
+      FROM public._prisma_migrations WHERE migration_name=${files[index-1].name} AND rolled_back_at IS NULL`;
+    if (!prior?.logs || catalogHash(prior.logs) !== checkpoint.directCatalogReceiptSha256
+      || !isCatalogDatabaseIdentity(checkpoint.sourceDatabase)
+      || !sameCatalogDatabase(checkpoint.sourceDatabase, catalogDatabase)) failure('PAPER_CHECKPOINT_MISMATCH');
+    await authority(tx, await assertLease(tx, owner, false));
+    assertBoundary();
+    // Existing runtime table privileges cover the new column. No ACL changes.
+    await tx.$executeRawUnsafe(files[index].statements[0]);
+    const catalogSha256 = logicalCatalogHash(await catalogProjection(tx, currentCatalogScope(files, index)));
+    const receipt = JSON.stringify({ format: LOGICAL_CATALOG_RECEIPT, sqlSha256: paperHash,
+      releaseSetSha256: releaseSetSha256(files, index), order: index, catalogSha256, catalogDatabase,
+      deploymentId: owner.deploymentId, releaseId: owner.releaseId,
+      quantityProofSha256: null, dutyRows: null, sequenceProofSha256: null });
+    await tx.$executeRaw`INSERT INTO public._prisma_migrations
+      (id,checksum,finished_at,migration_name,logs,started_at,applied_steps_count)
+      VALUES (${randomUUID()},${paperHash},clock_timestamp(),${paperName},${receipt},clock_timestamp(),1)`;
+    await paperState(tx, files, true, owner);
+    await authority(tx, await assertLease(tx, owner));
+    assertBoundary();
+    return receipt;
+  }, { maxWait: 1000, timeout: 180000 });
+  await database.$transaction(async tx => {
+    await paperState(tx, files, true, owner);
+    const [readback] = await tx.$queryRaw<{ logs: string }[]>`
+      SELECT logs FROM public._prisma_migrations WHERE migration_name=${paperName} AND rolled_back_at IS NULL`;
+    if (readback?.logs !== committedReceipt) failure('PAPER_RECEIPT_MISMATCH');
+    await authority(tx, await assertLease(tx, owner));
+    assertBoundary();
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, maxWait: 1000, timeout: 60000 });
 }

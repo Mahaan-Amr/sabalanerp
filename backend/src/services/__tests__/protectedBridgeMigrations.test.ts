@@ -4,8 +4,8 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
 import type { Prisma, PrismaClient } from '@prisma/client';
-import { planDayCompletion, compileProtectedBridgeMigration, compileProtectedCurrentRelease, planProtectedCurrentRelease,
-  applyProtectedCurrentRelease, planOfflineAccountingRelease, parseProtectedCurrentReleaseReceipt,
+import { planPaperReceipt, planDayCompletion, compileProtectedBridgeMigration, compileProtectedCurrentRelease, planProtectedCurrentRelease,
+  applyPaperReceipt, verifyPaperReceipt, applyProtectedCurrentRelease, planOfflineAccountingRelease, parseProtectedCurrentReleaseReceipt,
   assertProtectedCurrentReleaseRetryEvidence,
   preflightProtectedCurrentRelease,
   protectedCurrentReleaseRuntimeAclProof } from '../protectedBridgeMigrations';
@@ -20,14 +20,22 @@ const accountingMigrations = [
   '20261221160100_project_return_posting_runtime_permission',
 ];
 
-function migrationFiles() {
+const paper = '20261227100000_paper_delivery_receipt';
+function currentLedger() {
   const directory = path.resolve(__dirname, '../../../prisma/migrations');
-  const files = new Map(fs.readdirSync(directory, { withFileTypes: true })
+  return new Map(fs.readdirSync(directory, { withFileTypes: true })
     .filter(entry => entry.isDirectory())
     .map(({ name }) => [name, fs.readFileSync(path.join(directory, name, 'migration.sql'))] as const));
+}
+
+function migrationFiles() {
+  const files = currentLedger();
   // These historical planners predate the reader. Pin the entire current
   // ledger before reconstructing their exact input, including drift checks.
   const hash = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
+  assert.equal(files.size, 558);
+  assert.equal(hash(files.get(paper)!), '1e7d8668b3c91d453817f782f470dae7960f56664b0a68ee1f5edbc5b671ad6a');
+  files.delete(paper);
   assert.equal(files.size, 557);
   assert.equal(hash(files.get('20261227090000_attendance_day_completion')!), '70751c377ddefd4457a093ad35c7d38de994afcb7bbf2a1dc42fa37be609174e');
   files.delete('20261227090000_attendance_day_completion');
@@ -538,4 +546,50 @@ test('day completion admits only the pinned successor of the completed reader ca
   assert.throws(() => planDayCompletion(new Map(sources).set(reader, Buffer.from('SELECT 1;')), applied));
   applied.delete(reader);
   assert.throws(() => planDayCompletion(sources, applied));
+});
+
+test('paper receipt admits exactly one pinned ALTER after the completed day ledger', () => {
+  const sources = currentLedger();
+  const applied = new Set(sources.keys());
+  assert.deepEqual(planPaperReceipt(sources, applied).pending, []);
+  applied.delete(paper);
+  const plan = planPaperReceipt(sources, applied);
+  assert.deepEqual(plan.pending, [paper]);
+  assert.deepEqual(plan.files.at(-1)?.tables, ['dispatch_delivery_receipts']);
+  assert.equal(plan.files.at(-1)?.statements.length, 1);
+  assert.throws(() => planPaperReceipt(new Map(sources).set(paper, Buffer.from('SELECT 1;')), applied));
+  assert.throws(() => planPaperReceipt(sources, new Set([...applied, 'unreviewed'])));
+  applied.delete('20261227090000_attendance_day_completion');
+  assert.throws(() => planPaperReceipt(sources, applied));
+  assert.throws(() => planPaperReceipt(sources, applied.add(paper)));
+});
+
+test('paper receipt extends the logical catalog without rewriting the day checkpoint', () => {
+  const sources = currentLedger();
+  const { files } = planPaperReceipt(sources, new Set(sources.keys()));
+  const daySet = 'c5eb3e1b63a7cfe9e2660427bd72f4afb923cdddf31c9368df19ec198fe32e9a';
+  const paperSet = '671383fb6f58960c4c035defed368c8d3e079289590d71e83d35b23dca5e3749';
+  function read(order: number, releaseSetSha256: string, format = 'sabalan-protected-current-release/v2') {
+    const checksum = files[order].sha256;
+    const logs = JSON.stringify({ format, order, sqlSha256: checksum, releaseSetSha256,
+      catalogDatabase: { name: 'db', oid: '12', systemIdentifier: '42' },
+      deploymentId: 'deploy-release', releaseId: 'release', catalogSha256: 'a'.repeat(64) });
+    return parseProtectedCurrentReleaseReceipt({ checksum, finished: true, logs }, files, order);
+  }
+  assert.doesNotThrow(() => read(117, daySet));
+  assert.doesNotThrow(() => read(118, paperSet));
+  assert.throws(() => read(117, paperSet));
+  assert.throws(() => read(118, daySet));
+  assert.throws(() => read(118, paperSet, 'sabalan-protected-current-release/v1'));
+});
+
+test('paper verification rejects a mismatched history and application refuses replay before opening a transaction', async () => {
+  const sources = currentLedger();
+  const applied = new Set(sources.keys());
+  const database = {} as PrismaClient;
+  const owner = { releaseId: 'release', deploymentId: 'deploy-release', leaseToken: '0'.repeat(64) };
+  await assert.rejects(applyPaperReceipt(database, owner, sources, applied), /PAPER_ALREADY_INSTALLED/);
+  applied.delete('20261227090000_attendance_day_completion');
+  await assert.rejects(verifyPaperReceipt(database, sources, applied), /PAPER_PREDECESSOR_INVALID/);
+  await assert.rejects(applyPaperReceipt(database, owner, sources, applied), /PAPER_PREDECESSOR_INVALID/);
 });

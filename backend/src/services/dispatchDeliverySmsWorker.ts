@@ -17,7 +17,7 @@ const exitSelect = {
   allocationRevision: { select: { loadingId: true, snapshot: true } },
 } as const;
 
-async function deliver(db: PrismaClient, row: DispatchDeliveryCodeDelivery, now: Date, send: Send) {
+async function deliver(db: PrismaClient, row: DispatchDeliveryCodeDelivery, clock: () => Date, send: Send) {
   const identity = { receiptId: row.receiptId, generation: row.generation };
   const message = await db.$transaction(async tx => {
     await tx.$queryRaw`SELECT id FROM dispatch_delivery_receipts WHERE id = ${row.receiptId} FOR UPDATE`;
@@ -28,6 +28,7 @@ async function deliver(db: PrismaClient, row: DispatchDeliveryCodeDelivery, now:
     // Pause queued messages while paper confirmation holds. A cancelled receipt
     // may already have rebound this generation since the worker fetched it.
     if (receipt.paperConfirmed) return null;
+    const now = clock();
     const stillCurrent = receipt.status === 'PENDING' && receipt.outcomeVersion === row.outcomeVersion &&
       receipt.deliveryGeneration === row.generation;
     const code = prepareDispatchDeliveryCode(row);
@@ -66,6 +67,14 @@ async function deliver(db: PrismaClient, row: DispatchDeliveryCodeDelivery, now:
   const where = { ...identity, status: 'SENDING' as const, attemptCount: row.attemptCount + 1 };
   try {
     assertSmsWorkerOwner();
+    // The original deadline also applies after invoice lookup and claim commit.
+    const now = clock();
+    if (row.expiresAt <= now) {
+      await db.dispatchDeliveryCodeDelivery.updateMany({
+        where, data: { status: 'NEEDS_ATTENTION', lastError: 'EXPIRED' },
+      });
+      return;
+    }
     const reply = await send(message);
     if (reply.success) {
       await db.dispatchDeliveryCodeDelivery.updateMany({
@@ -92,9 +101,11 @@ async function deliver(db: PrismaClient, row: DispatchDeliveryCodeDelivery, now:
   }
 }
 
-export async function deliverPendingDispatchDeliverySms(db: PrismaClient, now = new Date(), send: Send = message =>
+export async function deliverPendingDispatchDeliverySms(db: PrismaClient, at?: Date, send: Send = message =>
   smsService.sendDispatchDeliveryReceipt(message)) {
   assertSmsWorkerOwner();
+  const clock = () => at ?? new Date();
+  const now = clock();
   const effectiveAt = await dispatchDeliveryReceiptsEffectiveAt(db, now);
   if (!effectiveAt || now < effectiveAt) return;
   await db.dispatchDeliveryCodeDelivery.updateMany({
@@ -109,7 +120,7 @@ export async function deliverPendingDispatchDeliverySms(db: PrismaClient, now = 
   for (const delivery of ready) {
     assertSmsWorkerOwner();
     try {
-      await deliver(db, delivery, now, send);
+      await deliver(db, delivery, clock, send);
     } catch (error) {
       // Query exceptions can include receipt data in their text.
       console.error('Dispatch delivery SMS attempt failed', { errorName: error instanceof Error ? error.name : 'Unknown' });

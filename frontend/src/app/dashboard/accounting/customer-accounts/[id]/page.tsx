@@ -128,6 +128,31 @@ export default function CustomerAccountDetailPage() {
     finally { if (request === sequence.current) setLoading(false); }
   }, [accountId, searchParams]);
   useEffect(() => { intakeOpened.current = false; setData(undefined); setTab(searchParams.get('tab') === 'allocation' || searchParams.get('variant') === 'A' ? 'allocation' : 'overview'); setAllocationSource(undefined); setSuccess(undefined); setOperation(undefined); setItemId(undefined); setOperationsOpen(false); evidenceRequest.current++; setEvidenceLoading(false); setEvidence(undefined); setSearch(''); setItemSearch(''); setItemFilter('all'); void load(); return () => { sequence.current++; }; }, [load, searchParams]);
+  // A guard may confirm a trip on another workstation. Re-read only visible
+  // accounts and never let this background response supersede a user command.
+  useEffect(() => {
+    if (!data || loading || operation || evidence || operationsOpen || itemId || !data.contracts.length) return;
+    let active=true, busy=false;
+    const sync = async () => {
+      if (busy || document.visibilityState !== 'visible') return;
+      const version=sequence.current;
+      busy=true;
+      try {
+        const response=await accountingAPI.getCustomerWorkspace(accountId);
+        if (!active || sequence.current!==version) return;
+        const fresh:CustomerAccount=response.data.data;
+        if (JSON.stringify(data.dispatchTrips)!==JSON.stringify(fresh.dispatchTrips)) {
+          setData(fresh);
+          bumpStatement(value=>value+1);
+        }
+      } catch {
+        if (active && sequence.current===version) setError('بازخوانی خروج بار انجام نشد. حساب را به‌روز کنید.');
+      } finally { busy=false; }
+    };
+    const timer=window.setInterval(sync,30000);
+    window.addEventListener('focus',sync);
+    return ()=>{active=false;window.clearInterval(timer);window.removeEventListener('focus',sync);};
+  },[accountId,data,loading,operation,evidence,operationsOpen,itemId]);
   const download = async (format: 'pdf' | 'xlsx', range?: StatementRange) => {
     if (!data?.profile || exporting) return;
     setExporting(true); setError(null);
@@ -243,7 +268,7 @@ export default function CustomerAccountDetailPage() {
         {data.capabilities.canManageTreasury && chequeReceipts.length > 0 && <div className="mb-4">
           <ErpButton label="تخصیص دریافت چکی" onClick={() => openOperation('ALLOCATE_CHEQUE')} />
         </div>}
-        <CustomerAllocationWorkspace key={accountId} accountId={accountId} account={data} onRefresh={refreshAllocation} sourceSelection={allocationSource} /></div>
+        <CustomerAllocationWorkspace key={accountId} accountId={accountId} account={data} onRefresh={refreshAllocation} onReviewExits={()=>{setDetailKey(undefined);setTab('records');}} sourceSelection={allocationSource} /></div>
       {tab === 'collections' && <CustomerCollections key={accountId} account={data} today={today} save={async plan => {
         const profileId = data.profile!.id;
         const response = await accountingAPI.recordCustomerCollection(profileId, plan);
@@ -331,7 +356,7 @@ export default function CustomerAccountDetailPage() {
         <ErpSection title="دریافت‌ها و چک‌های قرارداد"><AccountCards items={data.payments} empty="دریافت یا چکی در قراردادها ثبت نشده است" render={row => <ErpCard key={row.id} className="p-4"><div className="flex flex-wrap justify-between gap-3"><strong>{accountStatusLabels[row.method] || 'دریافت'} {row.checkNumber}</strong><StatusBadge status={row.checkStatus || row.status} label={accountStatusLabels[row.checkStatus || row.status] || row.checkStatus || row.status} /></div><ErpSummaryGrid columns={3} items={[{ label: 'مبلغ', value: accountMoney(row.amount, row.currency) }, { label: 'قرارداد', value: contractName(row.contractId) }, { label: row.method === 'CHECK' ? 'سررسید چک' : 'تاریخ دریافت', value: dateFa(row.checkDueDate || row.occurredAt) }]} /><div className="mt-3"><ErpButton label="پیگیری دریافت / چک" href={`/dashboard/accounting/payments?recordId=${row.id}`} tone="neutral" /></div></ErpCard>} /></ErpSection>
       </>}
       {tab === 'statement' && (data.profile
-        ? <StatementPanel key={data.profile.id+':'+statementVersion}
+        ? <StatementPanel key={data.profile.id} version={statementVersion}
             renderSale={row=>row.invoiceId && <SaleDocuments account={data} invoiceId={row.invoiceId} relatedItemIds={row.relatedItemIds} open={openEvidence}/>}
             profileId={data.profile.id} canExport={data.capabilities.canExport}
             exporting={exporting} download={download} evidenceLoading={evidenceLoading} openEvidence={openEvidence} />
@@ -388,7 +413,8 @@ function statementBalance(value:string) {
   </ErpBadge>;
 }
 
-function StatementPanel({ renderSale, profileId, canExport, exporting, download, evidenceLoading, openEvidence }: {
+function StatementPanel({ renderSale, version, profileId, canExport, exporting, download, evidenceLoading, openEvidence }: {
+  version:number;
   renderSale: (row: Statement['rows'][number]) => ReactNode;
   profileId: string; canExport: boolean; exporting: boolean; evidenceLoading: boolean;
   download: (format: 'pdf' | 'xlsx', range: StatementRange) => void; openEvidence: (id: string) => void;
@@ -418,7 +444,7 @@ function StatementPanel({ renderSale, profileId, canExport, exporting, download,
       if (active) setFailure(accountingFailureMessage(reason, 'صورتحساب بارگیری نشد.'));
     }), search ? 250 : 0);
     return () => { active = false; clearTimeout(timer); };
-  }, [profileId, from, through, basis, invalid, retry, kind, search]);
+  }, [profileId, version, from, through, basis, invalid, retry, kind, search]);
 
   return <ErpSection title="ریزگردش قطعی" description={kind || search.trim() ? "جمع‌ها برای ردیف‌های انتخاب‌شده و مانده‌ها برای کل حساب هستند." : undefined}>
     <div className="space-y-4">

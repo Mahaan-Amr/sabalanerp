@@ -842,3 +842,27 @@ test('contract financial balance refreshes on invoice allocation and shows the t
     await expect(page.getByText(label,{exact:true}).locator('..')).toContainText(amount);
   }
 });
+
+test('guard posting refreshes visible customer balances without posting an old departure',async ({page})=>{
+  let posted=false;
+  const {workspace,commands}=await openWorkspace(page,data=>{
+    const sale={...debts[0],sourceKind:'SALE',invoiceId:'posted',originalRials:'3210000000',remainingRials:'3210000000'};
+    return {...data,contracts:[{...data.contracts[0],contractNumber:'100906',
+        advance:{awaitingExitRials:'11050000000',designatedRials:'0',version:'b'.repeat(64)}}],
+      dispatchTrips:[{number:'3',exitId:'exit3',invoiceId:'doc3',at:'2026-12-27T09:55:00Z',
+        loadingId:'loading',loadingNumber:'L-03',waybill:'B-3',amount:'321000000.0000',currency:'تومان',
+        drivers:[],contracts:['100906'],contractIds:['c1'],lines:[],postings:posted?[{id:'posted',contractId:'c1',expectedVoucherId:'voucher',grossRials:'3210000000'}]:[]}],
+      activityItems:posted?[sale]:[],openItems:posted?[sale]:[]};
+  });
+  const total=workspace.getByText('مانده مالی قراردادهای فعال',{exact:true}).locator('..');
+  await expect(total).toContainText('۱٬۱۰۵٬۰۰۰٬۰۰۰');
+  await expect(workspace.getByText(/فاکتور ۳ · قرارداد ۱۰۰۹۰۶ · ۳۲۱٬۰۰۰٬۰۰۰ تومان/)).toBeVisible();
+  await workspace.getByRole('button',{name:'مشاهده در رکوردها و دریافتنی‌ها'}).click();
+  await expect(page.getByRole('region',{name:'خروج‌های در انتظار ثبت'})).toBeVisible();
+  await page.getByRole('button',{name:'تخصیص',exact:true}).click();
+  posted=true;
+  await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+  await expect(total).toContainText('۱٬۴۲۶٬۰۰۰٬۰۰۰');
+  await expect(workspace.getByText(/بار خارج شده و هنوز/)).toHaveCount(0);
+  expect(commands).toHaveLength(0);
+});

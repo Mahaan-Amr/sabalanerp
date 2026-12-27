@@ -87,7 +87,14 @@ export async function settleExitWithin(tx:Tx, exitId:string, invoiceId:string|nu
   await tx.$executeRawUnsafe('SAVEPOINT dispatch_finance');
   try {
     if (!invoiceId) return conflict('برای این خروج فاکتور معتبر پیدا نشد. فاکتور همین نوبت را تطبیق دهید.');
-    await settle(tx,exit,invoiceId,'شناسایی فروش با شاهد خروج قطعی');
+    const reason='شناسایی فروش با شاهد خروج قطعی';
+    const result=await settle(tx,exit,invoiceId,reason);
+    // Replaying the same verified departure can finish a previously blocked sale.
+    // Close only its review, never a cost or document follow-up.
+    await tx.accountingExceptionCase.updateMany({
+      where:{...exceptionKey(exit.id),status:'OPEN',evidenceHash:exit.integrityHash},
+      data:{status:'RESOLVED',resolvedAt:new Date(),resolutionEvidence:{...result,automatic:true,reason}},
+    });
     await tx.$executeRawUnsafe('RELEASE SAVEPOINT dispatch_finance');
   } catch (error) {
     if (!(error instanceof AccountingCustomerTreasuryError || error instanceof AccountingLedgerError || error instanceof SalesInvoiceError)) throw error;

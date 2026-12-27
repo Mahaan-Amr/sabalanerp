@@ -65,7 +65,16 @@ for (const configured of [false,true]) test('exit consumes only exact reservatio
     }
     const projection=await readShipmentQuantityProjection(db,{contractId:closing.sourceContractId!});
     assert.equal(projection.rows[0]?.health,'CURRENT',JSON.stringify(projection.rows));
-    await db.$transaction(tx=>settleExitWithin(tx,exit.id,id),{timeout:30000});
+    const automatic = (invoiceId:string|null) => db.$transaction(tx=>settleExitWithin(tx,exit.id,invoiceId),{timeout:30000});
+    const review = () => db.accountingExceptionCase.findFirstOrThrow({where:{sourceType:'DISPATCH_EXIT',sourceId:exit.id,code:'DISPATCH_REVIEW'}});
+    await automatic(null);
+    assert.equal((await review()).status,'OPEN');
+    await automatic(id);
+    assert.equal((await review()).status,'RESOLVED');
+    const beforeReplay=await db.accountingCommercialCustomerInvoice.count({where:{dispatchInvoiceId:id}});
+    assert.equal(beforeReplay,2);
+    await automatic(id);
+    assert.equal(await db.accountingCommercialCustomerInvoice.count({where:{dispatchInvoiceId:id}}),beforeReplay);
     assert.equal((await read()).netBalanceRials,-250n);
     const reconcile = () => reconcileDispatchExit(db,{ exitId:exit.id, invoiceId:id, actor:manager, reason:'تطبیق بارنامه و فاکتور' });
     await assert.rejects(reconcileDispatchExit(db,{ exitId:exit.id, invoiceId:id, actor:f.actor, reason:'بدون اختیار مدیر' }),{status:403});

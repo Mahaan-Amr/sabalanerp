@@ -6,7 +6,8 @@ import { ErpBadge, ErpButton, ErpCard, ErpCheckbox, ErpDisclosure, ErpEmptyState
 import { accountingAPI, browserSessionContinuation } from '@/lib/api';
 import { useUnarchivedDraftGuard } from '@/lib/useUnarchivedDraftGuard';
 import { accountingFailureMessage, dateFa } from './accountingUi';
-import type { CustomerAccount } from './customerAccountModel';
+import { accountMoney, type CustomerAccount } from './customerAccountModel';
+import { toPersianDigits } from '@/lib/numberFormat';
 import type { CustomerFinanceContext } from './CustomerReceiptPartsFields';
 import CustomerAllocationTable from './CustomerAllocationTable';
 import CustomerAccountOperationFlow from './CustomerAccountOperationFlow';
@@ -52,8 +53,8 @@ function preferredContextId(current: string, choices: { id: string }[]) {
   return choices.some(row => row.id === current) ? current : choices.length === 1 ? choices[0].id : '';
 }
 
-export default function CustomerAllocationWorkspace({ accountId, account, onRefresh, sourceSelection }: {
-  accountId: string; account: CustomerAccount; onRefresh: () => Promise<void>; sourceSelection?: { keys: string[]; targets?:string[]; exclusive?: boolean; revision: number };
+export default function CustomerAllocationWorkspace({ accountId, account, onRefresh, onReviewExits, sourceSelection }: {
+  accountId: string; account: CustomerAccount; onRefresh: () => Promise<void>; onReviewExits: () => void; sourceSelection?: { keys: string[]; targets?:string[]; exclusive?: boolean; revision: number };
 }) {
   const { user } = useAuth();
   const ownerRef = useRef(user?.id);
@@ -89,6 +90,7 @@ export default function CustomerAllocationWorkspace({ accountId, account, onRefr
   const mounted = useRef(true);
   const contextSequence = useRef(0);
   const consumedSelection = useRef<number>();
+  const pendingTrips=(account.dispatchTrips ?? []).filter(trip=>!trip.postings.length);
   const financial = useMemo(() => contractBalances(account), [account]);
   const totals = useMemo(() => allocationTotals(account, data), [account, data]);
   const assigned = useMemo(() => assignedShares(account), [account]);
@@ -482,7 +484,14 @@ export default function CustomerAllocationWorkspace({ accountId, account, onRefr
       { label: 'مانده مالی قراردادهای فعال', value: financial.total === null ? 'نیازمند بررسی' : tomanMoney(financial.total),
         hint: financial.surplus > ZERO ? 'مازاد مستقل قراردادها '+tomanMoney(financial.surplus) : undefined },
     ]} />
-    {financial.pending && <ErpInlineState kind="stale" title="مبلغ خروج‌های در انتظار ثبت در مانده مالی لحاظ نشده است." />}
+    {pendingTrips.map(trip=><ErpInlineState key={trip.exitId} kind="stale"
+      title={toPersianDigits([
+        trip.invoiceId && trip.number ? 'فاکتور '+trip.number : 'بارگیری '+trip.loadingNumber,
+        'قرارداد '+trip.contracts.join('، '),
+        trip.amount != null && trip.currency ? accountMoney(trip.amount,trip.currency) : null,
+        'بار خارج شده و هنوز در حساب مشتری ثبت نشده است.',
+      ].filter(Boolean).join(' · '))}
+      action={{label:'مشاهده در رکوردها و دریافتنی‌ها',onClick:onReviewExits}} />)}
     {notice && !uncertain && <ErpInlineState kind="success" title={notice} />}
     {storageState === 'blocked' && <ErpInlineState kind="error" title={reconciliationId ? 'درخواست معلق این مشتری باید تعیین تکلیف شود.' : 'دسترسی به وضعیت محفوظ درخواست تأیید نشد؛ ثبت جدید ممکن نیست.'}
       action={reconciliationId ? { label: 'تعیین تکلیف درخواست معلق', onClick: () => setReconciliationOpen(true) } : undefined} />}

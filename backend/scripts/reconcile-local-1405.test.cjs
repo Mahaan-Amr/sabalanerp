@@ -9,6 +9,7 @@ test('rejects duplicate identities and inconsistent opening control totals', () 
     assert.throws(() => parseOpening(bad === row ? row : bad+'\n'+total))
 })
 test('overpayments and fractional values are retained, never silently netted', () => {
+  assert.deepEqual(review('101','105','0'), { over:'4', mismatch:true })
   assert.equal(review('10.02','11','0').over,'0.98')
   assert.equal(review('10.02','0','10').mismatch,true)
   assert.equal(review('10.02','10','0.02').mismatch,false)

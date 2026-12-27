@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { hashAccountingEvidence } from '../accountingLedgerFoundation';
 import {
-  activeReturnDiscounts, assertUnlinkedReturn, invoiceReturnDiscount, priceDiscountedReturn, returnDiscountShare,
+  activeFinalReturns, activeReturnDiscounts, assertUnlinkedReturn, invoiceReturnDiscount, priceDiscountedReturn, returnDiscountShare,
 } from '../projectReturnDiscount';
 import { splitReturnCredit } from '../projectReturnSettlement';
 
@@ -31,13 +31,13 @@ test('return offsets are not cash, collections and replacement cover residual cr
 
 test('proportionate discount uses cumulative rials, excludes redelivery and caps at the active discount', () => {
   const part = (gross:bigint, again:bigint, returned:bigint, applied:bigint) =>
-    returnDiscountShare(300n, 10n, gross, again, returned, applied);
+    returnDiscountShare({ basis: 300n, discount: 10n, gross, redelivery: again, returned, applied });
   assert.equal(part(150n, 50n, 0n, 0n), 3n);
   assert.equal(part(100n, 0n, 100n, 3n), 4n);
   assert.equal(part(100n, 0n, 200n, 7n), 3n);
   assert.equal(part(200n, 0n, 200n, 7n), 3n);
   assert.equal(part(120n, 120n, 100n, 3n), 0n);
-  assert.equal(returnDiscountShare(10n**20n, 10n**19n, 10n**19n+5n, 0n, 0n, 0n), 10n**18n+1n);
+  assert.equal(returnDiscountShare({ basis: 10n**20n, discount: 10n**19n, gross: 10n**19n+5n, redelivery: 0n, returned: 0n, applied: 0n }), 10n**18n+1n);
 });
 
 test('a replacement excludes its own previous version, keeps other cases and tracks contributing vouchers', () => {
@@ -50,6 +50,7 @@ test('a replacement excludes its own previous version, keeps other cases and tra
   assert.deepEqual(replacement?.voucherIds, ['d1','d2']);
   assert.equal(priceDiscountedReturn(300n, discounts, 100n, 0n, prior, 'three')?.shareRials,'3');
   assert.equal(priceDiscountedReturn(300n, discounts, 100n, 100n, prior, 'three'), undefined);
+  assert.throws(()=>priceDiscountedReturn(300n, [...discounts, {id:'late',amount:3n}], 100n, 0n, prior, 'three'), /تطبیق/);
   assert.throws(()=>priceDiscountedReturn(300n, discounts.slice(1), 100n, 0n, prior, 'three'), /تطبیق/);
 });
 
@@ -67,6 +68,23 @@ test('only active return notes hold the discount, across stone and project flows
   assert.deepEqual((await activeReturnDiscounts(tx,['sale'])).map(row=>row.caseId),['two']);
   reversed.push({creditInvoiceId:'b'});
   assert.deepEqual(await activeReturnDiscounts(tx,['sale']),[]);
+});
+
+test('final returns freeze even the first discount until reversed, unlike pure redelivery', async () => {
+  const returns = [
+    {id:'stone', sourcePayload:{stoneReturn:{}}},
+    {id:'final', sourcePayload:{group:{rows:[{amountRials:'100',redeliveryRials:'90'}]}}},
+    {id:'again', sourcePayload:{group:{rows:[{amountRials:'100',redeliveryRials:'100'}]}}},
+  ];
+  const reversed: {creditInvoiceId:string}[] = [];
+  const tx = {
+    accountingCommercialCustomerInvoice:{findMany:async()=>returns.map(({id})=>({id,ledgerVoucherId:id,referenceInvoiceId:id}))},
+    projectReturnCreditReversal:{findMany:async()=>reversed},
+    accountingLedgerVoucher:{findMany:async()=>returns.map(v=>({...v,sourceHash:hashAccountingEvidence(v.sourcePayload)}))},
+  } as unknown as Parameters<typeof activeReturnDiscounts>[0];
+  assert.deepEqual((await activeFinalReturns(tx,['stone','final','again'])).map(row=>row.invoiceId),['stone','final']);
+  reversed.push({creditInvoiceId:'stone'}, {creditInvoiceId:'final'});
+  assert.deepEqual(await activeFinalReturns(tx,['stone','final','again']),[]);
 });
 
 test('a financial record cannot bypass a discount on the same product awaiting dispatch evidence', async () => {

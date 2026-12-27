@@ -1,4 +1,4 @@
-import { activeReturnDiscounts, discountReturnBlock } from '../projectReturnDiscount';
+import { activeFinalReturns, discountReturnBlock } from '../projectReturnDiscount';
 import type { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import { createAccountingLedgerApplication, hashAccountingEvidence, IRR_ROUNDING_RULE_V1 } from '../accountingLedgerFoundation';
@@ -76,7 +76,7 @@ export async function settleDiscount(db:PrismaClient,invoiceId:string,actorId:st
       if (reverseId && (!history.some(h=>h.id===reverseId && h.sourceType===discount) ||
           !original?.creditSource || original.reversedById || original.reversesId || original.creditSource.sourceKind!==discount ||
           original.creditSource.profileId!==profile.id || original.creditSource.originalRials.toFixed()!==amountRials)) reject();
-      if (reverseId && (await activeReturnDiscounts(tx,[invoiceId])).some(row=>row.voucherIds.includes(reverseId))) {
+      if ((await activeFinalReturns(tx,[invoiceId])).length) {
         reject(discountReturnBlock);
       }
       const type=reverseId?reversal:discount;

@@ -29,6 +29,8 @@ test('CRM-only evidence exposes overpayment and Sepidar mismatch without posting
   assert.equal(row.invoiceRials, 101n);
   assert.equal(row.sepidarRials, 102n);
   assert.equal(row.overpaidRials, 4n);
+  assert.ok(row.flags.includes('OVERPAID'));
+  assert.ok(row.flags.includes('BALANCE_MISMATCH'));
   assert.equal(row.verifiedRemainingRials, null);
   assert.ok(row.flags.includes('SEPIDAR_MISMATCH'));
   assert.ok(row.flags.includes('NO_POSTING'));
@@ -84,6 +86,39 @@ test('one opening proves a single balance and ambiguous duplicates cannot reuse 
   assert.equal(duplicate?.ledgerRials, 100n);
   assert.deepEqual(duplicate?.commercial.map(row => row.status), ['CONFLICT', 'CONFLICT']);
   assert.deepEqual(duplicate?.commercial.map(row => row.verifiedRemainingRials), [null, null]);
+});
+
+test('one posting cannot prove two claims by record id and invoice number in either order', async () => {
+  const tx = {
+    accountingCustomerPostingRule: { findMany: async () => [{receivableAccountId: 'control', customerAdvanceAccountId: 'advance'}] },
+    accountingLedgerLine: { findMany: async () => [] },
+    accountingLedgerVoucher: { findMany: async () => [{ id: 'voucher', documentDate: at, status: 'POSTED',
+      sourceType: 'CONTROL_TRANSFER', sourceId: 'dispatch', sourceVersion: 1, lines: [{ debitRials: money('101') }] }] },
+  } as unknown as Prisma.TransactionClient;
+  const account = {
+    profile: { legalEntityId: 'owner', accountingPartyId: 'party' }, receipts: [], refunds: [], creditAllocations: [],
+    debitOpenRials: 100n, standaloneCreditRials: 0n, unallocatedCreditRials: 0n,
+    activityItems: [{ id: 'posted', kind: 'RECEIVABLE', sourceKind: 'CONTROL_TRANSFER', invoiceId: 'dispatch',
+      controlEvidence: { id: 'dispatch', version: 1 }, invoiceNumber: 'I-2', contractId: invoice.contractId,
+      ledgerVoucherId: 'voucher', financialRecordId: 'invoice', originalRials: 101n, remainingRials: 100n }],
+  } as unknown as Parameters<typeof readCustomerReconciliation>[1];
+  const a = { ...invoice, sepidarAmount: invoice.amount };
+  const b = { ...a, id: 'other', systemInvoiceNumber: 'I-2' };
+  const paid = { ...debt, paidAmount: money('1'), remainingAmount: money('100') };
+  for (const invoices of [[a,b], [b,a], [a], [b]]) {
+    const debts = invoices.map(row => ({ ...paid, id: 'debt-' + row.id, invoiceRecordId: row.id }));
+    const result = await readCustomerReconciliation(tx, account, [], 'owner', 'book', at, invoices, debts);
+    assert.equal(result?.commercial.length, invoices.length);
+    for (const row of result!.commercial) {
+      assert.equal(row.status, 'CONFLICT');
+      assert.ok(row.flags.includes(invoices.length === 2 ? 'AMBIGUOUS' : 'SOURCE_MISMATCH'));
+      assert.equal(row.verifiedRemainingRials, null);
+      assert.equal(row.ledgerRials, null);
+      assert.equal(row.linkedItemId, null);
+    }
+    assert.equal(result?.recognition.filter(row => row.voucherId === 'voucher').length, 1);
+    assert.equal(result?.recognition.find(row => row.itemId === 'posted')?.status, 'CONFLICT');
+  }
 });
 
 test('statement exports warn even when there are no posted movements and do not add commercial amounts', async () => {

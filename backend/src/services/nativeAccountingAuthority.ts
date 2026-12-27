@@ -9,7 +9,7 @@ type Owner = { deploymentId: string; releaseId: string; leaseToken: string };
 
 // Mounted by the host for the single migration command, outside writable
 // recovery state. A flag, a SQL plan, or a stale grant cannot authorize DDL.
-export function nativeAccountingAuthority(owner: Owner, releaseSet: string) {
+export function nativeAccountingAuthority(owner: Owner, releaseSet: string, reader = false) {
   const env = process.env;
   if (process.platform !== 'linux' || env.BACKEND_RUNTIME_ROLE !== 'control'
     || env.NODE_ENV !== 'production' || env.SABALAN_DATABASE_TRANSPORT !== 'native-postgres-v1'
@@ -35,7 +35,8 @@ export function nativeAccountingAuthority(owner: Owner, releaseSet: string) {
     } finally { fs.closeSync(fd); }
   };
   const grant = read();
-  if (grant.format !== 'sabalan-native-accounting-grant/v1' || grant.operation !== owner.deploymentId
+  if (grant.format !== (reader ? 'sabalan-native-reader-grant/v1' : 'sabalan-native-accounting-grant/v1')
+    || (reader && grant.target !== env.SABALAN_DIRECT_TARGET) || grant.operation !== owner.deploymentId
     || grant.tokenSha256 !== sha(owner.leaseToken) || grant.releaseSet !== releaseSet
     || !/^[0-9a-f]{40}$/.test(grant.target) || grant.target !== env.DEPLOYMENT_TARGET_COMMIT
     || fs.readFileSync('/app/.allocation-build-commit','utf8').trim() !== grant.target
@@ -47,7 +48,9 @@ export function nativeAccountingAuthority(owner: Owner, releaseSet: string) {
     || !/^[1-9]\d*$/.test(grant.system) || !/^[1-9]\d*$/.test(grant.oid)) fail();
   return async (tx: Prisma.TransactionClient, checkpoint: Record<string, unknown>) => {
     read();
-    if (checkpoint.checksum !== grant.checkpoint || checkpoint.accountingRowsSha256 !== grant.rows
+    if (checkpoint.checksum !== grant.checkpoint || (reader
+      ? checkpoint.directCatalogReceiptSha256 !== grant.rows || checkpoint.accountingRowsSha256 !== undefined
+      : checkpoint.accountingRowsSha256 !== grant.rows)
       || checkpoint.targetCommit !== grant.target || checkpoint.captureMethod !== 'PROTECTED_MAINTENANCE_COMPLETE'
       || checkpoint.localRestoreVerified !== true || !checkpoint.remotePath || !checkpoint.remoteFingerprint) fail();
     await tx.$queryRaw`SELECT pg_catalog.pg_stat_clear_snapshot()::text`;

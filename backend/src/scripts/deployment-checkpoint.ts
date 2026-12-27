@@ -1,3 +1,4 @@
+import { directMaintenance, directCatalogReceipt } from '../services/directMaintenanceCatalog';
 import fs from 'node:fs';
 import { boundIncidentTarget, verifyUnit } from '../../scripts/clamav-checkpoint.mjs';
 import path from 'node:path';
@@ -122,6 +123,7 @@ const main = async () => {
   if (protectedCatalogSource && !sameCatalogDatabase(protectedCatalogSource.database, sourceDatabase)) {
     throw new Error('Protected catalog and checkpoint database identities differ.');
   }
+  const directReceipt = directMaintenance(targetCommit) ? directCatalogReceipt(protectedCatalogSource) : undefined;
   if (protectedCatalogSource) await assertRoleCheckpointBoundary();
   const result = await createRecoveryPackage({
     operationId: deploymentId,
@@ -166,6 +168,7 @@ const main = async () => {
     releaseId,
     targetCommit,
     sourceDatabase,
+    ...(directReceipt && { directCatalogReceiptSha256: directReceipt }),
     ...(protectedCatalogSource?.accountingRowsSha256 && {
       accountingRowsSha256: protectedCatalogSource.accountingRowsSha256,
     }),

@@ -1,3 +1,4 @@
+import { directMaintenance } from '../services/directMaintenanceCatalog';
 import fs from 'node:fs';
 import { recoverUnit, restoreUnit, requireBoundary } from '../../scripts/clamav-checkpoint.mjs';
 import path from 'node:path';
@@ -26,6 +27,14 @@ const main = async () => {
   const metadataPath = path.join(RECOVERY_COORDINATION_DIR, 'deployment-checkpoint.json');
   const rawMetadata = JSON.parse(await fs.promises.readFile(metadataPath, 'utf8'));
   const metadata = rawMetadata as CheckpointMetadata;
+  const direct = directMaintenance(process.env.DEPLOYMENT_TARGET_COMMIT);
+  if (direct && (rawMetadata.targetCommit !== process.env.DEPLOYMENT_TARGET_COMMIT
+    || rawMetadata.deploymentId !== process.env.DEPLOYMENT_ID || rawMetadata.accountingRowsSha256 !== undefined
+    || typeof rawMetadata.directCatalogReceiptSha256 !== 'string'
+    || !/^[a-f0-9]{64}$/.test(rawMetadata.directCatalogReceiptSha256))) {
+    throw new Error('DIRECT_ROLLBACK_SCOPE_UNPROVEN');
+  }
+  if (!direct && rawMetadata.directCatalogReceiptSha256 !== undefined) throw new Error('DIRECT_ROLLBACK_CONTEXT_REQUIRED');
   if (!metadata.localVerified || !metadata.remoteVerified || !metadata.localPath || !metadata.checksum) {
     throw Object.assign(new Error('The deployment checkpoint is not proven safe for automatic rollback.'), {
       code: 'DEPLOYMENT_ROLLBACK_CHECKPOINT_UNVERIFIED',
@@ -72,10 +81,10 @@ const main = async () => {
     } });
   }
   setRecoveryRuntimeState('MAINTENANCE', metadata.deploymentId, 'Automatic deployment rollback is in progress.');
-  const nativeCatalogRollback = process.env.SABALAN_DATABASE_TRANSPORT === 'native-postgres-v1'
-    && !process.env.SYSTEM_RECOVERY_OPERATION_ID && rawMetadata.accountingRowsSha256 !== undefined;
+  const nativeCatalogRollback = direct || (process.env.SABALAN_DATABASE_TRANSPORT === 'native-postgres-v1'
+    && !process.env.SYSTEM_RECOVERY_OPERATION_ID && rawMetadata.accountingRowsSha256 !== undefined);
   if (nativeCatalogRollback && (!protectedDatabaseRoles || !metadata.sourceDatabase
-    || !/^[a-f0-9]{64}$/.test(rawMetadata.accountingRowsSha256))) {
+    || (!direct && !/^[a-f0-9]{64}$/.test(rawMetadata.accountingRowsSha256)))) {
     throw new Error('NATIVE_ACCOUNTING_ROLLBACK_SCOPE_UNPROVEN');
   }
   const transferRollbackLease = async (stage: import('@prisma/client').PrismaClient) => {
@@ -88,6 +97,7 @@ const main = async () => {
       || !operation.checkpointJson || typeof operation.checkpointJson !== 'object'
       || Array.isArray(operation.checkpointJson)
       || operation.checkpointJson.checksum !== metadata.checksum
+      || (direct && operation.checkpointJson.directCatalogReceiptSha256 !== rawMetadata.directCatalogReceiptSha256)
       || operation.checkpointJson.accountingRowsSha256 !== rawMetadata.accountingRowsSha256
       || operation.checkpointJson.localVerified !== true || operation.checkpointJson.remoteVerified !== true
       || operation.checkpointJson.restoreVerified !== true || operation.checkpointJson.manifestReadable !== true) {

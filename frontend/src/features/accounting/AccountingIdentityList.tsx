@@ -28,6 +28,6 @@ export default function AccountingIdentityList({ items, kind }: { items: any[]; 
         <p className="mt-1 text-sm text-[var(--sds-text-muted)]">{kind === 'party' ? item.roles?.filter((assignment: any) => !assignment.effectiveTo).map((assignment: any) => roleTitles[assignment.role] || 'سایر').join('، ') : `${roleTitles[item.kind] || 'سایر'} · ${item.currency === 'IRR' ? 'ریال' : item.currency}`}</p>
       </ErpCard>)}
     </div>}
-    {filtered.length > 0 && <ErpPagination currentPage={currentPage} totalPages={totalPages} totalItems={filtered.length} itemsPerPage={20} onPageChange={setPage} itemLabel={kind === 'party' ? 'طرف حساب' : 'حساب مالی'} />}
+    {filtered.length > 0 && <ErpPagination scrollToTop currentPage={currentPage} totalPages={totalPages} totalItems={filtered.length} itemsPerPage={20} onPageChange={setPage} itemLabel={kind === 'party' ? 'طرف حساب' : 'حساب مالی'} />}
   </div>;
 }

@@ -670,7 +670,7 @@ export default function HrPersonnelPage() {
         { label: "جایگاه فعال", value: foundation.positions.filter((item: any) => item.isActive).length.toLocaleString("fa-IR"), tone: "neutral" },
       ]}
       actions={[
-        { label: "استراحت پرسنل", href: "/dashboard/hr/personnel/attendance-rest", tone: "neutral" },
+        { label: "استراحت پرسنل و تکمیل روزهای ناقص", href: "/dashboard/hr/personnel/attendance-rest", tone: "neutral" },
         {
           label: "بازگشت",
           href: originHref,

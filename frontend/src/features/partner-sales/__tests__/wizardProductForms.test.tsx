@@ -20,7 +20,7 @@ import type { ProductOperationsTechnicalInput, LongitudinalTechnicalInput, SlabT
 import { PartnerTechnicalDraftSchema, previewPartnerTechnicalDraft } from '@sabalanerp/partner-sales-contracts';
 import { createPartnerTechnicalCatalogFixtures } from '@sabalanerp/partner-sales-contracts/testing';
 import { CanonicalStairLayerSummary } from '../../contract-creation/components/product-modal-system/CanonicalStairLayerSummary';
-import { PartnerTechnicalDraftEditor, PartnerStairLayerEditor, partnerSlabTechnicalInput, createPartnerTechnicalOperationInput, overridePartnerStairQuantity, partnerStairCanonicalLength, partnerStairDisplayLength, syncPartnerFullCoverageGroup } from '../../contract-creation/partner/PartnerTechnicalDraftEditor';
+import { PartnerTechnicalDraftEditor, PartnerStairLayerEditor, partnerSlabTechnicalInput, createPartnerTechnicalOperationInput, overridePartnerStairQuantity, partnerStairCanonicalLength, partnerStairDisplayLength, syncPartnerFullCoverageGroup, syncPartnerLongitudinalCoverage } from '../../contract-creation/partner/PartnerTechnicalDraftEditor';
 import { buildPartnerProductionTechnicalDraft } from '../../contract-creation/partner/partnerProductionTechnicalDraft';
 import { addPartnerTechnicalProduct, draftForPartnerTechnicalEdit, refreshPartnerTechnicalProductVersion } from '../../contract-creation/partner/partnerTechnicalDraftAdapter';
 
@@ -80,6 +80,33 @@ test('Partner stair defaults to system quantity and keeps a manually edited quan
   assert.equal(edited.rows[0].configuration.quantity, 7);
   assert.equal(edited.rows[0].configuration.quantityMode, 'manual');
   assert.equal(edited.stairSystems?.[0]?.quantity.totalSteps, 1);
+});
+
+test('partner whole-length coverage follows resolved meters without changing partial or split groups', () => {
+  const decimal = parseCanonicalDecimal;
+  const next: LongitudinalTechnicalInput = {
+    inputRevision: 2, sourceBatchId: parseStableIdentity('source-batch', 'coverage-source'),
+    motherWidthMeters: decimal('0.4'), lengthMeters: decimal('18.75'), widthMeters: decimal('0.2'),
+    lastManualField: 'length', lastManualDimension: 'length', lengthDisplayUnit: 'm', widthDisplayUnit: 'cm',
+    sawKerfEnabled: false, sawKerfMeters: decimal('0'), calibrationEnabled: false, calibrationSelection: 'manual',
+  };
+  const group = { operationGroupId: 'coverage', scope: '7.5' };
+  const row = {
+    productRowId: 'coverage-row', catalogItemId: 'stone', catalogSnapshotVersion: '1', family: 'longitudinal' as const,
+    configuration: { ...next, lengthMeters: '7.5' },
+    operations: { groups: [group], finishings: [], tools: [{ operationGroupId: 'coverage',
+      toolSelectionId: 'half-round', catalogItemId: 'tool', catalogSnapshotVersion: '1',
+      edges: ['front', 'back'] as ('front' | 'back')[] }] },
+  };
+  const updated = syncPartnerLongitudinalCoverage(row, '7.5', next);
+  assert.equal(updated.operations?.groups[0].scope, '18.75');
+  assert.deepEqual(updated.operations?.tools, row.operations.tools);
+  assert.equal(syncPartnerLongitudinalCoverage(row, '7.5', { ...next, quantity: 0,
+    lengthMeters: undefined, lastManualField: 'area', requestedAreaSquareMeters: decimal('3.75') })
+    .operations?.groups[0].scope, '18.75');
+  assert.equal(syncPartnerLongitudinalCoverage(row, '10', next), row);
+  const split = { ...row, operations: { ...row.operations, groups: [group, { operationGroupId: 'other', scope: '2' }] } };
+  assert.equal(syncPartnerLongitudinalCoverage(split, '9.5', next), split);
 });
 
 test('reducing a longitudinal product from five pieces to four adjusts its full-coverage operation group', () => {

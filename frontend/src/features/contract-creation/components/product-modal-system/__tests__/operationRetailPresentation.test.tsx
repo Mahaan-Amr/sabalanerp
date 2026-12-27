@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { parseCanonicalDecimal as decimal, parseStableIdentity as identity, type ProductOperationsTechnicalInput } from '@sabalanerp/contract-product-graph';
-import { OperationCollectionsSection } from '../OperationCollectionsSection';
+import { groupsForNewOperation, OperationCollectionsSection } from '../OperationCollectionsSection';
 
 test('retail operation presentation follows technical edges without persisting rates', () => {
   const group = identity('operation-group', 'retail-group');
@@ -47,4 +47,24 @@ test('required missing finishing rates show the ordinary error and incomplete to
   assert.ok(html.includes('جمع عملیات ناقص است'));
   assert.ok(html.includes('data-operation-conflict="true"'));
   assert.ok(!html.includes('تومان / m'));
+});
+
+test('adding a tool after the last operation was removed covers the whole current length', () => {
+  const group = identity('operation-group', 'previous-coverage');
+  const input: ProductOperationsTechnicalInput = {
+    inputRevision: 2, productRowId: identity('product-row', 'linear-row'),
+    lengthMeters: decimal('18.75'), widthMeters: decimal('0.2'),
+    groups: [{ operationGroupId: group, scope: decimal('7.5') }], tools: [], finishings: [],
+  };
+  const restored = groupsForNewOperation(input, decimal('11.25'));
+  assert.deepEqual(restored.map(item => item.scope), ['18.75']);
+  const active = { ...input, finishings: [{ finishingSelectionId: identity('finishing-selection', 'polish'),
+    operationGroupId: group, catalogItemId: 'polish', catalogSnapshotVersion: '1',
+    name: 'پرداخت', unit: 'squareMeter' as const, incompatibleCatalogItemIds: [] }] };
+  const preserved = groupsForNewOperation(active, decimal('11.25'));
+  assert.deepEqual(preserved.map(item => item.scope), ['7.5', '11.25']);
+  assert.equal(preserved[0].operationGroupId, group);
+  assert.notEqual(preserved[1].operationGroupId, group);
+  assert.deepEqual(groupsForNewOperation({ ...input, groups: preserved }, decimal('0'))
+    .map(item => item.scope), ['18.75']);
 });

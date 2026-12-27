@@ -103,6 +103,16 @@ const sendUnexpectedSalesFailure = (
 };
 
 const router = express.Router();
+
+function contractQuantityFailure(error: unknown) {
+  if (!(error instanceof ApprovedPricingEvidenceError) || error.reviewKind !== 'QUANTITY') return null;
+  return {
+    success: false, code: 'SALES_CONTRACT_QUANTITY_CONFLICT',
+    error: error.remediationKind === 'RESPONSIBLE_SELLER_CORRECTION'
+      ? 'متراژ ردیف قرارداد با اطلاعات تولید یا تحویل هم‌خوانی ندارد. متراژ محصول و جمع تحویل‌های آن را بررسی کنید.'
+      : error.userMessageFa,
+  };
+}
 router.get('/contracts/:id/dispatch-invoices', protect, async (req: any, res: Response, next: NextFunction) => {
   res.set('Cache-Control', 'private, no-store');
   try {
@@ -1289,6 +1299,8 @@ router.post('/contracts', rejectContractGraphWritesWhenReadOnly, protect, requir
     if (creditFailure) return res.status(creditFailure.status).json(creditFailure.body);
     if (error instanceof OperationMinimumError) return res.status(409).json({ success: false, code: error.code, error: error.message, details: error.details });
     console.error('Create sales contract error:', error);
+    const quantityFailure = contractQuantityFailure(error);
+    if (quantityFailure) return res.status(422).json(quantityFailure);
     const knownCreateDiscountFailure = knownContractUpdateBusinessFailure(error.message);
     if (knownCreateDiscountFailure?.body.code === 'SALES_CONTRACT_DISCOUNT_REENTRY_REQUIRED') {
       return res.status(knownCreateDiscountFailure.status).json(knownCreateDiscountFailure.body);
@@ -1499,6 +1511,8 @@ router.put('/contracts/:id', rejectContractGraphWritesWhenReadOnly, protect, req
     const creditFailure = knownCustomerCreditFailure(error);
     if (creditFailure) return res.status(creditFailure.status).json(creditFailure.body);
     console.error('Update sales contract error:', error);
+    const quantityFailure = contractQuantityFailure(error);
+    if (quantityFailure) return res.status(422).json(quantityFailure);
     if (error instanceof ContractPayableTotalError) {
       return res.status(422).json({ success: false, code: error.code, error: error.message,
         expected: error.expected, received: error.received, field: error.field });

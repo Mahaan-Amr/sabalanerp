@@ -9,7 +9,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import PersianCalendar from '@/lib/persian-calendar';
 
 type Period = 'previous' | 'current' | 'custom';
-type Accounting = { restAssigned?: boolean | null; scheduleWindow?: string | null; policyEffectiveFrom?: string; assignmentEffectiveFrom?: string | null; requiredMinutes: number | null; workMinutes: number | null; shortageMinutes: number | null; missionMinutes: number | null; leaveMinutes: number | null; outsideScheduleMinutes: number | null; restWindow: string | null; issueLabels: string[]; leaveConsumptions: { id: string; minutes: number | null; leaveType: string | null }[] };
+type Accounting = { noDuty?: boolean; restAssigned?: boolean | null; scheduleWindow?: string | null; policyEffectiveFrom?: string; assignmentEffectiveFrom?: string | null; requiredMinutes: number | null; workMinutes: number | null; shortageMinutes: number | null; missionMinutes: number | null; leaveMinutes: number | null; outsideScheduleMinutes: number | null; restWindow: string | null; issueLabels: string[]; leaveConsumptions: { id: string; minutes: number | null; leaveType: string | null }[] };
 type ReportDay = { accounting?: Accounting; method?: string; legacyRestKnown?: boolean; date: string; intervals: Array<{ enteredAt: string | null; exitedAt: string | null; exitUnknown?: boolean }>; physicalDurationUnknown?: boolean; durationUnknown?: boolean; provisional?: boolean; grossMinutes: number; netMinutes: number };
 type ReportPerson = { netCalculationUnknown?: boolean; shortageMinutes?: number | null; missionMinutes?: number | null; leaveMinutes?: number | null; outsideScheduleMinutes?: number | null; key: string; name: string; physicalDurationUnknown?: boolean; durationUnknown?: boolean; provisional?: boolean; grossMinutes: number; netMinutes: number; daysWithMovement: number; days: ReportDay[] };
 type ReportPreview = {
@@ -29,7 +29,7 @@ const monthRange = (offset: number) => {
   const { start, end } = PersianCalendar.getMonthRange(offset);
   return { start: PersianCalendar.toPersian(start), end: PersianCalendar.toPersian(offset === 0 ? new Date() : end) };
 };
-const restLabel = (a: Accounting) => a.restAssigned === null ? 'تخصیص استراحت نامعلوم' : a.restWindow ? `استراحت: ${a.restWindow}` : 'بدون استراحت';
+const restLabel = (a: Accounting) => a.noDuty ? 'بدون موظفی' : a.restAssigned === null ? 'تخصیص استراحت نامعلوم' : a.restWindow ? `استراحت: ${a.restWindow}` : 'بدون استراحت';
 const policyLabel = (a: Accounting) => `${restLabel(a)} · موظفی روزانه: ${metric(a.requiredMinutes)}${a.scheduleWindow ? ` · برنامه: ${a.scheduleWindow}` : ''}${a.assignmentEffectiveFrom ? ` · تخصیص از ${dayLabel(a.assignmentEffectiveFrom)}` : ''}${a.restWindow && a.policyEffectiveFrom && a.policyEffectiveFrom !== a.assignmentEffectiveFrom ? ` · بازه از ${dayLabel(a.policyEffectiveFrom)}` : ''}`;
 const downloadBlob = (blob: Blob, filename: string) => {
   const url = URL.createObjectURL(blob);

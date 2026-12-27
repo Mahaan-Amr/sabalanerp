@@ -16,7 +16,8 @@ const eventLoadingId = (event: GuardDriverQueueEvent) => {
 type GuardLoadingInvoiceNumbers = { salesInvoiceNumber?: string; sepidarInvoiceNumbers?: string[] };
 
 export async function readGuardLoadingInvoiceNumbers(database: PrismaClient, actor: PartnerLoadingActor,
-  loadingIds: readonly string[]) {
+  // History also needs scope for departures with a waybill but no current invoice.
+  loadingIds: readonly string[], revisionIds: readonly string[] = []) {
   const visible = new Map<string, GuardLoadingInvoiceNumbers>();
   if (!loadingIds.length) return visible;
 
@@ -25,6 +26,7 @@ export async function readGuardLoadingInvoiceNumbers(database: PrismaClient, act
       where: { id: { in: [...new Set(loadingIds)] }, OR: [
         { salesDispatchInvoices: { some: { voidedAt: null } } },
         { sepidarInvoices: { some: {} } },
+        ...(revisionIds.length ? [{ canonicalAllocationRevisions: { some: { id: { in: [...revisionIds] } } } }] : []),
       ] },
       select: { id: true, sourceKind: true, partnerCaseId: true,
         salesDispatchInvoices: { where: { voidedAt: null }, select: { number: true, queueTurnId: true } },

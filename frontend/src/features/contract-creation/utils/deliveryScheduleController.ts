@@ -234,6 +234,7 @@ export const reconcileDeliveryProductReferences = (
       return {
         ...item,
         productRowId: resolvedProductRowId,
+        ...(product.productType === 'longitudinal' && !item.unit ? { unit: 'meter' as const } : {}),
         productIndex,
         productId: product.productId
       };
@@ -413,6 +414,28 @@ export const getDeliveryTargetAmount = (product: ContractProduct): number => {
   if (unit === 'squareMeter') return product.squareMeters || 0;
   return product.quantity || 0;
 };
+
+// Compare allocations by row, including repeated catalogue products. The final
+// check runs after normalization so an old split schedule cannot silently drift.
+export function deliveryMetreConflict(products: ContractProduct[], deliveries: DeliverySchedule[]) {
+  const totals = new Map<string, number>();
+  for (const delivery of deliveries) {
+    for (const item of delivery.products) {
+      if (item.rowType === 'service' || !item.productRowId || item.unit !== 'meter') continue;
+      const amount = roundDeliveryMetres(item.amount ?? item.quantity);
+      if (!(amount > 0)) return 'متراژ هر تحویل باید دست‌کم یک سانتی‌متر باشد.';
+      totals.set(item.productRowId, roundDeliveryMetres((totals.get(item.productRowId) ?? 0) + amount));
+    }
+  }
+  for (const { product, productIndex } of getDeliverableProductEntries(products)) {
+    if (product.productType !== 'longitudinal' || !product.rowId) continue;
+    const target = getDeliveryTargetAmount(product);
+    const total = totals.get(product.rowId) ?? 0;
+    if (total !== target) {
+      return `متراژ ردیف ${(productIndex + 1).toLocaleString('fa-IR')} (${product.stoneName}) ${target.toLocaleString('fa-IR')} متر است. جمع تحویل‌ها ${total.toLocaleString('fa-IR')} متر است. برنامهٔ تحویل را اصلاح کنید.`;
+    }
+  }
+}
 
 export const getServiceDeliveryTargetAmount = (serviceRow: ContractServiceRow): number =>
   serviceRow.quantity || 0;

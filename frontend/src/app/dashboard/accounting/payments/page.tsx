@@ -188,7 +188,7 @@ export default function AccountingPaymentsPage() {
       rowActions={rowActions}
       isLoading={state.status === 'loading'}
       suspendRowActions={actionsBlocked || Boolean(actionLoading)}
-      footer={<ErpPagination currentPage={pagination.page} totalPages={Math.max(Math.ceil(pagination.total / pagination.pageSize), 1)} totalItems={pagination.total} itemsPerPage={pagination.pageSize} onPageChange={(page) => updateQuery({ page })} itemLabel="دریافت" />}
+      footer={<ErpPagination scrollToTop currentPage={pagination.page} totalPages={Math.max(Math.ceil(pagination.total / pagination.pageSize), 1)} totalItems={pagination.total} itemsPerPage={pagination.pageSize} onPageChange={(page) => updateQuery({ page })} itemLabel="دریافت" />}
       emptyState={state.data !== null ? <ErpEmptyState icon={FaMoneyCheckAlt} title="دریافت یا چکی ثبت نشده است" description="دریافت‌ها از پرونده حسابداری قرارداد ثبت و پیگیری می‌شوند." /> : null}
     >
       <AccountingRegisterFeedback state={state} retry={loadRows} />

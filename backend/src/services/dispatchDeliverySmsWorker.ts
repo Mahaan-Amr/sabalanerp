@@ -1,4 +1,5 @@
 import type { DispatchDeliveryCodeDelivery, PrismaClient } from '@prisma/client';
+import { projectAccountingDispatchCandidateSummary } from './accountingDispatchCandidatePresentation';
 import { startBackgroundJob } from './backgroundJobLifecycle';
 import { dispatchDeliveryReceiptsEffectiveAt, prepareDispatchDeliveryCode } from './dispatchDeliveryReceipts';
 import { getRecoveryRuntimeState } from './recoveryRuntime';
@@ -10,11 +11,19 @@ const MAX_ATTEMPTS = 3;
 const readyStatuses = { in: ['PENDING', 'RETRY'] as ('PENDING' | 'RETRY')[] };
 type Send = typeof smsService.sendDispatchDeliveryReceipt;
 
+const exitSelect = {
+  snapshot: true,
+  allocationRevision: { select: { loadingId: true, snapshot: true } },
+} as const;
+
 async function deliver(db: PrismaClient, row: DispatchDeliveryCodeDelivery, now: Date, send: Send) {
   const identity = { receiptId: row.receiptId, generation: row.generation };
   const message = await db.$transaction(async tx => {
     await tx.$queryRaw`SELECT id FROM dispatch_delivery_receipts WHERE id = ${row.receiptId} FOR UPDATE`;
-    const receipt = await tx.dispatchDeliveryReceipt.findUniqueOrThrow({ where: { id: row.receiptId } });
+    const receipt = await tx.dispatchDeliveryReceipt.findUniqueOrThrow({
+      where: { id: row.receiptId },
+      include: { physicalExit: { select: exitSelect }, manualOutageExit: { select: exitSelect } },
+    });
     const stillCurrent = receipt.status === 'PENDING' && receipt.outcomeVersion === row.outcomeVersion &&
       receipt.deliveryGeneration === row.generation;
     const code = prepareDispatchDeliveryCode(row);
@@ -26,12 +35,27 @@ async function deliver(db: PrismaClient, row: DispatchDeliveryCodeDelivery, now:
       });
       return null;
     }
+    const exit = receipt.physicalExit ?? receipt.manualOutageExit;
+    if (!exit) throw new Error('Missing delivery exit');
+    const summary = projectAccountingDispatchCandidateSummary(exit.allocationRevision.snapshot);
+    const snapshot = exit.snapshot;
+    const invoiceId = snapshot && typeof snapshot === 'object' && !Array.isArray(snapshot)
+      ? snapshot.salesInvoiceId : null;
+    // Keep retries tied to the invoice at exit, even after a replacement or split.
+    const invoice = typeof invoiceId === 'string' ? await tx.salesDispatchInvoice.findFirst({
+      where: { id: invoiceId, loadingId: exit.allocationRevision.loadingId },
+      select: { number: true },
+    }) : null;
     const claim = await tx.dispatchDeliveryCodeDelivery.updateMany({
       where: { ...identity, status: readyStatuses, availableAt: { lte: now }, attemptCount: row.attemptCount },
       data: { status: 'SENDING', lastAttemptAt: now, attemptCount: { increment: 1 } },
     });
     if (!claim.count) return null;
-    return { phoneNumber, code, expiresAt: row.expiresAt, reference: receipt.physicalExitId ?? receipt.manualOutageExitId! };
+    return {
+      phoneNumber, code, expiresAt: row.expiresAt, reference: receipt.physicalExitId ?? receipt.manualOutageExitId!,
+      driverName: summary.driverName, vehiclePlate: summary.plate,
+      projectName: summary.projectName, invoiceNumber: invoice?.number.toString() ?? null,
+    };
   });
   if (!message) return;
 

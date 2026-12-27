@@ -185,6 +185,8 @@ For a new decision use the next unused four-digit number above the current maxim
 - [0160 · Preserve completed Partner preparation when accepting prices](0160-preserve-partner-preparation-on-price-acceptance.md)
 - [0161 · Allow company management to start driver OTP directly](0161-allow-company-management-driver-otp.md)
 - [0162 · Allow authorized Direct Hire during User creation](0162-allow-authorized-direct-hire-with-account-creation.md)
+- [0163 · نمایش ثبت‌شدهٔ کد تحویل برای مدیریت شرکت](0163-audit-company-management-delivery-code-access.md)
+- [0164 · پایان گشت‌زنی هنگام بستن اجباری شیفت](0164-finish-patrol-on-forced-shift-closure.md)
 
 ## Historical decisions
 

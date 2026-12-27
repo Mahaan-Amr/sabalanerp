@@ -37,6 +37,7 @@ const eventLabel: Record<string, string> = {
   LOADING_FINALIZED: "نهایی‌سازی بارگیری",
   PHYSICAL_EXIT_RECORDED: "ثبت خروج فیزیکی",
   DELIVERY_RECEIPT_RETURNED: "ثبت برگشت کامل بار",
+  DELIVERY_RECEIPT_CODE_VIEWED: "مشاهدهٔ کد تحویل خریدار",
   DELIVERY_RECEIPT_ADMISSION_OVERRIDDEN: "رفع قفل پذیرش",
   DELIVERY_RECEIPT_REOPENED: "اصلاح ثبت برگشت بار",
   MANUAL_OUTAGE_EXIT_REGISTERED: "ثبت خروج دستی هنگام قطعی",
@@ -60,6 +61,7 @@ type HistoryTurn = {
   driverSource: string;
   driverPhone?: string | null;
   salesInvoiceNumber?: string;
+  waybillNumber?: string;
   sepidarInvoiceNumbers?: string[];
   deliveryReceipts?: GuardDeliveryReceipt[];
   projectReturnStatus?: "CANCELLED_WITHOUT_DELIVERY" | "RECEIVED" | "AWAITING_RECEIPT" | null;
@@ -95,12 +97,15 @@ const turnLabel = (turn: HistoryTurn) => {
   return `${name} · ${plate?.plate || "بدون پلاک"}`;
 };
 
-export default function CanonicalQueueHistory({ refresh, securityAPI, receiptManagement = false }: {
+export default function CanonicalQueueHistory({ refresh, securityAPI, search, hasMovements, receiptManagement = false }: {
+  search?: string;
+  hasMovements?: boolean;
   receiptManagement?: boolean;
   refresh: number;
   securityAPI: Pick<ReturnType<typeof createSecurityAPI>, "getCanonicalDriverQueueHistory" | "getCanonicalDriverQueueEvents" |
-    "changeDeliveryReceipt" | "verifyDeliveryReceipt" | "resendDeliveryReceiptCode">;
+    "viewSentDeliveryCode" | "changeDeliveryReceipt" | "verifyDeliveryReceipt" | "getDeliveryDestination" | "resendDeliveryReceiptCode">;
 }) {
+  const [loadingHeight, setLoadingHeight] = useState(0);
   const [page, setPage] = useState(1);
   const [retry, setRetry] = useState(0);
   const [history, setHistory] = useState<ReadResult<HistoryPage>>({ status: "loading" });
@@ -111,21 +116,23 @@ export default function CanonicalQueueHistory({ refresh, securityAPI, receiptMan
   useEffect(() => {
     const controller = new AbortController();
     setHistory({ status: "loading" });
-    securityAPI.getCanonicalDriverQueueHistory(page, controller.signal, receiptManagement)
+    securityAPI.getCanonicalDriverQueueHistory(page, controller.signal, receiptManagement, search)
       .then(({ data }) => {
         if (!controller.signal.aborted) {
+          setLoadingHeight(0);
           setHistory({ status: "ready", data });
           setSelectedId(current => data.data.some((turn: HistoryTurn) => turn.id === current) ? current : null);
         }
       })
       .catch(error => {
         if (!controller.signal.aborted) {
+          setLoadingHeight(0);
           setHistory({ status: "error", message: userFacingError(error, "سوابق نوبت‌ها دریافت نشد.") });
           setSelectedId(null);
         }
       });
     return () => controller.abort();
-  }, [page, receiptManagement, refresh, retry, securityAPI]);
+  }, [page, receiptManagement, refresh, retry, search, securityAPI]);
 
   const selected = history.status === "ready" ? history.data.data.find(turn => turn.id === selectedId) : undefined;
   useEffect(() => {
@@ -144,13 +151,15 @@ export default function CanonicalQueueHistory({ refresh, securityAPI, receiptMan
 
   return (
     <>
-      {history.status === "loading" && <ErpSkeleton lines={3} />}
+      {history.status === "loading" && (
+        <div style={{ minHeight: loadingHeight }}><ErpSkeleton lines={3} /></div>
+      )}
       {history.status === "error" && (
         <ErpInlineState kind="error" title={history.message} action={{ label: "تلاش مجدد", onClick: () => setRetry(value => value + 1) }} />
       )}
       {history.status === "ready" && (
         <>
-          {!history.data.data.length && <ErpEmptyState icon={FaClipboardList} title={receiptManagement ? "رسیدی برای پیگیری در این صفحه وجود ندارد." : "سابقه‌ای برای نوبت‌ها وجود ندارد"} />}
+          {!(search && hasMovements) && !history.data.data.length && <ErpEmptyState icon={FaClipboardList} title={search ? "ترددی با این مشخصات پیدا نشد." : receiptManagement ? "رسیدی برای پیگیری در این صفحه وجود ندارد." : "سابقه‌ای برای نوبت‌ها وجود ندارد"} />}
           {history.data.data.map(turn => (
             <ErpCard key={turn.id} className="p-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -158,7 +167,8 @@ export default function CanonicalQueueHistory({ refresh, securityAPI, receiptMan
                   <p className="text-sm sds-text-primary">{turnLabel(turn)}</p>
                   <GuardDriverPhone phone={turn.driverPhone} />
                   <p className="mt-1 text-xs sds-text-muted">پذیرش {formatTime(turn.admittedAt)}</p>
-                  <GuardInvoiceNumbers salesInvoiceNumber={turn.salesInvoiceNumber} sepidarInvoiceNumbers={turn.sepidarInvoiceNumbers} />
+                  <GuardInvoiceNumbers waybillNumber={turn.waybillNumber}
+                    salesInvoiceNumber={turn.salesInvoiceNumber} sepidarInvoiceNumbers={turn.sepidarInvoiceNumbers} />
                 </div>
                 <div className="flex flex-wrap gap-2">
                   {turn.projectReturnStatus === "CANCELLED_WITHOUT_DELIVERY" && <ErpBadge tone="neutral">مرجوعی لغو شد</ErpBadge>}
@@ -187,13 +197,17 @@ export default function CanonicalQueueHistory({ refresh, securityAPI, receiptMan
               />}
             </ErpCard>
           ))}
-          <ErpPagination
+          <ErpPagination scrollToTop={!receiptManagement}
             currentPage={history.data.pagination.page}
             totalPages={Math.max(1, Math.ceil(history.data.pagination.total / history.data.pagination.pageSize))}
             totalItems={history.data.pagination.total}
             itemsPerPage={history.data.pagination.pageSize}
             itemLabel="نوبت"
-            onPageChange={setPage}
+            onPageChange={next => {
+              // Keep the scroll range while the page is replaced by the loading skeleton.
+              if (!receiptManagement) setLoadingHeight(window.scrollY + window.innerHeight);
+              setPage(next);
+            }}
           />
         </>
       )}

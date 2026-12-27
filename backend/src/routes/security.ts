@@ -1,3 +1,4 @@
+import { movementHistorySearch } from '../services/guardHistorySearch';
 import { loadPersonnelAttendanceAccounting } from '../services/personnelAttendanceAccounting';
 import { prisma } from '../lib/prisma';
 import express, { Response } from 'express';
@@ -348,6 +349,11 @@ const buildDailyAttendance = async (filters: { date?: unknown; departmentId?: un
     select: { personnelId: true }
   });
   const ambiguousDevicePeople = new Set(ambiguousDevicePunches.map(p => p.personnelId));
+  const daySettings = await prisma.attendanceDayCompletion.findMany({
+    where: { personnelId: { in: personnelIds }, date: targetDate, workingDay: { not: null } },
+    select: { personnelId: true, workingDay: true, startTime: true, endTime: true },
+  });
+  const settingsByPerson = new Map(daySettings.map(setting => [setting.personnelId, setting]));
   const attendanceSummary = allPersonnel.map((personnel) => {
     const record = recordsByPersonnel.get(personnel.id);
     const movement = intervalSummary(record?.intervals || []);
@@ -358,9 +364,13 @@ const buildDailyAttendance = async (filters: { date?: unknown; departmentId?: un
     const hourlyLeaves = personLeaves.filter((item) => item.exceptionType === ExceptionType.HOURLY_LEAVE);
     const openPreviousAttendance = openPreviousByPersonnel.get(personnel.id);
     const resolvedSchedule = resolveWorkScheduleDay(workSchedules.get(personnel.id), targetDate);
-    const scheduleStatus = record?.workScheduleStatus || resolvedSchedule.status;
-    const scheduledStartTime = record?.scheduledStartTime || resolvedSchedule.day?.startTime || null;
-    const scheduledEndTime = record?.scheduledEndTime || resolvedSchedule.day?.endTime || null;
+    const setting = settingsByPerson.get(personnel.id);
+    const scheduleStatus = setting
+      ? (setting.workingDay ? AttendanceWorkScheduleStatus.WORKDAY : AttendanceWorkScheduleStatus.NON_WORKING_DAY)
+      : record?.workScheduleStatus && record.workScheduleStatus !== AttendanceWorkScheduleStatus.UNCONFIGURED
+        ? record.workScheduleStatus : resolvedSchedule.status;
+    const scheduledStartTime = setting ? setting.startTime : record?.scheduledStartTime || resolvedSchedule.day?.startTime || null;
+    const scheduledEndTime = setting ? setting.endTime : record?.scheduledEndTime || resolvedSchedule.day?.endTime || null;
     const missingStatus = scheduleStatus === AttendanceWorkScheduleStatus.NON_WORKING_DAY
       ? AttendanceStatus.NON_WORKING_DAY
       : scheduleStatus === AttendanceWorkScheduleStatus.WORKDAY && scheduledStartTime && !scheduledStartHasPassed(targetDate, scheduledStartTime)
@@ -859,6 +869,8 @@ router.get('/vehicle-movements', protect, securityView, async (req: WorkspaceReq
     if (req.query.status) where.status = String(req.query.status);
     if (req.query.purpose) where.purpose = String(req.query.purpose);
 
+    where.AND = await movementHistorySearch(prisma, req.workspacePermission === WORKSPACE_PERMISSIONS.VIEW
+      ? undefined : { actorId: req.user!.id, correlationId: randomUUID() }, req.query.search);
     const movements = await prisma.securityVehicleMovement.findMany({
       where,
       include: includeMovement,
@@ -1734,13 +1746,32 @@ router.put('/shift-log/entries/:id/void', protect, securityEdit, [
 
 router.post('/shift-log/patrols/start', protect, securityEdit, async (req: AuthRequest, res: Response) => {
   try {
-    const { personnel, session } = await getActiveShiftSessionForUser(req.user!.id);
-    if (!personnel || !session) return res.status(409).json({ success: false, error: 'شیفت فعال برای شروع گشت‌زنی پیدا نشد.' });
-    const active = await prisma.securityPatrolSession.findFirst({ where: { personnelId: personnel.id, status: SecurityPatrolStatus.ACTIVE } });
-    if (active) return res.status(409).json({ success: false, error: 'یک گشت‌زنی فعال برای شما وجود دارد.' });
-    const patrol = await prisma.securityPatrolSession.create({ data: { sessionId: session.id, personnelId: personnel.id } });
-    res.status(201).json({ success: true, data: patrol });
+    const personnel = await getSelfPersonnel(req.user!.id);
+    const noShift = 'شیفت فعال برای شروع گشت‌زنی پیدا نشد.';
+    if (!personnel) return res.status(409).json({ success: false, error: noShift });
+    // Serialize the active checks with concurrent starts and all shift closure paths.
+    const result = await prisma.$transaction(async (tx) => {
+      const session = await tx.securityShiftSession.findFirst({
+        where: { personnelId: personnel.id, status: SecurityShiftSessionStatus.ACTIVE },
+        select: { id: true },
+      });
+      if (!session) return { error: noShift };
+      const active = await tx.securityPatrolSession.findFirst({
+        where: { personnelId: personnel.id, status: SecurityPatrolStatus.ACTIVE },
+        select: { sessionId: true },
+      });
+      if (active) return { error: active.sessionId === session.id
+        ? 'یک گشت‌زنی فعال برای شما وجود دارد.'
+        : 'گشت‌زنی شیفت قبلی هنوز باز است. برای بررسی آن با مدیر گارد تماس بگیرید.' };
+      const patrol = await tx.securityPatrolSession.create({ data: { sessionId: session.id, personnelId: personnel.id } });
+      return { patrol };
+    }, { isolationLevel: 'Serializable' });
+    if ('error' in result) return res.status(409).json({ success: false, error: result.error });
+    res.status(201).json({ success: true, data: result.patrol });
   } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2034') {
+      return res.status(409).json({ success: false, error: 'وضعیت شیفت یا گشت‌زنی تغییر کرد. گزارش را به‌روز کنید.' });
+    }
     console.error('Start patrol error:', error);
     res.status(500).json({ success: false, error: 'شروع گشت‌زنی ناموفق بود.' });
   }
@@ -1757,11 +1788,14 @@ router.put('/shift-log/patrols/:id/finish', protect, securityEdit, [
     const patrol = await prisma.securityPatrolSession.findUnique({ where: { id: req.params.id } });
     if (!patrol || patrol.personnelId !== personnel.id || patrol.status !== SecurityPatrolStatus.ACTIVE) return res.status(404).json({ success: false, error: 'گشت‌زنی فعال متعلق به شما پیدا نشد.' });
     const updated = await prisma.securityPatrolSession.update({
-      where: { id: patrol.id },
+      where: { id: patrol.id, status: SecurityPatrolStatus.ACTIVE },
       data: { status: SecurityPatrolStatus.FINISHED, endedAt: new Date(), description: req.body.description.trim() }
     });
     res.json({ success: true, data: updated });
   } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025') {
+      return res.status(409).json({ success: false, error: 'گشت‌زنی قبلاً پایان یافته است. گزارش را به‌روز کنید.' });
+    }
     console.error('Finish patrol error:', error);
     res.status(500).json({ success: false, error: 'پایان گشت‌زنی ناموفق بود.' });
   }
@@ -1819,17 +1853,37 @@ router.post('/shift-plan-slots/:id/end', protect, securityEdit, [
 });
 
 router.post('/shift-sessions/:id/force-close', protect, securityAdmin, [body('reason').isString().trim().notEmpty(), body('summary').isString().trim().notEmpty()], async (req: AuthRequest, res: Response) => {
-  const actionAt = new Date();
   try {
     const errors = validationResult(req); if (!errors.isEmpty()) return res.status(400).json({ success: false, error: 'دلیل و خلاصه بستن اجباری الزامی است.' });
     const result = await prisma.$transaction(async (tx) => {
       const session = await tx.securityShiftSession.findUnique({ where: { id: req.params.id }, include: { slot: true } });
       if (!session || session.status !== SecurityShiftSessionStatus.ACTIVE) throw new Error('شیفت فعال پیدا نشد.');
+      const actionAt = new Date();
+      const activePatrols = await tx.securityPatrolSession.findMany({
+        where: { sessionId: session.id, status: SecurityPatrolStatus.ACTIVE },
+        select: { id: true, description: true, startedAt: true },
+      });
+      for (const patrol of activePatrols) {
+        if (patrol.startedAt > actionAt) throw new Error('زمان شروع گشت‌زنی بعد از زمان بستن شیفت است.');
+        await tx.securityPatrolSession.update({
+          where: { id: patrol.id, status: SecurityPatrolStatus.ACTIVE },
+          data: {
+            status: SecurityPatrolStatus.FINISHED,
+            endedAt: actionAt,
+            description: [patrol.description, 'گشت‌زنی با بستن اجباری شیفت توسط مدیر، به‌صورت خودکار پایان یافت.'].filter(Boolean).join('\n'),
+          },
+        });
+      }
       const report = await tx.securitySupervisorReport.upsert({ where: { planSlotId: session.slotId }, update: {}, create: { reportDate: new Date(), planSlotId: session.slotId, authorId: req.user!.id, summary: req.body.summary.trim(), followUpNotes: `ثبت توسط مدیر در بستن اجباری: ${req.body.reason.trim()}` } });
       return tx.securityShiftSession.update({ where: { id: session.id }, data: { status: SecurityShiftSessionStatus.FORCE_CLOSED, endedAt: actionAt, overtimeMinutes: Math.max(0, Math.floor((actionAt.getTime() - session.slot.endsAt.getTime()) / 60_000)), forceClosedBy: req.user!.id, forceCloseReason: req.body.reason.trim(), closureSummary: report.summary } });
-    });
+    }, { isolationLevel: 'Serializable' });
     res.json({ success: true, data: result });
-  } catch (error: any) { res.status(409).json({ success: false, error: error.message || 'بستن اجباری ناموفق بود.' }); }
+  } catch (error: any) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && ['P2034', 'P2025'].includes(error.code)) {
+      return res.status(409).json({ success: false, error: 'وضعیت شیفت یا گشت‌زنی تغییر کرد. شیفت را دوباره بررسی کنید.' });
+    }
+    res.status(409).json({ success: false, error: error.message || 'بستن اجباری ناموفق بود.' });
+  }
 });
 
 router.post('/shift-plan-slots/:id/session-correction', protect, securityAdmin, [

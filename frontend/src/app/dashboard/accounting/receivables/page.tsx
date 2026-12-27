@@ -213,7 +213,7 @@ export default function AccountingReceivablesPage() {
       rowActions={rowActions}
       isLoading={state.status === 'loading'}
       suspendRowActions={actionsBlocked || Boolean(actionLoading)}
-      footer={<ErpPagination currentPage={pagination.page} totalPages={Math.max(Math.ceil(pagination.total / pagination.pageSize), 1)} totalItems={pagination.total} itemsPerPage={pagination.pageSize} onPageChange={(page) => updateQuery({ page })} itemLabel="دریافتنی" />}
+      footer={<ErpPagination scrollToTop currentPage={pagination.page} totalPages={Math.max(Math.ceil(pagination.total / pagination.pageSize), 1)} totalItems={pagination.total} itemsPerPage={pagination.pageSize} onPageChange={(page) => updateQuery({ page })} itemLabel="دریافتنی" />}
       emptyState={state.data !== null ? <ErpEmptyState icon={FaReceipt} title="دریافتنی ثبت نشده است" description="برای قراردادهای مجاز، دریافتنی برنامه‌ریزی شده ایجاد کنید." /> : null}
     >
       <AccountingRegisterFeedback state={state} retry={loadRows} />

@@ -473,6 +473,9 @@ export default function SecurityShiftsPage() {
 
                   {isDraft && draft.mode === 'force-close' && (
                     <div className="mt-4 grid grid-cols-1 gap-3 rounded-lg border border-[var(--sds-danger)] p-3 md:grid-cols-2">
+                      <div className="md:col-span-2">
+                        <ErpInlineState kind="stale" title="با بستن اجباری شیفت، گشت‌زنی فعال همین شیفت هم در همان لحظه به‌طور خودکار پایان می‌یابد." />
+                      </div>
                       <label><span className={labelClass}>دلیل بستن اجباری</span><ErpInput className={inputClass} value={forceClose.reason} onChange={(e) => setForceClose({ ...forceClose, reason: e.target.value })} /></label>
                       <label><span className={labelClass}>خلاصه گزارش مدیر</span><ErpInput className={inputClass} value={forceClose.summary} onChange={(e) => setForceClose({ ...forceClose, summary: e.target.value })} /></label>
                       <ErpButton label="بستن با حسابرسی" tone="danger" disabled={!forceClose.reason.trim() || !forceClose.summary.trim()} onClick={() => submitForceClose(slot.session.id)} />

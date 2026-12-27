@@ -1556,7 +1556,7 @@ export default function TreasuryControlPage() {
             {bank.error && <ErpInlineState kind="error" title={bank.error}
               action={{ label: "تلاش دوباره برای ردیف‌های بانکی", onClick: bank.retry }} />}
             {bank.error && !bankPagination && bankLinePage > 1 && <ErpButton label="بازگشت به صفحه اول بانک" variant="outline" onClick={() => setBankLinePage(1)} />}
-            {bankPagination && <ErpPagination currentPage={bankPagination.bankLinePage} totalPages={Math.max(1, Math.ceil(bankPagination.bankLineCount / 100))}
+            {bankPagination && <ErpPagination scrollToTop currentPage={bankPagination.bankLinePage} totalPages={Math.max(1, Math.ceil(bankPagination.bankLineCount / 100))}
               totalItems={bankPagination.bankLineCount} itemsPerPage={100} itemLabel="ردیف بانکی"
               onPageChange={(page) => { if (!actionPending && !bank.pending) setBankLinePage(page); }} />}
             {bank.data?.bankLines.length ? (

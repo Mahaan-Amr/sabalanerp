@@ -1,5 +1,5 @@
 import { releaseOnReduction, releaseContractAdvanceWithin } from './customerAdvanceRelease';
-import { metreRowIds, sealContractMetres, usesCentimetrePolicy } from './contractMetres';
+import { metreRowIds, sealContractMetres, sealEditedContractMetres, usesCentimetrePolicy } from './contractMetres';
 import { validateContractAccess } from './salesContractAccess';
 export { validateContractAccess } from './salesContractAccess';
 import { prisma } from '../lib/prisma';
@@ -1326,12 +1326,8 @@ export async function updateContract(
       ...reportedProductSemanticRepairEvidence,
       ...productSemanticRepair.evidence
     ];
-    const useCentimetres = !transactionContract.partnerKind && (
-      (transactionContract.status === 'DRAFT' && !transactionFinancialRecord && !!relations && !!data.contractData)
-      || usesCentimetrePolicy(transactionContract.contractData)
-    );
-    nextContractData = sealContractMetres(nextContractData, useCentimetres);
-    const metreRows = useCentimetres ? metreRowIds(nextContractData) : new Set<string>();
+    nextContractData = sealEditedContractMetres(nextContractData, transactionContract, data);
+    const metreRows = usesCentimetrePolicy(nextContractData) ? metreRowIds(nextContractData) : new Set<string>();
     if (relations) {
       await synchronizeContractItems(tx, contractId, relations.items || [], calculationPolicy,
         transactionCorrection && !transactionContract.partnerKind

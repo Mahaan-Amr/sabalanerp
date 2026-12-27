@@ -3,6 +3,8 @@ import {
   performanceAllocation, positionInclude, registerPersonnel, textValue, validateAssignment,
 } from '../services/hrPersonnelRegistration';
 import { reportWriteRequestFailure } from '../middleware/writeRequestObserver';
+import { completeAttendanceDay } from '../services/attendanceDayCompletion';
+import { unresolvedAbsenceDays } from '../services/attendanceAbsenceDecision';
 import { saveRestPolicy, assignRestPolicy } from '../services/attendanceRestPolicy';
 import { correctPersonnelIdentity, identityUserSelect, personnelIdentityVersion, PersonnelIdentityError } from '../services/hrPersonnelIdentity';
 import { prisma } from '../lib/prisma';
@@ -1730,6 +1732,20 @@ router.put('/personnel/:id', editAccess, async (req: WorkspaceRequest, res) => {
     }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
     res.json({ success: true, data: record });
   } catch (error) { handleError(res, error, 'Update HR personnel'); }
+});
+
+router.get('/personnel-attendance-rest/days', viewAccess, requireHrActionPermission('MANAGE_PERSONNEL_SCHEDULE'), async (_req, res) => {
+  try {
+    const data = await prisma.$transaction(db => unresolvedAbsenceDays(db, new Date(), 'hr'), { isolationLevel: 'RepeatableRead', timeout: 30000 });
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ success: true, data });
+  } catch (error) { handleError(res, error, 'Read incomplete attendance days'); }
+});
+router.post('/personnel-attendance-rest/days', editAccess, requireHrActionPermission('MANAGE_PERSONNEL_SCHEDULE'), async (req: WorkspaceRequest, res) => {
+  try {
+    const id = await prisma.$transaction(db => completeAttendanceDay(db, req.body, actorId(req)), { isolationLevel: 'Serializable' });
+    res.status(201).json({ success: true, data: { id } });
+  } catch (error) { handleError(res, error, 'Complete missing attendance day settings'); }
 });
 
 router.get('/personnel-attendance-rest', viewAccess, async (req: WorkspaceRequest, res) => {

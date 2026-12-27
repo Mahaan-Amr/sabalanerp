@@ -843,6 +843,7 @@ model Personnel {
   attendanceRecords                   AttendanceRecord[]
   workSchedules                       PersonnelWorkSchedule[]
   attendanceRestAssignments            AttendanceRestAssignment[]
+  attendanceDayCompletions             AttendanceDayCompletion[]
   attendanceAbsenceDecisions           AttendanceAbsenceDecision[]
   workScheduleChanges                 HrWorkScheduleChange[]
   securityAttendanceRosterMemberships SecurityAttendanceRosterMembership[]
@@ -1351,6 +1352,25 @@ model AttendanceRestAssignment {
 
   @@unique([personnelId, effectiveFrom])
   @@map("attendance_rest_assignments")
+}
+
+model AttendanceDayCompletion {
+  id           String    @id @default(cuid())
+  personnelId  String
+  date         DateTime
+  workingDay   Boolean?
+  startTime    String?
+  endTime      String?
+  hasRest      Boolean?
+  evidenceHash String
+  createdBy    String
+  reason       String
+  createdAt    DateTime  @default(now())
+  personnel    Personnel @relation(fields: [personnelId], references: [id], onDelete: Restrict)
+
+  @@unique([personnelId, date])
+  @@index([date])
+  @@map("attendance_day_completions")
 }
 
 model AttendanceAbsenceDecision {

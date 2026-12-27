@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import type { ContractProduct, DeliverySchedule } from '../../types/contract.types';
 import {
+  deliveryMetreConflict,
   reconcileDeliveryProductReferences,
   removeInvalidDeliveryProductReference
 } from '../../utils/deliveryScheduleController';
@@ -27,6 +28,28 @@ const delivery = (productIndex: number, productId: string): DeliverySchedule => 
   receiverName: 'تحویل گیرنده',
   products: [{ productIndex, productId, quantity: 1, amount: 1, unit: 'count' }]
 });
+
+{
+  const products = [
+    product('row-a', 'shared', { productType: 'longitudinal', length: 3333.333333333333 }),
+    product('row-b', 'shared', { productType: 'longitudinal', length: 1.005 }),
+  ];
+  const schedule = (productIndex: number, quantity: number): DeliverySchedule => ({
+    ...delivery(productIndex, 'shared'),
+    products: [{ productIndex, productId: 'shared', quantity }],
+  });
+  const result = reconcileDeliveryProductReferences(products, [
+    schedule(0, 1000), schedule(0, 2333.333), schedule(1, 1.005),
+  ]);
+  assert.deepEqual(result.conflicts, []);
+  assert.equal(result.deliveries[1].products[0].quantity, 2333.33);
+  assert.equal(result.deliveries[2].products[0].quantity, 1.01);
+  assert.equal(deliveryMetreConflict(products, result.deliveries), undefined);
+  // A matching catalogue total cannot hide a shifted centimetre between rows.
+  result.deliveries[1].products[0].amount = 2333.34;
+  result.deliveries[2].products[0].amount = 1;
+  assert.match(deliveryMetreConflict(products, result.deliveries) ?? '', /row-a/);
+}
 
 {
   const products = [product('row-a', 'shared-catalog'), product('row-b', 'shared-catalog')];

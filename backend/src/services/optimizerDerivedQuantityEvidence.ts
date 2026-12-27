@@ -172,9 +172,6 @@ const requiredString = (value: unknown, label: string) => {
   return value.trim();
 };
 
-const fixedQuantity = (value: Prisma.Decimal) =>
-  value.toDecimalPlaces(3, Prisma.Decimal.ROUND_HALF_UP).toFixed(3);
-
 const commercialComparable = (value: Prisma.Decimal, scale: number) =>
   value.toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
 
@@ -185,28 +182,13 @@ const optimizerQuantityPolicy = (input: Pick<OptimizerDerivedQuantityInput,
   'centimetres' | 'graphSchemaVersion' | 'roundingPolicy' | 'producer' | 'producerVersion' | 'graphAuditCommandId'>) => {
   const hasRecordedProducer = Boolean(input.graphAuditCommandId) &&
     (input.producerVersion === 0 || input.producerVersion === 1);
-  if (hasRecordedProducer &&
-    (input.producer === 'LEGACY_MIGRATION' || input.producer === 'CANONICAL_WIZARD_SAVE') &&
-    input.graphSchemaVersion === 1 && input.roundingPolicy === 'rounding-v1') {
-    const commercialQuantityPolicy = resolveCommercialQuantityPolicy({
-      graphSchemaVersion: input.graphSchemaVersion,
-      roundingPolicy: input.roundingPolicy,
-      productFamily: 'longitudinal',
-    });
-    return {
-      policy: 'CONTRACT_PRODUCT_GRAPH_V1_SCALE_TWO_PERSISTENCE' as const,
-      graphSchemaVersion: 1 as const,
-      sourceScale: undefined,
-      persistedScale: 2 as const,
-      sealedScale: commercialQuantityPolicy.billableQuantity.scale as 3,
-      commercialQuantityPolicy,
-      producer: input.producer,
-      producerVersion: input.producerVersion as 0 | 1,
-      graphAuditCommandId: input.graphAuditCommandId!,
-    };
-  }
-  if (hasRecordedProducer && input.producer === 'CANONICAL_WIZARD_SAVE' &&
-    input.graphSchemaVersion === 1 && input.roundingPolicy === 'rounding-v2') {
+  // An edited contract can retain its original graph calculation rules.
+  // Commercial metre precision belongs to the new revision, independently.
+  const wizard = input.producer === 'CANONICAL_WIZARD_SAVE';
+  const legacy = input.producer === 'LEGACY_MIGRATION' && !input.centimetres;
+  const v1 = input.roundingPolicy === 'rounding-v1';
+  if (hasRecordedProducer && input.producer && input.graphSchemaVersion === 1 &&
+      ((v1 && (wizard || legacy)) || (input.roundingPolicy === 'rounding-v2' && wizard))) {
     const commercialQuantityPolicy = resolveCommercialQuantityPolicy({
       graphSchemaVersion: input.graphSchemaVersion,
       roundingPolicy: input.roundingPolicy,
@@ -214,10 +196,12 @@ const optimizerQuantityPolicy = (input: Pick<OptimizerDerivedQuantityInput,
       centimetres: input.centimetres,
     });
     return {
-      policy: input.centimetres ? 'LONGITUDINAL_CENTIMETRES_V1' as const : 'CONTRACT_PRODUCT_GRAPH_V2_SCALE_THREE_PERSISTENCE' as const,
+      policy: input.centimetres ? 'LONGITUDINAL_CENTIMETRES_V1' as const
+        : v1 ? 'CONTRACT_PRODUCT_GRAPH_V1_SCALE_TWO_PERSISTENCE' as const
+        : 'CONTRACT_PRODUCT_GRAPH_V2_SCALE_THREE_PERSISTENCE' as const,
       graphSchemaVersion: 1 as const,
       sourceScale: undefined,
-      persistedScale: input.centimetres ? 2 as const : 3 as const,
+      persistedScale: input.centimetres || v1 ? 2 as const : 3 as const,
       sealedScale: commercialQuantityPolicy.billableQuantity.scale as 2 | 3,
       commercialQuantityPolicy,
       producer: input.producer,
@@ -270,6 +254,8 @@ const reconcileOptimizerDerivedLongitudinalQuantityInternal = (
     !decimal(input.rawContractItemQuantity, `Product ${input.productRowId} contract item quantity`).eq(0)) return null;
 
   const policy = optimizerQuantityPolicy(input);
+  const fixedQuantity = (value: Prisma.Decimal) =>
+    commercialComparable(value, policy.sealedScale).toFixed(policy.sealedScale);
   const snapshotQuantity = decimal(input.productSnapshot.quantity, `Product ${input.productRowId} snapshot quantity`);
   if (!snapshotQuantity.eq(0)) throw new ApprovedPricingEvidenceError(`Product ${input.productRowId} zero-sentinel quantities conflict`);
   if (input.productSnapshot.smartCutDerivedQuantity !== true) {

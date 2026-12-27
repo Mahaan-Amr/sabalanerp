@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import api from '@/lib/api';
 import { ErpButton, ErpCard, ErpCheckbox, ErpField, ErpInlineState, ErpSelect } from '@/components/erp';
+import AttendanceDayCompletions from './AttendanceDayCompletions';
 import PersianTimePicker from '@/components/PersianTimePicker';
 import HrPersianCalendar from '@/features/hr/HrPersianCalendar';
 import PersianCalendar from '@/lib/persian-calendar';
@@ -29,6 +30,7 @@ export default function AttendanceRestManager({ personnelId }: { personnelId?: s
   return <div className="space-y-4">
     {error && <ErpInlineState kind="error" title={error} />}{notice && <ErpInlineState kind="success" title={notice} />}
     {!data && !error && <ErpInlineState kind="stale" title="در حال دریافت تنظیمات استراحت…" />}
+    {data?.canEdit && !personnelId && <AttendanceDayCompletions />}
     {data && <>
       <ErpCard className="space-y-3 p-4"><p>{currentPolicy ? `بازه جاری استراحت: ${currentPolicy.startTime} تا ${currentPolicy.endTime}` : 'بازه استراحت هنوز شروع نشده است.'}</p>
         {personnelId && <ErpButton label="مدیریت بازه مشترک و تخصیص گروهی" href="/dashboard/hr/personnel/attendance-rest" variant="ghost" />}

@@ -27,7 +27,7 @@ export async function customerDispatchTrips(tx: Prisma.TransactionClient, contra
     const keys=partner ? [r.partnerInternalRecordId] : r.lines.map(l=>l.sourceContractId);
     if (!exit || keys.some(k=>!k || !numbers.has(k))) return [];
     return [{exitId:exit.id,at:'occurredAt' in exit?exit.occurredAt:exit.actualOccurredAt,
-      contracts:[...new Set(keys.map(k=>numbers.get(k!)!))],waybill:String(exit.waybill.number),
+      contractIds:[...new Set(keys.map(k=>k!))],contracts:[...new Set(keys.map(k=>numbers.get(k!)!))],waybill:String(exit.waybill.number),
       waybillId:exit.waybill.id,waybillArtifactId:exit.waybill.documentArtifacts[0]?.id,
       loadingId:r.loadingId,loadingNumber:r.loading.loadingNumber,turn:r.queueTurnId,revision:r.id}];
   });

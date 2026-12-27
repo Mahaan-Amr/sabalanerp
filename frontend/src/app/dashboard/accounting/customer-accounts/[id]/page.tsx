@@ -5,6 +5,7 @@ import { useParams, useSearchParams } from 'next/navigation';
 import { FaClock, FaChevronLeft, FaFileContract, FaFileInvoiceDollar, FaWallet, FaEye, FaFileExcel, FaFilePdf, FaMoneyBillWave, FaSync } from 'react-icons/fa';
 import { customerAccountHistory } from '@/features/accounting/customerAccountHistory';
 import { customerOverview, rialText, type OverviewCard } from '@/features/accounting/customerOverview';
+import { contractBalances, type ContractBalanceRow } from '@/features/accounting/customerAssigned';
 import { PendingDepartures, SaleActions, SaleDocuments } from '@/features/accounting/CustomerStatementTrips';
 import type { InvoiceRelease } from '@/features/accounting/customerAssigned';
 import { ErpSelect, ErpPressable, ErpBadge, ErpButton, ErpCard, ErpDisclosure, ErpEmptyState, ErpField, ErpInlineState, ErpInput, ErpPersianDateField, ErpSection, ErpSegmentedControl, ErpSheet, ErpSummaryGrid, ErpPage, type ErpAction } from '@/components/erp';
@@ -25,6 +26,20 @@ import CustomerCollections, { collectionDay, collectionReminder } from '@/featur
 import CustomerAllocationWorkspace from '@/features/accounting/CustomerAllocationWorkspace';
 
 type Tab = 'collections' | 'overview' | 'allocation' | 'items' | 'contracts' | 'records' | 'receipts' | 'statement' | 'analytics';
+function ContractBalance({row,review}:{row:ContractBalanceRow|undefined;review:boolean}) {
+  if (!row) return review ? <ErpBadge tone="warning">مانده مالی نیازمند بررسی است</ErpBadge> : null;
+  return <div className="mt-4 space-y-2">
+    <ErpSummaryGrid columns={4} items={[
+      {label:'ارزش در انتظار خروج',value:accountMoney(String(row.goods))},
+      {label:'مانده فاکتورهای باز',value:accountMoney(String(row.invoices))},
+      {label:'پیش‌دریافت مصرف‌نشده',value:accountMoney(String(row.designated))},
+      {label:'مانده مالی قرارداد',value:accountMoney(String(row.balance)),
+        hint:row.surplus>BigInt(0) ? 'مازاد پیش‌دریافت '+accountMoney(String(row.surplus)) : undefined},
+    ]}/>
+    {row.pending && <ErpBadge tone="warning">مبلغ خروج در انتظار ثبت در این مانده لحاظ نشده است</ErpBadge>}
+  </div>;
+}
+
 function AccountCards<T>({ items, render, empty }: { items: T[]; render: (item: T, index: number) => ReactNode; empty: string }) {
   const [page, setPage] = useState(1);
   if (!items.length) return <ErpEmptyState title={empty} />;
@@ -185,6 +200,7 @@ export default function CustomerAccountDetailPage() {
           </ErpCard>} />;
   const chequeReceipts = data ? allocatableChequeReceipts(data) : [];
   const today = collectionDay();
+  const balances = data && tab === 'contracts' ? contractBalances(data) : undefined;
   const reminder = data && collectionReminder(data, today);
   return <ErpPage appearance="glass" title={data?.displayName || 'پرونده مالی مشتری'} backHref="/dashboard/accounting/customer-accounts"
     headerDetails={data && <div className="flex flex-wrap items-center gap-2"><ErpBadge tone={data.customer?.trustCategory === 'SPECIAL' ? 'purple' : 'neutral'}>{data.sourceKind==='PARTNER' ? 'حساب داخلی همکار' : data.customer?.trustCategory === 'SPECIAL' ? 'مشتری خاص' : data.customer ? 'مشتری عادی' : 'هویت تاریخی'}</ErpBadge>
@@ -275,6 +291,7 @@ export default function CustomerAccountDetailPage() {
       {tab === 'contracts' && <ErpSection title="قراردادهای مشتری"><ErpField label="جستجوی قرارداد"><ErpInput type="search" value={search} onChange={event => setSearch(event.target.value)} placeholder="شماره یا عنوان قرارداد" /></ErpField>
         <div className="mt-4"><AccountCards key={search} items={data.contracts.filter(row => `${row.contractNumber} ${row.titlePersian}`.includes(search))} empty="قراردادی پیدا نشد" render={row => <ErpCard key={row.id} className="p-4"><div className="flex flex-wrap items-start justify-between gap-3"><div><strong>قرارداد {row.contractNumber}</strong><p className="mt-1 text-sm sds-text-secondary">{row.titlePersian} · {dateFa(row.createdAt)}</p></div><div className="flex flex-wrap gap-2"><StatusBadge status={row.status} label={contractLifecycleLabel(row)} />{row.isInactive && <ErpBadge tone="neutral">غیرفعال</ErpBadge>}</div></div>
           <div className="mt-4 flex flex-wrap items-center justify-between gap-3"><strong>{accountMoney(row.totalAmount, row.currency)}</strong><ErpButton label="مشاهده قرارداد و امور مالی" icon={FaEye} href={`/dashboard/accounting/contracts/${row.id}`} tone="neutral" /></div>
+          <ContractBalance row={balances?.rows.get(row.id)} review={!!row.advance?.needsReview || (!!row.currentFinal && !row.advance)} />
           {BigInt(row.customerCreditAmountRials) > BigInt(0) && <p className="mt-3 text-sm sds-text-secondary">بخش اعتباری: {accountMoney(row.customerCreditAmountRials)} · وعده پرداخت {dateFa(row.customerCreditPromisedDate)}</p>}
           <CustomerPostedItems account={data} items={data.activityItems.filter(item => item.contractId === row.id)} title={`اقلام قطعی قرارداد ${row.contractNumber}`} onEvidence={id => void openEvidence(id)} evidenceLoading={evidenceLoading} />
         </ErpCard>} /></div></ErpSection>}

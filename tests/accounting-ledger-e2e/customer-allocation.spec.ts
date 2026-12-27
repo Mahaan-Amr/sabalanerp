@@ -618,6 +618,7 @@ test('assigned receipts show the three independent balances and release only the
   for (const [label,amount] of [['قراردادهای باز','۲۷٬۹۹۹٬۵۰۰'],['فاکتورهای باز','۶٬۰۰۰'],['منابع قابل تخصیص','۱۰٬۹۹۵٬۵۰۰']]) {
     await expect(workspace.getByText(label,{exact:true}).locator('..')).toContainText(amount);
   }
+  await expect(workspace.getByText('مانده مالی قراردادهای فعال',{exact:true}).locator('..')).toContainText('۲۸٬۰۰۵٬۵۰۰');
   await expect(workspace.getByText('مبلغ کل',{exact:true}).first().locator('..')).toContainText('۱۱٬۰۰۰٬۰۰۰');
   await expect(workspace.getByText('مبلغ قابل استفاده',{exact:true}).first().locator('..')).toContainText('۱۰٬۹۹۵٬۵۰۰');
   await workspace.getByRole('button',{name:/قراردادها و فاکتورهای تخصیص‌یافته/}).click();
@@ -668,6 +669,7 @@ test('contract release refreshes available receipts and open balance, invoice re
   await dialog.getByRole('button',{name:'ثبت آزادسازی'}).click();
   await expect(workspace.getByText('منابع قابل تخصیص',{exact:true}).locator('..')).toContainText('۷۰۰ تومان');
   await expect(workspace.getByText('قراردادهای باز',{exact:true}).locator('..')).toContainText('۷۰۰ تومان');
+  await expect(workspace.getByText('مانده مالی قراردادهای فعال',{exact:true}).locator('..')).toContainText('۷۰۰ تومان');
 });
 
 test('destinations follow checked receipts and reallocation after a release uses the current instant', async ({page}) => {
@@ -811,4 +813,32 @@ test('statement shows pending balance, linked return and directs settlement to t
   await page.getByRole('button',{name:'تسویه از اعتبار موجود'}).click();
   await workspace.getByRole('checkbox',{name:/^نقدی/}).check();
   await expect(workspace.getByRole('checkbox',{name:'انتخاب فاکتور ۹۸۷',exact:true})).toBeChecked();
+});
+
+test('contract financial balance refreshes on invoice allocation and shows the trip once',async ({page})=>{
+  let paid=false;
+  const {workspace}=await openWorkspace(page,data=>{
+    const sale={...debts[0],sourceKind:'SALE',invoiceId:'posted',originalRials:'1008000000',remainingRials:paid?'508000000':'1008000000'};
+    return {...data,allocationVersion:'a'.repeat(64),
+      contracts:[{...data.contracts[0],contractNumber:'۱۰۰۹۰۴',totalAmount:'503280000',
+        advance:{awaitingExitRials:'4024800000',designatedRials:'0',version:'b'.repeat(64)}}],
+      activityItems:[sale],openItems:[sale],receipts:paid?[]:[receipt('bank','500000000','BANK')]};
+  });
+  await page.route('**/api/accounting/ledger/customer-accounts/*/treasury',route=>{
+    const command=route.request().postDataJSON();
+    expect(command.sourceAllocations[0].allocations).toMatchObject([{openItemId:'d1',amountRials:'500000000'}]);
+    paid=true;
+    return route.fulfill({json:{success:true,data:groupedResult(command)}});
+  });
+  const total=workspace.getByText('مانده مالی قراردادهای فعال',{exact:true}).locator('..');
+  await expect(total).toContainText('۵۰۳٬۲۸۰٬۰۰۰');
+  await workspace.getByRole('checkbox',{name:/^بانکی/}).check();
+  await workspace.getByRole('checkbox',{name:'انتخاب فاکتور ۹۸۷',exact:true}).check();
+  await workspace.getByRole('textbox',{name:'تخصیص فاکتور ۹۸۷',exact:true}).fill('50000000');
+  await workspace.getByRole('button',{name:'ثبت تخصیص',exact:true}).click();
+  await expect(total).toContainText('۴۵۳٬۲۸۰٬۰۰۰');
+  await page.getByRole('button',{name:/^قراردادها/}).first().click();
+  for (const [label,amount] of [['مانده مالی قرارداد','۴۵۳٬۲۸۰٬۰۰۰'],['ارزش در انتظار خروج','۴۰۲٬۴۸۰٬۰۰۰'],['مانده فاکتورهای باز','۵۰٬۸۰۰٬۰۰۰']]) {
+    await expect(page.getByText(label,{exact:true}).locator('..')).toContainText(amount);
+  }
 });

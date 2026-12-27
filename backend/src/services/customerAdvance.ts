@@ -50,6 +50,7 @@ export async function previewAdvances(tx: Prisma.TransactionClient, contracts: C
       const row = quantities.get(item.id);
       if (!row?.quantities || row.health !== 'CURRENT') needsReview = true;
       return { id: item.id, gross: item.totalPrice.toFixed(), contracted: row?.quantities?.contracted ?? '1',
+        approvedGrossContracted: row?.quantities?.approvedGrossContracted,
         dispatched: row?.quantities?.physicallyDispatched ?? '0' };
     });
     const awaitingExitRials = contract.internal?.awaitingExitRials ?? awaitingExitValue(gross, lines);

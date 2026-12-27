@@ -49,7 +49,8 @@ export async function internalContracts(tx:Tx, commercialAccountId:string, asOf:
       const row=projection.rows.find(row=>row.productRowId===item.productRowId);
       if (!row?.quantities || row.health!=='CURRENT') needsReview=true;
       return {id:item.productRowId,gross:item.wholesaleLineTotal ?? new Prisma.Decimal(item.quantity).mul(item.wholesaleUnitPrice).toFixed(),contracted:row?.quantities?.contracted ?? '1',
-        dispatched:row?.quantities?.physicallyDispatched ?? '0'};
+        approvedGrossContracted: row?.quantities?.approvedGrossContracted,
+        dispatched: row?.quantities?.physicallyDispatched ?? '0'};
     });
     return {id:sale.id,contractNumber:sale.recordNumber,titlePersian:'فروش داخلی سبلان به همکار',
       status:'SIGNED' as const,isInactive:false,totalAmount:new Prisma.Decimal(amount.amount),currency:amount.currency,

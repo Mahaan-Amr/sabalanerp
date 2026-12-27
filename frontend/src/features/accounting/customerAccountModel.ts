@@ -8,7 +8,7 @@ export type CollectionPlan = { note: string; reminderDate: string | null; promis
 export type CollectionEvent = CollectionPlan & { id: string; createdAt: string; ownerId: string; ownerName: string };
 export type DispatchTrip = {
   exitId:string; at:string; invoiceId?:string|null; number?:string; loadingId:string; loadingNumber:string;
-  waybill:string; waybillId:string; waybillArtifactId?:string; contracts:string[]; message?:string; amount?:string|null; currency?:string;
+  waybill:string; waybillId:string; waybillArtifactId?:string; contracts:string[]; contractIds?:string[]; message?:string; amount?:string|null; currency?:string;
   drivers:{name:string;plate:string}[];
   lines:{label:string;quantity:string;unit:string;netAmount:string;discountAmount:string}[];
   postings:{id:string;contractId:string;grossRials:string;expectedVoucherId:string}[];

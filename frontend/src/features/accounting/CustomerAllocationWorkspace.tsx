@@ -10,7 +10,7 @@ import type { CustomerAccount } from './customerAccountModel';
 import type { CustomerFinanceContext } from './CustomerReceiptPartsFields';
 import CustomerAllocationTable from './CustomerAllocationTable';
 import CustomerAccountOperationFlow from './CustomerAccountOperationFlow';
-import { allocationTotals, assignedShares, type InvoiceRelease } from './customerAssigned';
+import { contractBalances, allocationTotals, assignedShares, type InvoiceRelease } from './customerAssigned';
 import { allocationBalances, redirectPlan, type RedirectDraft, customerAllocationData, customerAllocationPlan, emptyAllocationDraft, fillCustomerAllocation, shareKey, tomanInput, tomanMoney, tomanRials, ZERO, type AllocationDraft } from './customerAllocationPlan';
 import { readPendingAllocation, reservePendingAllocation, retirePendingAllocation, type PendingAllocation } from './customerAllocationPending';
 import styles from './customerAllocation.module.css';
@@ -89,6 +89,7 @@ export default function CustomerAllocationWorkspace({ accountId, account, onRefr
   const mounted = useRef(true);
   const contextSequence = useRef(0);
   const consumedSelection = useRef<number>();
+  const financial = useMemo(() => contractBalances(account), [account]);
   const totals = useMemo(() => allocationTotals(account, data), [account, data]);
   const assigned = useMemo(() => assignedShares(account), [account]);
   const [release, setRelease] = useState<{ allocationId:string; invoice?:InvoiceRelease }>();
@@ -474,11 +475,14 @@ export default function CustomerAllocationWorkspace({ accountId, account, onRefr
   </div></div></>;
   return <section aria-label="تخصیص به بدهی‌های مشتری" className={styles.workspace}>
     <h2 className={styles.heading}>تخصیص به قرارداد، فاکتور و تعهدات مالی قبلی</h2>
-    <ErpSummaryGrid columns={3} items={[
+    <ErpSummaryGrid columns={4} items={[
       { label: 'قراردادهای باز', value: totals.contracts === null ? 'نیازمند بررسی' : tomanMoney(totals.contracts) },
       { label: 'فاکتورهای باز', value: tomanMoney(totals.invoices) },
       { label: 'منابع قابل تخصیص', value: tomanMoney(totals.receipts) },
+      { label: 'مانده مالی قراردادهای فعال', value: financial.total === null ? 'نیازمند بررسی' : tomanMoney(financial.total),
+        hint: financial.surplus > ZERO ? 'مازاد مستقل قراردادها '+tomanMoney(financial.surplus) : undefined },
     ]} />
+    {financial.pending && <ErpInlineState kind="stale" title="مبلغ خروج‌های در انتظار ثبت در مانده مالی لحاظ نشده است." />}
     {notice && !uncertain && <ErpInlineState kind="success" title={notice} />}
     {storageState === 'blocked' && <ErpInlineState kind="error" title={reconciliationId ? 'درخواست معلق این مشتری باید تعیین تکلیف شود.' : 'دسترسی به وضعیت محفوظ درخواست تأیید نشد؛ ثبت جدید ممکن نیست.'}
       action={reconciliationId ? { label: 'تعیین تکلیف درخواست معلق', onClick: () => setReconciliationOpen(true) } : undefined} />}
@@ -541,7 +545,7 @@ export default function CustomerAllocationWorkspace({ accountId, account, onRefr
             }} />}
       </div>)}
     </ErpDisclosure>}
-    {hasSource && <CustomerAllocationTable groups={data.groups} draft={draft} plan={plan} search={search} onSearch={setSearch} onChange={changeDraft} disabled={!canAllocate || locked} footer={footer} />}
+    {hasSource && <CustomerAllocationTable balances={financial.rows} groups={data.groups} draft={draft} plan={plan} search={search} onSearch={setSearch} onChange={changeDraft} disabled={!canAllocate || locked} footer={footer} />}
     {plan.error && <ErpInlineState kind="error" title={plan.error} action={unusableSelectedSource ? { label: 'حذف منابع بدون مانده', disabled: locked || !canAllocate,
       onClick: () => changeDraft({ ...draft, enabled: draft.enabled.filter(key => data.sources.some(row => row.key === key && !row.unavailable)) }) } : undefined} />}
     {!review && error && <ErpInlineState kind="error" title={error} />}

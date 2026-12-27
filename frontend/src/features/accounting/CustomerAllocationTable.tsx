@@ -1,4 +1,5 @@
 'use client';
+import type { ContractBalanceRow } from './customerAssigned';
 import { Fragment, useRef } from 'react';
 import { accountStatusLabels } from './customerAccountModel';
 import { ErpDisclosure, ErpBadge, ErpButton, ErpCard, ErpCheckboxControl, ErpField, ErpInput } from '@/components/erp';
@@ -6,8 +7,8 @@ import { dateFa } from './accountingUi';
 import { allocationBalances, tomanNumber, tomanRials, visibleAllocationGroups, ZERO, type AllocationDraft, type AllocationGroup, type customerAllocationPlan } from './customerAllocationPlan';
 import styles from './customerAllocation.module.css';
 
-export default function CustomerAllocationTable({ groups, draft, plan, search, onSearch, onChange, disabled, footer }: {
-  groups: AllocationGroup[]; draft: AllocationDraft; plan: ReturnType<typeof customerAllocationPlan>; search: string;
+export default function CustomerAllocationTable({ balances, groups, draft, plan, search, onSearch, onChange, disabled, footer }: {
+  balances: Map<string,ContractBalanceRow>; groups: AllocationGroup[]; draft: AllocationDraft; plan: ReturnType<typeof customerAllocationPlan>; search: string;
   onSearch: (value: string) => void; onChange: (draft: AllocationDraft) => void; disabled: boolean; footer: React.ReactNode;
 }) {
   const inputs = useRef<Record<string, HTMLInputElement | null>>({});
@@ -33,6 +34,7 @@ export default function CustomerAllocationTable({ groups, draft, plan, search, o
       <thead><tr>{['انتخاب', 'مقصد / مدرک', 'سررسید', ...(advance ? ['مبلغ کلی پیش‌دریافت‌ها'] : ['اصل بدهی', 'تخصیص قبلی']), 'مانده فعلی', 'تخصیص این‌بار', 'مانده پس از تخصیص', 'عملیات'].map(label => <th key={label} scope="col">{label}</th>)}</tr></thead>
       <tbody>{rows.map(group => <Fragment key={group.id}>
         <tr className={styles.group}><th colSpan={advance ? 8 : 9} scope="rowgroup">{group.label}
+          {balances.has(group.id) && <span className="ms-3 inline-block">مانده مالی قرارداد · {tomanNumber(balances.get(group.id)!.balance)} تومان</span>}
           {advance && <span className="ms-3 inline-block">ارزش در انتظار خروج · {tomanNumber(group.debts[0].remaining)} تومان</span>}</th></tr>
         {!group.debts.length && <tr><td colSpan={advance ? 8 : 9}><span className="sds-text-muted">بدهی قطعی قابل تخصیص ندارد</span></td></tr>}
         {group.debts.map(debt => {

@@ -5,30 +5,35 @@ import { toPersianDigits as fa } from '@/lib/numberFormat';
 import { accountingFailureMessage, dateFa } from './accountingUi';
 import { accountMoney, type CustomerAccount, type DispatchTrip } from './customerAccountModel';
 import { tomanInput, tomanRials, ZERO } from './customerAllocationPlan';
+import { dispatchDocumentApiPaths } from './dispatch-documents/dispatchDocumentApiPaths';
 import { assignedShares, type InvoiceRelease } from './customerAssigned';
 
 function TripDetails({trip}:{trip:DispatchTrip}) {
   const [failure,setFailure]=useState('');
-  async function pdf() {
+  async function pdf(path:string) {
     const preview=window.open('', '_blank');
     if (!preview) return setFailure('برای چاپ، باز شدن پنجره جدید را مجاز کنید.');
     preview.opener=null;
     try {
-      const file=await api.get('/accounting/loadings/'+encodeURIComponent(trip.loadingId)+'/sales-invoices/'+encodeURIComponent(trip.invoiceId!)+'/pdf',
+      const file=await api.get(path,
         {responseType:'blob',params:{download:false}});
       const url=URL.createObjectURL(new Blob([file.data],{type:'application/pdf'}));
       preview.location.replace(url);
       setTimeout(()=>URL.revokeObjectURL(url),120000);
       setFailure('');
     } catch (error) {
-      preview.close(); setFailure(accountingFailureMessage(error,'نمایش فاکتور ممکن نشد.'));
+      preview.close(); setFailure(accountingFailureMessage(error,'نمایش سند ممکن نشد.'));
     }
   }
   return <div className="space-y-2 text-sm">
     <div className="flex flex-wrap items-center gap-2">
-      <ErpButton tone="neutral" label={fa('بارگیری '+trip.loadingNumber+' · بارنامه '+trip.waybill)}
+      <ErpButton tone="neutral" label={fa('بارگیری '+trip.loadingNumber)}
         href={'/dashboard/accounting/dispatch?loading='+encodeURIComponent(trip.loadingNumber)} />
-      {trip.invoiceId && <ErpButton tone="neutral" label={fa('مشاهده و چاپ فاکتور '+trip.number)} onClick={()=>void pdf()} />}
+      {trip.waybillArtifactId ? <ErpButton tone="neutral" label={fa('مشاهده بارنامه '+trip.waybill)}
+        onClick={()=>void pdf(dispatchDocumentApiPaths('/accounting').artifact(trip.waybillId,trip.waybillArtifactId!))}/>
+        : <span>{fa('بارنامه '+trip.waybill)}</span>}
+      {trip.invoiceId && <ErpButton tone="neutral" label={fa('مشاهده و چاپ فاکتور '+trip.number)} onClick={()=>void pdf(
+        '/accounting/loadings/'+encodeURIComponent(trip.loadingId)+'/sales-invoices/'+encodeURIComponent(trip.invoiceId!)+'/pdf')} />}
       <span>{dateFa(trip.at)} · {new Date(trip.at).toLocaleTimeString('fa-IR',{timeZone:'Asia/Tehran',hour:'2-digit',minute:'2-digit'})}</span>
     </div>
     {failure && <ErpInlineState kind="error" title={failure}/>}
@@ -97,8 +102,8 @@ export function PendingDepartures({account,refresh}:{account:CustomerAccount;ref
   </>;
 }
 
-export function SaleActions({account,invoiceId,receive,allocate,release,refresh,open}:{
-  account:CustomerAccount;invoiceId:string;receive:(ids:string[])=>void;allocate:(ids:string[])=>void;
+export function SaleActions({account,invoiceId,relatedItemIds,receive,allocate,release,refresh,open}:{
+  account:CustomerAccount;invoiceId:string;relatedItemIds?:string[];receive:(ids:string[])=>void;allocate:(ids:string[])=>void;
   release:(id:string,invoice?:InvoiceRelease)=>void; refresh:()=>Promise<void>;open:(id:string)=>void;
 }) {
   const trip=account.dispatchTrips?.find(t=>t.postings.some(p=>p.id===invoiceId));
@@ -111,6 +116,7 @@ export function SaleActions({account,invoiceId,receive,allocate,release,refresh,
   const lock=useRef(false);
   if (!posting || !trip) return null;
   const items=account.activityItems.filter(i=>i.invoiceId===invoiceId || i.correctionInvoiceId===invoiceId);
+  const related=account.activityItems.filter(i=>i.correctionInvoiceId===invoiceId || relatedItemIds?.includes(i.id));
   const debts=items.filter(i=>i.kind==='RECEIVABLE' && BigInt(i.remainingRials)>ZERO).map(i=>i.id);
   const shares=assignedShares(account).filter(row=>items.some(i=>row.key.endsWith(':'+i.id)));
   const total=tomanRials(value);
@@ -135,7 +141,7 @@ export function SaleActions({account,invoiceId,receive,allocate,release,refresh,
           <ErpButton label="ثبت دریافت" onClick={()=>receive(debts)}/>
           <ErpButton label="تسویه از اعتبار موجود" tone="neutral" onClick={()=>allocate(debts)}/>
         </>}
-        {items.filter(i=>i.invoiceId!==invoiceId).map(i=><ErpButton key={i.id} tone="neutral" label={(i.sourceKind==='DISPATCH_CORRECTION'?'اصلاح فروش ':'برگشت ')+accountMoney(i.originalRials)} onClick={()=>open(i.id)}/>)}
+        {related.map(i=><ErpButton key={i.id} tone="neutral" label={(i.sourceKind==='DISPATCH_CORRECTION'?'اصلاح فروش ':i.sourceKind==='PROJECT_RETURN_REVERSAL'?'ابطال برگشت فروش ':'برگشت فروش ')+accountMoney(i.originalRials)} onClick={()=>open(i.id)}/>)}
       </div>
       {shares.map(row=><div key={row.key} className="flex flex-wrap items-center justify-between gap-2">
         <span>{row.source} · {accountMoney(String(row.amount))}</span>

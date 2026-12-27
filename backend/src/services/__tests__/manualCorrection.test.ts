@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert';
 import test from 'node:test';
-import { parseManualCorrection, planManualCorrection } from '../salesDispatchInvoice/manualCorrection';
+import { keepManualAmount, parseManualCorrection, planManualCorrection } from '../salesDispatchInvoice/manualCorrection';
 
 const body = { commandId:'cmd1', expectedVoucherId:'sale', reason:'  توافق مشتری  ', totalRials:'۱۲۱۰' };
 const sale = { id:'sale', open:true, hasReturn:false, rateBasisPoints:1000 };
@@ -26,4 +26,14 @@ test('tax-deferred totals stay exact beyond safe integers and bad requests fail 
 test('a closed period or dependent posted return blocks a fresh correction', () => {
   for (const blocked of [{open:false,hasReturn:false},{open:true,hasReturn:true}])
     assert.throws(()=>planManualCorrection(parseManualCorrection(body),{...sale,...blocked},[]),{code:'DISPATCH_CORRECTION_BLOCKED'});
+});
+
+test('manual amount survives unrelated trip changes until the same portion is repriced', () => {
+  const prior=[{sourcePayload:{manual:body,netRials:'60',taxRials:'0',sourceHash:'trip-A'}}];
+  const original={netRials:'100',taxRials:'0'};
+  assert.equal(keepManualAmount(original,prior,100n,0n),true);
+  assert.equal(keepManualAmount(original,prior,101n,0n),false);
+  const repriced=[{sourcePayload:{netRials:'110',taxRials:'2'}},...prior];
+  assert.equal(keepManualAmount(original,repriced,110n,2n),true);
+  assert.equal(keepManualAmount(original,repriced,100n,0n),false);
 });

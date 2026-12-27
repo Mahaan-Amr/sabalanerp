@@ -1,4 +1,4 @@
-import { parseManualCorrection, planManualCorrection, type ManualCorrection } from './manualCorrection';
+import { keepManualAmount, parseManualCorrection, planManualCorrection, type ManualCorrection } from './manualCorrection';
 import type { Prisma, PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import { createAccountingLedgerApplication, hashAccountingEvidence, IRR_ROUNDING_RULE_V1, AccountingLedgerError } from '../accountingLedgerFoundation';
@@ -100,7 +100,6 @@ async function postDifference(tx:Tx,{actorId,source,correctionId,reason}:Correct
     const last=prior.at(-1)?.sourcePayload as {netRials:string;taxRials:string;sourceHash:string;manual?:unknown}|undefined;
     // Reissuing the same economic evidence must not undo the accountant's adjustment.
     const pricingHash=manual ? last?.sourceHash ?? original.sourceHash : invoiceSourceHash(source);
-    if (!manual && last?.manual && last.sourceHash===pricingHash) continue;
     const deferred=dispatch.taxDeferred===true;
     if (assessedLines.some(line=>!amounts.has(line.id) || (line.taxRule===null)!==deferred)) return invalid();
     let net=0n,tax=0n;
@@ -127,6 +126,7 @@ async function postDifference(tx:Tx,{actorId,source,correctionId,reason}:Correct
       net+=taxable;
       tax+=inclusive ? value-taxable : (taxable*rate+5000n)/10000n;
     }
+    if (!manual && keepManualAmount({netRials:invoice.netRials.toFixed(),taxRials:invoice.taxRials.toFixed()},prior,net,tax)) continue;
     const netDelta=net-BigInt(last?.netRials ?? invoice.netRials.toFixed());
     const taxDelta=tax-BigInt(last?.taxRials ?? invoice.taxRials.toFixed());
     const delta=netDelta+taxDelta;

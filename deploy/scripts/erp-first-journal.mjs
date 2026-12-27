@@ -5,15 +5,19 @@ import path from 'node:path';
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import {BrowserRoutingStore,BrowserRoutingPublicationLock} from './browser-routing-store.mjs';
-import {BROWSER_SUPPORT_MS,compileBrowserRoutingRegistry,selectBrowserRelease} from './browser-release-routing.mjs';
+import {erpApiSlot,BROWSER_SUPPORT_MS,compileBrowserRoutingRegistry,selectBrowserRelease} from './browser-release-routing.mjs';
 import {compileApiRoutingRegistry,selectApiRelease} from './api-release-routing.mjs';
 
-export async function witnessFirstJournal({blue,green,binding}) {
+export async function witnessFirstJournal({blue,green,binding,candidate=binding}) {
   assert.equal(process.getuid(),0);
   assert.equal(fs.realpathSync('/run'),'/run');
   assert.equal(binding.slotId,'backend_single');
   assert.equal(blue.slotId,'frontend_blue');
   assert.notEqual(blue.id,green.id);
+  if(candidate!==binding) {
+    assert.equal(candidate.slotId,erpApiSlot(green.id));
+    assert.notEqual(candidate.image,binding.image);
+  }
   const state='/opt/sabalanerp/.deploy-state';
   const file=state+'/deployment.lock';
   const assertOwner=()=>{
@@ -48,8 +52,10 @@ export async function witnessFirstJournal({blue,green,binding}) {
       assert.equal(head.registry.builds.length,expected.length);
       for(const b of expected) {
         const owner=selectApiRelease(api,b.id);
-        assert.equal(owner.image,binding.image);
-        assert.equal(owner.slotId,binding.slotId);
+        const target=b.id===green.id?candidate:binding;
+        assert.equal(owner.image,target.image);
+        assert.equal(owner.manifestSha256,target.manifestSha256);
+        assert.equal(owner.slotId,target.slotId);
         assert.equal(owner.browserManifestSha256,b.manifestSha256);
         const live=selectBrowserRelease(ui,{application:'erp',deploymentId:b.id});
         assert.equal(live.image,b.image);
@@ -63,16 +69,20 @@ export async function witnessFirstJournal({blue,green,binding}) {
     await open().bootstrapErpFrontend({...blue,retiredAt:null,supportUntil:null},binding);
     const a=await read(1,[blue],blue.id);
     // Drop the reply. A new reader must locate exactly one transition before return.
-    await open().promoteErpFrontend({...green,retiredAt:null,supportUntil:null},binding,a.publicationSha256);
+    await open().promoteErpFrontend({...green,retiredAt:null,supportUntil:null},candidate,a.publicationSha256);
     const b=await read(2,[blue,green],green.id);
     assert.equal(b.rollbackBuildId,blue.id);
     await open().rollbackErpFrontend(b.publicationSha256);
     const c=await read(3,[blue,green],blue.id,{expectedRollbackFrom:b.publicationSha256});
+    // A stale return after reply loss must not append a fourth generation.
+    await assert.rejects(open().rollbackErpFrontend(b.publicationSha256),/BROWSER_ROUTING_PREDECESSOR_CHANGED/);
+    const again=await read(3,[blue,green],blue.id,{expectedRollbackFrom:b.publicationSha256});
+    assert.equal(again.publicationSha256,c.publicationSha256);
     assert.deepEqual(b.registry.apiBindings,c.registry.apiBindings);
     assert.deepEqual(a.registry.builds[0],c.registry.builds[0]);
     assertOwner();
     return {format:'sabalan-private-routing-history/v1',productionAdmission:false,
-      heads:[a,b,c].map(row=>row.publicationSha256),defaultBuilds:[a,b,c].map(row=>row.registry.current.erp)};
+      pairedApi:candidate!==binding,staleReturnRejected:true,heads:[a,b,c].map(row=>row.publicationSha256),defaultBuilds:[a,b,c].map(row=>row.registry.current.erp)};
   } finally {
     if(fd!==undefined) fs.closeSync(fd);
     fs.rmSync(scratch,{recursive:true});

@@ -1,3 +1,4 @@
+import { invoiceReturnDiscount } from './projectReturnDiscount';
 import { loadAcceptedStoneReturnStock } from './stoneReturnAvailability';
 import { randomUUID } from 'node:crypto';
 import { parseCanonicalDecimal } from '@sabalanerp/contract-product-graph';
@@ -24,7 +25,7 @@ type FinalizedShare = {
 type FinalizedCredit = {
   originalInvoiceId: string; originalInvoiceNumber: string; creditInvoiceId: string;
   creditNumber: string; voucherId: string; voucherNumber: number | null; taxInvoiceId: string;
-  openItemId: string | null; customerCreditRials: string;
+  openItemId: string | null; customerCreditRials: string; discountRials?: string;
   originalNetRials: string; originalTaxRials: string; shares: FinalizedShare[];
 };
 
@@ -160,6 +161,21 @@ function originalAmounts(shares: Awaited<ReturnType<typeof readOriginalShares>>)
   return { originalNetRials: netRials.toString(), originalTaxRials: taxRials.toString() };
 }
 
+async function discountedGroups(tx: Tx, receiptId: string, invoiceIds: string[], shares: Awaited<ReturnType<typeof readOriginalShares>>) {
+  const groups: { originalInvoiceId: string; invoiceShares: typeof shares; customerCreditRials: bigint;
+    returnDiscount: Awaited<ReturnType<typeof invoiceReturnDiscount>> }[] = [];
+  let discount = 0n;
+  for (const originalInvoiceId of invoiceIds) {
+    const invoiceShares = shares.filter(({ candidate }) => candidate.originalInvoiceId === originalInvoiceId);
+    const gross = originalStoneReturnCredit(invoiceShares.map(share => share.amounts));
+    const returnDiscount = await invoiceReturnDiscount(tx, originalInvoiceId, gross, 0n, receiptId);
+    const deduction = BigInt(returnDiscount?.shareRials ?? '0');
+    discount += deduction;
+    groups.push({ originalInvoiceId, invoiceShares, returnDiscount, customerCreditRials: gross - deduction });
+  }
+  return { groups, discount };
+}
+
 export async function readStoneReturnPostingContext(db: PrismaClient, receiptId: string, rawDate: unknown) {
   const date = documentDate(rawDate);
   return db.$transaction(async tx => {
@@ -170,9 +186,11 @@ export async function readStoneReturnPostingContext(db: PrismaClient, receiptId:
     ]);
     if (finalized) throw new StoneReturnAllocationError(409, 'این مرجوعی قبلاً ثبت قطعی شده است.');
     if (!draft) throw new StoneReturnAllocationError(409, 'پیش‌نویس تخصیص برای ثبت قطعی لازم است.');
-    const { bookId, shares } = await validateDraft(tx, receipt, draft, date);
+    const { bookId, shares, invoiceIds } = await validateDraft(tx, receipt, draft, date);
     const originalShares = await readOriginalShares(tx, shares);
+    const { discount } = await discountedGroups(tx, receiptId, invoiceIds, originalShares);
     return {
+      discountRials: String(discount),
       draftVersion: draft.version, ...await postingOptions(tx, bookId, date),
       originalAmounts: originalAmounts(originalShares),
       originalRates: originalShares.map(share => share.originalRate),
@@ -185,7 +203,8 @@ export async function finalizeStoneReturn(db: PrismaClient, receiptId: string, a
     throw new AccountingCustomerTreasuryError('ACCOUNTING_WRITE_FORBIDDEN', 'مجوز ثبت قطعی مرجوعی ندارید.', 403);
   }
   const command = parseCommand(body);
-  const commandHash = hashAccountingEvidence({ receiptId, ...command });
+  const expectedDiscountRials = (body as Record<string,unknown>).expectedDiscountRials ?? '0';
+  const commandHash = hashAccountingEvidence({ receiptId, ...command, ...(expectedDiscountRials !== '0' && { expectedDiscountRials }) });
   const record = async (tx: Tx) => {
     await lockStoneReturnCase(tx, receiptId);
     const prior = await tx.stoneReturnFinalization.findUnique({ where: { receiptId } });
@@ -217,9 +236,10 @@ export async function finalizeStoneReturn(db: PrismaClient, receiptId: string, a
     }
     const { bookId, shares, invoiceIds } = await validateDraft(tx, receipt, draft, command.date);
     const originalShares = await readOriginalShares(tx, shares);
-    const invoiceGroups = invoiceIds.map(originalInvoiceId => ({
-      originalInvoiceId, invoiceShares: originalShares.filter(({ candidate }) => candidate.originalInvoiceId === originalInvoiceId),
-    }));
+    const { groups: invoiceGroups, discount } = await discountedGroups(tx, receiptId, invoiceIds, originalShares);
+    if (expectedDiscountRials !== String(discount)) {
+      throw new StoneReturnAllocationError(409, 'سهم تخفیف تسویه تغییر کرده است. پیش‌نمایش را دوباره بررسی کنید.');
+    }
     const totalCredit = originalStoneReturnCredit(originalShares.map(share => share.amounts));
     if (totalCredit <= 0n) {
       throw new StoneReturnAllocationError(400, 'مبلغ بستانکاری پس از گرد کردن باید دست‌کم یک ریال باشد.');
@@ -249,8 +269,7 @@ export async function finalizeStoneReturn(db: PrismaClient, receiptId: string, a
     });
     const shipmentIds = new Map(shipmentReturns.map(item => [item.dispatchShareId, item.evidenceId]));
     const credits: FinalizedCredit[] = [];
-    for (const { originalInvoiceId, invoiceShares } of invoiceGroups) {
-      const customerCreditRials = originalStoneReturnCredit(invoiceShares.map(share => share.amounts));
+    for (const { originalInvoiceId, invoiceShares, customerCreditRials, returnDiscount } of invoiceGroups) {
       const lines: CustomerReturnRecognitionInput['lines'] = invoiceShares.map(({ id, quantity, candidate, amounts, taxRule }) => ({
         id, originalLineId: candidate.originalLineId, evidenceId: shipmentIds.get(id)!, productRowId: candidate.productRowId,
         quantity, ...amounts, taxRule,
@@ -264,6 +283,7 @@ export async function finalizeStoneReturn(db: PrismaClient, receiptId: string, a
         caseId: receiptId, agreedGrossRials: customerCreditRials,
         lines: invoiceShares.map(({ id, candidate }) => ({ lineId: id, agreedUnitRateRials: candidate.originalNetRateRials })),
       }, {
+        ...(returnDiscount && { returnDiscount }),
         caseId: receiptId, finalizedAt, customerId: receipt.customerId, unit: receipt.unit, receiptEventId: stock.event.id,
         receiptEvidenceHash: stock.evidence.hash, draftId: draft.id, draftVersion: draft.version, draftHash, attributionReason: draft.attributionReason,
         shares: invoiceShares.map(({ id, candidate }) => ({
@@ -301,6 +321,7 @@ export async function finalizeStoneReturn(db: PrismaClient, receiptId: string, a
         originalInvoiceId, originalInvoiceNumber: invoiceShares[0].candidate.originalInvoiceNumber,
         creditInvoiceId: credit.id, creditNumber: credit.number, voucherId: credit.ledgerVoucherId, taxInvoiceId: credit.taxInvoiceId,
         voucherNumber: voucher.statutoryNumber, openItemId: openItem?.id ?? null,
+        ...(returnDiscount && { discountRials: returnDiscount.shareRials }),
         customerCreditRials: postedCreditRials, ...originalAmounts(invoiceShares), shares: valuedShares,
       });
     }
@@ -310,7 +331,7 @@ export async function finalizeStoneReturn(db: PrismaClient, receiptId: string, a
       summary: {
         inventoryIdentityId: stock.identity.id, receiptEventId: stock.event.id, receiptEvidenceHash: stock.evidence.hash,
         valuation: 'ORIGINAL_NET', agreedUnitRateRials: null, rateDifferenceReason: null,
-        customerCreditRials: totalCredit.toString(), ...originalAmounts(originalShares), credits,
+        customerCreditRials: (totalCredit - discount).toString(), ...originalAmounts(originalShares), credits,
       },
     } });
     return { data, replayed: false };

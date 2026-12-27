@@ -175,7 +175,8 @@ function Discounts({posting,remaining,manage,refresh}:{posting:Posting;remaining
     {rows.map(d=><div key={d.id} className="space-y-2 text-sm">
       <strong>{d.reverseId?'برگشت تخفیف تسویه':'تخفیف تسویه'} · {accountMoney(d.amountRials)}</strong>
       <p className="sds-text-secondary">{dateFa(d.postedAt)} · {d.reason}</p>
-      {manage && !d.reverseId && !rows.some(r=>r.reverseId===d.id) &&
+      {manage && d.returnBlock && <ErpInlineState kind="stale" title={d.returnBlock}/>}
+      {manage && !d.returnBlock && !d.reverseId && !rows.some(r=>r.reverseId===d.id) &&
         <DiscountForm posting={posting} remaining={remaining} reverse={d} refresh={refresh}/>}
     </div>)}
   </div>;

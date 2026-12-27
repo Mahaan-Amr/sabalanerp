@@ -19,11 +19,14 @@ export function ProjectReturnPosting({ review, disabled, reload }: {
   const latest = review.postings?.[0];
   const previousId = latest?.id ?? review.prior?.finalizationId ?? null;
   const previous = latest?.amountRials ?? review.prior?.creditRials;
-  const next = review.items.reduce((sum, item) => sum + BigInt(item.draftAmountRials ?? '0'), BigInt(0)).toString();
+  const discount = review.settlementPreview?.groups.reduce((sum, group) =>
+    sum + BigInt(group.discountRials ?? '0'), BigInt(0)) ?? BigInt(0);
+  const gross = review.items.reduce((sum, item) => sum + BigInt(item.draftAmountRials ?? '0'), BigInt(0));
+  const next = String(gross - discount);
   const options = review.options ?? [];
   const selected = options.find(option => option.periods.some(p => p.id === periodId));
-  const ready = !disabled && postingRuleId && periodId && (!previousId || reason.trim().length >= 8);
-  const canPost = !review.postingBlock && review.draft?.id && latest?.draftId !== review.draft.id;
+  const ready = !review.financialBlock && !disabled && postingRuleId && periodId && (!previousId || reason.trim().length >= 8);
+  const canPost = !review.settlementPreview?.message && !review.postingBlock && review.draft?.id && latest?.draftId !== review.draft.id;
   async function submit() {
     if (!confirm || !ready || pending) return;
     busy(true);
@@ -31,7 +34,7 @@ export function ProjectReturnPosting({ review, disabled, reload }: {
     try {
       await projectReturnAllocationApi.finalize(review.receipt.id, { confirmed: true, requestId: crypto.randomUUID(),
         cancel: confirm === 'CANCEL', periodId, postingRuleId, previousId, reason,
-        expectedVersionId: review.receipt.version.id, expectedDraftId: review.draft?.id });
+        expectedDiscountRials: String(discount), expectedVersionId: review.receipt.version.id, expectedDraftId: review.draft?.id });
       reload();
     } catch (failure) {
       fail(userFacingError(failure, 'نتیجهٔ ثبت روشن نیست. پرونده را بازخوانی کنید.'));
@@ -42,8 +45,10 @@ export function ProjectReturnPosting({ review, disabled, reload }: {
   }
   if (!latest && !review.prior && (!canPost || !review.canFinalize)) return null;
   return <ErpSection title="اسناد مالی مرجوعی">
+    {review.financialBlock && <ErpInlineState kind="stale" title={review.financialBlock} />}
     {review.postings?.map(entry => <div key={entry.id} className="space-y-1 text-sm">
       <strong>{labels[entry.kind]} · {displayReturnToman(entry.amountRials)} · {new Date(entry.createdAt).toLocaleDateString('fa-IR')}</strong>
+      {entry.discountRials && entry.discountRials !== '0' && <p>سهم تخفیف تسویه {displayReturnToman(entry.discountRials)}</p>}
       {entry.reason && <p>{entry.reason}</p>}
       {entry.redeliveries?.map(row => <p key={row.revisionLineId + row.evidenceId}>
         ارسال مجدد · {displayStoneReturnQuantity(row.quantity, row.unit)} · {new Date(row.occurredAt).toLocaleDateString('fa-IR')}
@@ -57,7 +62,9 @@ export function ProjectReturnPosting({ review, disabled, reload }: {
         {doc.pending && <p>مرجع مالیاتی و بهای تمام‌شده نیازمند بررسی است.</p>}
       </div>)}
     </div>)}
-    {review.canFinalize && latest?.kind !== 'CANCEL' && <div className="space-y-3">
+    {review.canFinalize && !review.financialBlock && latest?.kind !== 'CANCEL' && <div className="space-y-3">
+      {!options.some(option => option.periods.length && option.rules.length) &&
+        <ErpInlineState kind="stale" title="دورهٔ باز و قاعدهٔ ثبت مشتری در یک دفتر پیدا نشد." />}
       {previousId && <ErpField label="دلیل اصلاح یا لغو با تأیید مدیر حسابداری (حداقل ۸ نویسه)">
         <ErpTextarea value={reason} onChange={event => explain(event.target.value)} maxLength={2000} />
       </ErpField>}
@@ -82,6 +89,7 @@ export function ProjectReturnPosting({ review, disabled, reload }: {
           tone={previousId ? 'danger' : 'primary'} label="تأیید نهایی" onClick={() => void submit()} />}>
         <p>{review.receipt.customerName}</p>
         {previous && <p>مبلغ قبلی {displayReturnToman(previous)}</p>}
+        {confirm !== 'CANCEL' && discount > BigInt(0) && <p>سهم تخفیف تسویه {displayReturnToman(String(discount))}</p>}
         <p>مبلغ نهایی {displayReturnToman(confirm === 'CANCEL' ? '0' : next)}</p>
         {reason && <p>{reason}</p>}
       </ErpSheet>

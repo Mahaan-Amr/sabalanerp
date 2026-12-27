@@ -13,3 +13,11 @@ test('displays the split in Persian tomans and separates deliveries awaiting rec
   for (const text of ['۱۲۳٫۴ تومان', '۵۰ تومان', '۴۰ تومان', 'در انتظار تطبیق خروج', '۸', '۲']) assert.ok(html.includes(text), text);
   assert.doesNotMatch(html, /ریال/);
 });
+
+test('shows only the net entitlement beside the settlement deduction', () => {
+  const html = renderToStaticMarkup(<ProjectReturnSettlementPreview preview={{ groups: [{
+    contractNumber: 'فروش', discountRials: '121', amountRials: '879',
+    freeRials: '0', offsetRials: '379', designatedRials: '500', rows: [],
+  }] }} />);
+  for (const text of ['سهم تخفیف تسویه','۱۲٫۱ تومان','بستانکاری خالص','۸۷٫۹ تومان']) assert.ok(html.includes(text), text);
+});

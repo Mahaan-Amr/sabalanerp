@@ -60,18 +60,18 @@ export async function postReturnGroup(tx: Tx, group: ReturnGroup, context: Finan
     ...(revenue ? [ledgerLine({ accountId: rule.revenueAccountId, evidence, description: 'برگشت خالص فروش با تعدیل تجاری',
       ...(revenue > 0n ? { debitRials: revenue } : { creditRials: -revenue }) })] : []),
     ...(vat ? [ledgerLine({ accountId: rule.outputTaxAccountId, debitRials: vat, evidence, description: 'برگشت مالیات فروش' })] : []),
-    ledgerLine({ accountId: rule.receivableAccountId, creditRials: value, evidence, partyId: profile.accountingPartyId,
-      description: 'بستانکاری مرجوعی پروژه' }),
+    ...(value ? [ledgerLine({ accountId: rule.receivableAccountId, creditRials: value, evidence, partyId: profile.accountingPartyId,
+      description: 'بستانکاری مرجوعی پروژه' })] : []),
     ...(cost ? [ledgerLine({ accountId: rule.inventoryAccountId, debitRials: cost, evidence, description: 'بازگشت موجودی مستند' }),
       ledgerLine({ accountId: rule.costAccountId, creditRials: cost, evidence, description: 'برگشت بهای تمام‌شده' })] : []),
   ], 'ثبت قطعی مرجوعی پروژه');
   const links = tax ? await issueReturnTax(tx, tax, voucher.id, context, evidence.hash) : { invoiceId: null, taxInvoiceId: null };
-  const credit = await tx.accountingCustomerOpenItem.create({ data: {
+  const credit = value ? await tx.accountingCustomerOpenItem.create({ data: {
     profileId: profile.id, contractId: group.contractId, invoiceId: links.invoiceId,
     ledgerVoucherId: links.invoiceId ? null : voucher.id, sourceKind: 'PROJECT_RETURN', kind: 'CREDIT',
     description: 'مرجوعی پروژه ' + group.caseId, originalRials: group.amountRials, dueAt: documentDate, postedAt: voucher.postedAt!,
-  } });
-  return { ...links, delivery, voucherId: voucher.id, creditItemId: credit.id, pending: !tax || tax.pending };
+  } }) : null;
+  return { ...links, delivery, voucherId: voucher.id, creditItemId: credit?.id ?? null, pending: !tax || tax.pending };
 }
 
 export async function reverseReturnDocument(tx: Tx, doc: ReturnDocument, context: FinanceContext): Promise<ReturnDocument> {
@@ -79,6 +79,11 @@ export async function reverseReturnDocument(tx: Tx, doc: ReturnDocument, context
   if (original.status !== 'POSTED' || original.bookId !== context.bookId ||
       !['PROJECT_RETURN', 'EXCESS_RETURN_FINALIZED'].includes(original.sourceType) ||
       hashAccountingEvidence(original.sourcePayload) !== original.sourceHash) return conflict();
+  if (!doc.creditItemId && original.sourceType === 'PROJECT_RETURN') {
+    const group = (original.sourcePayload as unknown as { group: ReturnGroup }).group;
+    if (!group.returnDiscount || group.amountRials !== '0' || !doc.invoiceId) return conflict();
+    await requireParty(tx, group.profileId, context);
+  }
   const key = 'project-return-reversal:' + original.id;
   const evidence = lineEvidence('PROJECT_RETURN_REVERSAL', key, 1, {
     postingId: context.id, reversesVoucherId: original.id, sourceHash: original.sourceHash, reason: context.reason,

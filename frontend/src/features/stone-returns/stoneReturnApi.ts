@@ -111,6 +111,7 @@ export type StoneReturnFinalization = {
 };
 
 export type StoneReturnPostingContext = {
+  discountRials?: string;
   draftVersion: number;
   originalAmounts: StoneReturnOriginalAmounts;
   originalRates: StoneReturnOriginalRate[];
@@ -141,7 +142,7 @@ export const stoneReturnApi = {
   postingContext: async (id: string, date: string) =>
     (await api.get<Envelope<StoneReturnPostingContext>>(`${reviewUrl(id)}/posting-context`, { params: { date } })).data.data,
   finalize: async (id: string, command: {
-    expectedVersion: number; requestId: string; date: string; periodId: string; postingRuleId: string; confirmed: true;
+    expectedDiscountRials?: string; expectedVersion: number; requestId: string; date: string; periodId: string; postingRuleId: string; confirmed: true;
   }) => (await api.post<Envelope<{ data: StoneReturnFinalization; replayed: boolean }>>(`${reviewUrl(id)}/finalize`, command)).data.data,
   customers: async (search: string) =>
     (await api.get<Envelope<StoneReturnOption[]>>(`${logistics}/customers`, { params: { search } })).data.data,

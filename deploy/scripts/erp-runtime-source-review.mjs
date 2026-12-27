@@ -13,7 +13,7 @@ const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../..');
 const main='bee8652d8626c5e7c2613133c3c828ac7624edd4';
 const base='c7cc8358d2a742f1d1623508d14060eabdbc0585';
 const green='0607764cfee13baed3ee7638acd966e5e711daaf';
-const installed='c8c8e1f4f3d6dca0efaf3dff27a628d8f55d69e0';
+const installed='b06c61cdbe56848e02badf431878686dd5a68ebf';
 function review() {
   const git=candidateGit(root);
   const refs={'refs/heads/main':main,'refs/heads/ferpheri':main,

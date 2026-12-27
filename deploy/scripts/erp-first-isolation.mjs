@@ -16,8 +16,8 @@ node /opt/sabalanerp-storage-79566b5332b93e4101109b2c8625528a3c213454/scripts/de
 test ! -e reports/deploy/active-deployment-session.json
 umask 077
 export PATH=/usr/local/bin:/usr/bin:/bin LC_ALL=C HOME=/root
-op=/var/lib/sabalan-blue-green/operator-c8c8e1f4f3d6dca0efaf3dff27a628d8f55d69e0
-test "$(git -C "$op" rev-parse HEAD)" = c8c8e1f4f3d6dca0efaf3dff27a628d8f55d69e0
+op=/var/lib/sabalan-blue-green/operator-b06c61cdbe56848e02badf431878686dd5a68ebf
+test "$(git -C "$op" rev-parse HEAD)" = b06c61cdbe56848e02badf431878686dd5a68ebf
 test -z "$(git -C "$op" status --porcelain --untracked-files=all)"
 test ! -e .deploy-state/erp-blue-green
 test ! -L .deploy-state/erp-blue-green

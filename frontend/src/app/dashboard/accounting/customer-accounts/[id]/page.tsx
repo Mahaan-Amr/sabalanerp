@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useAuth } from '@/contexts/AuthContext';
 import { useParams, useSearchParams } from 'next/navigation';
 import { FaClock, FaChevronLeft, FaFileContract, FaFileInvoiceDollar, FaWallet, FaEye, FaFileExcel, FaFilePdf, FaMoneyBillWave, FaSync } from 'react-icons/fa';
 import { customerAccountHistory } from '@/features/accounting/customerAccountHistory';
@@ -81,6 +82,7 @@ function AccountHistory({ account, open, busy }: { account: CustomerAccount; ope
 }
 
 export default function CustomerAccountDetailPage() {
+  const { user } = useAuth();
   const params = useParams<{ id: string }>();
   const searchParams = useSearchParams();
   const accountId = decodeURIComponent(params.id);
@@ -265,11 +267,13 @@ export default function CustomerAccountDetailPage() {
             </ErpCard>} />}
         </ErpSection>
       </div>}
-      <div hidden={tab !== 'allocation'}>
-        {data.capabilities.canManageTreasury && chequeReceipts.length > 0 && <div className="mb-4">
+      <div hidden={tab !== 'allocation' && tab !== 'overview'}>
+        {tab === 'allocation' && data.capabilities.canManageTreasury && chequeReceipts.length > 0 && <div className="mb-4">
           <ErpButton label="تخصیص دریافت چکی" onClick={() => openOperation('ALLOCATE_CHEQUE')} />
         </div>}
-        <CustomerAllocationWorkspace key={accountId} accountId={accountId} account={data} onRefresh={refreshAllocation} onReviewExits={()=>{setDetailKey(undefined);setTab('records');}} sourceSelection={allocationSource} /></div>
+        <CustomerAllocationWorkspace key={JSON.stringify([accountId, user?.id, data.capabilities.canManageTreasury])} accountId={accountId} account={data} onRefresh={refreshAllocation}
+          onReviewAllocation={tab === 'overview' ? () => setTab('allocation') : undefined}
+          onReviewExits={()=>{setDetailKey(undefined);setTab('records');}} sourceSelection={allocationSource} /></div>
       {tab === 'collections' && <CustomerCollections key={accountId} account={data} today={today} save={async plan => {
         const profileId = data.profile!.id;
         const response = await accountingAPI.recordCustomerCollection(profileId, plan);

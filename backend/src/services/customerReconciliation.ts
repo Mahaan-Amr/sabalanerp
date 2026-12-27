@@ -52,10 +52,13 @@ export function reconcileCustomer(account: Account, ledger: Ledger, checks: Chec
     refundedRials += row.amountRials;
     refunds.set(row.refundOfId, (refunds.get(row.refundOfId) ?? 0n) + row.amountRials);
   }
+  // Mirror settlements close the transfer documents, without allocating any additional customer money.
+  const mirrors = new Set(account.activityItems.filter(item =>
+    item.sourceKind === 'TRANSFER_IN_REVERSAL' || item.sourceKind === 'TRANSFER_OUT_REVERSAL').map(item => item.id));
   function apply(source: string, allocation: Allocation) {
     if (allocation.reversedAt) return;
     for (const line of allocation.lines) {
-      appliedRials += line.amountRials;
+      if (!mirrors.has(source) && !mirrors.has(line.openItemId)) appliedRials += line.amountRials;
       spent.set(source, (spent.get(source) ?? 0n) + line.amountRials);
       targets.set(line.openItemId, (targets.get(line.openItemId) ?? 0n) + line.amountRials);
     }

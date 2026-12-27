@@ -61,6 +61,12 @@ export function withAccountingReadScope<T>(database: PrismaClient, actor: Accoun
   }));
 }
 
+// Statements already own a repeatable-read transaction. Reuse its snapshot and
+// the same private provenance exclusions as the ordinary customer workspace.
+export function ordinaryAccountingScope(database: Prisma.TransactionClient) {
+  return createScope(database, undefined, { ordinaryOnly: true });
+}
+
 async function createScope(database: Prisma.TransactionClient, actor: AccountingReadActor | undefined,
   selection: AccountingReadSelection = {}) {
   const finishCaseSelection = startAccountingReadPhase('population');

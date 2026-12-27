@@ -50,9 +50,14 @@ export async function customerFinanceData(db: PrismaClient, options?: { reuseCon
     account(groups[8], 'اسناد در جریان وصول', 'DEBIT', 'ASSET', true),
   ]);
   const rule = await createCustomerPostingRulePrisma(db, { legalEntityId: entity.id, code: configured ? 'qa-customer-' + randomUUID() : 'default', version: 1, receivableAccountId: receivable.id, customerAdvanceAccountId: advance.id, bankClearingAccountId: bank.id, revenueAccountId: counter.id, outputTaxAccountId: tax.id, inventoryAccountId: inventory.id, costAccountId: cost.id, effectiveFrom, actor: { ...actor, profile: 'ACCOUNTING_MANAGER' } });
+  const cashbox = await administration.createFinancialAccount({ legalEntityId: entity.id, kind: 'CASH', titlePersian: 'صندوق آزمون', currency: 'IRR', activeFrom: effectiveFrom, actorId: actor.id });
+  const cashLedger = await administration.createAccount({ bookId: book.id, codeSchemeId: book.codeSchemes[0].id,
+    code: groups[2] + kolSuffix + '2'.padStart(moinSuffix.length, '0'), parentId: bank.parentId!, level: 'MOIN',
+    titlePersian: 'وجه نقد صندوق', normalSide: 'DEBIT', statementRole: 'ASSET', currencyBehavior: 'BASE_ONLY',
+    partyRequirement: 'FORBIDDEN', financialAccountRequirement: 'REQUIRED', effectiveFrom, actorId: actor.id });
   const financial = await administration.createFinancialAccount({ legalEntityId: entity.id, kind: 'BANK', titlePersian: 'بانک آزمون', currency: 'IRR', activeFrom: effectiveFrom, actorId: actor.id });
   const common = { periodId: year.periods[0].id, postingRuleId: rule.id, counterAccountId: counter.id, occurredAt, reason: 'ثبت مالی با مستندات آزمون', reference: 'مدرک آزمون', confirmed: true, actor };
-  return { db, actor, book, year, rule, financial, bank, counter, receivable, advance, checks, collection, cost, common,
+  return { db, actor, book, year, rule, financial, bank, cashbox, cashLedger, counter, receivable, advance, checks, collection, cost, common,
     customer: async () => `customer:${(await db.crmCustomer.create({ data: { firstName: 'مشتری', lastName: randomUUID() } })).id}` };
 }
 

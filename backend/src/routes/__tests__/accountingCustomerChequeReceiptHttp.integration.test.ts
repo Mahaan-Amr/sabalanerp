@@ -60,7 +60,8 @@ test('cheque and atomic mixed receipts require Treasury access and preserve exac
 
     const parts = ['BANK', 'BANK', 'CASH', 'CARD', 'CHECK', 'CHECK'].map((kind, index) => ({
       key: String(index), kind, payerName: 'پرداخت‌کننده ' + index, amountRials: '11',
-      ledgerAccountId: kind === 'CHECK' ? f.checks.id : f.bank.id, financialAccountId: f.financial.id,
+      ledgerAccountId: kind === 'CHECK' ? f.checks.id : kind === 'CASH' ? f.cashLedger.id : f.bank.id,
+      financialAccountId: kind === 'CASH' ? f.cashbox.id : f.financial.id,
       check: kind === 'CHECK' ? { bankName: 'بانک', serialNumber: '22' + index, dueAt: '2026-12-01' } : undefined,
     }));
     const mixed = { ...f.common, kind: 'RECEIPT', amountRials: '66', parts, idempotencyKey: randomUUID() };
@@ -93,7 +94,18 @@ test('cheque and atomic mixed receipts require Treasury access and preserve exac
       assert.equal(response.status, 200);
       return (await response.json() as { data: { receipts: Array<{ id: string; payerName?: string; amountRials: string }> } }).data;
     };
+    const directCash = { ...bank, financialAccountId: f.cashbox.id, bankAccountLedgerId: f.cashLedger.id,
+      source: { ...bank.source, type: 'CASH_RECEIPT', id: randomUUID() }, idempotencyKey: randomUUID() };
+    const cashPosted = await post('/treasury/receipts', directCash);
+    assert.equal(cashPosted.status, 200);
+    const cashBody = await cashPosted.json() as typeof bankBody;
+    assert.equal((await db.accountingTreasuryTransaction.findUniqueOrThrow({ where: { id: cashBody.data.id } })).componentKind, 'CASH');
     const before = await account();
+    for (const index of [1, 2, 3]) {
+      const wrong = parts.map((part, i) => i === index ? { ...part, financialAccountId: i === 2 ? f.financial.id : f.cashbox.id } : part);
+      assert.equal((await post(treasuryRoute, { ...mixed, parts: wrong })).status, 409);
+      assert.equal((await account()).receipts.length, before.receipts.length);
+    }
     assert.equal((await post(treasuryRoute, { ...mixed, parts: [...parts.slice(0, -1), { ...parts[5], ledgerAccountId: '' }] })).status, 409);
     assert.equal((await account()).receipts.length, before.receipts.length);
     const saved = await post(treasuryRoute, mixed);

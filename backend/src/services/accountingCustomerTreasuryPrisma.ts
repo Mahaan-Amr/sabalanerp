@@ -977,10 +977,20 @@ export const recordSingleCustomerChequeReceiptPrisma = async (tx: Prisma.Transac
   return writeCustomerReceiptWithin(tx, { ...input, componentKind: 'CHECK', receiptGroupId: undefined }, input.bankAccountLedgerId);
 };
 
+export function requireReceiptAccountKind(method: NonNullable<CustomerReceiptInput['componentKind']>, kind: string | undefined) {
+  if (method === 'CHECK') return;
+  if (kind !== (method === 'CASH' ? 'CASH' : 'BANK')) {
+    throw new AccountingCustomerTreasuryError('FINANCIAL_ACCOUNT_INVALID',
+      method === 'CASH' ? 'برای دریافت نقدی صندوق را انتخاب کنید.' : 'برای واریز یا کارت‌خوان حساب بانکی را انتخاب کنید.', 409);
+  }
+}
+
 const writeCustomerReceiptWithin = async (tx: Prisma.TransactionClient, input: CustomerReceiptInput, sourceAssetLedgerId?: string) => {
   if (input.amountRials <= 0n) throw new AccountingCustomerTreasuryError('INVALID_RECEIPT_AMOUNT', 'مبلغ دریافت باید بیشتر از صفر باشد.', 400);
   const prior = await tx.accountingTreasuryTransaction.findUnique({ where: { idempotencyKey: input.idempotencyKey }, include: { profile: true } });
   const sourceHash = hashCustomerTreasuryEvidence(input.source.payload);
+  const witnessKind = input.source.type === 'CASH_RECEIPT' ? 'CASH' : input.source.type === 'BANK_RECEIPT' ? 'BANK' : undefined;
+  const componentKind = input.componentKind ?? witnessKind ?? 'BANK';
   if (prior) {
     const priorVoucher = prior.postedVoucherId
       ? await tx.accountingLedgerVoucher.findUnique({ where: { id: prior.postedVoucherId }, include: { lines: true } }) : null;
@@ -989,7 +999,10 @@ const writeCustomerReceiptWithin = async (tx: Prisma.TransactionClient, input: C
       && prior.sourceType === input.source.type && prior.sourceId === input.source.id
       && prior.sourceVersion === input.source.version && prior.sourceHash === sourceHash
       && prior.occurredAt.getTime() === input.occurredAt.getTime()
-      && prior.componentKind === (input.componentKind ?? 'BANK') && prior.receiptGroupId === (input.receiptGroupId ?? null)
+      && (prior.componentKind === componentKind
+        // Older direct cash witnesses were stored as BANK. Retry the original command without reclassifying it.
+        || (!input.componentKind && witnessKind === 'CASH' && prior.componentKind === 'BANK'))
+      && prior.receiptGroupId === (input.receiptGroupId ?? null)
       && prior.checkInstrumentId === (input.checkInstrumentId ?? null)
       && prior.sourceAssetLedgerId === (sourceAssetLedgerId ?? null)
       && priorVoucher?.bookId === input.bookId && priorVoucher.fiscalYearId === input.fiscalYearId
@@ -1002,7 +1015,16 @@ const writeCustomerReceiptWithin = async (tx: Prisma.TransactionClient, input: C
   }
   const profile = await tx.accountingCustomerProfile.findUnique({ where: { id: input.profileId } });
   if (!profile) throw new AccountingCustomerTreasuryError('CUSTOMER_PROFILE_NOT_FOUND', 'حساب مالی مشتری پیدا نشد.', 404);
-  if (input.componentKind === 'CHECK') {
+  if ((witnessKind && componentKind !== witnessKind) || !['BANK', 'CASH', 'CARD', 'CHECK'].includes(componentKind)) {
+    throw new AccountingCustomerTreasuryError('FINANCIAL_ACCOUNT_INVALID', 'روش دریافت با نوع شاهد منطبق نیست.', 409);
+  }
+  if (componentKind !== 'CHECK') {
+    const financial = await tx.accountingFinancialAccount.findUnique({ where: { id: input.financialAccountId } });
+    requireReceiptAccountKind(componentKind, financial?.kind);
+    if (!financial || financial.legalEntityId !== profile.legalEntityId || financial.currency !== 'IRR'
+      || financial.activeFrom > input.occurredAt || (financial.activeTo && financial.activeTo < input.occurredAt))
+      throw new AccountingCustomerTreasuryError('FINANCIAL_ACCOUNT_INVALID', 'حساب دریافت وجه در تاریخ عملیات معتبر نیست.', 409);
+  } else {
     const check = input.checkInstrumentId ? await tx.accountingCheckInstrument.findUnique({ where: { id: input.checkInstrumentId } }) : null;
     if (!check || check.profileId !== profile.id || check.legalEntityId !== profile.legalEntityId || toBigInt(check.amountRials) !== input.amountRials
       || check.status !== 'RECEIVED' || input.source.type !== 'CHECK_INSTRUMENT' || input.source.id !== check.id) throw new AccountingCustomerTreasuryError('RECEIPT_CHECK_INVALID', 'ابزار چکی با دریافت و مشتری منطبق نیست.', 409);
@@ -1019,7 +1041,7 @@ const writeCustomerReceiptWithin = async (tx: Prisma.TransactionClient, input: C
   const voucher = await app.postVoucher({ voucherId: draft.id, actor: input.actor, reason: 'ثبت قطعی دریافت مشتری' });
   return tx.accountingTreasuryTransaction.create({ data: { profileId: profile.id, contractId: input.contractId,
     financialAccountId: input.financialAccountId, kind: 'CUSTOMER_RECEIPT', direction: 'INBOUND', amountRials: input.amountRials.toString(),
-    componentKind: input.componentKind ?? 'BANK', receiptGroupId: input.receiptGroupId, checkInstrumentId: input.checkInstrumentId,
+    componentKind, receiptGroupId: input.receiptGroupId, checkInstrumentId: input.checkInstrumentId,
     sourceAssetLedgerId,
     idempotencyKey: input.idempotencyKey, sourceType: input.source.type, sourceId: input.source.id, sourceVersion: input.source.version,
     sourceHash, occurredAt: input.occurredAt, postedVoucherId: voucher.id, createdBy: input.actor.id } });

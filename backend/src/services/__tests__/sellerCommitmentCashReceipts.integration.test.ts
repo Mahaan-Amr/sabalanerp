@@ -177,7 +177,8 @@ for (const method of ['CHECK', 'BANK_TRANSFER'] as const) test('a mixed historic
     const check = {serialNumber: 'ARCHIVE-77', bankName: 'بانک', dueAt: '2026-11-18T00:00:00.000Z'};
     const reviewed = [{key: 'pos', kind: 'CARD', amountRials: '1'}, {key: 'notes', kind: 'CASH', amountRials: '1'},
       {key: 'instrument', kind: 'CHECK', amountRials: '98', check}]
-      .map(part => ({...part, financialAccountId: f.financial.id, ledgerAccountId: f.bank.id}));
+      .map(part => ({...part, financialAccountId: part.kind === 'CASH' ? f.cashbox.id : f.financial.id,
+        ledgerAccountId: part.kind === 'CASH' ? f.cashLedger.id : f.bank.id}));
     const resolutionPayload = {receiptId: old.id, profileId: profile.id, parts: reviewed};
     const instrument = await createReceivableCheckPrisma(tx, {legalEntityId: f.book.legalEntityId, profileId: profile.id,
       ...check, dueAt: new Date(check.dueAt), amountRials: 98n, occurredAt: resolutionDate, evidence: resolutionPayload, actor: f.actor});
@@ -185,8 +186,8 @@ for (const method of ['CHECK', 'BANK_TRANSFER'] as const) test('a mixed historic
     const children: Array<{id: string; key: string}> = [];
     for (const part of reviewed) {
       const sourceId = resolutionKey + ':' + part.key;
-      const child = await tx.accountingTreasuryTransaction.create({data: {...common, amountRials: part.amountRials, componentKind: part.kind,
-        checkInstrumentId: part.kind === 'CHECK' ? instrument.id : undefined, receiptGroupId: resolutionKey, sourceParentId: old.id, sourceAssetLedgerId: f.bank.id, idempotencyKey: sourceId,
+      const child = await tx.accountingTreasuryTransaction.create({data: {...common, financialAccountId: part.financialAccountId, amountRials: part.amountRials, componentKind: part.kind,
+        checkInstrumentId: part.kind === 'CHECK' ? instrument.id : undefined, receiptGroupId: resolutionKey, sourceParentId: old.id, sourceAssetLedgerId: part.ledgerAccountId, idempotencyKey: sourceId,
         sourceType: 'CUSTOMER_RECEIPT_RESOLUTION', sourceId, sourceHash: resolvedVoucher.source.hash, postedVoucherId: old.postedVoucherId}});
       children.push({id: child.id, key: part.key});
     }

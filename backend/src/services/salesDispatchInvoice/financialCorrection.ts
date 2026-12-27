@@ -44,7 +44,7 @@ export async function correctCommercialInvoice(db:PrismaClient,invoiceId:string,
   const request=parseManualCorrection(body);
   try {
     return await db.$transaction(async tx=>{
-      const actor=manual?.actor ?? await manager(tx,actorId);
+      const actor=await manager(tx,actorId);
       const invoice=await tx.accountingCommercialCustomerInvoice.findUnique({where:{id:invoiceId},include:{dispatchInvoice:true}});
       if (!invoice?.dispatchInvoice || invoice.referenceInvoiceId) return invalid();
       const {number,issuedAt,replacesNumber,pdfLayoutVersion,documentStatus,...source}=
@@ -134,7 +134,7 @@ async function postDifference(tx:Tx,{actorId,source,correctionId,reason}:Correct
       if (manual) throw new SalesInvoiceError('مبلغ جدید با مبلغ جاری فاکتور تفاوت ندارد.');
       continue;
     }
-    const actor=await manager(tx,actorId);
+    const actor=manual?.actor ?? await manager(tx,actorId);
     if (!manual && profile.partySourceKind==='PARTNER') await partnerOwner(tx,profile.partySourceId,{actorId,write:true});
     await requireAllocationReservationWithin(tx,profile.id);
     if (!manual && (sale.period.status!=='OPEN' || await tx.accountingCommercialCustomerInvoice.count({where:{referenceInvoiceId:invoice.id,status:'POSTED'}})))

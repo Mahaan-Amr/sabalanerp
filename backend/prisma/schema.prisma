@@ -4369,6 +4369,7 @@ model DispatchDeliveryReceipt {
   confirmedAt           DateTime?
   confirmedBy           String?
   historicalConfirmationCutoff DateTime?
+  paperConfirmed        Boolean                       @default(false)
   admissionOverrideAt   DateTime?
   admissionOverrideBy   String?
   createdAt             DateTime                      @default(now())

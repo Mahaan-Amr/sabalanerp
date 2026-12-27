@@ -5,6 +5,7 @@ import { isAxiosError } from 'axios';
 import { FaBalanceScale, FaClipboardCheck, FaChartLine, FaMoneyCheckAlt, FaSync } from 'react-icons/fa';
 import {
   ErpActionMenu,
+  ErpShortcutGroup,
   ErpGlassDropdowns,
   ErpSection,
   ErpDisclosure,
@@ -15,6 +16,7 @@ import {
   ErpPage,
 } from '@/components/erp';
 import { accountingAPI, hrHiringMetricsAPI } from '@/lib/api';
+import { useWorkspace } from '@/contexts/WorkspaceContext';
 import { useAuth } from '@/contexts/AuthContext';
 import { AccountingWorkInbox } from '@/features/accounting/AccountingWorkInbox';
 import { accountingGroupHref, accountingNavigationGroups } from '@/features/accounting/accountingNavigation';
@@ -52,6 +54,24 @@ const isTemporaryDashboardDisconnect = (error: unknown) => {
 };
 
 export default function AccountingDashboardPage() {
+  const { user } = useAuth();
+  const { hasAccountingProfile, permissionsReady } = useWorkspace();
+  if (user?.role === 'ADMIN' && !permissionsReady) return <AccountingDashboardSkeleton />;
+  if (user?.role === 'ADMIN' && hasAccountingProfile === false) {
+    return (
+      <ErpPage appearance="glass" title="داشبورد حسابداری" backHref="/dashboard"
+        description="برای مشاهدهٔ گزارش‌های مالی، دسترسی حسابداری لازم است.">
+        <ErpShortcutGroup title="عملیات ارسال" items={[
+          { label: 'فرمان‌های ارسال', href: '/dashboard/accounting/dispatch', icon: FaClipboardCheck },
+          { label: 'پیگیری مدیریتی رسیدهای تحویل', href: '/dashboard/delivery-receipt-management', icon: FaClipboardCheck },
+        ]} />
+      </ErpPage>
+    );
+  }
+  return <FinancialDashboard key={user?.id} />;
+}
+
+function FinancialDashboard() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const { user, loading: authLoading } = useAuth();

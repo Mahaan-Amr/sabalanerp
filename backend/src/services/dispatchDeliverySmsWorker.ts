@@ -24,13 +24,16 @@ async function deliver(db: PrismaClient, row: DispatchDeliveryCodeDelivery, now:
       where: { id: row.receiptId },
       include: { physicalExit: { select: exitSelect }, manualOutageExit: { select: exitSelect } },
     });
+    // Pause queued messages while paper confirmation holds. A cancelled receipt
+    // may already have rebound this generation since the worker fetched it.
+    if (receipt.paperConfirmed) return null;
     const stillCurrent = receipt.status === 'PENDING' && receipt.outcomeVersion === row.outcomeVersion &&
       receipt.deliveryGeneration === row.generation;
     const code = prepareDispatchDeliveryCode(row);
     const phoneNumber = row.phoneNumber;
     if (!stillCurrent || row.expiresAt <= now || !code || !phoneNumber) {
       await tx.dispatchDeliveryCodeDelivery.updateMany({
-        where: { ...identity, status: readyStatuses },
+        where: { ...identity, outcomeVersion: row.outcomeVersion, status: readyStatuses },
         data: { status: 'NEEDS_ATTENTION', lastError: !stillCurrent ? 'SUPERSEDED' : row.expiresAt <= now ? 'EXPIRED' : 'CODE_UNAVAILABLE' },
       });
       return null;
@@ -99,7 +102,7 @@ export async function deliverPendingDispatchDeliverySms(db: PrismaClient, now = 
   });
   await db.dispatchDeliveryCodeAttemptLimit.deleteMany({ where: { bucketStart: { lt: new Date(now.getTime() - 24 * 60 * 60_000) } } });
   const ready = await db.dispatchDeliveryCodeDelivery.findMany({
-    where: { status: readyStatuses, availableAt: { lte: now } },
+    where: { status: readyStatuses, availableAt: { lte: now }, receipt: { paperConfirmed: false } },
     orderBy: [{ availableAt: 'asc' }, { receiptId: 'asc' }, { generation: 'asc' }], take: 50,
   });
   for (const delivery of ready) {

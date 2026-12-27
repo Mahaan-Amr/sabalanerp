@@ -1877,8 +1877,8 @@ export const createSecurityAPI = (api: RequestClient) => ({
   }) =>
     api.post<{ data: { status: "PENDING" | "NEEDS_ATTENTION" } }>(
       `/security/delivery-receipts/${encodeURIComponent(receiptId)}/resend`, input),
-  changeDeliveryReceipt: (receiptId: string, action: 'return' | 'reopen' | 'override-admission', outcomeVersion: number) =>
-    api.post(`/security/delivery-receipts/${encodeURIComponent(receiptId)}/${action}`, { outcomeVersion }),
+  changeDeliveryReceipt: (receiptId: string, action: 'return' | 'reopen' | 'override-admission' | 'confirm-paper' | 'cancel-paper', outcomeVersion: number, reason?: string) =>
+    api.post(`/security/delivery-receipts/${encodeURIComponent(receiptId)}/${action}`, { outcomeVersion, reason }),
   getCanonicalQueueAdmissionOptions: () =>
     api.get<{ success: boolean; data: GuardAdmissionOptions }>('/security/canonical-driver-queue/admission-options'),
   admitCanonicalQueueTurn: (data: { purpose?: 'PROJECT_RETURN' } & (

@@ -54,7 +54,7 @@ const commonSelect = {
   id: true, waybillId: true, recordedAt: true, snapshot: true,
   allocationRevision: { select: revisionSelect },
   queueTurn: { select: { id: true, driverSource: true, admissionSnapshot: true } },
-  deliveryReceipt: { select: { id: true, status: true, historicalConfirmationCutoff: true } },
+  deliveryReceipt: { select: { id: true, status: true, paperConfirmed: true, historicalConfirmationCutoff: true } },
 } as const;
 const pickupAuthorizationSelect = {
   status: true, driverSource: true, driverId: true, waybillId: true, waybillIntegrityHash: true,
@@ -118,6 +118,7 @@ function projectDeparture(exit: Departure) {
 
   const trackedDriver = exit.queueTurn.driverSource === 'INTERNAL' || exit.queueTurn.driverSource === 'EXTERNAL';
   const status = exit.deliveryReceipt?.status;
+  const pickupConfirmed = !trackedDriver && exit.kind === 'GUARD_PHYSICAL_EXIT' && hasValidPickupAuthorization(exit);
   return {
     id: `${exit.kind}:${exit.id}`,
     exitId: exit.id,
@@ -129,9 +130,10 @@ function projectDeparture(exit: Departure) {
     customerName: summary.customerName,
     projectName: summary.projectName || (revision.sourceKind === 'PARTNER_CASE' ? summary.projectAddress : null),
     salesInvoiceNumber: invoice?.number.toString() ?? null,
-    buyerConfirmed: (status === 'CONFIRMED' && Boolean(exit.deliveryReceipt?.historicalConfirmationCutoff)) || (trackedDriver ? status === 'CONFIRMED' :
-      exit.kind === 'GUARD_PHYSICAL_EXIT' && hasValidPickupAuthorization(exit)),
-    buyerConfirmationSource: exit.deliveryReceipt?.historicalConfirmationCutoff ? 'HISTORICAL_MANAGEMENT' as const : null,
+    buyerConfirmed: (status === 'CONFIRMED' && Boolean(exit.deliveryReceipt?.historicalConfirmationCutoff)) || ((trackedDriver && status === 'CONFIRMED') || pickupConfirmed),
+    buyerConfirmationSource: exit.deliveryReceipt?.historicalConfirmationCutoff ? 'HISTORICAL_MANAGEMENT' as const
+      : pickupConfirmed ? 'EXIT_AUTHORIZATION' as const
+      : !trackedDriver || status !== 'CONFIRMED' ? null : exit.deliveryReceipt?.paperConfirmed ? 'PAPER' as const : 'SMS' as const,
     returned: trackedDriver && status === 'RETURNED',
   };
 }

@@ -31,6 +31,8 @@ const sales = { id: 'sales', path: '/dashboard/sales' };
 const crm = { id: 'crm', path: '/dashboard/crm' };
 for (const role of ['ADMIN', 'MANAGER', 'USER']) {
   const managerial = role !== 'USER';
+  assert.deepEqual(resolveDashboardEntry(role, [sales], null), { destination: managerial ? undefined : sales.path, managerial });
+  assert.deepEqual(resolveDashboardEntry(role, [sales], 'sales'), { destination: sales.path, managerial });
   assert.deepEqual(resolveDashboardEntry(role, [sales], 'crm'), { destination: sales.path, managerial });
   assert.deepEqual(resolveDashboardEntry(role, [sales, crm], 'crm'), { destination: crm.path, managerial });
   for (const last of [null, 'missing']) {

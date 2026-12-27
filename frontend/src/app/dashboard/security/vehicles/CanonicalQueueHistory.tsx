@@ -36,6 +36,8 @@ const eventLabel: Record<string, string> = {
   RESERVATION_RELEASED: "آزادسازی رزرو",
   LOADING_FINALIZED: "نهایی‌سازی بارگیری",
   PHYSICAL_EXIT_RECORDED: "ثبت خروج فیزیکی",
+  DELIVERY_PAPER_CONFIRMED: "تأیید تحویل با رسید کاغذی",
+  DELIVERY_PAPER_CANCELLED: "لغو تأیید رسید کاغذی",
   DELIVERY_RECEIPT_RETURNED: "ثبت برگشت کامل بار",
   DELIVERY_RECEIPT_CODE_VIEWED: "مشاهدهٔ کد تحویل خریدار",
   DELIVERY_RECEIPT_ADMISSION_OVERRIDDEN: "رفع قفل پذیرش",

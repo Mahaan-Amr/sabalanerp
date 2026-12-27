@@ -4,7 +4,7 @@ import express, { Response } from 'express';
 import { body, validationResult } from 'express-validator';
 import { PrismaClient } from '@prisma/client';
 import { protect, authorize } from '../middleware/auth';
-import { requireWorkspaceAccess, WORKSPACE_PERMISSIONS, WORKSPACES, getUserWorkspaces } from '../middleware/workspace';
+import { requireWorkspaceAccess, WORKSPACE_PERMISSIONS, WORKSPACES, getUserWorkspaces, resolveWorkspacePermission } from '../middleware/workspace';
 
 const router = express.Router();
 // Legacy administrative writers obey the same operation checkbox as the canonical editor.
@@ -32,7 +32,12 @@ router.get('/user-workspaces', protect, async (req: any, res: Response) => {
 
     res.json({
       success: true,
-      data: workspaces
+      data: workspaces,
+      // Global admins retain operational dispatch access. The financial dashboard
+      // requires the same explicit profile checked by requireWorkspaceAccess.
+      ...(req.user.role === 'ADMIN' && {
+        hasAccountingProfile: Boolean(await resolveWorkspacePermission(prisma, req.user, WORKSPACES.ACCOUNTING)),
+      }),
     });
   } catch (error) {
     console.error('Get user workspaces error:', error);

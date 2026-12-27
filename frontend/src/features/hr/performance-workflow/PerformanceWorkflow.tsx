@@ -8,6 +8,7 @@ import {
   ErpField,
   ErpInlineState,
   ErpInput,
+  ErpPersianDateField,
   ErpLoading,
   ErpPage,
   ErpSection,
@@ -258,7 +259,7 @@ export default function PerformanceWorkflow({ initialSectionId, initialSubmissio
                     <ErpField label="کیفیت شاهد"><ErpSelect value={current.evidenceQuality} onChange={(event) => setResponses((items) => ({ ...items, [criterion.criterionVersionId]: { ...current, evidenceQuality: event.target.value as SupervisorResponseDraft["evidenceQuality"] } }))}><option value="RELIABLE">قابل اتکا</option><option value="INCOMPLETE">ناقص</option><option value="DISPUTED">مورد اختلاف</option><option value="MISSING">در دسترس نیست</option></ErpSelect></ErpField>
                     <ErpField label="مرجع شاهد" required={criterion.evidence.required}><ErpInput value={current.evidenceReference} onChange={(event) => setResponses((items) => ({ ...items, [criterion.criterionVersionId]: { ...current, evidenceReference: event.target.value } }))} /></ErpField>
                     <ErpField label="نسخه منبع" required={criterion.evidence.required}><ErpInput value={current.sourceVersion} onChange={(event) => setResponses((items) => ({ ...items, [criterion.criterionVersionId]: { ...current, sourceVersion: event.target.value } }))} /></ErpField>
-                    <ErpField label="زمان شاهد" required={criterion.evidence.required}><ErpInput type="datetime-local" value={current.occurredAt} onChange={(event) => setResponses((items) => ({ ...items, [criterion.criterionVersionId]: { ...current, occurredAt: event.target.value } }))} /></ErpField>
+                    <ErpField label="زمان شاهد" required={criterion.evidence.required}><ErpPersianDateField valueFormat="local-datetime" requireTime clearable persianDigits value={current.occurredAt} onChange={(next) => setResponses((items) => ({ ...items, [criterion.criterionVersionId]: { ...current, occurredAt: next } }))} /></ErpField>
                     <ErpField label="هش شاهد" hint="هش ۶۴ نویسه‌ای ثبت منبع" required={criterion.evidence.required}><ErpInput dir="ltr" value={current.contentHash} onChange={(event) => setResponses((items) => ({ ...items, [criterion.criterionVersionId]: { ...current, contentHash: event.target.value.toLowerCase() } }))} /></ErpField>
                   </div>
                 </div>;
@@ -314,7 +315,7 @@ export default function PerformanceWorkflow({ initialSectionId, initialSubmissio
       </ErpSection>}
 
       {surface === "readiness" && canManage && <ErpSection title="بازسازی آمادگی داده" description="اجرا با شمار و هش منبع ثبت می‌شود؛ مغایرت یا مانع ساختاری به‌صورت رکوردی باقی می‌ماند.">
-        <div className="grid gap-3 md:grid-cols-2"><ErpField label="آغاز بازه" required><ErpInput type="datetime-local" value={measurementFrom} onChange={(event) => setMeasurementFrom(event.target.value)} /></ErpField><ErpField label="پایان بازه" required><ErpInput type="datetime-local" value={measurementTo} onChange={(event) => setMeasurementTo(event.target.value)} /></ErpField></div>
+        <div className="grid gap-3 md:grid-cols-2"><ErpField label="آغاز بازه" required><ErpPersianDateField valueFormat="local-datetime" requireTime clearable persianDigits value={measurementFrom} onChange={setMeasurementFrom} /></ErpField><ErpField label="پایان بازه" required><ErpPersianDateField valueFormat="local-datetime" requireTime clearable persianDigits value={measurementTo} onChange={setMeasurementTo} /></ErpField></div>
         <div className="mt-3 flex flex-wrap justify-end gap-2"><ErpButton label="اجرای یادآوری‌ها" variant="outline" disabled={pending} onClick={() => void run(() => personnelPerformanceAPI.runReminders(), "یادآوری‌های موعد بررسی شد.", false)} /><ErpButton label="شروع بازسازی" variant="solid" disabled={pending || !measurementFrom || !measurementTo} onClick={() => void run(async () => {
           const idempotencyKey = crypto.randomUUID();
           const result = await completeReadinessBatches(idempotencyKey, async (stableKey) => (await personnelPerformanceAPI.reconstructReadiness({
@@ -341,7 +342,7 @@ export default function PerformanceWorkflow({ initialSectionId, initialSubmissio
               : personnelPerformanceAPI.invalidateEvaluation(row.evaluationId, lifecycleReason), "اقدام چرخه با ثبت ممیزی انجام شد.");
         if (succeeded) setLifecycleAction(undefined);
       })()} /></div>}>
-        {lifecycleAction?.kind === "extend" && <ErpField label="مهلت تازه" required><ErpInput type="datetime-local" value={lifecycleDueAt} onChange={(event) => setLifecycleDueAt(event.target.value)} /></ErpField>}
+        {lifecycleAction?.kind === "extend" && <ErpField label="مهلت تازه" required><ErpPersianDateField valueFormat="local-datetime" requireTime clearable persianDigits value={lifecycleDueAt} onChange={setLifecycleDueAt} /></ErpField>}
         {lifecycleAction?.kind === "not-evaluable" && <ErpField label="دسته دلیل" required><ErpSelect value={lifecycleCategory} onChange={(event) => setLifecycleCategory(event.target.value)}><option value="NO_VALID_SUPERVISOR">نبود سرپرست معتبر</option><option value="SUBMISSION_IMPOSSIBLE">ناممکن‌شدن ارسال</option><option value="INSUFFICIENT_COVERAGE">پوشش ناکافی</option><option value="CONTEXT_UNAVAILABLE">زمینه در دسترس نیست</option><option value="OTHER">سایر</option></ErpSelect></ErpField>}
         <ErpField label="دلیل ممیزی" required hint="حداقل هشت نویسه؛ متن محرمانه ارزیابی را وارد نکنید."><ErpTextarea rows={4} value={lifecycleReason} onChange={(event) => setLifecycleReason(event.target.value)} /></ErpField>
       </ErpSheet>

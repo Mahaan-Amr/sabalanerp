@@ -1,6 +1,6 @@
 ﻿'use client';
 
-import { ErpInput, ErpPressable, ErpTextarea } from '@/components/erp';
+import { ErpInput, ErpTimePicker, ErpPressable, ErpTextarea } from '@/components/erp';
 import { useEffect, useState } from 'react';
 import {useUnarchivedDraftGuard} from '@/lib/useUnarchivedDraftGuard';
 import { FaCalendarAlt, FaClock, FaFileAlt, FaUser, FaPhone } from 'react-icons/fa';
@@ -149,11 +149,11 @@ export default function ExceptionRequestForm({ onSubmit, onCancel, loading = fal
               <label className="block text-sm font-medium sds-text-primary mb-2 text-right">
                 زمان شروع *
               </label>
-              <ErpInput
-                type="time"
+              <ErpTimePicker
+                ariaLabel="زمان شروع"
                 value={formData.startTime}
-                onChange={(e) => handleInputChange('startTime', e.target.value)}
-                className={`sds-field w-full ${errors.startTime ? 'border-[var(--sds-danger)]' : ''}`}
+                onChange={(next) => handleInputChange('startTime', next)}
+                aria-invalid={Boolean(errors.startTime)}
               />
               {errors.startTime && (
                 <p className="text-[var(--sds-danger)] text-sm mt-1 text-right">{errors.startTime}</p>
@@ -163,11 +163,11 @@ export default function ExceptionRequestForm({ onSubmit, onCancel, loading = fal
               <label className="block text-sm font-medium sds-text-primary mb-2 text-right">
                 زمان پایان *
               </label>
-              <ErpInput
-                type="time"
+              <ErpTimePicker
+                ariaLabel="زمان پایان"
                 value={formData.endTime}
-                onChange={(e) => handleInputChange('endTime', e.target.value)}
-                className={`sds-field w-full ${errors.endTime ? 'border-[var(--sds-danger)]' : ''}`}
+                onChange={(next) => handleInputChange('endTime', next)}
+                aria-invalid={Boolean(errors.endTime)}
               />
               {errors.endTime && (
                 <p className="text-[var(--sds-danger)] text-sm mt-1 text-right">{errors.endTime}</p>

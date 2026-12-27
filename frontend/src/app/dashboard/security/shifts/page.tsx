@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import { FaCalendarAlt, FaCheck, FaClock, FaExclamationTriangle, FaHistory, FaPlay, FaRedo, FaStop, FaTrash, FaUserEdit, FaUsers } from 'react-icons/fa';
 import { ErpActionMenu, ErpBadge, ErpButton, ErpCard, ErpEmptyState, ErpInlineState, ErpSection, ErpSegmentedControl, ErpSkeleton, ErpStatus, ErpWorkspacePage } from '@/components/erp';
-import { ErpCheckboxControl, ErpInput, ErpSelect, ErpTextarea } from '@/components/erp';
+import { ErpCheckboxControl, ErpInput, ErpTimePicker, ErpSelect, ErpTextarea } from '@/components/erp';
 import PersianCalendarComponent from '@/components/PersianCalendar';
 import PersianCalendar from '@/lib/persian-calendar';
 import { securityAPI } from '@/lib/api';
@@ -531,7 +531,7 @@ export default function SecurityShiftsPage() {
             <label><span className={labelClass}>عنوان</span><ErpInput className={inputClass} value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} /></label>
             <label><span className={labelClass}>سال شمسی</span><ErpInput className={inputClass} type="number" value={form.persianYear} onChange={(e) => setForm({ ...form, persianYear: Number(e.target.value) })} /></label>
             <label><span className={labelClass}>تاریخ شروع</span><PersianCalendarComponent value={form.anchorDate} onChange={(anchorDate) => setForm({ ...form, anchorDate })} /></label>
-            <label><span className={labelClass}>ساعت شروع</span><ErpInput className={inputClass} type="time" value={form.anchorTime} onChange={(e) => setForm({ ...form, anchorTime: e.target.value })} /></label>
+            <label><span className={labelClass}>ساعت شروع</span><ErpTimePicker ariaLabel="ساعت شروع" value={form.anchorTime} onChange={(anchorTime) => setForm({ ...form, anchorTime })} /></label>
             <label><span className={labelClass}>تاریخ پایان تولید</span><PersianCalendarComponent value={form.untilDate} onChange={(untilDate) => setForm({ ...form, untilDate })} /></label>
             <label><span className={labelClass}>مدت هر شیفت (دقیقه)</span><ErpInput className={inputClass} type="number" min={60} value={form.slotDurationMinutes} onChange={(e) => setForm({ ...form, slotDurationMinutes: Number(e.target.value) })} /></label>
             <label><span className={labelClass}>پنجره حضور زودهنگام</span><ErpInput className={inputClass} type="number" value={form.earlyArrivalMinutes} onChange={(e) => setForm({ ...form, earlyArrivalMinutes: Number(e.target.value) })} /></label>

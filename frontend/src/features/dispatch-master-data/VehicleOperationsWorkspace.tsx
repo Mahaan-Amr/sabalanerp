@@ -20,6 +20,7 @@ import {
   ErpDisclosure,
   ErpInlineState,
   ErpInput,
+  ErpTimePicker,
   ErpLoading,
   ErpSection,
   ErpSegmentedControl,
@@ -1036,16 +1037,7 @@ function VehicleOperationsRuntime({ external, workspace, onSourceChange }: {exte
                     </label>
                     <label className={field}>
                       ساعت شروع به وقت تهران
-                      <ErpInput
-                        type="time"
-                        value={assignmentForm.time}
-                        onChange={(event) =>
-                          setAssignmentForm({
-                            ...assignmentForm,
-                            time: event.target.value,
-                          })
-                        }
-                      />
+                      <ErpTimePicker ariaLabel="ساعت شروع به وقت تهران" value={assignmentForm.time} onChange={(time) => setAssignmentForm({ ...assignmentForm, time })} />
                     </label>
                   </>
                 )}
@@ -1069,16 +1061,7 @@ function VehicleOperationsRuntime({ external, workspace, onSourceChange }: {exte
                     {assignmentForm.endDate && (
                       <label className={field}>
                         ساعت پایان به وقت تهران
-                        <ErpInput
-                          type="time"
-                          value={assignmentForm.endTime}
-                          onChange={(event) =>
-                            setAssignmentForm({
-                              ...assignmentForm,
-                              endTime: event.target.value,
-                            })
-                          }
-                        />
+                        <ErpTimePicker ariaLabel="ساعت پایان به وقت تهران" value={assignmentForm.endTime} onChange={(endTime) => setAssignmentForm({ ...assignmentForm, endTime })} />
                       </label>
                     )}
                   </>

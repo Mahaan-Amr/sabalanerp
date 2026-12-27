@@ -44,7 +44,7 @@ async function openWorkspace(page: Page, transform = (data: typeof fixture) => d
     if (path.endsWith('/treasury/allocation-intent')) {
       const data = route.request().method() === 'GET'
         ? serverCommand?.status === 'BLOCKED' || serverCommand?.status === 'CLOSED' ? serverCommand
-          : serverCommand ? { status: 'PENDING', accountId: 'profile', idempotencyKey: serverCommand.idempotencyKey, command: serverCommand } : { status: discovery ?? 'UNKNOWN' }
+          : serverCommand ? { status: 'PENDING', accountId: 'profile', createdAt: '2026-03-21T09:58:00Z', idempotencyKey: serverCommand.idempotencyKey, command: serverCommand } : { status: discovery ?? 'UNKNOWN' }
         : { status: 'PENDING', idempotencyKey: route.request().postDataJSON().idempotencyKey };
       return route.fulfill({ json: { success: true, data } });
     }
@@ -719,7 +719,7 @@ test('a contract-only pending intent can be reviewed from the overview without a
     occurredAt:'2026-03-21T00:15:00.000Z', periodId:'period', postingRuleId:'rule',
     reason:'تخصیص با مدرک مشتری', reference:'نامه تخصیص', confirmed:true, idempotencyKey:'11c890ec-4697-418e-8bd7-08d502cb1100',
   });
-  const details = /۷۵۳٫۱ تومان.*۱۴۰۵\/۰۱\/۰۱.*۰۳:۴۵.*حسابدار آزمون/;
+  const details = /۷۵۳٫۱ تومان.*۱۴۰۵\/۰۱\/۰۱.*۱۳:۲۸.*تاریخ عملیات ۱۴۰۵\/۰۱\/۰۱.*حسابدار آزمون/;
   await expect(workspace.getByText(details)).toBeVisible();
   await page.getByRole('button',{name:'خلاصه',exact:true}).click();
   await expect(page.getByText(details)).toBeVisible();

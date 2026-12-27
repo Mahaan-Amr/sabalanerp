@@ -16,15 +16,18 @@ export function pendingAllocationSummary(
   ownerId: string | undefined,
   user: { id: string; firstName: string; lastName: string } | null,
   canAllocate: boolean,
+  createdAt?: string,
 ) {
   if (!canAllocate || !user || !ownerId || ownerId !== user.id) return undefined;
   const operation = new Date(command.occurredAt);
+  const created = createdAt && new Date(createdAt);
+  const dateFields = { timeZone: 'Asia/Tehran', year: 'numeric', month: '2-digit', day: '2-digit' } as const;
   return {
     amount: tomanMoney(allocationCommandTotal(command)),
     owner: [user?.firstName, user?.lastName].filter(Boolean).join(' ') || 'شما',
-    time: Number.isFinite(operation.getTime()) ? operation.toLocaleString('fa-IR', {
-      timeZone: 'Asia/Tehran', year: 'numeric', month: '2-digit', day: '2-digit',
-      hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
-    }) : 'زمان نامشخص',
+    operationDate: Number.isFinite(operation.getTime()) ? operation.toLocaleDateString('fa-IR', dateFields) : 'تاریخ نامشخص',
+    requestTime: created && Number.isFinite(created.getTime()) ? created.toLocaleString('fa-IR', {
+      ...dateFields, hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+    }) : undefined,
   };
 }

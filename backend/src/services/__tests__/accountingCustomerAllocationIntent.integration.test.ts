@@ -60,6 +60,7 @@ test('one immutable pending intent is shared across devices without admitting a 
     assert.equal(restored.status, 'PENDING');
     if (restored.status !== 'PENDING') throw new Error('pending intent not found');
     assert.equal(restored.idempotencyKey, winner.idempotencyKey);
+    assert.ok(Number.isFinite(Date.parse(restored.createdAt)));
     assert.equal((restored.command as any).sourceAllocations[0].allocations[0].amountRials, '1');
     assert.deepEqual(await readCustomerAllocationIntentByCommand(f.db, customer, winner), { status: 'PENDING' });
     assert.deepEqual(await readCustomerAllocationIntentByCommand(f.db, customer, { ...winner, reference: 'different evidence' }), { status: 'UNKNOWN' });
@@ -70,6 +71,7 @@ test('one immutable pending intent is shared across devices without admitting a 
     await assert.rejects(recordCustomerWorkspaceTreasury(f.db, customer, { ...winner, reference: 'different evidence' }), (error: any) => error.code === 'ALLOCATION_INTENT_REQUIRED');
     assert.deepEqual(await Promise.all([f.db.accountingLedgerVoucher.count(), f.db.accountingSettlementAllocation.count(), f.db.accountingCustomerCommand.count()]), before);
     const row = await f.db.accountingCustomerAllocationIntent.findUniqueOrThrow({ where: { idempotencyKey: winner.idempotencyKey } });
+    assert.equal(restored.createdAt, row.createdAt.toISOString());
     await assert.rejects(f.db.accountingCustomerAllocationIntent.delete({ where: { id: row.id } }), /ALLOCATION_INTENT_EVIDENCE_IMMUTABLE/);
     await assert.rejects(f.db.accountingCustomerAllocationIntent.update({ where: { id: row.id }, data: { commandHash: 'a'.repeat(64) } }), /ALLOCATION_INTENT_EVIDENCE_IMMUTABLE/);
     assert.equal(await f.db.accountingCustomerAllocationIntent.count({ where: { state: 'PENDING' } }), 1);

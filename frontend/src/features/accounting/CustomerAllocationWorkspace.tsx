@@ -80,6 +80,7 @@ export default function CustomerAllocationWorkspace({ accountId, account, onRefr
   const [reconciliationId, setReconciliationId] = useState<string>();
   const [reconciliationOpen, setReconciliationOpen] = useState(false);
   const [reconciliationReason, setReconciliationReason] = useState('');
+  const [intentTime, setIntentTime] = useState<{ key: string; createdAt: string }>();
   const [discoveryRevision, setDiscoveryRevision] = useState(0);
   const durableRequest = useRef<PendingAllocation>();
   const request = useRef<{ fingerprint: string; command: AllocationCommand }>();
@@ -132,6 +133,7 @@ export default function CustomerAllocationWorkspace({ accountId, account, onRefr
   useEffect(() => {
     let cancelled = false;
     setStorageState('checking');
+    setIntentTime(undefined);
     setReconciliationId(undefined);
     setReconciliationOpen(false); setReconciliationReason('');
     durableRequest.current = undefined; request.current = undefined;
@@ -168,6 +170,7 @@ export default function CustomerAllocationWorkspace({ accountId, account, onRefr
             intent.command?.idempotencyKey === intent.idempotencyKey && intent.command?.kind === 'ALLOCATION') {
             saved = await reservePendingAllocation({ owner, bookId, customerId, accountId: intent.accountId,
               command: intent.command, draft: emptyAllocationDraft() }, assertOwner);
+            if (typeof intent.createdAt === 'string') setIntentTime({ key: intent.idempotencyKey, createdAt: intent.createdAt });
           } else if (intent?.status !== 'UNKNOWN') {
             throw new Error('ALLOCATION_INTENT_UNAVAILABLE');
           }
@@ -190,6 +193,25 @@ export default function CustomerAllocationWorkspace({ accountId, account, onRefr
     })();
     return () => { cancelled = true; };
   }, [user?.id, accountId, account.bookId, account.customerId, account.profile?.id, canAllocate, discoveryRevision]);
+  // The local command predates server acknowledgment. Only enrich it from the exact owner's pending intent.
+  const pendingKey = uncertain && canAllocate && durableRequest.current?.owner === user?.id ? retainedCommand?.idempotencyKey : undefined;
+  const createdAt = intentTime && intentTime.key === pendingKey ? intentTime.createdAt : undefined;
+  useEffect(() => {
+    if (!pendingKey || createdAt || !user?.id || !account.profile?.id) return;
+    let cancelled = false;
+    void (async () => {
+      const lease = await browserSessionContinuation.acquire();
+      if (cancelled || lease.userId !== user.id) return;
+      const response = await accountingAPI.discoverCustomerAllocationIntent(accountId, lease);
+      browserSessionContinuation.assertCurrent(lease);
+      const intent = response.data?.data;
+      if (!cancelled && intent?.status === 'PENDING' && intent.accountId === account.profile?.id &&
+        intent.idempotencyKey === pendingKey && typeof intent.createdAt === 'string') {
+        setIntentTime({ key: pendingKey, createdAt: intent.createdAt });
+      }
+    })().catch(() => { /* An unavailable timestamp must never block status recovery or cancellation. */ });
+    return () => { cancelled = true; };
+  }, [pendingKey, createdAt, user?.id, accountId, account.profile?.id]);
   useEffect(() => { setConfirmed(false); }, [draft, date, periodId, ruleId, reason, reference, account]);
   useEffect(() => {
     if (!sourceSelection || !canAllocate || consumedSelection.current === sourceSelection.revision) return;
@@ -473,8 +495,11 @@ export default function CustomerAllocationWorkspace({ accountId, account, onRefr
     <ErpButton label="تکمیل مانده انتخاب‌شده" tone="neutral" disabled={!canAllocate || locked || !draft.selected.length || plan.capacity === ZERO || Boolean(Object.keys(plan.sourceErrors).length)} onClick={() => changeDraft(fillCustomerAllocation(data, draft))} />
     <ErpButton label={pending && !review ? 'در حال ثبت…' : 'ثبت تخصیص'} variant="solid" disabled={!canAllocate || locked || Boolean(redirect) || !plan.valid || !validEvidence} onClick={() => void save()} />
   </div></div></>;
-  const summary = uncertain && retainedCommand && pendingAllocationSummary(retainedCommand, durableRequest.current?.owner, user, canAllocate);
-  const pendingTitle = summary && `درخواست تخصیص معلق · ${summary.amount} · زمان عملیات ${summary.time} · مالک ${summary.owner}`;
+  const summary = uncertain && retainedCommand && pendingAllocationSummary(retainedCommand, durableRequest.current?.owner, user, canAllocate, createdAt);
+  const pendingTitle = summary && [
+    'درخواست تخصیص معلق', summary.amount, summary.requestTime && 'زمان درخواست ' + summary.requestTime,
+    'تاریخ عملیات ' + summary.operationDate, 'مالک ' + summary.owner,
+  ].filter(Boolean).join(' · ');
   if (onReviewAllocation) return <>
     {(pendingTitle || (canAllocate && reconciliationId)) && <ErpInlineState kind="stale"
       title={pendingTitle || 'درخواست معلق این مشتری باید تعیین تکلیف شود.'}

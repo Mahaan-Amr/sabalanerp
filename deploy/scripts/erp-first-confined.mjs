@@ -1,4 +1,4 @@
-// Executed by the confined parent in separate processes for all four phases.
+// Each writer and readback runs in a fresh confined process.
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
 import {BrowserRoutingStore,BrowserRoutingPublicationLock} from './browser-routing-store.mjs';
@@ -15,16 +15,18 @@ const phase=process.argv[2];
 async function route() {
   const {blue,green,binding,candidate}=input;
   const file=root+'/private.lock',directory=root+'/history',descriptor=Number(process.argv[3]);
-  const stat=fs.fstatSync(descriptor,{bigint:true});
-  const identity={ownerUid:process.getuid(),device:String(stat.dev),inode:String(stat.ino)};
-  const publicationLock=new BrowserRoutingPublicationLock({file,descriptor,identity});
-  const assertReleaseOwnership=()=>{
-    assert.equal(fs.realpathSync(directory),directory);
-    assert.equal(fs.statSync(directory).uid,process.getuid());
-    assert.equal(fs.lstatSync(file,{bigint:true}).ino,stat.ino);
-    assert.equal(fs.existsSync('/opt/sabalanerp'),false);
+  const writer=()=>{
+    const stat=fs.fstatSync(descriptor,{bigint:true});
+    const identity={ownerUid:process.getuid(),device:String(stat.dev),inode:String(stat.ino)};
+    const publicationLock=new BrowserRoutingPublicationLock({file,descriptor,identity});
+    const assertReleaseOwnership=()=>{
+      assert.equal(fs.realpathSync(directory),directory);
+      assert.equal(fs.statSync(directory).uid,process.getuid());
+      assert.equal(fs.lstatSync(file,{bigint:true}).ino,stat.ino);
+      assert.equal(fs.existsSync('/opt/sabalanerp'),false);
+    };
+    return new BrowserRoutingStore({directory,publicationLock,assertReleaseOwnership});
   };
-  const writer=new BrowserRoutingStore({directory,publicationLock,assertReleaseOwnership});
   const read=async(generation,current,options)=>{
     const row=await new BrowserRoutingStore({directory}).readPublication(options);
     assert.equal(row.generation,generation);
@@ -41,19 +43,35 @@ async function route() {
     }
     return row;
   };
-  if(phase==='promote') {
-    await writer.bootstrapErpFrontend({...blue,retiredAt:null,supportUntil:null},binding);
-    const initial=(await read(1,blue)).publicationSha256;
-    await writer.promoteErpFrontend({...green,retiredAt:null,supportUntil:null},candidate,initial);
-    return {initial,head:(await read(2,green)).publicationSha256};
+  if(phase==='bootstrap') {
+    await writer().bootstrapErpFrontend({...blue,retiredAt:null,supportUntil:null},binding);
+    return {initial:(await read(1,blue)).publicationSha256};
   }
-  assert.equal(phase,'return');
-  const promoted=await read(2,green);
-  assert.equal(promoted.publicationSha256,input.head);
-  assert.equal(promoted.rollbackBuildId,blue.id);
-  await writer.rollbackErpFrontend(input.head);
+  if(phase==='promote') {
+    assert.equal((await read(1,blue)).publicationSha256,input.initial);
+    await writer().promoteErpFrontend({...green,retiredAt:null,supportUntil:null},candidate,input.initial);
+    process.kill(process.pid,'SIGKILL');
+    assert.fail('writer survived');
+  }
+  if(phase==='recover-green'){
+    assert.equal(process.argv.length,3);
+    const promoted=await read(2,green);
+    assert.equal(promoted.rollbackBuildId,blue.id);
+    return {initial:input.initial,head:promoted.publicationSha256,bindings:promoted.registry.apiBindings};
+  }
+  if(phase==='return'){
+    const promoted=await read(2,green);
+    assert.equal(promoted.publicationSha256,input.head);
+    assert.equal(promoted.rollbackBuildId,blue.id);
+    assert.deepEqual(promoted.registry.apiBindings,input.bindings);
+    await writer().rollbackErpFrontend(input.head);
+    process.kill(process.pid,'SIGKILL');
+    assert.fail('writer survived');
+  }
+  assert.equal(phase,'recover-blue');
+  assert.equal(process.argv.length,3);
   const back=await read(3,blue,{expectedRollbackFrom:input.head});
-  assert.deepEqual(back.registry.apiBindings,promoted.registry.apiBindings);
+  assert.deepEqual(back.registry.apiBindings,input.bindings);
   return {returned:back.publicationSha256};
 }
 

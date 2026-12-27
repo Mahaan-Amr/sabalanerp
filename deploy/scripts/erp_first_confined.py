@@ -1,13 +1,14 @@
 """Only runs inside the operator's transient, socket-denied process."""
 import base64
 import ctypes
-import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import socket
+import sqlite3
+from contextlib import closing
 import stat
 import subprocess
 
@@ -58,8 +59,8 @@ def restrict_writes(phase):
         _pack_ = 1
         _fields_ = [('allowed_access', ctypes.c_uint64), ('parent_fd', ctypes.c_int32)]
 
-    if phase != 'read':
-        routing = phase in ('promote', 'return')
+    routing = phase in ('bootstrap', 'promote', 'return')
+    if routing or phase == 'record':
         folder = '/run/first/history' if routing else '/run/first/effects'
         parent = os.open(folder, os.O_DIRECTORY | os.O_PATH | os.O_NOFOLLOW)
         allowed = handled.value if routing else write | create_file
@@ -69,8 +70,8 @@ def restrict_writes(phase):
     require(syscall(restrict, fd, 0) == 0)
     os.close(fd)
     # Negative controls target only this diagnostic's private paths.
-    checks = ['/run/first/private.lock']
-    if phase in ('record', 'read'):
+    checks = ['/run/first/private.lock', '/run/first/commits/unexpected']
+    if not routing:
         checks.append('/run/first/history/unexpected')
     if phase != 'record':
         checks.append('/run/first/effects/unexpected')
@@ -82,7 +83,35 @@ def restrict_writes(phase):
         raise RuntimeError('ERP_FIRST_WRITE_NOT_BLOCKED')
 
 
+def lost_response(code, stdout, stderr):
+    return code == -9 and not stdout and not stderr
+
+
+def commit_private(folder, head, digest):
+    # Separate from both the app database and the worker's file adapter.
+    path = folder / 'receipt.sqlite'
+    with path.open('xb'):
+        pass
+    with closing(sqlite3.connect(path, isolation_level=None)) as db:
+        db.execute('PRAGMA synchronous=FULL')
+        db.execute('BEGIN IMMEDIATE')
+        db.execute('CREATE TABLE receipt (publication TEXT PRIMARY KEY, files TEXT NOT NULL)')
+        db.execute('INSERT INTO receipt VALUES (?,?)', (head, digest))
+        db.execute('COMMIT')
+    return verify_private(folder, head, digest)
+
+
+def verify_private(folder, head, digest):
+    path = folder / 'receipt.sqlite'
+    require(list(folder.iterdir()) == [path] and not path.is_symlink())
+    with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as db:
+        require(db.execute('PRAGMA integrity_check').fetchall() == [('ok',)])
+        require(db.execute('SELECT publication,files FROM receipt').fetchall() == [(head, digest)])
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
 def execute(encoded):
+    import fcntl
     confined()
     os.umask(0o077)
     payload = json.loads(base64.b64decode(encoded, validate=True))
@@ -94,6 +123,8 @@ def execute(encoded):
             file.write(base64.b64decode(source, validate=True))
     effects = root / 'effects'
     effects.mkdir(mode=0o700)
+    commits = root / 'commits'
+    commits.mkdir(mode=0o700)
     (root / 'history').mkdir(mode=0o700)
 
     def invoke(phase, data, lock=None):
@@ -106,6 +137,9 @@ def execute(encoded):
                 preexec_fn=lambda: restrict_writes(phase), capture_output=True, pass_fds=() if lock is None else (lock.fileno(),))
         except subprocess.TimeoutExpired:
             raise RuntimeError('ERP_CONFINED_TIMEOUT_' + phase.upper() + '_15') from None
+        if phase in ('promote', 'return'):
+            require(lost_response(result.returncode, result.stdout, result.stderr))
+            return
         if result.returncode or result.stderr:
             frame = re.search(rb'erp-first-(?:confined|effects)[.]mjs:([0-9]+)', result.stderr)
             number = frame[1].decode() if frame else '0'
@@ -134,17 +168,25 @@ def execute(encoded):
     with (root / 'private.lock').open('xb') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         pair = payload['pair']
-        first = invoke('promote', pair, lock)
+        initial = invoke('bootstrap', pair, lock)
+        invoke('promote', dict(**pair, **initial), lock)
+        first = invoke('recover-green', dict(**pair, **initial))
+        require(first['initial'] == initial['initial'])
         require(re.fullmatch('[0-9a-f]{64}', first['head']))
         require(invoke('record', dict(modules=payload['green'], head=first['head'])) == {'recorded': True})
         before = fingerprint(first['head'])
-        back = invoke('return', dict(**pair, **first), lock)
+        stamp = commit_private(commits, first['head'], before)
+        invoke('return', dict(**pair, **first), lock)
+        back = invoke('recover-blue', dict(**pair, **first))
+        require(verify_private(commits, first['head'], before) == stamp)
         require(fingerprint(first['head']) == before)
         result = invoke('read', dict(modules=payload['blue'], head=first['head']))
+        require(verify_private(commits, first['head'], before) == stamp)
         require(fingerprint(first['head']) == before)
         require(result == dict(attempts=1, receipts=1, status='SENT', head=first['head'], productionAdmission=False))
         require(len(set([first['initial'], first['head'], back['returned']])) == 3)
     confined()
-    print(json.dumps(dict(format='sabalan-private-file-effects/v1', productionAdmission=False,
+    print(json.dumps(dict(format='sabalan-private-file-effects/v2', productionAdmission=False,
+        lostResponses=['promote', 'return'], privateCommitSha256=stamp, receiptStore='sqlite-tmpfs',
         network='socket-denied', storage='private-tmpfs', provider='file-only',
         writeBoundary='landlock-per-phase', database='file-adapter', preservedSha256=before, heads=[first['initial'], first['head'], back['returned']], result=result)))

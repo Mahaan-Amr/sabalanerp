@@ -45,7 +45,10 @@ export function confinedJournal(pair,blue,green,source) {
     throw Error('ERP_FIRST_CONFINED_INCONCLUSIVE');
   }
   const value=JSON.parse(raw);
-  assert.equal(value.format,'sabalan-private-file-effects/v1');
+  assert.equal(value.format,'sabalan-private-file-effects/v2');
+  assert.deepEqual(value.lostResponses,['promote','return']);
+  assert.equal(value.receiptStore,'sqlite-tmpfs');
+  assert.match(value.privateCommitSha256,/^[a-f0-9]{64}$/);
   assert.equal(value.productionAdmission,false);
   assert.equal(value.network,'socket-denied');
   assert.equal(value.storage,'private-tmpfs');

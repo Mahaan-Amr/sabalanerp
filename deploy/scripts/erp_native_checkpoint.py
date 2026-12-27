@@ -16,7 +16,9 @@ from native_host_packages import _lock
 
 # SHA-256 of LF-joined name:checksum pairs, sorted by ASCII migration name
 # without a trailing LF. This pins source bytes, never a deployment receipt.
-LEDGER_SHA256 = '5e56e9f6b1021e9b1e954a66bb82a0398ae4cc63b8e5e3385bd6f3bdab04057d'
+LEDGER_SHA256 = '10c11e96e950fe14640bbadd075ac51dfb1c261cf2bc2d4c01d74766df9b69d6'
+PAPER = '20261227100000_paper_delivery_receipt'
+PAPER_SHA256 = '1e7d8668b3c91d453817f782f470dae7960f56664b0a68ee1f5edbc5b671ad6a'
 DAY = '20261227090000_attendance_day_completion'
 DAY_SHA256 = '70751c377ddefd4457a093ad35c7d38de994afcb7bbf2a1dc42fa37be609174e'
 READER = '20261223080000_attendance_reader_diagnostics'
@@ -79,14 +81,14 @@ def day_shape_sql():
 
 
 def serving_catalog_sql():
-    """Only the completed reader and attendance day catalog can enter this edge epoch."""
-    return f"""(SELECT count(*) = 557 AND count(DISTINCT migration_name) = 557
+    """Only the completed reader, attendance day and paper receipt catalog can enter this edge epoch."""
+    return f"""(SELECT count(*) = 558 AND count(DISTINCT migration_name) = 558
         AND bool_and(finished_at IS NOT NULL AND checksum IS NOT NULL)
         AND encode(sha256(convert_to(string_agg(migration_name || ':' || checksum,
             chr(10) ORDER BY migration_name COLLATE "C"),'UTF8')),'hex')='{LEDGER_SHA256}'
         FROM public._prisma_migrations WHERE rolled_back_at IS NULL)
       AND NOT EXISTS (SELECT FROM (VALUES ('{READER}','{READER_SHA256}'),
-            ('{DAY}','{DAY_SHA256}')) AS required(name,digest)
+            ('{DAY}','{DAY_SHA256}'), ('{PAPER}','{PAPER_SHA256}')) AS required(name,digest)
         WHERE NOT EXISTS (WITH migration AS MATERIALIZED (
           SELECT checksum, logs, applied_steps_count FROM public._prisma_migrations
           WHERE migration_name=required.name AND rolled_back_at IS NULL)
@@ -104,6 +106,23 @@ def serving_catalog_sql():
             'oid',(SELECT oid::text FROM pg_database WHERE datname=current_database()),
             'systemIdentifier',(pg_control_system()).system_identifier::text)))
       AND {day_shape_sql()}
+      AND EXISTS (SELECT FROM pg_class c
+        JOIN pg_attribute a ON a.attrelid=c.oid AND a.attname='paperConfirmed' AND NOT a.attisdropped
+        JOIN pg_attrdef d ON d.adrelid=c.oid AND d.adnum=a.attnum
+        JOIN pg_constraint k ON k.conrelid=c.oid
+        WHERE c.oid='public.dispatch_delivery_receipts'::regclass
+          AND c.relkind='r' AND NOT c.relispartition AND NOT c.relrowsecurity
+          AND NOT EXISTS (SELECT FROM pg_inherits WHERE inhparent=c.oid OR inhrelid=c.oid)
+          AND a.atttypid='boolean'::regtype AND a.attnotnull AND a.attgenerated='' AND a.attidentity=''
+          AND pg_get_expr(d.adbin,d.adrelid)='false'
+          AND k.conname='dispatch_delivery_paper_confirmation_evidence'
+          AND k.contype='c' AND k.convalidated AND a.attnum=ANY(k.conkey)
+          AND pg_get_expr(k.conbin,k.conrelid)=$paper$((NOT "paperConfirmed") OR ((status = 'CONFIRMED'::public."DispatchDeliveryReceiptStatus") AND ("confirmedBy" IS NOT NULL) AND ("confirmedAt" IS NOT NULL) AND ("historicalConfirmationCutoff" IS NULL)))$paper$
+          AND has_table_privilege('sabalan_application_runtime',c.oid,'SELECT')
+          AND has_table_privilege('sabalan_application_runtime',c.oid,'INSERT')
+          AND has_table_privilege('sabalan_application_runtime',c.oid,'UPDATE')
+          AND EXISTS (SELECT FROM pg_trigger WHERE tgrelid=c.oid AND NOT tgisinternal
+            AND tgname='dispatch_delivery_receipt_admission_block' AND tgenabled='O'))
       AND EXISTS (SELECT FROM pg_class c WHERE c.oid='public.attendance_day_completions'::regclass
         AND c.relkind='r' AND NOT c.relispartition AND NOT c.relrowsecurity
         AND has_table_privilege('sabalan_application_runtime',c.oid,'SELECT')
@@ -160,6 +179,7 @@ def read_checkpoint(authority):
     pg.require(re.fullmatch(r"deploy-[A-Za-z0-9_-]{1,43}", authority["deploymentId"])
                and authority["deploymentId"] == "deploy-" + authority["releaseId"]
                and re.fullmatch(r"[a-f0-9]{40}", authority["targetCommit"]), "invalid release binding")
+    pg.require(authority['targetCommit']=='c7cc8358d2a742f1d1623508d14060eabdbc0585', 'wrong paper base')
     online = set(authority) == {"holder", "deploymentId", "releaseId", "targetCommit"}
     if online:
         holder = authority["holder"]
@@ -190,7 +210,9 @@ def read_checkpoint(authority):
       'dispatchEffectiveAt',(SELECT to_char("effectiveAt",'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
           FROM public.dispatch_delivery_receipt_activation WHERE id=1),
       'readerReceipt',(SELECT encode(sha256(convert_to(logs,'UTF8')),'hex')
-          FROM public._prisma_migrations WHERE migration_name=required.name AND rolled_back_at IS NULL),
+          FROM public._prisma_migrations WHERE migration_name='{READER}' AND rolled_back_at IS NULL),
+      'paperReceipt',(SELECT encode(sha256(convert_to(logs,'UTF8')),'hex')
+          FROM public._prisma_migrations WHERE migration_name='{PAPER}' AND rolled_back_at IS NULL),
       'checksum',meta.c->>'checksum','size',meta.c->>'size','databaseOid',db.oid::text,
       'systemIdentifier',(pg_control_system()).system_identifier::text,'operator',current_user,
       'lockPid',a.pid,'lockBirth',extract(epoch FROM a.backend_start)::text)

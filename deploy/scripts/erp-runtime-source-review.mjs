@@ -10,14 +10,14 @@ import {candidateGit} from './erp-blue-green-candidate.mjs';
 import {reviewErpFleet} from './erp-fleet-review.mjs';
 
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../..');
-const main='1d4b28935b46602b371aebf5052606ee98c5f66b';
-const base='d641446529dbdae284727b0f813492dc1ef17e1b';
-const green='6a17504294512786b017ca017743cd3392e31051';
-const installed='05343ff97d45230aba0289b8cb017f352935a4e3';
+const main='bee8652d8626c5e7c2613133c3c828ac7624edd4';
+const base='c7cc8358d2a742f1d1623508d14060eabdbc0585';
+const green='0607764cfee13baed3ee7638acd966e5e711daaf';
+const installed='c8c8e1f4f3d6dca0efaf3dff27a628d8f55d69e0';
 function review() {
   const git=candidateGit(root);
   const refs={'refs/heads/main':main,'refs/heads/ferpheri':main,
-    'refs/heads/codex/bg-day-completion':base,'refs/heads/codex/bg-day-green':green};
+    'refs/heads/codex/bg-558-paper-base':base,'refs/heads/codex/bg-558-paper-green':green};
   const published=execFileSync('git',['ls-remote','--heads','origin',...Object.keys(refs)],
     {cwd:root,encoding:'utf8',timeout:45000}).trim().split(/\r?\n/);
   assert.deepEqual(published.sort(),Object.entries(refs).map(([k,v])=>v+'\t'+k).sort());
@@ -37,8 +37,20 @@ function review() {
   const migration=reviewMigrationFleet(root,{api:base,worker:base,candidate:green,retainedApis:[]});
   assert.equal(migration.route,'no-migration');
   assert.equal(migration.onlineMutation,false);
-  assert.equal(migration.after.count,557);
+  assert.equal(migration.after.count,558);
   const ledger=migration.after.sha256;
+  assert.equal(ledger,'10c11e96e950fe14640bbadd075ac51dfb1c261cf2bc2d4c01d74766df9b69d6');
+  const predecessor='d641446529dbdae284727b0f813492dc1ef17e1b';
+  const step=reviewMigrationFleet(root,{api:predecessor,worker:predecessor,candidate:base,retainedApis:[]});
+  assert.equal(step.route,'protected-maintenance');
+  assert.equal(step.onlineMutation,false);
+  assert.equal(step.productionAdmission,false);
+  if(process.argv.length===3 && process.argv[2]==='--published-only') {
+    return {format:'sabalan-published-paper-comparison/v1',productionAdmission:false,
+      onlineDdl:false,observedHost:false,predecessor,base,green,ledger,
+      toBase:step.route,toGreen:migration.route,pairRoute:pair.route};
+  }
+  assert.equal(process.argv.length,5);
   const [arm,worker,holds]=process.argv.slice(2);
   assert.equal(process.argv.length,5);
   for(const id of [arm,worker,holds]) assert.match(id,/^[a-f0-9]{64}$/);
@@ -48,7 +60,7 @@ function review() {
   assert.equal(catalog(live,installed),ledger);
   assert.deepEqual(armed(base,arm),live);
   return {format:'sabalan-runtime-source-review/v1',productionAdmission:false,onlineDdl:false,
-    serving:base,base,green,arm,worker,holds,ledger,migrations:557,inquiry:'absent',
+    serving:base,base,green,arm,worker,holds,ledger,migrations:558,inquiry:'absent',
     pairRoute:pair.route,backendTree:pair.source.backendTree,
     proposedReturn:pair.rollback,liveApiPair:false};
 }

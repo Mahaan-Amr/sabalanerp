@@ -89,7 +89,7 @@ function matrix(blue,green,binding) {
 }
 
 export function journalSources(source) {
-  if(source!==undefined) assert.equal(source,'d641446529dbdae284727b0f813492dc1ef17e1b');
+  if(source!==undefined) assert.equal(source,'c7cc8358d2a742f1d1623508d14060eabdbc0585');
   // Ship just the routing modules over the authenticated SSH connection.
   // Never load operator code from an artifact or a caller-selected host path.
   const names=['erp-first-journal','browser-routing-store','browser-release-routing','api-release-routing',

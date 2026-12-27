@@ -386,6 +386,8 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
     if (hostDatabase) {
       assert.deepEqual(verifyNativeFleet(),retainedDatabase);
       assert.match(proof.checkpoint.readerReceipt,hash);
+      assert.match(proof.checkpoint.paperReceipt,hash);
+      assert.notEqual(proof.checkpoint.readerReceipt,proof.checkpoint.paperReceipt);
       assertDispatchActivation(baseline.backend,proof.checkpoint.dispatchEffectiveAt);
       if (online) {
         assert.equal(proof.checkpoint.lockPid,advisory.lockPid);

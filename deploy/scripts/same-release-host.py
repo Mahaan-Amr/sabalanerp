@@ -23,6 +23,9 @@ require = owner.require
 NATIVE_OBSERVER = Path(__file__).resolve().with_name('native_postgres.py')
 
 
+# Pin only the reviewed paper controller commit, never a target from the rollback row.
+PAPER_TARGET = 'c7cc8358d2a742f1d1623508d14060eabdbc0585'
+
 REQUIRED_GATES = {
     'postgres-query-and-isolated-write','migration-history','shipment-statement-runtime-state',
     'contract-financial-evidence','retired-inquiry-archive','backend-readiness','frontend-health',
@@ -30,6 +33,109 @@ REQUIRED_GATES = {
     'dispatch-storage','support-storage','performance-export-storage','uploads-storage',
     'database-file-references','checkpoint-manifest','database-connection-capacity'
 }
+
+
+def accounting_return(release, observed, state):
+    # A rollback to a different commit needs the original remote-verified
+    # operation, its completed catalog exchange and the full rollback gates.
+    rows = [r for r in observed['rollbacks'] or [] if r['target'] != release['commit']]
+    if not rows:
+        return None
+    after = dict(name='sabalanerp', oid=release['oid'], systemIdentifier=release['system'])
+    pin = file_digest(POSTGRES_PIN)
+    enrollment = file_digest(SCRIPTS/'native-recovery.json')
+    require(enrollment == release['native']['enrollmentSha256'])
+    rows.sort(key=lambda r:r['id'], reverse=True)
+    current_catalog = release['commit']=='f0957f6366df809c5e1ef52571d3385f98a383c9'
+    day_catalog = release['commit']=='d641446529dbdae284727b0f813492dc1ef17e1b'
+    direct = day_catalog or current_catalog or release['commit']=='b3a29e1f2b24c0119cf0275d1064ea3ec21e9a62'
+    if direct:
+        require(len(rows)==1)
+    else:
+        require(2 <= len(rows) <= 3 and rows[-1]['id'] == 'deploy-20261224T000217Z-dc37e8b390169fd8-release'
+                and rows[-2]['id'] == 'deploy-20261224T011634Z-d6d68587d7044c8e-release'
+                and rows[-2]['checksum'] == '720f997c9e5a4f057c6afdb8c3b34bd104a5b038524d5d135e1ce0ee8a26eb92')
+    for row in rows:
+        before = row['source']
+        if direct:
+            key = row['id']
+            expected = 'd641446529dbdae284727b0f813492dc1ef17e1b' if current_catalog else 'f0957f6366df809c5e1ef52571d3385f98a383c9'
+            if day_catalog:
+                require(re.fullmatch('[a-f0-9]{40}', PAPER_TARGET) and PAPER_TARGET != release['commit'])
+                expected = PAPER_TARGET
+            require(row['target']==expected
+                    and row['finalized'] is True and key=='deploy-'+row['release']
+                    and re.fullmatch(r'deploy-[0-9]{8}T[0-9]{6}Z-[a-f0-9]{16}-release',key))
+            def sealed(name):
+                path = state/name
+                trusted(path)
+                require(stat.S_IMODE(path.stat().st_mode)==0o400)
+                return owner.read_state(path)
+            bound, data = sealed('direct-binding-'+key+'.json')
+            source, _ = sealed('direct-source-'+key+'-REMOTE_CHECKPOINT_VERIFIED.json')
+            prior = bound['prior']['release']
+            if day_catalog:
+                drained, _ = sealed('direct-source-'+key+'-SERVICES_DRAINED.json')
+                require('checkpoint' not in drained and source==dict(drained,checkpoint=row['checksum'])
+                        and re.fullmatch('[a-f0-9]{64}',source['source']['ledgerSha256'])
+                        and 'accountingRowsSha256' not in source['source']
+                        and prior['heldBuyerSms']==observed['heldBuyerSms'])
+            if current_catalog or day_catalog:
+                catalog = ('d1a3acc81eb383cfee766828322105fbe403368a' if day_catalog else
+                           'ab89bf10b24e3a022abaad25ebf724362f571bc2')
+                migration = ('20261227090000_attendance_day_completion' if day_catalog else
+                             '20261223080000_attendance_reader_diagnostics')
+                require(source['format']=='sabalan-direct-epoch/v1'
+                        and bound['catalog']==catalog
+                        and source['source']['migrationName']==migration
+                        and re.fullmatch('[a-f0-9]{64}',row['catalogReceipt'])
+                        and source['source']['directCatalogReceiptSha256']==row['catalogReceipt']
+                        and prior['heldBuyerSms']==dict(count=3,sha256='dbf73f1acea56690f10370ae6c2bbbe0c3b070d910ab4dae5b6665a0f3ce6291'))
+            require(bound['format']=='sabalan-direct-binding/v1' and bound['operation']==key
+                    and bound['target']==row['target'] and prior['operation']==release['operation']
+                    and prior['commit']==release['commit'] and prior['system']==release['system']
+                    and bound['arm']==pin_digest(bound['prior'])
+                    and source['binding']==hashlib.sha256(data).hexdigest()
+                    and source['source']==bound['source'] and source['operation']==key
+                    and source['checkpoint']==row['checksum'] and source['target']==row['target']
+                    and source['source']['database']==before==dict(after,oid=prior['oid']))
+        else:
+            require(before == dict(after, oid='2026081' if row == rows[-1] else '3535302' if row == rows[-2] else '3604226'))
+            require(release['operation'] == 'deploy-20261220T122714Z-95d9eebdbf44f607-release'
+                    and release['commit'] == '7178a06c8110b85ffebbff21f2bc7f311a344405'
+                    and row['target'] == 'b3a29e1f2b24c0119cf0275d1064ea3ec21e9a62'
+                    and re.fullmatch('deploy-[a-zA-Z0-9_-]{1,43}',row['id'])
+                    and row['id'] == 'deploy-' + row['release'] and row['finalized'] is True)
+        prefix = 'native-rollback-' + row['id']
+        def archived(suffix):
+            file = state / (prefix + suffix)
+            trusted(file)
+            require(stat.S_IMODE(file.stat().st_mode) == 0o400)
+            return owner.read_state(file)[0]
+        intent = archived('-intent.json')
+        result = archived('-complete.json')
+        require(intent['before'] == before == row['source'] and intent['after'] == after
+                and before['oid'] != after['oid'] and after['systemIdentifier'] == before['systemIdentifier']
+                and intent['operation'] == row['id'] and intent['checksum'] == row['checksum']
+                and re.fullmatch('[a-f0-9]{64}', result['promotedSha256'])
+                and result == dict(intent, promotedSha256=result['promotedSha256'],
+                    originalPin=file_digest(state/(prefix+'-original-pin.json')),
+                    originalEnrollment=file_digest(state/(prefix+'-original-enrollment.json')),
+                    restoredPin=pin, restoredEnrollment=enrollment))
+        if direct:
+            require(result['originalEnrollment']==bound['enrollment']==prior['native']['enrollmentSha256'])
+            return key
+        if row == rows[-2]:
+            require(after['oid'] == '3604226' and enrollment == 'fc742f199c369dd60efad167f7023fd974c36b06dac1cc1a8c334918af94db0b'
+                    and pin == '658bdb9ae1ad288d37ceb76dbdf5586c14a28ce3573c4f6facbe918640397378')
+        if row == rows[-1]:
+            require(after['oid'] == '3535302'
+                    and enrollment == '0d0eb3cf7b6af490a4b853aa5cdf00bc4eb725fd71588baf95df154f9dc6adca'
+                    and pin == '69c69a1e1bb2f971251fdb8b438c16b50d9eb0c870860f1934411177619e3b5d'
+                    and result['originalEnrollment'] == '246a54b5c27e52a5777f4b6c854daaa788b4c1106708132b0718d8ab34bf8b73')
+        pin, enrollment, after = result['originalPin'], result['originalEnrollment'], before
+    return rows[0]['id']
+
 
 
 def verify_rollback_report(row, report, commit):
@@ -229,13 +335,12 @@ def require_normal(names, state):
     require(datetime.fromisoformat(state['updatedAt'].replace('Z', '+00:00')).tzinfo is not None)
 
 
-# Keep the read-only statement byte-identical to the installed direct observer.
-# Historical rows selected by it never grant cross-release authority here.
 SQL = """SELECT json_build_object(
  'system', (SELECT system_identifier::text FROM pg_control_system()),
  'oid', (SELECT oid::text FROM pg_database WHERE datname=current_database()),
  'operation', id, 'commit', "targetCommit", 'release', "releaseId",
  'rollbacks', (SELECT json_agg(json_build_object('id',r.id,'release',r."releaseId",
+   'catalogReceipt',r."checkpointJson"->>'directCatalogReceiptSha256',
    'target',r."targetCommit",'source',r."checkpointJson"->'sourceDatabase',
    'finalized', EXISTS(SELECT FROM public.recovery_operations x WHERE x.id='rollback-'||r.id
           AND x.source='RESTORED' AND x.status='COMPLETED'
@@ -305,6 +410,24 @@ SQL = """SELECT json_build_object(
    AND (later.phase IN ('ABORTED','ROLLED_BACK') AND later."activeKey" IS NULL AND later."completedAt" IS NOT NULL
         AND later."startedAt">current_deployment."completedAt"
         AND (later."targetCommit"=current_deployment."targetCommit" OR
+             (current_deployment."targetCommit"='d641446529dbdae284727b0f813492dc1ef17e1b'
+              AND later.phase='ROLLED_BACK' AND later."targetCommit"='c7cc8358d2a742f1d1623508d14060eabdbc0585'
+              AND later."targetCommit" ~ '^[0-9a-f]{40}$'
+              AND later."checkpointJson"->>'directCatalogReceiptSha256' ~ '^[0-9a-f]{64}$'
+              AND NOT (later."checkpointJson" ? 'accountingRowsSha256')
+              AND (SELECT count(*)=557 AND count(DISTINCT migration_name)=557
+                   AND bool_and(finished_at IS NOT NULL AND checksum IS NOT NULL)
+                   AND encode(sha256(convert_to(string_agg(migration_name || ':' || checksum,
+                       chr(10) ORDER BY migration_name COLLATE "C"),'UTF8')),'hex')=
+                       '5e56e9f6b1021e9b1e954a66bb82a0398ae4cc63b8e5e3385bd6f3bdab04057d'
+                   FROM public._prisma_migrations WHERE rolled_back_at IS NULL)
+              AND NOT EXISTS (SELECT FROM pg_attribute
+                   WHERE attrelid='public.dispatch_delivery_receipts'::regclass
+                   AND attname='paperConfirmed' AND NOT attisdropped)) OR
+             (current_deployment."targetCommit"='f0957f6366df809c5e1ef52571d3385f98a383c9'
+              AND later.phase='ROLLED_BACK' AND later."targetCommit"='d641446529dbdae284727b0f813492dc1ef17e1b'
+              AND later."checkpointJson"->>'directCatalogReceiptSha256' ~ '^[0-9a-f]{64}$'
+              AND NOT (later."checkpointJson" ? 'accountingRowsSha256')) OR
              (current_deployment."targetCommit"='b3a29e1f2b24c0119cf0275d1064ea3ec21e9a62'
               AND later.phase='ROLLED_BACK' AND later."targetCommit"='f0957f6366df809c5e1ef52571d3385f98a383c9'
               AND later."checkpointJson"->>'directCatalogReceiptSha256' ~ '^[0-9a-f]{64}$'
@@ -572,12 +695,12 @@ def check_recovery_state(state, reports):
 def authority_file(state, pin, pending=False):
     # Never overwrite or reinterpret a direct release's armed/pending proof.
     prefix = 'runtime-pending-' if pending else 'runtime-'
-    # Retain the predecessor's separate namespace. The completed reader release
-    # uses the ordinary direct authority until it receives an edge head.
-    if ('erpEdge' not in pin['release'] and 'native' in pin['release']
-            and pin['release']['commit'] == 'b3a29e1f2b24c0119cf0275d1064ea3ec21e9a62'
-            and pin['release']['host']['same-release-host.py'] ==
-                '767405f9f653b8e66d84800f97be81521a7cde89eb8146e8289306297ccc74b3'):
+    # A paired observer revision can be armed for the very same running
+    # worker. Preserve the previous immutable authority and pending namespace.
+    if (pin['release']['commit'] in ('b3a29e1f2b24c0119cf0275d1064ea3ec21e9a62','f0957f6366df809c5e1ef52571d3385f98a383c9',
+                                     'd641446529dbdae284727b0f813492dc1ef17e1b')
+            and 'erpEdge' not in pin['release'] and 'native' in pin['release']
+            and pin['release']['host']['same-release-host.py']==file_digest(Path(__file__).resolve())):
         prefix += 'direct-reader-' + pin['release']['host']['same-release-host.py'] + '-'
     if 'erpEdge' in pin['release']:
         head = pin['release']['erpEdge']['head']
@@ -674,16 +797,24 @@ def collect(interrupted, *, listening, rebinding=False, returning=None):
             'exec psql -XqtA -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d sabalanerp -c "$1"', 'observer', SQL))
     release['operation'] = database['operation']
     verify_database(release, database, interrupted)
+    returned = accounting_return(release, database, state)
     for row in database['rollbacks'] or []:
-        # Only the installed direct controller owns prior database exchanges,
-        # their archived receipts and their separate incident hold authorities.
-        require(row['target'] == release['commit'])
         require(re.fullmatch('deploy-[a-zA-Z0-9_-]{1,43}',row['id']))
         report = root / 'reports/deploy' / (row['id'] + '.rollback.json')
+        if returned and row['id'] == 'deploy-20261224T000217Z-dc37e8b390169fd8-release':
+            require(file_digest(report) == '97feaf67e9204b72d3d532b77f277cb71d464e249832982909a1e833a33ce3d0'
+                    and row['checksum'] == '233f2ab9a9a0c51aedc011d344d38012f3320f487cbfa0c3aa07399dc82fc8d9'
+                    and file_digest(report.parent/(row['id']+'.journal.jsonl')) ==
+                    'd7ede303aac5ca1e0f598d1e58059a5a6b97dc124090ebb22fad2cb8bdc6ef14')
+            report = report.parent/(row['id']+'.rollback.1798073607346.json')
+            require(file_digest(report) == '19d52e918334b351a04dbfa3ce7770dac272e5ca76c45ffad8dde6bd1e98482b')
         trusted(report)
         require(report.stat().st_size <= 1024 * 1024)
-        verify_rollback_report(row,json.loads(report.read_bytes()),release['commit'])
+        verify_rollback_report(row,json.loads(report.read_bytes()),
+                               row['target'])
     require(re.fullmatch(r'deploy-[a-zA-Z0-9._-]{1,120}', release['operation']))
+    if returned:
+        release['accountingReturn'] = returned
     held = database['heldBuyerSms']
     review = buyer_sms_review(release, identity['backend']['image'], held) if held else None
     if 'inquiry-stopped' in names:
@@ -724,6 +855,8 @@ def observe(interrupted, *, listening=True, rebinding=False, returning=None):
     pin, directory, pid, review = collect(interrupted, listening=listening, rebinding=rebinding, returning=returning)
     operation = pin['release']['operation']
     receipt = Path('/opt/sabalanerp/.deploy-state') / ('buyer-sms-hold-' + operation + '.json')
+    if 'accountingReturn' in pin['release']:
+        receipt = Path('/opt/sabalanerp/.deploy-state') / ('buyer-sms-hold-' + pin['release']['accountingReturn'] + '.json')
     _, raw = owner.read_state(receipt)
     digest = verify_buyer_sms_review(review, raw)
     if review is not None:

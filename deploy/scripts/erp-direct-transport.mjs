@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {armed} from './erp-first-pair.mjs';
 
 const origin='https://sabalanerp.com';
-const expected='d641446529dbdae284727b0f813492dc1ef17e1b';
+const expected='c7cc8358d2a742f1d1623508d14060eabdbc0585';
 async function login(build) {
   const page=await fetch(origin+'/login',{cache:'no-store',credentials:'omit',
     redirect:'error',signal:AbortSignal.timeout(10000)});

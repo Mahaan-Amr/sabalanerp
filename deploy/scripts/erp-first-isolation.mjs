@@ -11,13 +11,13 @@ const host=`set -eu
 cd /opt/sabalanerp
 exec 9<.deploy-state/deployment.lock
 flock -n 9
-test "$(git rev-parse HEAD)" = d641446529dbdae284727b0f813492dc1ef17e1b
+test "$(git rev-parse HEAD)" = c7cc8358d2a742f1d1623508d14060eabdbc0585
 node /opt/sabalanerp-storage-79566b5332b93e4101109b2c8625528a3c213454/scripts/deployment-storage.mjs --engine-idle /opt/sabalanerp
 test ! -e reports/deploy/active-deployment-session.json
 umask 077
 export PATH=/usr/local/bin:/usr/bin:/bin LC_ALL=C HOME=/root
-op=/var/lib/sabalan-blue-green/operator-05343ff97d45230aba0289b8cb017f352935a4e3
-test "$(git -C "$op" rev-parse HEAD)" = 05343ff97d45230aba0289b8cb017f352935a4e3
+op=/var/lib/sabalan-blue-green/operator-c8c8e1f4f3d6dca0efaf3dff27a628d8f55d69e0
+test "$(git -C "$op" rev-parse HEAD)" = c8c8e1f4f3d6dca0efaf3dff27a628d8f55d69e0
 test -z "$(git -C "$op" status --porcelain --untracked-files=all)"
 test ! -e .deploy-state/erp-blue-green
 test ! -L .deploy-state/erp-blue-green

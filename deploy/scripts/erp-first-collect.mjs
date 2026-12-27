@@ -43,6 +43,34 @@ async function unpack(python,dir,pin,commit,service,confined) {
   } finally { fs.rmSync(temp,{recursive:true}); }
 }
 
+// Review compiled archives without attributing a synthetic record to a live user.
+async function reviewArchives() {
+  const [dir,python,arm,worker,holds,basePin,pin]=process.argv.slice(3);
+  assert.equal(process.argv.length,10);
+  assert.ok(path.isAbsolute(dir)&&path.isAbsolute(python));
+  for (const id of [arm,worker,holds,basePin,pin]) assert.match(id,/^[a-f0-9]{64}$/);
+  const review=()=>JSON.parse(execFileSync(process.execPath,['erp-runtime-source-review.mjs',arm,worker,holds],options));
+  const source=review();
+  assert.equal(source.productionAdmission,false);
+  assert.equal(source.liveApiPair,false);
+  assert.equal(source.serving,source.base);
+  const blue=await unpack(python,path.join(dir,'images'),basePin,source.base,null,true);
+  const green=await unpack(python,path.join(dir,'green-images'),pin,source.green,'frontend-green',true);
+  const live=armed(source.base,arm);
+  assert.equal(live.fleet.backend.image,blue.binding.image);
+  assert.equal(live.fleet.frontend.image,blue.build.image);
+  assert.notEqual(blue.build.id,green.build.id);
+  const pair={blue:blue.build,green:green.build,binding:blue.binding,candidate:green.binding};
+  const journal=privateHistory(pair,source.base);
+  assert.ok(journal.pairedApi&&journal.staleReturnRejected);
+  assert.deepEqual(journal.defaultBuilds,[blue.build.id,green.build.id,blue.build.id]);
+  const isolated=confinedJournal(pair,blue.modules,green.modules,source.base);
+  assert.deepEqual(armed(source.base,arm),live);
+  assert.deepEqual(review(),source);
+  return {format:'sabalan-archive-review-only/v1',productionAdmission:false,liveApiPair:false,
+    liveWrite:false,realDelivery:false,publicSwitch:false,source,basePin,pin,journal,isolated};
+}
+
 async function collect() {
   const confined=process.argv[2]==='--confined';
   const [dir,python,...pins]=process.argv.slice(confined?3:2);
@@ -77,7 +105,7 @@ async function collect() {
       'real-edge-tls-and-lost-ack','committed-write-and-file-readback','single-provider-receipt',
       'authenticated-socket-recovery','live-return-and-rearm']};
 }
-try {console.log(JSON.stringify(await collect()));}
+try {console.log(JSON.stringify(process.argv[2]==='--archives-only'?await reviewArchives():await collect()));}
 catch(error) {
   const frame=error.stack?.match(/erp-first-(?:collect|pair|evidence)\.mjs:\d+:\d+/);
   console.error('ERP_FIRST_COLLECTION_INCONCLUSIVE',frame?.[0]??'input');

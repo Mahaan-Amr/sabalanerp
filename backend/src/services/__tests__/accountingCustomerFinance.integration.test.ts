@@ -361,7 +361,7 @@ test('confirmed source plans commit atomically, reject changed parent identities
     const id = await f.customer();
     await recordCustomerAccountOperation(f.db, id, { ...f.common, kind: 'DEBIT', amountRials: 150n, idempotencyKey: randomUUID() });
     const receiptCommand = { ...f.common, kind: 'RECEIPT' as const, amountRials: 300n, idempotencyKey: randomUUID(), allocations: [], parts: [
-      { key: 'cash', kind: 'CASH' as const, amountRials: 100n, financialAccountId: f.financial.id, ledgerAccountId: f.bank.id },
+      { key: 'cash', kind: 'CASH' as const, amountRials: 100n, financialAccountId: f.cashbox.id, ledgerAccountId: f.cashLedger.id },
       { key: 'cheque', kind: 'CHECK' as const, amountRials: 200n, financialAccountId: f.financial.id, ledgerAccountId: f.checks.id, check: { serialNumber: 'combined', bankName: 'آزمون', dueAt: f.common.occurredAt } },
     ] };
     await recordCustomerWorkspaceTreasury(f.db, id, receiptCommand);
@@ -404,7 +404,7 @@ test('a grouped receipt and independent credit plan preserves exact one-rial sha
     await recordCustomerAccountOperation(f.db, id, { ...f.common, kind: 'DEBIT', amountRials: 70n, idempotencyKey: randomUUID() });
     await recordCustomerAccountOperation(f.db, id, { ...f.common, kind: 'CREDIT', amountRials: 41n, idempotencyKey: randomUUID() });
     await recordCustomerWorkspaceTreasury(f.db, id, { ...f.common, kind: 'RECEIPT', amountRials: 70n, allocations: [], idempotencyKey: randomUUID(),
-      parts: [{ key: 'cash', kind: 'CASH', amountRials: 70n, financialAccountId: f.financial.id, ledgerAccountId: f.bank.id }] });
+      parts: [{ key: 'cash', kind: 'CASH', amountRials: 70n, financialAccountId: f.cashbox.id, ledgerAccountId: f.cashLedger.id }] });
     const before = await readCustomerWorkspace(f.db, { id, asOf: new Date(), userId: f.actor.id });
     const first = before.openItems.find(row => row.kind === 'RECEIVABLE' && row.originalRials === 41n)!;
     const second = before.openItems.find(row => row.kind === 'RECEIVABLE' && row.originalRials === 70n)!;
@@ -500,7 +500,7 @@ test('partial cheque nonpayment retains settlement, creates an independent oblig
     const id = await f.customer();
     await recordCustomerAccountOperation(f.db, id, { ...f.common, kind: 'DEBIT', amountRials: 250n, idempotencyKey: randomUUID() });
     await recordCustomerWorkspaceTreasury(f.db, id, { ...f.common, kind: 'RECEIPT', amountRials: 300n, idempotencyKey: randomUUID(), allocations: [], parts: [
-      { key: 'cash', kind: 'CASH', amountRials: 100n, financialAccountId: f.financial.id, ledgerAccountId: f.bank.id },
+      { key: 'cash', kind: 'CASH', amountRials: 100n, financialAccountId: f.cashbox.id, ledgerAccountId: f.cashLedger.id },
       { key: 'check', kind: 'CHECK', amountRials: 200n, financialAccountId: f.financial.id, ledgerAccountId: f.checks.id,
         check: { serialNumber: 'partial-200', bankName: 'بانک آزمون', dueAt: new Date('2026-10-01') } },
     ] });
@@ -569,7 +569,7 @@ test('mixed receipt keeps cash and uncollected cheque sources separate and refus
     const id = await f.customer();
     await recordCustomerWorkspaceTreasury(f.db, id, { ...f.common, kind: 'RECEIPT', amountRials: 300n, idempotencyKey: randomUUID(),
       financialAccountId: f.financial.id, bankLedgerId: f.bank.id, allocations: [], parts: [
-        { key: 'cash', kind: 'CASH', amountRials: 100n, financialAccountId: f.financial.id, ledgerAccountId: f.bank.id },
+        { key: 'cash', kind: 'CASH', amountRials: 100n, financialAccountId: f.cashbox.id, ledgerAccountId: f.cashLedger.id },
         { key: 'check', kind: 'CHECK', amountRials: 200n, financialAccountId: f.financial.id, ledgerAccountId: f.checks.id,
           check: { serialNumber: 'mixed-200', bankName: 'بانک آزمون', dueAt: new Date('2026-12-01') } },
       ] } as any);

@@ -13,10 +13,15 @@ module.exports = async ({ page, expect, save, open, counter, choose, field, butt
   assert.equal(check.cheque.dueAt, '2026-10-12T00:00:00.000Z');
   assert.equal((await read()).netBalanceRials, '-1234');
   await open('RECEIPT');
+  await choose('حساب مالی جزء 1', /بانک آزمون/);
   await choose('ابزار دریافت 1', /نقد/);
   await field('مبلغ جزء (تومان)').fill('۱۲۳٫۴');
-  await choose('حساب مالی جزء 1', /بانک آزمون/);
-  await choose('معین جزء 1', /بانک/);
+  const accountPicker = page.getByRole('combobox', { name: 'حساب مالی جزء 1', exact: true });
+  await expect(accountPicker).not.toContainText('بانک آزمون');
+  await accountPicker.click();
+  await expect(page.getByRole('option', { name: /بانک آزمون/ })).toHaveCount(0);
+  await page.getByRole('option', { name: /صندوق آزمون/ }).click();
+  await choose('معین جزء 1', /وجه نقد صندوق/);
   const cash = await save('cash', '1234');
   assert.equal(cash.parts[0].kind, 'CASH');
   assert.equal((await read()).netBalanceRials, '-2468');

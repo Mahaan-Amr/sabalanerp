@@ -6,7 +6,7 @@ import { ErpButton, ErpCheckbox, ErpDisclosure, ErpField, ErpInlineState, ErpInp
 import { accountingAPI } from '@/lib/api';
 import { accountingFailureMessage, dateFa } from './accountingUi';
 import { accountMoney, accountOperationLabels, accountStatusLabels, allocatableChequeReceipts, editableTomans, receiptIsCheck, isChequeOperation, scopedChequeOperation, singleChequeReceipt, replaceableReceiptRials, freeReceiptRials, refundableReceiptRials, type AccountOperationKind, type CustomerAccount } from './customerAccountModel';
-import { replacementPlan, chequeOutcomePayload, previewRials, bankReceiptOptions, bankReceiptPayload, chequeReceiptAccountOptions, chequeReceiptPayload, emptyChequeReceipt, newOpeningLine, newReceiptPart, openingLinesPayload, receiptPartsPayload, rialsInput, type OpeningLineDraft, type ReceiptPartDraft } from './customerFinanceDraft';
+import { receiptPartAccounts, replacementPlan, chequeOutcomePayload, previewRials, bankReceiptOptions, bankReceiptPayload, chequeReceiptAccountOptions, chequeReceiptPayload, emptyChequeReceipt, newOpeningLine, newReceiptPart, openingLinesPayload, receiptPartsPayload, rialsInput, type OpeningLineDraft, type ReceiptPartDraft } from './customerFinanceDraft';
 import CustomerReceiptPartsFields, { CustomerFeeFields, type CustomerFinanceContext } from './CustomerReceiptPartsFields';
 import CustomerOpeningFields from './CustomerOpeningFields';
 import CustomerChequeReceiptFields from './CustomerChequeReceiptFields';
@@ -120,6 +120,8 @@ export default function CustomerAccountOperationFlow({ accountId, account, kind,
   const bankOptions = bankReceiptOptions(context, date, ruleId);
   const validBankSelection = bankOptions.financialAccounts.some(row => row.id === financialId)
     && bankOptions.ledgerAccounts.some(row => row.id === bankId);
+  const invalidPartAccount = (isResolution || isMixedReceipt)
+    && parts.some(part => !receiptPartAccounts(context, part, date).some(row => row.id === part.financialId));
   const hasAmount = !!invoiceRelease || !isReplacement && !reverseRefund && !isMixedReceipt && !['ALLOCATE_CHEQUE', 'REVERSE_ALLOCATION', 'CANCEL_RECEIPT', 'CHECK_DEPOSIT', 'ATTRIBUTION', 'RESOLVE_RECEIPT', 'CHECK_ENDORSE', 'CHECK_RECIPIENT_RETURN'].includes(kind);
   const isBalance = kind === 'OPENING' || kind === 'SET_BALANCE';
   const debts = account.openItems.filter(row => row.kind === 'RECEIVABLE');
@@ -203,7 +205,7 @@ export default function CustomerAccountOperationFlow({ accountId, account, kind,
   useEffect(() => { setConfirmed(false); }, [account, destinationId, customerRequest, receiptMethod, chequeDraft, debtAmounts, value, date, periodId, ruleId, counterId, bankId, financialId, source, reason, reference, replacementId, parts, openingLines, shares, reversals, unpaid, fee, feeLedgerId, collectionId, identityConfirmed, totalConfirmed, usageConfirmed, lineKey, contractId, recordId, supplierId, refundShares]);
   async function save(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (invalidRelease || replacementBlocked || transferBlocked || (reverseRefund && !selectedRefund) || (isMixedReceipt && context?.sourceShareWrites?.status !== 'AVAILABLE') || supplierItemsPending || chequeUnavailable || inFlight.current || sourceSharesUnavailable || !!reversalDenied || (kind === 'CANCEL_RECEIPT' && !preview)) return;
+    if (invalidPartAccount || invalidRelease || replacementBlocked || transferBlocked || (reverseRefund && !selectedRefund) || (isMixedReceipt && context?.sourceShareWrites?.status !== 'AVAILABLE') || supplierItemsPending || chequeUnavailable || inFlight.current || sourceSharesUnavailable || !!reversalDenied || (kind === 'CANCEL_RECEIPT' && !preview)) return;
     setError(undefined);
     let payload;
     try {
@@ -341,14 +343,14 @@ export default function CustomerAccountOperationFlow({ accountId, account, kind,
               onChange={event => { const amount = event.target.value; setDebtAmounts(current => ({ ...current, [debt.id]: amount })); }} placeholder="مبلغ تخصیص به تومان" />
           </ErpField>)}</div>
         </div>}
-        {(isResolution || isMixedReceipt) && <CustomerReceiptPartsFields resolution={isResolution} context={context} parts={parts} onChange={setParts} />}
+        {(isResolution || isMixedReceipt) && <CustomerReceiptPartsFields date={date} resolution={isResolution} context={context} parts={parts} onChange={setParts} />}
         {isResolution && receipt && <>
           <ErpInlineState kind="stale" title="ابزارها و سهم تمام مصرف‌ها و استردادهای قبلی را با مدرک تطبیق دهید؛ جمع حساب مشتری ثابت می‌ماند." />
           <ErpSummaryGrid items={[{ label: 'مبلغ مؤثر قدیمی', value: accountMoney(receipt.effectiveAmountRials ?? receipt.amountRials) }, { label: 'مصرف قبلی', value: accountMoney(receipt.allocatedRials) }, { label: 'استرداد قبلی', value: accountMoney(receipt.refundedRials) }]} />
           {parts.map((part, index) => <ErpDisclosure key={part.key} title={`سهم ابزار ${(index + 1).toLocaleString('fa-IR')}`}><div className="grid gap-3 md:grid-cols-2">
             {part.kind === 'CHECK' && <ErpField label="چک موجود بدون دریافت مرتبط"><ErpSearchableSelect aria-label={`چک موجود ابزار ${index + 1}`} value={part.existingCheckId || ''} onChange={event => {
               const existing = account.treasuryChecks.find(row => row.id === event.target.value);
-              setParts(current => current.map(row => row.key === part.key ? { ...row, existingCheckId: event.target.value, existingCheckStatus: existing?.status, existingClearedRials: existing?.clearedRials, collectedLedgerId: '', ledgerId: '',
+              setParts(current => current.map(row => row.key === part.key ? { ...row, existingCheckId: event.target.value, existingCheckStatus: existing?.status, existingClearedRials: existing?.clearedRials, financialId: '', collectedLedgerId: '', ledgerId: '',
                 ...(existing ? { serial: existing.serialNumber, sayad: existing.sayadId || '', bank: existing.bankName, due: existing.dueAt.slice(0, 10), amount: editableTomans(existing.amountRials) } : {}) } : row));
             }}><option value="">ثبت ابزار از مدرک</option>{account.treasuryChecks.filter(row => !row.receipt && ['RECEIVED', 'DEPOSITED', 'CLEARED'].includes(row.status)).map(row => <option key={row.id} value={row.id}>{row.serialNumber} · {row.bankName} · {accountStatusLabels[row.status]}</option>)}</ErpSearchableSelect></ErpField>}
             {Array.from(new Set(receipt.allocations.filter(row => !row.reversedAt).flatMap(row => row.lines.map(line => line.openItemId)))).map(itemId => <ErpField key={itemId} label={account.activityItems.find(row => row.id === itemId)?.invoiceNumber || 'بدهی قبلی'}><ErpInput numberFormat="persian-money" value={shares[part.key]?.[itemId] || ''} onChange={event => { const next = event.target.value; setShares(current => updateShare(current, part.key, itemId, next)); }} placeholder="سهم مصرف قبلی به تومان" /></ErpField>)}
@@ -471,7 +473,7 @@ export default function CustomerAccountOperationFlow({ accountId, account, kind,
         <ErpCheckbox checked={confirmed} onChange={event => setConfirmed(event.target.checked)} label={transfer ? "درخواست مشتری و مدرک را بررسی کردم و به‌عنوان مدیر حسابداری انتقال را تأیید می‌کنم." : "اطلاعات و اثر مالی را بررسی کردم؛ ثبت قطعی انجام شود."} />
         {error && <ErpInlineState kind="error" title={error} />}
         <div className="flex flex-wrap justify-end gap-3"><ErpButton label="انصراف" tone="neutral" onClick={onClose} disabled={pending} />
-          <ErpButton type="submit" label={pending ? 'در حال ثبت…' : 'ثبت قطعی'} tone={kind === 'CANCEL_RECEIPT' || reverseRefund ? 'danger' : ['REFUND', 'REVERSE_ALLOCATION', 'CHECK_SETTLE'].includes(kind) ? 'warning' : 'primary'} disabled={invalidRelease || replacementBlocked || transferBlocked || pending || supplierItemsPending || !confirmed || (reverseRefund && !selectedRefund) || !!reversalDenied || (kind === 'CANCEL_RECEIPT' && !preview) || (isBankReceipt && !validBankSelection) || (isChequeReceipt && !validChequeSelection) || (isChequeAllocation && (!receipt || !Object.values(debtAmounts).some(amount => amount.trim()))) || (kind !== 'ATTRIBUTION' && (!periodId || !selectedRule)) || (kind === 'OPENING' && (!opening || !identityConfirmed || !totalConfirmed))} /></div>
+          <ErpButton type="submit" label={pending ? 'در حال ثبت…' : 'ثبت قطعی'} tone={kind === 'CANCEL_RECEIPT' || reverseRefund ? 'danger' : ['REFUND', 'REVERSE_ALLOCATION', 'CHECK_SETTLE'].includes(kind) ? 'warning' : 'primary'} disabled={invalidPartAccount || invalidRelease || replacementBlocked || transferBlocked || pending || supplierItemsPending || !confirmed || (reverseRefund && !selectedRefund) || !!reversalDenied || (kind === 'CANCEL_RECEIPT' && !preview) || (isBankReceipt && !validBankSelection) || (isChequeReceipt && !validChequeSelection) || (isChequeAllocation && (!receipt || !Object.values(debtAmounts).some(amount => amount.trim()))) || (kind !== 'ATTRIBUTION' && (!periodId || !selectedRule)) || (kind === 'OPENING' && (!opening || !identityConfirmed || !totalConfirmed))} /></div>
         </>}
       </fieldset></form>}
   </ErpSheet>;

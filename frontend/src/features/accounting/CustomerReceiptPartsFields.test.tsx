@@ -13,7 +13,7 @@ test('ورود و تأیید تومان و تاریخ شمسی در دریافت
   ];
   for (const resolution of [false, true]) {
     const draft = resolution ? parts.map(part => ({ ...part, fee: '' })) : parts;
-    const html = renderToStaticMarkup(<CustomerReceiptPartsFields parts={draft} context={context} onChange={() => {}} resolution={resolution} />);
+    const html = renderToStaticMarkup(<CustomerReceiptPartsFields date="2026-03-21" parts={draft} context={context} onChange={() => {}} resolution={resolution} />);
     assert.match(html, /value="۱۲۳٫۴"/);
     assert.match(html, /۱۲۳٫۵ تومان/);
     assert.match(html, /۱۴۰۵/);

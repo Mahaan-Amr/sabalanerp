@@ -46,6 +46,19 @@ export function rialsInput(value: string, signed = false) {
   if (amount === null) throw new Error('مبلغ تومان را حداکثر با یک رقم اعشار وارد کنید.');
   return amount.toString();
 }
+export function receiptAccountOptions(accounts: CustomerFinanceContext['financialAccounts'], kind: ReceiptPartDraft['kind'], date: string) {
+  const at = new Date(date).getTime();
+  return accounts.filter(row => row.currency === 'IRR'
+    && (kind === 'CHECK' || row.kind === (kind === 'CASH' ? 'CASH' : 'BANK'))
+    && (!date || (new Date(row.activeFrom).getTime() <= at && (!row.activeTo || at <= new Date(row.activeTo).getTime()))));
+}
+
+export function receiptPartAccounts(context: CustomerFinanceContext | undefined, part: ReceiptPartDraft, date: string) {
+  const collected = part.kind === 'CHECK' && (part.existingCheckStatus === 'CLEARED' || BigInt(part.existingClearedRials || '0') > BigInt(0));
+  // The custody list contains every rial account overlapping an open posting period.
+  return receiptAccountOptions(context?.chequeFinancialAccounts ?? context?.financialAccounts ?? [], collected ? 'BANK' : part.kind, date);
+}
+
 export function bankReceiptOptions(context: CustomerFinanceContext | undefined, date: string, postingRuleId: string) {
   const operationAt = new Date(date).getTime();
   const effective = (from: string, to: string | null) =>

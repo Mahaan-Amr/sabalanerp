@@ -642,6 +642,9 @@ _Avoid_: every CRM interaction, an unposted payment plan, a mutable summary, or 
 **Customer Finance Availability**:
 An existing accounting book makes customer operations available subject to the actor’s existing permissions and the operation’s financial prerequisites. No release activation is required. A grouped allocation still needs the exact confirmed plan for that customer and actor. See [ADR-0158](docs/adr/0158-customer-finance-direct-access.md).
 
+**Customer Receipt Method**:
+Each new cash component requires a cashbox. Bank transfers and card payments require a bank account. Each account belongs to the customer profile’s legal entity and must be active in rials on the operation date. A cheque held in custody retains its own instrument and custody account. A collected share requires a bank account. A direct Treasury cash witness records cash, and an ordinary direct bank receipt records a bank transfer. Replaying a historical receipt preserves its original classification and voucher.
+
 **Customer Receipt Cancellation**:
 An evidenced offset of the entire effective Customer receipt. It removes its remaining credit, reopens the exact debts that its active settlements paid and preserves the original and offsetting vouchers. Any previous cash refund must be resolved first.
 _Avoid_: deleting the original receipt, paying cash back, reversing only a settlement, or clearing unrelated debt

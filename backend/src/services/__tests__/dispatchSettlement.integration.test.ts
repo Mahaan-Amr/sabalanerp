@@ -123,7 +123,9 @@ for (const configured of [false,true]) test('exit consumes only exact reservatio
       assert.deepEqual(await submit(),{voucherId:reduction.voucherId,replayed:true});
       assert.deepEqual(await db.accountingCommercialCustomerInvoice.findUnique({where:{id:portion.id}}),portion);
       assert.equal(cost.taxInvoiceId,null);
-      assert.ok(invoices.every(row=>row.taxInvoiceId===null));
+      await assert.rejects(completeDispatchCost(db,{actor:manager,invoiceId:result.postingIds[0],reconcileDocument:true}),{status:409});
+      assert.ok(invoices.every(row=>row.taxInvoiceId!==null)); // reserved immutable link only
+      assert.equal(await db.accountingExceptionCase.count({where:{sourceId:{in:result.postingIds},code:'DISPATCH_DOCUMENT_PENDING',status:'OPEN'}}),1);
       assert.equal(await db.accountingTaxInvoice.count({where:{commercialInvoiceId:{in:result.postingIds}}}),0);
       return;
     }

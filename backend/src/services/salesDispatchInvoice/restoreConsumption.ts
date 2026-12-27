@@ -38,6 +38,7 @@ export async function restoreConsumption(tx:Tx,ctx:DispatchContext,input:{
   const shares:Array<{a:typeof lines[number]['allocation'];openItemId:string;sourceId:string;origins:Origin[];
     origin?:Origin;rank:number;available:bigint}>=[];
   for (const {allocation:a,openItemId,amountRials} of lines) {
+    if (a.creditSource?.sourceKind==='SETTLEMENT_DISCOUNT') throw new SalesInvoiceError('ابتدا تخفیف تسویه وابسته را برگشت دهید.');
     if (a.creditSource?.sourceKind==='DISPATCH_CORRECTION') continue;
     const sourceId=a.treasuryTransactionId ?? a.creditItemId!;
     const intent=a.parentCommandKey ? await tx.accountingCustomerAllocationIntent.findUniqueOrThrow({where:{idempotencyKey:a.parentCommandKey}}) : null;

@@ -2,7 +2,7 @@ import * as XLSX from 'xlsx';
 import { AccountingCustomerTreasuryError } from './accountingCustomerTreasury';
 
 const categories: Record<string,string> = {
-  SALE:'فروش', RETURN:'برگشت فروش', RECEIPT:'دریافت', REFUND:'استرداد', CORRECTION:'اصلاح', TRANSFER:'انتقال اعتبار', UNPAID:'تسویه‌نشده',
+  DISCOUNT:'تخفیف تسویه', SALE:'فروش', RETURN:'برگشت فروش', RECEIPT:'دریافت', REFUND:'استرداد', CORRECTION:'اصلاح', TRANSFER:'انتقال اعتبار', UNPAID:'تسویه‌نشده',
 };
 const normalize = (text: string) => text.trim().toLowerCase().replace(/[۰-۹٠-٩]/g, digit => String(digit.charCodeAt(0) % 16));
 
@@ -122,7 +122,7 @@ export function statementHtml(report: Report) {
 
 export function statementInvoiceLinks(
   invoices: Array<{id:string; number:string; referenceInvoiceId:string|null; dispatchInvoice:{number:bigint}|null}>,
-  items: Array<{id:string; invoiceId:string|null; sourceKind:string; correctionInvoiceId?:string|null}>,
+  items: Array<{id:string; invoiceId:string|null; sourceKind:string; discountInvoiceId?:string|null; correctionInvoiceId?:string|null}>,
   settlements: Array<{creditItemId:string; lines:Array<{openItemId:string}>}>,
 ) {
   const byInvoice = new Map(invoices.map(invoice => [invoice.id,invoice]));
@@ -135,11 +135,11 @@ export function statementInvoiceLinks(
     const reversal = item.sourceKind === 'PROJECT_RETURN_REVERSAL';
     const credit = reversal ? byItem.get(reversedCredits.get(item.id) ?? '') : item;
     const invoice = byInvoice.get(credit?.invoiceId ?? '');
-    const original = byInvoice.get(invoice?.referenceInvoiceId ?? item.correctionInvoiceId ?? '') ?? invoice;
-    const kind = reversal || item.sourceKind === 'DISPATCH_CORRECTION' || item.sourceKind === 'SET_BALANCE' ? 'CORRECTION'
+    const original = byInvoice.get(invoice?.referenceInvoiceId ?? item.correctionInvoiceId ?? item.discountInvoiceId ?? '') ?? invoice;
+    const kind = item.discountInvoiceId ? "DISCOUNT" : reversal || item.sourceKind === 'DISPATCH_CORRECTION' || item.sourceKind === 'SET_BALANCE' ? 'CORRECTION'
       : invoice?.referenceInvoiceId || item.sourceKind === 'PROJECT_RETURN' ? 'RETURN'
       : item.sourceKind.startsWith('TRANSFER_') ? 'TRANSFER' : item.sourceKind;
-    if (original && (reversal || invoice?.referenceInvoiceId || item.correctionInvoiceId)) {
+    if (original && (reversal || invoice?.referenceInvoiceId || item.correctionInvoiceId || item.discountInvoiceId)) {
       const ids=related.get(original.id) ?? [];
       ids.push(item.id);
       related.set(original.id,ids);

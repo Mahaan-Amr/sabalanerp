@@ -19,7 +19,7 @@ type Evidence = {dispatch:{invoiceId:string;ruleId:string;taxDeferred?:boolean};
 type Correction = {actorId:string;source:InvoiceSource;correctionId:string;reason:string};
 const invalid = ():never => {throw new SalesInvoiceError('شواهد فروش و تسویه این سفر برای اصلاح مالی نیاز به تطبیق دارد.');};
 
-async function manager(tx:Tx,userId:string) {
+export async function manager(tx:Tx,userId:string) {
   const user=await tx.user.findUniqueOrThrow({where:{id:userId},include:{partnerProfile:true}});
   const denied=new SalesInvoiceError('اصلاح مالی فاکتور خروج به اختیار مدیر حسابداری و دسترسی خزانه و ثبت مشتری نیاز دارد.',403);
   if (!user.isActive || user.partnerProfile) throw denied;

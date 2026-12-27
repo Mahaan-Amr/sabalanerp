@@ -49,3 +49,20 @@ test('replacement and dishonour do not duplicate receipt value or reopen invoice
   assert.equal(values.outstanding,'0');
   assert.equal(values.net,null);
 });
+
+test('settlement discounts and reversals stay separate from invoice sales and receipts',()=>{
+  const base={invoiceId:null,discountInvoiceId:'sale',contractId:'contract',invoiceNumber:'S1',dueAt:at,
+    occurredAt:at,remainingRials:0n,freeRials:0n};
+  const items=[
+    {...base,id:'a',kind:'CREDIT',sourceKind:'SETTLEMENT_DISCOUNT',originalRials:80n,ledgerVoucherId:'d'},
+    {...base,id:'b',kind:'RECEIVABLE',sourceKind:'SETTLEMENT_DISCOUNT_REVERSAL',originalRials:80n,ledgerVoucherId:'r'},
+    {...base,id:'c',kind:'CREDIT',sourceKind:'SETTLEMENT_DISCOUNT',originalRials:20n,ledgerVoucherId:'s'},
+  ];
+  const rows=customerMeasures({receipts,activityItems:items,advanceMovements:[]},[],[],[],at);
+  const values=Object.fromEntries(rows.map(row=>[row.key,row.amountRials]));
+  assert.equal(values.discounts,'20');
+  assert.equal(values.receipts,'5000');
+  assert.equal(values.invoiced,'0');
+  assert.equal(values.free,'500');
+  assert.equal(rows.find(row=>row.key==='discounts')?.rows.length,3);
+});

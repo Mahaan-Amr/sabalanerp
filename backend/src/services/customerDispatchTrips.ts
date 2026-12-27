@@ -42,6 +42,10 @@ export async function customerDispatchTrips(tx: Prisma.TransactionClient, contra
   const changes=postings.length ? await tx.accountingLedgerVoucher.findMany({
     where:{sourceType:'DISPATCH_CORRECTION',sourceId:{in:postings.map(p=>p.id)},status:'POSTED',documentDate:{lte:asOf}},
     orderBy:{sourceVersion:'asc'},select:{sourceId:true,id:true,sourcePayload:true}}) : [];
+  const discounts=postings.length ? await tx.accountingLedgerVoucher.findMany({
+    where:{sourceType:{in:['SETTLEMENT_DISCOUNT','SETTLEMENT_DISCOUNT_REVERSAL']},sourceId:{in:postings.map(p=>p.id)},
+      status:'POSTED',postedAt:{lte:asOf},documentDate:{lte:asOf}},
+    orderBy:{postedAt:'desc'},select:{sourceId:true,id:true,postedAt:true,sourcePayload:true}}) : [];
   const reviews=await tx.accountingExceptionCase.findMany({where:{code:'DISPATCH_REVIEW',status:'OPEN',
     sourceType:'DISPATCH_EXIT',sourceId:{in:exitIds}},select:{sourceId:true,messagePersian:true}});
   return exits.sort((a,b)=>b.at.getTime()-a.at.getTime()).map(({turn,revision,...exit})=>{
@@ -58,7 +62,10 @@ export async function customerDispatchTrips(tx: Prisma.TransactionClient, contra
       postings:postings.filter(p=>p.controlEvidenceId===exit.exitId).map(p=>{
         const latest=changes.filter(c=>c.sourceId===p.id).at(-1);
         const amounts=latest?.sourcePayload as {netRials:string;taxRials:string}|undefined;
-        return {id:p.id,contractId:p.contractId,expectedVoucherId:latest?.id ?? p.ledgerVoucherId,
+        return {id:p.id,discounts:discounts.filter(d=>d.sourceId===p.id).map(d=>{
+          const {request}=d.sourcePayload as {request:{amountRials:string;reason:string;reverseId:string|null}};
+          return {id:d.id,postedAt:d.postedAt,reason:request.reason,amountRials:request.amountRials,reverseId:request.reverseId};
+        }),contractId:p.contractId,expectedVoucherId:latest?.id ?? p.ledgerVoucherId,
           grossRials:amounts ? String(BigInt(amounts.netRials)+BigInt(amounts.taxRials)) : p.grossRials.toFixed()};
       })};
   });

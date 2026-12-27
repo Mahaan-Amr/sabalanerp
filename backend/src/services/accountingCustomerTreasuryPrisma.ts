@@ -1275,6 +1275,7 @@ export const reverseCustomerAllocationPrisma = async (database: Database, input:
   if (profile.partySourceKind==='PARTNER') await partnerOwner(tx,profile.partySourceId,{actorId:input.actor.id,write:true});
   if (await tx.accountingCustomerOpenItem.findFirst({ where: { id: { in: original.lines.map(row => row.openItemId) }, sourceKind: { in: ['TRANSFER_OUT', 'PROJECT_RETURN_REVERSAL'] } } }))
     throw new AccountingCustomerTreasuryError('TRANSFER_REVERSAL_FORBIDDEN', 'انتقال بین مشتریان با برگشت تخصیص قابل تغییر نیست.', 409);
+  if (original.creditSource?.sourceKind==='SETTLEMENT_DISCOUNT') throw new AccountingCustomerTreasuryError('DISCOUNT_LINKED','از برگشت تخفیف تسویه همان فاکتور استفاده کنید.');
   if (original.creditSource?.sourceKind==='DISPATCH_CORRECTION')
     throw new AccountingCustomerTreasuryError('CORRECTION_OFFSET', 'تهاتر سند اصلاحی تنها با اصلاح فاکتور قابل تغییر است.', 409);
   if (original.idempotencyKey.startsWith('project-return-offset:') &&
@@ -1417,6 +1418,7 @@ export const projectCustomerAccountsPrisma = async (database: Database, input: {
   const vouchers = await database.accountingLedgerVoucher.findMany({ where: { id: { in: voucherIds } }, select: {
     id: true, documentDate: true, postedAt: true, sourceType: true, sourceId: true,
   } });
+  const discounts = new Map(vouchers.filter(v=>v.sourceType.startsWith("SETTLEMENT_DISCOUNT")).map(v=>[v.id,v.sourceId]));
   const correctedInvoices = new Map(vouchers.filter(v => v.sourceType === 'DISPATCH_CORRECTION').map(v => [v.id, v.sourceId]));
   const mixedVoucherIds = allReceipts.flatMap(row => row.receiptGroupId && !row.sourceParentId && row.postedVoucherId ? [row.postedVoucherId] : []);
   const payers = new Map<string, string>();
@@ -1500,7 +1502,7 @@ export const projectCustomerAccountsPrisma = async (database: Database, input: {
     const refundableRials = item.kind !== 'CREDIT' || backed <= 0n ? 0n : backed < balance.freeRials ? backed : balance.freeRials;
     return { id: item.id, kind: item.kind,
       checkInstrumentId: obligation && obligation.voucherId === item.ledgerVoucherId ? obligation.checkInstrumentId : null,
-      correctionInvoiceId: correctionInvoice(item), sourceKind: item.sourceKind, description: item.description, openingLineKey: link?.lineKey,
+      discountInvoiceId:item.ledgerVoucherId ? discounts.get(item.ledgerVoucherId) : undefined, correctionInvoiceId: correctionInvoice(item), sourceKind: item.sourceKind, description: item.description, openingLineKey: link?.lineKey,
       attribution, financialRecordId: attribution ? attribution.financialRecordId : reviewedLine?.financialRecordId ?? null,
       postedAt: item.postedAt, occurredAt: accountingDate(item.invoice?.ledgerVoucherId ?? item.ledgerVoucherId, item.postedAt), invoiceId: item.invoiceId, invoiceNumber: item.invoice?.number ?? item.description ?? 'ثبت مستقل', contractId: attribution ? attribution.contractId : item.contractId, dueAt: item.dueAt,
       ...balance, refundableRials,
@@ -1531,7 +1533,7 @@ export const projectCustomerAccountsPrisma = async (database: Database, input: {
       allocations: receipt.allocations.map(allocation => ({ id: allocation.id, occurredAt: accountingDate(allocation.ledgerVoucherId, allocation.createdAt), ledgerVoucherId: allocation.ledgerVoucherId,
         ...reversalDetails(allocation.reversedBy), lines: allocation.lines.map(line => ({ openItemId: line.openItemId, amountRials: toBigInt(line.amountRials) })) })),
     })),
-    creditAllocations: items.flatMap(item => item.sourceSettlements.map(allocation => ({ id: allocation.id, creditItemId: item.id,
+    creditAllocations: items.flatMap(item => item.sourceSettlements.map(allocation => ({ settlementDiscount:item.sourceKind==='SETTLEMENT_DISCOUNT', id: allocation.id, creditItemId: item.id,
       occurredAt: accountingDate(allocation.ledgerVoucherId, allocation.createdAt), ledgerVoucherId: allocation.ledgerVoucherId,
       ...reversalDetails(allocation.reversedBy),
       lines: allocation.lines.map(line => ({ openItemId: line.openItemId, amountRials: toBigInt(line.amountRials) })) }))),
@@ -1577,9 +1579,9 @@ export const projectCustomerAccountPrisma = async (database: Database, input: { 
 export const customerStatementMovements = (account: Awaited<ReturnType<typeof projectCustomerAccountPrisma>>) => {
   const statementReceipts = [...account.receipts, ...account.receiptHistory];
   const transferVouchers = new Set(account.activityItems.filter(item => ['TRANSFER_OUT','PROJECT_RETURN_REVERSAL'].includes(item.sourceKind)).map(item => item.ledgerVoucherId));
-  const labels: Record<string, string> = { DISPATCH_CORRECTION: 'اصلاح فروش خروج', PROJECT_RETURN_REVERSAL: 'اصلاح مرجوعی', PROJECT_RETURN: 'مرجوعی پروژه', CHECK_OBLIGATION: 'جایگزینی چک', BOUNCED_CHECK: 'عدم پرداخت چک', TRANSFER_IN: 'انتقال اعتبار ورودی', TRANSFER_OUT: 'انتقال اعتبار خروجی', OPENING: 'مانده افتتاحیه', DEBIT: 'ثبت بدهکاری', CREDIT: 'ثبت بستانکاری', SET_BALANCE: 'تنظیم مانده' };
+  const labels: Record<string, string> = { SETTLEMENT_DISCOUNT:'تخفیف تسویه', SETTLEMENT_DISCOUNT_REVERSAL:'برگشت تخفیف تسویه', DISPATCH_CORRECTION: 'اصلاح فروش خروج', PROJECT_RETURN_REVERSAL: 'اصلاح مرجوعی', PROJECT_RETURN: 'مرجوعی پروژه', CHECK_OBLIGATION: 'جایگزینی چک', BOUNCED_CHECK: 'عدم پرداخت چک', TRANSFER_IN: 'انتقال اعتبار ورودی', TRANSFER_OUT: 'انتقال اعتبار خروجی', OPENING: 'مانده افتتاحیه', DEBIT: 'ثبت بدهکاری', CREDIT: 'ثبت بستانکاری', SET_BALANCE: 'تنظیم مانده' };
   const rows: Array<{ id: string; label: string; at: string; debit: bigint; credit: bigint; voucherId: string | null; contractId: string | null }> = [
-    ...account.activityItems.map(item => ({ id: item.id, label: item.sourceKind === 'SALE' ? item.invoiceNumber : `${labels[item.sourceKind] ?? 'ثبت مستقل'} · ${item.description ?? ''}`,
+    ...account.activityItems.map(item => ({ id: item.id, label: item.sourceKind === 'SALE' || item.discountInvoiceId ? item.invoiceNumber : `${labels[item.sourceKind] ?? 'ثبت مستقل'} · ${item.description ?? ''}`,
       at: item.occurredAt.toISOString(), debit: item.kind === 'CREDIT' ? 0n : item.originalRials, credit: item.kind === 'CREDIT' ? item.originalRials : 0n, voucherId: item.ledgerVoucherId, contractId: item.contractId })),
     ...statementReceipts.map(row => ({ id: row.id, label: row.sourceParentId ? 'تطبیق ابزار دریافت قدیمی' : 'دریافت وجه', at: (row.sourceParentId ? row.resolutionOccurredAt! : row.occurredAt).toISOString(), debit: 0n, credit: row.sourceParentId ? 0n : row.amountRials, voucherId: row.postedVoucherId, contractId: row.contractId })),
     ...statementReceipts.flatMap(row => row.adjustments.map(adjustment => ({ id: adjustment.id, label: adjustment.kind === 'CANCEL_RECEIPT' ? 'لغو دریافت' : adjustment.kind === 'CHECK_NONPAYMENT' ? 'عدم پرداخت چک' : 'اصلاح دریافت',
@@ -1588,7 +1590,7 @@ export const customerStatementMovements = (account: Awaited<ReturnType<typeof pr
     ...account.refunds.flatMap(row => row.reversedAt ? [{ id: row.id + ':offset', label: 'برگشت استرداد', at: row.reversedAt.toISOString(), debit: 0n, credit: row.amountRials, voucherId: row.reversalVoucherId, contractId: row.contractId }] : []),
     ...account.refunds.map(row => ({ id: row.id, label: 'استرداد وجه', at: row.occurredAt.toISOString(), debit: row.amountRials, credit: 0n, voucherId: row.postedVoucherId, contractId: row.contractId })),
     ...[...statementReceipts.flatMap(row => row.allocations.map(allocation => ({ ...allocation, contractId: row.contractId, label: 'تخصیص دریافت' }))),
-      ...account.creditAllocations.map(allocation => ({ ...allocation, contractId: null, label: 'تخصیص اعتبار مستقل' }))].filter(a => !transferVouchers.has(a.ledgerVoucherId)).flatMap(a => {
+      ...account.creditAllocations.filter(a=>!a.settlementDiscount).map(allocation => ({ ...allocation, contractId: null, label: 'تخصیص اعتبار مستقل' }))].filter(a => !transferVouchers.has(a.ledgerVoucherId)).flatMap(a => {
       const total = a.lines.reduce((sum, line) => sum + line.amountRials, 0n);
       return [{ id: a.id, label: a.label, at: a.occurredAt.toISOString(), debit: total, credit: total, voucherId: a.ledgerVoucherId, contractId: a.contractId },
         ...(a.reversedAt ? [{ id: `${a.id}:reverse`, label: 'برگشت تخصیص', at: a.reversedAt.toISOString(), debit: total, credit: total, voucherId: a.reversalVoucherId, contractId: a.contractId }] : [])];

@@ -111,9 +111,74 @@ export function SaleDocuments({account,invoiceId,relatedItemIds,open}:{
   return <ErpDisclosure title={trip?fa('جزئیات بار و فاکتور '+trip.number):'اسناد مرتبط'}>
     <div className="space-y-2">
       {trip && <TripDetails trip={trip} readOnly/>}
-        {related.map(i=><ErpButton key={i.id} tone="neutral" label={(i.sourceKind==='DISPATCH_CORRECTION'?'اصلاح فروش ':i.sourceKind==='PROJECT_RETURN_REVERSAL'?'ابطال برگشت فروش ':'برگشت فروش ')+accountMoney(i.originalRials)} disabled={!i.ledgerVoucherId} onClick={()=>open(i.ledgerVoucherId)}/>)}
+        {related.map(i=><ErpButton key={i.id} tone="neutral" label={(i.sourceKind==='SETTLEMENT_DISCOUNT'?'تخفیف تسویه ':i.sourceKind==='SETTLEMENT_DISCOUNT_REVERSAL'?'برگشت تخفیف تسویه ':i.sourceKind==='DISPATCH_CORRECTION'?'اصلاح فروش ':i.sourceKind==='PROJECT_RETURN_REVERSAL'?'ابطال برگشت فروش ':'برگشت فروش ')+accountMoney(i.originalRials)} disabled={!i.ledgerVoucherId} onClick={()=>open(i.ledgerVoucherId)}/>)}
     </div>
   </ErpDisclosure>;
+}
+
+type Posting=DispatchTrip['postings'][number];
+
+function DiscountForm({posting,remaining,refresh,reverse}:{posting:Posting;remaining:bigint;refresh:()=>Promise<unknown>;
+  reverse?:NonNullable<Posting['discounts']>[number]}) {
+  const [value,setValue]=useState('');
+  const [reason,setReason]=useState('');
+  const [busy,setBusy]=useState(false);
+  const [failure,setFailure]=useState('');
+  const lock=useRef(false);
+  const command=useRef<{key:string;id:string}|null>(null);
+  const amount=reverse ? BigInt(reverse.amountRials) : tomanRials(value);
+  const valid=amount!==null && amount>ZERO && (reverse || amount<=remaining);
+  const action=reverse?'برگشت تخفیف تسویه':'ثبت تخفیف تسویه';
+  async function submit() {
+    if (!valid || !amount || reason.trim().length<8 || lock.current) return;
+    lock.current=true;
+    setBusy(true);
+    setFailure('');
+    const body={amountRials:String(amount),expectedRemainingRials:String(remaining),reason:reason.trim(),reverseId:reverse?.id ?? null};
+    const key=JSON.stringify(body);
+    try {
+      if (command.current?.key!==key) command.current={key,id:crypto.randomUUID()};
+      await api.post('/accounting/ledger/customer-sales/dispatch-invoices/'+encodeURIComponent(posting.id)+'/discounts',
+        {...body,commandId:command.current.id});
+      await refresh();
+      command.current=null;
+      setValue('');
+      setReason('');
+    } catch (error) { setFailure(accountingFailureMessage(error,'پیش از تکرار، نتیجه را در ریزگردش بررسی کنید.')); }
+    finally {lock.current=false;setBusy(false);}
+  }
+  return <ErpDisclosure title={action}>
+    <div className="space-y-3">
+      {!reverse && <>
+        <ErpField label="مبلغ تخفیف (تومان)" required>
+          <ErpInput numberFormat="persian-money" value={value} disabled={busy} onChange={e=>setValue(e.target.value)}/>
+        </ErpField>
+        <ErpButton label="کل مانده" tone="neutral" disabled={busy} onClick={()=>setValue(tomanInput(remaining))}/>
+        {amount!==null && amount>remaining && <ErpInlineState kind="error" title="مبلغ تخفیف بیشتر از مانده فاکتور است."/>}
+      </>}
+      <ErpField label={reverse?'دلیل برگشت تخفیف':'دلیل تخفیف'} required>
+        <ErpTextarea value={reason} disabled={busy} minLength={8} maxLength={500} placeholder="حداقل ۸ نویسه" onChange={e=>setReason(e.target.value)}/>
+      </ErpField>
+      {valid && amount!==null && <p>مانده پس از {reverse?'برگشت':'تخفیف'} {accountMoney(String(reverse?remaining+amount:remaining-amount))}</p>}
+      {failure && <ErpInlineState kind="error" title={failure}/>}
+      <ErpButton label={reverse?'ثبت سند برگشت تخفیف':'ثبت سند تخفیف'} disabled={busy || !valid || reason.trim().length<8} onClick={()=>void submit()}/>
+    </div>
+  </ErpDisclosure>;
+}
+
+function Discounts({posting,remaining,manage,refresh}:{posting:Posting;remaining:bigint;manage:boolean;refresh:()=>Promise<unknown>}) {
+  const rows=posting.discounts ?? [];
+  const total=rows.reduce((sum,d)=>sum+(d.reverseId?-BigInt(d.amountRials):BigInt(d.amountRials)),ZERO);
+  return <div className="space-y-2">
+    <p>مانده فاکتور {accountMoney(String(remaining))} · خالص تخفیف تسویه {accountMoney(String(total))}</p>
+    {manage && remaining>ZERO && <DiscountForm posting={posting} remaining={remaining} refresh={refresh}/>}
+    {rows.map(d=><div key={d.id} className="space-y-2 text-sm">
+      <strong>{d.reverseId?'برگشت تخفیف تسویه':'تخفیف تسویه'} · {accountMoney(d.amountRials)}</strong>
+      <p className="sds-text-secondary">{dateFa(d.postedAt)} · {d.reason}</p>
+      {manage && !d.reverseId && !rows.some(r=>r.reverseId===d.id) &&
+        <DiscountForm posting={posting} remaining={remaining} reverse={d} refresh={refresh}/>}
+    </div>)}
+  </div>;
 }
 
 export function SaleActions({account,invoiceId,receive,allocate,release,refresh}:{
@@ -155,6 +220,7 @@ export function SaleActions({account,invoiceId,receive,allocate,release,refresh}
           <ErpButton label="تسویه از اعتبار موجود" tone="neutral" onClick={()=>allocate(debts)}/>
         </>}
       </div>
+      <Discounts posting={posting} remaining={items.reduce((sum,i)=>i.kind==="RECEIVABLE"?sum+BigInt(i.remainingRials):sum,ZERO)} manage={!!account.capabilities.canReviewDispatch} refresh={refresh}/>
       {shares.map(row=><div key={row.key} className="flex flex-wrap items-center justify-between gap-2">
         <span>{row.source} · {accountMoney(String(row.amount))}</span>
         {row.available>ZERO && account.capabilities.canReverseSettlement && account.capabilities.canManageTreasury &&

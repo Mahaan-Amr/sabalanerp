@@ -141,7 +141,7 @@ export async function readCustomerWorkspace(database: PrismaClient, input: { id:
     const available = new Map(advanceShares(projection?.advanceMovements ?? []).map(share =>
       [share.origin.id, share.remaining - share.reserved]));
     const {version, contracts, checks, checkBalances} = await customerPosition(tx,resolved,projection,input);
-    const creditAllocations = projection?.creditAllocations ?? [];
+    const creditAllocations = projection?.creditAllocations.filter(row=>!row.settlementDiscount) ?? [];
     const creditReversals = resolved.profile
       ? await committedCreditAllocationIds(tx, resolved.profile.id, creditAllocations.filter(row => !row.reversedAt).map(row => row.id))
       : new Set<string>();

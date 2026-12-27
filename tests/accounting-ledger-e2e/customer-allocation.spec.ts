@@ -866,3 +866,60 @@ test('guard posting refreshes visible customer balances without posting an old d
   await expect(workspace.getByText(/بار خارج شده و هنوز/)).toHaveCount(0);
   expect(commands).toHaveLength(0);
 });
+
+test('settlement discount uses exact unpaid amount and requires a reason',async ({page})=>{
+  const sale={...debts[0],sourceKind:'SALE',invoiceId:'posting',remainingRials:'8000000',originalRials:'1008000000'};
+  await openWorkspace(page,data=>({...data,dispatchTrips:[{
+    number:'2',exitId:'exit',invoiceId:'doc',at:'2026-12-22T10:00:00Z',loadingId:'load',loadingNumber:'L-1',
+    waybill:'B-1',contracts:['100904'],amount:'100800000',currency:'تومان',drivers:[],lines:[],
+    postings:[{id:'posting',contractId:'c1',expectedVoucherId:'voucher',grossRials:'1008000000'}],
+  }],openItems:[sale],activityItems:[sale],capabilities:{...data.capabilities,canReviewDispatch:true}}));
+  const requests:unknown[]=[];
+  await page.route('**/dispatch-invoices/posting/discounts',route=>{
+    requests.push(route.request().postDataJSON());
+    return route.fulfill({json:{success:true,data:{voucherId:'discount'}}});
+  });
+  await page.getByRole('button',{name:/رکوردها و دریافتنی‌ها/}).click();
+  await page.getByRole('button',{name:/بار و تسویه فاکتور/}).click();
+  await page.getByRole('button',{name:/ثبت تخفیف تسویه/}).click();
+  await page.getByRole('button',{name:'کل مانده',exact:true}).click();
+  const submit=page.getByRole('button',{name:'ثبت سند تخفیف'});
+  await expect(submit).toBeDisabled();
+  await page.locator('textarea:visible').first().fill('تخفیف تسویه فاکتور');
+  await submit.click();
+  await expect.poll(()=>requests.length).toBe(1);
+  expect(requests[0]).toMatchObject({amountRials:'8000000',expectedRemainingRials:'8000000',reverseId:null});
+});
+
+test('settlement discount reversal is available on settled invoices only to a manager',async ({page})=>{
+  const sale={...debts[0],sourceKind:'SALE',invoiceId:'posting',remainingRials:'0'};
+  let manager=false;
+  await openWorkspace(page,data=>({...data,dispatchTrips:[{
+    number:'2',exitId:'exit',invoiceId:'doc',at:'2026-12-22T10:00:00Z',loadingId:'load',loadingNumber:'L-1',
+    waybill:'B-1',contracts:['100904'],amount:'100800000',currency:'تومان',drivers:[],lines:[],
+    postings:[{id:'posting',contractId:'c1',expectedVoucherId:'voucher',grossRials:'1008000000',
+      discounts:[{id:'discount',reason:'تخفیف پرداخت نقدی',postedAt:'2026-12-22T11:00:00Z',amountRials:'8000000',reverseId:null}]}],
+  }],openItems:[],activityItems:[sale],capabilities:{...data.capabilities,canReviewDispatch:manager}}));
+  const open=async()=>{
+    await page.getByRole('button',{name:/رکوردها و دریافتنی‌ها/}).click();
+    await page.getByRole('button',{name:/بار و تسویه فاکتور/}).click();
+    await expect(page.getByText(/تخفیف پرداخت نقدی/)).toBeVisible();
+    await expect(page.getByRole('button',{name:/ثبت تخفیف تسویه/})).toHaveCount(0);
+  };
+  await open();
+  const reverse=page.getByRole('button',{name:/برگشت تخفیف تسویه/});
+  await expect(reverse).toHaveCount(0);
+  manager=true;
+  await page.reload();
+  await open();
+  await reverse.click();
+  const requests:unknown[]=[];
+  await page.route('**/dispatch-invoices/posting/discounts',route=>{
+    requests.push(route.request().postDataJSON());
+    return route.fulfill({json:{success:true,data:{voucherId:'undo'}}});
+  });
+  await page.locator('textarea:visible').first().fill('برگشت تخفیف پرداخت نقدی');
+  await page.getByRole('button',{name:'ثبت سند برگشت تخفیف'}).click();
+  await expect.poll(()=>requests.length).toBe(1);
+  expect(requests[0]).toMatchObject({amountRials:'8000000',expectedRemainingRials:'0',reverseId:'discount'});
+});

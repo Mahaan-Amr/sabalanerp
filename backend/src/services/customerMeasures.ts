@@ -5,7 +5,7 @@ type Source = { id: string; occurredAt: Date; freeRials: bigint; contractId?: Li
 type Account = {
   receipts: (Source & { receiptGroupId?: Link; sourceParentId?: Link; componentKind?: Link; postedVoucherId?: Link;
     effectiveAmountRials: bigint; source?: { type: string; id: string }; payerName?: string })[];
-  activityItems: (Source & { invoiceId: Link; correctionInvoiceId?: Link; invoiceNumber: string; kind: string; dueAt: Date;
+  activityItems: (Source & { invoiceId: Link; correctionInvoiceId?: Link; discountInvoiceId?: Link; invoiceNumber: string; kind: string; dueAt: Date;
     sourceKind: string; ledgerVoucherId: Link; originalRials: bigint; remainingRials: bigint })[];
   advanceMovements: { id: string; receiptId?: Link; contractId: string; invoiceId: Link; originId: Link;
     occurredAt: Date; creditItemId?: Link; reason: string; deltaRials: bigint; reservedDeltaRials: bigint }[];
@@ -30,8 +30,9 @@ export function customerMeasures(account: Account | null, contracts: Contract[],
     at: row.createdAt, label: row.contractNumber, amountRials: row.advance.grossRials, advance: row.advance }] : []);
   const numbers = new Map(contracts.map(row=>[row.id,row.contractNumber]));
   const items = (account?.activityItems ?? []).map(item => ({ item, ref: { id:item.id, at:item.occurredAt,
-    label:item.invoiceNumber, contractId:item.contractId, invoiceId:item.invoiceId ?? item.correctionInvoiceId,
+    label:item.invoiceNumber, contractId:item.contractId, invoiceId:item.invoiceId ?? item.correctionInvoiceId ?? item.discountInvoiceId,
     voucherId:item.ledgerVoucherId, checkInstrumentId:item.checkInstrumentId } }));
+  const discounts=items.filter(({item})=>['SETTLEMENT_DISCOUNT','SETTLEMENT_DISCOUNT_REVERSAL'].includes(item.sourceKind));
   const invoices = items.filter(({item,ref})=>ref.invoiceId && ['SALE','DISPATCH_CORRECTION'].includes(item.sourceKind));
   const sourceVouchers = new Map([
     ...(account?.receipts ?? []).map(row=>[row.id,row.postedVoucherId] as const),
@@ -58,6 +59,9 @@ export function customerMeasures(account: Account | null, contracts: Contract[],
     measure('awaitingExit','در انتظار خروج',finalized.filter(row=>!row.advance.needsReview)
       .map(({advance,...row})=>({...row,amountRials:advance.awaitingExitRials})),missingHistory || finalized.some(row=>row.advance.needsReview)),
     measure('invoiced','فاکتورهای فروش',invoices.map(({item,ref})=>({...ref,amountRials:item.kind==='CREDIT'?-item.originalRials:item.originalRials}))),
+    ...(discounts.length ? [measure('discounts','خالص تخفیفات تسویه',discounts.map(({item,ref})=>({
+      ...ref,amountRials:item.kind==='CREDIT'?item.originalRials:-item.originalRials,
+    })))] : []),
     measure('outstanding','مانده فاکتورها',invoices.filter(({item})=>item.kind==='RECEIVABLE')
       .map(({item,ref})=>({...ref,amountRials:item.remainingRials}))),
     measure('designated','پیش‌دریافت اختصاص‌یافته',history.filter(({row})=>row.deltaRials!==0n).map(({row,ref})=>({...ref,amountRials:row.deltaRials}))),

@@ -456,6 +456,7 @@ function StatementPanel({ renderSale, version, profileId, canExport, exporting, 
             <option value="RECEIPT">دریافت</option>
             <option value="RETURN">برگشت فروش</option>
             <option value="REFUND">استرداد</option>
+            <option value="DISCOUNT">تخفیف تسویه</option>
             <option value="CORRECTION">اصلاح</option>
             <option value="TRANSFER">انتقال اعتبار</option>
             <option value="UNPAID">تسویه‌نشده</option>

@@ -79,10 +79,13 @@ test('sales, posted credits and their corrections retain the original dispatch l
     {id:'b',invoiceId:'credit',sourceKind:'SALE'},
     {id:'c',invoiceId:null,sourceKind:'PROJECT_RETURN_REVERSAL'},
     {id:'d',invoiceId:null,sourceKind:'DISPATCH_CORRECTION',correctionInvoiceId:'sale'},
+    {id:'e',invoiceId:null,sourceKind:'SETTLEMENT_DISCOUNT',discountInvoiceId:'sale'},
+    {id:'f',invoiceId:null,sourceKind:'SETTLEMENT_DISCOUNT_REVERSAL',discountInvoiceId:'sale'},
   ], [{creditItemId:'b',lines:[{openItemId:'c'}]}]);
-  assert.deepEqual(links.get('a')?.relatedItemIds,['b','c','d']);
+  assert.deepEqual(links.get('a')?.relatedItemIds,['b','c','d','e','f']);
   assert.deepEqual([...links.values()].map(link=>[link.kind,link.invoiceId,link.dispatchNumber]),[
     ['SALE','sale','88'],['RETURN','sale','88'],['CORRECTION','sale','88'],['CORRECTION','sale','88'],
+    ['DISCOUNT','sale','88'],['DISCOUNT','sale','88'],
   ]);
 });
 

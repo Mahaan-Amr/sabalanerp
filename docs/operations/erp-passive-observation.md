@@ -61,3 +61,18 @@ Use a separate authorized **Green** tab in the same observation window. Keep thi
    ```
 
 The comparator checks publication continuity, worker and holds, reviewed source pair, build and head bindings and the one-hour server timeline. The readback covers the selected contract fields, stored file and single recorded submission at sample times. The API exposes only the latest notice. It cannot establish provider-side uniqueness, actual delivery, continuous ownership, all writes or physical storage identity. Preserve holds and independently reconcile provider evidence. No observation authorizes mutation, switching, restoration or admission.
+
+## Read back records written during a routing window
+
+Use this optional, read-only diagnostic only after the release owner has authorized the transition. A direct sample can establish a baseline. It cannot satisfy the edge comparator. Never delay a return for sampling.
+
+1. Save the normal Blue and Green passive observations. Choose two UTC epoch millisecond values delimiting a closed-open interval entirely after the observed Green head. Allow at least one full second after the observed timestamp. The end must precede the database read.
+2. Run the reviewed local deploy/scripts/erp_write_window.py on the native host through Python with -IB under the protected host lock inherited on FD9. Supply the trusted native operator commit, the observed Green arm and the two timestamps. The operator must be a clean, root-owned checkout matching the installed observer. Save the JSON privately.
+3. After the protected return, save the normal returned Blue observation. Wait at least a full second and repeat using the returned arm and the exact same interval. Both samples must be within one hour of the start. Treat a timeout, altered arm, empty window, more than 10,000 rows per table or changed result as inconclusive.
+4. From the operator repository root compare the five private receipts.
+
+~~~sh
+node deploy/scripts/erp-write-window.mjs "$worker" "$candidate" blue.json green.json back.json window-green.json window-back.json
+~~~
+
+The query compares counts and ordered aggregate hashes of entire attendance_day_completions and notification_events rows using database createdAt. It emits no row contents. A later commit carrying an earlier timestamp or a legitimate edit may also change the result. A match does not attribute individual requests to Green, prove that all writes survived, or cover files, delivery or socket behavior. Correlate with independently authorized application acknowledgments. These unsigned samples confer no admission.

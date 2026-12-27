@@ -18,17 +18,44 @@ export function verifyRollbackSample(blue,green,back,sample) {
   assert.ok(times.every((t,i) => !i || times[i-1] <= t));
   assert.ok(started < acknowledged && before.until < back.observedAt*1000 &&
     after.until - blue.observedAt*1000 <= 3600000);
-  for (const key of ['write','file','effect']) {
+  for (const key of ['write','file','effect','link']) {
     assert.match(before[key],/^[a-f0-9]{64}$/);
     assert.equal(before[key],after[key]);
   }
   assert.equal(new Set([before.write,before.file,before.effect]).size,3);
 }
 
-export function observeRollback(worker,candidate,blue,green,back,sample) {
+export function verifyCancellationRows(blue,green,back,sample,first,second) {
+  verifyRollbackSample(blue,green,back,sample);
+  assert.notEqual(green.arm,back.arm);
+  assert.notEqual(green.head,back.head);
+  for(const [row,point] of [[first,green],[second,back]]) {
+    assert.equal(row.format,'sabalan-cancellation-rows/v1');
+    assert.equal(row.productionAdmission,false);
+    for(const key of ['database','digest','link','head','arm','greenHead'])
+      assert.match(row[key],/^[a-f0-9]{64}$/);
+    assert.equal(row.arm,point.arm);
+    assert.equal(row.head,point.head);
+    assert.equal(row.greenHead,green.head);
+    assert.equal(row.link,sample.before.link);
+    assert.equal(row.matches,1);
+    assert.equal(row.since,sample.started+1001);
+    assert.equal(row.until,sample.acknowledged+1000);
+    assert.ok(Number.isSafeInteger(row.observed)&&row.since<row.until&&row.until<row.observed);
+    assert.ok(row.observed-blue.observedAt*1000<=3600000);
+  }
+  assert.ok(first.observed>=sample.before.until && first.observed<back.observedAt*1000);
+  assert.ok(second.observed>=Math.max(sample.after.until,back.observedAt*1000+15000));
+  assert.equal(first.database,second.database);
+  assert.equal(first.digest,second.digest);
+}
+
+export function observeRollback(worker,candidate,blue,green,back,sample,...reads) {
   verifyPassiveRoute(worker,candidate,blue,green,back);
   verifyRollbackSample(blue,green,back,sample);
-  return {format:'sabalan-passive-rollback/v1',productionAdmission:false,worker,candidate,
+  assert.ok(reads.length===0||reads.length===2);
+  if(reads.length) verifyCancellationRows(blue,green,back,sample,...reads);
+  return {sampledDatabaseRows:reads.length?'matched':'unproven',format:'sabalan-passive-rollback/v1',productionAdmission:false,worker,candidate,
     blueHead:blue.head,greenHead:green.head,returnHead:back.head,heldSms:blue.heldSms,
     routeReturned:true,workerClaimUnchangedAtSamples:true,acknowledgedCancellationPreserved:true,
     sameStoredPdfBytes:true,sameSingleSentAttempt:true,providerDeliveryUniqueness:'unproven',
@@ -37,7 +64,7 @@ export function observeRollback(worker,candidate,blue,green,back,sample) {
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
-    assert.equal(process.argv.length,8);
+    assert.ok([8,10].includes(process.argv.length));
     console.log(JSON.stringify(observeRollback(...process.argv.slice(2,4),...process.argv.slice(4).map(load))));
   } catch {
     console.error('ERP_PASSIVE_ROLLBACK_INCONCLUSIVE');

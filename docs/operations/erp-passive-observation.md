@@ -86,3 +86,17 @@ node deploy/scripts/erp-write-window.mjs "$worker" "$candidate" blue.json green.
 ~~~
 
 The query compares counts and ordered aggregate hashes of entire attendance_day_completions and notification_events rows using database createdAt. It emits no row contents. A later commit carrying an earlier timestamp or a legitimate edit may also change the result. A match does not attribute individual requests to Green, prove that all writes survived, or cover files, delivery or socket behavior. Correlate with independently authorized application acknowledgments. These unsigned samples confer no admission.
+
+## Match a normal cancellation to the same committed rows
+
+Only observe a separately admitted transition in an authorized tab. Never initiate or repeat a cancellation, send a message or create an account to satisfy this diagnostic. Use the same version of the browser observer and comparator. If no qualifying business event happens, record the missing evidence and leave the operation alone.
+
+The Green read returns three additional private fields called since, until and link. The last is a publication-specific hash over the contract, notice, attempt and provider references. Keep these private. Do not copy the Axios response, cookie, message ID, phone or row contents. Take the first database read after this observation while the same Green head is active. Never delay the operator's return for a sample. Take the second after the Blue browser readback and at least 15 seconds after the observed return. Use the same original Green head and three fields both times. Use the corresponding current arm and fresh output files.
+
+Run the reviewed erp_write_window.py on the host as described above under the inherited deployment lock. Append the Green publication digest and link after the timestamps. The six positional arguments are operatorCommit, currentArm, since, until, greenHead and link. Require an armed edge and exactly one matching database event. A direct host cannot produce this receipt. The query compares the complete stored contract, notice and single completed attempt in one repeatable-read, read-only snapshot. An additional attempt, later notice or changed row makes this result inconclusive.
+
+```powershell
+node deploy/scripts/erp-passive-rollback.mjs $worker $candidate blue.json green.json back.json cancellation.json rows-green.json rows-return.json
+```
+
+Only the paired database samples can produce sampledDatabaseRows equal to matched. The interval permits another scheduled worker poll but does not prove that the poll ran. A matching provider reference in the database does not prove how many messages the provider accepted or delivered. The observer never calls the provider. The records are unsigned diagnostics and cannot authorize adoption, promotion or return.

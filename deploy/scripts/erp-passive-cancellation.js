@@ -9,6 +9,10 @@ const observeErpRollback = (() => {
 
   async function digest(value) {
     const bytes = new TextEncoder().encode(JSON.stringify([salt,value]));
+    return sha(bytes);
+  }
+
+  async function sha(bytes) {
     const hash = await crypto.subtle.digest('SHA-256',bytes);
     return Array.from(new Uint8Array(hash),n => n.toString(16).padStart(2,'0')).join('');
   }
@@ -86,7 +90,9 @@ const observeErpRollback = (() => {
       Date.parse(attempt.createdAt) >= changed && Date.parse(attempt.completedAt) >= Date.parse(attempt.createdAt));
     const until = await session(slot);
     valid(until >= from && Date.parse(attempt.completedAt) < until+1000);
-    return {from,until,write:await digest({contract,number,customerId,signatures,contractData,totalAmount,commercialRevision}),
+    const link = await sha(new TextEncoder().encode(['erp-cancellation-v1',greenHead,contract,
+      notice.id,attempt.id,attempt.providerMessageId].join('|')));
+    return {from,until,link,write:await digest({contract,number,customerId,signatures,contractData,totalAmount,commercialRevision}),
       file:await digest([file,fileHash]),effect:await digest([notice.id,notice.eventKey,notice.createdAt,attempt])};
   }
 
@@ -112,12 +118,13 @@ const observeErpRollback = (() => {
         before = await measure(green);
         valid(before.from >= acknowledged);
         state = 'return';
+        return {phase,link:before.link,since:started+1001,until:acknowledged+1000,productionAdmission:false};
       } else {
         const {blue,head} = input;
         valid(phase === 'return' && build(blue) && blue !== green && /^[a-f0-9]{64}$/.test(head));
         const after = await measure(blue);
         valid(after.from > before.until && after.until-started <= 3600000);
-        for (const key of ['write','file','effect']) valid(before[key] === after[key]);
+        for (const key of ['write','file','effect','link']) valid(before[key] === after[key]);
         state = 'done';
         return {format:'sabalan-passive-cancellation/v1',productionAdmission:false,
           green,greenHead,blue,returnHead:head,started,acknowledged,before,after};

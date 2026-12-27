@@ -3,7 +3,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
-import {verifyRollbackSample} from '../../deploy/scripts/erp-passive-rollback.mjs';
+import {createHash} from 'node:crypto';
+import {verifyCancellationRows,verifyRollbackSample} from '../../deploy/scripts/erp-passive-rollback.mjs';
 
 const script = readFileSync(new URL('../../deploy/scripts/erp-passive-cancellation.js',import.meta.url),'utf8');
 const blue = {build:'erp_blue0000',observedAt:100};
@@ -50,7 +51,11 @@ async function observe(change = '') {
     config:{method:'post',url:path,headers:{get:key=>headers[key]}},
     request:{responseURL:origin+'/api'+path,getResponseHeader:()=>iso(116)}});
   time = 120;
-  await run('green');
+  const receipt = await run('green');
+  assert.equal(receipt.link,createHash('sha256').update(['erp-cancellation-v1',green.head,contract,
+    'notice','attempt','1'].join('|')).digest('hex'));
+  assert.equal(receipt.since,112001);
+  assert.equal(receipt.until,117000);
   time = 141;
   return run('return',{blue:blue.build,head:back.head});
 }
@@ -69,4 +74,18 @@ test('refuses preexisting cancellation, scope changes, content drift and uncerta
   for (const change of ['already','wrong-build','session','row','file','unknown','duplicate','effect']) {
     await assert.rejects(observe(change),/ERP_ROLLBACK_INCONCLUSIVE/,change);
   }
+});
+
+test('require one same-database match on both armed heads and a full subsequent poll',async()=>{
+  const sample=await observe();
+  const g={...green,arm:'1'.repeat(64)},b={...back,arm:'2'.repeat(64)};
+  const first={format:'sabalan-cancellation-rows/v1',productionAdmission:false,arm:g.arm,head:g.head,
+    greenHead:g.head,link:sample.before.link,since:112001,until:117000,observed:121000,
+    database:'3'.repeat(64),matches:1,digest:'4'.repeat(64)};
+  const second={...first,arm:b.arm,head:b.head,observed:157000};
+  verifyCancellationRows(blue,g,b,sample,first,second);
+  for(const delta of [{database:g.arm},{matches:0},{matches:2},{digest:b.arm},{link:g.arm},{arm:g.arm},
+    {since:112000},{until:116000},{observed:154999},{head:g.head},{greenHead:b.head},{productionAdmission:true}])
+    assert.throws(()=>verifyCancellationRows(blue,g,b,sample,first,{...second,...delta}));
+  assert.throws(()=>verifyCancellationRows(blue,g,b,sample,{...first,observed:141000},second));
 });

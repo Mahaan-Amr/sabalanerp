@@ -88,13 +88,17 @@ function matrix(blue,green,binding) {
   return snapshots;
 }
 
-function privateHistory(input) {
+export function privateHistory(input,source) {
+  if(source!==undefined) assert.equal(source,'d641446529dbdae284727b0f813492dc1ef17e1b');
   // Ship just the routing modules over the authenticated SSH connection.
   // Never load operator code from an artifact or a caller-selected host path.
   const names=['erp-first-journal','browser-routing-store','browser-release-routing','api-release-routing',
     'erp-edge-retirement-channel','common-release-edge','browser-release-proxy','socket-release-proxy',
     'release-forwarding','release-endpoint-catalog'];
-  const files=names.map(name=>[name+'.mjs',fs.readFileSync(path.join(here,name+'.mjs'),'base64')]);
+  const files=names.map(name=>[name+'.mjs',
+    source && name!=='erp-first-journal'
+      ? execFileSync('git',['--no-replace-objects','show',source+':deploy/scripts/'+name+'.mjs'],{cwd:root}).toString('base64')
+      : fs.readFileSync(path.join(here,name+'.mjs'),'base64')]);
   const launcher=`import fs from 'node:fs';
 import {pathToFileURL} from 'node:url';
 process.umask(0o077);

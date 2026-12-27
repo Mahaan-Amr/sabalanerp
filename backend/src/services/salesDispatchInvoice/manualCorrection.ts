@@ -11,6 +11,11 @@ export function parseManualCorrection(body: Record<string,unknown>) {
   return {reason,commandId,expectedVoucherId,totalRials};
 }
 
+export function hasActiveReturn(returns:{id:string;status:string}[],withdrawn:{creditInvoiceId:string}[]) {
+  const reversed=new Set(withdrawn.map(row=>row.creditInvoiceId));
+  return returns.some(row=>(row.status==='POSTED' || row.status==='CREDIT_NOTE') && !reversed.has(row.id));
+}
+
 // Compare the portion's last automatic assessment, independent of other contracts and print metadata.
 export function keepManualAmount(original:{netRials:string;taxRials:string},
   prior:readonly {sourcePayload:unknown}[], net:bigint, tax:bigint) {

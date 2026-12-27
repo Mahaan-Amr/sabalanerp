@@ -53,7 +53,7 @@ function preferredContextId(current: string, choices: { id: string }[]) {
 }
 
 export default function CustomerAllocationWorkspace({ accountId, account, onRefresh, sourceSelection }: {
-  accountId: string; account: CustomerAccount; onRefresh: () => Promise<void>; sourceSelection?: { keys: string[]; exclusive?: boolean; revision: number };
+  accountId: string; account: CustomerAccount; onRefresh: () => Promise<void>; sourceSelection?: { keys: string[]; targets?:string[]; exclusive?: boolean; revision: number };
 }) {
   const { user } = useAuth();
   const ownerRef = useRef(user?.id);
@@ -194,12 +194,16 @@ export default function CustomerAllocationWorkspace({ accountId, account, onRefr
     if (!sourceSelection || !canAllocate || consumedSelection.current === sourceSelection.revision) return;
     if (locked) return;
     consumedSelection.current = sourceSelection.revision;
+    if (sourceSelection.targets && (draft.selected.length || draft.enabled.length)) {
+      setError('پیش‌نویس تخصیص قبلی حفظ شد. ابتدا انتخاب‌های قبلی را تکمیل یا پاک کنید.');
+      return;
+    }
     setDraft(current => ({
-      ...current,
+      ...current, selected:sourceSelection.targets ?? current.selected,
       enabled: sourceSelection.exclusive ? sourceSelection.keys : Array.from(new Set([...current.enabled, ...sourceSelection.keys])),
     }));
     setNotice(undefined);
-  }, [sourceSelection, canAllocate, locked]);
+  }, [sourceSelection, canAllocate, locked, draft.selected.length, draft.enabled.length]);
   useEffect(() => {
     if (!context) return;
     const { periods, rules } = accountingContextAt(context, date);

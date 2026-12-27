@@ -231,6 +231,7 @@ router.get('/customer-accounts/:id', ...viewAccess, preventPrivateReadCaching, r
   const collections = data.profile ? await customerCollectionHistory(prisma, data.profile.id, asOf) : [];
   return { ...data, collections, capabilities: { canViewEvidence: req.workspacePermission === WORKSPACE_PERMISSIONS.ADMIN, canExport: Boolean(data.profile && exportCapability.allowed),
     canReverseSettlement: editable && profileOf(req) === 'ACCOUNTING_MANAGER' && treasuryCapability.allowed,
+    canReviewDispatch: editable && profileOf(req)==='ACCOUNTING_MANAGER' && postingCapability.allowed && treasuryCapability.allowed,
     canManageTreasury: editable && treasuryCapability.allowed, canManageAccount: editable && postingCapability.allowed, canRefund: editable && postingCapability.allowed && treasuryCapability.allowed } };
 }));
 router.get('/customer-accounts/:id/context', ...editAccess, run(req => readCustomerWorkspaceContext(prisma, req.params.id,

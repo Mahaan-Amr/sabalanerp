@@ -1,3 +1,4 @@
+import { customerDispatchTrips } from './customerDispatchTrips';
 import { customerSalesTerms } from './customerSalesTerms';
 import { customerPosition } from './customerPosition';
 import { customerExitedSales } from './customerExitedSales';
@@ -182,6 +183,7 @@ export async function readCustomerWorkspace(database: PrismaClient, input: { id:
       debitOpenRials: projection?.debitOpenRials ?? 0n, standaloneCreditRials: projection?.standaloneCreditRials ?? 0n,
       refundableRials: (projection?.receipts ?? []).reduce((sum, receipt) => sum + receipt.refundableRials, 0n) + (projection?.openItems ?? []).filter(row => row.kind === 'CREDIT').reduce((sum, row) => sum + row.refundableRials, 0n),
       advanceMovements: projection?.advanceMovements.map(row => ({ ...row, availableRials: available.get(row.id) ?? 0n })) ?? [], allocationVersion: version,
+      dispatchTrips: await customerDispatchTrips(tx,contracts,resolved.sourceKind==='PARTNER',resolved.profile?.id,input.asOf),
       exitedSales: await customerExitedSales(tx, projection, input.asOf),
       contracts: contracts.map(row => ({ ...row, salesTerms: salesTerms.get(row.id) })), measures:customerMeasures(projection,contracts,checkBalances,ledgerRows,input.asOf),
       netBalanceRials: receivableRials - unallocatedCreditRials, financialRecords, receivables, payments, chequeReceiptCandidates,

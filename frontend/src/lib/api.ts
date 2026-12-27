@@ -1230,9 +1230,9 @@ export const createAccountingAPI = (api: RequestClient) => ({
       { headers: { 'x-sabalan-expected-user': expected.userId, 'x-sabalan-expected-session': expected.sessionId } }),
   attributeCustomerOpening: (id: string, data: unknown) => api.post(`/accounting/ledger/customer-accounts/${encodeURIComponent(id)}/opening-attribution`, data),
   getCustomerAccountProjection: (id: string, params?: { asOf?: string }) => api.get(`/accounting/ledger/customer-profiles/${id}/projection`, { params }),
-  getCustomerStatement: (id: string, params: { asOf: string; from?: string; through?: string }) =>
+  getCustomerStatement: (id: string, params: { kind?: string; search?: string; asOf: string; from?: string; through?: string }) =>
     api.get(`/accounting/ledger/customer-profiles/${encodeURIComponent(id)}/statement`, { params }),
-  exportCustomerStatement: (id: string, format: 'pdf' | 'xlsx', asOf: string, range?: { from?: string; through?: string }) =>
+  exportCustomerStatement: (id: string, format: 'pdf' | 'xlsx', asOf: string, range?: { kind?: string; search?: string; from?: string; through?: string }) =>
     api.get(`/accounting/ledger/customer-profiles/${encodeURIComponent(id)}/export.${format}`, { params: { asOf, ...range }, responseType: 'blob' }),
   getTreasuryOverview: (bankLinePage = 1, checkId?: string) => api.get('/accounting/ledger/treasury/overview', { params: { bankLinePage, checkId } }),
   getTreasurySummary: (checkId?: string, signal?: AbortSignal) => api.get('/accounting/ledger/treasury/summary', { params: { checkId }, signal }),

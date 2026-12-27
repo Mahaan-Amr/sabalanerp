@@ -5,7 +5,9 @@ import { useParams, useSearchParams } from 'next/navigation';
 import { FaClock, FaChevronLeft, FaFileContract, FaFileInvoiceDollar, FaWallet, FaEye, FaFileExcel, FaFilePdf, FaMoneyBillWave, FaSync } from 'react-icons/fa';
 import { customerAccountHistory } from '@/features/accounting/customerAccountHistory';
 import { customerOverview, rialText, type OverviewCard } from '@/features/accounting/customerOverview';
-import { ErpPressable, ErpBadge, ErpButton, ErpCard, ErpDisclosure, ErpEmptyState, ErpField, ErpInlineState, ErpInput, ErpPersianDateField, ErpSection, ErpSegmentedControl, ErpSheet, ErpSummaryGrid, ErpPage, type ErpAction } from '@/components/erp';
+import { PendingDepartures, SaleActions } from '@/features/accounting/CustomerStatementTrips';
+import type { InvoiceRelease } from '@/features/accounting/customerAssigned';
+import { ErpSelect, ErpPressable, ErpBadge, ErpButton, ErpCard, ErpDisclosure, ErpEmptyState, ErpField, ErpInlineState, ErpInput, ErpPersianDateField, ErpSection, ErpSegmentedControl, ErpSheet, ErpSummaryGrid, ErpPage, type ErpAction } from '@/components/erp';
 import { accountingAPI } from '@/lib/api';
 import { accountingFailureMessage, dateFa, StatusBadge } from '@/features/accounting/accountingUi';
 import { contractLifecycleLabel } from '@/features/sales/contractLifecyclePresentation';
@@ -80,8 +82,9 @@ export default function CustomerAccountDetailPage() {
   }, [detailKey]);
   useEffect(() => { setDetailKey(undefined); }, [accountId]);
   const [search, setSearch] = useState('');
-  const [operation, setOperation] = useState<{ kind: Exclude<AccountOperationKind, 'ALLOCATION'>; allocationId?: string; initialReceiptId?: string }>();
-  const [allocationSource, setAllocationSource] = useState<{ keys: string[]; exclusive?: boolean; revision: number }>();
+  const [operation, setOperation] = useState<{ kind: Exclude<AccountOperationKind, 'ALLOCATION'>; allocationId?: string; initialReceiptId?: string; targets?:string[]; invoiceRelease?:InvoiceRelease }>();
+  const [statementVersion,bumpStatement] = useState(0);
+  const [allocationSource, setAllocationSource] = useState<{ keys: string[]; targets?:string[]; exclusive?: boolean; revision: number }>();
   const [exporting, setExporting] = useState(false);
   const [evidence, setEvidence] = useState<{ id: string; details: unknown }>();
   const evidenceRequest = useRef(0);
@@ -129,7 +132,7 @@ export default function CustomerAccountDetailPage() {
     const request = ++sequence.current;
     const response = await accountingAPI.getCustomerWorkspace(accountId);
     if (request !== sequence.current) throw new Error('بازخوانی تازه‌تری برای این پرونده در جریان است.');
-    setData(response.data.data); setError(null);
+    setData(response.data.data); bumpStatement(v=>v+1); setError(null);
   };
   const openEvidence = async (voucherId: string) => {
     if (!data?.capabilities.canViewEvidence) return;
@@ -302,8 +305,13 @@ export default function CustomerAccountDetailPage() {
             ? [{ label: 'اصل چک', value: 'نزد تأمین‌کننده تا ثبت بازگشت از گیرنده' }] : []), { label: 'سررسید', value: dateFa(row.dueAt) }, { label: 'جهت', value: ['INBOUND', 'RECEIVABLE'].includes(row.direction) ? 'دریافتی' : 'پرداختی' }]} />{data.sourceKind !== 'PARTNER' && <ErpButton label="پیگیری در خزانه" href={`/dashboard/accounting/treasury?checkId=${row.id}`} tone="neutral" />}</ErpCard>} /></ErpSection>
         <ErpSection title="دریافت‌ها و چک‌های قرارداد"><AccountCards items={data.payments} empty="دریافت یا چکی در قراردادها ثبت نشده است" render={row => <ErpCard key={row.id} className="p-4"><div className="flex flex-wrap justify-between gap-3"><strong>{accountStatusLabels[row.method] || 'دریافت'} {row.checkNumber}</strong><StatusBadge status={row.checkStatus || row.status} label={accountStatusLabels[row.checkStatus || row.status] || row.checkStatus || row.status} /></div><ErpSummaryGrid columns={3} items={[{ label: 'مبلغ', value: accountMoney(row.amount, row.currency) }, { label: 'قرارداد', value: contractName(row.contractId) }, { label: row.method === 'CHECK' ? 'سررسید چک' : 'تاریخ دریافت', value: dateFa(row.checkDueDate || row.occurredAt) }]} /><div className="mt-3"><ErpButton label="پیگیری دریافت / چک" href={`/dashboard/accounting/payments?recordId=${row.id}`} tone="neutral" /></div></ErpCard>} /></ErpSection>
       </>}
+      {tab === 'statement' && <PendingDepartures key={accountId} account={data} refresh={refreshAllocation}/>}
       {tab === 'statement' && (data.profile
-        ? <StatementPanel key={data.profile.id} profileId={data.profile.id} canExport={data.capabilities.canExport}
+        ? <StatementPanel key={data.profile.id+':'+statementVersion}
+            renderSale={row=>row.invoiceId && <SaleActions account={data} invoiceId={row.invoiceId} open={setItemId} refresh={refreshAllocation}
+              receive={targets=>setOperation({kind:'RECEIPT',targets})}
+              allocate={targets=>{setAllocationSource(current=>({keys:[],exclusive:true,targets,revision:(current?.revision??0)+1}));setTab('allocation');}}
+              release={(allocationId,invoiceRelease)=>setOperation({kind:'REVERSE_ALLOCATION',allocationId,invoiceRelease})}/>} profileId={data.profile.id} canExport={data.capabilities.canExport}
             exporting={exporting} download={download} evidenceLoading={evidenceLoading} openEvidence={openEvidence} />
         : <ErpEmptyState title="گردش مالی قطعی وجود ندارد" />)}
     </>}
@@ -319,16 +327,17 @@ export default function CustomerAccountDetailPage() {
     <ErpSheet appearance="form" open={Boolean(itemId && data)} onClose={() => setItemId(undefined)} title="جزئیات بدهی / اعتبار" presentation="modal" size="wide">
       {data && itemId && <CustomerPostedItems account={data} items={data.activityItems.filter(item => item.id === itemId)} title="قلم قطعی" onEvidence={id => void openEvidence(id)} evidenceLoading={evidenceLoading} />}
     </ErpSheet>
-    {data && operation && <CustomerAccountOperationFlow key={`${operation.kind}:${operation.allocationId || ''}`} accountId={accountId} account={data} kind={operation.kind} allocationId={operation.allocationId} initialReceiptId={operation.initialReceiptId}
+    {data && operation && <CustomerAccountOperationFlow key={`${operation.kind}:${operation.allocationId || ''}`} accountId={accountId} account={data} kind={operation.kind} allocationId={operation.allocationId} initialReceiptId={operation.initialReceiptId} invoiceRelease={operation.invoiceRelease}
       onClose={() => setOperation(undefined)} onSaved={async ids => {
         setSuccess(`${accountOperationLabels[operation.kind]} با موفقیت ثبت شد.`);
         const refreshed = await load(true);
+        bumpStatement(v=>v+1);
         if (!ids || !refreshed) return;
         if (!refreshed.capabilities.canManageTreasury || !ids.every(id => refreshed.receipts.some(row => row.id === id))) {
           setError('دریافت ثبت شد. برای تخصیص، دسترسی و فهرست دریافت‌ها را بررسی کنید.');
           return;
         }
-        setAllocationSource(current => ({ keys: ids.map(id => 'receipt:' + id), exclusive: true, revision: (current?.revision || 0) + 1 }));
+        setAllocationSource(current => ({ targets:operation.targets, keys: ids.map(id => 'receipt:' + id), exclusive: true, revision: (current?.revision || 0) + 1 }));
         setTab('allocation');
       }} />}
     <ErpSheet appearance="form" open={Boolean(evidence)} onClose={() => { evidenceRequest.current++; setEvidenceLoading(false); setEvidence(undefined); }} title="سند و مستندات" presentation="modal" size="wide">
@@ -340,7 +349,7 @@ export default function CustomerAccountDetailPage() {
   </ErpPage>;
 }
 
-type StatementRange = { from?: string; through?: string; asOf: string };
+type StatementRange = { kind?: string; search?: string; from?: string; through?: string; asOf: string };
 type Statement = {
   snapshot?: { at:string; ledgerClosing:string|null; measures:CustomerAccount["measures"] };
   opening: string; closing: string; debit: string; credit: string;

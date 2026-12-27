@@ -16,13 +16,23 @@ The installed root controller owns the nonblocking deployment lock during each c
 
 The direct to base change requires protected Maintenance. Before any update use the [protected operator procedure](protected-maintenance-next-update.md), including both storage checks, immutable release and rollback artifacts, leases, fresh encrypted checkpoint, independent readback and retained recovery points. Preserve all holds. The existing native adoption and prepare-api paths require prior pair-specific evidence. They cannot consume this diagnostic. There is currently no authorized same-host bootstrap in this tool. Historical decisions for different releases are invalid.
 
+## Direct anonymous WebSocket baseline
+
+From a trusted workstation running Node 22, run the following against the approved direct Blue build only.
+
+```powershell
+node deploy/scripts/erp-direct-transport.mjs $armSha256 $blueId
+```
+
+This probes the production login page and two separate WebSocket transports without cookies. It checks the public build and armed observer before and after the probes, the Engine.IO handshake, distinct connection IDs, explicit rejection of anonymous Socket.IO namespace admission and normal closure. Do not retain identifiers from the transport. This does not prove which internal backend answered, a signed-in reconnect, notification recovery or a switch.
+
 ## First paired API observation after independent admission
 
 Use only a released and armed edge in normal service, outside Maintenance. Observe the first standalone to paired API transition with unchanged worker, database and schema. Use the same command with the actual base worker pin for all three samples. Save each successful JSON output privately on the operator workstation under a fresh filename. Use UTF-8. Never store session responses or the raw controller pin. Keep the same authorized ERP tab open for the entire sequence. Use only a reviewed local copy of [the browser snippet](../../deploy/scripts/erp-passive-inbox.js) in that tab's developer console at https://sabalanerp.com. Do not paste credentials, disable browser security controls or export a HAR.
 
 1. Save the armed edge sample as blue.json before preparing a carrier. Set blueId to its build field. Load the snippet once and call `await observeErpReturn('blue', blueId)`.
 2. After an independently authorized promotion and re-arm, save green.json. Set greenId to its build field and call `await observeErpReturn('green', greenId)`. Only the diagnostic socket closes. The application session remains intact.
-3. When a normal notification has arrived, call `await observeErpReturn('reconnect', greenId)`. A missing sample is inconclusive. Never create a transaction to generate traffic. The same notification must be visible during the gap and after socket namespace admission. The observer retains only IDs and times in memory, reads up to 100 authorized entries and never marks them read.
+3. When a normal notification has arrived, call `await observeErpReturn('reconnect', greenId)`. A missing sample is inconclusive. Never create a transaction to generate traffic. Every eligible notification visible in the bounded gap sample must remain visible after socket namespace admission and again after return. A full page whose oldest timestamp is newer than the cutoff cannot establish coverage and is rejected. The observer retains only IDs and times in memory, reads up to 100 authorized entries and never marks them read.
 4. Only if the protected operator independently returns traffic to Blue, take back.json after re-arm. Retain the current database, files, effect history and supported builds. Never restore an old snapshot to undo an online switch. Call `await observeErpReturn('return', blueId)` and save only the returned summary as inbox.json. Close the tab on abandonment.
 5. From the operator repository root, with the exact base and candidate commits available locally, run the following within the same observation window.
 
@@ -32,7 +42,7 @@ node deploy/scripts/erp-passive-return.mjs $worker $candidate blue.json green.js
 
 The comparator requires a sequence within one hour, matching linked publications, image and commit bindings, retained API, stable worker claim, database identity and SMS holds at sample times. The observation window is unrelated to the operator's rollback deadline. A missed window, missing entry, logout, access change, different topology or failed read is inconclusive.
 
-These unsigned observations cover one authorized inbox record and separate socket admissions. They cannot establish that Green authored the record, that the UI rendered it, uninterrupted fencing between samples, preservation of every write, provider-side uniqueness or compatibility of future migrations. In particular a held or ambiguous delivery must never be resent to gather evidence. Keep online migration and switching blocked under the [online contract](online-deployment.md) until their independent prerequisites are met.
+These unsigned observations cover the eligible entries in one bounded authorized inbox sample and four distinct socket admissions with confirmed clean closes. Do not combine old single-entry observations with the updated reader. They cannot establish that Green authored the record, that the UI rendered it, uninterrupted fencing between samples, preservation of every write, provider-side uniqueness or compatibility of future migrations. In particular a held or ambiguous delivery must never be resent to gather evidence. Keep online migration and switching blocked under the [online contract](online-deployment.md) until their independent prerequisites are met.
 
 ## One acknowledged cancellation across a code return
 

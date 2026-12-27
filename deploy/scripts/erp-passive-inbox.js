@@ -3,6 +3,18 @@
 const observeErpReturn = (() => {
   const valid = value => { if (!value) throw Error('ERP_INBOX_OBSERVATION_INCONCLUSIVE'); };
   const buildId = id => typeof id === 'string' && /^erp_[a-z0-9_-]{8,90}$/.test(id);
+  const engines = new Set(), namespaces = new Set();
+  let confirmedCloses = 0;
+  function remember(set, id) {
+    valid(typeof id === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(id) && !set.has(id));
+    set.add(id);
+  }
+  function reset() {
+    engines.clear();
+    namespaces.clear();
+    confirmedCloses = 0;
+    started = greenAt = reconnectedAt = scope = blue = green = cutoff = baseline = sample = undefined;
+  }
   let started, greenAt, reconnectedAt, scope, blue, green, cutoff, baseline, sample, busy = false;
   const read = async (build, path) => {
     const response = await fetch('/api/' + path, {
@@ -32,7 +44,10 @@ const observeErpReturn = (() => {
       valid(typeof id === 'string' && id.length && !rows.has(id) && Number.isFinite(time));
       rows.set(id,time);
     }
-    return {rows,server};
+    const {hasMore,nextCursor} = body.pagination;
+    valid(hasMore === false && nextCursor === null || hasMore === true && body.data.length === 100
+      && nextCursor === body.data.at(-1).id);
+    return {rows,server,hasMore};
   };
   async function connectedRead(build) {
     const user = await session(build);
@@ -54,12 +69,14 @@ const observeErpReturn = (() => {
             if (data === '2') return client.send('3');
             if (joined && data.startsWith('42')) return;
             if (!opened) {
-              valid(data.startsWith('0{') && JSON.parse(data.slice(1)).sid);
+              valid(data.startsWith('0{'));
+              remember(engines,JSON.parse(data.slice(1)).sid);
               opened = true;
               client.send('40' + JSON.stringify({expectedUserId:user}));
               return;
             }
-            valid(!joined && data.startsWith('40{') && JSON.parse(data.slice(2)).sid);
+            valid(!joined && data.startsWith('40{'));
+            remember(namespaces,JSON.parse(data.slice(2)).sid);
             joined = true;
             clearTimeout(timer);
             resolve();
@@ -72,7 +89,18 @@ const observeErpReturn = (() => {
       return result;
     } finally {
       client.onclose = client.onerror = client.onmessage = null;
-      client.close(1000);
+      if (!failed && joined && client.readyState === WebSocket.OPEN) {
+        await new Promise((resolve,reject) => {
+          const timer = setTimeout(()=>reject(Error('ERP_CLOSE_TIMEOUT')),5000);
+          client.onclose = event => {
+            clearTimeout(timer);
+            if (!event.wasClean || event.code !== 1000) return reject(Error('ERP_CLOSE_FAILED'));
+            confirmedCloses++;
+            resolve();
+          };
+          client.close(1000);
+        });
+      } else client.close(1000);
     }
   }
   return async (phase, build) => {
@@ -92,23 +120,25 @@ const observeErpReturn = (() => {
         green = build;
       } else if (phase === 'reconnect' && green === build && !sample) {
         const gap = await inbox(build);
-        const fresh = [...gap.rows].find(([id,time]) =>
+        valid(!gap.hasMore || Math.min(...gap.rows.values()) <= cutoff);
+        const fresh = [...gap.rows].filter(([id,time]) =>
           !baseline.has(id) && time > cutoff && time < gap.server);
-        if (!fresh) return {phase,build,observed:false,reason:'no-new-visible-notification'};
+        if (!fresh.length) return {phase,build,observed:false,reason:'no-new-visible-notification'};
         const after = await connectedRead(build);
-        valid(after.rows.get(fresh[0]) === fresh[1]);
+        valid(fresh.every(([id,time])=>after.rows.get(id) === time));
         reconnectedAt = after.server;
         sample = fresh;
       } else if (phase === 'return' && build === blue && sample) {
         const after = await connectedRead(build);
-        valid(after.rows.get(sample[0]) === sample[1]);
-        const result = {phase,blue,green,started,greenAt,reconnectedAt,finished:after.server,sameSession:true,sameNotification:true,productionAdmission:false};
-        started = greenAt = reconnectedAt = scope = blue = green = cutoff = baseline = sample = undefined;
+        valid(sample.every(([id,time])=>after.rows.get(id) === time));
+        valid(confirmedCloses === 4 && engines.size === 4 && namespaces.size === 4);
+        const result = {phase,confirmedCloses,distinctConnections:engines.size,gapRows:sample.length,blue,green,started,greenAt,reconnectedAt,finished:after.server,sameSession:true,sameNotification:true,productionAdmission:false};
+        reset();
         return result;
       } else valid(false);
       return {phase,build,observed:true,productionAdmission:false};
     } catch {
-      started = greenAt = reconnectedAt = scope = blue = green = cutoff = baseline = sample = undefined;
+      reset();
       throw Error('ERP_INBOX_OBSERVATION_INCONCLUSIVE');
     } finally { busy = false; }
   };

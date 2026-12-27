@@ -61,6 +61,9 @@ function correlate(worker,candidate,blue,green,back,inbox) {
   assert.equal(inbox.productionAdmission,false);
   assert.equal(inbox.blue,blue.build);
   assert.equal(inbox.green,green.build);
+  assert.equal(inbox.confirmedCloses,4);
+  assert.equal(inbox.distinctConnections,4);
+  assert.ok(Number.isSafeInteger(inbox.gapRows)&&inbox.gapRows>=1&&inbox.gapRows<=100);
   assert.equal(inbox.sameSession,true);
   assert.equal(inbox.sameNotification,true);
   assert.ok([inbox.started,inbox.greenAt,inbox.reconnectedAt,inbox.finished].every(Number.isSafeInteger));
@@ -70,7 +73,7 @@ function correlate(worker,candidate,blue,green,back,inbox) {
     && inbox.finished - blue.observedAt * 1000 <= 3600000);
   return {format:'sabalan-passive-return/v1',productionAdmission:false,
     worker,candidate,routeReturned:true,workerClaimUnchangedAtSamples:true,
-    sameAuthorizedNotification:true,heldSms:blue.heldSms,
+    matchedGapRows:inbox.gapRows,distinctConnections:4,sameAuthorizedNotification:true,heldSms:blue.heldSms,
     providerDeliveryUniqueness:'unproven',allWritesPreserved:'unproven'};
 }
 

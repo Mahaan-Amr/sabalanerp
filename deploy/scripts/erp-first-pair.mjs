@@ -88,7 +88,7 @@ function matrix(blue,green,binding) {
   return snapshots;
 }
 
-export function privateHistory(input,source) {
+export function journalSources(source) {
   if(source!==undefined) assert.equal(source,'d641446529dbdae284727b0f813492dc1ef17e1b');
   // Ship just the routing modules over the authenticated SSH connection.
   // Never load operator code from an artifact or a caller-selected host path.
@@ -99,6 +99,11 @@ export function privateHistory(input,source) {
     source && name!=='erp-first-journal'
       ? execFileSync('git',['--no-replace-objects','show',source+':deploy/scripts/'+name+'.mjs'],{cwd:root}).toString('base64')
       : fs.readFileSync(path.join(here,name+'.mjs'),'base64')]);
+  return files;
+}
+
+export function privateHistory(input,source) {
+  const files=journalSources(source);
   const launcher=`import fs from 'node:fs';
 import {pathToFileURL} from 'node:url';
 process.umask(0o077);

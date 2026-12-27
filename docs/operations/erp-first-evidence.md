@@ -30,3 +30,5 @@ A passive same-host collector cannot witness a future committed Green request or
 An alternative would need a previously qualified protected owner with independently enforceable isolation for durable effects, an authenticated controlled actor, independently reconciled delivery and protected ingress with the same retained routing and interruption semantics. These capabilities are absent on the current direct fleet. Creating an isolated data plane to supply them would violate the no-separate-environment constraint. Reusing an earlier qualification for another pair or accepting the collection as a decision would lower the protection level. Keep both prohibited.
 
 After any admitted change, reverse routing only. Keep the current database, business files and delivery history. Never restore the pre-switch checkpoint over writes accepted after opening.
+
+The [confined collection mode](erp-first-confined.md) additionally checks the compiled worker against synthetic file records under a kernel-enforced socket ban. It cannot issue either native decision.

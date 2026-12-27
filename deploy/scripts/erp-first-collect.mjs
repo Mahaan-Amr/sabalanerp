@@ -10,11 +10,12 @@ import {erpApiSlot} from './browser-release-routing.mjs';
 import {erpFrontendSlotId} from './erp-frontend-slots.mjs';
 import {armed,privateHistory} from './erp-first-pair.mjs';
 import {verifyPrivateRun} from './erp-first-evidence.mjs';
+import {confinedJournal} from './erp-first-isolation.mjs';
 import frontend from './erp-frontend-observation.cjs';
 
 const here=path.dirname(fileURLToPath(import.meta.url));
 const options={cwd:here,encoding:'utf8',stdio:'pipe',timeout:240000,maxBuffer:2**22};
-async function unpack(python,dir,pin,commit,service) {
+async function unpack(python,dir,pin,commit,service,confined) {
   const manifest=manifestFrom(fs.readFileSync(path.join(dir,'release.json')),pin);
   assert.equal(manifest.commit,commit);
   assert.equal(manifest.tree,execFileSync('git',['--no-replace-objects','rev-parse',commit+'^{tree}'],options).trim());
@@ -33,14 +34,18 @@ async function unpack(python,dir,pin,commit,service) {
     const build={id:row.id,application:'erp',image:graph.index,slotId,assets:row.assets,
       manifestSha256:row.manifestSha256,actionIds:[]};
     const image=manifest.images.backend.archiveGraph.index;
-    return {build,sourceHash:manifest.sourceHash,
+    const modules=confined?JSON.parse(execFileSync(python,['-IB',path.join(here,'erp_first_modules.py'),
+      path.join(dir,'backend.tar')],{...options,input:JSON.stringify({graph:manifest.images.backend.archiveGraph,
+      commit,source:manifest.sourceHash})})):undefined;
+    return {build,modules,sourceHash:manifest.sourceHash,
       summary:{id:row.id,assets:row.assets.length,sha256:row.manifestSha256},
       binding:{image,slotId:service?erpApiSlot(row.id):'backend_single',manifestSha256:sha(image+':'+commit)}};
   } finally { fs.rmSync(temp,{recursive:true}); }
 }
 
 async function collect() {
-  const [dir,python,...pins]=process.argv.slice(2);
+  const confined=process.argv[2]==='--confined';
+  const [dir,python,...pins]=process.argv.slice(confined?3:2);
   assert.ok(path.isAbsolute(dir)&&path.isAbsolute(python)&&pins.length===9);
   for(const pin of pins) assert.match(pin,/^[a-f0-9]{64}$/);
   const [arm,worker,holds,basePin,pin,nonce,logHash,tools,launch]=pins;
@@ -48,8 +53,8 @@ async function collect() {
   assert.equal(source.productionAdmission,false);
   assert.equal(source.onlineDdl,false);
   assert.equal(source.serving,source.base);
-  const blue=await unpack(python,path.join(dir,'images'),basePin,source.base);
-  const green=await unpack(python,path.join(dir,'green-images'),pin,source.green,'frontend-green');
+  const blue=await unpack(python,path.join(dir,'images'),basePin,source.base,null,confined);
+  const green=await unpack(python,path.join(dir,'green-images'),pin,source.green,'frontend-green',confined);
   const live=armed(source.base,arm);
   assert.equal(live.fleet.backend.image,blue.binding.image);
   assert.equal(live.fleet.frontend.image,blue.build.image);
@@ -60,12 +65,14 @@ async function collect() {
   const observation=verifyPrivateRun(rows,{worker,nonce,pin,old:blue.summary,fresh:green.summary,
     green:source.green,sourceHash:green.sourceHash,frontend:green.build.image,backend:green.binding.image,
     blue:['backend','frontend','nginx'].map(k=>[live.fleet[k].container,live.fleet[k].image])});
-  const journal=privateHistory({blue:blue.build,green:green.build,binding:blue.binding,
-    candidate:green.binding},source.base);
+  const pair={blue:blue.build,green:green.build,binding:blue.binding,
+    candidate:green.binding};
+  const journal=privateHistory(pair,source.base);
+  const isolated=confined?confinedJournal(pair,blue.modules,green.modules,source.base):undefined;
   assert.ok(journal.pairedApi&&journal.staleReturnRejected);
   assert.deepEqual(armed(source.base,arm),live);
   return {format:'sabalan-erp-private-first-collection/v1',productionAdmission:false,onlineDdl:false,
-    source,basePin,pin,nonce,logHash,tools,launch,observation,journal,
+    source,basePin,pin,nonce,logHash,tools,launch,observation,journal,isolated,
     missing:['bootstrap-and-promotion-authority','independent-checkpoint-for-transition',
       'real-edge-tls-and-lost-ack','committed-write-and-file-readback','single-provider-receipt',
       'authenticated-socket-recovery','live-return-and-rearm']};

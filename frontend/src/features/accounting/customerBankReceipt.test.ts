@@ -1,8 +1,22 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { openingLinesPayload, newOpeningLine, treasuryTomanPayload, newReceiptPart, receiptPartsPayload, bankReceiptOptions, bankReceiptPayload } from './customerFinanceDraft';
+import { receiptAccountOptions, openingLinesPayload, newOpeningLine, treasuryTomanPayload, newReceiptPart, receiptPartsPayload, bankReceiptOptions, bankReceiptPayload } from './customerFinanceDraft';
 import { editableTomans, type CustomerAccount } from './customerAccountModel';
 import type { CustomerFinanceContext } from './CustomerReceiptPartsFields';
+
+test('each mixed receipt method selects only its own active rial accounts on the operation date', () => {
+  const bank = { id: 'bank', titlePersian: 'Bank', currency: 'IRR', kind: 'BANK', activeFrom: '2026-01-01', activeTo: null };
+  const rows = [bank, { ...bank, id: 'till', kind: 'CASH' }, { ...bank, id: 'future', activeFrom: '2026-02-01' },
+    { ...bank, id: 'other', kind: 'OTHER' }, { ...bank, id: 'foreign', kind: 'CASH', currency: 'USD' },
+    { ...bank, id: 'closed', kind: 'CASH', activeTo: '2026-01-01' }];
+  const ids = (kind: 'CASH' | 'CARD' | 'BANK' | 'CHECK', date = '2026-01-15') =>
+    receiptAccountOptions(rows, kind, date).map(row => row.id);
+  assert.deepEqual(ids('BANK'), ['bank']);
+  assert.deepEqual(ids('CARD'), ['bank']);
+  assert.deepEqual(ids('CASH'), ['till']);
+  assert.deepEqual(ids('CASH', '2026-01-01'), ['till', 'closed']);
+  assert.deepEqual(ids('CHECK'), ['bank', 'till', 'other']);
+});
 
 test('bank receipt records exact rials with the configured active bank accounts only', () => {
   const starts = '2026-01-01';

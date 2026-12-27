@@ -236,7 +236,7 @@ for (const configured of [false,true]) test('exit consumes only exact reservatio
     await recordCustomerWorkspaceTreasury(db,otherParty,{...follow,kind:'RECEIPT',amountRials:152n,idempotencyKey:randomUUID(),
       parts:[{key:'old',kind:'CHECK',amountRials:76n,financialAccountId:f.financial.id,ledgerAccountId:f.checks.id,
         check:{serialNumber:'original-76',bankName:'بانک',dueAt:new Date('2026-12-30')}},
-        {key:'new',kind:'CASH',amountRials:76n,financialAccountId:f.financial.id,ledgerAccountId:f.bank.id}]});
+        {key:'new',kind:'CASH',amountRials:76n,financialAccountId:f.cashbox.id,ledgerAccountId:f.cashLedger.id}]});
     const components=(await otherRead()).receipts;
     const instrument=components.find(row=>row.componentKind==='CHECK')!;
     const substitute=components.find(row=>row.componentKind==='CASH')!;
@@ -313,7 +313,7 @@ for (const configured of [false,true]) test('exit consumes only exact reservatio
     await onAccount({ ...at, kind: 'RECEIPT', amountRials: 732n, idempotencyKey: randomUUID(), parts: [
       { key: 'partner-check', kind: 'CHECK', amountRials: 366n, financialAccountId: f.financial.id, ledgerAccountId: f.checks.id,
         check: { serialNumber: 'partner-366', bankName: 'بانک', dueAt: new Date('2026-12-30') } },
-      { key: 'partner-cash', kind: 'CASH', amountRials: 366n, financialAccountId: f.financial.id, ledgerAccountId: f.bank.id },
+      { key: 'partner-cash', kind: 'CASH', amountRials: 366n, financialAccountId: f.cashbox.id, ledgerAccountId: f.cashLedger.id },
     ] });
     const paid = await partnerRead(seeded.actorId);
     const cheque = paid.receipts.find(row => row.componentKind === 'CHECK')!;

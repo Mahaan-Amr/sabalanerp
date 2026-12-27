@@ -1,6 +1,6 @@
 "use client";
 import { accountMoney, normalizeAccountAmount } from "@/features/accounting/customerAccountModel";
-import { previewRials, treasuryTomanPayload } from "@/features/accounting/customerFinanceDraft";
+import { receiptAccountOptions, previewRials, treasuryTomanPayload } from "@/features/accounting/customerFinanceDraft";
 import { ErpPersianDateField } from "@/components/erp";
 
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -215,6 +215,8 @@ export default function TreasuryControlPage() {
   const checks: TreasuryCheckRow[] = data?.checks ?? [];
   const commandsDisabled = actionPending || summary.pending || Boolean(summary.error);
   const ledgerReady = data?.ledger?.configured && !ledger.pending && !ledger.error;
+  const cashReceipt = receipt.sourceType === "CASH_RECEIPT";
+  const receiptAccounts = receiptAccountOptions(data?.ledger?.financialAccounts ?? [], cashReceipt ? "CASH" : "BANK", receipt.occurredAt);
   const ledgerActionsDisabled = commandsDisabled || !ledgerReady;
   const bankActionsDisabled = commandsDisabled || bank.pending || Boolean(bank.error);
   const bankPagination = bank.data ?? bank.cachedData;
@@ -336,7 +338,23 @@ export default function TreasuryControlPage() {
                       }
                     />
                   </ErpField>
-                  <ErpField label="حساب مالی" required>
+                  <ErpField label="نوع شاهد">
+                    <ErpSearchableSelect
+                      value={receipt.sourceType}
+                      onChange={(event) =>
+                        setReceipt({
+                          ...receipt,
+                          sourceType: event.target.value,
+                          financialAccountId: "",
+                          bankAccountLedgerId: "",
+                        })
+                      }
+                    >
+                      <option value="BANK_RECEIPT">واریز بانکی</option>
+                      <option value="CASH_RECEIPT">دریافت نقدی</option>
+                    </ErpSearchableSelect>
+                  </ErpField>
+                  <ErpField label={cashReceipt ? "صندوق" : "حساب بانکی"} required>
                     <ErpSearchableSelect
                       value={receipt.financialAccountId}
                       onChange={(event) =>
@@ -347,7 +365,7 @@ export default function TreasuryControlPage() {
                       }
                     >
                       <option value="">انتخاب حساب مالی</option>
-                      {data.ledger?.financialAccounts?.map((item: any) => (
+                      {receiptAccounts.map((item) => (
                         <option key={item.id} value={item.id}>
                           {item.titlePersian}
                         </option>
@@ -417,7 +435,7 @@ export default function TreasuryControlPage() {
                         ))}
                     </ErpSearchableSelect>
                   </ErpField>
-                  <ErpField label="حساب بانک در دفترکل" required>
+                  <ErpField label={cashReceipt ? "حساب صندوق در دفترکل" : "حساب بانک در دفترکل"} required>
                     <ErpSearchableSelect
                       value={receipt.bankAccountLedgerId}
                       onChange={(event) =>
@@ -496,25 +514,11 @@ export default function TreasuryControlPage() {
                       }
                     />
                   </ErpField>
-                  <ErpField label="نوع شاهد">
-                    <ErpSearchableSelect
-                      value={receipt.sourceType}
-                      onChange={(event) =>
-                        setReceipt({
-                          ...receipt,
-                          sourceType: event.target.value,
-                        })
-                      }
-                    >
-                      <option value="BANK_RECEIPT">واریز بانکی</option>
-                      <option value="CASH_RECEIPT">دریافت نقدی</option>
-                    </ErpSearchableSelect>
-                  </ErpField>
                 </div>
                 <div className="mt-3 flex justify-end">
                   <ErpButton
                     label="ثبت دریافت قطعی"
-                    disabled={ledgerActionsDisabled || ([
+                    disabled={ledgerActionsDisabled || !receiptAccounts.some(row => row.id === receipt.financialAccountId) || ([
                       "profileId",
                       "bookId",
                       "fiscalYearId",

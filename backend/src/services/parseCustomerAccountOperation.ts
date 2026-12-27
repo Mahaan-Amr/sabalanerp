@@ -30,13 +30,14 @@ export const validDate = (value: unknown, label: string) => {
 };
 
 export const parseCustomerAccountOperation = (body: any, actor: CustomerAccountOperation['actor']): CustomerAccountOperation => ({
+  transferVoucherId: typeof body.transferVoucherId === 'string' ? body.transferVoucherId.trim() : undefined,
   destinationId: typeof body.destinationId === 'string' ? body.destinationId.trim() : undefined,
   customerRequest: typeof body.customerRequest === 'string' ? body.customerRequest.trim() : undefined,
   managerApproved: body.managerApproved === true,
   kind: body.kind, refundId: typeof body.refundId === 'string' ? body.refundId : undefined, amountRials: signedRials(body.amountRials), expectedBalanceRials: body.expectedBalanceRials == null ? undefined : signedRials(body.expectedBalanceRials),
   periodId: String(body.periodId || ''), postingRuleId: String(body.postingRuleId || ''), counterAccountId: body.counterAccountId,
   financialAccountId: body.financialAccountId, bankLedgerId: body.bankLedgerId, receiptId: body.receiptId, creditItemId: body.creditItemId,
-  occurredAt: validDate(body.occurredAt, 'تاریخ عملیات'), reason: String(body.reason || ''), reference: body.kind === 'TRANSFER' && typeof body.reference !== 'string' ? '' : String(body.reference || ''),
+  occurredAt: validDate(body.occurredAt, 'تاریخ عملیات'), reason: String(body.reason || ''), reference: ['TRANSFER', 'REVERSE_TRANSFER'].includes(body.kind) && typeof body.reference !== 'string' ? '' : String(body.reference || ''),
   confirmed: body.confirmed === true, idempotencyKey: String(body.idempotencyKey || ''), actor,
   openingReview: body.openingReview == null ? undefined : {
     expectedSnapshotHash: String(body.openingReview.expectedSnapshotHash || ''), identityConfirmed: body.openingReview.identityConfirmed === true,

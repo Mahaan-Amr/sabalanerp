@@ -18,7 +18,8 @@ export function statementPeriodEnd({asOf,through}:{asOf:Date;through?:Date}) {
 }
 
 export function customerStatement(name: string, movements: Movement[], range: { from?: Date; asOf: Date; kind?:string; search?:string },
-  snapshot?: { at:string; measures:ReturnType<typeof import('./customerMeasures').customerMeasures>; ledgerClosing:string|null }) {
+  snapshot?: { commercial?: NonNullable<Awaited<ReturnType<typeof import('./customerReconciliation').readCustomerReconciliation>>>['commercial'];
+    at:string; measures:ReturnType<typeof import('./customerMeasures').customerMeasures>; ledgerClosing:string|null }) {
   const from = range.from?.toISOString();
   const asOf = range.asOf.toISOString();
   if (from && from > asOf) throw new AccountingCustomerTreasuryError('INVALID_STATEMENT_RANGE', 'بازه صورتحساب معتبر نیست.', 400);
@@ -58,10 +59,15 @@ const magnitude = (value:string) => money(value.replace(/^-/, ''));
 const columns = ['تاریخ', 'شرح', 'پروژه', 'قرارداد', 'رسید', 'چک', 'سند', 'بدهکار', 'بستانکار', 'مانده', 'وضعیت', 'فاکتور خروج', 'تسویه‌نشده'];
 const values = (row: Report['rows'][number]) => [date(row.at), row.label, row.project, row.contract, row.receipt,
   row.cheque, row.voucher, money(row.debit), money(row.credit), magnitude(row.balance), side(row.balance), row.dispatchNumber ?? '', row.unpaidRials == null ? '' : money(row.unpaidRials)];
+function commercialWarning(report: Report): Record<string, string> {
+  const count = report.snapshot?.commercial?.filter(row => row.flags.length || row.status !== 'EXACT').length;
+  return count ? { 'سوابق تجاری': count.toLocaleString('fa-IR') + ' سابقه تجاری نیازمند بررسی' } : {};
+}
 const summary = (report: Report) => ({
   مشتری: report.name, از: report.from ? date(report.from) : 'ابتدای حساب', تا: date(report.asOf), واحد: 'تومان', فیلتر: report.filter, جستجو:report.search,
   'مانده اول دوره': magnitude(report.opening), 'وضعیت اول دوره': side(report.opening), 'جمع بدهکار': money(report.debit), 'جمع بستانکار': money(report.credit),
   'مانده پایان دوره': magnitude(report.closing), وضعیت: side(report.closing),
+  ...commercialWarning(report),
   ...(report.snapshot ? { 'مانده دفتر پایان دوره':report.snapshot.ledgerClosing === null ? 'نامشخص' : magnitude(report.snapshot.ledgerClosing),
     'وضعیت دفتر':report.snapshot.ledgerClosing === null ? 'نامشخص' : side(report.snapshot.ledgerClosing),
     'تطبیق دفتر': report.snapshot.ledgerClosing===report.closing ? 'منطبق' : 'نیازمند بررسی' } : {}),

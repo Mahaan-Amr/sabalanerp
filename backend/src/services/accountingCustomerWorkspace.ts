@@ -9,7 +9,7 @@ import { partnerOwner } from './accountingPartnerWorkspace';
 import { customerName, resolveCustomerWorkspace } from './accountingCustomerIdentity';
 export { resolveCustomerWorkspace } from './accountingCustomerIdentity';
 import { randomUUID } from 'node:crypto';
-import { readCustomerReconciliation } from './customerReconciliation';
+import { customerCommercialSources, readCustomerReconciliation } from './customerReconciliation';
 import { Prisma, type PrismaClient } from '@prisma/client';
 import { AccountingCustomerTreasuryError, type CustomerTreasuryActor } from './accountingCustomerTreasury';
 import { projectCustomerAccountPrisma, projectCustomerAccountsPrisma, customerStatementMovements, recordCustomerReceiptPrisma, allocateCustomerReceiptPrisma, allocateCustomerCreditPrisma, reverseCustomerAllocationPrisma, committedCreditAllocationIds, requireSettlementSource, requireCustomerConsumptionDate } from './accountingCustomerTreasuryPrisma';
@@ -146,12 +146,8 @@ export async function readCustomerWorkspace(database: PrismaClient, input: { id:
       ? await committedCreditAllocationIds(tx, resolved.profile.id, creditAllocations.filter(row => !row.reversedAt).map(row => row.id))
       : new Set<string>();
     const contractIds = contracts.map(row => row.id);
-    const [financialRecords, receivables, payments, chequeReceiptCandidates, salesTerms] = await Promise.all([
-      tx.accountingFinancialRecord.findMany({ where: scope.financial({ OR: [{ customerId: resolved.customerId }, { contractId: { in: contractIds } }], createdAt: { lte: input.asOf } }),
-        select: { id: true, contractId: true, customerId: true, kind: true, status: true, amount: true, currency: true, systemInvoiceNumber: true,
-          systemInvoiceDate: true, sepidarAmount: true, createdAt: true, financiallyApprovedAt: true }, orderBy: { createdAt: 'desc' } }),
-      tx.accountingReceivable.findMany({ where: scope.receivable({ OR: [{ customerId: resolved.customerId }, { contractId: { in: contractIds } }], createdAt: { lte: input.asOf } }),
-        select: { id: true, contractId: true, invoiceRecordId: true, customerId: true, createdAt: true, originalAmount: true, remainingAmount: true, paidAmount: true, currency: true, dueDate: true, status: true }, orderBy: { dueDate: 'asc' } }),
+    const [[financialRecords, receivables], payments, chequeReceiptCandidates, salesTerms] = await Promise.all([
+      customerCommercialSources(scope, resolved.customerId, contractIds, input.asOf),
       tx.accountingPaymentStatus.findMany({ where: scope.payment({ OR: [{ contractId: { in: contractIds } }, { receivable: { customerId: resolved.customerId } }], createdAt: { lte: input.asOf } }),
         select: { id: true, contractId: true, method: true, createdAt: true, amount: true, currency: true, status: true, checkStatus: true, checkNumber: true, checkDueDate: true, occurredAt: true }, orderBy: { createdAt: 'desc' } }),
       resolved.profile ? listCustomerChequeReceiptCandidates(tx, resolved.profile.id, resolved.profile.legalEntityId, input.asOf) : [],
@@ -191,13 +187,14 @@ export async function readCustomerWorkspace(database: PrismaClient, input: { id:
       treasuryChecks: checks.map(({ check, snapshot, history }) => ({ ...check, history, status: snapshot.status, replacedRials: snapshot.replacedRials,
         clearedRials: new Prisma.Decimal(snapshot.clearedRials.toString()),
         unpaidRials: new Prisma.Decimal(snapshot.unpaidRials.toString()), events: snapshot.sequence === null ? [] : [{ sequence: snapshot.sequence }] })),
-      openingReview, openingAttributions, openingChequeHistory: opening?.chequeHistory ?? [], openingSnapshotHash: opening?.snapshotHash, openingSources: opening?.sources ?? [], creditAllocations: creditAllocations.map(row => ({ ...row, reversalAvailable: !projection?.activityItems.some(item=>item.id===row.creditItemId && item.sourceKind==='DISPATCH_CORRECTION') && creditReversals.has(row.id) && !row.lines.some(line => projection?.activityItems.some(item => item.id === line.openItemId && ['TRANSFER_OUT','PROJECT_RETURN_REVERSAL'].includes(item.sourceKind))) })),
+      openingReview, openingAttributions, openingChequeHistory: opening?.chequeHistory ?? [], openingSnapshotHash: opening?.snapshotHash, openingSources: opening?.sources ?? [], creditAllocations: creditAllocations.map(row => ({ ...row, reversalAvailable: !projection?.activityItems.some(item=>item.id===row.creditItemId && item.sourceKind==='DISPATCH_CORRECTION') && creditReversals.has(row.id) && !row.lines.some(line => projection?.activityItems.some(item => item.id === line.openItemId && ['TRANSFER_OUT','TRANSFER_IN_REVERSAL','PROJECT_RETURN_REVERSAL'].includes(item.sourceKind))) })),
       openItems: projection?.openItems ?? [], activityItems: projection?.activityItems ?? [], receipts: projection?.receipts ?? [], receiptHistory: projection?.receiptHistory ?? [], refunds: projection?.refunds ?? [] };
   }, { ordinaryOnly: true });
 }
 
 export type CustomerAccountOperation = {
-  kind: 'OPENING' | 'DEBIT' | 'CREDIT' | 'SET_BALANCE' | 'REFUND' | 'REVERSE_REFUND' | 'TRANSFER';
+  kind: 'OPENING' | 'DEBIT' | 'CREDIT' | 'SET_BALANCE' | 'REFUND' | 'REVERSE_REFUND' | 'TRANSFER' | 'REVERSE_TRANSFER';
+  transferVoucherId?: string;
   destinationId?: string; customerRequest?: string; managerApproved?: boolean;
   refundId?: string; amountRials: bigint;
   periodId: string; postingRuleId: string; counterAccountId?: string; financialAccountId?: string; bankLedgerId?: string;
@@ -489,12 +486,15 @@ const sepidarOpeningExecutorId = 'system:sepidar-opening';
 
 export async function recordCustomerAccountOperation(database: PrismaClient, id: string, input: CustomerAccountOperation,
   nativeExecution?: SepidarNativeOpeningExecution) {
-  if (input.kind === 'TRANSFER' && (input.actor.profile !== 'ACCOUNTING_MANAGER' || input.managerApproved !== true))
+  if (['TRANSFER', 'REVERSE_TRANSFER'].includes(input.kind) && (input.actor.profile !== 'ACCOUNTING_MANAGER' || input.managerApproved !== true))
     return fail('TRANSFER_MANAGER_REQUIRED', 'انتقال اعتبار به تأیید صریح مدیر حسابداری نیاز دارد.', 403);
-  if (!['TRANSFER', 'OPENING', 'DEBIT', 'CREDIT', 'SET_BALANCE', 'REFUND', 'REVERSE_REFUND'].includes(input.kind)) return fail('INVALID_OPERATION', 'نوع عملیات مالی معتبر نیست.', 400);
+  if (!['TRANSFER', 'REVERSE_TRANSFER', 'OPENING', 'DEBIT', 'CREDIT', 'SET_BALANCE', 'REFUND', 'REVERSE_REFUND'].includes(input.kind)) return fail('INVALID_OPERATION', 'نوع عملیات مالی معتبر نیست.', 400);
   if (input.actor.profile === 'VIEWER') return fail('ACCOUNTING_WRITE_FORBIDDEN', 'مجوز ثبت عملیات مالی ندارید.', 403);
   if (!input.confirmed || input.reason.trim().length < 8 || !input.reference.trim() || input.idempotencyKey.length < 8) return fail('ACCOUNTING_EVIDENCE_REQUIRED', 'دلیل، مرجع مستندات و تأیید ثبت قطعی الزامی است.', 400);
   if (!Number.isFinite(input.occurredAt.getTime()) || input.occurredAt > new Date()) return fail('INVALID_OPERATION_DATE', 'تاریخ عملیات باید معتبر و تا امروز باشد.', 400);
+  const reversing = input.kind === 'REVERSE_TRANSFER';
+  if (reversing && (!input.transferVoucherId || input.amountRials <= 0n || input.destinationId || input.receiptId || input.creditItemId || input.openingReview))
+    return fail('TRANSFER_REVERSAL_INVALID', 'برای برگشت فقط سند انتقال اصلی و کل مبلغ آن را انتخاب کنید.', 400);
   const transfer = input.kind === 'TRANSFER';
   if (transfer && (!input.customerRequest?.trim() || !input.destinationId?.trim() || input.openingReview))
     return fail('TRANSFER_REQUEST_REQUIRED', 'درخواست مستند مشتری و حساب مقصد الزامی است.', 400);
@@ -517,7 +517,12 @@ export async function recordCustomerAccountOperation(database: PrismaClient, id:
   }
   const record = () => database.$transaction(async tx => {
     const resolved = await resolveCustomerWorkspace(tx, id,{ actorId:input.actor.id,write:true });
-    const destination = transfer ? await resolveCustomerWorkspace(tx, input.destinationId!) : null;
+    const incoming = reversing ? await tx.accountingCustomerOpenItem.findFirst({ where: {
+      ledgerVoucherId: input.transferVoucherId, sourceKind: 'TRANSFER_IN', kind: 'CREDIT',
+    } }) : null;
+    if (reversing && !incoming) return fail('TRANSFER_REVERSAL_INVALID', 'انتقال اصلی یافت نشد.');
+    const destinationId = incoming?.profileId ?? input.destinationId;
+    const destination = transfer || reversing ? await resolveCustomerWorkspace(tx, destinationId!) : null;
     if (destination && (destination.customerId === resolved.customerId || destination.book?.id !== resolved.book?.id
       || [destination, resolved].some(row => !row.customer?.isActive || row.customer.cardDeletedAt)))
       return fail('TRANSFER_CUSTOMER_INVALID', 'دو مشتری فعال و متفاوت در یک دفتر انتخاب کنید.');
@@ -631,11 +636,16 @@ export async function recordCustomerAccountOperation(database: PrismaClient, id:
       if (prior.sourceType !== 'CUSTOMER_ACCOUNT_OPERATION' || prior.sourceHash !== hash || prior.status !== 'POSTED') return fail('IDEMPOTENCY_KEY_REUSED', 'این درخواست قبلاً با اطلاعات دیگری ثبت شده است.');
       return { profileId: profile.id, voucherId: prior.id };
     }
-    const recipient = destination ? await ensureCustomerWorkspaceProfile(tx, input.destinationId!, executor, input.occurredAt) : null;
+    const recipient = destination ? await ensureCustomerWorkspaceProfile(tx, destinationId!, executor, input.occurredAt) : null;
     if (recipient) {
       if (recipient.accountingPartyId === profile.accountingPartyId || recipient.legalEntityId !== profile.legalEntityId)
         return fail('TRANSFER_CUSTOMER_INVALID', 'هویت حساب مقصد معتبر نیست.');
       for (const profileId of [profile.id, recipient.id].sort()) await requireAllocationReservationWithin(tx, profileId);
+    }
+    if (reversing) {
+      if (!incoming || !recipient || !destination) return fail('TRANSFER_REVERSAL_INVALID', 'انتقال اصلی یافت نشد.');
+      return reverseTransferWithin(tx, input, { profile, recipient, incoming, bookId: resolved.book!.id,
+        fiscalYearId: period.fiscalYearId, payload, hash, from: resolved.displayName, to: destination.displayName });
     }
     const projection = await projectCustomerAccountPrisma(tx, { profileId: profile.id, asOf: new Date(), backingDate: input.occurredAt });
     if (input.kind === 'REVERSE_REFUND') {
@@ -722,25 +732,8 @@ export async function recordCustomerAccountOperation(database: PrismaClient, id:
         profileId: profile.id, kind: 'RECEIVABLE', sourceKind: 'TRANSFER_OUT', description: `به ${destination.displayName} · ${input.reference}` } });
       await tx.accountingCustomerOpenItem.create({ data: { ...shared,
         profileId: recipient.id, kind: 'CREDIT', sourceKind: 'TRANSFER_IN', description: `از ${resolved.displayName} · ${input.reference}` } });
-      const line = { openItemId: outgoing.id, amountRials: value.toString() };
-      const source = input.receiptId ? { receiptId: input.receiptId } : { creditItemId: input.creditItemId! };
-      const command = { kind: 'ALLOCATION', confirmed: true, transferVoucherId: posted.id, transferEvidenceHash: hash,
-        sourceAllocations: [{ ...source, allocations: [line] }] };
-      const sourcePlanHash = hashAccountingEvidence(command);
-      const parentCommandKey = input.idempotencyKey;
-      await tx.accountingCustomerAllocationIntent.create({ data: {
-        profileId: profile.id, accountId: profile.id, ownerId: input.actor.id, idempotencyKey: parentCommandKey,
-        commandHash: sourcePlanHash, command,
-      } });
-      await customerCompoundCommandWithin(tx, { profileId: profile.id, kind: 'ALLOCATION', idempotencyKey: parentCommandKey,
-        actor: input.actor, payload: command }, async () => {
-        const allocation = await tx.accountingSettlementAllocation.create({ data: {
-          treasuryTransactionId: input.receiptId, creditItemId: input.creditItemId, createdAt: posted.postedAt!,
-          parentCommandKey, sourcePlanHash, idempotencyKey: `${parentCommandKey}:${input.receiptId ?? input.creditItemId}`,
-          ledgerVoucherId: posted.id, reason: input.reason.trim(), createdBy: input.actor.id,
-          lines: { create: { ...line, createdAt: posted.postedAt! } } } });
-        return { id: parentCommandKey, allocationIds: [allocation.id] };
-      });
+      await allocateTransferWithin(tx, input, posted, hash, profile.id, outgoing.id, input.idempotencyKey,
+        input.receiptId, input.creditItemId);
       // Surface a deferred lineage rejection before returning success to the caller.
       await tx.$executeRaw`SET CONSTRAINTS ALL IMMEDIATE`;
     } else if (input.kind === 'REFUND') {
@@ -757,7 +750,7 @@ export async function recordCustomerAccountOperation(database: PrismaClient, id:
     }
     return { profileId: profile.id, voucherId: posted.id };
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, timeout: 30_000 });
-  if (!openingReview && !transfer) return record();
+  if (!openingReview && !transfer && !reversing) return record();
   for (let attempt = 0; ; attempt += 1) {
     try { return await record(); }
     catch (error) {
@@ -772,10 +765,98 @@ export function customerAccountOperationEvidence(customerId: string, input: Cust
   return { customerId, kind: input.kind,
     ...(input.kind === 'TRANSFER' ? { destinationId: input.destinationId, customerRequest: input.customerRequest!.trim(),
       approvedBy: input.actor.id, managerApproved: input.managerApproved } : {}),
+    ...(input.kind === 'REVERSE_TRANSFER' ? { transferVoucherId: input.transferVoucherId,
+      approvedBy: input.actor.id, managerApproved: input.managerApproved } : {}),
     ...(input.kind === 'REVERSE_REFUND' ? { refundId: input.refundId } : {}), amountRials: input.amountRials, periodId: input.periodId,
     postingRuleId: input.postingRuleId, counterAccountId: input.counterAccountId ?? null, financialAccountId: input.financialAccountId ?? null,
     bankLedgerId: input.bankLedgerId ?? null, receiptId: input.receiptId ?? null, creditItemId: input.creditItemId ?? null,
     occurredAt: input.occurredAt, reason: input.reason.trim(), reference: input.reference.trim(), expectedBalanceRials: input.expectedBalanceRials ?? null,
     ...(input.openingReview ? { openingReview: input.openingReview } : {}),
     ...(input.openingReview?.sepidarEvidence ? { actorId: input.actor.id, idempotencyKey: input.idempotencyKey } : {}) };
+}
+
+async function allocateTransferWithin(tx: Prisma.TransactionClient, input: CustomerAccountOperation,
+  posted: { id: string; postedAt?: Date | null }, hash: string, profileId: string, openItemId: string,
+  parentCommandKey: string, receiptId?: string, creditItemId?: string) {
+  const value = input.amountRials;
+  const line = { openItemId, amountRials: value.toString() };
+  const source = receiptId ? { receiptId } : { creditItemId: creditItemId! };
+  const command = { kind: 'ALLOCATION', confirmed: true, transferVoucherId: posted.id, transferEvidenceHash: hash,
+    sourceAllocations: [{ ...source, allocations: [line] }] };
+  const sourcePlanHash = hashAccountingEvidence(command);
+  await tx.accountingCustomerAllocationIntent.create({ data: {
+    profileId, accountId: profileId, ownerId: input.actor.id, idempotencyKey: parentCommandKey,
+    commandHash: sourcePlanHash, command,
+  } });
+  await customerCompoundCommandWithin(tx, { profileId, kind: 'ALLOCATION', idempotencyKey: parentCommandKey,
+    actor: input.actor, payload: command }, async () => {
+    const allocation = await tx.accountingSettlementAllocation.create({ data: {
+      treasuryTransactionId: receiptId, creditItemId, createdAt: posted.postedAt!,
+      parentCommandKey, sourcePlanHash, idempotencyKey: `${parentCommandKey}:${receiptId ?? creditItemId}`,
+      // Only the allocation reversal owns the unique voucher link. Mirror offsets use their parent evidence.
+      ledgerVoucherId: input.kind === 'TRANSFER' ? posted.id : null, reason: input.reason.trim(), createdBy: input.actor.id,
+      lines: { create: { ...line, createdAt: posted.postedAt! } } } });
+    return { id: parentCommandKey, allocationIds: [allocation.id] };
+  });
+}
+
+async function reverseTransferWithin(tx: Prisma.TransactionClient, input: CustomerAccountOperation, context: {
+  profile: { id: string; accountingPartyId: string }; recipient: { id: string; accountingPartyId: string };
+  incoming: { id: string }; bookId: string; fiscalYearId: string; from: string; to: string;
+  payload: ReturnType<typeof customerAccountOperationEvidence>; hash: string;
+}) {
+  const { profile, recipient, incoming, bookId, fiscalYearId, payload, hash } = context;
+  const original = await tx.accountingLedgerVoucher.findUnique({ where: { id: input.transferVoucherId! }, include: { lines: true } });
+  const outgoing = await tx.accountingCustomerOpenItem.findFirst({ where: { ledgerVoucherId: input.transferVoucherId,
+    profileId: profile.id, sourceKind: 'TRANSFER_OUT', kind: 'RECEIVABLE' },
+    include: { allocationLines: { include: { allocation: { include: { transaction: true, creditSource: true, lines: true } } } } } });
+  const share = outgoing?.allocationLines.find(line => line.allocation.ledgerVoucherId === original?.id && !line.allocation.reversesId);
+  const allocation = share?.allocation;
+  const value = input.amountRials;
+  const evidence = original?.sourcePayload as { kind?: string; receiptId?: string; creditItemId?: string } | null;
+  if (!original || original.status !== 'POSTED' || original.bookId !== bookId || original.documentDate > input.occurredAt
+    || original.sourceType !== 'CUSTOMER_ACCOUNT_OPERATION' || evidence?.kind !== 'TRANSFER' || original.lines.length !== 2
+    || !original.lines.some(line => line.partyId === profile.accountingPartyId && amount(line.debitRials) === value)
+    || !original.lines.some(line => line.partyId === recipient.accountingPartyId && amount(line.creditRials) === value)
+    || !outgoing || amount(outgoing.originalRials) !== value || !share || amount(share.amountRials) !== value
+    || !allocation || allocation.reversedById || allocation.lines.length !== 1 || allocation.parentCommandKey !== original.idempotencyKey
+    || (allocation.transaction?.profileId ?? allocation.creditSource?.profileId) !== profile.id
+    || (evidence.receiptId ?? null) !== allocation.treasuryTransactionId || (evidence.creditItemId ?? null) !== allocation.creditItemId)
+    return fail('TRANSFER_REVERSAL_INVALID', 'سند انتقال فعال و مبلغ کامل آن را بررسی کنید.');
+  await requireCustomerConsumptionDate(tx, { creditItemId: incoming.id }, input.occurredAt);
+  await requireCustomerConsumptionDate(tx, allocation.treasuryTransactionId ? { receiptId: allocation.treasuryTransactionId }
+    : { creditItemId: allocation.creditItemId! }, input.occurredAt);
+  const [{ at }] = await tx.$queryRaw<{ at: Date }[]>`SELECT clock_timestamp() AS at`;
+  const destination = await projectCustomerAccountPrisma(tx, { profileId: recipient.id, asOf: new Date(Math.max(Date.now(), at.getTime())) });
+  const credit = destination.activityItems.find(row => row.id === incoming.id);
+  if (!credit || credit.originalRials !== value || credit.remainingRials !== value || credit.freeRials !== value || credit.reservedRials !== 0n)
+    return fail('TRANSFER_DESTINATION_USED', 'بخشی از اعتبار انتقالی مصرف یا رزرو شده است. ابتدا مصرف یا رزرو مقصد را تعیین تکلیف کنید.');
+
+  const source = { type: 'CUSTOMER_ACCOUNT_OPERATION', id: input.idempotencyKey, version: 1, payload, hash };
+  const app = createAccountingLedgerApplication(createAccountingLedgerPrismaRepository(tx, true), { now: () => new Date(), nextReference: () => `ACC-${randomUUID()}` });
+  const draft = await app.createManualDraft({ bookId, fiscalYearId, periodId: input.periodId, actor: input.actor,
+    idempotencyKey: input.idempotencyKey, correlationId: input.idempotencyKey, description: input.reason,
+    documentDate: input.occurredAt, occurredAt: input.occurredAt, source,
+    lines: original.lines.map(line => ({ accountId: line.accountId, partyId: line.partyId!, dimensions: [], description: input.reason,
+      debitRials: amount(line.creditRials), creditRials: amount(line.debitRials), originalAmount: value.toString(),
+      originalCurrency: 'IRR', rawAmountBeforeRounding: value.toString(), roundingRuleVersion: IRR_ROUNDING_RULE_V1, evidence: source })) });
+  const posted = await app.postVoucher({ voucherId: draft.id, actor: input.actor, reason: input.reason });
+  const amountRials = value.toString();
+  const reversal = await tx.accountingSettlementAllocation.create({ data: { treasuryTransactionId: allocation.treasuryTransactionId,
+    creditItemId: allocation.creditItemId, reversesId: allocation.id, createdAt: posted.postedAt!, reason: input.reason,
+    idempotencyKey: input.idempotencyKey, ledgerVoucherId: posted.id, createdBy: input.actor.id,
+    lines: { create: { openItemId: outgoing.id, amountRials, createdAt: posted.postedAt! } } } });
+  await tx.accountingSettlementAllocation.update({ where: { id: allocation.id }, data: { reversedById: reversal.id } });
+
+  // Close the original debit and credit against their mirrors. Only the original source becomes free.
+  const shared = { ledgerVoucherId: posted.id, originalRials: amountRials, dueAt: input.occurredAt, postedAt: posted.postedAt!,
+    description: `${context.from} ← ${context.to} · سند ${original.id} · ${input.reference}` };
+  const restored = await tx.accountingCustomerOpenItem.create({ data: { ...shared,
+    profileId: profile.id, kind: 'CREDIT', sourceKind: 'TRANSFER_OUT_REVERSAL' } });
+  const withdrawn = await tx.accountingCustomerOpenItem.create({ data: { ...shared,
+    profileId: recipient.id, kind: 'RECEIVABLE', sourceKind: 'TRANSFER_IN_REVERSAL' } });
+  await allocateTransferWithin(tx, input, posted, hash, profile.id, outgoing.id, randomUUID(), undefined, restored.id);
+  await allocateTransferWithin(tx, input, posted, hash, recipient.id, withdrawn.id, randomUUID(), undefined, incoming.id);
+  await tx.$executeRaw`SET CONSTRAINTS ALL IMMEDIATE`;
+  return { profileId: profile.id, voucherId: posted.id };
 }

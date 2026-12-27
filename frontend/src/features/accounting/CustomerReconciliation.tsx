@@ -1,6 +1,6 @@
 import React from 'react';
-import { ErpInlineState, ErpSection, ErpSummaryGrid } from '@/components/erp';
-import { accountMoney, type CustomerAccount } from './customerAccountModel';
+import { ErpDisclosure, ErpInlineState, ErpSection, ErpSummaryGrid } from '@/components/erp';
+import { accountMoney, type CommercialRow, type CustomerAccount } from './customerAccountModel';
 
 const actions: Record<string, string> = {
   DEBT_TOTAL: 'جمع مانده ریز بدهی‌ها را با کل بدهی باز تطبیق دهید.',
@@ -18,7 +18,54 @@ const actions: Record<string, string> = {
   BANK: 'حساب مالی و مبلغ سند دریافت یا استرداد را بررسی کنید.',
 };
 
+const warnings: Record<string, string> = {
+  HISTORY_UNAVAILABLE: 'این رکورد بعد از تاریخ مبنا تغییر کرده و مبلغ تاریخی نامشخص است.',
+  MISSING_RECEIVABLE: 'دریافتنی ثبت نشده است',
+  MISSING_INVOICE: 'مشخصات فاکتور ناقص است',
+  MISSING_SEPIDAR: 'مبلغ سپیدار ثبت نشده است',
+  NO_POSTING: 'سند قطعی مرتبط پیدا نشد',
+  OVERPAID: 'اضافه‌پرداخت تجاری',
+  SEPIDAR_MISMATCH: 'مغایرت مبلغ سپیدار با فاکتور',
+  INVOICE_MISMATCH: 'مغایرت مبلغ فاکتور و دریافتنی',
+  BALANCE_MISMATCH: 'مغایرت پرداخت و مانده با مبلغ اولیه',
+  SOURCE_MISMATCH: 'مغایرت منشأ فاکتور',
+  AMBIGUOUS: 'چند قلم مرتبط پیدا شد',
+  LEDGER_MISMATCH: 'مغایرت قلم یا مبلغ دفتر',
+};
+const display = (amount: string | null) => amount == null ? 'نامشخص' : accountMoney(amount);
+
+export function CommercialReconciliation({ rows }: { rows?: CommercialRow[] }) {
+  if (!rows?.length) return null;
+  const flagged = rows.filter(row => row.flags.length || row.status !== 'EXACT');
+  const reasons = Array.from(new Set(flagged.flatMap(row => row.flags))).map(flag => warnings[flag] ?? 'نیازمند بررسی');
+  return <div className="space-y-2">
+    {flagged.length > 0 && <ErpInlineState kind="stale"
+      title={flagged.length.toLocaleString('fa-IR') + ' سابقه تجاری نیازمند بررسی است. ' + reasons.join('، ')} />}
+    <ErpDisclosure title="تطبیق سوابق تجاری با دفتر و سپیدار" density="compact">
+      <p className="sds-text-secondary text-sm">مبالغ تجاری و سپیدار برای مقایسه‌اند و در مانده قطعی یا اعتبار قابل تخصیص جمع نمی‌شوند.</p>
+      {rows.map(row => <section key={row.itemId} className="space-y-2 py-3 text-sm">
+        <p className="break-all">{row.invoiceNumber && <>فاکتور <bdi>{row.invoiceNumber}</bdi> · </>}
+          رکورد <bdi>{row.itemId}</bdi>{row.linkedItemId && <> · قلم <bdi>{row.linkedItemId}</bdi></>}
+          {row.voucherId && <> · سند <bdi>{row.voucherId}</bdi></>}</p>
+        <strong>{{ EXACT: 'تطبیق قطعی با دفتر', CONFLICT: 'مغایرت سند', UNPROVEN: 'شواهد ناقص' }[row.status]}</strong>
+        <p>{row.flags.map(flag => warnings[flag]).join('، ')}</p>
+        <ErpSummaryGrid columns={3} items={[
+          { label: 'مبلغ اولیه دریافتنی', value: display(row.originalRials) },
+          { label: 'پرداخت تجاری', value: display(row.paidRials) },
+          { label: 'مانده تجاری', value: display(row.remainingRials) },
+          { label: 'مبلغ فاکتور', value: display(row.invoiceRials) },
+          { label: 'مبلغ سپیدار', value: display(row.sepidarRials) },
+          ...(row.flags.includes('OVERPAID') ? [{ label: 'اضافه‌پرداخت', value: display(row.overpaidRials) }] : []),
+          { label: 'ثبت تأییدشده دفتر', value: display(row.ledgerRials) },
+          { label: 'مانده قطعی قلم', value: display(row.verifiedRemainingRials) },
+        ]} />
+      </section>)}
+    </ErpDisclosure>
+  </div>;
+}
+
 export default function CustomerReconciliation({ report }: { report: NonNullable<CustomerAccount['reconciliation']> }) {
+  const shown = new Set(report.commercial?.flatMap(row => [row.itemId, row.linkedItemId]));
   return <ErpSection title="تطبیق حساب با دفتر کل">
     <div className="space-y-3">
       <ErpSummaryGrid columns={2} items={[
@@ -27,8 +74,9 @@ export default function CustomerReconciliation({ report }: { report: NonNullable
         { label: 'تخصیص فعال', value: accountMoney(report.appliedRials) },
         { label: 'جمع استرداد', value: accountMoney(report.refundedRials) },
       ]} />
+      <CommercialReconciliation rows={report.commercial} />
       {(['CONFLICT', 'UNPROVEN', 'EXACT'] as const).map(status => {
-        const rows = report.recognition?.filter(row => row.status === status);
+        const rows = report.recognition?.filter(row => row.status === status && !shown.has(row.itemId));
         if (!rows?.length) return null;
         return <section key={status} className="space-y-2 text-sm">
           <h3>{{ EXACT: 'تطبیق قطعی', CONFLICT: 'مغایرت سند', UNPROVEN: 'نیازمند بررسی منشأ و مصرف' }[status]}</h3>
@@ -42,7 +90,7 @@ export default function CustomerReconciliation({ report }: { report: NonNullable
         <ErpInlineState kind="stale" title={actions[issue.code] ?? 'اسناد حساب را بررسی کنید.'} />
         {issue.recordId && <p>شناسه رکورد <bdi className="break-all">{issue.recordId}</bdi></p>}
         {issue.code !== 'TARGET' && <p>مبلغ مورد انتظار {accountMoney(issue.expectedRials)}، مبلغ ثبت‌شده {accountMoney(issue.actualRials)}</p>}
-      </div>) : !report.recognition?.some(row => row.status !== 'EXACT') && <p className="sds-text-secondary text-sm">در اقلام بررسی‌شده مغایرتی پیدا نشد.</p>}
+      </div>) : !report.commercial?.some(row => row.flags.length) && !report.recognition?.some(row => row.status !== 'EXACT') && <p className="sds-text-secondary text-sm">در اقلام بررسی‌شده مغایرتی پیدا نشد.</p>}
     </div>
   </ErpSection>;
 }

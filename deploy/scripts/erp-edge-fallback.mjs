@@ -41,6 +41,9 @@ async function prepareFallbackCarriers(repository,envFile,sessionFile) {
   verifyProtectedErpTarget(repository,envFile,protectedQaSelectorEnvironment(process.env));
   const state = await inspectProtectedErpFallback(repository);
   assert.ok(state,'ERP_PREVIEW_FALLBACK_REQUIRED');
+  // Refuse existing work before removing preview carriers or draining services.
+  // Live ingress can still admit work, so drained and verify-detach recheck it.
+  await assertFallbackJournalsIdle(state.root);
   const docker = args => execFileSync('docker',['--host','unix:///var/run/docker.sock',...args],{
     encoding:'utf8',timeout:45000,stdio:['ignore','pipe','pipe'],
     env:{PATH:'/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin',LC_ALL:'C'},
@@ -139,8 +142,12 @@ async function main() {
     assert.doesNotMatch(rendered,edge,'ERP_EDGE_PROTECTED_DIRECT_INGRESS_REQUIRED');
     assert.match(rendered,/proxy_pass\s+http:\/\/frontend:3000\/?;/,'ERP_EDGE_PROTECTED_DIRECT_INGRESS_REQUIRED');
   }
+  await assertFallbackJournalsIdle(state.root);
+}
+
+export async function assertFallbackJournalsIdle(root) {
   for (const kind of ['ui','api','socket']) {
-    const journal = new BrowserOperationJournal({directory:path.join(state.root,'journals',kind),instanceId:'0'.repeat(64)});
+    const journal = new BrowserOperationJournal({directory:path.join(root,'journals',kind),instanceId:'0'.repeat(64)});
     await journal.initialize();
     assert.equal((await journal.pending()).length,0,'ERP_EDGE_PROTECTED_FALLBACK_PENDING_WORK');
   }

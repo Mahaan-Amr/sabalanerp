@@ -990,7 +990,9 @@ test('Logistics records and reopens exact multi-project receipt quantities and h
     const variants = (await products(extraProject.id, 'تیشه‌ای')).data;
     assert.equal(variants.length, 1);
     assert.equal(variants[0].suggestedWidthMeters, '0.4');
-    assert.deepEqual(variants[0].productDetails, { tools: ['ابزار گرد'], finishings: ['پرداخت تیشه‌ای'], motherWidthMeters: '0.4' });
+    assert.deepEqual(variants[0].productDetails, {
+      tools: ['ابزار گرد'], finishings: ['پرداخت تیشه‌ای'], motherWidthMeters: '0.4', requestedWidthMeters: '0.3',
+    });
     const polish = (await products(extraProject.id, 'صیقلی')).data[0];
     assert.equal(polish.suggestedWidthMeters, '0.5');
     const variantVisit = await call(guard, { source: 'PERSONAL_PICKUP', plate: '61 ب 345 ایران 67', purpose: 'PROJECT_RETURN' });

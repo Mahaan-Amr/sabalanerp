@@ -19,7 +19,8 @@ test('Logistics records multiple project products with direct and line-based qua
       projects,
       items: [
         { ...direct, id: 'item-506', productName: 'سنگ گرانیت سپید', productCode: 'RETURN-506', healthyAreaSquareMeters: '35', damagedAreaSquareMeters: '5' },
-        { ...linear, id: 'item-507', productName: 'سنگ طولی', productCode: 'LINEAR-507', damagedQuantity: '3.8', healthyAreaSquareMeters: '5.4', damagedAreaSquareMeters: '1.52' },
+        { ...linear, id: 'item-507', productName: 'سنگ طولی', productCode: 'LINEAR-507', damagedQuantity: '3.8', healthyAreaSquareMeters: '5.4', damagedAreaSquareMeters: '1.52',
+          productDetails: { tools: [], finishings: [], motherWidthMeters: null, requestedWidthMeters: '0.3' } },
       ],
     },
   };
@@ -97,6 +98,13 @@ test('Logistics records multiple project products with direct and line-based qua
   await page.getByRole('combobox', { name: 'جست‌وجوی محصول پروژه', exact: true }).click();
   await page.getByRole('textbox', { name: 'جستجوی گزینه‌ها', exact: true }).fill('سپید');
   await page.getByRole('option', { name: /سنگ گرانیت سپید/ }).click();
+  const area = page.getByRole('group', { name: 'مقدار سالم سنگ گرانیت سپید' });
+  await area.getByRole('button', { name: 'خط راس', exact: true }).click();
+  await page.getByRole('textbox', { name: 'عرض مادر (متر)' }).fill('۰٫۴');
+  await area.getByRole('textbox', { name: 'طول قطعه (متر) · ردیف 1' }).fill('۱٫۲');
+  await area.getByRole('textbox', { name: 'تعداد · ردیف 1' }).fill('۵');
+  await expect(area.getByText('۲٫۴ مترمربع', { exact: true })).toBeVisible();
+  await area.getByRole('button', { name: 'مقدار مستقیم', exact: true }).click();
   await page.getByRole('textbox', { name: /مقدار سالم/ }).fill('۳۵');
   await expect(page.getByRole('textbox', { name: /مقدار آسیب‌دیده/ })).toHaveCount(0);
   await page.getByRole('checkbox', { name: 'آسیب‌دیده دارد' }).check();
@@ -156,8 +164,8 @@ test('Logistics records multiple project products with direct and line-based qua
   await expect(page.getByText('۱٫۵۲ مترمربع', { exact: true })).toBeVisible();
   const damagedRows = page.getByRole('table', { name: 'خط رأس آسیب‌دیده' }).getByRole('row');
   await expect(damagedRows).toHaveCount(3);
-  await expect(damagedRows.nth(1).getByRole('cell')).toHaveText(['۱٫۲', '۰٫۴', '۲']);
-  await expect(damagedRows.nth(2).getByRole('cell')).toHaveText(['۰٫۷', '۰٫۴', '۲']);
+  await expect(damagedRows.nth(1).getByRole('cell')).toHaveText(['۱٫۲', '۰٫۴', '۰٫۳', '۲', '۰٫۹۶']);
+  await expect(damagedRows.nth(2).getByRole('cell')).toHaveText(['۰٫۷', '۰٫۴', '۰٫۳', '۲', '۰٫۵۶']);
   await expect(page.getByRole('table', { name: 'خط رأس سالم' })).toHaveCount(0);
   expect(await page.locator('main.sds-workspace').evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
 });

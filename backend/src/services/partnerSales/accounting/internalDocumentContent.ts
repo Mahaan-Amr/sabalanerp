@@ -1,8 +1,7 @@
 import { Prisma } from '@prisma/client';
 import { RevisionRefSchema, SabalanInternalRecordViewSchema } from '@sabalanerp/partner-sales-contracts';
 import { partnerPhysicalPrintDetails, partnerWholesalePrintDetails } from '../../../utils/partnerProductPrint';
-import { parseCanonicalProductGraph, type CanonicalProductGraph } from '@sabalanerp/contract-product-graph';
-import { describeWholesaleAncillaryCharges } from '../inquiries/ancillaryCharges';
+import { approvedWholesaleBreakdown } from '../inquiries/ancillaryCharges';
 
 const object = (value: unknown): Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value)
   ? value as Record<string, unknown> : {};
@@ -69,22 +68,11 @@ export function projectPartnerInternalContent(sourceSnapshot: unknown, graph?: u
   const prepared = readPartnerInternalPreparation(sourceSnapshot);
   if (!prepared) return { items: [], totals: undefined, paymentPlan: undefined };
   const preparation = object(object(sourceSnapshot).partnerPreparation);
-  let canonicalGraph: CanonicalProductGraph | undefined;
-  try { if (graph) canonicalGraph = parseCanonicalProductGraph(graph); } catch { /* Historical incomplete geometry cannot prove a monetary breakdown. */ }
+  const breakdown = approvedWholesaleBreakdown(graph);
   const items = prepared.products.map(product => {
     const physical = partnerInternalPhysicalFacts(product.productRowId, graph);
     const printPhysical = partnerPhysicalPrintDetails(product.productRowId, graph);
-    let wholesalePricing = product.wholesalePricing;
-    const graphRow = canonicalGraph?.rows.find(row => row.productRowId === product.productRowId);
-    if (wholesalePricing && !wholesalePricing.ancillaryCharges && canonicalGraph && graphRow) {
-      const mainMandatory = wholesalePricing.mandatoryCharges.find(charge => charge.subjectId === product.productRowId);
-      // Historical quotes already froze these operation costs. Recover only
-      // when their exact sum proves the approved wholesale component amount;
-      // never copy retail material, mandatory or total prices to Accounting.
-      const charges = describeWholesaleAncillaryCharges(graphRow, canonicalGraph, wholesalePricing,
-        { enabled: Boolean(mainMandatory), percentage: mainMandatory?.percentage || '0' });
-      if (charges) wholesalePricing = { ...wholesalePricing, ancillaryCharges: charges };
-    }
+    const wholesalePricing = breakdown(product.productRowId, product.wholesalePricing);
     const printDetails = wholesalePricing
       ? partnerWholesalePrintDetails(printPhysical || { productRowId: product.productRowId, sources: [], operations: [], mandatory: [] }, wholesalePricing, product.quantity)
       : printPhysical;

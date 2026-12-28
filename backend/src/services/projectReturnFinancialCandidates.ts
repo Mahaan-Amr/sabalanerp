@@ -16,6 +16,7 @@ import { PartnerSabalanPlanIntegrityError } from './partnerSales/accounting/saba
 import { PartnerOfficialAccountingIntegrityError, latestPartnerFinancialApproval, readPartnerOfficialPurchase } from './partnerSales/accounting/officialPurchase';
 import { readCurrentPartnerCaseViews, readPartnerRevisionProjections } from './partnerSales/cases/lifecycle';
 import { partnerContractWasDeleted } from './partnerSales/cases/operationalDeletion';
+import { approvedWholesaleBreakdown } from './partnerSales/inquiries/ancillaryCharges';
 import { stoneReturnEvidenceRecord as record, type ProjectReturnContractSource } from './projectReturnDispatch';
 import type { StoneReturnCandidate } from './stoneReturnCandidates';
 import { netMaterialRate } from './projectReturnPricing';
@@ -351,6 +352,7 @@ async function partnerCandidates(tx: Tx, scope: Scope) {
       return [revision, projected?.accounting?.commercialAccountId === preparation.debtor.commercialAccountId
         ? { graph: saved.graph, products: projected.accounting.products } : null] as const;
     })));
+    const breakdown = approvedWholesaleBreakdown(approvalRevision.graph);
     for (const row of preparation.products) {
       const unit = row.unit === 'm' ? 'meter' : row.unit;
       const sameOwnedRow = (graph: unknown, products: typeof preparation.products) => {
@@ -383,7 +385,8 @@ async function partnerCandidates(tx: Tx, scope: Scope) {
         dispatchEvidenceId: null, unit, ...limits, linePriorReturnedQuantity: null, contractCreatedAt: source.createdAt.toISOString(),
         sellerName: [source.profile.user.firstName, source.profile.user.lastName].filter(Boolean).join(' ').trim() || null,
         productDetails: details,
-        serviceRates: partnerProjectReturnServiceRates(approvalRevision.graph, row.productRowId, row.quantity, row.wholesalePricing)
+        serviceRates: partnerProjectReturnServiceRates(approvalRevision.graph, row.productRowId, row.quantity,
+          invoice.currency === 'IRT' ? breakdown(row.productRowId, row.wholesalePricing) : row.wholesalePricing)
           .map(service => ({ ...service, rate: service.rate === null ? null : moneyRials(service.rate, invoice.currency)?.toFixed() ?? null })),
         mandatory: row.wholesalePricing?.mandatoryCharges.map(charge => ({
           percent: charge.percentage, unit, increaseRials: moneyRials(charge.amount, invoice.currency)?.toFixed() ?? null,

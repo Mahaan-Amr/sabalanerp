@@ -15,6 +15,13 @@ export function projectReturnWidth(value: unknown, unit: unknown): string | null
   }
 }
 
+export function projectReturnLinearArea(length: string, width: string) {
+  const area = new ExactQuantityDecimal(length).mul(width)
+    .toDecimalPlaces(EXACT_QUANTITY_SCALE, ExactQuantityDecimal.ROUND_HALF_UP).toFixed();
+  parseExactQuantityAtoms(area);
+  return area;
+}
+
 export function projectReturnItemArea(
   item: { unit: string; healthyQuantity: string; damagedQuantity: string },
   effectiveWidthMeters: string | null,
@@ -22,10 +29,7 @@ export function projectReturnItemArea(
   const area = (quantity: string) => {
     if (item.unit === 'squareMeter') return quantity;
     if (item.unit !== 'meter' || effectiveWidthMeters === null) return null;
-    const value = new ExactQuantityDecimal(quantity).mul(effectiveWidthMeters)
-      .toDecimalPlaces(EXACT_QUANTITY_SCALE, ExactQuantityDecimal.ROUND_HALF_UP).toFixed();
-    parseExactQuantityAtoms(value);
-    return value;
+    return projectReturnLinearArea(quantity, effectiveWidthMeters);
   };
   return {
     effectiveWidthMeters,

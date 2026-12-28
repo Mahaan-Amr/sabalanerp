@@ -5,7 +5,7 @@ import { ExactQuantityDecimal, parseExactQuantityAtoms } from './exactQuantity';
 import { calculateLogisticsLinearQuantity } from './logisticsLineQuantity';
 import { readVerifiedProjectDispatch, stoneReturnEvidenceRecord, type ProjectReturnContractSource } from './projectReturnDispatch';
 import { recordProjectReturnStock } from './projectReturnStock';
-import { projectReturnItemArea, projectReturnWidth } from './projectReturnArea';
+import { projectReturnItemArea, projectReturnLinearArea, projectReturnWidth } from './projectReturnArea';
 import { directProjectReturnDetails, emptyProjectReturnDetails, partnerProjectReturnDetails,
   projectReturnConfigurationKey, type ProjectReturnProductDetails } from './projectReturnProductDetails';
 import { inferLogisticsContractUnit, resolveLogisticsContractRow } from './logisticsContractRow';
@@ -48,7 +48,7 @@ function quantityInput(value: unknown, whole = false) {
 function receiptQuantity(direct: unknown, linear: unknown, unit: ReturnUnit, label: string) {
   try {
     if (linear === undefined) return { quantity: quantityInput(direct, unit === 'count').toFixed() };
-    if (unit !== 'meter' || direct !== undefined || !linear || typeof linear !== 'object' || Array.isArray(linear)) {
+    if (direct !== undefined || !linear || typeof linear !== 'object' || Array.isArray(linear)) {
       throw new Error('Invalid calculation');
     }
     const input = linear as Record<string, unknown>;
@@ -65,10 +65,15 @@ function receiptQuantity(direct: unknown, linear: unknown, unit: ReturnUnit, lab
         count = count.plus(pieceCount);
         return { length: pieceLength.toFixed(), pieceCount: pieceCount.toFixed() };
       });
-      const quantity = quantityInput(length.toFixed()).toFixed();
+      const lengthMeters = quantityInput(length.toFixed()).toFixed();
       const pieceCount = quantityInput(count.toFixed(), true).toFixed();
-      return { quantity, calculation: { rows, pieceCount } };
+      const weightTons = unit === 'ton' ? quantityInput(input.weightTons).toFixed() : undefined;
+      if (weightTons === '0') throw new Error('Missing measured weight');
+      // Area is resolved when the source configuration verifies the mother width.
+      const quantity = unit === 'count' ? pieceCount : weightTons ?? lengthMeters;
+      return { quantity, calculation: { rows, pieceCount, ...(unit !== 'meter' && { lengthMeters }), ...(weightTons && { weightTons }) } };
     }
+    if (unit !== 'meter') throw new Error('Legacy linear adjustments require metres');
     const khatRas = quantityInput(input.khatRas);
     const pieceCount = quantityInput(input.pieceCount, true);
     const plus = quantityInput(input.plus ?? '0');
@@ -112,7 +117,7 @@ export function parseProjectReturnItems(body: Record<string, unknown>) {
     }
     let effectiveWidthMeters: string | null = null;
     if (input.effectiveWidthMeters !== undefined) {
-      if (unit === 'meter' && typeof input.effectiveWidthMeters === 'string' && input.effectiveWidthMeters.length <= 100
+      if ((unit === 'meter' || unit === 'squareMeter') && typeof input.effectiveWidthMeters === 'string' && input.effectiveWidthMeters.length <= 100
         && /^\d+(?:\.\d+)?$/.test(input.effectiveWidthMeters.trim())) {
         effectiveWidthMeters = projectReturnWidth(input.effectiveWidthMeters, 'm');
       }
@@ -226,21 +231,33 @@ export function projectReturnVersionItem(
   item: ReturnType<typeof parseProjectReturnItems>['items'][number],
 ) {
   const { suggestedWidthMeters, ...productFacts } = product;
+  const grouped = Boolean(item.healthyCalculation || item.damagedCalculation);
+  const groupedArea = item.unit === 'squareMeter' && grouped;
+  if (item.unit !== 'meter' && ((grouped && !product.configurationKey)
+      || (item.effectiveWidthMeters && !groupedArea && !suggestedWidthMeters))) {
+    throw new ProjectReturnReceiptError(400, 'مشخصات سنگ و روش ثبت مقدار را بررسی کنید.');
+  }
   if (suggestedWidthMeters && item.effectiveWidthMeters && item.effectiveWidthMeters !== suggestedWidthMeters) {
     throw new ProjectReturnReceiptError(400, 'عرض ثبت‌شدهٔ محصول تغییر کرده است. دوباره عرض محصول را بررسی کنید.');
   }
   const effectiveWidthMeters = suggestedWidthMeters ?? item.effectiveWidthMeters ?? null;
-  if (product.configurationKey && item.unit === 'meter' && !effectiveWidthMeters) {
+  if ((groupedArea || (product.configurationKey && item.unit === 'meter')) && !effectiveWidthMeters) {
     throw new ProjectReturnReceiptError(400, 'عرض مادر سنگ را وارد کنید.');
   }
-  let area: ReturnType<typeof projectReturnItemArea>;
-  try {
-    area = projectReturnItemArea(item, effectiveWidthMeters);
-  } catch {
-    throw new ProjectReturnReceiptError(400, 'مساحت بازگشت از محدودهٔ قابل ثبت بیشتر است.');
-  }
   const { partnerContractId: _partnerContractId, configurationKey: _configurationKey, ...quantityFacts } = item;
-  return { ...productFacts, ...quantityFacts, ...area };
+  try {
+    // Convert only the groups entered by length. A direct entry on the other
+    // side is already an area. Stock and allocation use the same receipt unit.
+    if (groupedArea && effectiveWidthMeters) {
+      if (item.healthyCalculation) quantityFacts.healthyQuantity = projectReturnLinearArea(item.healthyQuantity, effectiveWidthMeters);
+      if (item.damagedCalculation) quantityFacts.damagedQuantity = projectReturnLinearArea(item.damagedQuantity, effectiveWidthMeters);
+      if ((item.healthyCalculation && quantityFacts.healthyQuantity === '0') ||
+          (item.damagedCalculation && quantityFacts.damagedQuantity === '0')) throw new Error('Area below storage precision');
+    }
+    return { ...productFacts, ...quantityFacts, ...projectReturnItemArea(quantityFacts, effectiveWidthMeters) };
+  } catch {
+    throw new ProjectReturnReceiptError(400, 'مساحت بازگشت خارج از محدودهٔ قابل ثبت است.');
+  }
 }
 
 export async function readProjectReturnProducts(
@@ -292,6 +309,9 @@ export async function readProjectReturnProducts(
         ...(configuration && { configurationKey: configuration, productDetails: details }),
       };
       if (product.suggestedWidthMeters !== width) product.suggestedWidthMeters = null;
+      if (product.productDetails && product.productDetails.requestedWidthMeters !== details.requestedWidthMeters) {
+        product.productDetails = { ...product.productDetails, requestedWidthMeters: null };
+      }
       product.contractSources.push(source);
       products.set(key, product);
     }
@@ -396,7 +416,7 @@ export async function searchProjectReturnProducts(db: Prisma.TransactionClient, 
     const keys = normalizePersianSearchTokens([product.productName, product.productCode,
       ...(product.productDetails?.tools ?? []), ...(product.productDetails?.finishings ?? [])].join(' '));
     return terms.every(term => keys.some(key => key.includes(term)))
-      ? [{ ...product, ...(product.unit === 'meter' && { suggestedWidthMeters }) }] : [];
+      ? [{ ...product, ...((product.unit === 'meter' || suggestedWidthMeters) && { suggestedWidthMeters }) }] : [];
   }).slice(0, 50);
 }
 
@@ -494,7 +514,7 @@ export async function prepareProjectReturnVersion(tx: Prisma.TransactionClient, 
     const inventoryIdentityId = await recordProjectReturnStock(tx, {
       caseId: input.caseId, versionId: id, guardVisitId: command.visitId, customerId: customer.id,
       actorId: input.actorId, occurredAt: submittedAt, itemId, productId: row.productId,
-      unit: row.unit, healthyQuantity: row.healthyQuantity,
+      unit: versionItem.unit, healthyQuantity: versionItem.healthyQuantity,
     });
     items.push({ ...versionItem, id: itemId, inventoryIdentityId });
   }

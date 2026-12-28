@@ -10,10 +10,11 @@ import {
 } from './projectReturnReceiptApi';
 import { ProjectReturnExchange } from './ProjectReturnExchange';
 import { ProjectReturnFacts } from './ProjectReturnFacts';
+import { ProjectReturnLineRows } from './ProjectReturnLineRows';
 import { projectReturnDetailsText, projectReturnQuantityFacts } from './projectReturnAreaFacts';
 import { ProjectReturnIntake } from './ProjectReturnIntake';
 import { projectReturnDriverLabel } from './projectReturnVisitApi';
-import { displayExactDecimal } from './stoneReturnApi';
+import { displayExactDecimal, displayStoneReturnQuantity } from './stoneReturnApi';
 import { ProjectReturnCorrectionForm } from './ProjectReturnCorrectionForm';
 import type { ProjectReturnLinearCalculation } from './projectReturnQuantity';
 
@@ -152,10 +153,17 @@ export function ProjectReturnReceiptPage({ receiptId }: { receiptId: string }) {
                   <bdi className="break-all text-xs sds-text-secondary" dir="ltr">{item.productCode}</bdi>
                 </div>
                 <ProjectReturnFacts className="grid-cols-2" items={[
-                  ...projectReturnQuantityFacts(item),
+                  ...projectReturnQuantityFacts(item, { includeLineSummary: false }),
+                  ...(item.effectiveWidthMeters ? [{ label: item.configurationKey ? 'عرض مادر' : 'عرض مبنای رسید',
+                    value: displayStoneReturnQuantity(item.effectiveWidthMeters, 'متر') }] : []),
+                  ...(item.productDetails?.requestedWidthMeters ? [{ label: 'عرض محصول سفارشی', value: displayStoneReturnQuantity(item.productDetails.requestedWidthMeters, 'متر') }] : []),
                   ...(projectReturnDetailsText(item.productDetails) ? [{ label: 'ابزار و پرداخت', value: projectReturnDetailsText(item.productDetails) }] : []),
                 ]} />
               </div>
+              <ProjectReturnLineRows label="خط رأس سالم" calculation={item.healthyCalculation}
+                width={item.effectiveWidthMeters} legacyWidth={!item.configurationKey} requestedWidth={item.productDetails?.requestedWidthMeters} />
+              <ProjectReturnLineRows label="خط رأس آسیب‌دیده" calculation={item.damagedCalculation}
+                width={item.effectiveWidthMeters} legacyWidth={!item.configurationKey} requestedWidth={item.productDetails?.requestedWidthMeters} />
               {item.healthyCalculation && <ProjectReturnRecordedCalculation label="خط راس مقدار سالم" calculation={item.healthyCalculation} />}
               {item.damagedCalculation && <ProjectReturnRecordedCalculation label="خط راس مقدار آسیب‌دیده" calculation={item.damagedCalculation} />}
             </ErpCard></li>)}

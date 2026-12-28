@@ -9,7 +9,7 @@ $ErrorActionPreference = 'Stop'
 $request = $Challenge | ConvertFrom-Json
 if ($request.format -cne 'sabalan-synthetic-physical-request/v1' -or
     $request.nonce -cnotmatch '^[a-f0-9]{64}$' -or
-    $request.stage -cnotin @('current','accounting','reader')) { throw 'INVALID_CHALLENGE' }
+    $request.stage -cnotin @('current','accounting','reader','day','paper')) { throw 'INVALID_CHALLENGE' }
 $observer = Join-Path $PSScriptRoot 'erp-edge-qa-physical.ps1'
 if ((Get-FileHash -LiteralPath $observer -Algorithm SHA256).Hash -ine $request.observerSha256) {
     throw 'OBSERVER_CHANGED'

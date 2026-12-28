@@ -18,6 +18,55 @@ const root = '/var/lib/docker';
 const remoteRoot = '/srv/sabalanerp-qa/remote';
 
 
+// Pinned to the clean offline 1f5e2ca9 build and its one additional COPY layer.
+export const paperControl=Object.freeze({
+  blue:'c7cc8358d2a742f1d1623508d14060eabdbc0585',
+  generation:'ui-eca4d68611ea5580eca4d68611ea5580',
+  target:'1f5e2ca922ae2f0604b59f82e0c28310d951b7ac',
+  payload:'baa4aad7b5f33110a6ef0e0a9ae2ada1d969bb16440fa98b3bd8d28b4b7683ab',
+  payloadBytes:414669,
+  image:'sha256:d5e5c09f904bc654adbb98b3035c308d1068a5202585828a846e4442756106b9',
+  input:'c3b4abe73383d0a067804136cfb14e67c4ed6b16f387a3fea2ae6dec0628ecca',
+  layer:'dd9ad26941e3375f7f950ba4ab2020c49b179672c34bf1844d288b5eec1cc91c', rawBytes:427008,
+});
+
+// Separate runtime-only overlay. The five migration stages retain their own
+// image pins. Changing one controller never authorizes the other.
+export const paperRuntime=Object.freeze({
+  target:'0ac42bd9cf7de758a3bd114c83c138172e861511',
+  payload:'7d1fb97a64ed2fff781c3fb6c1562a77d6d966227d18c5ca5e48ba1b55fe3094',
+  payloadBytes:415858,
+  engine:'8e9f41e1-b686-4908-93f6-2f860384e816',
+  freeze:'d121f0d04b2adb8d1a4f06e5596fa1a19a9ff6fbc8d03fdb8eff5961a76f07a1',
+  launch:'4546dc22131b9725ab963cf23ed6f7c21f4d843bc66c2776b47b3894106cc752',
+  claim:'106179bb88025d7d6ed1f4efb7e257d074138421c71cf99e19c6637f563348fe',
+  prefix:'8def2c643f3fc2a62412b39c360af78757a359ffe6e0838d5b1bd47a4fff7007',
+  migrationOperator:'f7dd55ca99c8d4fbd319fbe1f74007387206294272512ae675142f2f715725ef',
+  image:'sha256:20ccbc9e0938624914d746aaa2dc7b7076b740c1c419ce7db8407873e8c7a6b5',
+  input:'82661ddc6f9ce99c742283700b600d9bfe094ba62cf491d8f5f17511cc0ef0b4',
+  layer:'0e0c238c1ede8317b44d92658be0db2782901749ff99a96cff065b3fc5819fef', rawBytes:427520,
+  handoff:'f80c2c80c6acace6c36f5b2bd3e368de720e14c3a0a7fe73ece99167ce6674cc',
+});
+
+export function controlBytes(blue,stage,image,review) {
+  if(blue!==paperControl.blue) {
+    assert.equal(blue,'f0957f6366df809c5e1ef52571d3385f98a383c9');
+    return stage==='runtime'?review.rawBytes:320000;
+  }
+  const control=stage==='runtime'?paperRuntime:paperControl;
+  assert.match(control.image,/^sha256:[a-f0-9]{64}$/);
+  assert.equal(image,control.image);
+  for(const key of ['layer','input','payload']) assert.match(control[key],/^[a-f0-9]{64}$/);
+  const bytes=control.rawBytes;
+  assert.ok(Number.isSafeInteger(bytes) && bytes>control.payloadBytes && bytes<=1048576);
+  if(stage==='runtime') {
+    assert.match(control.handoff,/^[a-f0-9]{64}$/);
+    assert.notEqual(image,paperControl.image);
+    assert.equal(review.rawBytes,bytes);
+  }
+  return bytes;
+}
+
 function node(script,args,input) {
   assertProtectedLock(repository);
   const stdout = execFileSync(process.execPath,[path.join(here,script),...args],{cwd:repository,
@@ -98,9 +147,14 @@ export async function assertStageCapacity(qa,review,reports,image,stage,collect)
   assertBackupRetentionCapabilities(backup(settings,'compatibility'),settings.storageRoot);
   assert.ok(witness.sufficient && !witness.estimate);
   // Keep the full verified raw COPY tar in addition to the five packages.
-  const raw=stage==='runtime'?review.rawBytes:320000;
+  const raw=controlBytes(qa.plan.applicationCommit,stage,image,review);
   assert.ok(Number.isSafeInteger(raw) && raw>=320000 && raw<=1048576);
-  const extra=raw+(stage==='current' ? 1024**2 : 0);
+  // The initializer reserves five points. This generation needs five stages,
+  // a separate Inquiry capture and capacity for subsequent runtime ACL work.
+  const additional=qa.plan.applicationCommit===paperControl.blue?2*witness.history/5:0;
+  assert.ok(Number.isSafeInteger(additional) && additional>=0);
+  const extra=raw+(stage==='current' ? 1024**2 : 0)+additional;
+  assert.ok(Number.isSafeInteger(extra) && Number.isSafeInteger(witness.remoteRequiredBytes+extra));
   witness.rawControlLayerBytes=raw;
   witness.extraBytes=extra;
   assert.ok(witness.engineFree>=witness.enginePeak+extra

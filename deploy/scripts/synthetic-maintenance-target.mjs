@@ -8,7 +8,7 @@ import {fileURLToPath} from 'node:url';
 import {createHash} from 'node:crypto';
 import {validateQaRenderedMounts,validateQaRenderedConfig} from './qa-rehearsal-target.mjs';
 import {readPinnedContent} from './prebuilt-release-plan.mjs';
-import {assertStageCapacity} from './synthetic-maintenance-capacity.mjs';
+import {assertStageCapacity,controlBytes,paperControl,paperRuntime} from './synthetic-maintenance-capacity.mjs';
 import {assertProtectedLock} from './erp-protected-routing-owner.mjs';
 import {observeQaSeedPrefix,erpQaDatabase,qaPrivateFile,nativeEnvironment} from './erp-edge-qa-runtime.mjs';
 import {assertProtectedErpRemoteMount} from './protected-erp-target.mjs';
@@ -28,6 +28,106 @@ export function maintenancePin() {
   return sha(sources.join('\n'));
 }
 
+const paperReports='/srv/sabalanerp-qa/'+paperControl.generation;
+const paperStages=['current','accounting','reader','day','paper'];
+const paperCounts=[439,548,555,556,557,558];
+const ledgers={
+  439:'6af61eefc035a0e625ddffb53a005ea581082bcf47650582539d55fe974bdd60',
+  548:'dfc1b16c2db61e8a535380c3b9cd707fd7bc3bc40db28470820953790a73eafb',
+  555:'6231cc883912d72cf442c92192538d67b9d1a9455020ee11f7956ed9eb6f7f03',
+  556:'d800ed4ee218927668218adc39f6a23d78f73525ccb740c51449023a2b449616',
+  557:'5e56e9f6b1021e9b1e954a66bb82a0398ae4cc63b8e5e3385bd6f3bdab04057d',
+  558:'10c11e96e950fe14640bbadd075ac51dfb1c261cf2bc2d4c01d74766df9b69d6',
+};
+
+function paperClaim(review,claim,proof) {
+  assert.equal(proof.witness,'ui');
+  assert.equal(review.prefixFile,paperReports+'/prefix-439.json');
+  assert.equal(claim.interrupted,undefined);
+  assert.equal(review.claim.file,paperReports+'/synthetic-handoff/claim.json');
+  const launch=pinned(paperReports+'/paper-launch.json',claim.launchSha256);
+  const freeze=pinned(paperReports+'/paper-freeze.json',claim.paperFreeze);
+  assert.equal(launch.format,'sabalan-synthetic-handoff/v1');
+  assert.equal(launch.profile,'paper-558');
+  assert.equal(launch.initialPin,proof.reviewSha256);
+  assert.equal(launch.initialReviewFile,review.initialReviewFile);
+  if(review.stage==='runtime') {
+    assert.equal(launch.operatorSha256,paperRuntime.migrationOperator);
+    assert.equal(launch.target,paperControl.target);
+    assert.equal(launch.image,paperControl.image);
+    assert.equal(launch.controlInput.sha256,paperControl.input);
+    assert.equal(launch.layer.sha256,paperControl.layer);
+    assert.equal(review.prefixPin,paperRuntime.prefix);
+    assert.equal(review.claim.sha256,paperRuntime.claim);
+    assert.equal(claim.launchSha256,paperRuntime.launch);
+    assert.equal(claim.paperFreeze,paperRuntime.freeze);
+    assert.equal(proof.engineId,paperRuntime.engine);
+    assert.equal(claim.initialPin,proof.reviewSha256);
+    assert.equal(claim.system,proof.system);
+    assert.equal(claim.oid,proof.oid);
+  } else {
+    assert.equal(launch.operatorSha256,review.operatorSha256);
+    for(const key of ['target','image','controlInput','layer']) assert.deepEqual(launch[key],review[key]);
+  }
+  assert.equal(freeze.format,'sabalan-qa-paper-freeze/v1');
+  assert.equal(freeze.releaseAdmission,false);
+  assert.equal(freeze.launchSha256,claim.launchSha256);
+  assert.equal(freeze.initialPin,proof.reviewSha256);
+  for(const key of ['qaPlanSha256','system','oid','postgresId','engineId','volumeIdentity']) assert.equal(freeze[key],proof[key]);
+  for(const key of ['target','image']) assert.equal(freeze[key],launch[key]);
+  return launch;
+}
+
+// The runtime controller owns no migration. Read the original five seals and
+// their operator reviews again on every observation, including terminal proof.
+function verifyPaperHandoff(review,proof,sql) {
+  const dir=paperReports+'/synthetic-handoff/';
+  const launch=paperClaim(review,pinned(review.claim.file,review.claim.sha256),proof);
+  const completed=pinned(dir+'complete.json',paperRuntime.handoff);
+  assert.equal(completed.releaseAdmission,false);
+  assert.deepEqual(completed.claim,review.claim);
+  assert.equal(completed.prefixFile,review.prefixFile);
+  assert.equal(completed.prefixPin,review.prefixPin);
+  assert.equal(completed.stages.length,paperStages.length);
+  const expected=completed.stages.map((entry,i)=>{
+    const stage=paperStages[i], operation=entry.operation;
+    assert.match(operation,/^deploy-\d{8}T\d{6}Z-[a-f0-9]{16}-release$/);
+    assert.notEqual(operation,review.operation);
+    assert.equal(entry.review.file,dir+stage+'-review.json');
+    assert.equal(entry.seal.file,dir+stage+'-seal.json');
+    const prior=pinned(entry.review.file,entry.review.sha256);
+    assert.equal(prior.format,'sabalan-synthetic-stage-review/v1');
+    assert.equal(prior.operation,operation);
+    assert.equal(prior.stage,stage);
+    for(const key of ['initialReviewFile','operatorSha256','target','image','controlInput','layer'])
+      assert.deepEqual(prior[key],launch[key]);
+    for(const key of ['prefixFile','prefixPin','claim']) assert.deepEqual(prior[key],review[key]);
+    const {phase,...report}=pinned(entry.seal.file,entry.seal.sha256);
+    assert.equal(phase,'SYNTHETIC_MIGRATIONS_VERIFIED');
+    assert.match(report.binding,digest);
+    assert.deepEqual(report,{stage,verifiedCount:paperCounts[i+1],prefixPin:review.prefixPin,
+      reviewPin:entry.review.sha256,binding:report.binding,releaseAdmission:false});
+    const binding=JSON.parse(readPinnedContent(root+'/.deploy-state/synthetic-'+operation+'.json',
+      report.binding,{privatePlan:true,maximum:4096}));
+    for(const key of ['stage','operation','target','image','prefixPin']) assert.equal(binding[key],prior[key]);
+    assert.equal(binding.reviewPin,entry.review.sha256);
+    assert.equal(binding.blue,paperControl.blue);
+    assert.equal(binding.payload,paperControl.payload);
+    assert.equal(binding.previous,proof.backendImage);
+    assert.equal(binding.postgres,proof.postgresId);
+    assert.equal(binding.plan,proof.qaPlanSha256);
+    for(const key of ['system','oid','database']) assert.equal(binding[key],proof[key]);
+    return {operation,release:operation.slice(7),target:paperControl.target,report};
+  });
+  assert.equal(new Set(expected.map(x=>x.operation)).size,paperStages.length);
+  const actual=JSON.parse(sql(`BEGIN READ ONLY; SELECT coalesce(json_agg(json_build_object(
+    'operation',id,'release',"releaseId",'target',"targetCommit",'report',"reportJson")
+    ORDER BY "startedAt"),'[]'::json) FROM public.deployment_operations
+    WHERE phase='SYNTHETIC_MIGRATIONS_VERIFIED' AND "completedAt" IS NOT NULL AND "activeKey" IS NULL;
+    ROLLBACK;`));
+  assert.deepEqual(actual,expected);
+}
+
 export function inspectControl(qa,review) {
   const {image,target}=review;
   const {docker,plan}=qa;
@@ -35,15 +135,25 @@ export function inspectControl(qa,review) {
   assert.notEqual(image,qa.backendImage);
   assert.notEqual(target,plan.applicationCommit);
   // Bind these only after independent inspection of the fresh offline build.
+  const paper=plan.applicationCommit===paperControl.blue;
+  const profile=review.stage==='runtime'?paperRuntime:paperControl;
+  if(paper) {
+    assert.match(profile.target,/^[a-f0-9]{40}$/);
+    assert.equal(target,profile.target);
+    assert.equal(image,profile.image);
+    assert.equal(review.controlInput.sha256,profile.input);
+    assert.equal(review.layer.sha256,profile.layer);
+    assert.match(profile.payload,digest);
+  }
   let build;
   if(review.stage==='runtime') {
     build=pinned(review.buildFile,process.env.SABALAN_QA_ACL_BUILD_SHA256);
     assert.ok(build.format==='qa-runtime-build/v1' && build.releaseAdmission===false && build.reviewed===true);
     assert.equal(build.operator,maintenancePin());
     assert.equal(build.image,image);
-    assert.equal(target,'cf716d5dfdf5d8e040cd33af98de490115e0ebcb');
+    assert.equal(target,paper?paperRuntime.target:'cf716d5dfdf5d8e040cd33af98de490115e0ebcb');
     assert.equal(build.target,target);
-    assert.equal(build.payload,'50291996a95edd337a089ee431726f5e9158aa3c2be7522ac3bbc64b2e373fb1');
+    assert.equal(build.payload,paper?paperRuntime.payload:'50291996a95edd337a089ee431726f5e9158aa3c2be7522ac3bbc64b2e373fb1');
     assert.equal(build.engine,plan.engineId);
     assert.equal(build.plan,process.env.DEPLOYMENT_QA_REHEARSAL_PLAN_SHA256);
     assert.equal(build.prefix,review.prefixPin);
@@ -52,11 +162,17 @@ export function inspectControl(qa,review) {
     assert.equal(build.input,review.controlInput.sha256);
     assert.equal(build.layer,review.layer.sha256);
     assert.match(build.payload,digest);
-    assert.equal(build.rawBytes,409088);
+    assert.equal(build.rawBytes,paper?paperRuntime.rawBytes:409088);
     assert.equal(build.rawBytes,review.rawBytes);
     assert.match(build.generation,/^(ui|api)-[a-f0-9]{32}$/);
     assert.match(build.freeze,digest);
-    if(build.generation.startsWith('ui-')) {
+    if(paper) {
+      assert.equal(review.buildFile,paperReports+'/runtime-build.json');
+      assert.equal(build.generation,paperControl.generation);
+      for(const key of ['engine','freeze','handoff','prefix','claim']) assert.equal(build[key],paperRuntime[key]);
+      assert.notEqual(target,paperControl.target);
+      assert.notEqual(image,paperControl.image);
+    } else if(build.generation.startsWith('ui-')) {
       assert.equal(build.generation,'ui-9a9bac9b5b2740488a7a0c3dcd03832f');
       assert.equal(build.engine,'7cadb6b8-bed9-4603-9856-17fed9f6b1dc');
       assert.equal(build.freeze,'bb26cec71bc816990c01078b900262de3c55d1c9d0bc77ffe98139b87dc7e11f');
@@ -66,12 +182,13 @@ export function inspectControl(qa,review) {
       assert.fail('API_GENERATION_REQUIRES_SEPARATE_REVIEW');
     }
     assert.ok(review.prefixFile.startsWith('/srv/sabalanerp-qa/'+build.generation+'/'));
-  } else {
+  } else if(!paper) {
     assert.equal(image,'sha256:36b4d228ceccb0f1adee4c564847bfc8e6ed1342a726655b23499ce80235b5cd','Fresh control image has not been admitted');
     assert.equal(review.controlInput.sha256,'049bf67167a0b67b663869124e26ceccb5e8da2be17cdeaf7385640823ed172c','Fresh control input has not been admitted');
     assert.equal(target,'e72a3a787cd6da728c258d319057d8b2c5b06574');
   }
-  const rawBytes=build?.rawBytes??320000;
+  const rawBytes=controlBytes(plan.applicationCommit,review.stage,image,review);
+  const extended=paper || !!build;
   const [control]=JSON.parse(docker(['image','inspect',image]));
   const input=pinned(review.controlInput.file,review.controlInput.sha256);
   assert.equal(input.format,'sabalan-synthetic-control-input/v1');
@@ -79,14 +196,15 @@ export function inspectControl(qa,review) {
   assert.equal(input.blue,proof.applicationCommit);
   assert.equal(input.image,proof.backendImage);
   assert.equal(input.releaseAdmission,false);
-  assert.equal(input.files.length,build?12:10);
-  assert.equal(input.payloadSha256,build?.payload??'ba22f06c6b670f8af2c8595ff31f2c855131fab17af3f4351b655e29ad00c355');
+  assert.equal(input.files.length,extended?12:10);
+  assert.equal(input.payloadSha256,paper?profile.payload:build?.payload??'ba22f06c6b670f8af2c8595ff31f2c855131fab17af3f4351b655e29ad00c355');
   assert.equal(sha(JSON.stringify(input.files)),input.payloadSha256);
   const [blue]=JSON.parse(docker(['image','inspect',proof.backendImage]));
+  assert.equal(blue.Id,proof.backendImage);
   assert.equal(control.Id,image);
-  if(build) {
+  if(extended) {
     assert.equal(blue.RootFS.Layers.length,48);
-    assert.equal(input.payloadBytes,396783);
+    assert.equal(input.payloadBytes,paper?profile.payloadBytes:396783);
     assert.equal(input.typescript,'5.9.2');
   }
   assert.deepEqual(control.Config.Entrypoint,['/bin/false']);
@@ -101,8 +219,8 @@ export function inspectControl(qa,review) {
   const raw=bytes[0]===31 && bytes[1]===139 ? gunzipSync(bytes,{maxOutputLength:rawBytes}) : bytes;
   assert.equal('sha256:'+sha(raw),control.RootFS.Layers.at(-1));
   const measured=JSON.parse(execFileSync('python3',['-I','-B',fileURLToPath(new URL('./synthetic-layer.py',import.meta.url)),
-    JSON.stringify(input.files),...(build?[String(rawBytes)]:[])],{input:raw,env:nativeEnvironment,stdio:['pipe','pipe','pipe'],timeout:10000}));
-  assert.deepEqual(measured,{layerBytes:rawBytes,payloadBytes:input.payloadBytes,files:build?12:10});
+    JSON.stringify(input.files),...(extended?[String(rawBytes)]:[])],{input:raw,env:nativeEnvironment,stdio:['pipe','pipe','pipe'],timeout:10000}));
+  assert.deepEqual(measured,{layerBytes:rawBytes,payloadBytes:input.payloadBytes,files:extended?12:10});
   assert.equal(control.Config.Labels['io.sabalan.performance.source-commit'],target);
   assert.equal(Object.keys(control.Config.Volumes??{}).length,0);
   return input;
@@ -212,18 +330,26 @@ async function observe(reviewFile,reviewPin,mode,inspection) {
     }
   }
   const witness=pinned(review.capacity.witness.file,review.capacity.witness.sha256);
-  assert.equal(witness.rawControlLayerBytes,stage==='runtime'?review.rawBytes:320000);
+
   assert.equal(witness.physicalSha256,review.physical.sha256);
   assert.ok(witness.sufficient && !witness.estimate);
   for(const key of ['local','remote','forecast']) {
     const row=pinned(review.capacity[key].file,review.capacity[key].sha256);
     assert.ok(row.ok && row.sufficient);
   }
-  assert.ok(['current','accounting','reader','runtime'].includes(stage));
+
   assert.match(operation,/^deploy-\d{8}T\d{6}Z-[a-f0-9]{16}-release$/);
   assert.match(target,/^[a-f0-9]{40}$/);
   assert.match(image,/^sha256:[a-f0-9]{64}$/);
   const proof=pinned(prefixFile,prefixPin);
+  const paper=proof.applicationCommit===paperControl.blue;
+  if(paper) {
+    assert.ok(!historical && (stage==='runtime' || paperStages.includes(stage)));
+    if(stage!=='runtime') paperClaim(review,claim,proof);
+  } else {
+    assert.ok(['current','accounting','reader','runtime'].includes(stage));
+  }
+  assert.equal(witness.rawControlLayerBytes,controlBytes(proof.applicationCommit,stage,image,review));
   const initial=pinned(review.initialReviewFile,proof.reviewSha256);
   assert.equal(initial.format,'sabalan-qa-prefix-review/v1');
   assert.equal(proof.format,'sabalan-qa-seeded-prefix/v1');
@@ -261,6 +387,7 @@ async function observe(reviewFile,reviewPin,mode,inspection) {
   assert.equal(qa.identity.systemIdentifier,proof.system);
   assert.equal(proof.database,erpQaDatabase);
   const input=inspectControl(qa,review);
+  if(paper && stage==='runtime') verifyPaperHandoff(review,proof,sql);
   const [bridge]=JSON.parse(docker(['network','inspect','sabalanerp_app_network']));
   assert.ok(bridge.Internal && bridge.Id===initial.networkId && bridge.Driver==='bridge');
   assert.deepEqual(Object.keys(bridge.Containers),[pg.Id]);
@@ -291,11 +418,18 @@ async function observe(reviewFile,reviewPin,mode,inspection) {
   const started=pinned(path.join(dir,'prefix-started.json'),proof.startedSha256);
   for (const k of Object.keys(started)) if(k!=='startedAt') assert.deepEqual(started[k],proof[k]);
   await assertProtectedErpRemoteMount('/srv/sabalanerp-qa/remote',plan.backupHost,true);
-  const count={current:439,accounting:548,reader:555,runtime:556}[stage];
+  const index=stage==='runtime'?paperStages.length:paperStages.indexOf(stage);
+  const count=paper?paperCounts[index]:{current:439,accounting:548,reader:555,runtime:556}[stage];
   const live=JSON.parse(sql(`BEGIN READ ONLY;
     SELECT json_build_object('system',(pg_control_system()).system_identifier::text,'oid',oid::text,
       'owner',session_user,'count',(SELECT count(*) FROM public._prisma_migrations),
-      'valid',(SELECT bool_and(finished_at IS NOT NULL AND rolled_back_at IS NULL) FROM public._prisma_migrations),
+      'valid',(SELECT bool_and(finished_at IS NOT NULL AND rolled_back_at IS NULL AND checksum IS NOT NULL) FROM public._prisma_migrations),
+      'ledger',(SELECT encode(sha256(convert_to(string_agg(migration_name||':'||checksum,chr(10)
+        ORDER BY migration_name COLLATE "C"),'UTF8')),'hex') FROM public._prisma_migrations),
+      'sealed',EXISTS(SELECT FROM public.deployment_operations WHERE id='${operation}' AND "targetCommit"='${target}'
+        AND phase='SYNTHETIC_MIGRATIONS_VERIFIED' AND "completedAt" IS NOT NULL AND "activeKey" IS NULL
+        AND "reportJson"->>'prefixPin'='${prefixPin}' AND "reportJson"->>'reviewPin'='${reviewPin}'
+        AND "reportJson"->>'stage'='${stage}' AND "reportJson"->'releaseAdmission'='false'::jsonb),
       'operations',(SELECT count(*) FROM public.deployment_operations),
       'retirement',(SELECT "checkpointJson"->'inquiryRetirementArchive' FROM public.deployment_operations
         WHERE "reportJson"->>'stage'='current' AND phase='SYNTHETIC_MIGRATIONS_VERIFIED'),
@@ -308,6 +442,25 @@ async function observe(reviewFile,reviewPin,mode,inspection) {
   assert.equal(live.system,proof.system);
   assert.equal(live.oid,proof.oid);
   assert.ok(live.valid && live.other===0);
+  if(paper) {
+    assert.ok(live.count===count || (mode==='check' && stage!=='runtime' && live.count===paperCounts[index+1]));
+    assert.equal(live.ledger,ledgers[live.count]);
+    if(live.sealed) {
+      assert.equal(live.count,paperCounts[index+1]);
+      assert.equal(live.operations,index+1);
+      assert.equal(live.active,0);
+    }
+    if(live.count===paperCounts[index+1] && ['reader','day','paper'].includes(stage)) {
+      const receipt=JSON.parse(sql(`BEGIN READ ONLY; SELECT json_build_object(
+        'id',logs::jsonb->>'deploymentId','release',logs::jsonb->>'releaseId',
+        'sql',logs::jsonb->>'sqlSha256' = checksum,'steps',applied_steps_count,
+        'format',logs::jsonb->>'format','database',logs::jsonb->'catalogDatabase')
+        FROM public._prisma_migrations ORDER BY migration_name COLLATE "C" DESC LIMIT 1; ROLLBACK;`));
+      assert.deepEqual(receipt,{id:operation,release:operation.slice(7),sql:true,steps:1,
+        format:'sabalan-protected-current-release/v2',
+        database:{name:erpQaDatabase,oid:proof.oid,systemIdentifier:proof.system}});
+    }
+  }
   if(mode!=='check') assert.equal(live.count,count);
   if(stage==='current' && mode!=='check') {
     const snapshot=JSON.parse(sql(`BEGIN READ ONLY; SELECT json_build_object(
@@ -322,7 +475,7 @@ async function observe(reviewFile,reviewPin,mode,inspection) {
   }
   if(mode==='identity') {
     assert.equal(live.active,0);
-    const prior={current:[],accounting:['current'],reader:['current','accounting'],runtime:['current','accounting','reader']}[stage];
+    const prior=paper?paperStages.slice(0,index):{current:[],accounting:['current'],reader:['current','accounting'],runtime:['current','accounting','reader']}[stage];
     assert.equal(live.operations,prior.length);
     if(prior.length) {
       const completed=JSON.parse(sql(`BEGIN READ ONLY; SELECT coalesce(json_agg(json_build_object(
@@ -330,7 +483,10 @@ async function observe(reviewFile,reviewPin,mode,inspection) {
         ORDER BY "startedAt"),'[]'::json) FROM public.deployment_operations
         WHERE phase='SYNTHETIC_MIGRATIONS_VERIFIED' AND "completedAt" IS NOT NULL AND "activeKey" IS NULL;
         ROLLBACK;`));
-      assert.deepEqual(completed,prior.map(previous=>({stage:previous,pin:prefixPin,target:stage==='runtime'?'e72a3a787cd6da728c258d319057d8b2c5b06574':target})));
+      const migrationTarget=stage==='runtime'
+        ? (paper?paperControl.target:'e72a3a787cd6da728c258d319057d8b2c5b06574')
+        : target;
+      assert.deepEqual(completed,prior.map(previous=>({stage:previous,pin:prefixPin,target:migrationTarget})));
     }
     if(!historical) {
       const capacity=await assertStageCapacity(qa,{...initial,physical:review.physical,rawBytes:review.rawBytes},dir,image,stage);
@@ -370,9 +526,10 @@ async function observe(reviewFile,reviewPin,mode,inspection) {
     return;
   }
   const result={binding,dir,postgresPid:pg.State.Pid,socket,socketDirectory};
+  if(paper) Object.assign(result,{count:live.count,sealed:live.sealed});
   if(mode==='sealed'||mode==='restored') {
     assert.equal(stage,'runtime');
-    assert.equal(live.operations,4);
+    assert.equal(live.operations,paper?6:4);
     assert.equal(live.active,0);
     const terminal=mode==='sealed'?'SYNTHETIC_RUNTIME_VERIFIED':'SYNTHETIC_RUNTIME_RESTORED';
     const terminalResult=JSON.parse(sql(`BEGIN READ ONLY;
@@ -387,8 +544,8 @@ async function observe(reviewFile,reviewPin,mode,inspection) {
     result.terminal=terminalResult;
   }
   if(stage==='runtime' && mode==='check') {
-    assert.equal(live.count,556);
-    assert.ok([3,4].includes(live.operations));
+    assert.equal(live.count,paper?558:556);
+    assert.ok((paper?[5,6]:[3,4]).includes(live.operations));
   }
   if(mode==='identity') {
     Object.assign(result,controlEnvironment(qa,initial,raw));
@@ -663,6 +820,7 @@ async function prepareRuntime(file,pin) {
   assert.equal(review.format,'sabalan-synthetic-stage-review/v1');
   assert.equal(review.operatorSha256,maintenancePin());
   assert.equal(review.stage,'runtime');
+  assert.notEqual(review.target,paperControl.target,'PAPER_ACL_REQUIRES_SEPARATE_CONTROL_REVIEW');
   assert.match(review.operation,/^deploy-\d{8}T\d{6}Z-[a-f0-9]{16}-release$/);
   assert.equal(review.capacity,undefined);
   const prefix=pinned(review.prefixFile,review.prefixPin);
@@ -671,6 +829,24 @@ async function prepareRuntime(file,pin) {
   assert.equal(qa.postgres.Id,initial.postgresId);
   assert.equal(qa.identity.systemIdentifier,initial.system);
   inspectControl(qa,review);
+  if(qa.plan.applicationCommit===paperControl.blue) {
+    assert.equal(prefix.applicationCommit,paperControl.blue);
+    assert.equal(prefix.engineId,qa.plan.engineId);
+    assert.equal(prefix.postgresId,qa.postgres.Id);
+    assert.equal(prefix.backendImage,qa.backendImage);
+    assert.equal(prefix.system,qa.identity.systemIdentifier);
+    assert.equal(prefix.qaPlanSha256,qa.target.qaPlanSha256);
+    verifyPaperHandoff(review,prefix,qa.sql);
+    const ready=JSON.parse(qa.sql(`BEGIN READ ONLY; SELECT json_build_object(
+      'ops',(SELECT count(*) FROM public.deployment_operations),
+      'oid',(SELECT oid::text FROM pg_database WHERE datname=current_database()),
+      'valid',count(*)=558 AND count(DISTINCT migration_name)=558 AND
+        bool_and(finished_at IS NOT NULL AND rolled_back_at IS NULL AND checksum IS NOT NULL),
+      'ledger',encode(sha256(convert_to(string_agg(migration_name||':'||checksum,chr(10)
+        ORDER BY migration_name COLLATE "C"),'UTF8')),'hex'))
+      FROM public._prisma_migrations; ROLLBACK;`));
+    assert.deepEqual(ready,{ops:5,oid:prefix.oid,valid:true,ledger:ledgers[558]});
+  }
   const reports=path.dirname(review.prefixFile);
   assert.equal(fs.realpathSync(reports),reports);
   assert.equal(review.prefixFile,path.join(reports,'prefix-439.json'));

@@ -9,12 +9,13 @@ import {fileURLToPath} from 'node:url';
 import {performanceSourceHash} from '../../scripts/performance-source-identity.mjs';
 
 const root=fileURLToPath(new URL('../../',import.meta.url));
-const blue='f0957f6366df809c5e1ef52571d3385f98a383c9';
+const blue='c7cc8358d2a742f1d1623508d14060eabdbc0585';
 const git=(...args)=>execFileSync('git',['--no-lazy-fetch','--no-replace-objects',...args],{cwd:root,encoding:'utf8'}).trim();
 const sha=data=>createHash('sha256').update(data).digest('hex');
 const sources=['scripts/deployment-checkpoint','scripts/deployment-synthetic-migrations','services/directMaintenanceCatalog',
   'services/nativeAccountingAuthority','services/protectedBridgeMigrations','services/runtimeNativeAuthority',
-  'services/syntheticInquiryRetirement','services/syntheticMaintenanceIdentity','services/systemRecoveryEngine'];
+  'services/syntheticInquiryRetirement','services/syntheticMaintenanceIdentity','services/systemRecoveryEngine',
+  'services/protectedDatabaseRoleRecovery','scripts/deployment-synthetic-acl'];
 const [target,image,destination]=process.argv.slice(2);
 assert.equal(process.platform,'linux');
 assert.equal(process.argv.length,5);
@@ -25,7 +26,7 @@ assert.equal(git('status','--porcelain'),'');
 assert.equal(git('merge-base',blue,target),blue);
 assert.deepEqual(git('diff','--no-renames','--name-only',blue,target,'--','backend','packages').split('\n').sort(),
   sources.map(name=>'backend/src/'+name+'.ts').sort());
-assert.equal(git('rev-parse',target+':backend/prisma/migrations'),'05d29139268a7ef3b2a718fb6d8804ec7a6eed5b');
+assert.equal(git('rev-parse',target+':backend/prisma/migrations'),'d1a3acc81eb383cfee766828322105fbe403368a');
 assert.ok(path.isAbsolute(destination) && path.resolve(destination)===destination && !destination.startsWith(root));
 assert.equal(fs.realpathSync(path.dirname(destination)),path.dirname(destination));
 process.chdir(root);

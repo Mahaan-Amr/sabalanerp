@@ -25,10 +25,16 @@ REMOTE = Path('/srv/sabalanerp-qa/remote')
 DOCKER = ['docker', '--host', 'unix:///var/run/docker.sock']
 ENV = {'PATH': '/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin', 'LC_ALL': 'C'}
 PREFIX = '6af61eefc035a0e625ddffb53a005ea581082bcf47650582539d55fe974bdd60'
+PAPER_BLUE = 'c7cc8358d2a742f1d1623508d14060eabdbc0585'
+DAY = '20261227090000_attendance_day_completion'
+PAPER = '20261227100000_paper_delivery_receipt'
+BEFORE = {'current':439, 'accounting':548, 'reader':555, 'day':556, 'paper':557}
 SETS = {
     'current': ('sabalan-synthetic-current-grant/v1', '7f954e2ab03186cf9274b1032e4406b83e25b33700e5c6ef69070b638f28b137', 548),
     'accounting': ('sabalan-native-accounting-grant/v1', 'f24570908e300567f1f8483ab95e7ecbc58049bdb7e0e8a98c4bf5f07fa31040', 555),
     'reader': ('sabalan-native-reader-grant/v1', '34c90df54747ea75225774c571792e1ebbe7aba27506de9feb96aaf07b761370', 556),
+    'day': ('sabalan-native-attendance-day-grant/v1', 'abfd4afec886658bb5f087b317be1e157170140909e9cc005b7698f3db8e419e', 557),
+    'paper': ('sabalan-native-paper-receipt-grant/v1', '1e7d8668b3c91d453817f782f470dae7960f56664b0a68ee1f5edbc5b671ad6a', 558),
 }
 
 
@@ -99,6 +105,11 @@ class Stage:
         self.binding = self.live['binding']
         self.stage = self.binding['stage']
         require(runtime == (self.stage == 'runtime'))
+        self.paper_blue = self.binding['blue'] == PAPER_BLUE
+        require(self.paper_blue or self.stage not in ('day','paper'))
+        if self.paper_blue and runtime:
+            require(self.build['target'] == self.binding['target'] and self.build['image'] == self.binding['image']
+                    and self.build['prefix'] == self.binding['prefixPin'] and self.live['count'] == 558)
         self.operation = self.binding['operation']
         self.release = self.operation.removeprefix('deploy-')
         self.directory = Path(self.live['dir'])
@@ -264,7 +275,9 @@ class Stage:
                 continue
             require(re.fullmatch('sha256:[a-f0-9]{64}', image))
             env['DEPLOYMENT_PREVIOUS_' + key + '_IMAGE'] = image
-        if self.stage == 'reader':
+        if self.stage == 'runtime' and self.paper_blue:
+            require('SABALAN_DIRECT_TARGET' not in env and 'DEPLOYMENT_ACCOUNTING_GRANT_SHA256' not in env)
+        if self.stage in ('reader','day','paper'):
             env['SABALAN_DIRECT_TARGET'] = b['target']
         if self.token:
             env['DEPLOYMENT_LEASE_TOKEN'] = self.token
@@ -310,10 +323,28 @@ exec node "$@"'''
         return result.stdout
 
     def frozen_plan(self):
+        self.check()
+        snapshot = self.observe('check')
+        pending = []
+        if self.paper_blue and self.stage == 'runtime':
+            require(snapshot['count'] == 558)
+        elif self.paper_blue:
+            require(snapshot['count'] == SETS[self.stage][2])
+            pending = {'reader':[DAY,PAPER], 'day':[PAPER], 'paper':[]}[self.stage]
+        if self.paper_blue and self.stage == 'reader':
+            # Blue requires a completed day receipt. The pinned control instead
+            # verifies all 556 rows and both pending SQL files at this boundary.
+            output = self.control('synthetic-migrations', '--verify-plan').splitlines()[-1]
+        else:
+            output = self.blue_plan()
+        require(archive._parse(output) == {'protectedMigrationPlanVerified': True, 'pending': pending})
+        _write(self.directory / (self.operation + '.blue-plan.json'), output, 0o400)
+        self.check()
+
+    def blue_plan(self):
         # The installed Blue image verifies its own sources without the
         # private selector, DDL grant, network egress or a writable mount.
         self.check()
-        self.observe('check')
         settings = self.live['environment']
         env = {k: settings[k] for k in ('NODE_ENV', 'BACKEND_RUNTIME_ROLE', 'DEPLOYMENT_CHECKPOINT_RUNTIME_USER',
                                         'SMS_IR_API_URL', 'SMS_IR_API_KEY')}
@@ -325,10 +356,7 @@ exec node "$@"'''
         cmd.extend([self.binding['previous'], '/app/dist/scripts/deployment-owned-migrations.js', '--verify-plan'])
         result = observed('owned-migrations', cmd, env={**ENV, **env}, cwd=ROOT, stdin=subprocess.DEVNULL,
                           stdout=subprocess.PIPE, timeout=180)
-        output = result.stdout.splitlines()[-1] if self.stage == 'runtime' else result.stdout
-        require(archive._parse(output) == {'protectedMigrationPlanVerified': True, 'pending': []})
-        _write(self.directory / (self.operation + '.blue-plan.json'), output, 0o400)
-        self.check()
+        return result.stdout.splitlines()[-1] if self.stage == 'runtime' or self.paper_blue else result.stdout
 
     def retention_gate(self, step):
         require(step in ('BEFORE_CHECKPOINT', 'AFTER_CHECKPOINT'))
@@ -424,7 +452,9 @@ exec node "$@"'''
 
     def run(self):
         if self.stage != 'runtime':
-            plan = archive._parse(self.control('synthetic-migrations', '--plan'))
+            output = self.control('synthetic-migrations', '--plan')
+            plan = archive._parse(output.splitlines()[-1] if self.paper_blue else output)
+            require(plan['before'] == BEFORE[self.stage] and plan['after'] == SETS[self.stage][2])
             require(plan['stage'] == self.stage and plan['releaseAdmission'] is False)
         self.observe('check')
         for name in ('active-deployment-session.json', 'active-deployment.jsonl'):
@@ -457,14 +487,16 @@ exec node "$@"'''
         self.control('synthetic-migrations', '--apply')
         self.control('control', 'heartbeat')
         self.control('synthetic-migrations', '--readback')
-        if self.stage == 'reader':
+        if self.stage in ('reader','day','paper'):
             self.frozen_plan()
         self.advance('MIGRATIONS_APPLIED')
         self.observe('check')
         sealed = archive._parse(self.control('synthetic-migrations', '--seal').splitlines()[-1])
         require(sealed['phase'] == 'SYNTHETIC_MIGRATIONS_VERIFIED' and sealed['stage'] == self.stage
                 and sealed['verifiedCount'] == SETS[self.stage][2] and sealed['releaseAdmission'] is False)
-        self.observe('check')
+        result = self.observe('check')
+        if self.paper_blue:
+            require(result['count'] == SETS[self.stage][2] and result['sealed'] is True)
         require(not os.path.lexists(COORD / 'deployment-maintenance.json')
                 and not os.path.lexists(self.directory / 'active-deployment-session.json'))
         return sealed

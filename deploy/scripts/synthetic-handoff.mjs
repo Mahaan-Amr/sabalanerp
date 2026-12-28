@@ -18,7 +18,7 @@ import {verifyRemoteStat} from './synthetic-remote-stat.mjs';
 import {assertStageCapacity} from './synthetic-maintenance-capacity.mjs';
 
 const root='/opt/sabalanerp', here=path.dirname(fileURLToPath(import.meta.url));
-const target='e72a3a787cd6da728c258d319057d8b2c5b06574';
+const historicalTarget='e72a3a787cd6da728c258d319057d8b2c5b06574';
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
 const digest=/^[a-f0-9]{64}$/;
 const lock=()=>assertProtectedLock(root);
@@ -50,7 +50,7 @@ function child(program,args) {
   return JSON.parse(result);
 }
 
-function dependencies(qa,initial,launch) {
+function dependencies(qa,initial,launch,target) {
   const {image}=launch;
   assert.match(launch.layer.sha256,digest);
   assert.match(image,/^sha256:[a-f0-9]{64}$/);
@@ -185,6 +185,120 @@ function controlFailure(error) {
   if(rule.codes.includes(code) || rules.common.includes(code)) return {code,location:rule.location};
 }
 
+
+const paperReports='/srv/sabalanerp-qa/ui-eca4d68611ea5580eca4d68611ea5580';
+const paperLaunch=paperReports+'/paper-launch.json', paperFreeze=paperReports+'/paper-freeze.json';
+const paperOperator='1f267eb7f4158c64f4913c1ca77feb4a4c80d9e085736efc7657c9efdc96dd95';
+const day='20261227090000_attendance_day_completion', paper='20261227100000_paper_delivery_receipt';
+const ledgers={
+  548:'dfc1b16c2db61e8a535380c3b9cd707fd7bc3bc40db28470820953790a73eafb',
+  555:'6231cc883912d72cf442c92192538d67b9d1a9455020ee11f7956ed9eb6f7f03',
+  556:'d800ed4ee218927668218adc39f6a23d78f73525ccb740c51449023a2b449616',
+  557:'5e56e9f6b1021e9b1e954a66bb82a0398ae4cc63b8e5e3385bd6f3bdab04057d',
+  558:'10c11e96e950fe14640bbadd075ac51dfb1c261cf2bc2d4c01d74766df9b69d6'
+};
+
+function paperCustody() {
+  lock();
+  assert.equal(process.env.WSL_DISTRO_NAME,'sabalan-qa-558-eca4d68611ea');
+  assert.equal(process.env.WSL_INTEROP,undefined);
+  assert.equal(process.env.SABALAN_API_FREEZE_SHA256,undefined);
+  assert.equal(process.env.DEPLOYMENT_QA_REHEARSAL_PLAN_FILE,'/srv/sabalanerp-qa/ui-558.json');
+  const owner=process.ppid, proc='/proc/'+owner;
+  assert.ok(owner>1 && fs.statSync(proc).uid===0);
+  const fd=fs.fstatSync(9,{bigint:true});
+  const match=/^lock:\s+\d+:\s+FLOCK\s+ADVISORY\s+WRITE\s+(\d+)\s+([0-9a-f]+:[0-9a-f]+:\d+)\s+0\s+EOF$/m;
+  const [ours,theirs]=['/proc/self',proc].map(dir=>fs.readFileSync(dir+'/fdinfo/9','utf8').match(match));
+  assert.ok(ours && theirs);
+  assert.equal(ours[1],String(owner));
+  assert.deepEqual(ours.slice(1),theirs.slice(1));
+  assert.ok(ours[2].endsWith(':'+fd.ino));
+  const birth=fs.readFileSync(proc+'/stat','utf8').split(') ').at(-1).split(' ')[19];
+  assert.match(birth,/^[0-9]+$/);
+  const ns=['mnt','net','pid'].map(name=>{
+    const ref=fs.readlinkSync('/proc/self/ns/'+name);
+    assert.equal(fs.readlinkSync(proc+'/ns/'+name),ref);
+    return ref;
+  });
+  const mounts=fs.readFileSync('/proc/self/mountinfo','utf8').split('\n').filter(row=>row.includes(' - fuse.sshfs '));
+  assert.ok(mounts.some(row=>row.split(' ')[4]==='/srv/sabalanerp-qa/remote'));
+  return {owner,birth,ns,lock:ours[2],boot:sha(fs.readFileSync('/proc/sys/kernel/random/boot_id')),
+    mounts:sha(mounts.sort().join('\n'))};
+}
+
+function paperInputs(requestFile,requestSha256) {
+  const custody=paperCustody();
+  const request=read(requestFile,requestSha256);
+  const {initialReviewFile,initialPin,target,image,controlInput,layer,qaPlanSha256}=request;
+  assert.deepEqual(request,{format:'sabalan-qa-paper-request/v1',initialReviewFile,initialPin,target,
+    image,controlInput,layer,qaPlanSha256,releaseAdmission:false});
+  assert.equal(qaPlanSha256,process.env.DEPLOYMENT_QA_REHEARSAL_PLAN_SHA256);
+  const plan=read(process.env.DEPLOYMENT_QA_REHEARSAL_PLAN_FILE,qaPlanSha256);
+  assert.equal(plan.applicationCommit,'c7cc8358d2a742f1d1623508d14060eabdbc0585');
+  assert.equal(plan.applicationTree,'b13108d63dc4ddae578943bd429cda4fdd1468b3');
+  assert.equal(plan.hostname,'sabalan-qa-558');
+  assert.equal(plan.networkNamespace,'sabalanerp-qa');
+  assert.equal(plan.networkNamespaceIdentity,custody.ns[1]);
+  assert.notEqual(plan.backupHost,plan.productionBackupHost);
+  const initial=read(initialReviewFile,initialPin);
+  assert.equal(initial.format,'sabalan-qa-prefix-review/v1');
+  assert.equal(initial.envFile,'/srv/sabalanerp-qa/ui-558.env');
+  assert.equal(initial.witness,'ui');
+  assert.equal(initial.operatorSha256,paperOperator);
+  assert.equal(pinOperator(),paperOperator);
+  assert.equal(initial.qaPlanSha256,qaPlanSha256);
+  assert.equal(initial.engineId,plan.engineId);
+  assert.match(target,/^[a-f0-9]{40}$/);
+  assert.notEqual(target,plan.applicationCommit);
+  const launch={format:'sabalan-synthetic-handoff/v1',profile:'paper-558',initialReviewFile,initialPin,target,
+    image,controlInput,layer,operatorSha256:maintenancePin(),launcherSha256:source('synthetic-handoff.mjs'),
+    windowsSha256:source('synthetic-physical.ps1')};
+  const {system,oid,postgresId,engineId,volumeIdentity}=initial;
+  const binding={format:'sabalan-qa-paper-freeze/v1',requestFile,requestSha256,initialPin,qaPlanSha256,
+    target,image,system,oid,postgresId,engineId,volumeIdentity,custody,releaseAdmission:false};
+  return {launch,binding,initial};
+}
+
+function empty(qa) {
+  assert.equal(qa.sql("BEGIN READ ONLY; SELECT count(*) FROM pg_class WHERE relnamespace='public'::regnamespace; ROLLBACK;"),'0');
+}
+
+async function prepare(requestFile,requestSha256) {
+  assert.equal(process.argv.length,5);
+  assert.equal(process.cwd(),root);
+  process.umask(0o077);
+  phase='paper-freeze';
+  absent(paperLaunch);
+  absent(paperFreeze);
+  const inputs=paperInputs(requestFile,requestSha256);
+  const {launch,binding,initial}=inputs;
+  const qa=inspect(initial);
+  empty(qa);
+  physicalObservation(initial);
+  await assertProtectedErpRemoteMount('/srv/sabalanerp-qa/remote',qa.plan.backupHost,true);
+  const {dir}=dependencies(qa,initial,launch,launch.target);
+  assert.equal(dir,paperReports);
+  await assertStageCapacity(qa,initial,dir,launch.image,'current');
+  assert.deepEqual(paperInputs(requestFile,requestSha256),inputs);
+  empty(inspect(initial));
+  const launchSha256=write(paperLaunch,launch);
+  const issuedAt=Date.now();
+  lock();
+  const freezeSha256=write(paperFreeze,{...binding,launchSha256,issuedAt});
+  emit({phase:'paper-freeze',launchFile:paperLaunch,launchSha256,freezeSha256,releaseAdmission:false});
+}
+
+function paperGate(file,pin,launch,freezePin,beforeClaim) {
+  assert.equal(file,paperLaunch);
+  const freeze=read(paperFreeze,freezePin);
+  const {requestFile,requestSha256,issuedAt}=freeze;
+  const expected=paperInputs(requestFile,requestSha256);
+  assert.deepEqual(expected.launch,launch);
+  assert.deepEqual(freeze,{...expected.binding,launchSha256:pin,issuedAt});
+  assert.ok(Number.isSafeInteger(issuedAt) && issuedAt<=Date.now());
+  if(beforeClaim) assert.ok(Date.now()-issuedAt<900000);
+}
+
 async function run(file,pin) {
   assert.equal(process.argv.length,4);
   assert.equal(process.cwd(),root);
@@ -193,6 +307,10 @@ async function run(file,pin) {
   const launch=read(file,pin);
   assert.equal(launch.format,'sabalan-synthetic-handoff/v1');
   assert.equal(launch.recovery,undefined);
+  const isPaper=launch.profile==='paper-558';
+  const target=isPaper?launch.target:historicalTarget;
+  const freeze=isPaper?process.env.SABALAN_PAPER_FREEZE_SHA256:process.env.SABALAN_API_FREEZE_SHA256;
+  let beforeClaim=true;
   const {initialReviewFile,initialPin,image,controlInput,operatorSha256}=launch;
   const initial=read(initialReviewFile,initialPin);
   assert.equal(initial.format,'sabalan-qa-prefix-review/v1');
@@ -200,6 +318,7 @@ async function run(file,pin) {
   const verify=()=>{
     lock();
     read(file,pin);
+    if(isPaper) paperGate(file,pin,launch,freeze,beforeClaim);
     read(initialReviewFile,initialPin);
     assert.equal(pinOperator(),initial.operatorSha256);
     assert.equal(maintenancePin(),operatorSha256);
@@ -211,8 +330,8 @@ async function run(file,pin) {
   const qaStart=inspect(initial);
   physicalObservation(initial);
   await assertProtectedErpRemoteMount('/srv/sabalanerp-qa/remote',qaStart.plan.backupHost,true);
-  const {dir:reports,probe}=dependencies(qaStart,initial,launch);
-  assert.equal(qaStart.sql("BEGIN READ ONLY; SELECT count(*) FROM pg_class WHERE relnamespace='public'::regnamespace; ROLLBACK;"),'0');
+  const {dir:reports,probe}=dependencies(qaStart,initial,launch,target);
+  empty(qaStart);
   phase='preflight';
   await assertStageCapacity(qaStart,initial,reports,image,'current');
   inspect(initial);
@@ -227,22 +346,29 @@ async function run(file,pin) {
     const file=path.join(dir,name+'.json');
     return {file,sha256:write(file,value)};
   };
-  phase='api-freeze';
-  assert.equal(initial.witness,'api');
-  const freeze=process.env.SABALAN_API_FREEZE_SHA256;
-  assert.match(freeze,digest);
-  const verifier=path.join(here,'held_api_freeze.py');
-  assert.equal(source('held_api_freeze.py'),read('/srv/sabalanerp-qa/api-admission/review/api-freeze.json',freeze).operatorSha256);
-  const verdict=execFileSync('python3',['-IB',verifier,freeze,pin],{cwd:root,encoding:'utf8',
-    env:{...nativeEnvironment,WSL_DISTRO_NAME:process.env.WSL_DISTRO_NAME,
-      DEPLOYMENT_QA_REHEARSAL_PLAN_FILE:process.env.DEPLOYMENT_QA_REHEARSAL_PLAN_FILE,
-      DEPLOYMENT_QA_REHEARSAL_PLAN_SHA256:process.env.DEPLOYMENT_QA_REHEARSAL_PLAN_SHA256},
-    stdio:['ignore','pipe','pipe','ignore','ignore','ignore','ignore','ignore','ignore',9]});
-  assert.equal(verdict,'API_PRECLAIM_VERIFIED '+freeze+'\n');
+  if(isPaper) {
+    phase='paper-preclaim';
+    assert.equal(reports,paperReports);
+    physicalObservation(initial);
+    empty(inspect(initial));
+  } else {
+    phase='api-freeze';
+    assert.equal(initial.witness,'api');
+    assert.match(freeze,digest);
+    const verifier=path.join(here,'held_api_freeze.py');
+    assert.equal(source('held_api_freeze.py'),read('/srv/sabalanerp-qa/api-admission/review/api-freeze.json',freeze).operatorSha256);
+    const verdict=execFileSync('python3',['-IB',verifier,freeze,pin],{cwd:root,encoding:'utf8',
+      env:{...nativeEnvironment,WSL_DISTRO_NAME:process.env.WSL_DISTRO_NAME,
+        DEPLOYMENT_QA_REHEARSAL_PLAN_FILE:process.env.DEPLOYMENT_QA_REHEARSAL_PLAN_FILE,
+        DEPLOYMENT_QA_REHEARSAL_PLAN_SHA256:process.env.DEPLOYMENT_QA_REHEARSAL_PLAN_SHA256},
+      stdio:['ignore','pipe','pipe','ignore','ignore','ignore','ignore','ignore','ignore',9]});
+    assert.equal(verdict,'API_PRECLAIM_VERIFIED '+freeze+'\n');
+  }
   verify();
   phase='claim';
   fs.mkdirSync(dir,{mode:0o700});
-  const claim=save('claim',{apiFreeze:freeze,launchSha256:pin,initialPin,system:initial.system,oid:initial.oid});
+  beforeClaim=false;
+  const claim=save('claim',{...(isPaper?{paperFreeze:freeze}:{apiFreeze:freeze}),launchSha256:pin,initialPin,system:initial.system,oid:initial.oid});
   const prefixFile=path.join(reports,'prefix-439.json');
   phase='initialize';
   const prefix=child(process.execPath,[path.join(here,'erp-edge-qa-initialize.mjs'),initialReviewFile,initialPin]);
@@ -258,7 +384,9 @@ async function run(file,pin) {
   const channel=createInterface({input:process.stdin,terminal:false});
   try {
     const lines=channel[Symbol.asyncIterator]();
-    for(const [stage,count] of [['current',548],['accounting',555],['reader',556]]) {
+    const sequence=[['current',548],['accounting',555],['reader',556]];
+    if(isPaper) sequence.push(['day',557],['paper',558]);
+    for(const [stage,count] of sequence) {
       phase=stage+'-physical';
       const observation=await physical(lines,stage,initial,dir,seen);
       phase=stage+'-review';
@@ -319,19 +447,32 @@ async function run(file,pin) {
           'latest',(SELECT "reportJson"->>'reviewPin' FROM deployment_operations WHERE id='${operation}'))
         FROM public._prisma_migrations; ROLLBACK;`));
       assert.deepEqual(result,{count,unique:count,valid:true,ops:stages.length+1,verified:stages.length+1,latest:review.sha256});
-      if(stage==='reader') {
-        const plan=path.join(reports,operation+'.blue-plan.json');
-        assert.deepEqual(JSON.parse(readPinnedContent(plan)),{protectedMigrationPlanVerified:true,pending:[]});
+      if(isPaper) {
+        const ledger=live.sql(`BEGIN READ ONLY;
+          SELECT encode(sha256(convert_to(string_agg(migration_name||':'||checksum,chr(10)
+              ORDER BY migration_name COLLATE "C"),'UTF8')),'hex')
+          FROM public._prisma_migrations; ROLLBACK;`);
+        assert.equal(ledger,ledgers[count]);
       }
+      if(stage==='reader' || stage==='day' || stage==='paper') {
+        const pending=isPaper && stage==='reader'?[day,paper]:stage==='day'?[paper]:[];
+        const plan=path.join(reports,operation+'.blue-plan.json');
+        assert.deepEqual(JSON.parse(readPinnedContent(plan)),{protectedMigrationPlanVerified:true,pending});
+      }
+      if(isPaper) verify();
       stages.push({operation,review,seal:save(stage+'-seal',sealed)});
       emit({stage,phase:sealed.phase,verifiedCount:count,releaseAdmission:false});
     }
+    if(isPaper) verify();
     const handoff=save('complete',{claim,prefixFile,prefixPin,stages,releaseAdmission:false});
     emit({phase:'handoff',handoff,releaseAdmission:false});
   } finally {channel.close();process.stdin.pause();}
 }
 
-try {await run(...process.argv.slice(2));}
+try {
+  if(process.argv[2]==='--freeze-paper') await prepare(...process.argv.slice(3));
+  else await run(...process.argv.slice(2));
+}
 catch(error) {
   const location=error.stack?.match(/^\s+at .*file:\/\/.*\/(synthetic-(?:handoff|maintenance-target|maintenance-capacity|remote-stat)\.mjs):(\d+):\d+/m);
   const stderr=Buffer.isBuffer(error.stderr)?error.stderr.toString('utf8'):'';

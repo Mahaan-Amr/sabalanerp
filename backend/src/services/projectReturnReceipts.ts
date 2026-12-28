@@ -46,6 +46,10 @@ function quantityInput(value: unknown, whole = false) {
 }
 
 function receiptQuantity(direct: unknown, linear: unknown, unit: ReturnUnit, label: string) {
+  const allowsLines = unit === 'meter' || unit === 'squareMeter';
+  if (!allowsLines && linear !== undefined) {
+    throw new ProjectReturnReceiptError(400, `برای تن و تعداد، مقدار ${label} را مستقیم وارد کنید.`);
+  }
   try {
     if (linear === undefined) return { quantity: quantityInput(direct, unit === 'count').toFixed() };
     if (direct !== undefined || !linear || typeof linear !== 'object' || Array.isArray(linear)) {
@@ -67,11 +71,8 @@ function receiptQuantity(direct: unknown, linear: unknown, unit: ReturnUnit, lab
       });
       const lengthMeters = quantityInput(length.toFixed()).toFixed();
       const pieceCount = quantityInput(count.toFixed(), true).toFixed();
-      const weightTons = unit === 'ton' ? quantityInput(input.weightTons).toFixed() : undefined;
-      if (weightTons === '0') throw new Error('Missing measured weight');
       // Area is resolved when the source configuration verifies the mother width.
-      const quantity = unit === 'count' ? pieceCount : weightTons ?? lengthMeters;
-      return { quantity, calculation: { rows, pieceCount, ...(unit !== 'meter' && { lengthMeters }), ...(weightTons && { weightTons }) } };
+      return { quantity: lengthMeters, calculation: { rows, pieceCount, ...(unit === 'squareMeter' && { lengthMeters }) } };
     }
     if (unit !== 'meter') throw new Error('Legacy linear adjustments require metres');
     const khatRas = quantityInput(input.khatRas);
@@ -86,7 +87,8 @@ function receiptQuantity(direct: unknown, linear: unknown, unit: ReturnUnit, lab
       calculation: { khatRas: khatRas.toFixed(), pieceCount: pieceCount.toFixed(), plus: plus.toFixed(), minus: minus.toFixed() },
     };
   } catch {
-    throw new ProjectReturnReceiptError(400, `مقدار ${label} یا ورودی خط راس آن معتبر نیست.`);
+    throw new ProjectReturnReceiptError(400, allowsLines
+      ? `مقدار ${label} یا ورودی خط راس آن معتبر نیست.` : `مقدار ${label} معتبر نیست.`);
   }
 }
 
@@ -231,10 +233,9 @@ export function projectReturnVersionItem(
   item: ReturnType<typeof parseProjectReturnItems>['items'][number],
 ) {
   const { suggestedWidthMeters, ...productFacts } = product;
-  const grouped = Boolean(item.healthyCalculation || item.damagedCalculation);
-  const groupedArea = item.unit === 'squareMeter' && grouped;
-  if (item.unit !== 'meter' && ((grouped && !product.configurationKey)
-      || (item.effectiveWidthMeters && !groupedArea && !suggestedWidthMeters))) {
+  const groupedArea = item.unit === 'squareMeter' && Boolean(item.healthyCalculation || item.damagedCalculation);
+  if ((groupedArea && !product.configurationKey)
+      || (item.unit !== 'meter' && item.effectiveWidthMeters && !groupedArea && !suggestedWidthMeters)) {
     throw new ProjectReturnReceiptError(400, 'مشخصات سنگ و روش ثبت مقدار را بررسی کنید.');
   }
   if (suggestedWidthMeters && item.effectiveWidthMeters && item.effectiveWidthMeters !== suggestedWidthMeters) {

@@ -3,7 +3,7 @@ import type { ProjectReturnProduct } from './projectReturnReceiptApi';
 
 type LinearRow = { length: string; pieceCount: string };
 type LegacyCalculation = { khatRas: string; pieceCount: string; plus: string; minus: string };
-export type ProjectReturnLinearCalculation = { rows: LinearRow[]; pieceCount?: string; lengthMeters?: string; weightTons?: string } | LegacyCalculation;
+export type ProjectReturnLinearCalculation = { rows: LinearRow[]; pieceCount?: string; lengthMeters?: string } | LegacyCalculation;
 
 export type ProjectReturnQuantityDraft = {
   mode: 'direct' | 'linear'; direct: string; linear: LinearRow[];
@@ -14,9 +14,13 @@ export function emptyProjectReturnQuantity(): ProjectReturnQuantityDraft {
   return { mode: 'direct', direct: '', linear: [{ length: '', pieceCount: '' }] };
 }
 
-export function projectReturnQuantityDraft(direct: string, calculation?: ProjectReturnLinearCalculation | null): ProjectReturnQuantityDraft {
+export function supportsProjectReturnLines(unit: string) {
+  return unit === 'meter' || unit === 'squareMeter';
+}
+
+export function projectReturnQuantityDraft(unit: string, direct: string, calculation?: ProjectReturnLinearCalculation | null): ProjectReturnQuantityDraft {
   const initial = { ...emptyProjectReturnQuantity(), direct };
-  if (!calculation) return initial;
+  if (!supportsProjectReturnLines(unit) || !calculation) return initial;
   if ('rows' in calculation) return { ...initial, mode: 'linear', linear: calculation.rows };
   // Preserve the saved result if a historical calculation used an adjustment.
   if (Number(calculation.plus) || Number(calculation.minus)) return { ...initial, historical: { value: direct, calculation } };
@@ -72,23 +76,18 @@ export function resolveProjectReturnQuantity(draft: ProjectReturnQuantityDraft, 
   if (draft.mode === 'direct') {
     const amount = stoneReturnQuantityAtoms(direct, unit);
     if (amount === null) return null;
-    if (draft.historical && amount === stoneReturnQuantityAtoms(draft.historical.value, unit)) return { value: direct, calculation: draft.historical.calculation };
+    if (unit === 'meter' && draft.historical && amount === stoneReturnQuantityAtoms(draft.historical.value, unit)) {
+      return { value: direct, calculation: draft.historical.calculation };
+    }
     return { value: direct };
   }
+  if (!supportsProjectReturnLines(unit)) return null;
   const lines = resolveProjectReturnLines(draft.linear);
   if (!lines) return null;
   const { rows, pieceCount, lengthMeters } = lines;
-  switch (unit) {
-    case 'meter': return { value: lengthMeters, calculation: { rows, pieceCount } };
-    case 'count': return { value: pieceCount, calculation: lines };
-    case 'ton': return stoneReturnQuantityAtoms(direct, unit)
-      ? { value: direct, calculation: { ...lines, weightTons: direct } } : null;
-    case 'squareMeter': {
-      const area = resolveProjectReturnArea(lengthMeters, 'meter', widthMeters ?? null);
-      return area && area !== '0' ? { value: area, calculation: lines } : null;
-    }
-    default: return null;
-  }
+  if (unit === 'meter') return { value: lengthMeters, calculation: { rows, pieceCount } };
+  const area = resolveProjectReturnArea(lengthMeters, 'meter', widthMeters ?? null);
+  return area && area !== '0' ? { value: area, calculation: lines } : null;
 }
 
 export function projectReturnMeasurements(product: Pick<ProjectReturnProduct, 'unit' | 'suggestedWidthMeters'>,

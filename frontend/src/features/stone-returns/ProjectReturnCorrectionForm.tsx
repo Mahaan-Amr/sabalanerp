@@ -17,8 +17,8 @@ export function ProjectReturnCorrectionForm({ receipt, onSubmitted }: {
   const item = receipt.version.items[0];
   const [projects, setProjects] = useState<StoneReturnOption[]>(() =>
     receipt.version.projects.map(project => ({ id: project.projectId, label: project.projectName })));
-  const [healthy, setHealthy] = useState(() => projectReturnQuantityDraft(item.healthyQuantity, item.healthyCalculation));
-  const [damaged, setDamaged] = useState(() => projectReturnQuantityDraft(item.damagedQuantity, item.damagedCalculation));
+  const [healthy, setHealthy] = useState(() => projectReturnQuantityDraft(item.unit, item.healthyQuantity, item.healthyCalculation));
+  const [damaged, setDamaged] = useState(() => projectReturnQuantityDraft(item.unit, item.damagedQuantity, item.damagedCalculation));
   const [hasDamage, setHasDamage] = useState(Number(item.damagedQuantity) > 0);
   const [manualWidth, setManualWidth] = useState(item.configurationKey ? item.effectiveWidthMeters ?? '' : '');
   const [configurations, setConfigurations] = useState<ProjectReturnProduct[]>([]);

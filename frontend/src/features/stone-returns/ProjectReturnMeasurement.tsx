@@ -4,7 +4,8 @@ import { useId } from 'react';
 import { ErpButton, ErpField, ErpFieldView, ErpInput, ErpSegmentedControl } from '@/components/erp';
 import { displayStoneReturnQuantity, stoneReturnUnitLabels } from './stoneReturnApi';
 import {
-  resolveProjectReturnArea, resolveProjectReturnLines, resolveProjectReturnQuantity, resolveProjectReturnWidth, type ProjectReturnQuantityDraft,
+  resolveProjectReturnArea, resolveProjectReturnLines, resolveProjectReturnQuantity, resolveProjectReturnWidth,
+  supportsProjectReturnLines, type ProjectReturnQuantityDraft,
 } from './projectReturnQuantity';
 
 export function ProjectReturnWidth({ recorded, requested, manual, onChange, validate, requiresWidth }: {
@@ -38,21 +39,25 @@ export function ProjectReturnMeasurement({ label, productName, unit, draft, widt
   validate: boolean;
 }) {
   const errorId = useId();
+  const supportsLines = supportsProjectReturnLines(unit);
+  const linear = supportsLines && draft.mode === 'linear';
   const resolved = resolveProjectReturnQuantity(draft, unit, widthMeters);
-  const lines = draft.mode === 'linear' ? resolveProjectReturnLines(draft.linear) : null;
+  const lines = linear ? resolveProjectReturnLines(draft.linear) : null;
   const area = resolved ? resolveProjectReturnArea(resolved.value, unit, widthMeters) : null;
-  const invalidLines = validate && draft.mode === 'linear' && !lines;
-  const invalidArea = validate && lines && (unit === 'meter' || unit === 'squareMeter') && widthMeters && area === null;
+  const invalidLines = validate && linear && !lines;
+  const invalidArea = validate && lines && widthMeters && area === null;
   const changeLinear = (index: number, key: 'length' | 'pieceCount', value: string) =>
     onChange({ ...draft, linear: draft.linear.map((row, i) => i === index ? { ...row, [key]: value } : row) });
 
   return <div role="group" aria-label={`${label} ${productName}`} aria-describedby={invalidLines || invalidArea ? errorId : undefined} className="min-w-0 space-y-2">
-    <p className="text-sm font-semibold">{label}</p>
-    <ErpSegmentedControl<ProjectReturnQuantityDraft['mode']> label={`روش ثبت ${label}`} value={draft.mode} onChange={mode => onChange({ ...draft, mode })} options={[
-      { value: 'direct', label: 'مقدار مستقیم' },
-      { value: 'linear', label: 'خط راس' },
-    ]} />
-    {draft.mode === 'linear' ? <>
+    {supportsLines && <>
+      <p className="text-sm font-semibold">{label}</p>
+      <ErpSegmentedControl<ProjectReturnQuantityDraft['mode']> label={`روش ثبت ${label}`} value={draft.mode} onChange={mode => onChange({ ...draft, mode })} options={[
+        { value: 'direct', label: 'مقدار مستقیم' },
+        { value: 'linear', label: 'خط راس' },
+      ]} />
+    </>}
+    {linear ? <>
       <div className="space-y-2">
         {draft.linear.map((row, index) => <div key={index} className="grid min-w-0 grid-cols-2 items-end gap-2 sm:grid-cols-[1fr_1fr_auto]">
           <ErpField label={`طول قطعه (متر) · ردیف ${index + 1}`}>
@@ -73,17 +78,12 @@ export function ProjectReturnMeasurement({ label, productName, unit, draft, widt
       {(invalidLines || invalidArea) && <p id={errorId} className="text-sm sds-text-danger">
         {invalidLines ? 'طول و تعداد همهٔ ردیف‌ها را بررسی کنید.' : 'مساحت بازگشت خارج از محدودهٔ قابل ثبت است.'}
       </p>}
-      {unit === 'ton' && <ErpField label={`وزن کل ${label} (تن)`} required
-        error={validate && lines && !resolved ? 'وزن واقعی را به تن وارد کنید.' : undefined}>
-        <ErpInput inputMode="decimal" maxLength={100} value={draft.direct}
-          onChange={event => onChange({ ...draft, direct: event.target.value })} />
-      </ErpField>}
     </> : <ErpField label={`${label} (${stoneReturnUnitLabels[unit]})`}
       error={validate && !resolved ? unit === 'count' ? 'مقدار را به عدد صحیح وارد کنید.' : 'مقدار را بررسی کنید.' : undefined}>
       <ErpInput inputMode={unit === 'count' ? 'numeric' : 'decimal'} maxLength={100} value={draft.direct} placeholder="۰"
-        onChange={event => onChange({ ...draft, direct: event.target.value })} />
+        onChange={event => onChange({ ...draft, mode: 'direct', direct: event.target.value })} />
     </ErpField>}
-    {(unit === 'meter' || unit === 'squareMeter') && <ErpFieldView label={areaLabel}
+    {supportsLines && <ErpFieldView label={areaLabel}
       value={area === null ? '—' : displayStoneReturnQuantity(area, 'squareMeter')} />}
   </div>;
 }

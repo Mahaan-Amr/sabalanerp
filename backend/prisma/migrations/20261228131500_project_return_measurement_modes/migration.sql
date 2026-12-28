@@ -6,31 +6,21 @@ ALTER TABLE "project_return_version_items"
     "unit" = 'meter'
     OR ("healthyCalculation" IS NULL AND "damagedCalculation" IS NULL)
     OR (
-      "configurationKey" <> ''
+      "unit" = 'squareMeter'
+      AND "configurationKey" <> ''
+      AND "effectiveWidthMeters" > 0
+      AND "healthyAreaSquareMeters" = "healthyQuantity"
+      AND "damagedAreaSquareMeters" = "damagedQuantity"
       AND ("healthyCalculation" IS NULL OR (
         jsonb_typeof("healthyCalculation"->'rows') = 'array'
         AND jsonb_array_length("healthyCalculation"->'rows') > 0
-        AND ("healthyCalculation"->>'lengthMeters')::numeric > 0))
+        AND ("healthyCalculation"->>'lengthMeters')::numeric > 0
+        AND round(("healthyCalculation"->>'lengthMeters')::numeric * "effectiveWidthMeters", 30) = "healthyQuantity"))
       AND ("damagedCalculation" IS NULL OR (
         jsonb_typeof("damagedCalculation"->'rows') = 'array'
         AND jsonb_array_length("damagedCalculation"->'rows') > 0
-        AND ("damagedCalculation"->>'lengthMeters')::numeric > 0))
-      AND CASE "unit"
-        WHEN 'squareMeter' THEN "effectiveWidthMeters" > 0
-          AND "healthyAreaSquareMeters" = "healthyQuantity"
-          AND "damagedAreaSquareMeters" = "damagedQuantity"
-          AND ("healthyCalculation" IS NULL OR
-            round(("healthyCalculation"->>'lengthMeters')::numeric * "effectiveWidthMeters", 30) = "healthyQuantity")
-          AND ("damagedCalculation" IS NULL OR
-            round(("damagedCalculation"->>'lengthMeters')::numeric * "effectiveWidthMeters", 30) = "damagedQuantity")
-        WHEN 'count' THEN
-          ("healthyCalculation" IS NULL OR ("healthyCalculation"->>'pieceCount')::numeric = "healthyQuantity")
-          AND ("damagedCalculation" IS NULL OR ("damagedCalculation"->>'pieceCount')::numeric = "damagedQuantity")
-        WHEN 'ton' THEN
-          ("healthyCalculation" IS NULL OR ("healthyCalculation"->>'weightTons')::numeric = "healthyQuantity")
-          AND ("damagedCalculation" IS NULL OR ("damagedCalculation"->>'weightTons')::numeric = "damagedQuantity")
-        ELSE false
-      END
+        AND ("damagedCalculation"->>'lengthMeters')::numeric > 0
+        AND round(("damagedCalculation"->>'lengthMeters')::numeric * "effectiveWidthMeters", 30) = "damagedQuantity"))
     ) IS TRUE
   ) NOT VALID;
 

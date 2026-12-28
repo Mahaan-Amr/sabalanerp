@@ -37,10 +37,21 @@ test('partner area returns use the mother width and recompute lengths independen
   assert.equal(damaged.damagedQuantity, '3');
 });
 
-test('line groups preserve the settlement unit and require an actual weight for tonnes', () => {
+test('metre returns keep the measured length and the calculated area', () => {
   const values = { healthyCalculation: { rows: [rows[0]] }, damagedQuantity: '0' };
-  assert.equal(measured('meter', values, '0.4').healthyQuantity, '3.6');
-  assert.equal(measured('count', values).healthyQuantity, '3');
-  assert.throws(() => measured('ton', values));
-  assert.equal(measured('ton', { ...values, healthyCalculation: { rows, weightTons: '0.42' } }).healthyQuantity, '0.42');
+  const item = measured('meter', values, '0.4');
+  assert.equal(item.healthyQuantity, '3.6');
+  assert.equal(item.healthyAreaSquareMeters, '1.44');
+});
+
+test('count and tonne returns require direct quantities for healthy and damaged stock', () => {
+  for (const [unit, amount] of [['ton', '0.42'], ['count', '3']]) {
+    const direct = measured(unit, { healthyQuantity: amount, damagedQuantity: amount });
+    assert.equal(direct.healthyQuantity, amount);
+    assert.equal(direct.damagedQuantity, amount);
+    const calculation = { rows, weightTons: '0.42' };
+    assert.throws(() => measured(unit, { healthyCalculation: calculation, damagedQuantity: '0' }), /مستقیم/);
+    assert.throws(() => measured(unit, { healthyQuantity: '0', damagedCalculation: calculation }), /مستقیم/);
+  }
+  assert.throws(() => measured('count', { healthyQuantity: '1.5', damagedQuantity: '0' }));
 });

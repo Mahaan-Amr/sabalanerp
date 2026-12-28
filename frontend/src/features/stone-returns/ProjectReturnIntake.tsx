@@ -54,8 +54,8 @@ export function ProjectReturnIntake({ visitId, revision, onRevised, onClose }: {
   const [projects, setProjects] = useState<StoneReturnOption[]>(revision?.version.projects.map(project => ({ id: project.projectId, label: project.projectName })) ?? []);
   const [items, setItems] = useState<Item[]>(revision?.version.items.map(item => ({
     product: productOption({ ...item, suggestedWidthMeters: item.productDetails?.motherWidthMeters }),
-    healthy: projectReturnQuantityDraft(item.healthyQuantity, item.healthyCalculation),
-    damaged: projectReturnQuantityDraft(item.damagedQuantity, item.damagedCalculation),
+    healthy: projectReturnQuantityDraft(item.unit, item.healthyQuantity, item.healthyCalculation),
+    damaged: projectReturnQuantityDraft(item.unit, item.damagedQuantity, item.damagedCalculation),
     hasDamage: Number(item.damagedQuantity) > 0,
     manualWidth: item.configurationKey ? item.effectiveWidthMeters ?? '' : '',
   })) ?? []);

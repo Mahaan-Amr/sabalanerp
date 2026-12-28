@@ -11,8 +11,9 @@ import { eraseVersionedJobApplication } from '../services/hrVersionedJobApplicat
 import { Prisma, PrismaClient } from '@prisma/client';
 import { AuthRequest, protect } from '../middleware/auth';
 import hrHiringSmsGateway from '../services/hrHiringSmsGateway';
-import { mapSmsIrDeliveryState } from '../services/hrHiringDeliveryPollingService';
+import { mapSmsIrDeliveryState, readHiringReport } from '../services/hrHiringDeliveryPollingService';
 import {
+  CANDIDATE_SMS_REPORT_WINDOW_MS,
   candidateSmsDeliverySummary,
   candidateSmsRetryEligibility,
   claimCandidateSmsAttempt,
@@ -2460,11 +2461,11 @@ router.post('/applications/:id/invitations', requireActionPermission('MANAGE_REC
 router.post('/applications/:id/invitations/:invitationId/delivery/refresh', requireActionPermission('MANAGE_RECRUITMENT_CASE'), asyncHandler(async (req: AuthRequest, res: Response) => {
   const invitation = await prisma.hrCandidateInvitation.findFirstOrThrow({ where: { id: req.params.invitationId, applicationId: req.params.id } });
   if (!invitation.providerMessageId) throw new Error('شناسه پیام SMS.ir برای این دعوت ثبت نشده است.');
-  if (invitation.createdAt < new Date(Date.now() - 24 * 60 * 60_000)) {
+  if (invitation.createdAt <= new Date(Date.now() - CANDIDATE_SMS_REPORT_WINDOW_MS)) {
     const row = await prisma.hrCandidateInvitation.update({ where: { id: invitation.id }, data: { providerDeliveryState: invitation.providerDeliveryState || 'UNKNOWN', providerLastCheckedAt: new Date() } });
     return res.json({ success: true, data: row });
   }
-  const report = await hrHiringSmsGateway.getDeliveryReport(Number(invitation.providerMessageId));
+  const report = await readHiringReport(prisma, invitation.providerMessageId, new Date());
   const state = report.success ? mapSmsIrDeliveryState(report.deliveryState) : 'UNKNOWN';
   const deliveryAt = report.deliveryDateTime ? new Date(report.deliveryDateTime * 1000) : null;
   const row = await prisma.hrCandidateInvitation.update({ where: { id: invitation.id }, data: { providerDeliveryState: state, providerDeliveryAt: deliveryAt, providerLastCheckedAt: new Date() } });
@@ -2488,7 +2489,8 @@ router.post('/applications/:id/sms/:purpose/:referenceId/delivery/refresh', requ
   const now = new Date();
   for (const attempt of attempts) {
     if (!attempt.providerMessageId || ['DELIVERED', 'FAILED'].includes(attempt.providerDeliveryState)) continue;
-    const report = await hrHiringSmsGateway.getDeliveryReport(Number(attempt.providerMessageId));
+    if ((attempt.dispatchStartedAt ?? attempt.createdAt).getTime() <= now.getTime() - CANDIDATE_SMS_REPORT_WINDOW_MS) continue;
+    const report = await readHiringReport(prisma, attempt.providerMessageId, now);
     const state = report.success ? mapSmsIrDeliveryState(report.deliveryState) : 'UNKNOWN';
     const deliveryAt = report.deliveryDateTime ? new Date(report.deliveryDateTime * 1000) : null;
     await prisma.hrCandidateSmsAttempt.update({ where: { id: attempt.id }, data: {

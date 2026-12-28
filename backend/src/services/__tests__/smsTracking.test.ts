@@ -62,3 +62,61 @@ test('polling only reads provider reports and distinguishes carrier acceptance, 
   await checkSmsReports(db, async id => ({ success: true, deliveryState: id }), async () => {}, now);
   assert.deepEqual(events, ['DELIVERED', 'UNDELIVERED', 'ACCEPTED', 'ACCEPTED', 'UNDELIVERED', 'ACCEPTED']);
 });
+
+test('unconfigured templates leave a rejected record and a template alert', async () => {
+  const h = harness();
+  await recordSmsSubmission(h.db, h.alert, 0, '0000', async () => ({
+    success: false, submissionSkipped: true, errorCode: 'SMS_TEMPLATE_MISSING',
+  }));
+  assert.deepEqual(h.events, ['reserve', 'finish', 'TEMPLATE']);
+  assert.equal((h.stored[1] as { state: string }).state, 'REJECTED');
+});
+
+test('generic polling expires records before GET and leaves active hiring reports to HR', async () => {
+  const now = new Date();
+  const expired = new Date(now.getTime() - 86_400_000);
+  const gets: number[] = [];
+  const updates: string[] = [];
+  const db = { smsDeliveryRecord: {
+    findMany: async () => [42, 343660, 763918, 894291].map((templateId, index) => ({
+      id: String(index), providerMessageId: String(index + 1), templateId,
+      createdAt: index ? now : expired, state: 'ACCEPTED',
+    })),
+    updateMany: async ({ data }: { data: {state: string} }) => { updates.push(data.state); return { count: 1 }; },
+  } } as unknown as PrismaClient;
+  await checkSmsReports(db, async id => { gets.push(id); return { success: true, deliveryState: 1 }; }, async () => {}, now);
+  assert.deepEqual(gets, []);
+  assert.deepEqual(updates, ['UNKNOWN']);
+});
+
+import { pollHiringInvitationDelivery } from '../hrHiringDeliveryPollingService';
+import hrHiringSmsGateway from '../hrHiringSmsGateway';
+
+test('one hiring report updates both the candidate and the tracked delivery', async t => {
+  const states: string[] = [];
+  const now = new Date();
+  const report = t.mock.method(hrHiringSmsGateway, 'getDeliveryReport', async () => ({ success: true, deliveryState: 1 }));
+  const db = {
+    user: { findMany: async () => [] },
+    $transaction: async (run: (tx: PrismaClient) => unknown) => run(db),
+    hrCandidateSmsAttempt: {
+      findMany: async () => [{ id: 'offer', purpose: 'OFFER', providerMessageId: '123', createdAt: now }],
+      updateMany: async () => {},
+      update: async ({ data }: { data: { providerDeliveryState: string } }) => states.push(data.providerDeliveryState),
+    },
+    smsDeliveryRecord: {
+      findUnique: async () => ({ id: 'tracked', templateId: 894291, state: 'ACCEPTED', createdAt: now }),
+      updateMany: async ({ data }: { data: { state: string } }) => { states.push(data.state); return { count: 1 }; },
+    },
+  } as unknown as PrismaClient;
+  await pollHiringInvitationDelivery(db, now);
+  assert.equal(report.mock.callCount(), 1);
+  assert.deepEqual(states, ['DELIVERED', 'DELIVERED']);
+});
+
+test('accepted hiring messages show the HR five-minute schedule immediately', async () => {
+  const h = harness();
+  const start = Date.now();
+  await recordSmsSubmission(h.db, h.alert, 343660, '0000', async () => ({ success: true, messageId: 123 }));
+  assert.ok((h.stored[1] as { nextCheckAt: Date }).nextCheckAt.getTime() >= start + 300_000);
+});

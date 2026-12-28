@@ -14,7 +14,7 @@ Suggested portal values below are operational labels, not provider-documented fi
 | --- | --- | ---: | --- | --- |
 | Driver OTP confirmation | `driver OTP confirmation` | `173656` | shown below | `DISPATCHNUMBER`, `CODE` |
 | First exit notice and automatic retries | `خروج سبلان` | `153829` | shown below | `DNO`, `PLATE` |
-| Authorized manual exit-notice retry | `تکرار خروج` | `3429496` | shown below | `DNO`, `PLATE` |
+| Authorized manual exit-notice retry | `تکرار خروج` | `342946` | shown below | `DNO`, `PLATE` |
 
 ### Template 1 — driver OTP confirmation
 
@@ -90,7 +90,7 @@ Implementation should therefore add explicit numeric configuration, following cu
 ```dotenv
 SMS_IR_DISPATCH_CONFIRM_OTP_TEMPLATE_ID=173656
 SMS_IR_DISPATCH_EXIT_TEMPLATE_ID=153829
-SMS_IR_DISPATCH_EXIT_MANUAL_RETRY_TEMPLATE_ID=3429496
+SMS_IR_DISPATCH_EXIT_MANUAL_RETRY_TEMPLATE_ID=342946
 ```
 
 `deploy/scripts/deploy.sh` synchronizes these approved non-secret IDs into the server-local `deploy/.env.prod` after pulling the deployment branch, while production Compose retains the same values as defaults. A deliberate future template replacement must update both locations together.

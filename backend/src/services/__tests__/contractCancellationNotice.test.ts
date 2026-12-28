@@ -25,8 +25,9 @@ function fixture(input: { verifiedAt?: Date; lastSentAt?: Date; cycleAt?: Date; 
         if (prior) return prior;
         const created = { ...query.create, status: 'PENDING' }; intents.set(created.eventKey, created); return created;
       },
-      updateMany: async (query: { where: { status: { in: string[] } }; data: { status: string } }) => {
-        for (const notice of intents.values()) if (query.where.status.in.includes(notice.status)) notice.status = query.data.status;
+      updateMany: async (query: { where: { status: string | { in: string[] } }; data: { status: string } }) => {
+        const statuses = typeof query.where.status === 'string' ? [query.where.status] : query.where.status.in;
+        for (const notice of intents.values()) if (statuses.includes(notice.status)) notice.status = query.data.status;
       },
     },
     contractCancellationNoticeAttempt: { updateMany: async () => ({ count: 0 }) },
@@ -70,7 +71,8 @@ test('reactivation suppresses unsent intents while preserving sent and historica
   }
   await suppressContractCancellationNotices(tx, 'contract');
   assert.equal(intents.size, 8);
-  for (const [key, row] of intents) assert.equal(row.status, key === 'SENT' ? 'SENT' : 'SUPPRESSED');
+  for (const [key, row] of intents) assert.equal(row.status, key === 'SENT' ? 'SENT'
+    : key === 'SENDING' || key === 'UNKNOWN' ? 'UNKNOWN' : 'SUPPRESSED');
 });
 test('legacy verified OTP evidence qualifies separately from invalidated unused codes', async () => {
   const accepted = fixture({ legacy: true, verifiedAt: at });

@@ -13,7 +13,7 @@ test('buyer submission backs off after each safe failure and holds the fifth for
   let now = issued;
   let submissions = 0;
   const intent = { id: 'buyer', createdAt: issued, status: 'PENDING', attemptCount: 0,
-    availableAt: issued, phoneNumber: '09120000000', physicalExitId: 'exit' };
+    availableAt: issued, phoneNumber: '09120000000', physicalExitId: 'exit', physicalExit: { occurredAt: issued } };
   const db = {
     smsTrackingActivation: { findUnique: async () => ({ effectiveAt: activation }) },
     $transaction: async (run: (tx: PrismaClient) => Promise<unknown>) => run(db),
@@ -45,6 +45,12 @@ test('buyer submission backs off after each safe failure and holds the fifth for
   await assert.rejects(service.deliverBuyerSms(intent.id), /not ready/);
   intent.attemptCount = 0;
   intent.createdAt = activation;
+  await assert.rejects(service.deliverBuyerSms(intent.id), /not ready/);
+  intent.createdAt = issued;
+  intent.physicalExit.occurredAt = activation;
+  await assert.rejects(service.deliverBuyerSms(intent.id), /not ready/);
+  Object.assign(intent, { physicalExit: null, physicalExitId: null,
+    manualOutageExitId: 'manual', manualOutageExit: { actualOccurredAt: new Date(0) } });
   await assert.rejects(service.deliverBuyerSms(intent.id), /not ready/);
   assert.equal(submissions, 5);
 });

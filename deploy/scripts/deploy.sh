@@ -2275,7 +2275,15 @@ if [ -n "${DEPLOYMENT_QA_REHEARSAL_PLAN_FILE:-}${DEPLOYMENT_QA_REHEARSAL_PLAN_SH
   [ "${COMPOSE_FILE}" = docker-compose.rehearsal.yml ] || { echo 'QA_REHEARSAL_COMPOSE_INVALID' >&2; exit 1; }
 fi
 unset COMPOSE_PROFILES
-select_application_topology legacy-inquiry || exit 1
+qa_edge_owner=0
+if [ "${COMPOSE_FILE}" = docker-compose.rehearsal.yml ] && [ "${ERP_EDGE_ADOPTION}" = 1 ] \
+  && [ "${MAINTENANCE_IMAGE_SELECTION}" = 1 ] && [ "$(env_value DEPLOYMENT_APPLICATION_TOPOLOGY)" = erp-only ] \
+  && [ "${DEPLOYMENT_QA_REHEARSAL_PLAN_SHA256:-}" = 6b84119c30900a817962e76c2623b6f6ad2eb8fe483f1a201e60c27ee9fbebae ]; then
+  select_application_topology erp-only || exit 1
+  if ! grep -q '^DEPLOYMENT_OWNER=' "${ENV_FILE}"; then qa_edge_owner=1; fi
+else
+  select_application_topology legacy-inquiry || exit 1
+fi
 if [ "${SYSTEM_RECOVERY_BACKUP}" -eq 1 ] && [ "${COMPOSE_FILE}" = docker-compose.prod.yml ]; then
   export COMPOSE_PROJECT_NAME=sabalanerp
 fi
@@ -2292,7 +2300,7 @@ DEPLOYMENT_SECRET_DIR="$(env_value DEPLOYMENT_SECRET_DIR)"
 DEPLOYMENT_REMOTE_MOUNT_HOST="$(env_value DEPLOYMENT_REMOTE_MOUNT_HOST)"
 DEPLOYMENT_REPORT_DIR_HOST="$(env_value DEPLOYMENT_REPORT_DIR_HOST)"
 DEPLOYMENT_OWNER="$(env_value DEPLOYMENT_OWNER)"
-[ -n "${DEPLOYMENT_SECRET_DIR}" ] && [ -n "${DEPLOYMENT_REMOTE_MOUNT_HOST}" ] && [ -n "${DEPLOYMENT_REPORT_DIR_HOST}" ] && [ -n "${DEPLOYMENT_OWNER}" ] || {
+[ -n "${DEPLOYMENT_SECRET_DIR}" ] && [ -n "${DEPLOYMENT_REMOTE_MOUNT_HOST}" ] && [ -n "${DEPLOYMENT_REPORT_DIR_HOST}" ] && { [ -n "${DEPLOYMENT_OWNER}" ] || [ "$qa_edge_owner" = 1 ]; } || {
   echo "Deployment storage, report, secret, and owner settings are mandatory." >&2
   exit 1
 }
@@ -2329,6 +2337,10 @@ else
   fi
 fi
 node "${OPERATIONS_ROOT}/scripts/deployment-storage.mjs" --engine-idle "${REPO_ROOT}"
+if [ "$qa_edge_owner" = 1 ]; then
+  DEPLOYMENT_OWNER="$(node "${OPERATIONS_ROOT}/deploy/scripts/qa-edge-owner.mjs" "${REPO_ROOT}" "${ENV_FILE}" "${DEPLOYMENT_REPORT_DIR_HOST}")" || exit 1
+  [ "${DEPLOYMENT_OWNER}" = synthetic-maintenance ] || exit 1
+fi
 case "${DEPLOYMENT_REPORT_DIR_HOST}" in
   /*) SESSION_HOST_PATH="${DEPLOYMENT_REPORT_DIR_HOST}/active-deployment-session.json" ;;
   *) SESSION_HOST_PATH="${REPO_ROOT}/${DEPLOYMENT_REPORT_DIR_HOST#./}/active-deployment-session.json" ;;

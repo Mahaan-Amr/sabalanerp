@@ -14043,3 +14043,28 @@ model ProjectReturnCreditReversal {
   voucherId       String @unique
   @@map("project_return_credit_reversals")
 }
+
+model SmsTrackingActivation {
+  id          Int      @id
+  effectiveAt DateTime @db.Timestamptz(3)
+
+  @@map("sms_tracking_activation")
+}
+
+model SmsDeliveryRecord {
+  id                String    @id @default(uuid())
+  templateId        Int
+  recipientSuffix   String
+  createdAt         DateTime  @default(now()) @db.Timestamptz(3)
+  state             String
+  providerMessageId String?   @unique
+  failure           String?
+  deliveryCode      Int?
+  deliveredAt       DateTime? @db.Timestamptz(3)
+  lastCheckedAt     DateTime? @db.Timestamptz(3)
+  nextCheckAt       DateTime? @db.Timestamptz(3)
+
+  @@index([state, nextCheckAt])
+  @@index([createdAt])
+  @@map("sms_delivery_records")
+}

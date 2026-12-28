@@ -267,6 +267,8 @@ def identities(fleet, interrupted, *, native=False, edge=None, rebinding=False, 
             networks = {'sabalanerp_app_network'}
             if edge and name in ('nginx', 'erp-release-edge'):
                 revision = edge.get('mounted', edge['operations']) if name == 'erp-release-edge' else edge['operations']
+                if name == 'erp-release-edge' and restored_edge(edge):
+                    revision = RECOVERY_EDGE
                 base = '/var/lib/sabalan-blue-green/' + revision + '/deploy/'
                 compose += ',' + base + 'docker-compose.erp-blue-green-edge.yml,' + base + 'docker-compose.erp-native-edge.yml'
                 networks.add('sabalanerp_erp_edge_ingress')
@@ -652,6 +654,68 @@ def preview_identity(policy, fleet, commit):
     return observed
 
 
+RESTORED_ADOPTION = 'deploy-20261228T153353Z-f7aa9e9013212de8-release'
+RESTORE_ID = 'deploy-20261228T164831Z-259d24e4a028c1e3-release'
+RECOVERY_EDGE = '4455b38f32dcdc25d8286e500c09a3d73cc95d1d'
+RECOVERY_TREE = 'a70a5e02f79ccb6a767b690beb61d22365252db828079e50ffbfd85158dbbfbd'
+
+
+def restored_lineage():
+    '''Only the witnessed same-build exchange. No inferred lineage from database names.'''
+    root = Path('/opt/sabalanerp')
+    state = root / '.deploy-state'
+    prefix = 'native-rollback-' + RESTORE_ID
+    record = state / (prefix + '-complete.json')
+    require(file_digest(record) == '8322c64d85f78acd7b3ec35c294c0455ad24b67a648f06c502f401ec42dd5f7e')
+    proof = json.loads(record.read_bytes())
+    for file, key in [(POSTGRES_PIN, 'restoredPin'), (SCRIPTS/'native-recovery.json', 'restoredEnrollment'),
+                      (state/(prefix+'-original-pin.json'), 'originalPin'),
+                      (state/(prefix+'-original-enrollment.json'), 'originalEnrollment')]:
+        require(file_digest(file) == proof[key])
+    reports = root / 'reports/deploy'
+    require(file_digest(reports/(RESTORE_ID+'.journal.jsonl')) ==
+            'e7dd6165de29fe945c89b736fbbb767d9dc41da8ba2b413ae55f31fd6dfeb603')
+    report = reports/(RESTORE_ID+'.rollback.json')
+    require(file_digest(report) == '9efab69426e582a9e697332e1e4e0f8ad811131e6a8ae200304c0bacd3562c82')
+    verify_rollback_report(dict(id=RESTORE_ID, release=RESTORE_ID[7:], checksum=proof['checksum']),
+                           json.loads(report.read_bytes()), 'c7cc8358d2a742f1d1623508d14060eabdbc0585')
+    incident = Path('/var/lib/sabalan-blue-green') / ('incident-' + RESTORE_ID)
+    stage = incident/'DATABASE_PROMOTED-restore.json'
+    require(file_digest(stage) == proof['promotedSha256'])
+    cert = json.loads(stage.read_bytes())['protectedCatalogRestore']
+    require(cert['source']['database'] == proof['before'] and cert['database'] == proof['after']
+            and cert['operationId'] == 'rollback-'+RESTORE_ID and cert['checkpointSha256'] == proof['checksum'])
+    return proof
+
+
+def restored_edge(policy):
+    if policy.get('format') != 'sabalan-erp-edge-recovery/v1' or not (Path('/opt/sabalanerp/.deploy-state') /
+            ('native-rollback-'+RESTORE_ID+'-complete.json')).exists():
+        return False
+    restored_lineage()
+    require(file_digest(SCRIPTS/'erp-edge.json') == 'a61a25b54a14bac44a5a781ec1778d77b61e26b25d5f96f81c3a193d75d98447')
+    return True
+
+
+def sms_path(state, release):
+    if release['operation'] == RESTORED_ADOPTION and release['oid'] == '3854070':
+        return state / ('buyer-sms-hold-' + RESTORE_ID + '.json')
+    return state / ('buyer-sms-hold-' + release['operation'] + '.json')
+
+
+def restored_sms(review):
+    proof = restored_lineage()
+    original = Path('/opt/sabalanerp/.deploy-state') / ('buyer-sms-hold-' + RESTORED_ADOPTION + '.json')
+    require(file_digest(original) == 'f4822f50fe65ffde4f5fc1ee1f7223ad5a8eed77991059e1d85eed37c0008c3d')
+    prior = json.loads(original.read_bytes())
+    require(prior['oid'] == prior['native']['postgres']['databaseOid'] == proof['before']['oid']
+            and prior['native']['enrollmentSha256'] == proof['originalEnrollment'])
+    prior['native']['enrollmentSha256'] = proof['restoredEnrollment']
+    prior['oid'] = prior['native']['postgres']['databaseOid'] = proof['after']['oid']
+    verify_buyer_sms_review(review, owner.encode(prior))
+    return prior
+
+
 def edge_policy():
     file = SCRIPTS / 'erp-edge.json'
     if not os.path.lexists(file):
@@ -684,6 +748,11 @@ def edge_identity(policy, ids, operation, worker, interrupted, rebinding, deferr
     mounted = directory.parent / policy.get('mounted',policy['operations'])
     digest = policy['observerTreeSha256']
     require(private_observer_tree(original) == digest)
+    if restored_edge(policy):
+        require(operation == RESTORED_ADOPTION and not deferred and not returning)
+        directory = original.parent / RECOVERY_EDGE
+        digest = RECOVERY_TREE
+        require(private_observer_tree(directory) == digest)
     if mounted != original:
         require(private_observer_tree(mounted) == policy['mountedSha256'])
     request = dict(bootstrap=policy['bootstrap'], promote=policy['promote'], ids=ids, operation=operation)
@@ -827,6 +896,11 @@ def collect(interrupted, *, listening, rebinding=False, returning=None):
     if database['operation'] == 'deploy-20261228T153353Z-f7aa9e9013212de8-release':
         verify_drained_incident()
     verify_database(release, database, interrupted)
+    if release['operation'] == RESTORED_ADOPTION and release['oid'] == '3854070':
+        proof = restored_lineage()
+        row, = database['rollbacks']
+        require(row['id'] == RESTORE_ID and row['finalized'] is True and row['source'] == proof['before']
+                and row['checksum'] == proof['checksum'] and row['target'] == release['commit'])
     returned = accounting_return(release, database, state)
     for row in database['rollbacks'] or []:
         require(re.fullmatch('deploy-[a-zA-Z0-9_-]{1,43}',row['id']))
@@ -884,10 +958,12 @@ def report_holds(review, repeated):
 def observe(interrupted, *, listening=True, rebinding=False, returning=None):
     pin, directory, pid, review = collect(interrupted, listening=listening, rebinding=rebinding, returning=returning)
     operation = pin['release']['operation']
-    receipt = Path('/opt/sabalanerp/.deploy-state') / ('buyer-sms-hold-' + operation + '.json')
+    receipt = sms_path(Path('/opt/sabalanerp/.deploy-state'), pin['release'])
     if 'accountingReturn' in pin['release']:
         receipt = Path('/opt/sabalanerp/.deploy-state') / ('buyer-sms-hold-' + pin['release']['accountingReturn'] + '.json')
     _, raw = owner.read_state(receipt)
+    if operation == RESTORED_ADOPTION and pin['release']['oid'] == '3854070':
+        require(raw == owner.encode(restored_sms(review)))
     digest = verify_buyer_sms_review(review, raw)
     if review is not None:
         pin['release']['buyerSmsReviewSha256'] = digest

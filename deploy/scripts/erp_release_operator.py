@@ -196,7 +196,7 @@ def arm(host, lock, expected_head, *, verify_only=False, previous=None):
 
 def preserve_holds(host, lock, prior, held_sha, mounted):
     old = prior['release']
-    receipt = STATE / ('buyer-sms-hold-' + old['operation'] + '.json')
+    receipt = host.sms_path(STATE, old)
     approved, raw = host.owner.read_state(receipt)
     require(hashlib.sha256(raw).hexdigest() == old['buyerSmsReviewSha256'])
     first = host.collect(False, listening=True)

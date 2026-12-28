@@ -20,6 +20,11 @@ const build = /^erp_[a-z0-9_-]{8,90}$/;
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const maxEvidence = 32 * 1024 ** 2;
 const authorities = new WeakMap();
+const firstCandidates = new Map([
+  ['f0957f6366df809c5e1ef52571d3385f98a383c9','e18dd4579e0454de7827dcf6c210cc04d2129a76'],
+  ['c7cc8358d2a742f1d1623508d14060eabdbc0585','0607764cfee13baed3ee7638acd966e5e711daaf'],
+]);
+export const isFirstErpBaseline = commit => firstCandidates.has(commit);
 const lost = Symbol('ERP_EDGE_QA_PUBLICATION_ACK_LOST');
 const evidenceFormat = 'sabalan-erp-native-rehearsal-evidence/v2';
 const qualificationFormat = 'sabalan-erp-native-edge-qualification/v2';
@@ -223,8 +228,7 @@ export function verifyErpNativeRehearsalEvidence(decision,raw,artifactRaw) {
   assert.equal(before.sha256,preview.publicationSha256,'ERP_EDGE_QA_PREVIEW_PUBLICATION_CHANGED');
   assert.deepEqual(reconciled,promoted,'ERP_EDGE_QA_LOST_ACK_REPLAY_CHANGED');
   const [baseline,green,blue] = [before,promoted,rolledBack].map(publication);
-  if (decision.api && decision.servingCommit==='f0957f6366df809c5e1ef52571d3385f98a383c9'
-    && decision.candidateCommit==='e18dd4579e0454de7827dcf6c210cc04d2129a76') {
+  if (decision.api && firstCandidates.get(decision.servingCommit)===decision.candidateCommit) {
     assert.ok(qa.priorUi,'ERP_EDGE_QA_UI_LINK_REQUIRED');
   }
   assert.equal(green.generation,baseline.generation+1);
@@ -446,7 +450,7 @@ async function qualify(mode,args) {
   ]);
   assertProtectedLock(repository);
   const qa = observeQaErpRuntime(repository,envFile,{syntheticFixture:true});
-  const firstPair = qa.plan.applicationCommit==='f0957f6366df809c5e1ef52571d3385f98a383c9';
+  const firstPair = isFirstErpBaseline(qa.plan.applicationCommit);
   if (firstPair || mode!=='record') {
     const scripts = qa.service('erp-release-edge').Mounts.filter(row=>row.Destination==='/opt/sabalan-edge');
     assert.equal(scripts.length,1);
@@ -480,7 +484,7 @@ async function qualify(mode,args) {
   const bootstrap = path.join(state,'qa-bootstrap-observation.json');
   let initialBootstrap;
   if (mode!=='record' || (firstPair && (baseline.generation===1 ||
-    artifact.commit==='e18dd4579e0454de7827dcf6c210cc04d2129a76'))) {
+    artifact.commit===firstCandidates.get(qa.plan.applicationCommit)))) {
     assert.ok(mode==='record-ui' || mode==='record-api','ERP_EDGE_QA_EXPLICIT_WITNESS_REQUIRED');
     assert.equal(Boolean(preview.api),mode==='record-api','ERP_EDGE_QA_WRONG_PREVIEW');
     assert.equal(baseline.generation,1,'ERP_EDGE_QA_FRESH_GENERATION_REQUIRED');

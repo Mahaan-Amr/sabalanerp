@@ -7,7 +7,7 @@ import {fileURLToPath} from 'node:url';
 import {BROWSER_SUPPORT_MS, ERP_ROUTING_FORMAT, compileBrowserRoutingRegistry} from './browser-release-routing.mjs';
 import {servingApplicationTopology} from './serving-application-topology.mjs';
 import {erpApiCarrierPlan,erpApiCompose,erpWorkerSha256,launchErpApiCarrier,verifyErpApiCarrier} from './erp-api-carrier.mjs';
-import {verifyErpNativeQualification} from './erp-edge-native-qualification.mjs';
+import {isFirstErpBaseline,verifyErpNativeQualification} from './erp-edge-native-qualification.mjs';
 import * as routing from './browser-release-routing.mjs';
 import {inspectBlueGreenCandidate,inspectVersionedCandidate,inspectPairedUiCandidate} from './erp-blue-green-candidate.mjs';
 import {readPinnedContent, validateInstalledApplicationGraph} from './prebuilt-release-plan.mjs';
@@ -465,7 +465,7 @@ async function preview(mode, repository, envFile, manifestFile, pin, selectedSer
       assertLock();
       assert.ok(!publication?.registry.builds.some(build=>build.id===manifest.browserId),
         'ERP_PREVIEW_SUPPORTED_BROWSER_REQUIRES_NEW_GENERATION');
-      if (baselineCommit==='f0957f6366df809c5e1ef52571d3385f98a383c9' && publication?.generation===1) {
+      if (isFirstErpBaseline(baselineCommit) && publication?.generation===1) {
         const scripts = current['erp-release-edge']?.Mounts.filter(row=>row.Destination==='/opt/sabalan-edge');
         assert.ok(scripts?.length===1 && scripts[0].Type==='bind' && !scripts[0].RW && scripts[0].Source===here,
           'ERP_PREVIEW_MOUNTED_OPERATOR_REQUIRED');

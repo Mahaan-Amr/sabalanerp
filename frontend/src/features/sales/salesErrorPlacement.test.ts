@@ -95,7 +95,7 @@ test('Sale load and mutation feedback retain HTTP semantic kinds', () => {
 test('leaving product edit mode clears validation that can no longer be corrected', () => {
   const detail = source('src/app/dashboard/sales/products/[id]/page.tsx');
   assert.match(detail, /const cancelEditing = \(\) => \{\s*if \(savedFormSnapshot\) setFormData\(savedFormSnapshot\);\s*setEditing\(false\);\s*setFieldErrors\(\{\}\);\s*setFeedback\(undefined\)/);
-  assert.match(detail, /editing \? cancelEditing\(\) : setEditing\(true\)/);
+  assert.match(detail, /onClick: editing \? cancelEditing : \(\) => setEditing\(true\)/);
   assert.match(detail, /onClick=\{cancelEditing\}/);
 });
 
@@ -121,8 +121,11 @@ test('data retry clears only the error produced by the recovered source', () => 
   assert.match(loading, /activeErrorsRef\.current\.set\(source, \{ message, kind, order: errorSequenceRef\.current \}\)/);
   assert.match(loading, /if \(!activeErrorsRef\.current\.delete\(source\)\) return/);
   assert.match(loading, /Array\.from\(activeErrorsRef\.current\.values\(\)\)[\s\S]*?sort\(\(left, right\) => right\.order - left\.order\)/);
-  assert.match(loading, /setCustomers\(data\);\s*recoverError\('customers'\)/);
-  assert.match(loading, /!isLatestRequest\('customers', requestSequence\)/);
+  assert.match(loading, /setProducts\(response.data.data\);\s*recoverError\('products'\)/);
+  assert.match(loading, /!isLatestRequest\('products', requestSequence\)/);
+  const customerStep = source('src/features/contract-creation/components/steps/Step2CustomerSelection.tsx');
+  assert.match(customerStep, /if \(!controller.signal.aborted\) setSearchResult\(\{ key: searchKey, rows: response.data.data \}\)/);
+  assert.match(customerStep, /window.clearTimeout\(timer\);\s*controller.abort\(\)/);
   const contracts = source('src/app/dashboard/sales/contracts/page.tsx');
   assert.match(contracts, /requestSequence !== contractLoadSequenceRef\.current/);
   assert.match(contracts, /source: 'profile'/);

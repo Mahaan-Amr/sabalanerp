@@ -53,9 +53,9 @@ export default function PersonnelIdentityPanel({ personnelId, canEdit, onSaved }
     <ErpSheet open={mode !== null} onClose={close} title={mode === 'edit' ? 'ویرایش مشخصات پرسنل' : 'تاریخچهٔ مشخصات پرسنل'} presentation="modal" appearance={mode === "history" ? "preview" : "form"} size="default" pending={busy || loading}>
       <div className="space-y-4" dir="rtl">
         {loading && <ErpLoading />}
-        {error && <ErpInlineState kind="error" title={error} />}
-        {conflict && <ErpButton label="دریافت آخرین اطلاعات" variant="outline" onClick={() => void load()} disabled={busy || loading} />}
-        {!loading && !data && error && <ErpButton label="تلاش دوباره" onClick={() => void load()} />}
+        {error && <ErpInlineState kind="error" title={error}
+          guidance={conflict ? 'تغییرات خود را یادداشت کنید و پیش از ویرایش، نسخهٔ تازهٔ مشخصات را بخوانید.' : undefined}
+          action={conflict || (!loading && !data) ? { label: conflict ? 'دریافت آخرین اطلاعات' : 'تلاش دوباره', onClick: () => void load(), disabled: busy || loading } : undefined} />}
         {!loading && data && mode === 'edit' && form && <>
           {data.hasUser && <ErpInlineState kind="empty" title="تغییر نام، نام حساب سامانهٔ متصل را هم به‌روزرسانی می‌کند." />}
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">

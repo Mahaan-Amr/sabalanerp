@@ -48,13 +48,13 @@ export function DirectCustomerTransfer({ customerId, onTransferred }: { customer
     <ErpButton label="انتقال به همکار" variant="outline" onClick={() => { setOpen(true); setError(undefined); }} />
     <ErpSheet open={open} onClose={() => setOpen(false)} title="انتقال مشتری به فروشنده همکار" presentation="modal" pending={pending}>
       <div className="space-y-4">
-        <ErpField label="فروشنده مقصد" required><ErpAdaptiveSelect label="فروشنده مقصد" value={profileId} disabled={pending} onValueChange={setProfileId}>
+        <div id="transfer-recipient"><ErpField label="فروشنده مقصد" required><ErpAdaptiveSelect label="فروشنده مقصد" value={profileId} disabled={pending} onValueChange={setProfileId}>
           <option value="">انتخاب کنید</option>{options.profiles.map(profile => <option key={profile.id} value={profile.id}>{profile.label}</option>)}
-        </ErpAdaptiveSelect></ErpField>
+        </ErpAdaptiveSelect></ErpField></div>
         <ErpField label="دلیل انتقال" required><ErpTextarea value={reason} disabled={pending} onChange={event => setReason(event.target.value)} /></ErpField>
         <ErpInlineState kind="stale" title="مالکیت جاری مشتری منتقل می‌شود؛ سوابق قراردادها، مسئولیت پروژه‌ها و اعتبار فروش قبلی حفظ می‌شوند." />
-        {options.blockers?.map(blocker => <div key={blocker.href} className="space-y-2"><ErpInlineState kind="stale" title={blocker.label} /><ErpButton label="رسیدگی به پرونده" href={blocker.href} variant="outline" /></div>)}
-        {options.pendingProfileId && options.pendingProfileId !== profileId && <ErpInlineState kind="stale" title="یک درخواست انتقال باز وجود دارد؛ ابتدا آن را در مدیریت همکاران تعیین تکلیف کنید یا همان فروشنده مقصد را انتخاب کنید." />}
+        {options.blockers?.map(blocker => <div key={blocker.href} className="space-y-2"><ErpInlineState kind="stale" title={blocker.label} guidance="پیش از انتقال، مورد باز را در پروندهٔ مرتبط تعیین تکلیف کنید." action={{label:"رسیدگی به پرونده",href:blocker.href}} /></div>)}
+        {options.pendingProfileId && options.pendingProfileId !== profileId && <ErpInlineState kind="stale" title="یک درخواست انتقال باز وجود دارد." guidance="همان فروشندهٔ مقصد را انتخاب کنید یا درخواست قبلی را در مدیریت همکاران تعیین تکلیف کنید." destination={{id:"transfer-recipient",label:"بررسی فروشندهٔ مقصد"}} />}
         {error && <ErpInlineState kind="error" title={error} />}
         <ErpButton label="تأیید و انتقال مشتری" disabled={pending || !profileId || !/[\u0600-\u06ff]/.test(reason) || Boolean(options.blockers?.length) || Boolean(options.pendingProfileId && options.pendingProfileId !== profileId)} onClick={() => void submit()} />
       </div>

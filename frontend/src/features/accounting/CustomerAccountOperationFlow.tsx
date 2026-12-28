@@ -286,8 +286,8 @@ export default function CustomerAccountOperationFlow({ accountId, account, kind,
     {contextError ? <ErpInlineState kind="error" title={contextError} action={{ label: 'تلاش دوباره', onClick: () => setRetry(value => value + 1) }} /> : !context ? <ErpInlineState kind="empty" title="در حال آماده‌سازی فرم…" /> : sourceSharesUnavailable ?
       <ErpInlineState kind="stale" title={sourceSharesUnavailable} /> : (!context.periods.length || !context.rules.length) && kind !== 'ATTRIBUTION' ?
       <div className="space-y-3">
-        {!context.periods.length && <ErpInlineState kind="permission" title="دوره مالی بازی تعریف نشده است." action={{ label: 'بررسی دوره‌های مالی', href: '/dashboard/accounting/ledger?tab=settings' }} />}
-        {!context.rules.length && <ErpInlineState kind="permission" title="قاعده ثبت حسابداری مشتری تعریف نشده است." action={{ label: 'تعریف قاعده مشتری', href: '/dashboard/accounting/ledger/customer-rules' }} />}
+        {!context.periods.length && <ErpInlineState kind="permission" title="دوره مالی بازی تعریف نشده است." guidance="تاریخ عملیات را با دوره‌های باز دفتر تطبیق دهید." action={{ label: 'بررسی دوره‌های مالی', href: '/dashboard/accounting/ledger?tab=settings' }} />}
+        {!context.rules.length && <ErpInlineState kind="permission" title="قاعده ثبت حسابداری مشتری تعریف نشده است." guidance="برای همان دفتر، قاعدهٔ معتبر در تاریخ عملیات را بررسی کنید." action={{ label: 'تعریف قاعده مشتری', href: '/dashboard/accounting/ledger/customer-rules' }} />}
       </div> :
       <form data-erp-actions="dense" onSubmit={save} className="space-y-5"><fieldset disabled={pending} className="space-y-5">
         {reversalDenied && <ErpInlineState kind="permission" title={reversalDenied} />}
@@ -296,11 +296,11 @@ export default function CustomerAccountOperationFlow({ accountId, account, kind,
           options={[{ value: 'BANK', label: 'واریز بانکی' }, { value: 'CHEQUE', label: 'چک' },
             ...(groupedSharesOpen ? [{ value: 'MIXED' as const, label: 'دریافت ترکیبی' }] : [])]}
           onChange={method => { setReceiptMethod(method); setFinancialId(''); setError(undefined); }} />}
-        {chequeUnavailable && <ErpInlineState kind="stale" title="ثبت قطعی چک در حال حاضر در دسترس نیست." />}
+        {chequeUnavailable && <ErpInlineState kind="stale" title="ثبت قطعی چک در حال حاضر در دسترس نیست." guidance="وضعیت ثبت چک را دوباره بررسی کنید. اگر همچنان بسته بود، از مسئول خزانه پیگیری کنید." action={{label:"بررسی وضعیت ثبت چک",onClick:()=>setRetry(value=>value+1),disabled:pending}} />}
         {!chequeUnavailable && <>
         {isChequeReceipt && chequeOptions && <CustomerChequeReceiptFields draft={chequeDraft} onChange={setChequeDraft}
           candidates={chequeCandidates} financialId={financialId} onFinancialChange={setFinancialId} options={chequeOptions} />}
-        {isBankReceipt && Boolean(ruleId) && (!bankOptions.financialAccounts.length || !bankOptions.ledgerAccounts.length) && <ErpInlineState kind="stale" title="برای تاریخ دریافت، حساب بانکی ریالی و معین بانکی قابل ثبت لازم است." />}
+        {isBankReceipt && Boolean(ruleId) && (!bankOptions.financialAccounts.length || !bankOptions.ledgerAccounts.length) && <ErpInlineState kind="stale" title="برای تاریخ دریافت، حساب بانکی ریالی و معین بانکی قابل ثبت لازم است." guidance="فعال بودن حساب و ارتباط معین آن با دفتر را بررسی کنید. سپس فهرست حساب‌ها را به‌روز کنید." action={{label:"بازخوانی حساب‌ها",onClick:()=>setRetry(value=>value+1),disabled:pending}} />}
         <div className="grid gap-4 md:grid-cols-2">
           {invoiceRelease && <strong>{invoiceRelease.label} · سهم دریافت {accountMoney(invoiceRelease.amount)}</strong>}
           {hasAmount && !existingCheque && <ErpField label={invoiceRelease ? 'مبلغ آزادسازی (تومان)' : kind === 'OPENING' ? 'مانده کل تأییدشده (تومان)' : kind === 'SET_BALANCE' ? 'مانده مطلوب (تومان)' : kind === 'CORRECT_RECEIPT' ? 'مبلغ صحیح دریافت (تومان)' : kind === 'CHECK_SETTLE' ? 'مبلغ وصول‌شده (تومان)' : isBankReceipt ? 'مبلغ واریز (تومان)' : isChequeReceipt ? 'مبلغ چک (تومان)' : 'مبلغ (تومان)'} required

@@ -96,6 +96,12 @@ UX may combine redundant steps, improve defaults, and focus a workflow. It must 
 
 Generated PDFs, Excel exports, emails, and print templates are outside this interactive system and require a separate document-design effort.
 
+## Actionable notices
+
+Use `ErpInlineState` with a concrete reason in `title` and a short corrective step in `guidance`. Use `destination={{ id, label }}` for a visible local section. Use an existing authorized `action` to open a tab, record or dialog. Keep record identity and permission checks at the call site. A review button must never silently submit, clear a draft or retry a write. Use `guidance={false}` for informational notices that already explain themselves.
+
+Without an explicit destination, a form error can focus its first visible invalid control. If no target is known, the user can read follow-up steps locally. Never construct navigation from message text or send error details automatically.
+
 ## Routine changes
 
 Use only shared controls and semantic tokens. Avoid raw semantic palette classes, legacy glass styles, native feature controls, clickable non-interactive elements and local copies of canonical components. Preserve permissions, calculations, persisted meaning, recovery and audit history. Remove guidance only when it does not prevent a likely mistake.

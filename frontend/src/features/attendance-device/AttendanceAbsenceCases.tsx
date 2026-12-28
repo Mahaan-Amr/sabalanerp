@@ -52,8 +52,8 @@ export default function AttendanceAbsenceCases({ assignees, onChange }: { assign
   };
   return <div className="space-y-2">
     {error && !selected && <ErpInlineState kind="error" title={error} />}
-    {rows.length > 0 && <ErpInlineState kind="stale" title={`${rows.length.toLocaleString('fa-IR')} روز حضور نیازمند تعیین تکلیف است؛ نبود اسکن، غیبت قطعی نیست.`} />}
-    {rows.map(row => <ErpCard className="space-y-2 p-3" key={`${row.personnelId}:${row.date}`}><strong>{row.name} · {new Date(`${row.date}T12:00:00Z`).toLocaleDateString('fa-IR', { timeZone: 'UTC' })}</strong><p className="text-sm sds-text-secondary">{row.issueLabels.join(' · ')}</p>{row.canConfirm && <ErpButton label="ثبت واقعیت عدم حضور" tone="warning" onClick={() => { setSelected(row); setReason(''); setAbsent(false); setNoAuthorization(false); setError(''); }} />}</ErpCard>)}
+    {rows.length > 0 && <ErpInlineState kind="stale" title={`${rows.length.toLocaleString('fa-IR')} روز حضور نیازمند تعیین تکلیف است.`} guidance="تاریخ و شواهد هر نفر را بررسی کنید. نبود اسکن به‌تنهایی غیبت را ثابت نمی‌کند." destination={{id:"attendance-absence-list",label:"بررسی روزها"}} />}
+    <div id="attendance-absence-list" className="space-y-2">{rows.map(row => <ErpCard className="space-y-2 p-3" key={`${row.personnelId}:${row.date}`}><strong>{row.name} · {new Date(`${row.date}T12:00:00Z`).toLocaleDateString('fa-IR', { timeZone: 'UTC' })}</strong><p className="text-sm sds-text-secondary">{row.issueLabels.join(' · ')}</p>{row.canConfirm && <ErpButton label="ثبت واقعیت عدم حضور" tone="warning" onClick={() => { setSelected(row); setReason(''); setAbsent(false); setNoAuthorization(false); setError(''); }} />}</ErpCard>)}</div>
     {handoverRequired && <ErpButton label="تحویل موارد به شیفت بعد" onClick={() => {
       setAssigneeId('');
       setHandoverReason('');

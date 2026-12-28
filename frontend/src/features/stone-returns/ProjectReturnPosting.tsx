@@ -64,7 +64,7 @@ export function ProjectReturnPosting({ review, disabled, reload }: {
     </div>)}
     {review.canFinalize && !review.financialBlock && latest?.kind !== 'CANCEL' && <div className="space-y-3">
       {!options.some(option => option.periods.length && option.rules.length) &&
-        <ErpInlineState kind="stale" title="دورهٔ باز و قاعدهٔ ثبت مشتری در یک دفتر پیدا نشد." />}
+        <ErpInlineState kind="stale" title="دورهٔ باز و قاعدهٔ ثبت مشتری در یک دفتر پیدا نشد." guidance="تاریخ واقعی سند را با دورهٔ باز و تاریخ اعتبار قاعده در همان دفتر تطبیق دهید." action={{label:"بررسی قواعد ثبت مشتری",onClick:()=>{ window.open("/dashboard/accounting/ledger/customer-rules","_blank","noopener,noreferrer"); }}} />}
       {previousId && <ErpField label="دلیل اصلاح یا لغو با تأیید مدیر حسابداری (حداقل ۸ نویسه)">
         <ErpTextarea value={reason} onChange={event => explain(event.target.value)} maxLength={2000} />
       </ErpField>}

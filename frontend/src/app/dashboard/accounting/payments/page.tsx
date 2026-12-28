@@ -192,17 +192,17 @@ export default function AccountingPaymentsPage() {
       emptyState={state.data !== null ? <ErpEmptyState icon={FaMoneyCheckAlt} title="دریافت یا چکی ثبت نشده است" description="دریافت‌ها از پرونده حسابداری قرارداد ثبت و پیگیری می‌شوند." /> : null}
     >
       <AccountingRegisterFeedback state={state} retry={loadRows} />
-      {focus?.state === 'missing' && <ErpInlineState kind="stale" title="این رکورد دریافت دیگر در دسترس نیست؛ فهرست، وضعیت فعلی را نشان می‌دهد." />}
-      {focus?.state === 'current-truth' && <ErpInlineState kind="stale" title="وضعیت دریافت تغییر کرده است؛ رکورد فعلی بدون تغییر جمعیت فیلترشده بازیابی شد." />}
+      {focus?.state === 'missing' && <ErpInlineState kind="stale" title="این رکورد دریافت دیگر در دسترس نیست؛ فهرست، وضعیت فعلی را نشان می‌دهد." guidance="فهرست را به‌روز کنید و نام مشتری یا شماره قرارداد را بررسی کنید." action={{label:"بازخوانی فهرست",onClick:()=>void loadRows()}} />}
+      {focus?.state === 'current-truth' && <ErpInlineState kind="stale" title="وضعیت دریافت تغییر کرده است؛ رکورد فعلی بدون تغییر جمعیت فیلترشده بازیابی شد." guidance="مبلغ و وضعیت فعلی رکورد را پیش از ادامه بررسی کنید." destination={focus.record ? {id:"current-accounting-record",label:"مشاهدهٔ رکورد فعلی"} : undefined} />}
       {(focus?.state === 'current-truth' || (focus?.state === 'focused' && !focus.inPage)) && focus.record && (
-        <ErpCard className="p-4">
+        <div id="current-accounting-record"><ErpCard className="p-4">
           <p className="font-semibold text-[var(--sds-text-primary)]">{focus.record.checkNumber ? `چک ${focus.record.checkNumber}` : 'دریافت'}</p>
           {focus.record.sourceKind === 'PARTNER_INTERNAL_RECORD' && <PartnerAccountingIdentity context={focus.record.partnerContext} />}
           <div className="mt-2 flex flex-wrap items-center justify-between gap-3 text-sm text-[var(--sds-text-secondary)]">
             <span>{money(focus.record.amount, focus.record.currency)}</span>
             <StatusBadge status={focus.record.checkStatus || focus.record.status} />
           </div>
-        </ErpCard>
+        </ErpCard></div>
       )}
       {focus?.state === 'focused' && <ErpInlineState kind="success" title="رکورد دریافت پیوندشده در جمعیت فعلی پیدا شد." />}
       {checkTarget && <AccountingActionModal

@@ -98,7 +98,7 @@ export function StoneReturnPosting({ receiptId, draft, posting, onPostingChange,
           { label: 'بستانکاری خالص', value: displayReturnToman(String(BigInt(context.originalAmounts.originalNetRials) - BigInt(context.discountRials ?? '0'))), tone: 'info' },
         ]} />
         {(!context.periods.length || !context.rules.length) &&
-          <ErpInlineState kind="stale" title="برای این تاریخ، دوره باز و قاعده مؤثر ثبت مشتری در دفتر مرجع پیدا نشد." />}
+          <ErpInlineState kind="stale" title="برای این تاریخ، دوره باز و قاعده مؤثر ثبت مشتری در دفتر مرجع پیدا نشد." guidance="تاریخ واقعی سند را با دورهٔ باز و تاریخ اعتبار قاعده در همان دفتر تطبیق دهید." action={{label:"بررسی قواعد ثبت مشتری",onClick:()=>{ window.open("/dashboard/accounting/ledger/customer-rules","_blank","noopener,noreferrer"); }}} />}
         {context.periods.length > 1 && <ErpField label="دوره ثبت" required>
           <ErpSelect value={periodId} onChange={event => setPeriodId(event.target.value)} disabled={posting}>
             <option value="">انتخاب دوره</option>

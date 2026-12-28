@@ -139,8 +139,7 @@ function ActorStoneReturnIntake({ actorId }: { actorId: string }) {
         action={{ label: 'تلاش دوباره', onClick: checkRecovery }} /> :
       recovery === 'pending' ? <ErpSection>
         {error && <ErpInlineState kind="error" title={error} />}
-        <ErpInlineState kind="stale" title="نتیجه ثبت دریافت هنوز مشخص نیست." />
-        <ErpButton label={pending ? 'در حال پیگیری…' : 'پیگیری همان دریافت'} disabled={pending} onClick={() => void send()} />
+        <ErpInlineState kind="stale" title="نتیجه ثبت دریافت هنوز مشخص نیست." guidance="فقط وضعیت همین دریافت را پیگیری کنید. رسید تازه نسازید." action={{label:pending ? "در حال پیگیری…" : "پیگیری همان دریافت", disabled:pending, onClick:()=>void send()}} />
       </ErpSection> :
       <ErpSection>
         <form className="space-y-5" onSubmit={(event: FormEvent<HTMLFormElement>) => { event.preventDefault(); void send(); }} noValidate>

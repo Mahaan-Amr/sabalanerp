@@ -65,7 +65,7 @@ export default function SecurityPlannedShiftDetailPage() {
             </div>
           </ErpSection>
 
-          {slot.managerReviewRequired && <ErpInlineState kind="stale" title="بازه برنامه پایان یافته اما جلسه شیفت ثبت نشده است؛ تصمیم مدیر در صفحه شیفت‌ها لازم است." />}
+          {slot.managerReviewRequired && <ErpInlineState kind="stale" title="بازه برنامه پایان یافته اما جلسه شیفت ثبت نشده است." guidance="مدیر شیفت باید تاریخ و بازه را بررسی کند و نتیجه را در فهرست شیفت‌ها مشخص کند." action={{label:"بررسی شیفت‌ها",href:"/dashboard/security/shifts"}} />}
           {slot.noShiftConfirmedAt && (
             <ErpSection title="تصمیم مدیر">
               <p className="text-sm font-semibold">عدم انجام شیفت در {dateTime(slot.noShiftConfirmedAt)} توسط {slot.noShiftConfirmedByName || 'مدیر گارد'} تأیید شد.</p>

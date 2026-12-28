@@ -17,6 +17,7 @@ import {startSupportTicketMaintenance} from './supportTicketMaintenance';
 import {startHrVehicleAssignmentMaintenance} from './hrVehicleAssignmentWorker';
 import { startDispatchDeliverySmsDelivery } from './dispatchDeliverySmsWorker';
 import {startDispatchBuyerSmsDelivery} from './dispatchBuyerSmsWorker';
+import { startSmsReportPolling } from './smsReportWorker';
 import {privateCancellationGateway} from './privateCancellationGateway';
 import {startContractCancellationNoticeDelivery,type Gateway} from './contractCancellationNotice';
 import {startAccountingTaxpayerOutboxDelivery} from './accountingTaxpayerOutboxWorker';
@@ -41,6 +42,7 @@ async function startAll(database:PrismaClient,publish:RealtimeNotificationPublis
   stops.push(startNotificationOutboxDelivery(database,publish));
   stops.push(startSupportTicketMaintenance(database));
   stops.push(startDispatchBuyerSmsDelivery(database));
+  stops.push(startSmsReportPolling(database));
   stops.push(startDispatchDeliverySmsDelivery(database));
   stops.push(startHrVehicleAssignmentMaintenance(database));
   stops.push(startContractCancellationNoticeDelivery(database,cancellationGateway));

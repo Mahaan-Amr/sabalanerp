@@ -399,6 +399,24 @@ router.delete('/settings/devices', async (req: AuthRequest, res) => {
   res.json({ success: true, data: { disabled: result.count } });
 });
 
+router.get('/admin/sms-deliveries', authorize('ADMIN'), asyncRoute(async (req, res) => {
+  const cursor = req.query.cursor;
+  if (cursor !== undefined && (typeof cursor !== 'string' || !/^[a-f0-9-]{36}$/i.test(cursor))) {
+    return res.status(400).json({ success: false, error: 'شناسه صفحه معتبر نیست.' });
+  }
+  const rows = await prisma.smsDeliveryRecord.findMany({
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+    take: 51,
+    select: {
+      id: true, createdAt: true, templateId: true, recipientSuffix: true, state: true, failure: true,
+      providerMessageId: true, deliveryCode: true, lastCheckedAt: true, deliveredAt: true,
+    },
+  });
+  res.set('Cache-Control', 'no-store');
+  return res.json({ success: true, data: rows.slice(0, 50), nextCursor: rows.length > 50 ? rows[49].id : null });
+}));
+
 router.get('/admin/policies', authorize('ADMIN'), async (_req, res) => {
   const stored = await prisma.notificationPolicyVersion.findMany({
     orderBy: [{ eventType: 'asc' }, { version: 'desc' }],

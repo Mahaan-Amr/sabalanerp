@@ -173,10 +173,9 @@ class SmsService {
       process.env.SMS_IR_DISPATCH_EXIT_TEMPLATE_ID || '153829',
       10
     );
-    this.dispatchExitManualRetryTemplateId = parseInt(
-      process.env.SMS_IR_DISPATCH_EXIT_MANUAL_RETRY_TEMPLATE_ID || '342946',
-      10
-    );
+    // Older production environments pin the typo even when Compose defaults change.
+    const retryTemplate = process.env.SMS_IR_DISPATCH_EXIT_MANUAL_RETRY_TEMPLATE_ID?.trim();
+    this.dispatchExitManualRetryTemplateId = Number(!retryTemplate || retryTemplate === '3429496' ? '342946' : retryTemplate);
     this.salesInvoiceBuyerTemplateId = Number(process.env.SMS_IR_SALES_INVOICE_BUYER_TEMPLATE_ID || '0');
     this.dispatchDeliveryReceiptTemplateId = Number(process.env.SMS_IR_DISPATCH_DELIVERY_RECEIPT_TEMPLATE_ID || '0');
     this.environment = process.env.SMS_IR_ENVIRONMENT || 'sandbox';

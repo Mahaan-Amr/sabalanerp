@@ -78,3 +78,10 @@ test('long invoice numbers, receipt descriptions and hiring details all stop bef
   }
   assert.equal(requests.length, 0);
 });
+
+test('deployed legacy override resolves to the approved manual retry template', async t => {
+  const { requests } = offlineGateway(t);
+  process.env.SMS_IR_DISPATCH_EXIT_MANUAL_RETRY_TEMPLATE_ID = '3429496';
+  await new Constructor().sendDispatchExitManualRetryNotice({ phoneNumber, dispatchNumber: '123', vehiclePlate: '12ع345 ایران 11' });
+  assert.equal(requests[0].templateId, 342946);
+});

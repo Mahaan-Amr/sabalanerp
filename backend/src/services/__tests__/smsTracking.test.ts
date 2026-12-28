@@ -34,3 +34,31 @@ test('provider rejection records only safe metadata and raises an immediate temp
   assert.deepEqual(h.events, ['reserve', 'post', 'finish', 'TEMPLATE']);
   assert.doesNotMatch(JSON.stringify(h.stored), /09120000000|secret/);
 });
+
+test('a provider acceptance survives a failed write and a failed alert with exactly one POST', async () => {
+  const h = harness();
+  h.db.smsDeliveryRecord.update = (() => { throw Error('unavailable'); }) as never;
+  let posts = 0;
+  const result = await recordSmsSubmission(h.db, async () => { throw Error(); }, 42, '0000', async () => {
+    posts++;
+    return { success: true, messageId: 123 };
+  });
+  assert.equal(posts, 1);
+  assert.equal(result.messageId, 123);
+});
+
+import { checkSmsReports } from '../smsTracking';
+
+test('polling only reads provider reports and distinguishes carrier acceptance, delivery and failure', async () => {
+  const events: string[] = [];
+  const now = new Date();
+  const rows = [1, 2, 3, 5, 6, 8].map(n => ({
+    id: String(n), providerMessageId: String(n), templateId: 42, createdAt: now, state: 'ACCEPTED',
+  }));
+  const db = { smsDeliveryRecord: {
+    findMany: async () => rows,
+    updateMany: async ({ data }: { data: {state: string} }) => { events.push(data.state); return { count: 1 }; },
+  } } as unknown as PrismaClient;
+  await checkSmsReports(db, async id => ({ success: true, deliveryState: id }), async () => {}, now);
+  assert.deepEqual(events, ['DELIVERED', 'UNDELIVERED', 'ACCEPTED', 'ACCEPTED', 'UNDELIVERED', 'ACCEPTED']);
+});

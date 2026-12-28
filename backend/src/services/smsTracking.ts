@@ -77,3 +77,48 @@ export async function trackSmsSubmission(templateId: number, mobile: string, sen
   const { alertSmsFailure } = await import('./smsFailureAlert');
   return recordSmsSubmission(prisma, alertSmsFailure, templateId, mobile, send);
 }
+
+type Report = { success: boolean; deliveryState?: number | null; deliveryDateTime?: number | null };
+const minute = 60_000;
+
+// This interface can only query a message by provider ID. Never inject a sender.
+export async function checkSmsReports(
+  db: PrismaClient, getReport: (id: number) => Promise<Report>, alert: Alert, now = new Date(),
+) {
+  const rows = await db.smsDeliveryRecord.findMany({
+    where: { OR: [
+      { state: 'ACCEPTED', nextCheckAt: { lte: now } },
+      { state: 'SUBMITTING', createdAt: { lt: new Date(now.getTime() - 10 * minute) } },
+    ] },
+    orderBy: { createdAt: 'asc' }, take: 5,
+  });
+  for (const row of rows) {
+    const age = now.getTime() - row.createdAt.getTime();
+    const id = Number(row.providerMessageId);
+    const queryable = row.state === 'ACCEPTED' && Number.isSafeInteger(id) && id > 0;
+    let report: Report = { success: false };
+    if (queryable) {
+      try { report = await getReport(id); }
+      catch { /* Transient reporting failures never reopen submission. */ }
+    }
+    const code = report.success && Number.isInteger(report.deliveryState) ? report.deliveryState! : null;
+    const failed = code !== null && [2, 4, 6, 7].includes(code);
+    const expired = age >= 24 * 60 * minute;
+    const state = code === 1 ? 'DELIVERED' : failed ? 'UNDELIVERED'
+      : !queryable || expired ? 'UNKNOWN' : 'ACCEPTED';
+    const failure = failed ? 'DELIVERY' : !queryable ? 'UNKNOWN'
+      : !report.success ? 'REPORT' : expired && state === 'UNKNOWN' ? 'UNKNOWN' : null;
+    const timestamp = Number(report.deliveryDateTime) * 1000;
+    const interval = age < 10 * minute ? 2 : age < 60 * minute ? 10 : 60;
+    const changed = await db.smsDeliveryRecord.updateMany({
+      where: { id: row.id, state: row.state, nextCheckAt: row.nextCheckAt },
+      data: {
+        state, failure, deliveryCode: code ?? undefined,
+        deliveredAt: state === 'DELIVERED' && timestamp > 0 && timestamp <= 8.64e15 ? new Date(timestamp) : null,
+        lastCheckedAt: queryable ? now : null,
+        nextCheckAt: state === 'ACCEPTED' ? new Date(now.getTime() + interval * minute) : null,
+      },
+    });
+    if (changed.count && failure && failure !== row.failure) await notify(alert, db, row.templateId, failure);
+  }
+}

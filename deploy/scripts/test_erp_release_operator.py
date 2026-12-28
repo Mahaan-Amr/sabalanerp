@@ -74,6 +74,15 @@ class Release(unittest.TestCase):
         prior = dict(format='sabalan-erp-edge-recovery/v1', operations='a'*40, observerTreeSha256='1'*64,
                      bootstrap='2'*64, promote='3'*64)
         plan = dict(operations='b'*40, treeSha256='4'*64, qualification='5'*64)
+        paired = dict(plan,format='sabalan-erp-edge-refresh-review/v2',candidate='c'*40)
+        split = successor_policy(prior,paired,plan['operations'])
+        self.assertEqual(split['qualifications'],{'c'*40:plan['qualification']})
+        self.assertEqual(split['observer'],plan['operations'])
+        self.assertEqual(split['mounted'],plan['operations'])
+        for bad in [dict(paired,candidate=plan['operations']),dict(paired,candidate='bad'),
+                    dict(paired,format='sabalan-erp-edge-refresh-review/v1')]:
+            with self.assertRaises(ValueError):
+                successor_policy(prior,bad,plan['operations'])
         policy = successor_policy(prior, plan, plan['operations'])
         self.assertEqual(policy, dict(prior, format='sabalan-erp-edge-recovery/v2', observer='b'*40,
                                       observerSha256='4'*64, mounted='b'*40, mountedSha256='4'*64,

@@ -43,11 +43,47 @@ export function firstPairedRefresh(adoption,head,decision) {
   return true;
 }
 
+// Reopen the sealed epoch and independent API evidence from their native locations.
+// The isolated recorder keeps its own path restrictions.
+export async function verifyNativeFirstPair(plan,policy) {
+  assert.equal(plan.format,'sabalan-erp-edge-refresh-review/v2');
+  assert.equal(policy.format,'sabalan-erp-edge-recovery/v1');
+  for (const hash of [policy.bootstrap,policy.promote,plan.qualification,plan.manifest])
+    assert.match(hash,/^[a-f0-9]{64}$/);
+  assert.match(plan.candidate,/^[a-f0-9]{40}$/);
+  const {verifyErpNativeQualification:verify}=await import('./erp-edge-native-qualification.mjs');
+  const repository='/opt/sabalanerp';
+  const epoch='/var/lib/sabalan-blue-green/qualification-'+policy.bootstrap+'/';
+  const apiFile=root+'/qualifications/'+plan.candidate+'.json';
+  const ui=verify({file:epoch+'bootstrap.json',sha256:policy.bootstrap,repository,operation:'bootstrap'});
+  const browser=verify({file:epoch+plan.candidate+'.json',sha256:policy.promote,repository,operation:'promote'});
+  assert.deepEqual(browser,{...ui,operation:'promote'});
+  const api=verify({file:apiFile,sha256:plan.qualification,repository,operation:'promote'});
+  assert.ok(api.api);
+  assert.equal(api.candidateCommit,plan.candidate);
+  assert.equal(api.artifactManifestSha256,plan.manifest);
+  for (const key of ['servingCommit','backendCommit','candidateCommit','candidateTree','candidateSourceHash',
+    'backendImage','blueImage','greenImage','edgeImage','postgresImage','artifactManifestSha256','slotService','slotId'])
+    assert.equal(api[key],ui[key]);
+  const evidence=(file,pin)=>JSON.parse(readPinnedContent(file+'.run',pin,{privatePlan:true,maximum:32*1024**2}));
+  const first=evidence(epoch+'bootstrap.json',ui.evidenceSha256);
+  const second=evidence(apiFile,api.evidenceSha256);
+  assert.deepEqual(second.qa.priorUi,{bootstrapSha256:policy.bootstrap,promoteSha256:policy.promote,
+    evidenceSha256:ui.evidenceSha256});
+  assert.notEqual(first.qa.planSha256,second.qa.planSha256);
+  assert.notEqual(first.qa.database.systemIdentifier,second.qa.database.systemIdentifier);
+  assert.notEqual(JSON.parse(first.qa.rawPlan).engineId,JSON.parse(second.qa.rawPlan).engineId);
+  assert.notEqual(first.bootstrap.deploymentId,second.bootstrap.deploymentId);
+  assert.notEqual(first.bootstrap.checkpointSha256,second.bootstrap.checkpointSha256);
+}
+
 export async function verifyRefreshQualification(plan,adoption) {
   const {verifyErpNativeQualification}=await import('./erp-edge-native-qualification.mjs');
-  const decision=verifyErpNativeQualification({file:root+'/qualifications/'+plan.operations+'.json',
+  const candidate=plan.format==='sabalan-erp-edge-refresh-review/v2'?plan.candidate:plan.operations;
+  assert.match(candidate,/^[a-f0-9]{40}$/);
+  const decision=verifyErpNativeQualification({file:root+'/qualifications/'+candidate+'.json',
     sha256:plan.qualification,repository:'/opt/sabalanerp',operation:'promote'});
-  assert.equal(decision.candidateCommit,plan.operations);
+  assert.equal(decision.candidateCommit,candidate);
   assert.equal(decision.artifactManifestSha256,plan.manifest);
   assert.equal(decision.backendCommit,adoption.commit);
   for (const key of ['backendImage','edgeImage']) assert.equal(decision[key],adoption[key]);

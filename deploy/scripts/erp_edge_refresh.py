@@ -26,8 +26,12 @@ def review(digest):
     raw = authority.read_bytes()
     require(len(raw)<=4096 and hashlib.sha256(raw).hexdigest()==digest)
     plan = json.loads(raw)
-    require(set(plan)=={'format','operations','treeSha256','arm','head','qualification','manifest','maintenancePlan'})
-    require(plan['format']=='sabalan-erp-edge-refresh-review/v1')
+    fields = {'format','operations','treeSha256','arm','head','qualification','manifest','maintenancePlan'}
+    if plan['format']=='sabalan-erp-edge-refresh-review/v2':
+        require(set(plan)==fields | {'candidate'})
+        require(re.fullmatch('[a-f0-9]{40}',plan['candidate']) and plan['candidate']!=plan['operations'])
+    else:
+        require(plan['format']=='sabalan-erp-edge-refresh-review/v1' and set(plan)==fields)
     require(re.fullmatch('[a-f0-9]{40}',plan['operations']))
     for k in ('treeSha256','arm','head','qualification','manifest','maintenancePlan'):
         require(re.fullmatch('[a-f0-9]{64}',plan[k]))
@@ -46,7 +50,16 @@ def review(digest):
                     json.dumps([plan,json.loads(adoption.read_bytes())])], cwd=release.HERE,check=True,
                     stdout=subprocess.PIPE,timeout=45)
     require(result.stdout in (b'true\n', b'false\n'))
-    return plan, host, result.stdout == b'true\n'
+    first = result.stdout == b'true\n'
+    if 'candidate' in plan:
+        policy = host.edge_policy()
+        require(first and policy['format']=='sabalan-erp-edge-recovery/v1')
+        require(policy['operations']!=plan['operations'])
+        subprocess.run(['/usr/bin/node','--input-type=module','-e',
+                        'import {verifyNativeFirstPair} from "./erp-edge-refresh.mjs";'
+                        'await verifyNativeFirstPair(...JSON.parse(process.argv[1]));',
+                        json.dumps([plan,policy])], cwd=release.HERE,check=True,timeout=60)
+    return plan, host, first
 
 
 def preflight(digest, maintenance_sha, *pin_args):

@@ -100,6 +100,23 @@ attempt across promotion and return. A missing owner or uncertain delivery block
    with the same worker image, database and native identity. Use root-owned, single-link mode 0400
    files, strict directories, exclusive writes and durable file and directory sync. Hash exact bytes.
 
+### Separate controller for a frozen first pair
+
+When the reviewed controller has a different commit from the published application,
+use refresh review v2 only for a generation-one same-runtime pair. Keep every v1
+field. Set `format` to `sabalan-erp-edge-refresh-review/v2` and add `candidate`
+with the exact application commit. Keep `operations` bound to the reviewed
+controller checkout, stage, maintenance plan and observer. Place the clean application
+checkout at `operator-<candidate>` alongside `operator-<operations>`. Both Git
+databases and the serving checkout must resolve the qualified candidate tree.
+
+Keep the UI decisions in their original epoch. Use the independent API promotion
+and sidecars under `qualifications/<candidate>.json`. The operator verifies the
+UI and API evidence together before refresh and when recording its checkpoint.
+The mounted edge and observer retain their controller identity. Routing, API
+ownership and return use the qualified application identity. Continue using
+the protected release v2 request and automatic return procedure below.
+
 ## Commands
 
 As root invoke `/usr/bin/python3 -IB /var/lib/sabalan-blue-green/operator-<commit>/deploy/scripts/erp_release_operator.py release <digest>`.

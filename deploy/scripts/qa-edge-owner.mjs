@@ -3,7 +3,9 @@ import fs from 'node:fs';
 import {createHash} from 'node:crypto';
 import {pathToFileURL} from 'node:url';
 import {observeQaErpRuntime,qaPrivateFile} from './erp-edge-qa-runtime.mjs';
-import {assertLock} from './maintenance-image-selection.mjs';
+import {assertLock,operations} from './maintenance-image-selection.mjs';
+import {BrowserRoutingStore} from './browser-routing-store.mjs';
+import {readPinnedContent} from './prebuilt-release-plan.mjs';
 
 export function verifiedOwner(rows,ids) {
   assert.equal(ids.length,6);
@@ -16,6 +18,14 @@ export function verifiedOwner(rows,ids) {
 }
 
 const rollbackId='deploy-20261228T075426Z-caca19d07bd868e8-release';
+const adoptionId='deploy-20261228T080703Z-94fa14dfc4bfa7ea-release';
+export function verifiedFallbackOwner(rows,ids,oid,head) {
+  const owner=verifiedRestoredOwner(rows.slice(0,-1),ids,oid);
+  assert.deepEqual(rows.at(-1),{id:adoptionId,phase:'COMPLETED',closed:true,owner,verified:true});
+  assert.equal(head.generation,1);
+  assert.equal(head.publicationSha256,'c0cf1150c712884753be9349c416fbdd181f218a28ff90e022a54ae826dcf211');
+  return owner;
+}
 export function verifiedRestoredOwner(rows,ids,oid) {
   assert.equal(oid,'154723');
   const owner=verifiedOwner(rows.slice(0,-1),ids);
@@ -82,8 +92,37 @@ async function identify(repository,envFile,root) {
       'b52980bb0511fd880e4936726f09176be2f5b38c224f415809dbfd21d51cc2d1');
   }
   const oid=qa.sql('BEGIN READ ONLY;SELECT oid FROM pg_database WHERE datname=current_database();ROLLBACK;');
+  const state=repository+'/.deploy-state/erp-blue-green';
+  const store=new BrowserRoutingStore({directory:state+'/publications'});
+  const head=await store.readPublication();
+  await store.readErpFrontendHistory();
+  const pinned={privatePlan:true,maximum:4096};
+  const admission=JSON.parse(readPinnedContent(state+'/qa-bootstrap-observation.json',
+    'a0043dbb6640ad3dbbafc79a716d25c48e814c86024468baae2d162f2e187c6d',pinned));
+  readPinnedContent(state+'/adopted.json','7e2a9b0326d2eec305a8b6614700f707497cbcaba7b589e5852f803c036a9e2e',pinned);
+  assert.equal(admission.deploymentId,adoptionId);
+  assert.equal(admission.publicationSha256,head.publicationSha256);
+  assert.equal(admission.maintenancePlanSha256,'507fdb898b1f7d2f4feda9cba0c0693883578e92b78e0ea80f2160c613a5a5f1');
+  const prior=JSON.parse(qaPrivateFile(root+'/blue-selection-953538d4.json',admission.maintenancePlanSha256,4194304));
+  const mounted='/srv/sabalanerp-qa/continuation-558/operator-953538d4';
+  const binds=qa.service('erp-release-edge').Mounts.filter(m=>m.Destination==='/opt/sabalan-edge');
+  assert.ok(binds.length===1 && binds[0].Type==='bind' && !binds[0].RW && binds[0].Source===mounted+'/deploy/scripts');
+  assert.deepEqual(operations(mounted),prior.operations);
+  const gates=JSON.parse(archive(root+'/'+adoptionId+'.json',
+    '1a761b6ca9c981ff0c3f9becd0772f4461e6ca8e7fe35e49b4f2363980c4ec65'));
+  assert.ok(gates.deploymentId===adoptionId && gates.mode==='RELEASE' && gates.gates.length===19 && gates.gates.every(g=>g.passed));
+  const terminal=JSON.parse(archive(root+'/'+adoptionId+'.journal.jsonl',
+    '92718014ade5968721e334345101a0a96cbdd349d1ec6acebfcc99b370c648b3').trim().split('\n').at(-1));
+  assert.ok(terminal.deploymentId===adoptionId && terminal.phase==='COMPLETED' && terminal.event==='deployment-finished');
+  for(const directory of ['/var/lib/docker/volumes/sabalanerp_backend_recovery/_data/packages',
+    '/srv/sabalanerp-qa/readback/'+gates.releaseId]) {
+    const file=directory+'/'+adoptionId+'.sabrec';
+    const st=fs.lstatSync(file);
+    assert.ok(st.isFile() && st.size===548278 && fs.realpathSync(file)===file);
+    assert.equal(createHash('sha256').update(fs.readFileSync(file)).digest('hex'),admission.checkpointSha256);
+  }
   assertLock(repository);
-  return verifiedRestoredOwner(rows,[...handoff.stages.map(s=>s.operation),result.operation],oid);
+  return verifiedFallbackOwner(rows,[...handoff.stages.map(s=>s.operation),result.operation],oid,head);
 }
 
 if(process.argv[1] && pathToFileURL(process.argv[1]).href===import.meta.url) {

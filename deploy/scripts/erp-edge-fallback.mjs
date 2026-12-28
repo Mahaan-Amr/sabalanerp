@@ -108,9 +108,13 @@ async function main() {
   if (!state) return;
   if (mode === 'environment') {
     const ingress = JSON.parse(readPinnedContent(path.join(state.root,'configuration','ingress.json'),undefined,{privatePlan:true,maximum:4096}));
+    // On this sealed QA generation rollback must use the exact mounted
+    // operator verified under FD9, including its original bind source.
+    const scripts=process.env.DEPLOYMENT_QA_REHEARSAL_PLAN_SHA256==='6b84119c30900a817962e76c2623b6f6ad2eb8fe483f1a201e60c27ee9fbebae'
+      ? '/srv/sabalanerp-qa/continuation-558/operator-953538d4/deploy/scripts' : here;
     const variables = {ERP_EDGE_FALLBACK:'1',DEPLOYMENT_ERP_EDGE_IMAGE:state.adoption.edgeImage,
       DEPLOYMENT_ERP_EDGE_ADDRESS:ingress.listenAddress,DEPLOYMENT_ERP_EDGE_NGINX_ADDRESS:ingress.ingressAddress,
-      DEPLOYMENT_ERP_EDGE_SUBNET:state.adoption.ingressSubnet,DEPLOYMENT_ERP_EDGE_STATE_DIR:state.root,DEPLOYMENT_ERP_EDGE_SCRIPTS_DIR:here};
+      DEPLOYMENT_ERP_EDGE_SUBNET:state.adoption.ingressSubnet,DEPLOYMENT_ERP_EDGE_STATE_DIR:state.root,DEPLOYMENT_ERP_EDGE_SCRIPTS_DIR:scripts};
     for (const [key,value] of Object.entries(variables)) {
       assert.match(value,/^[A-Za-z0-9._:/-]+$/);
       console.log("export "+key+"='"+value+"'");

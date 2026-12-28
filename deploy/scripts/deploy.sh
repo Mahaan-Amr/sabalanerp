@@ -2276,7 +2276,10 @@ if [ -n "${DEPLOYMENT_QA_REHEARSAL_PLAN_FILE:-}${DEPLOYMENT_QA_REHEARSAL_PLAN_SH
 fi
 unset COMPOSE_PROFILES
 qa_edge_owner=0
-if [ "${COMPOSE_FILE}" = docker-compose.rehearsal.yml ] && [ "${ERP_EDGE_ADOPTION}" = 1 ] \
+if [ "${COMPOSE_FILE}" = docker-compose.rehearsal.yml ] && [ "${ERP_EDGE_ADOPTION}" = 0 ] \
+  && [ -f "${REPO_ROOT}/.deploy-state/erp-blue-green/adopted.json" ] \
+  && [ ! -e "${REPO_ROOT}/.deploy-state/erp-blue-green/protected-detach.json" ] \
+  && [ ! -L "${REPO_ROOT}/.deploy-state/erp-blue-green/protected-detach.json" ] \
   && [ "${MAINTENANCE_IMAGE_SELECTION}" = 1 ] && [ "$(env_value DEPLOYMENT_APPLICATION_TOPOLOGY)" = erp-only ] \
   && [ "${DEPLOYMENT_QA_REHEARSAL_PLAN_SHA256:-}" = 6b84119c30900a817962e76c2623b6f6ad2eb8fe483f1a201e60c27ee9fbebae ]; then
   select_application_topology erp-only || exit 1

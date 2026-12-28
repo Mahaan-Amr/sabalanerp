@@ -1,3 +1,6 @@
+import { cutAreaShare, materialInterval } from '../partnerSales/fulfillment/cutArea';
+import { projectLoadedMaterialRows } from '../salesDispatchInvoice/materialQuantities';
+import { projectLoadedServiceRows } from '../salesDispatchInvoice/serviceQuantities';
 import { partnerLoadedPieceCount } from '../partnerSales/fulfillment/allocationDraft';
 import { createDispatchProductRows } from '../../utils/printTemplate';
 import { partnerPhysicalPrintDetails } from '../../utils/partnerProductPrint';
@@ -78,6 +81,8 @@ const sourceFrom = async (tx: Tx, candidateId: string, identity: PrimaryBundleId
       if (!sourceLine) throw new DispatchDocumentConflictError('Priced allocation line is absent from its allocation revision.');
       const snapshot = lineSnapshots.get(sourceLine.id) || {};
       const nestedRow = record(snapshot.row);
+      const cutArea = cutAreaShare(snapshot, line.quantity);
+      if (cutArea && !frozenPrint) (presentation.finishedAreas ??= Object.create(null))[line.productRowId] = cutArea.finished;
       if (frozen && frozen.integrityHash === candidate.allocationRevision.partnerIntegrityHash) {
         const details = partnerPhysicalPrintDetails(line.productRowId, frozen.graph);
         const saved = frozenPrint?.rows[line.productRowId];
@@ -87,9 +92,13 @@ const sourceFrom = async (tx: Tx, candidateId: string, identity: PrimaryBundleId
               width: details.width || saved[0].width }, ...saved.slice(1)];
           }
         } else {
-          presentation.rows[line.productRowId] = physicalRows(createDispatchProductRows({ products: [{
+          const rows = createDispatchProductRows({ products: [{
             productRowId: line.productRowId, stoneName: nestedRow.description || snapshot.label,
-          }] }, { partnerDetails: details })(line.productRowId));
+          }] }, { partnerDetails: details })(line.productRowId);
+          const basis = cutArea && materialInterval(cutArea);
+          presentation.rows[line.productRowId] = physicalRows(basis ? projectLoadedServiceRows(
+            projectLoadedMaterialRows(rows, details ?? {}, { ...line, cutArea }, basis), details, basis,
+          ) : rows);
         }
         const count = partnerLoadedPieceCount(snapshot, line, details?.width);
         if (count) (presentation.loadedPieceCounts ??= Object.create(null))[line.productRowId] = count;

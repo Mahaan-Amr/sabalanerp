@@ -186,7 +186,21 @@ export function loadedProductMeasurements(
     const longitudinal = saved?.productType
       ? saved.productType === 'longitudinal'
       : [saved?.description, line.label].some(title => /^(?:سنگ\s+)?طولی(?:\s|$)/u.test(title?.trim() ?? ''));
-    if (!longitudinal) return { length, width, ...loaded };
+    if (!longitudinal) {
+      // Area is the quantity unit, not a reason to discard a sealed piece
+      // count. A direct area only proves a count for exact fixed-size pieces.
+      const pieceLength = positiveMeasurement(length);
+      const ordered = positiveMeasurement(saved?.count);
+      const pieceArea = pieceLength && widthMeters && pieceLength.mul(widthMeters);
+      let count = pieceCount ?? '';
+      if (!count && ordered?.isInteger() && pieceArea && ['slab', 'stair'].includes(saved?.productType ?? '')) {
+        const pieces = new Decimal(line.quantity).div(pieceArea);
+        if (pieces.isInteger() && pieces.gt(0) && pieces.lte(ordered) && pieceArea.mul(pieces).eq(line.quantity)) {
+          count = pieces.toFixed();
+        }
+      }
+      return { length, width, ...loaded, count };
+    }
     if (!widthMeters) return { ...loaded, length: '', width, count: pieceCount ?? '' };
   } else if (unit !== 'متر طول') return { length, width, ...loaded };
 

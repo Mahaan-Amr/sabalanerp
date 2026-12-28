@@ -1,3 +1,5 @@
+import { ExactQuantityDecimal } from '../exactQuantity';
+import type { CutAreaShare } from '../partnerSales/fulfillment/cutArea';
 import { parsePrintNumber, printDigits, shipmentUnitLabel, type ShipmentPrintRow } from '../../documents/dispatch/dispatchPrintLayout';
 
 // Display only. A blanket decimal-place limit would truncate real measurements.
@@ -32,4 +34,14 @@ export function invoiceMeasurementRow(row: ShipmentPrintRow): ShipmentPrintRow {
 export function invoiceQuantity(text: string, unit: string) {
   const label = shipmentUnitLabel(unit);
   return label === 'متر طول' || label === 'متر مربع' ? invoiceMeasurement(text) : text;
+}
+
+// Keep short, terminating measurements in full. For recurring divisions,
+// round cumulative endpoints so the printed shares close on the original area.
+export function invoiceMaterialArea(area: CutAreaShare) {
+  const before = new ExactQuantityDecimal(area.beforeMaterial);
+  const digits = Math.max(8, new ExactQuantityDecimal(area.totalMaterial).decimalPlaces());
+  const end = before.plus(area.material).toDecimalPlaces(digits);
+  const displayed = end.minus(before.toDecimalPlaces(digits));
+  return printDigits((displayed.isZero() ? area.material : displayed.toFixed()).replace('.', '٫'));
 }

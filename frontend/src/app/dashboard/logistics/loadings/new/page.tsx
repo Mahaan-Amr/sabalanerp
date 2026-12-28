@@ -1,7 +1,7 @@
 "use client";
 import { LoadingDriverPicker, type LoadingDriver } from "@/features/logistics/LoadingDriverPicker";
 import { exceedsLoadingQuantity, loadingQuantity, normalizeLoadingMetres, sumLoadingQuantities } from "@/features/logistics/loadingQuantity";
-import { partnerAreaCalculation, partnerLoadingProject, partnerWizardQuantity, type PartnerLoadingRead } from "@/features/logistics/partnerLoadingWizard";
+import { loadingQuantityLabel, partnerAreaCalculation, partnerLoadingProject, partnerWizardQuantity, type PartnerLoadingRead } from "@/features/logistics/partnerLoadingWizard";
 import {
   ErpCheckboxControl,
   ErpField,
@@ -518,12 +518,16 @@ export default function NewLoadingPage() {
             allocation.lines.map(line => line.productRowId)));
           const available = new Map(loading.remainingRows?.map(row => [row.productRowId, row.quantity]));
           const groups = loading.source.rows.map(row => {
-            const productSnapshot = { name: row.description };
+            const finished = loading.finishedAreas?.[row.productRowId];
+            const productSnapshot = { name: row.description, ...(finished && {
+              squareMeters: loadingQuantityLabel(finished.planned),
+            }) };
             return { groupKey: row.productRowId, displayName: row.description, productSnapshot, sources: [{
               contractId: loading.source.owner.caseId, contractItemId: row.productRowId,
-              contractNumber: loading.contractNumber, contractedQuantity: row.plannedQuantity,
-              remainingQuantity: loading.remainingRows ? available.get(row.productRowId) ?? "0" : row.plannedQuantity,
-              unit: row.unit, unitLabel: unitLabels[row.unit] || row.unit, productSnapshot,
+              contractNumber: loading.contractNumber, contractedQuantity: finished?.planned ?? row.plannedQuantity,
+              finishedArea: finished,
+              remainingQuantity: finished?.remaining ?? (loading.remainingRows ? available.get(row.productRowId) ?? "0" : row.plannedQuantity),
+              unit: row.unit, unitLabel: finished ? "متر مربع قطعه آماده" : unitLabels[row.unit] || row.unit, productSnapshot,
               areaWidthMeters: loading.areaWidthsMeters?.[row.productRowId],
             }] };
           });
@@ -733,6 +737,13 @@ export default function NewLoadingPage() {
     sumLoadingQuantities(driverAmounts(line).map(amount => amount ?? "0"));
 
   const calculateTotalLineQuantity = (line: DraftLine) => Number(totalQuantityText(line));
+
+  const driverQuantityLabel = (id: string, line: DraftLine) => line.source.finishedArea
+    ? loadingQuantityLabel(partnerWizardQuantity(lineWithDriverInput(id, line), line.source.areaWidthMeters) ?? "—")
+    : numberFa(calculateDriverLineQuantity(id, line));
+
+  const totalQuantityLabel = (line: DraftLine) => line.source.finishedArea
+    ? loadingQuantityLabel(totalQuantityText(line)) : numberFa(calculateTotalLineQuantity(line));
 
   const driverCarriesAny = (driverIdValue: string) =>
     lines.some((line) => calculateDriverLineQuantity(driverIdValue, line) > 0);
@@ -1341,7 +1352,7 @@ export default function NewLoadingPage() {
                               <td className="px-3 py-4 text-center">
                                 <ErpBadge tone="success">
                                   <span className="whitespace-nowrap">
-                                    {numberFa(source.remainingQuantity, !partnerDraft && isLinearUnit(source.unit) ? 2 : 3)}{" "}{source.unitLabel}
+                                    {source.finishedArea ? loadingQuantityLabel(source.remainingQuantity) : numberFa(source.remainingQuantity, !partnerDraft && isLinearUnit(source.unit) ? 2 : 3)}{" "}{source.unitLabel}
                                   </span>
                                 </ErpBadge>
                               </td>
@@ -1373,7 +1384,7 @@ export default function NewLoadingPage() {
             قرارداد {line.source.contractNumber}
           </p>
           <p className="mt-1 text-xs text-[var(--sds-text-secondary)]">
-            مانده قابل بارگیری: {numberFa(remainingFor(line))}{" "}
+            مانده قابل بارگیری: {line.source.finishedArea ? loadingQuantityLabel(remainingFor(line)) : numberFa(remainingFor(line))}{" "}
             {line.source.unitLabel}
           </p>
         </div>
@@ -1477,7 +1488,7 @@ export default function NewLoadingPage() {
               قرارداد {line.source.contractNumber}
             </p>
             <p className="mt-1 text-xs text-[var(--sds-text-secondary)]">
-              مانده قابل بارگیری: {numberFa(remainingFor(line))}{" "}
+              مانده قابل بارگیری: {line.source.finishedArea ? loadingQuantityLabel(remainingFor(line)) : numberFa(remainingFor(line))}{" "}
               {line.source.unitLabel}
             </p>
           </div>
@@ -1489,7 +1500,7 @@ export default function NewLoadingPage() {
             }
           >
             مقدار این راننده:{" "}
-            {numberFa(calculateDriverLineQuantity(driver.id, line))}{" "}
+            {driverQuantityLabel(driver.id, line)}{" "}
             {unitLabels[line.source.unit] || "واحد ثبت‌شده"}
           </ErpBadge>
         </div>
@@ -1551,7 +1562,7 @@ export default function NewLoadingPage() {
               </ErpField>
             </>
           ) : (
-            <ErpField label="مقدار مستقیم">
+            <ErpField label={line.source.finishedArea ? "متراژ قطعه آماده (متر مربع)" : "مقدار مستقیم"}>
               <ErpInput
                 inputMode="decimal"
                 value={driverLine.quantity}
@@ -1660,7 +1671,7 @@ export default function NewLoadingPage() {
                     {line.groupDisplayName}
                   </span>
                   <span className="font-semibold text-[var(--sds-accent)] dark:text-[var(--sds-accent)]">
-                    {numberFa(calculateTotalLineQuantity(line))}{" "}
+                    {totalQuantityLabel(line)}{" "}
                     {unitLabels[line.source.unit] || "واحد ثبت‌شده"}
                   </span>
                 </div>
@@ -1701,7 +1712,7 @@ export default function NewLoadingPage() {
           ]} />
           <div className="overflow-x-auto"><table className="w-full text-right text-sm">
             <thead><tr className="sds-text-secondary"><th className="p-3">محصول / قرارداد</th>{selectedDrivers.map(driver => <th key={driver.id} className="p-3">{driver.firstName} {driver.lastName}</th>)}<th className="p-3">جمع</th></tr></thead>
-            <tbody>{lines.map(line => <tr key={line.key} className="border-t border-[var(--sds-border-subtle)]"><td className="p-3">{line.groupDisplayName}<p className="text-xs sds-text-secondary">قرارداد {line.source.contractNumber}</p></td>{selectedDrivers.map(driver => <td key={driver.id} className="p-3">{numberFa(calculateDriverLineQuantity(driver.id, line))}</td>)}<td className="p-3">{numberFa(calculateTotalLineQuantity(line))} {unitLabels[line.source.unit] || "واحد ثبت‌شده"}</td></tr>)}</tbody>
+            <tbody>{lines.map(line => <tr key={line.key} className="border-t border-[var(--sds-border-subtle)]"><td className="p-3">{line.groupDisplayName}<p className="text-xs sds-text-secondary">قرارداد {line.source.contractNumber}</p></td>{selectedDrivers.map(driver => <td key={driver.id} className="p-3">{driverQuantityLabel(driver.id, line)}</td>)}<td className="p-3">{totalQuantityLabel(line)} {unitLabels[line.source.unit] || "واحد ثبت‌شده"}</td></tr>)}</tbody>
           </table></div>
           <ErpField label="یادداشت">
             <ErpTextarea
@@ -1736,6 +1747,10 @@ export default function NewLoadingPage() {
       context={<ErpButton label={saving ? "در حال ذخیره…" : "ذخیره پیش‌نویس"} icon={FaSave}
         disabled={saving || !draft?.id} onClick={() => void saveDraft()} variant="outline" />}>
       {renderStepNav()}
+      {partnerDraft?.source.rows.filter(row => partnerDraft.finishedAreas?.[row.productRowId]?.conflict).map(row =>
+        <ErpInlineState key={row.productRowId} kind="stale"
+          title={`ماندهٔ ${row.description} به بررسی حسابداری نیاز دارد. متراژ قطعه و سنگ مصرفی در بارگیری قبلی قابل تطبیق نیست.`} />
+      )}
       {unsaved && <ErpInlineState kind="stale" title="تغییرات پیش‌نویس هنوز ذخیره نشده است." />}
       {message && <ErpInlineState kind="success" title={message} />}
       {error && <ErpInlineState kind="error" title={error} action={finalizationUncertain && draft?.id

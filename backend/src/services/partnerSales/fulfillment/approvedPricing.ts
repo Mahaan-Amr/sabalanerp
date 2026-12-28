@@ -53,7 +53,7 @@ Promise<LockedPartnerApprovedPricingVersion & { preparationEvidenceHash: string 
     requirePricing(priced && priced.unit === row.unit, 'ردیف تحویل در سند فروش عمده مصوب وجود ندارد.');
   }
   const rows = await Promise.all(preparation.products.map(async (row, ordinal) => {
-    const total = fixedMoney(multiply(row.quantity, row.wholesaleUnitPrice));
+    const total = fixedMoney(row.wholesaleLineTotal ?? multiply(row.quantity, row.wholesaleUnitPrice));
     const serviceEvidenceId = row.serviceRateEvidenceId;
     const priceRowId = serviceEvidenceId ? `partner-service-price:${await canonicalHash({owner: preparation.owner, productRowId: row.productRowId, serviceEvidenceId})}` : preparation.products.slice(0, ordinal).some(previous => previous.approvalEvidenceId === row.approvalEvidenceId)
       ? `partner-price:${await canonicalHash({ owner: preparation.owner, productRowId: row.productRowId, approvalEvidenceId: row.approvalEvidenceId })}`

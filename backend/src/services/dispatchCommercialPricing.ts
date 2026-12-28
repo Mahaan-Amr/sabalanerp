@@ -1,3 +1,5 @@
+import { cutAreaAmount } from './partnerSales/fulfillment/cutAreaAmount';
+import { cutAreaShare } from './partnerSales/fulfillment/cutArea';
 import { Prisma } from '@prisma/client';
 import { canonicalHash } from '@sabalanerp/partner-sales-contracts';
 import { canonicalApprovedPricingHash } from './approvedPricing/domain';
@@ -91,16 +93,20 @@ export async function readPartnerCommercialPricing(tx: Tx, owner: { caseId: stri
   };
 }
 
-type Line = { id: string; productRowId: string; sourceContractId: string | null; sourceContractItemId: string | null; quantity: Prisma.Decimal; unit: string };
+type Line = { snapshot: Prisma.JsonValue; id: string; productRowId: string; sourceContractId: string | null; sourceContractItemId: string | null; quantity: Prisma.Decimal; unit: string };
 function projectCommercialLines(plan: CommercialPricingPlan, lines: Line[]) {
   return lines.map(line => {
     const row = plan.rows.find(entry => entry.productRowId === line.productRowId &&
       (plan.partner || entry.contractId === line.sourceContractId && entry.contractItemId === line.sourceContractItemId));
     if (!row || row.unit !== line.unit || line.quantity.lte(0) || line.quantity.gt(row.quantity))
       return problem('مقدار بارگیری با مقدار مصوب ردیف قرارداد قطعی مطابقت ندارد.');
+    const area = plan.partner && cutAreaShare(line.snapshot, line.quantity);
+    if (area && !new Decimal(area.totalMaterial).eq(row.quantity)) return problem('مقدار سنگ مصرفی با ردیف تجاری مطابقت ندارد.');
     const ratio = new Decimal(line.quantity).div(row.quantity);
-    const grossAmount = new Decimal(row.gross).mul(ratio).toDecimalPlaces(12);
-    const discountAmount = new Decimal(row.discount).mul(ratio).toDecimalPlaces(12);
+    const share = (total: string) => area ? cutAreaAmount(total, plan.currency, area)
+      : new Decimal(total).mul(ratio).toDecimalPlaces(12);
+    const grossAmount = share(row.gross);
+    const discountAmount = share(row.discount);
     return { allocationRevisionLineId: line.id, contractId: row.contractId, contractItemId: row.contractItemId ?? '',
       contractNumber: row.contractNumber, productRowId: line.productRowId, quantity: exactQuantityText(line.quantity),
       unit: line.unit, grossAmount: fixed(grossAmount), discountAmount: fixed(discountAmount),

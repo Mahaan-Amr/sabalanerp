@@ -1,4 +1,4 @@
-import { invoiceMeasurementRow, invoiceQuantity } from './measurementDisplay';
+import { invoiceMaterialArea, invoiceMeasurementRow, invoiceQuantity } from './measurementDisplay';
 import { countedMeasurements } from './countedMeasurements';
 import { Prisma } from '@prisma/client';
 import {
@@ -20,7 +20,7 @@ export type IssuedInvoiceSnapshot = InvoiceSource & {
   pdfLayoutVersion?: number;
   documentStatus?: "VOIDED" | "INVALIDATED";
 };
-export const salesInvoicePdfLayoutVersion = 7;
+export const salesInvoicePdfLayoutVersion = 8;
 
 export const renderSalesInvoicePdf = (snapshot: IssuedInvoiceSnapshot, reason?: string,
   sepidarInvoiceNumbers?: readonly string[], buyerDelivery?: BuyerDeliveryPrintStatus) =>
@@ -98,10 +98,15 @@ export function salesInvoiceDisplayData(snapshot: Pick<IssuedInvoiceSnapshot,
       code: '', description: line.details.join('، '), category: 'توضیحات',
       length: '', width: '', count: '', linearMeasurement: '', squareMeasurement: '',
     }] : [];
+    const physical = line.cutArea ? { ...line, quantity: line.cutArea.finished } : line;
+    const billed = line.cutArea && !new Decimal(line.cutArea.finished).eq(line.quantity)
+      && !services.some(row => row.category === 'سنگ مصرفی' && parsePrintNumber(row.squareMeasurement));
     const main: ShipmentPrintRow = {
       code: saved?.code && saved.code !== '—' ? saved.code : line.code,
-      description: saved?.description || line.label, category: saved?.category || 'محصول',
-      ...loadedProductMeasurements(line, saved, snapshot.print?.loadedPieceCounts?.[line.key]),
+      description: (saved?.description || line.label) + (billed && line.cutArea
+        ? ` · قیمت بر مبنای ${invoiceMaterialArea(line.cutArea)} متر مربع سنگ مصرفی` : ''),
+      category: saved?.category || 'محصول',
+      ...loadedProductMeasurements(physical, saved, line.cutArea?.pieceCount ?? snapshot.print?.loadedPieceCounts?.[line.key]),
       ...(snapshot.print?.countedMeasurements?.[line.key] ?? countedMeasurements(line, savedRows)),
       index: String(index + 1),
       rate: saved?.rate ? rialRate(saved.rate, multiplier)
@@ -120,7 +125,7 @@ export function salesInvoiceDisplayData(snapshot: Pick<IssuedInvoiceSnapshot,
   const transport = snapshot.drivers.map(driver => {
     const assigned = snapshot.lines.flatMap((line, index) => line.driverId === driver.id ? [{ line, index }] : []);
     const totals = new Map<string, InstanceType<typeof Decimal>>();
-    for (const { line } of assigned) totals.set(line.unit, (totals.get(line.unit) || new Decimal(0)).plus(line.quantity));
+    for (const { line } of assigned) totals.set(line.unit, (totals.get(line.unit) || new Decimal(0)).plus(line.cutArea?.finished ?? line.quantity));
     return [driver.name, driver.plate, invoiceNumber(driver.waybillNumber), [
       `ردیف‌ها: ${assigned.map(({ index }) => invoiceNumber(String(index + 1))).join('، ')}`,
       ...[...totals].map(([unit, quantity]) => `${printDigits(invoiceQuantity(quantity.toFixed(), unit))} ${shipmentUnitLabel(unit)}`),

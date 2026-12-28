@@ -1,3 +1,5 @@
+import type { CutAreaShare } from './partnerSales/fulfillment/cutArea';
+import { cutAreaAmount } from './partnerSales/fulfillment/cutAreaAmount';
 import { createHash } from 'node:crypto';
 import { EXACT_QUANTITY_SCALE, exactQuantityText } from './exactQuantity';
 import type { ApprovedPricingVersionContract } from './dispatchDocuments/contracts';
@@ -68,7 +70,7 @@ export type PriorPricedAllocationEvent = {
 
 export type PricedAllocationEvidence = {
   schemaVersion: 1;
-  algorithm: typeof ALGORITHM;
+  algorithm: typeof ALGORITHM | 'cut-area-cumulative-v1';
   beforeQuantity: string;
   afterQuantity: string;
   contractedQuantity: string;
@@ -233,9 +235,11 @@ export function allocatePricedRevision(input: {
   lines: PricedRevisionLine[];
 }): PricedResult<PricedRevisionLine>;
 export function allocatePricedRevision(input: {
+  cutAreas?: ReadonlyMap<string, CutAreaShare>;
   versions: LockedPartnerApprovedPricingVersion[]; priorEvents: PriorPricedAllocationEvent[]; lines: PartnerPricedRevisionLine[];
 }): PricedResult<PartnerPricedRevisionLine>;
 export function allocatePricedRevision(input: {
+  cutAreas?: ReadonlyMap<string, CutAreaShare>;
   versions: PricingVersion[]; priorEvents: PriorPricedAllocationEvent[]; lines: PricingLine[];
 }): PricedResult<PricingLine> {
   const { versionsBySource, statesByRow } = prepareStates(input.versions, input.priorEvents);
@@ -263,9 +267,15 @@ export function allocatePricedRevision(input: {
     const afterQuantity = beforeQuantity + quantity;
     const consumesFinalRemainder = afterQuantity === state.contracted;
     const returnsToZero = afterQuantity === 0n;
+    const area = input.cutAreas?.get(line.allocationRevisionLineId);
+    if (area && (!('sourceKind' in line) || parseFixed(area.totalMaterial, QUANTITY_SCALE) !== state.contracted ||
+        parseFixed(area.material, QUANTITY_SCALE) !== quantity || quantity < 0n)) {
+      throw new PricedAllocationInvariantError('ROW_IDENTITY_MISMATCH', 'Cut area does not match the approved allocation.');
+    }
     const gross = returnsToZero ? -beforeGross
       : consumesFinalRemainder ? state.grossTarget - beforeGross
-        : (state.grossTarget * quantity) / state.contracted;
+      : area ? parseFixed(cutAreaAmount(row.canonicalAllInTotal, version.currency, area).toFixed(MONEY_SCALE), MONEY_SCALE)
+      : (state.grossTarget * quantity) / state.contracted;
     const discount = returnsToZero ? -beforeDiscount
       : consumesFinalRemainder ? state.discountTarget - beforeDiscount
         : (state.discountTarget * quantity) / state.contracted;
@@ -287,7 +297,7 @@ export function allocatePricedRevision(input: {
       ledgerSequence: state.ledgerSequence,
       evidence: {
         schemaVersion: 1,
-        algorithm: ALGORITHM,
+        algorithm: area ? 'cut-area-cumulative-v1' : ALGORITHM,
         beforeQuantity: formatFixed(beforeQuantity, QUANTITY_SCALE),
         afterQuantity: formatFixed(afterQuantity, QUANTITY_SCALE),
         contractedQuantity: formatFixed(state.contracted, QUANTITY_SCALE),

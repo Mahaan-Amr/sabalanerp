@@ -16,6 +16,7 @@ export type PartnerLoadingRead = {
   notes: string | null;
   selectedRowIds: string[] | null;
   remainingRows: { productRowId: string; quantity: string }[];
+  finishedAreas?: Record<string, { planned: string; remaining: string; conflict: boolean }>;
   areaWidthsMeters?: Record<string, string>;
   detail: {
     loadingDate: string;
@@ -66,3 +67,8 @@ export function partnerAreaCalculation(input: PartnerAreaCalculation): PartnerAr
 }
 
 export { loadingQuantity as partnerWizardQuantity, exceedsLoadingQuantity as exceedsPartnerLoadingQuantity } from "./loadingQuantity";
+
+// Preserve the exact area presented by Logistics, including the last share of a split.
+export function loadingQuantityLabel(value: string) {
+  return value.replace(/[0-9.]/g, digit => digit === "." ? "٫" : "۰۱۲۳۴۵۶۷۸۹"[Number(digit)]);
+}

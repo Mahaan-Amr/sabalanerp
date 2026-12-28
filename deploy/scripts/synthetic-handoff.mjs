@@ -186,7 +186,7 @@ function controlFailure(error) {
 }
 
 
-const paperReports='/srv/sabalanerp-qa/ui-28726f5e99284ac48864cb1d524987e5';
+const paperReports='/srv/sabalanerp-qa/ui-d4e39d4c7a7a418890cb0074ad1f1c4a';
 const paperLaunch=paperReports+'/paper-launch.json', paperFreeze=paperReports+'/paper-freeze.json';
 const paperOperator='27254c6aa9e17c0a0f61d466190133c2bf1c7ecb70ea2f88a15621a8dfe2489f';
 const day='20261227090000_attendance_day_completion', paper='20261227100000_paper_delivery_receipt';
@@ -200,7 +200,7 @@ const ledgers={
 
 function paperCustody() {
   lock();
-  assert.equal(process.env.WSL_DISTRO_NAME,'sabalan-qa-558-28726f5e9928');
+  assert.equal(process.env.WSL_DISTRO_NAME,'sabalan-qa-558-d4e39d4c7a7a');
   assert.equal(process.env.WSL_INTEROP,undefined);
   assert.equal(process.env.SABALAN_API_FREEZE_SHA256,undefined);
   assert.equal(process.env.DEPLOYMENT_QA_REHEARSAL_PLAN_FILE,'/srv/sabalanerp-qa/ui-558.json');

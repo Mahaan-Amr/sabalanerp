@@ -48,7 +48,7 @@ async function fixture() {
     target:paperControl.target,image:'sha256:'+sha('control'),qaPlanSha256,releaseAdmission:false,
     controlInput:{file:base+'/input',sha256:sha('input')},layer:{file:base+'/layer',sha256:sha('layer')}});
   const process={execPath:'node',ppid:245,argv:Array(5),cwd:()=>root,umask(){},stdin:{pause(){}},env:{
-    WSL_DISTRO_NAME:'sabalan-qa-558-28726f5e9928',DEPLOYMENT_QA_REHEARSAL_PLAN_FILE:planFile,
+    WSL_DISTRO_NAME:'sabalan-qa-558-d4e39d4c7a7a',DEPLOYMENT_QA_REHEARSAL_PLAN_FILE:planFile,
     DEPLOYMENT_QA_REHEARSAL_PLAN_SHA256:qaPlanSha256}};
   const state={owner:245,birth:11,relations:0};
   const fs={statSync:()=>({uid:0}),fstatSync:()=>({ino:123n}),mkdirSync(){},
@@ -194,13 +194,15 @@ test('runtime requires all five migration seals, their original controller and t
   assert.throws(()=>controlBytes(paperControl.blue,'runtime',paperControl.image,{rawBytes:paperControl.rawBytes}));
 });
 
-test('quarantined distro cannot claim the replacement even with a valid new plan',async()=>{
-  assert.equal(paperControl.generation,'ui-28726f5e99284ac48864cb1d524987e5');
-  const {process,run,files}=await fixture();
-  process.env.WSL_DISTRO_NAME='sabalan-qa-558-eca4d68611ea';
-  await assert.rejects(run,assert.AssertionError);
-  assert.ok(!files.has(reports+'/synthetic-handoff/claim.json'));
-});
+for(const prior of ['eca4d68611ea','28726f5e9928']) {
+  test('held distro '+prior+' cannot claim a fresh QA generation',async()=>{
+    assert.equal(paperControl.generation,'ui-d4e39d4c7a7a418890cb0074ad1f1c4a');
+    const {process,run,files}=await fixture();
+    process.env.WSL_DISTRO_NAME='sabalan-qa-558-'+prior;
+    await assert.rejects(run,assert.AssertionError);
+    assert.ok(!files.has(reports+'/synthetic-handoff/claim.json'));
+  });
+}
 
 test('paper launcher pins the actual seven QA initialization files',()=>{
   const parts=['erp-edge-qa-initialize.mjs','erp-edge-qa-prefix.cjs','erp-edge-qa-seed.mjs','erp-edge-qa-runtime.mjs',

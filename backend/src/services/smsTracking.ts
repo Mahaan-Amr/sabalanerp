@@ -1,18 +1,25 @@
-import type { Prisma } from '@prisma/client';
+import { alertSmsFailure } from './smsFailureAlert';
+import type { Prisma, PrismaClient, SmsDeliveryRecord } from '@prisma/client';
+import type { SmsSendResult } from './smsService';
+import { smsSubmissionIsUnknown } from './smsSubmission';
+import {
+  CANDIDATE_SMS_REPORT_WINDOW_MS as reportWindow,
+  CANDIDATE_SMS_POLL_INTERVAL_MS as hiringInterval,
+  mapSmsIrDeliveryState,
+} from './hrCandidateSmsDelivery';
+import { APPROVED_HIRING_INVITATION_TEMPLATE_ID } from './hiringSmsTemplate';
+
+const hiringTemplates = [Number(APPROVED_HIRING_INVITATION_TEMPLATE_ID), 763918, 894291];
 
 export async function smsActivation(db: Prisma.TransactionClient) {
   const cutoff = await db.smsTrackingActivation.findUnique({ where: { id: 1 } });
   return cutoff?.effectiveAt ?? null;
 }
 
-export async function isFreshSmsWork(db: Prisma.TransactionClient, createdAt: Date) {
+export async function isFreshSmsWork(db: Prisma.TransactionClient, ...timestamps: (Date | null | undefined)[]) {
   const cutoff = await smsActivation(db);
-  return cutoff !== null && createdAt > cutoff;
+  return cutoff !== null && timestamps.length > 0 && timestamps.every(at => at != null && at > cutoff);
 }
-
-import type { PrismaClient } from '@prisma/client';
-import type { SmsSendResult } from './smsService';
-import { smsSubmissionIsUnknown } from './smsSubmission';
 
 type Alert = (db: PrismaClient, templateId: number, reason: string) => Promise<void>;
 
@@ -26,7 +33,7 @@ async function notify(alert: Alert, db: PrismaClient, templateId: number, reason
 
 function failureReason(result: SmsSendResult) {
   const code = Number((result.rawResponse as { status?: number } | undefined)?.status);
-  if (code === 113 || result.error?.includes('قالب یافت نشد')) return 'TEMPLATE';
+  if (code === 113 || result.errorCode === 'SMS_TEMPLATE_MISSING' || result.error?.includes('قالب یافت نشد')) return 'TEMPLATE';
   if (code === 114 || result.errorCode === 'SMS_PARAMETER_LIMIT') return 'PARAMETER';
   if (code === 102) return 'CREDIT';
   return 'SERVICE';
@@ -59,7 +66,7 @@ export async function recordSmsSubmission(
       data: {
         state: accepted ? 'ACCEPTED' : uncertain ? 'UNKNOWN' : 'REJECTED',
         providerMessageId: accepted ? String(result.messageId) : null,
-        nextCheckAt: accepted ? new Date(Date.now() + 60_000) : null,
+        nextCheckAt: accepted ? new Date(Date.now() + (hiringTemplates.includes(templateId) ? hiringInterval : minute)) : null,
         failure,
       },
     });
@@ -74,7 +81,6 @@ export async function recordSmsSubmission(
 export async function trackSmsSubmission(templateId: number, mobile: string, send: () => Promise<SmsSendResult>) {
   if (process.env.NODE_ENV !== 'production') return send();
   const { prisma } = await import('../lib/prisma');
-  const { alertSmsFailure } = await import('./smsFailureAlert');
   return recordSmsSubmission(prisma, alertSmsFailure, templateId, mobile, send);
 }
 
@@ -87,38 +93,58 @@ export async function checkSmsReports(
 ) {
   const rows = await db.smsDeliveryRecord.findMany({
     where: { OR: [
-      { state: 'ACCEPTED', nextCheckAt: { lte: now } },
+      { state: 'ACCEPTED', nextCheckAt: { lte: now }, templateId: { notIn: hiringTemplates } },
+      { state: 'ACCEPTED', createdAt: { lte: new Date(now.getTime() - reportWindow) } },
       { state: 'SUBMITTING', createdAt: { lt: new Date(now.getTime() - 10 * minute) } },
     ] },
     orderBy: { createdAt: 'asc' }, take: 5,
   });
   for (const row of rows) {
     const age = now.getTime() - row.createdAt.getTime();
+    if (row.state === 'ACCEPTED' && age < reportWindow && hiringTemplates.includes(row.templateId)) continue;
     const id = Number(row.providerMessageId);
-    const queryable = row.state === 'ACCEPTED' && Number.isSafeInteger(id) && id > 0;
+    const queryable = age < reportWindow && row.state === 'ACCEPTED' && Number.isSafeInteger(id) && id > 0;
     let report: Report = { success: false };
     if (queryable) {
       try { report = await getReport(id); }
       catch { /* Transient reporting failures never reopen submission. */ }
     }
-    const code = report.success && Number.isInteger(report.deliveryState) ? report.deliveryState! : null;
-    const failed = code !== null && [2, 4, 6, 7].includes(code);
-    const expired = age >= 24 * 60 * minute;
-    const state = code === 1 ? 'DELIVERED' : failed ? 'UNDELIVERED'
-      : !queryable || expired ? 'UNKNOWN' : 'ACCEPTED';
-    const failure = failed ? 'DELIVERY' : !queryable ? 'UNKNOWN'
-      : !report.success ? 'REPORT' : expired && state === 'UNKNOWN' ? 'UNKNOWN' : null;
-    const timestamp = Number(report.deliveryDateTime) * 1000;
-    const interval = age < 10 * minute ? 2 : age < 60 * minute ? 10 : 60;
-    const changed = await db.smsDeliveryRecord.updateMany({
-      where: { id: row.id, state: row.state, nextCheckAt: row.nextCheckAt },
-      data: {
-        state, failure, deliveryCode: code ?? undefined,
-        deliveredAt: state === 'DELIVERED' && timestamp > 0 && timestamp <= 8.64e15 ? new Date(timestamp) : null,
-        lastCheckedAt: queryable ? now : null,
-        nextCheckAt: state === 'ACCEPTED' ? new Date(now.getTime() + interval * minute) : null,
-      },
-    });
-    if (changed.count && failure && failure !== row.failure) await notify(alert, db, row.templateId, failure);
+    await saveReport(db, row, report, queryable, alert, now);
   }
+}
+
+// The HR ledger owns the GET schedule. A missing historical tracking row is never backfilled.
+export async function mirrorHiringReport(db: PrismaClient, providerMessageId: string, report: Report, now: Date) {
+  try {
+    const row = await db.smsDeliveryRecord.findUnique({ where: { providerMessageId } });
+    if (!row || row.state !== 'ACCEPTED' || !hiringTemplates.includes(row.templateId)) return;
+    await saveReport(db, row, report, true, alertSmsFailure, now);
+  } catch {
+    // Tracking must not interrupt the candidate ledger or trigger a repeat GET.
+    console.error('SMS_HIRING_REPORT_TRACKING_FAILED');
+  }
+}
+
+async function saveReport(db: PrismaClient, row: SmsDeliveryRecord, report: Report, queryable: boolean, alert: Alert, now: Date) {
+  const age = now.getTime() - row.createdAt.getTime();
+  const code = report.success && Number.isInteger(report.deliveryState) ? report.deliveryState! : null;
+  const mapped = mapSmsIrDeliveryState(code);
+  const failed = mapped === 'FAILED';
+  const state = mapped === 'DELIVERED' ? 'DELIVERED' : failed ? 'UNDELIVERED'
+    : !queryable ? 'UNKNOWN' : 'ACCEPTED';
+  const failure = failed ? 'DELIVERY' : !queryable ? 'UNKNOWN'
+    : !report.success ? 'REPORT' : null;
+  const timestamp = Number(report.deliveryDateTime) * 1000;
+  const interval = hiringTemplates.includes(row.templateId) ? hiringInterval
+    : (age < 10 * minute ? 2 : age < 60 * minute ? 10 : 60) * minute;
+  const changed = await db.smsDeliveryRecord.updateMany({
+    where: { id: row.id, state: row.state, nextCheckAt: row.nextCheckAt },
+    data: {
+      state, failure, deliveryCode: code ?? undefined,
+      deliveredAt: state === 'DELIVERED' && timestamp > 0 && timestamp <= 8.64e15 ? new Date(timestamp) : null,
+      lastCheckedAt: queryable ? now : undefined,
+      nextCheckAt: state === 'ACCEPTED' ? new Date(now.getTime() + interval) : null,
+    },
+  });
+  if (changed.count && failure && failure !== row.failure) await notify(alert, db, row.templateId, failure);
 }

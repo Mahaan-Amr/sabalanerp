@@ -39,9 +39,11 @@ export const deliverPendingDispatchBuyerSms = async (prisma: PrismaClient, now =
   const exemptTurn = { driverSource: { in: [GuardDriverSource.PERSONAL_PICKUP, GuardDriverSource.CUSTOMER_PICKUP] } };
   const ready = await prisma.dispatchBuyerSmsIntent.findMany({ where: { status: { in: [DispatchBuyerSmsStatus.PENDING, DispatchBuyerSmsStatus.RETRY] },
     createdAt: { gt: activation }, availableAt: { lte: now }, unknownAt: null, attemptCount: { lt: MAX_SMS_ATTEMPTS },
-    ...(buyerLinksRetired ? { AND: { invoiceConfirmation: null, OR: [
-      { physicalExit: { queueTurn: exemptTurn } }, { manualOutageExit: { queueTurn: exemptTurn } },
-    ] } } : {}),
+    ...(buyerLinksRetired ? { invoiceConfirmation: null } : {}),
+    AND: { OR: [
+      { physicalExit: { occurredAt: { gt: activation }, ...(buyerLinksRetired ? { queueTurn: exemptTurn } : {}) } },
+      { manualOutageExit: { actualOccurredAt: { gt: activation }, ...(buyerLinksRetired ? { queueTurn: exemptTurn } : {}) } },
+    ] },
     OR: [{ phoneNumber: { not: null } },
       { invoiceConfirmation: { is: { codeExpiresAt: { gt: now }, decidedAt: null, invoice: { voidedAt: null } } } }] }, orderBy: [{ availableAt: 'asc' }, { createdAt: 'asc' }], take: 50 });
   const service = new PhysicalGateExitService(prisma, { now: () => now, sendBuyerSms: async (message) => {

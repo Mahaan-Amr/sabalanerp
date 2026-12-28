@@ -493,12 +493,15 @@ export class PhysicalGateExitService {
     const { intent, phoneNumber } = await this.prisma.$transaction(async (tx) => {
       await tx.$executeRawUnsafe('SELECT pg_advisory_xact_lock(hashtext($1))', `DISPATCH_BUYER_SMS:${intentId}`);
       const current = await tx.dispatchBuyerSmsIntent.findUnique({ where: { id: intentId },
-        include: { invoiceConfirmation: { select: { phoneNumber: true, codeExpiresAt: true, decidedAt: true, invoice: { select: { voidedAt: true } } } } } });
+        include: { physicalExit: { select: { occurredAt: true } },
+          manualOutageExit: { select: { actualOccurredAt: true } },
+          invoiceConfirmation: { select: { phoneNumber: true, codeExpiresAt: true, decidedAt: true, invoice: { select: { voidedAt: true } } } } } });
       const confirmation = current?.invoiceConfirmation;
       const phoneNumber = current?.phoneNumber ?? (confirmation && !confirmation.decidedAt &&
         !confirmation.invoice.voidedAt && confirmation.codeExpiresAt > at ? confirmation.phoneNumber : null);
       if (!current || (current.status !== DispatchBuyerSmsStatus.PENDING && current.status !== DispatchBuyerSmsStatus.RETRY)
-        || current.unknownAt || !await isFreshSmsWork(tx, current.createdAt)
+        || current.unknownAt || !await isFreshSmsWork(tx, current.createdAt,
+          current.physicalExit?.occurredAt ?? current.manualOutageExit?.actualOccurredAt)
         || current.attemptCount >= MAX_SMS_ATTEMPTS || current.availableAt > at || !phoneNumber) {
         throw new PhysicalGateExitConflictError('The buyer SMS intent is not ready for delivery.');
       }

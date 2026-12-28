@@ -85,3 +85,28 @@ test('deployed legacy override resolves to the approved manual retry template', 
   await new Constructor().sendDispatchExitManualRetryNotice({ phoneNumber, dispatchNumber: '123', vehiclePlate: '12ع345 ایران 11' });
   assert.equal(requests[0].templateId, 342946);
 });
+
+test('missing manual retry, cancellation, receipt and invoice templates return a classified rejection without posting', async t => {
+  const { requests } = offlineGateway(t);
+  process.env.SMS_IR_DISPATCH_DELIVERY_RECEIPT_TEMPLATE_ID = '';
+  process.env.SMS_IR_CONTRACT_CANCEL_TEMPLATE_ID = '-1';
+  process.env.SMS_IR_DISPATCH_EXIT_MANUAL_RETRY_TEMPLATE_ID = 'invalid';
+  process.env.SMS_IR_SALES_INVOICE_BUYER_TEMPLATE_ID = 'invalid';
+  const gateway = new Constructor();
+  const results = [
+    await gateway.sendDispatchExitManualRetryNotice({ phoneNumber, dispatchNumber: '123', vehiclePlate: '12ع345 ایران 11' }),
+    await gateway.sendContractCancellationMessage({ phoneNumber, contractNumber: '123' }),
+    await gateway.sendDispatchDeliveryReceipt({
+      phoneNumber, reference: '123', code: '123456', expiresAt: new Date(), driverName: null,
+      vehiclePlate: null, projectName: null, invoiceNumber: '123',
+    }),
+    await gateway.sendSalesInvoiceBuyerConfirmation({
+      phoneNumber, invoiceNumber: '123', token: '7hP2mN8qL4vR9xT6cK3sWQ', code: '123456',
+    }),
+  ];
+  assert.equal(requests.length, 0);
+  for (const result of results) {
+    assert.equal(result.submissionSkipped, true);
+    assert.equal(result.errorCode, 'SMS_TEMPLATE_MISSING');
+  }
+});

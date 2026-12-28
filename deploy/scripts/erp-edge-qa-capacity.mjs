@@ -53,6 +53,13 @@ export function physicalObservation(input) {
   return {proof,onLoop,root,device:mount[2]};
 }
 
+// This private operator is dedicated to the paper-receipt pair.
+export function assertPaperArchive(manifest,pin) {
+  assert.equal(pin,'3d133cc818d346ba28afe44d25f6810715f957cecc4313e4bf9409a7bd5d380e');
+  assert.equal(manifest.commit,'0607764cfee13baed3ee7638acd966e5e711daaf');
+  assert.equal(manifest.tree,'f1e8204c77a2ce6d9377c0fb844ecec4f464e6bb');
+}
+
 // Measure the transfer like qualified-erp-artifacts: archive, installed
 // content, expanded layers, load workspace and the post-install preview reserve.
 export function witnessForecast(input,local,{transferIncluded=false}={}) {
@@ -61,13 +68,8 @@ export function witnessForecast(input,local,{transferIncluded=false}={}) {
   assert.match(sha256,/^[a-f0-9]{64}$/);
   // Both independentUiProof and the recorder require the same full manifest.
   const manifest = manifestFrom(qaPrivateFile(file,sha256,65536),sha256);
-  const estimate = manifest.commit==='f0957f6366df809c5e1ef52571d3385f98a383c9';
-  if (estimate) {
-    assert.equal(manifest.tree,'b6ee333a26c34226d0e6026adea0c89cb992363a');
-  } else {
-    assert.equal(manifest.commit,'e18dd4579e0454de7827dcf6c210cc04d2129a76');
-    assert.equal(manifest.tree,'f0eff6c2e2cdf3eeb811adb9841d115d82fe6241');
-  }
+  assertPaperArchive(manifest,sha256);
+  const estimate = false;
   const state = '/opt/sabalanerp/.deploy-state';
   const disk = location=>{
     assert.ok(path.isAbsolute(location) && path.normalize(location)===location);

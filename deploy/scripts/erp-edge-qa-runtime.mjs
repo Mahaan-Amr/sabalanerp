@@ -71,7 +71,9 @@ function observeDatabase(repository,envFile,{syntheticFixture=false,empty=false}
 
 // Preparation only. Never return an authority for adoption, routing or qualification.
 function prefixTarget(qa,envFile) {
-  assert.equal(qa.plan.applicationCommit,'f0957f6366df809c5e1ef52571d3385f98a383c9');
+  assert.equal(qa.plan.applicationCommit,'c7cc8358d2a742f1d1623508d14060eabdbc0585');
+  assert.equal(qa.plan.applicationTree,'b13108d63dc4ddae578943bd429cda4fdd1468b3');
+  assert.equal(qa.postgres.Image,'sha256:5fe8ca7fc662071188c30271cb870d1ce9a6ec4578c934b064697ae77a9241e1');
   assert.equal(qa.docker(['ps','--no-trunc','-q']).trim(),qa.postgres.Id,'ERP_EDGE_QA_POSTGRES_ONLY_REQUIRED');
   const raw = qaPrivateFile(envFile,qa.plan.environmentSha256,1024**2).toString();
   const image = name => {
@@ -81,6 +83,8 @@ function prefixTarget(qa,envFile) {
   };
   assert.equal(qa.postgres.Image,image('POSTGRES'));
   const backendImage = image('BACKEND');
+  assert.equal(backendImage,'sha256:9ed2e17d514d544c2ee895d38f4020bf719766900b2340342032ffd1e1a9dfe9');
+  assert.equal(image('FRONTEND'),'sha256:99d21dabb0426602c812cd61a3f860a351b52e63e1d9d69eb42b2d221b960b25');
   const [row] = JSON.parse(qa.docker(['image','inspect',backendImage]));
   assert.equal(row.Id,backendImage);
   assert.equal(row.Config.Labels['io.sabalan.performance.source-commit'],qa.plan.applicationCommit);

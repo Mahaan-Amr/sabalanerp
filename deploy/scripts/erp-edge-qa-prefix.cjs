@@ -49,7 +49,7 @@ const rights = {
 function stage() {
   const base = '/app/prisma/';
   const files = fs.readdirSync(base+'migrations').filter(x=>x!=='migration_lock.toml').sort();
-  assert.equal(files.length,556);
+  assert.equal(files.length,558);
   const target = fs.mkdtempSync('/tmp/qa-prefix-');
   fs.mkdirSync(target+'/migrations');
   function copy(name,hash,include=true) {
@@ -62,7 +62,7 @@ function stage() {
     if (include) fs.writeFileSync(target+'/'+name,raw,{flag:'wx',mode:0o400});
     return pin;
   }
-  copy('schema.prisma','de22bcd0229686bebcb57614ee2b3eee0ca5b2d78c836a859b592ffced67fda9');
+  copy('schema.prisma','6beecd75a3db28f80a0236da509b32aba0659645cbf8ac1ef9ff197fa20559bf');
   copy('migrations/migration_lock.toml','693566b52c49db47a2b0901d12400aa3d710d13a49f4a2a154b80c0505ed737c');
   const lines = files.map((name,i)=>{
     assert.match(name,/^\d{14}_\w+$/);
@@ -71,7 +71,8 @@ function stage() {
     if (i<439) fs.mkdirSync(target+'/'+dir);
     return name+':'+copy(dir+'/migration.sql',null,i<439);
   });
-  assert.equal(sha(lines.join('\n')),'d800ed4ee218927668218adc39f6a23d78f73525ccb740c51449023a2b449616');
+  assert.equal(sha(lines.join('\n')),'10c11e96e950fe14640bbadd075ac51dfb1c261cf2bc2d4c01d74766df9b69d6');
+  assert.equal(sha(lines.slice(0,556).join('\n')),'d800ed4ee218927668218adc39f6a23d78f73525ccb740c51449023a2b449616');
   assert.equal(sha(lines.slice(0,439).join('\n')),prefix);
   return target+'/schema.prisma';
 }

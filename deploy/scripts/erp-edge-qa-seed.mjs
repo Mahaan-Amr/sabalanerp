@@ -27,7 +27,7 @@ function seed(prefix,repository,envFile,fixtureFile,fixtureSha,passwordFile,syst
   const qa = prefix ? observeQaSeedPrefix(repository,envFile) : observeQaErpRuntime(repository,envFile);
   assert.equal(qa.identity.systemIdentifier,system);
   if (!prefix) {
-    assert.notEqual(qa.plan.applicationCommit,'f0957f6366df809c5e1ef52571d3385f98a383c9','ERP_EDGE_QA_PREFIX_REQUIRED');
+    assert.ok(!['f0957f6366df809c5e1ef52571d3385f98a383c9','c7cc8358d2a742f1d1623508d14060eabdbc0585'].includes(qa.plan.applicationCommit),'ERP_EDGE_QA_PREFIX_REQUIRED');
     assert.equal(qa.backend.Config.Labels['io.sabalan.performance.source-commit'],qa.plan.applicationCommit);
   }
   assert.equal(qa.identity.syntheticActor,null);

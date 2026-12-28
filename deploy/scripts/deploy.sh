@@ -2275,7 +2275,14 @@ if [ -n "${DEPLOYMENT_QA_REHEARSAL_PLAN_FILE:-}${DEPLOYMENT_QA_REHEARSAL_PLAN_SH
   [ "${COMPOSE_FILE}" = docker-compose.rehearsal.yml ] || { echo 'QA_REHEARSAL_COMPOSE_INVALID' >&2; exit 1; }
 fi
 unset COMPOSE_PROFILES
-select_application_topology legacy-inquiry || exit 1
+# The recovery owner repeats the selector before lock acquisition. Match the
+# verified rehearsal environment here and retain the locked enrollment checks.
+if [ "${COMPOSE_FILE}" = docker-compose.rehearsal.yml ] && [ "${ERP_EDGE_ADOPTION}" -eq 1 ] \
+  && [ "${MAINTENANCE_IMAGE_SELECTION}" -eq 1 ] && [ "$(env_value DEPLOYMENT_APPLICATION_TOPOLOGY)" = erp-only ]; then
+  select_application_topology erp-only || exit 1
+else
+  select_application_topology legacy-inquiry || exit 1
+fi
 if [ "${SYSTEM_RECOVERY_BACKUP}" -eq 1 ] && [ "${COMPOSE_FILE}" = docker-compose.prod.yml ]; then
   export COMPOSE_PROJECT_NAME=sabalanerp
 fi

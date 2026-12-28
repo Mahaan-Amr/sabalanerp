@@ -511,7 +511,7 @@ function StatementPanel({ trips, renderSale, version, profileId, canExport, expo
           <ErpButton label="اکسل صورتحساب" icon={FaFileExcel} disabled={exporting} onClick={() => download('xlsx', report.range)} />
         </>}
       </div>
-      {invalid ? <div id={rangeErrorId}><ErpInlineState kind="error" title="شروع و پایان دوره را به ترتیب و تا تاریخ گزارش انتخاب کنید." /></div>
+      {invalid ? <ErpInlineState kind="error" title={<span id={rangeErrorId}>شروع و پایان دوره را به ترتیب و تا تاریخ گزارش انتخاب کنید.</span>} />
         : failure ? <ErpInlineState kind="error" title={failure} action={{ label: 'تلاش دوباره', onClick: () => setRetry(value => value + 1) }} />
         : !report ? <ErpInlineState kind="empty" title="در حال بارگیری صورتحساب…" />
         : <>

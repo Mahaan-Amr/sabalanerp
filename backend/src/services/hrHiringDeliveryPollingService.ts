@@ -1,3 +1,4 @@
+import { smsActivation } from './smsTracking';
 import { startBackgroundJob } from './backgroundJobLifecycle';
 import type { PrismaClient } from '@prisma/client';
 import hrHiringSmsGateway, { type HiringSmsResult } from './hrHiringSmsGateway';
@@ -18,8 +19,11 @@ export async function dispatchQueuedHiringInvitation(
   send = (message: { phoneNumber: string; code: string }) => hrHiringSmsGateway.sendInvitation(message),
 ) {
   assertSmsWorkerOwner();
+  const activation = await smsActivation(prisma);
+  if (!activation) return;
+  const queued = { createdAt: { gt: activation }, dispatchQueuedAt: { not: null }, providerDeliveryState: 'PENDING' };
   const attempt = await prisma.hrCandidateSmsAttempt.findFirst({
-    where: { purpose: 'INVITATION', dispatchQueuedAt: { not: null }, providerDeliveryState: 'PENDING' },
+    where: { purpose: 'INVITATION', ...queued },
     orderBy: [{ dispatchQueuedAt: 'asc' }, { id: 'asc' }],
     select: { id: true, referenceId: true, applicationId: true, initiatedByUserId: true },
   });
@@ -34,7 +38,7 @@ export async function dispatchQueuedHiringInvitation(
   // A claimed attempt is never sent automatically again. If the process stops
   // around the provider call, the existing uncertain-delivery policy applies.
   const claimed = await prisma.hrCandidateSmsAttempt.updateMany({
-    where: { id: attempt.id, dispatchQueuedAt: { not: null }, providerDeliveryState: 'PENDING' },
+    where: { id: attempt.id, ...queued },
     data: { dispatchQueuedAt: null, dispatchStartedAt: new Date() },
   });
   if (!claimed.count) return;

@@ -1,3 +1,5 @@
+import { MAX_SMS_ATTEMPTS } from '../smsSubmission';
+import { smsActivation } from '../smsTracking';
 import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { Prisma, SalesInvoiceBuyerConfirmation } from '@prisma/client';
 import { prisma } from '../../lib/prisma';
@@ -235,8 +237,11 @@ async function queueBuyerInvoiceCode(tx: Prisma.TransactionClient, row: SalesInv
   if (await dispatchDeliveryReceiptsAreActive(tx, at)) return false;
   const availableAt = buyerInvoiceResendAvailableAt(row, at);
   if (!availableAt || availableAt > at) return false;
+  const activation = await smsActivation(tx);
+  if (!activation) return false;
   const reset = await tx.dispatchBuyerSmsIntent.updateMany({
-    where: { id: row.initialSmsIntentId, status: { notIn: ['SENDING', 'UNKNOWN'] }, unknownAt: null },
+    where: { id: row.initialSmsIntentId, createdAt: { gt: activation }, attemptCount: { lt: MAX_SMS_ATTEMPTS },
+      status: { notIn: ['SENDING', 'UNKNOWN'] }, unknownAt: null },
     data: { status: 'PENDING', availableAt: at, providerMessageId: null, sentAt: null, lastError: null },
   });
   if (!reset.count) return false;

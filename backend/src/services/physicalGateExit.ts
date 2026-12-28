@@ -1,3 +1,5 @@
+import { isFreshSmsWork } from './smsTracking';
+import { MAX_SMS_ATTEMPTS, nextSmsRetryAt } from './smsSubmission';
 import { assertSmsWorkerOwner } from './recoveryRuntime';
 import type { PartnerLoadingActor } from './partnerSales/fulfillment/loadingAuthority';
 import { readGuardLoadingInvoiceNumbers } from './partnerSales/fulfillment/guardReadScope';
@@ -496,7 +498,8 @@ export class PhysicalGateExitService {
       const phoneNumber = current?.phoneNumber ?? (confirmation && !confirmation.decidedAt &&
         !confirmation.invoice.voidedAt && confirmation.codeExpiresAt > at ? confirmation.phoneNumber : null);
       if (!current || (current.status !== DispatchBuyerSmsStatus.PENDING && current.status !== DispatchBuyerSmsStatus.RETRY)
-        || current.availableAt > at || !phoneNumber) {
+        || current.unknownAt || !await isFreshSmsWork(tx, current.createdAt)
+        || current.attemptCount >= MAX_SMS_ATTEMPTS || current.availableAt > at || !phoneNumber) {
         throw new PhysicalGateExitConflictError('The buyer SMS intent is not ready for delivery.');
       }
       const intent = await tx.dispatchBuyerSmsIntent.update({ where: {
@@ -509,10 +512,11 @@ export class PhysicalGateExitService {
       vehiclePlate: intent.vehiclePlate, idempotencyKey: intent.idempotencyKey }); }
     catch { result = { outcome: 'UNKNOWN', detail: 'Buyer SMS submission outcome could not be established.' }; }
     const completedAt = this.now();
+    const retryAt = result.outcome === 'FAILED' && result.retryable ? nextSmsRetryAt(completedAt, intent.attemptCount) : null;
     return this.prisma.$transaction(async (tx) => {
       const status = result.outcome === 'SENT' ? DispatchBuyerSmsStatus.SENT
         : result.outcome === 'UNKNOWN' ? DispatchBuyerSmsStatus.UNKNOWN
-          : result.retryable ? DispatchBuyerSmsStatus.RETRY : DispatchBuyerSmsStatus.NEEDS_ATTENTION;
+          : retryAt ? DispatchBuyerSmsStatus.RETRY : DispatchBuyerSmsStatus.NEEDS_ATTENTION;
       // Stale recovery may have already held this attempt for reconciliation.
       const updated = await tx.dispatchBuyerSmsIntent.update({ where: {
         id: intent.id, status: DispatchBuyerSmsStatus.SENDING, attemptCount: intent.attemptCount, lastAttemptAt: intent.lastAttemptAt,
@@ -520,7 +524,7 @@ export class PhysicalGateExitService {
         status, sentAt: result.outcome === 'SENT' ? completedAt : undefined,
         providerMessageId: result.outcome === 'SENT' ? result.providerMessageId : undefined,
         unknownAt: result.outcome === 'UNKNOWN' ? completedAt : undefined,
-        availableAt: result.outcome === 'FAILED' && result.retryable ? new Date(completedAt.getTime() + 60_000) : undefined,
+        availableAt: retryAt ?? undefined,
         lastError: result.outcome === 'SENT' ? null : result.detail || 'Provider outcome is unknown',
       } });
       const detail = result.outcome === 'SENT' ? null : result.detail || 'Provider outcome is unknown';

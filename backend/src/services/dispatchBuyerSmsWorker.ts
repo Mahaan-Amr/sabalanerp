@@ -1,8 +1,9 @@
+import { smsActivation } from './smsTracking';
 import { startBackgroundJob } from './backgroundJobLifecycle';
 import { DispatchBuyerSmsStatus, GuardDriverSource, PrismaClient } from '@prisma/client';
 import smsService from './smsService';
 import { PhysicalGateExitService } from './physicalGateExit';
-import { smsSubmissionIsUnknown } from './smsSubmission';
+import { MAX_SMS_ATTEMPTS, smsSubmissionIsUnknown } from './smsSubmission';
 import { assertSmsWorkerOwner, getRecoveryRuntimeState } from './recoveryRuntime';
 import { sendBuyerInvoiceConfirmation } from './salesDispatchInvoice/buyerConfirmation';
 import { dispatchDeliveryReceiptsAreActive } from './dispatchDeliveryReceipts';
@@ -32,10 +33,12 @@ export const deliverPendingDispatchBuyerSms = async (prisma: PrismaClient, now =
       return changed.count;
     });
   }
+  const activation = await smsActivation(prisma);
+  if (!activation) return { recoveredUnknown, attempted: 0, outcomes: [] };
   const buyerLinksRetired = await dispatchDeliveryReceiptsAreActive(prisma, now);
   const exemptTurn = { driverSource: { in: [GuardDriverSource.PERSONAL_PICKUP, GuardDriverSource.CUSTOMER_PICKUP] } };
   const ready = await prisma.dispatchBuyerSmsIntent.findMany({ where: { status: { in: [DispatchBuyerSmsStatus.PENDING, DispatchBuyerSmsStatus.RETRY] },
-    availableAt: { lte: now }, unknownAt: null,
+    createdAt: { gt: activation }, availableAt: { lte: now }, unknownAt: null, attemptCount: { lt: MAX_SMS_ATTEMPTS },
     ...(buyerLinksRetired ? { AND: { invoiceConfirmation: null, OR: [
       { physicalExit: { queueTurn: exemptTurn } }, { manualOutageExit: { queueTurn: exemptTurn } },
     ] } } : {}),

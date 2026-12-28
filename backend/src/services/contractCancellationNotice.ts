@@ -1,3 +1,5 @@
+import { MAX_SMS_ATTEMPTS, nextSmsRetryAt } from './smsSubmission';
+import { isFreshSmsWork, smsActivation } from './smsTracking';
 import { startBackgroundJob } from './backgroundJobLifecycle';
 import { Prisma, type PrismaClient } from '@prisma/client';
 import smsService from './smsService';
@@ -74,7 +76,7 @@ async function readRecipient(tx: Transaction, contractId: string | null, selecte
   return { contract, recipient };
 }
 
-type NoticeSnapshot = { id: string; status: string; attemptCount: number };
+type NoticeSnapshot = { id: string; status: string; createdAt: Date; attemptCount: number };
 
 function retryWhere(notice: NoticeSnapshot) {
   return {
@@ -84,6 +86,7 @@ function retryWhere(notice: NoticeSnapshot) {
 }
 
 async function canRetryNotice(tx: Transaction, notice: NoticeSnapshot) {
+  if (notice.attemptCount >= MAX_SMS_ATTEMPTS || !await isFreshSmsWork(tx, notice.createdAt)) return false;
   if (!cancellationNoticeEligibility('manual').status.in.includes(notice.status)) return false;
   return (await tx.contractCancellationNotice.findUnique({
     where: retryWhere(notice), select: { id: true },
@@ -135,7 +138,7 @@ export async function deliverContractCancellationNotice(database: PrismaClient, 
     const notice = await tx.contractCancellationNotice.findUnique({
       where: { id: noticeId, ...cancellationNoticeEligibility('worker'), availableAt: { lte: new Date() } },
     });
-    if (!notice) return null;
+    if (!notice || notice.attemptCount >= MAX_SMS_ATTEMPTS || !await isFreshSmsWork(tx, notice.createdAt)) return null;
     const { contract, recipient } = await readRecipient(tx, notice.contractId, notice.selectedPhone, notice.customerId);
     if (contract && contract.status !== 'CANCELLED') {
       await suppressContractCancellationNotices(tx, contract.id);
@@ -171,7 +174,8 @@ export async function deliverContractCancellationNotice(database: PrismaClient, 
     if (contract && contract.status !== 'CANCELLED' || recipient.phoneNumber !== claimed.attempt.phoneNumber) {
       await tx.contractCancellationNoticeAttempt.update({ where: { id: claimed.attempt.id }, data: { status: 'SUPPRESSED', completedAt: new Date() } });
       await tx.contractCancellationNotice.update({ where: { id: current.id }, data: {
-        status: !contract || contract.status === 'CANCELLED' ? 'PENDING' : 'SUPPRESSED',
+        status: contract && contract.status !== 'CANCELLED' ? 'SUPPRESSED'
+          : current.attemptCount < MAX_SMS_ATTEMPTS ? 'PENDING' : 'FAILED',
       } });
       return;
     }
@@ -180,14 +184,15 @@ export async function deliverContractCancellationNotice(database: PrismaClient, 
     try { result = await gateway.sendContractCancellationMessage({ phoneNumber: claimed.attempt.phoneNumber, contractNumber: current.contractNumber }); }
     catch { result = { success: false, error: 'نتیجه ارسال پیامک مشخص نیست.', failureKind: 'NETWORK', errorCode: 'ECONNRESET' }; }
     const unknown = cancellationSubmissionIsUnknown(result);
+    const retryAt = !result.success && !unknown ? nextSmsRetryAt(new Date(), current.attemptCount) : null;
     const status = result.success ? 'SENT' : unknown ? 'UNKNOWN' : 'FAILED';
     const detail = result.success ? null : (result.error || 'ارسال پیامک انجام نشد.').slice(0, 500);
     await tx.contractCancellationNoticeAttempt.update({ where: { id: claimed.attempt.id }, data: {
       status, completedAt: new Date(), providerMessageId: result.messageId ? String(result.messageId) : null, error: detail,
     } });
     await tx.contractCancellationNotice.update({ where: { id: current.id }, data: {
-      status: result.success ? 'SENT' : unknown ? 'UNKNOWN' : current.attemptCount < 5 ? 'RETRY' : 'FAILED',
-      lastError: detail, availableAt: new Date(Date.now() + Math.min(60 * 60_000, 60_000 * 2 ** current.attemptCount)),
+      status: result.success ? 'SENT' : unknown ? 'UNKNOWN' : retryAt ? 'RETRY' : 'FAILED',
+      lastError: detail, availableAt: retryAt ?? undefined,
     } });
   }, { timeout: 45_000 });
 }
@@ -203,8 +208,10 @@ export async function deliverPendingContractCancellationNotices(database: Prisma
     if (changed.count) await tx.contractCancellationNoticeAttempt.updateMany({ where: { noticeId: notice.id, status: 'SENDING' },
       data: { status: 'UNKNOWN', completedAt: new Date() } });
   });
+  const activation = await smsActivation(database);
+  if (!activation) return;
   const ready = await database.contractCancellationNotice.findMany({ where: { ...cancellationNoticeEligibility('worker'),
-    availableAt: { lte: new Date() } }, orderBy: { availableAt: 'asc' }, take: 25 });
+    createdAt: { gt: activation }, attemptCount: { lt: MAX_SMS_ATTEMPTS }, availableAt: { lte: new Date() } }, orderBy: { availableAt: 'asc' }, take: 25 });
   for (const notice of ready) {
     if (getRecoveryRuntimeState().mode !== 'NORMAL') return;
     try { await deliverContractCancellationNotice(database, notice.id, gateway); }

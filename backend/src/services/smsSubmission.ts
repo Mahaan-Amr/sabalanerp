@@ -15,3 +15,11 @@ export function smsSubmissionIsUnknown(result: {
   }
   return result.failureKind !== 'PROVIDER_REJECTION';
 }
+
+export const MAX_SMS_ATTEMPTS = 5;
+
+/** attemptCount includes the first submission. */
+export function nextSmsRetryAt(completedAt: Date, attemptCount: number) {
+  return attemptCount >= MAX_SMS_ATTEMPTS ? null
+    : new Date(completedAt.getTime() + 60_000 * 2 ** (attemptCount - 1));
+}

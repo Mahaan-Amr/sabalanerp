@@ -188,7 +188,7 @@ function controlFailure(error) {
 
 const paperReports='/srv/sabalanerp-qa/ui-28726f5e99284ac48864cb1d524987e5';
 const paperLaunch=paperReports+'/paper-launch.json', paperFreeze=paperReports+'/paper-freeze.json';
-const paperOperator='1f267eb7f4158c64f4913c1ca77feb4a4c80d9e085736efc7657c9efdc96dd95';
+const paperOperator='27254c6aa9e17c0a0f61d466190133c2bf1c7ecb70ea2f88a15621a8dfe2489f';
 const day='20261227090000_attendance_day_completion', paper='20261227100000_paper_delivery_receipt';
 const ledgers={
   548:'dfc1b16c2db61e8a535380c3b9cd707fd7bc3bc40db28470820953790a73eafb',

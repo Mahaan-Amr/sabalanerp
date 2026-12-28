@@ -18,7 +18,7 @@ function functions(script,start,end,names,dependencies) {
 const sha=data=>createHash('sha256').update(data).digest('hex');
 const digest=/^[a-f0-9]{64}$/;
 const root='/opt/sabalanerp', base='/srv/sabalanerp-qa', reports=base+'/'+paperControl.generation;
-const operator='1f267eb7f4158c64f4913c1ca77feb4a4c80d9e085736efc7657c9efdc96dd95';
+const operator='27254c6aa9e17c0a0f61d466190133c2bf1c7ecb70ea2f88a15621a8dfe2489f';
 const day='20261227090000_attendance_day_completion', paper='20261227100000_paper_delivery_receipt';
 
 async function fixture() {
@@ -200,4 +200,12 @@ test('quarantined distro cannot claim the replacement even with a valid new plan
   process.env.WSL_DISTRO_NAME='sabalan-qa-558-eca4d68611ea';
   await assert.rejects(run,assert.AssertionError);
   assert.ok(!files.has(reports+'/synthetic-handoff/claim.json'));
+});
+
+test('paper launcher pins the actual seven QA initialization files',()=>{
+  const parts=['erp-edge-qa-initialize.mjs','erp-edge-qa-prefix.cjs','erp-edge-qa-seed.mjs','erp-edge-qa-runtime.mjs',
+    'erp-edge-qa-host.mjs','erp-edge-qa-capacity.mjs','erp-edge-qa-physical.ps1'];
+  const source=name=>readFileSync(new URL('../../deploy/scripts/'+name,import.meta.url));
+  assert.equal(sha(parts.map(name=>name+':'+sha(source(name))).join('\n')),operator);
+  assert.ok(source('synthetic-handoff.mjs').toString().includes("const paperOperator='"+operator+"';"));
 });

@@ -21,7 +21,7 @@ const remoteRoot = '/srv/sabalanerp-qa/remote';
 // Pinned to the clean offline 1f5e2ca9 build and its one additional COPY layer.
 export const paperControl=Object.freeze({
   blue:'c7cc8358d2a742f1d1623508d14060eabdbc0585',
-  generation:'ui-eca4d68611ea5580eca4d68611ea5580',
+  generation:'ui-28726f5e99284ac48864cb1d524987e5',
   target:'1f5e2ca922ae2f0604b59f82e0c28310d951b7ac',
   payload:'baa4aad7b5f33110a6ef0e0a9ae2ada1d969bb16440fa98b3bd8d28b4b7683ab',
   payloadBytes:414669,

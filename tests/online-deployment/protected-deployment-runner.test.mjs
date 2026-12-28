@@ -328,3 +328,31 @@ ${publication}
     assert.doesNotMatch(result.stderr, /recovery/);
   }
 });
+
+test('only first ERP edge adoption with verified rehearsal images uses the ERP-only owner baseline', {
+  skip: process.platform === 'win32' && !process.env.SABALAN_TEST_SHELL,
+}, () => {
+  const values = source.slice(source.indexOf('\nenv_value()'), source.indexOf('\nrequire_command()'));
+  const topology = source.slice(source.indexOf('\nselect_application_topology()'), source.indexOf('\nobserve_running_application_topology()'));
+  const baseline = source.slice(source.indexOf('\nunset COMPOSE_PROFILES'), source.indexOf('\nif [ "${SYSTEM_RECOVERY_BACKUP}" -eq 1 ] && [ "${COMPOSE_FILE}"'));
+  for (const [target, adoption, selection, configured, expected] of [
+    ['rehearsal', 1, 1, 'erp-only', 'erp-only/'],
+    ['prod', 1, 1, 'erp-only', 'legacy-inquiry/legacy-inquiry'],
+    ['rehearsal', 0, 1, 'erp-only', 'legacy-inquiry/legacy-inquiry'],
+    ['rehearsal', 1, 0, 'erp-only', 'legacy-inquiry/legacy-inquiry'],
+    ['rehearsal', 1, 1, 'legacy-inquiry', 'legacy-inquiry/legacy-inquiry'],
+  ]) {
+    const result = spawnSync(process.env.SABALAN_TEST_SHELL ?? '/bin/sh', ['-s'], {
+      encoding: 'utf8',
+      input: [
+        'set -eu', values, topology, 'ENV_FILE=/dev/stdin', 'DEPLOYMENT_APPLICATION_TOPOLOGY=erp-only',
+        'COMPOSE_FILE=docker-compose.' + target + '.yml', 'ERP_EDGE_ADOPTION=' + adoption,
+        'MAINTENANCE_IMAGE_SELECTION=' + selection, '{', baseline, '} <<EOF',
+        'DEPLOYMENT_APPLICATION_TOPOLOGY=' + configured, 'EOF',
+        'echo "$DEPLOYMENT_APPLICATION_TOPOLOGY/$COMPOSE_PROFILES"',
+      ].join('\n') + '\n',
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout.trim(), expected);
+  }
+});

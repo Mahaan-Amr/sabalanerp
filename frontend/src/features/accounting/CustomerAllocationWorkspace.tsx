@@ -51,7 +51,7 @@ function preferredContextId(current: string, choices: { id: string }[]) {
 }
 
 export default function CustomerAllocationWorkspace({ accountId, account, onRefresh, onReviewExits, onReviewAllocation, sourceSelection }: {
-  accountId: string; account: CustomerAccount; onRefresh: () => Promise<void>; onReviewExits: () => void; onReviewAllocation?: () => void; sourceSelection?: { keys: string[]; targets?:string[]; exclusive?: boolean; revision: number };
+  accountId: string; account: CustomerAccount; onRefresh: () => Promise<void>; onReviewExits: (exitId?: string) => void; onReviewAllocation?: () => void; sourceSelection?: { keys: string[]; targets?:string[]; exclusive?: boolean; revision: number };
 }) {
   const { user } = useAuth();
   const ownerRef = useRef(user?.id);
@@ -500,13 +500,16 @@ export default function CustomerAllocationWorkspace({ accountId, account, onRefr
     'درخواست تخصیص معلق', summary.amount, summary.requestTime && 'زمان درخواست ' + summary.requestTime,
     'تاریخ عملیات ' + summary.operationDate, 'مالک ' + summary.owner,
   ].filter(Boolean).join(' · ');
+  const exitHint = <span className="block text-xs font-normal">{account.capabilities.canReviewDispatch
+    ? 'بارنامه، قرارداد و مبلغ را با فاکتور مقایسه کنید. اگر درست است، «ثبت در حساب مشتری» را بزنید.'
+    : 'بارنامه و مبلغ را بررسی کنید و برای ثبت، فاکتور را به مسئول مالی ارجاع دهید.'}</span>;
   if (onReviewAllocation) return <>
     {(pendingTitle || (canAllocate && reconciliationId)) && <ErpInlineState kind="stale"
       title={pendingTitle || 'درخواست معلق این مشتری باید تعیین تکلیف شود.'}
       action={{ label: 'بررسی در تخصیص', onClick: onReviewAllocation }} />}
     {pendingTrips.length > 0 && <ErpInlineState kind="stale"
-      title={pendingTrips.length.toLocaleString('fa-IR') + ' خروج در انتظار ثبت در حساب مشتری'}
-      action={{ label: 'مشاهده در رکوردها و دریافتنی‌ها', onClick: onReviewExits }} />}
+      title={<span>{pendingTrips.length.toLocaleString('fa-IR')} خروج در انتظار ثبت در حساب مشتری{exitHint}</span>}
+      action={{ label: 'مشاهده در رکوردها و دریافتنی‌ها', onClick: () => onReviewExits() }} />}
   </>;
   return <section aria-label="تخصیص به بدهی‌های مشتری" className={styles.workspace}>
     <h2 className={styles.heading}>تخصیص به قرارداد، فاکتور و تعهدات مالی قبلی</h2>
@@ -518,13 +521,13 @@ export default function CustomerAllocationWorkspace({ accountId, account, onRefr
         hint: financial.surplus > ZERO ? 'مازاد مستقل قراردادها '+tomanMoney(financial.surplus) : undefined },
     ]} />
     {pendingTrips.map(trip=><ErpInlineState key={trip.exitId} kind="stale"
-      title={toPersianDigits([
+      title={<span>{toPersianDigits([
         trip.invoiceId && trip.number ? 'فاکتور '+trip.number : 'بارگیری '+trip.loadingNumber,
         'قرارداد '+trip.contracts.join('، '),
         trip.amount != null && trip.currency ? accountMoney(trip.amount,trip.currency) : null,
         'بار خارج شده و هنوز در حساب مشتری ثبت نشده است.',
-      ].filter(Boolean).join(' · '))}
-      action={{label:'مشاهده در رکوردها و دریافتنی‌ها',onClick:onReviewExits}} />)}
+      ].filter(Boolean).join(' · '))}{exitHint}</span>}
+      action={{label:'مشاهده در رکوردها و دریافتنی‌ها',onClick:()=>onReviewExits(trip.exitId)}} />)}
     {notice && !uncertain && <ErpInlineState kind="success" title={notice} />}
     {storageState === 'blocked' && <ErpInlineState kind="error" title={reconciliationId ? 'درخواست معلق این مشتری باید تعیین تکلیف شود.' : 'دسترسی به وضعیت محفوظ درخواست تأیید نشد؛ ثبت جدید ممکن نیست.'}
       action={reconciliationId ? { label: 'تعیین تکلیف درخواست معلق', onClick: () => setReconciliationOpen(true) } : undefined} />}

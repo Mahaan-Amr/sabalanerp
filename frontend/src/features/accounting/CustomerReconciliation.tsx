@@ -38,19 +38,35 @@ const warnings: Record<string, string> = {
 const display = (amount: string | null) => amount == null ? 'نامشخص' : accountMoney(amount);
 
 export function CommercialReconciliation({ rows }: { rows?: CommercialRow[] }) {
+  const [review, setReview] = React.useState(0);
+  const target = React.useRef<HTMLDivElement>(null);
+  React.useEffect(() => {
+    if (!review) return;
+    target.current?.focus({ preventScroll:true });
+    target.current?.scrollIntoView({block:'start'});
+  }, [review]);
   if (!rows?.length) return null;
   const flagged = rows.filter(row => row.flags.length || row.status !== 'EXACT');
   const reasons = Array.from(new Set(flagged.flatMap(row => row.flags))).map(flag => warnings[flag] ?? 'نیازمند بررسی');
   return <div className="space-y-2">
     {flagged.length > 0 && <ErpInlineState kind="stale"
-      title={flagged.length.toLocaleString('fa-IR') + ' سابقه تجاری نیازمند بررسی است. ' + reasons.join('، ')} />}
-    <ErpDisclosure title="تطبیق سوابق تجاری با دفتر و سپیدار" density="compact">
+      title={<span>{flagged.length.toLocaleString('fa-IR')} سابقه تجاری نیازمند بررسی است. {reasons.join('، ')}
+        <span className="block text-xs font-normal">شماره و مبلغ هر فاکتور را با دریافتنی و سند سپیدار مقایسه کنید. پیش از ثبت مجدد، سابقهٔ دفتر را بررسی کنید.</span>
+      </span>}
+      action={{label:'بررسی مغایرت‌ها', onClick:()=>setReview(value=>value+1)}} />}
+    <ErpDisclosure key={review} expanded={review > 0} title="تطبیق سوابق تجاری با دفتر و سپیدار" density="compact" focusOnOpen>
+      <div ref={target} tabIndex={-1} role="region" aria-label="بررسی سوابق تجاری" className="scroll-mt-24">
       <p className="sds-text-secondary text-sm">مبالغ تجاری و سپیدار برای مقایسه‌اند و در مانده قطعی یا اعتبار قابل تخصیص جمع نمی‌شوند.</p>
-      {rows.map(row => <section key={row.itemId} className="space-y-2 py-3 text-sm">
+      {[...flagged, ...rows.filter(row => !row.flags.length && row.status === 'EXACT')].map(row => <section key={row.itemId} className="space-y-2 py-3 text-sm">
         <p>{accountText(row.invoiceNumber,'سابقه مالی')}</p>
         <CustomerReferences values={{'رکورد':row.itemId,'قلم':row.linkedItemId,'سند':row.voucherId}} />
         <strong>{{ EXACT: 'تطبیق قطعی با دفتر', CONFLICT: 'مغایرت سند', UNPROVEN: 'شواهد ناقص' }[row.status]}</strong>
         <p>{row.flags.map(flag => warnings[flag]).join('، ')}</p>
+        {row.status !== 'EXACT' && <p className="sds-text-secondary">{row.flags.includes('HISTORY_UNAVAILABLE')
+          ? 'تاریخ مبنا را با تاریخ آخرین تغییر رکورد مقایسه کنید.'
+          : row.flags.includes('NO_POSTING') || row.flags.includes('MISSING_RECEIVABLE')
+            ? 'شمارهٔ فاکتور را در «رکوردها و دریافتنی‌ها» پیدا کنید. اگر سند قبلاً صادر شده، برای تطبیق از همان سند استفاده کنید.'
+            : 'مبلغ اولیه، پرداخت‌ها و مانده را با اصل فاکتور و گردش سپیدار تطبیق دهید.'}</p>}
         <ErpSummaryGrid columns={3} items={[
           { label: 'مبلغ اولیه دریافتنی', value: display(row.originalRials) },
           { label: 'پرداخت تجاری', value: display(row.paidRials) },
@@ -62,6 +78,7 @@ export function CommercialReconciliation({ rows }: { rows?: CommercialRow[] }) {
           { label: 'مانده قطعی قلم', value: display(row.verifiedRemainingRials) },
         ]} />
       </section>)}
+      </div>
     </ErpDisclosure>
   </div>;
 }

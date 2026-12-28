@@ -820,6 +820,14 @@ test('statement shows pending balance, linked return and directs settlement to t
   await expect(table).toContainText('فروش · فاکتور خروج ۲');
   await expect(table).toContainText('بارنامه ۱');
   await expect(table).not.toContainText(/TRIP-|ACC-/);
+  const cells = table.locator('tbody tr').first().getByRole('cell');
+  await expect(cells).toHaveCount(7);
+  await expect(cells.nth(1).getByRole('button')).toHaveCount(0);
+  await expect(cells.last().getByRole('button')).toHaveCount(2);
+  for(const cell of await cells.all()){
+    await expect(cell).toHaveCSS('vertical-align','middle');
+    await expect(cell).toHaveCSS('text-align','right');
+  }
   const buttons = table.getByRole('button');
   await expect(buttons).toHaveCount(2);
   for (const action of await buttons.all()) {
@@ -891,6 +899,7 @@ test('guard posting refreshes visible customer balances without posting an old d
   await page.getByRole('button',{name:'خلاصه',exact:true}).click();
   await expect(page.getByText('۱ خروج در انتظار ثبت در حساب مشتری')).toBeVisible();
   await page.getByRole('button',{name:'مشاهده در رکوردها و دریافتنی‌ها'}).click();
+  await expect(page.getByRole('region',{name:'خروج‌های در انتظار ثبت'})).toBeFocused();
   await expect(page.getByRole('region',{name:'خروج‌های در انتظار ثبت'})).toBeVisible();
   await page.getByRole('button',{name:'تخصیص',exact:true}).click();
   posted=true;

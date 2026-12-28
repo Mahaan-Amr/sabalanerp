@@ -399,7 +399,9 @@ test('legacy overpayment stays separate and an outgoing transfer opens only a ma
       ledgerRials:null, verifiedRemainingRials:null,
     }] },
   });
-  await page.getByRole('button',{name:/تطبیق سوابق تجاری/}).click();
+  await page.getByRole('button',{name:'بررسی مغایرت‌ها'}).click();
+  await expect(page.getByRole('region',{name:'بررسی سوابق تجاری'})).toBeFocused();
+  await expect(page.getByRole('button',{name:/تطبیق سوابق تجاری/})).toHaveAttribute('aria-expanded','true');
   await expect(page.getByText('اضافه‌پرداخت', {exact:true})).toBeVisible();
   await expect(page.getByText('مغایرت سند', {exact:true})).toBeVisible();
   await page.getByRole('button',{name:'سایر عملیات',exact:true}).click();

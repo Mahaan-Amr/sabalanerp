@@ -1,16 +1,27 @@
 .scope { display: contents; }
 .scope .statement th, .scope .statement td {
+  vertical-align: middle;
+  text-align: right;
   padding: .625rem .5rem;
   border-block-end: 1px solid var(--sds-border-subtle);
 }
 .scope .statement { font-size: .8125rem; font-variant-numeric: tabular-nums; }
 .scope .statement th { font-size: .75rem; color: var(--sds-text-secondary); }
-.scope .actions { display: flex; flex-wrap: wrap; align-items: center; gap: .375rem; }
+.scope .actions { display: flex; flex-wrap: nowrap; align-items: center; gap: .375rem; }
 .scope .actions:empty { display: none; }
 .scope .actions > :global(.sds-action) {
-  font-size: .75rem;
+  inline-size: 2rem;
+  block-size: 2rem;
+  min-inline-size: 2rem;
+  align-items: center;
+  justify-content: center;
+  font-size: .875rem;
   padding: .25rem .5rem;
   min-block-size: 1.875rem;
   color: var(--sds-accent);
 }
 .scope .actions > :global(.sds-action[aria-expanded=true]) { border-color: var(--sds-accent); }
+
+@media (pointer: coarse) {
+  .scope .actions > :global(.sds-action) { min-inline-size: 2.75rem; min-block-size: 2.75rem; }
+}

@@ -1,7 +1,7 @@
 import { stoneReturnUnitLabels } from '@/features/stone-returns/stoneReturnApi';
 import React, { useRef, useState } from 'react';
 import { accountText } from './customerDisplay';
-import { ErpPressable, ErpButton, ErpCheckbox, ErpDisclosure, ErpField, ErpInlineState, ErpInput, ErpSection, ErpTextarea } from '@/components/erp';
+import { ErpButton, ErpCheckbox, ErpDisclosure, ErpField, ErpInlineState, ErpInput, ErpSection, ErpTextarea } from '@/components/erp';
 import api, { accountingAPI } from '@/lib/api';
 import { toPersianDigits as fa } from '@/lib/numberFormat';
 import { accountingFailureMessage, dateFa } from './accountingUi';
@@ -47,13 +47,19 @@ function TripDetails({trip,readOnly=false}:{trip:DispatchTrip;readOnly?:boolean}
   </div>;
 }
 
-export function PendingDepartures({account,refresh}:{account:CustomerAccount;refresh:()=>Promise<void>}) {
+export function PendingDepartures({account,refresh,focusExit}:{focusExit?:string;account:CustomerAccount;refresh:()=>Promise<void>}) {
   const trips=(account.dispatchTrips??[]).filter(t=>!t.postings.length);
   const [selected,select]=useState<string[]>([]);
   const lock=useRef(false);
   const [busy,setBusy]=useState(false);
   const [notice,setNotice]=useState('');
   const [errors,setErrors]=useState<string[]>([]);
+  const destination = useRef<HTMLDivElement>(null);
+  React.useEffect(() => {
+    if (!focusExit) return;
+    destination.current?.focus({ preventScroll:true });
+    destination.current?.scrollIntoView({ block:'start' });
+  }, [focusExit]);
   const manager=account.capabilities.canReviewDispatch;
   async function post(rows:DispatchTrip[]) {
     if (!manager || lock.current || !rows.length) return;
@@ -83,12 +89,12 @@ export function PendingDepartures({account,refresh}:{account:CustomerAccount;ref
     {notice && <ErpInlineState kind="success" title={notice}/>}
     {errors.map((e,i)=><ErpInlineState key={i} kind="error" title={e}/>)}
     {!!trips.length && <ErpSection title="خروج‌های در انتظار ثبت" description="این بارها خارج شده‌اند و هنوز در مانده قطعی حساب منظور نشده‌اند.">
-      <div role="region" aria-label="خروج‌های در انتظار ثبت" className="space-y-4">
+      <div role="region" aria-label="خروج‌های در انتظار ثبت" ref={focusExit === "all" ? destination : undefined} tabIndex={-1} className="space-y-4 scroll-mt-24">
         {manager && trips.length>1 && <div className="flex flex-wrap gap-2">
           <ErpButton label="انتخاب همه خروج‌ها" tone="neutral" disabled={busy} onClick={()=>select(trips.filter(t=>t.invoiceId).map(t=>t.exitId))}/>
           <ErpButton label={'ثبت انتخاب‌شده‌ها · '+fa(String(picked.length))} disabled={busy || !picked.length} onClick={()=>void post(picked)}/>
         </div>}
-        {trips.map(t=><div key={t.exitId} className="space-y-2 border-b border-[var(--sds-border-subtle)] pb-3">
+        {trips.map(t=><div key={t.exitId} ref={focusExit === t.exitId ? destination : undefined} tabIndex={-1} className="space-y-2 scroll-mt-24 border-b border-[var(--sds-border-subtle)] pb-3">
           <div className="flex flex-wrap items-center justify-between gap-3">
             {manager && t.invoiceId && <ErpCheckbox label={fa('فاکتور '+t.number)} checked={selected.includes(t.exitId)} disabled={busy}
               onChange={e=>select(e.target.checked?[...selected,t.exitId]:selected.filter(id=>id!==t.exitId))}/>}
@@ -109,20 +115,10 @@ export function SaleDocuments({account,invoiceId,relatedItemIds,open}:{
 }) {
   const trip=account.dispatchTrips?.find(t=>t.postings.some(p=>p.id===invoiceId));
   const related=account.activityItems.filter(i=>i.correctionInvoiceId===invoiceId || relatedItemIds?.includes(i.id));
-  const [expanded, setExpanded] = useState(false);
-  const panel = React.useId();
-  if(!trip && !related.length) return null;
-  const title = trip ? fa('جزئیات بار و فاکتور '+trip.number) : 'اسناد مرتبط';
-  return <>
-    <ErpPressable size="compact" variant="soft" className="inline-flex items-center gap-1 font-semibold"
-      aria-label={title} aria-expanded={expanded} aria-controls={panel} onClick={()=>setExpanded(!expanded)}>
-      {trip ? 'بار و فاکتور' : 'اسناد مرتبط'} <span aria-hidden="true">{expanded ? '−' : '+'}</span>
-    </ErpPressable>
-    <div id={panel} hidden={!expanded} className="basis-full min-w-0 space-y-2 border-t border-[var(--sds-border-subtle)] pt-2">
+  return <div className="space-y-2 p-2">
       {trip && <TripDetails trip={trip} readOnly/>}
         {related.map(i=><ErpButton key={i.id} tone="neutral" label={(i.sourceKind==='SETTLEMENT_DISCOUNT'?'تخفیف تسویه ':i.sourceKind==='SETTLEMENT_DISCOUNT_REVERSAL'?'برگشت تخفیف تسویه ':i.sourceKind==='DISPATCH_CORRECTION'?'اصلاح فروش ':i.sourceKind==='PROJECT_RETURN_REVERSAL'?'ابطال برگشت فروش ':'برگشت فروش ')+accountMoney(i.originalRials)} disabled={!i.ledgerVoucherId} onClick={()=>open(i.ledgerVoucherId)}/>)}
-    </div>
-  </>;
+    </div>;
 }
 
 type Posting=DispatchTrip['postings'][number];

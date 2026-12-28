@@ -1,9 +1,9 @@
 'use client';
 
-import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { useAuth } from '@/contexts/AuthContext';
 import { useParams, useSearchParams } from 'next/navigation';
-import { FaClock, FaChevronLeft, FaFileContract, FaFileInvoiceDollar, FaWallet, FaEye, FaFileExcel, FaFilePdf, FaMoneyBillWave, FaSync } from 'react-icons/fa';
+import { FaTruck, FaClock, FaChevronLeft, FaFileContract, FaFileInvoiceDollar, FaWallet, FaEye, FaFileExcel, FaFilePdf, FaMoneyBillWave, FaSync } from 'react-icons/fa';
 import { accountText, evidenceText, movementCaption } from '@/features/accounting/customerDisplay';
 import { CustomerReferences } from '@/features/accounting/CustomerReferences';
 import scope from '@/features/accounting/customerFinanceScope.module.css';
@@ -12,7 +12,7 @@ import { customerOverview, rialText, type OverviewCard } from '@/features/accoun
 import { contractBalances, type ContractBalanceRow } from '@/features/accounting/customerAssigned';
 import { PendingDepartures, SaleActions, SaleDocuments } from '@/features/accounting/CustomerStatementTrips';
 import type { InvoiceRelease } from '@/features/accounting/customerAssigned';
-import { ErpSelect, ErpPressable, ErpBadge, ErpButton, ErpCard, ErpDisclosure, ErpEmptyState, ErpField, ErpInlineState, ErpInput, ErpPersianDateField, ErpSection, ErpSegmentedControl, ErpSheet, ErpSummaryGrid, ErpPage, type ErpAction } from '@/components/erp';
+import { ErpIconButton, ErpSelect, ErpPressable, ErpBadge, ErpButton, ErpCard, ErpDisclosure, ErpEmptyState, ErpField, ErpInlineState, ErpInput, ErpPersianDateField, ErpSection, ErpSegmentedControl, ErpSheet, ErpSummaryGrid, ErpPage, type ErpAction } from '@/components/erp';
 import { accountingAPI } from '@/lib/api';
 import { accountingFailureMessage, dateFa, StatusBadge } from '@/features/accounting/accountingUi';
 import { contractLifecycleLabel } from '@/features/sales/contractLifecyclePresentation';
@@ -276,7 +276,7 @@ export default function CustomerAccountDetailPage() {
         </div>}
         <CustomerAllocationWorkspace key={JSON.stringify([accountId, user?.id, data.capabilities.canManageTreasury])} accountId={accountId} account={data} onRefresh={refreshAllocation}
           onReviewAllocation={tab === 'overview' ? () => setTab('allocation') : undefined}
-          onReviewExits={()=>{setDetailKey(undefined);setTab('records');}} sourceSelection={allocationSource} /></div>
+          onReviewExits={id=>{setDetailKey('exit:'+(id || 'all'));setTab('records');}} sourceSelection={allocationSource} /></div>
       {tab === 'collections' && <CustomerCollections key={accountId} account={data} today={today} save={async plan => {
         const profileId = data.profile!.id;
         const response = await accountingAPI.recordCustomerCollection(profileId, plan);
@@ -331,7 +331,7 @@ export default function CustomerAccountDetailPage() {
           <CustomerPostedItems account={data} items={data.activityItems.filter(item => item.contractId === row.id)} title={`اقلام قطعی قرارداد ${accountText(row.contractNumber)}`} onEvidence={id => void openEvidence(id)} evidenceLoading={evidenceLoading} />
         </ErpCard>} /></div></ErpSection>}
       {tab === 'records' && <>
-        <PendingDepartures key={accountId} account={data} refresh={refreshAllocation}/>
+        <PendingDepartures focusExit={detailKey?.startsWith('exit:') ? detailKey.slice(5) : undefined} key={accountId} account={data} refresh={refreshAllocation}/>
         {data.dispatchTrips?.some(trip=>trip.postings.length>0) && <ErpSection title="عملیات فاکتورهای خروج">
           <AccountCards items={data.dispatchTrips.flatMap(trip=>trip.postings)} empty="فاکتور خروج ثبت نشده است"
             render={posting=><SaleActions key={posting.id} account={data} invoiceId={posting.id} refresh={refreshAllocation}
@@ -367,7 +367,7 @@ export default function CustomerAccountDetailPage() {
       </>}
       {tab === 'statement' && (data.profile
         ? <StatementPanel trips={data.dispatchTrips} key={data.profile.id} version={statementVersion}
-            renderSale={row=>row.invoiceId && <SaleDocuments account={data} invoiceId={row.invoiceId} relatedItemIds={row.relatedItemIds} open={openEvidence}/>}
+            renderSale={row=>row.invoiceId && (data.dispatchTrips?.some(t=>t.postings.some(post=>post.id===row.invoiceId)) || data.activityItems.some(i=>i.correctionInvoiceId===row.invoiceId || row.relatedItemIds?.includes(i.id))) && <SaleDocuments account={data} invoiceId={row.invoiceId} relatedItemIds={row.relatedItemIds} open={openEvidence}/>}
             profileId={data.profile.id} canExport={data.capabilities.canExport}
             exporting={exporting} download={download} evidenceLoading={evidenceLoading} openEvidence={openEvidence} />
         : <ErpEmptyState title="گردش مالی قطعی وجود ندارد" />)}
@@ -430,6 +430,8 @@ function StatementPanel({ trips, renderSale, version, profileId, canExport, expo
   profileId: string; canExport: boolean; exporting: boolean; evidenceLoading: boolean;
   download: (format: 'pdf' | 'xlsx', range: StatementRange) => void; openEvidence: (id: string) => void;
 }) {
+  const [expandedRow, setExpandedRow] = useState<string>();
+  const panelId = useId();
   const [from, setFrom] = useState('');
   const [through, setThrough] = useState('');
   const [basis, setBasis] = useState('');
@@ -509,27 +511,32 @@ function StatementPanel({ trips, renderSale, version, profileId, canExport, expo
           {!report.data.rows.length ? <ErpEmptyState title="گردشی با این شرایط پیدا نشد" /> :
             <div className="max-w-full overflow-x-auto" role="region" aria-label="جدول ریزگردش" tabIndex={0}>
               <table className={scope.statement + " w-full text-right"}>
-                <thead><tr>{['تاریخ','شرح و مستندات','بدهکار','بستانکار','مانده حساب','تسویه‌نشده'].map(title =>
+                <thead><tr>{['تاریخ','شرح','بدهکار','بستانکار','مانده حساب','تسویه‌نشده','مستندات'].map(title =>
                   <th scope="col" key={title} className="whitespace-nowrap p-3">{title}</th>)}</tr></thead>
                 <tbody>{report.data.rows.map(row => {
                   const trip = row.invoiceId && trips?.find(t => t.postings.some(post => post.id === row.invoiceId));
                   const caption = movementCaption(row, trip ? trip.waybill : undefined);
-                  return <tr key={row.id} className="align-top">
+                  const documents = renderSale(row);
+                  const expanded = !!documents && expandedRow === row.id;
+                  const saleLabel = trip ? accountText('جزئیات بار و فاکتور '+trip.number) : 'اسناد مرتبط';
+                  return <Fragment key={row.id}><tr>
                   <td className="whitespace-nowrap p-3">{dateFa(row.at.slice(0,10))}</td>
-                  <td className="min-w-64 space-y-2 p-3">
+                  <td className="min-w-40 space-y-1 p-3">
                     <strong>{caption.title}</strong>
                     {caption.detail && <p className="break-words text-xs sds-text-secondary">{caption.detail}</p>}
-                    <div className={scope.actions}>
-                      {row.voucherId && <ErpButton label="مشاهده سند" onClick={() => openEvidence(row.voucherId!)} disabled={evidenceLoading} tone="neutral" size="compact" />}
-                      {row.receiptVoucherId && row.receiptVoucherId !== row.voucherId && <ErpButton label="سند دریافت مرتبط" onClick={() => openEvidence(row.receiptVoucherId!)} disabled={evidenceLoading} tone="neutral" size="compact" />}
-                      {row.invoiceId && renderSale(row)}
-                    </div>
                   </td>
                   <td className="whitespace-nowrap p-3">{accountMoney(row.debit)}</td>
                   <td className="whitespace-nowrap p-3">{accountMoney(row.credit)}</td>
                   <td className="min-w-40 p-3">{statementBalance(row.balance)}</td>
                   <td className="whitespace-nowrap p-3">{row.unpaidRials == null ? '—' : accountMoney(row.unpaidRials)}</td>
-                </tr>;})}</tbody>
+                  <td><div className={scope.actions}>
+                    {row.voucherId && <ErpIconButton label="مشاهده سند" icon={FaEye} onClick={()=>openEvidence(row.voucherId!)} disabled={evidenceLoading} />}
+                    {row.receiptVoucherId && row.receiptVoucherId !== row.voucherId && <ErpIconButton label="سند دریافت مرتبط" icon={FaMoneyBillWave} onClick={()=>openEvidence(row.receiptVoucherId!)} disabled={evidenceLoading} />}
+                    {!!documents && <ErpPressable variant="soft" size="compact" className="inline-flex" title={saleLabel} aria-label={saleLabel} aria-expanded={expanded} aria-controls={expanded ? panelId : undefined} onClick={()=>setExpandedRow(expanded ? undefined : row.id)}><FaTruck aria-hidden="true" /></ErpPressable>}
+                  </div></td>
+                </tr>
+                {expanded && <tr><td id={panelId} colSpan={7}>{documents}</td></tr>}
+                </Fragment>;})}</tbody>
               </table>
             </div>}
         </>}

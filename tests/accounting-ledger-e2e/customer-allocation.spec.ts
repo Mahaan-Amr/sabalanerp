@@ -569,11 +569,11 @@ test('overview reconciles free and assigned receipts and links each card to its 
   await button('خلاصه').click();
   const history = page.getByRole('region',{name:'تاریخچه حساب'});
   await expect(history.getByRole('article')).toHaveCount(5);
-  await expect(history.getByRole('article').first()).toContainText('رویداد 15');
+  await expect(history.getByRole('article').first()).toContainText('رویداد ۱۵');
   await button('مشاهده همه').click();
   await expect(history.getByRole('article')).toHaveCount(15);
   await button('بعدی').click();
-  await expect(history).toContainText('رویداد 0');
+  await expect(history).toContainText('رویداد ۰');
   await button('نمایش پنج مورد اخیر').click();
   await expect(history.getByRole('article')).toHaveCount(5);
   await expect(page.getByText(/آخرین گردش‌ها|آخرین موارد بدهی و اعتبار/)).toHaveCount(0);
@@ -811,11 +811,22 @@ test('statement shows pending balance, linked return and directs settlement to t
   }}}));
   await page.route('**/customer-profiles/*/statement**',route=>route.fulfill({json:{success:true,data:{
     opening:'-1008005000',closing:'-5000',debit:'1008000000',credit:'0',rows:[{
-      id:'d1',at:'2026-12-22',label:'فروش',invoiceId:'posting',debit:'1008000000',credit:'0',balance:'-5000',
+      id:'d1',at:'2026-12-22',label:'فروش · TRIP-2-1',voucher:'ACC-2026-e0022698-4b39-4895-bd5f-e4971b95ad38',voucherId:'voucher',invoiceId:'posting',debit:'1008000000',credit:'0',balance:'-5000',
       kind:'SALE',dispatchNumber:'2',unpaidRials:'700000000',relatedItemIds:['return1'],
     }]}}}));
   await page.getByRole('button',{name:'ریزگردش',exact:true}).click();
   await expect(page.getByRole('region',{name:'جدول ریزگردش'})).toContainText('۵۰۰ تومان · بستانکار');
+  const table=page.getByRole('region',{name:'جدول ریزگردش'});
+  await expect(table).toContainText('فروش · فاکتور خروج ۲');
+  await expect(table).toContainText('بارنامه ۱');
+  await expect(table).not.toContainText(/TRIP-|ACC-/);
+  const buttons = table.getByRole('button');
+  await expect(buttons).toHaveCount(2);
+  for (const action of await buttons.all()) {
+    const metrics = await action.evaluate(el=>[el.getBoundingClientRect().height,parseFloat(getComputedStyle(el).borderTopLeftRadius)]);
+    expect(metrics[0]).toBeLessThanOrEqual(36);
+    expect(metrics[1]).toBeLessThanOrEqual(12);
+  }
   await page.getByRole('button',{name:/جزئیات بار و فاکتور/}).click();
   await expect(page.getByRole('button',{name:/برگشت فروش ۵۰۰ تومان/})).toBeVisible();
   await page.getByRole('button',{name:/برگشت فروش ۵۰۰ تومان/}).click();

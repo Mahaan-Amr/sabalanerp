@@ -1,3 +1,4 @@
+import { accountText } from './customerDisplay';
 import type { CustomerAccount, AccountItem } from './customerAccountModel';
 import { dateFa } from './accountingUi';
 import { accountStatusLabels } from './customerAccountModel';
@@ -79,7 +80,7 @@ export function assignedShares(account: CustomerAccount) {
     for (const line of allocation.lines) {
       const item = items.get(line.openItemId);
       if (!item || !invoice(item)) continue;
-      const label = [item.invoiceNumber, contracts.get(item.contractId ?? '')].filter(Boolean).join(' · ');
+      const label = [accountText(item.invoiceNumber), contracts.get(item.contractId ?? '')].filter(Boolean).join(' · ');
       const amount = BigInt(line.amountRials);
       rows.push({ key:allocation.id + ':' + item.id, at:allocation.createdAt, label, source, amount,
         available:credit && (!reversible || allocation.lines.length !== 1) ? ZERO : amount,

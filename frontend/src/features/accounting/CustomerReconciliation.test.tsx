@@ -7,7 +7,8 @@ import CustomerReconciliation, { CommercialReconciliation } from './CustomerReco
 test('a bank mismatch names the receipt, the expected amount and the action, even without debt', () => {
   const html = renderToStaticMarkup(<CustomerReconciliation report={{ ledgerRials: '-20', allocatableRials: '20',
     appliedRials: '0', refundedRials: '0', issues: [{ code: 'BANK', recordId: 'receipt-24', expectedRials: '20', actualRials: '12' }] }} />);
-  assert.match(html, /receipt-24/);
+  assert.match(html, /کپی شناسه رکورد/);
+  assert.doesNotMatch(html, /receipt-24/);
   assert.match(html, /حساب مالی/);
   assert.match(html, /۲ تومان/);
   assert.match(html, /۱٫۲ تومان/);
@@ -22,7 +23,7 @@ test('invoice matching separates ledger conflicts and uncertain usage even when 
       { ...row, status: 'EXACT' }, { ...row, itemId: 'item-2', status: 'CONFLICT', ledgerRials: '100' },
       { ...row, itemId: 'item-3', status: 'UNPROVEN', invoiceNumber: null },
     ] }} />);
-  for (const label of ['تطبیق قطعی', 'مغایرت سند', 'نیازمند بررسی منشأ و مصرف', 'sale-1', 'voucher-1', '۱۰٫۱ تومان', '۰٫۱ تومان'])
+  for (const label of ['تطبیق قطعی', 'مغایرت سند', 'نیازمند بررسی منشأ و مصرف', 'کپی شناسه‌ها', '۱۰٫۱ تومان', '۰٫۱ تومان'])
     assert.ok(html.includes(label), label);
   assert.doesNotMatch(html, /مغایرتی پیدا نشد/);
 });

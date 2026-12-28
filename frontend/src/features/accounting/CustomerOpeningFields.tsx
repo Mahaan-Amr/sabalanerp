@@ -1,4 +1,5 @@
 'use client';
+import { accountText } from './customerDisplay';
 import { ErpButton, ErpCard, ErpDisclosure, ErpCheckbox, ErpField, ErpInput, ErpSearchableSelect } from '@/components/erp';
 import { dateFa } from './accountingUi';
 import { accountMoney, accountStatusLabels, type CustomerAccount } from './customerAccountModel';
@@ -9,7 +10,7 @@ export default function CustomerOpeningFields({ lines, onChange, account }: { li
     {account.openingChequeHistory?.map(check => <ErpDisclosure key={check.id}
       title={`چک ${check.serialNumber.replace(/\d/g, digit => '۰۱۲۳۴۵۶۷۸۹'[Number(digit)])} · ${accountMoney(check.amountRials)} · در تاریخ مبنا ${accountStatusLabels[check.basis.status] ?? 'نیازمند بررسی'}`}>
       {check.events.map(event => <p key={event.sequence}>{dateFa(event.occurredAt)} · {accountStatusLabels[event.eventType] ?? 'رویداد چک'}
-        {event.ledgerVoucherId && ` · سند ${event.ledgerVoucherId.slice(-8)}`}</p>)}
+        {event.ledgerVoucherId && ` · دارای سند`}</p>)}
     </ErpDisclosure>)}
     {lines.map((line, index) => <ErpCard key={line.key} className="space-y-3 p-4">
     <div className="flex flex-wrap justify-between gap-3"><strong>قلم افتتاحیه {(index + 1).toLocaleString('fa-IR')}</strong>{lines.length > 1 && <ErpButton label="حذف قلم" tone="neutral" onClick={() => onChange(lines.filter(row => row.key !== line.key))} />}</div>
@@ -20,7 +21,7 @@ export default function CustomerOpeningFields({ lines, onChange, account }: { li
         <option value="">فاقد انتساب / مدرک مستقل</option>{account.financialRecords.map(row => <option key={row.id} value={row.id}>{row.systemInvoiceNumber || 'رکورد بدون شماره فاکتور'} · {accountMoney(row.amount, row.currency)}</option>)}
       </ErpSearchableSelect></ErpField>
       <ErpField label="قرارداد مرتبط"><ErpSearchableSelect aria-label={`قرارداد قلم ${index + 1}`} value={line.contractId} onChange={event => set(line.key, { designate: false, contractId: event.target.value, financialRecordId: '' })}>
-        <option value="">مستقل / نامنطبق</option>{account.contracts.map(row => <option key={row.id} value={row.id}>{row.contractNumber} · {row.titlePersian}</option>)}
+        <option value="">مستقل / نامنطبق</option>{account.contracts.map(row => <option key={row.id} value={row.id}>{accountText(row.contractNumber)} · {row.titlePersian}</option>)}
       </ErpSearchableSelect></ErpField>
       <ErpField label="مدرک تطبیق و شمول این قلم" required><ErpInput required value={line.reference} onChange={event => set(line.key, { reference: event.target.value })} /></ErpField>
     </div>

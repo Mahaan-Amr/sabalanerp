@@ -1,3 +1,5 @@
+import { CustomerReferences } from './CustomerReferences';
+import { accountText } from './customerDisplay';
 import React from 'react';
 import { ErpDisclosure, ErpInlineState, ErpSection, ErpSummaryGrid } from '@/components/erp';
 import { accountMoney, type CommercialRow, type CustomerAccount } from './customerAccountModel';
@@ -45,9 +47,8 @@ export function CommercialReconciliation({ rows }: { rows?: CommercialRow[] }) {
     <ErpDisclosure title="تطبیق سوابق تجاری با دفتر و سپیدار" density="compact">
       <p className="sds-text-secondary text-sm">مبالغ تجاری و سپیدار برای مقایسه‌اند و در مانده قطعی یا اعتبار قابل تخصیص جمع نمی‌شوند.</p>
       {rows.map(row => <section key={row.itemId} className="space-y-2 py-3 text-sm">
-        <p className="break-all">{row.invoiceNumber && <>فاکتور <bdi>{row.invoiceNumber}</bdi> · </>}
-          رکورد <bdi>{row.itemId}</bdi>{row.linkedItemId && <> · قلم <bdi>{row.linkedItemId}</bdi></>}
-          {row.voucherId && <> · سند <bdi>{row.voucherId}</bdi></>}</p>
+        <p>{accountText(row.invoiceNumber,'سابقه مالی')}</p>
+        <CustomerReferences values={{'رکورد':row.itemId,'قلم':row.linkedItemId,'سند':row.voucherId}} />
         <strong>{{ EXACT: 'تطبیق قطعی با دفتر', CONFLICT: 'مغایرت سند', UNPROVEN: 'شواهد ناقص' }[row.status]}</strong>
         <p>{row.flags.map(flag => warnings[flag]).join('، ')}</p>
         <ErpSummaryGrid columns={3} items={[
@@ -82,14 +83,15 @@ export default function CustomerReconciliation({ report }: { report: NonNullable
         return <section key={status} className="space-y-2 text-sm">
           <h3>{{ EXACT: 'تطبیق قطعی', CONFLICT: 'مغایرت سند', UNPROVEN: 'نیازمند بررسی منشأ و مصرف' }[status]}</h3>
           {rows.map(row => <div key={row.itemId} className="break-all">
-            <p>{row.invoiceNumber && <>فاکتور <bdi>{row.invoiceNumber}</bdi>، </>}قلم <bdi>{row.itemId}</bdi>، سند <bdi>{row.voucherId ?? 'نامشخص'}</bdi></p>
+            <p>{accountText(row.invoiceNumber,'قلم مالی')}</p>
+            <CustomerReferences values={{'قلم':row.itemId,'سند':row.voucherId}} />
             <p>مبلغ اولیه {accountMoney(row.originalRials)}، ثبت دفتر {accountMoney(row.ledgerRials)}، مانده {accountMoney(row.remainingRials)}</p>
           </div>)}
         </section>;
       })}
       {report.issues.length ? report.issues.map((issue, index) => <div key={index} className="space-y-1 break-words text-sm">
         <ErpInlineState kind="stale" title={actions[issue.code] ?? 'اسناد حساب را بررسی کنید.'} />
-        {issue.recordId && <p>شناسه رکورد <bdi className="break-all">{issue.recordId}</bdi></p>}
+        <CustomerReferences values={{'رکورد':issue.recordId}} />
         {issue.code !== 'TARGET' && <p>مبلغ مورد انتظار {accountMoney(issue.expectedRials)}، مبلغ ثبت‌شده {accountMoney(issue.actualRials)}</p>}
       </div>) : !report.commercial?.some(row => row.flags.length) && !report.recognition?.some(row => row.status !== 'EXACT') && <p className="sds-text-secondary text-sm">در اقلام بررسی‌شده مغایرتی پیدا نشد.</p>}
     </div>

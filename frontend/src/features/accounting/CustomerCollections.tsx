@@ -1,4 +1,5 @@
 'use client';
+import { accountText } from './customerDisplay';
 import React, { useState } from 'react';
 import { rialsInput } from './customerFinanceDraft';
 import { ErpInput, ErpField, ErpTextarea, ErpButton, ErpPersianDateField, ErpCheckbox, ErpBadge, ErpCard, ErpInlineState, ErpSection } from '@/components/erp';
@@ -44,7 +45,7 @@ export default function CustomerCollections({ account, today, save }: Props) {
           <ErpBadge tone={due < today ? 'danger' : due === today ? 'warning' : 'neutral'}>
             {due < today ? 'معوق' : due === today ? 'سررسید امروز' : 'سررسید آینده'}
           </ErpBadge>
-          {row.description || row.invoiceNumber} · {dateFa(row.dueAt)} · {accountMoney(row.remainingRials)}
+          {accountText(row.description || row.invoiceNumber,'قلم مالی')} · {dateFa(row.dueAt)} · {accountMoney(row.remainingRials)}
         </div>;
       })}
     </ErpSection>

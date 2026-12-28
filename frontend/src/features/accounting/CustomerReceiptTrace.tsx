@@ -1,4 +1,5 @@
 'use client';
+import { accountText } from './customerDisplay';
 import { useState } from 'react';
 import { ErpBadge, ErpButton, ErpCard, ErpEmptyState, ErpField, ErpSearchableSelect } from '@/components/erp';
 import { accountMoney, accountStatusLabels, freeReceiptRials, type CustomerAccount } from './customerAccountModel';
@@ -54,7 +55,7 @@ export default function CustomerReceiptTrace({ account, onAllocate, onItem, onEv
         const record = item ? recordForPostedItem(account, item) : undefined;
         const contract = account.contracts.find(row => row.id === item?.contractId);
         return <ErpCard key={share.key} className="space-y-3 p-4" tone="success"><div className="flex flex-wrap justify-between gap-3"><strong>{contract ? `قرارداد ${contract.contractNumber}` : item?.contractId ? 'قرارداد تاریخی' : 'مستقل از قرارداد'}</strong><strong>{accountMoney(share.amountRials)}</strong></div>
-          <p className="break-words text-sm sds-text-secondary">{record ? `فاکتور ${record.systemInvoiceNumber || 'بدون شماره'}` : item?.invoiceNumber || 'قلم تاریخی'}</p>
+          <p className="break-words text-sm sds-text-secondary">{record ? `فاکتور ${record.systemInvoiceNumber || 'بدون شماره'}` : accountText(item?.invoiceNumber,'قلم تاریخی')}</p>
           {item && <p className="text-sm">مانده بدهی: {accountMoney(item.remainingRials)}</p>}
           <div className="flex flex-wrap gap-2">{item && <ErpButton label="جزئیات بدهی" tone="neutral" onClick={() => onItem(item.id)} />}
             {originalReceipt && <ErpButton label="دریافت چک مرجع" tone="neutral" onClick={() => setSelected(originalReceipt.id)} />}

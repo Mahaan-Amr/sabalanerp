@@ -1,3 +1,4 @@
+import { accountText } from './customerDisplay';
 import { accountStatusLabels, normalizeAccountAmount, receiptIsCheck, receiptRemainingRials, type AccountItem, type CustomerAccount } from './customerAccountModel';
 import { dateFa } from './accountingUi';
 
@@ -47,7 +48,7 @@ export function customerAllocationData(account: CustomerAccount) {
         ? account.treasuryChecks.find(row => row.id === item.checkInstrumentId) : undefined,
       groupId: ['OPENING', 'CHECK_OBLIGATION', 'BOUNCED_CHECK'].includes(item.sourceKind)
       ? 'standalone' : item.contractId || (['SALE', 'DISPATCH_INVOICE'].includes(item.sourceKind) ? 'invoices' : 'standalone'),
-      label: item.invoiceNumber || item.description || item.ledgerVoucherId || item.id, remaining: BigInt(item.remainingRials), original: BigInt(item.originalRials) };
+      label: accountText(item.invoiceNumber || item.description, 'قلم بدهی'), remaining: BigInt(item.remainingRials), original: BigInt(item.originalRials) };
     debts.push(debt);
     let group = groups.find(row => row.id === debt.groupId);
     if (!group) {
@@ -75,7 +76,7 @@ export function customerAllocationData(account: CustomerAccount) {
       label: typeLabel + ' · ' + dateFa(row.occurredAt),
       note: check ? `${check.bankName} · ${accountStatusLabels[check.status] || 'وضعیت نیازمند بررسی'} · سررسید ${dateFa(check.dueAt)}` : '' };
   });
-  sources.push(...account.openItems.filter(row => row.kind === 'CREDIT' && BigInt(row.freeRials ?? row.remainingRials) > ZERO).map(row => ({ total: row.originalRials == null ? undefined : BigInt(row.originalRials), date: dateFa(row.postedAt), key: `credit:${row.id}`, creditItemId: row.id, remaining: BigInt(row.freeRials ?? row.remainingRials), label: `بستانکاری · ${row.invoiceNumber}`, note: 'اعتبار مستقل؛ بدون دریافت نقدی' })));
+  sources.push(...account.openItems.filter(row => row.kind === 'CREDIT' && BigInt(row.freeRials ?? row.remainingRials) > ZERO).map(row => ({ total: row.originalRials == null ? undefined : BigInt(row.originalRials), date: dateFa(row.postedAt), key: `credit:${row.id}`, creditItemId: row.id, remaining: BigInt(row.freeRials ?? row.remainingRials), label: `بستانکاری · ${accountText(row.invoiceNumber,'اعتبار مستقل')}`, note: 'اعتبار مستقل؛ بدون دریافت نقدی' })));
   const labels = new Map<string, number>();
   for (const source of sources) labels.set(source.label, (labels.get(source.label) || 0) + 1);
   for (const source of sources) if ((labels.get(source.label) || 0) > 1) source.label += ` · مرجع ${source.receiptId || source.creditItemId}`;

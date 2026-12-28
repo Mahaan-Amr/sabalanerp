@@ -1,5 +1,7 @@
+import { stoneReturnUnitLabels } from '@/features/stone-returns/stoneReturnApi';
 import React, { useRef, useState } from 'react';
-import { ErpButton, ErpCheckbox, ErpDisclosure, ErpField, ErpInlineState, ErpInput, ErpSection, ErpTextarea } from '@/components/erp';
+import { accountText } from './customerDisplay';
+import { ErpPressable, ErpButton, ErpCheckbox, ErpDisclosure, ErpField, ErpInlineState, ErpInput, ErpSection, ErpTextarea } from '@/components/erp';
 import api, { accountingAPI } from '@/lib/api';
 import { toPersianDigits as fa } from '@/lib/numberFormat';
 import { accountingFailureMessage, dateFa } from './accountingUi';
@@ -27,11 +29,11 @@ function TripDetails({trip,readOnly=false}:{trip:DispatchTrip;readOnly?:boolean}
   }
   return <div className="space-y-2 text-sm">
     <div className="flex flex-wrap items-center gap-2">
-      {readOnly ? <span>{fa('بارگیری '+trip.loadingNumber)}</span> : <ErpButton tone="neutral" label={fa('بارگیری '+trip.loadingNumber)}
+      {readOnly ? <span>{fa('بارگیری '+accountText(trip.loadingNumber))}</span> : <ErpButton tone="neutral" label={fa('بارگیری '+accountText(trip.loadingNumber))}
         href={'/dashboard/accounting/dispatch?loading='+encodeURIComponent(trip.loadingNumber)} />}
-      {trip.waybillArtifactId ? <ErpButton tone="neutral" label={fa('مشاهده بارنامه '+trip.waybill)}
+      {trip.waybillArtifactId ? <ErpButton tone="neutral" label={fa('مشاهده بارنامه '+accountText(trip.waybill))}
         onClick={()=>void pdf(dispatchDocumentApiPaths('/accounting').artifact(trip.waybillId,trip.waybillArtifactId!))}/>
-        : <span>{fa('بارنامه '+trip.waybill)}</span>}
+        : <span>{fa('بارنامه '+accountText(trip.waybill))}</span>}
       {trip.invoiceId && <ErpButton tone="neutral" label={fa('مشاهده و چاپ فاکتور '+trip.number)} onClick={()=>void pdf(
         '/accounting/loadings/'+encodeURIComponent(trip.loadingId)+'/sales-invoices/'+encodeURIComponent(trip.invoiceId!)+'/pdf')} />}
       <span>{dateFa(trip.at)} · {new Date(trip.at).toLocaleTimeString('fa-IR',{timeZone:'Asia/Tehran',hour:'2-digit',minute:'2-digit'})}</span>
@@ -39,7 +41,7 @@ function TripDetails({trip,readOnly=false}:{trip:DispatchTrip;readOnly?:boolean}
     {failure && <ErpInlineState kind="error" title={failure}/>}
     {trip.drivers.map((d,i)=><p key={i}>{d.name} · {fa(d.plate)}</p>)}
     {trip.lines.map((l,i)=><div className="flex flex-wrap justify-between gap-2" key={i}>
-      <span>{l.label} · {fa(l.quantity)} {l.unit}</span>
+      <span>{accountText(l.label)} · {fa(l.quantity)} {stoneReturnUnitLabels[l.unit] ?? l.unit}</span>
       <span>تخفیف {accountMoney(l.discountAmount,trip.currency)} · خالص {accountMoney(l.netAmount,trip.currency)}</span>
     </div>)}
   </div>;
@@ -107,13 +109,20 @@ export function SaleDocuments({account,invoiceId,relatedItemIds,open}:{
 }) {
   const trip=account.dispatchTrips?.find(t=>t.postings.some(p=>p.id===invoiceId));
   const related=account.activityItems.filter(i=>i.correctionInvoiceId===invoiceId || relatedItemIds?.includes(i.id));
+  const [expanded, setExpanded] = useState(false);
+  const panel = React.useId();
   if(!trip && !related.length) return null;
-  return <ErpDisclosure title={trip?fa('جزئیات بار و فاکتور '+trip.number):'اسناد مرتبط'}>
-    <div className="space-y-2">
+  const title = trip ? fa('جزئیات بار و فاکتور '+trip.number) : 'اسناد مرتبط';
+  return <>
+    <ErpPressable size="compact" variant="soft" className="inline-flex items-center gap-1 font-semibold"
+      aria-label={title} aria-expanded={expanded} aria-controls={panel} onClick={()=>setExpanded(!expanded)}>
+      {trip ? 'بار و فاکتور' : 'اسناد مرتبط'} <span aria-hidden="true">{expanded ? '−' : '+'}</span>
+    </ErpPressable>
+    <div id={panel} hidden={!expanded} className="basis-full min-w-0 space-y-2 border-t border-[var(--sds-border-subtle)] pt-2">
       {trip && <TripDetails trip={trip} readOnly/>}
         {related.map(i=><ErpButton key={i.id} tone="neutral" label={(i.sourceKind==='SETTLEMENT_DISCOUNT'?'تخفیف تسویه ':i.sourceKind==='SETTLEMENT_DISCOUNT_REVERSAL'?'برگشت تخفیف تسویه ':i.sourceKind==='DISPATCH_CORRECTION'?'اصلاح فروش ':i.sourceKind==='PROJECT_RETURN_REVERSAL'?'ابطال برگشت فروش ':'برگشت فروش ')+accountMoney(i.originalRials)} disabled={!i.ledgerVoucherId} onClick={()=>open(i.ledgerVoucherId)}/>)}
     </div>
-  </ErpDisclosure>;
+  </>;
 }
 
 type Posting=DispatchTrip['postings'][number];

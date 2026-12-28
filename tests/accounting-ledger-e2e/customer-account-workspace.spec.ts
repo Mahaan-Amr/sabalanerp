@@ -37,7 +37,7 @@ test('workspace preserves every operation, historical view and permission while 
   await page.goto('/dashboard/accounting/customer-accounts/profile-1');
   await page.getByRole('button',{name:'سایر عملیات',exact:true}).click();
   const operations=page.getByRole('dialog',{name:'عملیات حساب',exact:true});
-  for(const label of ['تخصیص اعتبار','اصلاح دریافت','لغو دریافت','تطبیق ابزار یا اصلاح بانک دریافت','واگذاری چک به بانک','وصول / عدم پرداخت چک','خرج‌کردن چک مشتری','بازگشت چک از گیرنده','ثبت بدهکاری','ثبت بستانکاری','مانده افتتاحیه','تنظیم مانده','استرداد وجه','خروجی PDF','خروجی Excel']) {
+  for(const label of ['تخصیص اعتبار','اصلاح دریافت','لغو دریافت','تطبیق ابزار یا اصلاح بانک دریافت','واگذاری چک به بانک','وصول / عدم پرداخت چک','خرج‌کردن چک مشتری','بازگشت چک از گیرنده','ثبت بدهکاری','ثبت بستانکاری','مانده افتتاحیه','تنظیم مانده','استرداد وجه','خروجی پی‌دی‌اف','خروجی اکسل']) {
     await expect(operations.getByRole('button',{name:label,exact:true})).toBeVisible();
   }
   await page.keyboard.press('Escape');
@@ -54,7 +54,7 @@ test('workspace preserves every operation, historical view and permission while 
   await page.getByRole('button',{name:'تحلیل',exact:true}).click();
   await expect(page.getByRole('img',{name:/درصد تسویه/})).toBeVisible();
   await page.getByRole('button',{name:'ریزگردش',exact:true}).click();
-  await expect(page.getByRole('button',{name:'مشاهده سند و مستندات',exact:true})).toBeVisible();
+  await expect(page.getByRole('button',{name:'مشاهده سند',exact:true})).toBeVisible();
   const start = page.getByRole('button', { name: /از تاریخ/ });
   const end = page.getByRole('button', { name: /تا تاریخ/ });
   for (const [field, index] of [[start, 1], [end, 0]] as const) {

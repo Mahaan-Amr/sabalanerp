@@ -39,16 +39,19 @@ def review(digest):
         require(not os.path.lexists(EDGE/name))
     adoption = EDGE/'adopted.json'
     pg.owned(adoption,stat.S_ISREG,0o400)
-    subprocess.run(['/usr/bin/node','--input-type=module','-e',
+    result = subprocess.run(['/usr/bin/node','--input-type=module','-e',
                     'import {verifyRefreshQualification} from "./erp-edge-refresh.mjs";'
-                    'const [plan,adoption]=JSON.parse(process.argv[1]);await verifyRefreshQualification(plan,adoption);',
-                    json.dumps([plan,json.loads(adoption.read_bytes())])], cwd=release.HERE,check=True,timeout=45)
-    return plan, host
+                    'const [plan,adoption]=JSON.parse(process.argv[1]);'
+                    'console.log(JSON.stringify(await verifyRefreshQualification(plan,adoption)));',
+                    json.dumps([plan,json.loads(adoption.read_bytes())])], cwd=release.HERE,check=True,
+                    stdout=subprocess.PIPE,timeout=45)
+    require(result.stdout in (b'true\n', b'false\n'))
+    return plan, host, result.stdout == b'true\n'
 
 
 def preflight(digest, maintenance_sha, *pin_args):
     host_lock = InheritedHost()
-    plan, host = review(digest)
+    plan, host, first_pair = review(digest)
     require(maintenance_sha==plan['maintenancePlan'])
     host.units(True)
     host.verify_peer_names(set(os.listdir(ROOT/'deploy/runtime-peer')),True)
@@ -57,7 +60,10 @@ def preflight(digest, maintenance_sha, *pin_args):
     require(policy['format']=='sabalan-erp-edge-recovery/v1')
     require(pin['release']['erpEdge']['head']==plan['head'] and host.pin_digest(pin)==plan['arm'])
     require(host.readiness(pin,host.owner.read_state(host.authority_file(STATE,pin))[0],os.listdir(directory))=='ARMED')
-    require(set(pin['fleet'])=={'backend','frontend','frontend-green','nginx','erp-release-edge'})
+    expected_fleet = {'backend','frontend','nginx','erp-release-edge'}
+    if not first_pair:
+        expected_fleet.add('frontend-green')
+    require(set(pin['fleet']) == expected_fleet)
     require(pin['release']['heldBuyerSms']['count']==3)
     identity = pg.verify()
     graph = release.transport.render_graph(ROOT/'deploy/.env.prod',identity,ROOT)
@@ -83,7 +89,7 @@ def record(digest,operation,advisory):
     from erp_native_checkpoint import read_checkpoint
     require(re.fullmatch(release.RELEASE,operation))
     lock = InheritedHost()
-    plan, host = review(digest)
+    plan, host, _ = review(digest)
     session_file = ROOT/'reports/deploy/active-deployment-session.json'
     host.trusted(session_file)
     release.release_lock('check-edge-gates',operation,advisory,session_file)

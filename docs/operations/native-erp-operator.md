@@ -178,3 +178,20 @@ exists, a repeat release never starts maintenance again. A proven successful ref
 to preparation. A proven return stays returned. If the original mount remains, verify the old release
 and require a fresh maintenance decision. Any active session, uncertain rollback or conflicting proof
 requires protected reconciliation. Never remove receipts or restore a checkpoint over live writes.
+
+## Generation-one incident on 28 December 2026
+
+The original edge drain ended before capture. The unchanged release reopened under
+its original images and all previous-release gates. The paired observer recognizes
+only this exact terminal abort against the completed predecessor and its verified
+checkpoint. Retain the immutable incident directory, journal, signal result and
+previous-release report. A successor still requires its own full checkpoint.
+
+Only a same-image refresh of this exact generation may retain original socket GET
+intents under an incident hold. Require the active maintenance marker, host and
+database locks, quiet database, stopped application containers, no open TCP
+connections in the exact edge namespace and stable journals. Reject pending UI,
+API, other methods, bindings or instances. Preserve the raw intents and their
+digests through checkpoint and refresh. No completion or delivery is inferred.
+These records continue to block retirement and detach. Ordinary fallback, direct
+ingress and rollback rules are unchanged.

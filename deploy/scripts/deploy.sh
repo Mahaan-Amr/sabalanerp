@@ -3197,7 +3197,11 @@ phase TRAFFIC_BLOCKED
 if [ "${DRAINED_EARLY}" -eq 0 ]; then drain_current_services; fi
 phase SERVICES_DRAINED
 if [ "$NATIVE_REFRESH" = 1 ]; then
-  node "$SCRIPT_DIR/erp-edge-fallback.mjs" drained "$REPO_ROOT" "$(compose ps -q nginx)" || exit 1
+  verify_public_maintenance && assert_original_legacy_still_stopped || exit 1
+  native_release check-edge-quiet "$DEPLOYMENT_ID" "$ADVISORY_PID" <"$SESSION_HOST_PATH" || exit 1
+  node "$SCRIPT_DIR/erp-edge-fallback.mjs" refresh-drained "$REPO_ROOT" "$(compose ps -q nginx)" "$SESSION_HOST_PATH" || exit 1
+  verify_public_maintenance && assert_original_legacy_still_stopped || exit 1
+  native_release check-edge-quiet "$DEPLOYMENT_ID" "$ADVISORY_PID" <"$SESSION_HOST_PATH" || exit 1
 fi
 if [ "${ERP_EDGE_FALLBACK}" -eq 1 ]; then
   node "${OPERATIONS_ROOT}/deploy/scripts/erp-edge-fallback.mjs" drained "${REPO_ROOT}" "$(compose ps -q nginx)"

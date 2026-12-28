@@ -152,6 +152,24 @@ def verify_rollback_report(row, report, commit):
             and checkpoint['remoteReadBack'] is True)
 
 
+def verify_drained_incident():
+    # An aborted pre-checkpoint drain never supplies release or checkpoint identity.
+    # Require the immutable incident and original independent gates together.
+    root = Path('/opt/sabalanerp')
+    op = 'deploy-20261228T162037Z-bcf61cc203c50a05-release'
+    reports = root / 'reports/deploy'
+    audit = Path('/var/lib/sabalan-blue-green') / ('incident-' + op) / 'attempt-614f20b14c55'
+    for file, digest in (
+        (audit / 'verified.json', '1dcb2a4874a45dbd5e52036f44ceb1d6da55ce26f2bd0b1aa280d7147bc7afaa'),
+        (audit / 'released-marker.json', 'f64d50f685e41db341adf4ac50641fcc8abb353b3fbc231d389397ded9b3ddf9'),
+        (reports / (op + '.journal.jsonl'), 'c822f86c37c12c053af87502d69f8ab459ebcd2aa02de922994bef8f5ab004ad'),
+        (reports / (op + '.previous.json'), '1d49ca4a76a7d4dacd8b2dd15707774abaa5fb9cec08cbc7cbd974d394476ba6'),
+        (root / '.deploy-state' / ('legacy-backend-drain-' + op + '.signal-result.json'),
+         '65a2b7badf7c5a0f52a0d02898bb7b71f8e4ad27487b310d54068ffa978f5f2e')):
+        trusted(file)
+        require(file_digest(file) == digest)
+
+
 def verify_database(release, observed, interrupted):
     report = observed.get('report')
     require(isinstance(report, dict) and report.get('format') == 'sabalan-deployment-report'
@@ -439,10 +457,20 @@ SQL = """SELECT json_build_object(
         AND ((later.phase='ABORTED' AND later."reportJson" IS NULL)
              OR (later.phase='ROLLED_BACK' AND later.id='deploy-'||later."releaseId"
                  AND later."checkpointJson"->>'checksum' ~ '^[0-9a-f]{64}$'))
-        AND later."checkpointJson"->>'deploymentId'=later.id
-        AND later."checkpointJson"->>'releaseId'=later."releaseId"
-        AND later."checkpointJson"->>'targetCommit'=later."targetCommit"
-        AND later."checkpointJson" @> '{"localVerified":true,"remoteVerified":true,"restoreVerified":true,"manifestReadable":true}'::jsonb
+        AND ((later."checkpointJson"->>'deploymentId'=later.id
+          AND later."checkpointJson"->>'releaseId'=later."releaseId"
+          AND later."checkpointJson"->>'targetCommit'=later."targetCommit"
+          AND later."checkpointJson" @> '{"localVerified":true,"remoteVerified":true,"restoreVerified":true,"manifestReadable":true}'::jsonb)
+          OR (current_deployment.id='deploy-20261228T153353Z-f7aa9e9013212de8-release'
+            AND current_deployment."checkpointJson"->>'checksum'='76fc19b3fce14cd03ed9f8bd745c746bcbeb9a8b1aaaa80c2c08977c6f5a57f4'
+            AND current_deployment."checkpointJson" @> '{"localVerified":true,"remoteVerified":true,"restoreVerified":true,"manifestReadable":true}'::jsonb
+            AND later.id='deploy-20261228T162037Z-bcf61cc203c50a05-release'
+            AND later.id='deploy-'||later."releaseId"
+            AND later."targetCommit"='c7cc8358d2a742f1d1623508d14060eabdbc0585'
+            AND later."checkpointJson" IS NULL AND later.phase='ABORTED'
+            AND later."completedAt"=timestamp '2026-12-28 16:35:40.061'
+            AND later."errorCode"='EDGE_DRAIN_ABORT_VERIFIED_PREVIOUS'
+            AND later."errorMessage"='Pre-mutation socket drain refused. Original containers reopened after unchanged gates. Incident attempt-614f20b14c55.'))
        ) IS NOT TRUE)
  ORDER BY "startedAt" DESC LIMIT 1"""
 
@@ -796,6 +824,8 @@ def collect(interrupted, *, listening, rebinding=False, returning=None):
         database = json.loads(docker('exec', services['postgres']['Id'], 'sh', '-ec',
             'exec psql -XqtA -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d sabalanerp -c "$1"', 'observer', SQL))
     release['operation'] = database['operation']
+    if database['operation'] == 'deploy-20261228T153353Z-f7aa9e9013212de8-release':
+        verify_drained_incident()
     verify_database(release, database, interrupted)
     returned = accounting_return(release, database, state)
     for row in database['rollbacks'] or []:

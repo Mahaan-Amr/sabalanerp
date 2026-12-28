@@ -112,6 +112,18 @@ def record(digest,operation,advisory):
     proof = read_checkpoint({key:session[key] for key in ('deploymentId','releaseId','targetCommit','leaseToken')})
     adoption = json.loads((EDGE/'adopted.json').read_bytes())
     require(session['targetCommit']==adoption['commit'])
+    if adoption['deploymentId']=='deploy-20261228T153353Z-f7aa9e9013212de8-release':
+        receipt_path = BASE/('transport-hold-'+operation+'.json')
+        pg.owned(receipt_path,stat.S_ISREG,0o400)
+        held = json.loads(receipt_path.read_bytes())
+        require(held['format']=='sabalan-incident-transport-hold/v1'
+                and held['operation']==operation and held['head']==plan['head']
+                and held['transport']['quiet'] is True and held['retirementAllowed'] is False
+                and held['businessOutcome']=='UNKNOWN')
+        for intent in held['holds']:
+            require(re.fullmatch('[a-f0-9]{32}',intent['id']))
+            path = EDGE/'journals/socket'/(intent['id']+'.intent.json')
+            require(host.file_digest(path)==intent['sha256'])
     checkpoint = proof['checkpoint']['checksum']
     require(re.fullmatch('[a-f0-9]{64}',checkpoint))
     receipt = dict(format='sabalan-erp-edge-refresh/v1',adoptionId=adoption['deploymentId'],deploymentId=operation,

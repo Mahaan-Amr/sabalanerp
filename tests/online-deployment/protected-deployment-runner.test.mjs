@@ -2,7 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import { delimiter, dirname } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { validateQaRuntimeEnvironment } from '../../deploy/scripts/qa-rehearsal-target.mjs';
 
 const source = fs.readFileSync(new URL('../../deploy/scripts/deploy.sh', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
 
@@ -329,23 +331,34 @@ ${publication}
   }
 });
 
-test('only first ERP edge adoption with verified rehearsal images uses the ERP-only owner baseline', {
+test('ERP edge baseline matches the verified QA owner selector for first adoption and attached fallback', {
   skip: process.platform === 'win32' && !process.env.SABALAN_TEST_SHELL,
-}, () => {
+}, t => {
   const values = source.slice(source.indexOf('\nenv_value()'), source.indexOf('\nrequire_command()'));
   const topology = source.slice(source.indexOf('\nselect_application_topology()'), source.indexOf('\nobserve_running_application_topology()'));
   const baseline = source.slice(source.indexOf('\nunset COMPOSE_PROFILES'), source.indexOf('\nif [ "${SYSTEM_RECOVERY_BACKUP}" -eq 1 ] && [ "${COMPOSE_FILE}"'));
-  for (const [target, adoption, selection, configured, expected] of [
+  for (const [target, adoption, selection, configured, expected, state] of [
     ['rehearsal', 1, 1, 'erp-only', 'erp-only/'],
+    ['rehearsal', 0, 1, 'erp-only', 'erp-only/', 'adopted'],
+    ['rehearsal', 0, 1, 'erp-only', 'legacy-inquiry/legacy-inquiry', 'detached'],
+    ['prod', 0, 1, 'erp-only', 'legacy-inquiry/legacy-inquiry', 'adopted'],
     ['prod', 1, 1, 'erp-only', 'legacy-inquiry/legacy-inquiry'],
     ['rehearsal', 0, 1, 'erp-only', 'legacy-inquiry/legacy-inquiry'],
     ['rehearsal', 1, 0, 'erp-only', 'legacy-inquiry/legacy-inquiry'],
     ['rehearsal', 1, 1, 'legacy-inquiry', 'legacy-inquiry/legacy-inquiry'],
   ]) {
+    const cwd = fs.mkdtempSync(join(tmpdir(), 'edge-baseline-'));
+    t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+    const edge = join(cwd, '.deploy-state', 'erp-blue-green');
+    if (state) {
+      fs.mkdirSync(edge, { recursive: true });
+      fs.writeFileSync(join(edge, 'adopted.json'), '{}');
+      if (state === 'detached') fs.writeFileSync(join(edge, 'protected-detach.json'), '{}');
+    }
     const result = spawnSync(process.env.SABALAN_TEST_SHELL ?? '/bin/sh', ['-s'], {
-      encoding: 'utf8',
+      cwd, encoding: 'utf8',
       input: [
-        'set -eu', values, topology, 'ENV_FILE=/dev/stdin', 'DEPLOYMENT_APPLICATION_TOPOLOGY=erp-only',
+        'set -eu', 'REPO_ROOT=.', values, topology, 'ENV_FILE=/dev/stdin', 'DEPLOYMENT_APPLICATION_TOPOLOGY=erp-only',
         'COMPOSE_FILE=docker-compose.' + target + '.yml', 'ERP_EDGE_ADOPTION=' + adoption,
         'MAINTENANCE_IMAGE_SELECTION=' + selection, '{', baseline, '} <<EOF',
         'DEPLOYMENT_APPLICATION_TOPOLOGY=' + configured, 'EOF',
@@ -353,6 +366,14 @@ test('only first ERP edge adoption with verified rehearsal images uses the ERP-o
       ].join('\n') + '\n',
     });
     assert.equal(result.status, 0, result.stderr);
+    if (state === 'adopted' && target === 'rehearsal') {
+      validateQaRuntimeEnvironment({
+        WEB_PUSH_VAPID_SUBJECT: '', WEB_PUSH_VAPID_PUBLIC_KEY: '', WEB_PUSH_VAPID_PRIVATE_KEY: '',
+        TAXPAYER_DELIVERY_BROKER_ENDPOINT: '', TAXPAYER_BROKER_URL: '',
+        BIOMETRIC_CONNECTOR_MODE: '', BIOMETRIC_WORKSTATIONS_JSON: '',
+        DEPLOYMENT_APPLICATION_TOPOLOGY: configured,
+      }, { DEPLOYMENT_APPLICATION_TOPOLOGY: result.stdout.trim().split('/')[0] });
+    }
     assert.equal(result.stdout.trim(), expected);
   }
 });

@@ -358,9 +358,9 @@ test("Accounting-only Finance users record and independently verify collateral t
   const recorder = await login("finance.recorder.e2e@sabalanerp.test");
   expect((await recorder.page.request.get("/api/hr-hiring/applications/hr-e2e-application")).status()).toBe(403);
   await recorder.page.goto("/dashboard/accounting/duties");
-  await recorder.page.getByRole("button", { name: "قابل دریافت" }).click();
+  await recorder.page.getByRole("button", { name: "پذیرش کار" }).click();
   await expect(recorder.page.getByText("ثبت دریافت وثیقه استخدام")).toBeVisible();
-  await recorder.page.getByRole("button", { name: "دریافت وظیفه" }).click();
+  await recorder.page.getByRole("button", { name: "پذیرش وظیفه" }).click();
   await recorder.page.getByRole("link", { name: "مشاهده وظیفه" }).click();
   await recorder.page.getByLabel("شناسه یا سریال").fill("PN-E2E-1");
   await recorder.page.getByLabel("صادرکننده یا ضامن").fill("ضامن آزمایشی");

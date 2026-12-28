@@ -28,7 +28,9 @@ Import from `@/components/erp`. Prefer a workflow-sized composition over rebuild
 
 `ErpDisclosure hoverEffect="shadow"` uses the shared card hover shadow while preserving the header colors. The default disclosure presentation remains unchanged. `ErpNeumorphicWorkflowLayout context` adds optional workflow context beneath the title through the canonical workspace header.
 
-`ErpDisclosure focusOnOpen` moves focus to the details panel on activation and scrolls its title into view. It respects the reduced-motion preference.
+`ErpDisclosure focusOnOpen` moves focus to the details panel on activation and scrolls its title into view. It respects the reduced-motion preference. For a single-open accordion, keep one active ID in the parent and pass each disclosure its controlled `open` and `onOpenChange`. Use `indicator="chevron"` for a compact trigger. The existing `expanded` prop opens an uncontrolled panel initially or on a later request.
+
+`ErpSegmentedControl` options accept `countSuffix` to qualify a positive count, for example when it represents only new records.
 
 `ErpSearchableSelect` exposes optional `onSearchChange` and `loading` for server-backed option discovery. The feature owns authorization, debouncing, stale-response protection, and retaining the selected identity; the shared control retains its existing keyboard, focus and portal behavior.
 

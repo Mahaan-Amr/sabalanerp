@@ -271,7 +271,7 @@ export function DestinationDutyDetail({ workspace, dutyId, overlayScope = 'defau
         </ErpSection>
       )}
       {duty.access === 'AVAILABLE' && (
-        <ErpSection title="دریافت مسئولیت" description="پس از دریافت، تصمیم و نتیجه این درخواست به نام شما ثبت می‌شود.">
+        <ErpSection title="پذیرش مسئولیت" description="با پذیرش این وظیفه، مسئول انجام آن می‌شوید و نتیجه به نام شما ثبت می‌شود.">
           <DestinationDutyClaimAction duty={duty} disabled={state.loading || state.stale} onClaimed={load} />
         </ErpSection>
       )}

@@ -83,6 +83,7 @@ export type ErpSegmentOption<T extends string> = {
   icon?: IconType;
   count?: number;
   countTone?: ErpTone;
+  countSuffix?: string;
   disabled?: boolean;
 };
 
@@ -968,7 +969,7 @@ export function ErpSegmentedControl<T extends string>({ options, value, onChange
             <span>{option.label}</span>
             {option.count != null && option.count > 0 && (
               <ErpBadge tone={option.countTone || 'danger'} variant="solid">
-                {option.count.toLocaleString('fa-IR')}
+                {option.count.toLocaleString('fa-IR')}{option.countSuffix && ` ${option.countSuffix}`}
               </ErpBadge>
             )}
           </button>
@@ -1600,20 +1601,31 @@ export function ErpGlassWorkflowProgress({ currentStep, steps, ariaLabel, onStep
 }
 
 /** A mounted disclosure keeps draft values and opens when a hidden field becomes invalid. */
-export function ErpDisclosure({ title, children, expanded = false, className, hoverEffect = 'default', density = 'default', focusOnOpen = false }: React.PropsWithChildren<{
+export function ErpDisclosure({
+  title, children, expanded = false, open: controlledOpen, onOpenChange, indicator = 'text',
+  className, hoverEffect = 'default', density = 'default', focusOnOpen = false,
+}: React.PropsWithChildren<{
   title: React.ReactNode;
   expanded?: boolean;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  indicator?: 'text' | 'chevron';
   className?: string;
   hoverEffect?: 'default' | 'shadow';
   density?: 'default' | 'compact';
   focusOnOpen?: boolean;
 }>) {
-  const [open, setOpen] = React.useState(expanded);
+  const [localOpen, setLocalOpen] = React.useState(expanded);
+  const open = controlledOpen ?? localOpen;
+  const changeOpen = (next: boolean) => {
+    if (controlledOpen === undefined) setLocalOpen(next);
+    onOpenChange?.(next);
+  };
   const panelId = React.useId();
   const trigger = React.useRef<HTMLButtonElement>(null);
   const panel = React.useRef<HTMLDivElement>(null);
   const focusRequested = React.useRef(false);
-  React.useEffect(() => { if (expanded) setOpen(true); }, [expanded]);
+  React.useEffect(() => { if (expanded) setLocalOpen(true); }, [expanded]);
   React.useEffect(() => {
     if (!open || !focusRequested.current) return;
     focusRequested.current = false;
@@ -1627,15 +1639,17 @@ export function ErpDisclosure({ title, children, expanded = false, className, ho
       aria-expanded={open} aria-controls={panelId} onClick={event => {
         focusRequested.current = focusOnOpen && !open;
         if (focusOnOpen && open) event.currentTarget.focus({ preventScroll: true });
-        setOpen(value => !value);
+        changeOpen(!open);
       }}>
       <span id={titleId} className="min-w-0 flex-1 break-words font-semibold">{title}</span>
-      <span className="shrink-0 text-xs text-[var(--sds-accent)]">{open ? 'بستن جزئیات' : 'نمایش جزئیات'}</span>
+      {indicator === 'chevron'
+        ? <FaChevronDown aria-hidden="true" className={cx('shrink-0 text-sm sds-text-secondary', open && 'rotate-180')} />
+        : <span className="shrink-0 text-xs text-[var(--sds-accent)]">{open ? 'بستن جزئیات' : 'نمایش جزئیات'}</span>}
     </ErpPressable>
     <div ref={panel} id={panelId} hidden={!open}
       role={focusOnOpen ? 'region' : undefined} aria-labelledby={titleId} tabIndex={focusOnOpen ? -1 : undefined}
       className={cx(density === 'compact' ? 'px-3 pb-3 pt-2' : 'pt-5', focusOnOpen && 'sds-disclosure-panel')}
-      onInvalidCapture={() => setOpen(true)}>{children}</div>
+      onInvalidCapture={() => { if (!open) changeOpen(true); }}>{children}</div>
   </ErpCard>;
 }
 

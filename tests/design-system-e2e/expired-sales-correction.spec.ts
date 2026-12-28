@@ -55,7 +55,7 @@ for (const width of [1280, 390]) test(`expired correction Accounting decision an
     return route.fulfill({ json: { success: true } });
   });
   await page.goto('/dashboard/accounting/duties');
-  await page.getByRole('button', { name: /تاریخچه/ }).click();
+  await page.getByRole('button', { name: /سوابق/ }).click();
   const search = page.getByRole('searchbox', { name: 'جست‌وجوی سوابق' });
   await expect(search).toBeVisible();
   await expect(page.getByText('مهلت پایان‌یافته؛ ارجاع به حسابداری', { exact: true })).toBeVisible();
@@ -69,7 +69,7 @@ for (const width of [1280, 390]) test(`expired correction Accounting decision an
   await assertNoHorizontalOverflow(page);
   await assertNoSeriousAxeViolations(page);
   await page.screenshot({ path: testInfo.outputPath(`history-search-${width}.png`), fullPage: true });
-  await page.getByRole('button', { name: /وظایف من/ }).click();
+  await page.getByRole('button', { name: /برای اقدام من/ }).click();
   await page.getByRole('link', { name: 'مشاهده وظیفه' }).click();
   await expect(page.getByRole('button', { name: 'درخواست فرصت مجدد از مدیر' })).toBeVisible();
   await page.getByRole('button', { name: 'بستن درخواست', exact: true }).click();

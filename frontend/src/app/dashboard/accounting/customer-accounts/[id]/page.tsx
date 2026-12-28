@@ -94,6 +94,24 @@ export default function CustomerAccountDetailPage() {
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string>();
   const [tab, setTab] = useState<Tab>('overview');
+  const tabRail = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const rail = tabRail.current;
+    const active = rail?.querySelector<HTMLElement>('button[aria-pressed="true"]');
+    if (!rail || !active) return;
+    const reveal = () => {
+      const bounds = rail.getBoundingClientRect();
+      const item = active.getBoundingClientRect();
+      if (item.left < bounds.left || item.right > bounds.right) {
+        rail.scrollLeft += (item.left + item.right - bounds.left - bounds.right) / 2;
+      }
+    };
+    reveal();
+    const observer = new ResizeObserver(reveal);
+    observer.observe(rail);
+    observer.observe(active);
+    return () => observer.disconnect();
+  }, [tab, !!data]);
   const [detailKey, setDetailKey] = useState<string>();
   const detailAnchor = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -251,11 +269,13 @@ export default function CustomerAccountDetailPage() {
       </div>
       {reminder && tab !== 'statement' && tab !== 'collections' && <ErpInlineState kind="stale" title={reminder}
         action={{ label: 'پیگیری وصول', onClick: () => setTab('collections') }} />}
+      <nav className={scope.tabs} aria-label="بخش‌های حساب مشتری" ref={tabRail}>
       <ErpSegmentedControl appearance="toolbar" mobileDensity="compact" value={tab} onChange={next => { if (detailKey) setItemFilter("all"); setDetailKey(undefined); setTab(next); }} options={[
         {value:'overview',label:'خلاصه'}, {value:'allocation',label:'تخصیص'}, {value:'items',label:'بدهی و اعتبار'}, {value:'receipts',label:'دریافت‌ها و چک‌ها'},
         {value:'contracts',label:'قراردادها',count:data.contracts.length,countTone:'neutral'}, {value:'records',label:'رکوردها و دریافتنی‌ها',count:data.financialRecords.length,countTone:'neutral'},
         {value:'statement',label:'ریزگردش'}, {value:'analytics',label:'تحلیل'}, {value:'collections',label:'پیگیری وصول'},
       ]} />
+      </nav>
       {selectedCard && <div ref={detailAnchor} tabIndex={-1} className="scroll-mt-24">
         <ErpSection title={selectedCard.label} actions={[{ label:'بازگشت به خلاصه', onClick:() => { setItemFilter('all'); setDetailKey(undefined); setTab('overview'); } }]}>
           <div className="mb-3 flex flex-wrap gap-3"><strong>{selectedCard.value}</strong></div>

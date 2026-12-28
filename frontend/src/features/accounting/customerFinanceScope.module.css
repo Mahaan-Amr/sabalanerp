@@ -25,3 +25,38 @@
 @media (pointer: coarse) {
   .scope .actions > :global(.sds-action) { min-inline-size: 2.75rem; min-block-size: 2.75rem; }
 }
+
+.tabs {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
+  scrollbar-width: thin;
+}
+.tabs > :global(.sds-segmented-toolbar) {
+  flex-wrap: nowrap;
+  inline-size: max-content;
+  min-inline-size: 100%;
+  gap: .125rem;
+  padding: .1875rem;
+}
+.tabs > :global(.sds-segmented-toolbar) > button {
+  flex: 1 0 auto;
+  white-space: nowrap;
+  gap: .25rem;
+  min-block-size: 2rem;
+  padding: .25rem .5rem;
+  font-size: .8125rem;
+  line-height: 1.4;
+}
+.tabs > :global(.sds-segmented-toolbar) > button[aria-pressed=true]:enabled {
+  touch-action: manipulation;
+}
+.tabs > :global(.sds-segmented-toolbar) > button > span + span {
+  padding: 0 .3125rem;
+  font-size: .6875rem;
+  line-height: 1.5;
+}
+@media (pointer: coarse) {
+  .tabs > :global(.sds-segmented-toolbar) > button { min-block-size: 2.75rem; }
+}

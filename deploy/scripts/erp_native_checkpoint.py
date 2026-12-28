@@ -80,7 +80,33 @@ def day_shape_sql():
       FROM pg_class c WHERE c.oid='{table}'::regclass)"""
 
 
-def serving_catalog_sql():
+def catalog_origin(identity):
+    """Receipt origin only. New checkpoints always bind to the live database."""
+    if identity['databaseOid'] != '3854070':
+        return '(SELECT oid::text FROM pg_database WHERE datname=current_database())'
+    from erp_native_release import observer
+    host = observer()
+    proof = host.restored_lineage()
+    pg.require(proof['after'] == dict(name=identity['database'], oid=identity['databaseOid'],
+                                     systemIdentifier=identity['systemIdentifier']), 'restore identity changed')
+    return f"""(SELECT '3604226'::text FROM public.deployment_operations r
+        JOIN public.recovery_operations x ON x.id='rollback-'||r.id
+        WHERE r.id='{host.RESTORE_ID}' AND r.phase='ROLLED_BACK' AND r."activeKey" IS NULL
+          AND r."completedAt" IS NOT NULL AND r."targetCommit"='c7cc8358d2a742f1d1623508d14060eabdbc0585'
+          AND r."checkpointJson"->>'checksum'='{proof['checksum']}'
+          AND r."checkpointJson"->'sourceDatabase'=jsonb_build_object('name',current_database(),
+                'oid','3604226','systemIdentifier',(pg_control_system()).system_identifier::text)
+          AND r."checkpointJson" @> '{{"localVerified":true,"remoteVerified":true,"restoreVerified":true,"manifestReadable":true}}'::jsonb
+          AND x.source='RESTORED' AND x.status='COMPLETED' AND x."encryptedSha256"='{proof['checksum']}'
+          AND EXISTS (SELECT FROM pg_database WHERE datname=current_database() AND oid=3854070)
+          AND (SELECT count(*)=3 FROM public._prisma_migrations WHERE rolled_back_at IS NULL
+               AND (migration_name,encode(sha256(convert_to(logs,'UTF8')),'hex')) IN (
+                 ('{READER}','cd898d7445deab9a5f830bf28c7a2b16f10928723e225c3528bf798cf8b158a8'),
+                 ('{DAY}','cb61bb0101c0642d41b9e59ee21547db5714daa1f2be1ad8161f32e2279e1527'),
+                 ('{PAPER}','d4e35647f17d6aed42460b550dc0d8a55c53231bd2f4a11e2e5e01d9d1ac87eb'))))"""
+
+
+def serving_catalog_sql(identity=None):
     """Only the completed reader, attendance day and paper receipt catalog can enter this edge epoch."""
     return f"""(SELECT count(*) = 558 AND count(DISTINCT migration_name) = 558
         AND bool_and(finished_at IS NOT NULL AND checksum IS NOT NULL)
@@ -103,7 +129,7 @@ def serving_catalog_sql():
           AND m.logs::jsonb->>'catalogSha256' ~ '^[0-9a-f]{{64}}$'
           AND m.logs::jsonb->>'releaseSetSha256' ~ '^[0-9a-f]{{64}}$'
           AND m.logs::jsonb->'catalogDatabase'=jsonb_build_object('name',current_database(),
-            'oid',(SELECT oid::text FROM pg_database WHERE datname=current_database()),
+            'oid',{catalog_origin(identity) if identity else '(SELECT oid::text FROM pg_database WHERE datname=current_database())'},
             'systemIdentifier',(pg_control_system()).system_identifier::text)))
       AND {day_shape_sql()}
       AND EXISTS (SELECT FROM pg_class c
@@ -158,7 +184,7 @@ def check_serving_catalog(identity):
     sql = f"""BEGIN READ ONLY;
       SET LOCAL search_path=pg_catalog;
       SET LOCAL statement_timeout='5s';
-      SELECT json_build_object('ready', {serving_catalog_sql()},
+      SELECT json_build_object('ready', {serving_catalog_sql(identity)},
         'oid',(SELECT oid::text FROM pg_database WHERE datname=current_database()),
         'system',(pg_control_system()).system_identifier::text);
       ROLLBACK;"""
@@ -219,7 +245,7 @@ def read_checkpoint(authority):
     FROM public.deployment_operations d CROSS JOIN LATERAL (SELECT d."checkpointJson" AS c) meta
     CROSS JOIN pg_database db CROSS JOIN pg_locks l JOIN pg_stat_activity a ON l.pid=a.pid
     WHERE {predicate}
-      AND {serving_catalog_sql()}
+      AND {serving_catalog_sql(identity)}
       AND db.datname=current_database() AND db.datname='sabalanerp'
       AND current_setting('transaction_read_only')='on' AND NOT pg_is_in_recovery()
       AND inet_server_addr() IS NULL AND current_setting('listen_addresses')=''

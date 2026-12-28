@@ -66,7 +66,11 @@ def rollback_image(release, identity):
     pg.check_identity(enrolled, live)
     require(identity == enrolled or identity == live)
     require(identity['database'] == 'sabalanerp')
+    from erp_native_checkpoint import catalog_origin
     operation = release['operation']
+    origin = '(SELECT oid::text FROM pg_database WHERE datname=current_database())'
+    if operation == 'deploy-20261228T153353Z-f7aa9e9013212de8-release':
+        origin = catalog_origin(identity)
     require(re.fullmatch(r'deploy-[a-zA-Z0-9_-]{1,43}', operation))
     require(re.fullmatch(r'[0-9a-f]{40}', release['commit']))
     require(identity['systemIdentifier'] == release['system'] and identity['databaseOid'] == release['oid'])
@@ -84,7 +88,7 @@ def rollback_image(release, identity):
           AND "checkpointJson"->>'releaseId'="releaseId"
           AND "checkpointJson"->>'targetCommit'="targetCommit"
           AND "checkpointJson"->'sourceDatabase'=jsonb_build_object('name',current_database(),
-              'oid',(SELECT oid::text FROM pg_database WHERE datname=current_database()),
+              'oid',{origin},
               'systemIdentifier',(pg_control_system()).system_identifier::text)
           AND "checkpointJson" @> '{{"localVerified":true,"remoteVerified":true,"restoreVerified":true,"manifestReadable":true}}'::jsonb
           AND NOT EXISTS (SELECT FROM public.deployment_operations WHERE "activeKey" IS NOT NULL);

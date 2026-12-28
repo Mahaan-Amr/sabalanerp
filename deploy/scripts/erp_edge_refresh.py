@@ -66,6 +66,16 @@ def preflight(digest, maintenance_sha, *pin_args):
     from erp_native_checkpoint import check_serving_catalog
     host_lock = InheritedHost()
     plan, host, first_pair = review(digest)
+    # No fresh Socket.IO handshakes may be stranded by stopping this worker.
+    # The protected post-drain check repeats the exact journal comparison.
+    if host.restored_edge(host.edge_policy()):
+        journal = EDGE/'journals'
+        receipt = journal/('transport-hold-'+host.RESTORE_ID+'.json')
+        require(host.file_digest(receipt)=='852a733038102e737b5890f18d3f2df9337de3a550454e3fd0796cca14e3f063')
+        holds = json.loads(receipt.read_bytes())['holds']
+        pending = {p.name.split('.')[0]:host.file_digest(p) for p in (journal/'socket').glob('*.intent.json')
+                   if not os.path.lexists(p.with_name(p.name.replace('.intent.', '.complete.')))}
+        require(pending == {row['id']:row['sha256'] for row in holds})
     require(maintenance_sha==plan['maintenancePlan'])
     host.units(True)
     host.verify_peer_names(set(os.listdir(ROOT/'deploy/runtime-peer')),True)
@@ -96,7 +106,8 @@ def preflight(digest, maintenance_sha, *pin_args):
     if pin_args:
         _write(STATE/('database-roles-'+operation+'.sha256'),role,0o400)
     else:
-        print(postgres,identity['socketGid'],policy['operations'],pin['release']['commit'],
+        mounted = host.RECOVERY_EDGE if host.restored_edge(policy) else policy['operations']
+        print(postgres,identity['socketGid'],mounted,pin['release']['commit'],
               pin['fleet']['backend']['image'],pin['fleet']['frontend']['image'],plan['operations'])
 
 

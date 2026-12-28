@@ -95,8 +95,8 @@ async function retainedTransportFence(state,nginxId,sessionFile) {
   const physical=()=>{
     const [nginx,edge,backend,frontend]=inspect();
     assert.equal(nginx.Id,nginxId);
-    assert.equal(edge.Id,'f57d173245dc39f9e60c96c84f51206706537db76540e23210246b326e055ea1');
-    assert.equal(edge.State.StartedAt,'2026-12-28T16:05:30.256471Z');
+    assert.equal(edge.Id,'aede43a5697a2a3c5ea5e91a8c7c094a8e4f6720b574ec1041c5514ac2082da2');
+    assert.equal(edge.State.StartedAt,'2026-12-28T17:38:03.326242457Z');
     assert.equal(edge.RestartCount,0);
     assert.equal(edge.Image,state.adoption.edgeImage);
     assert.equal(edge.State.Health.Status,'healthy');
@@ -145,7 +145,12 @@ async function retainedTransportFence(state,nginxId,sessionFile) {
     before=physical();
   }
   assert.ok(before.quiet,'ERP_EDGE_TRANSPORT_STILL_OPEN');
+  // The replacement reader must be able to open the exact same journal.
+  // Never reach checkpoint with a fresh unclosed intent, even on quiet TCP.
+  const prior=readPinnedContent(path.join(state.root,'journals','transport-hold-deploy-20261228T164831Z-259d24e4a028c1e3-release.json'),
+    '852a733038102e737b5890f18d3f2df9337de3a550454e3fd0796cca14e3f063',{privatePlan:true,maximum:1107});
   const holds=await pending();
+  assert.deepEqual(holds,JSON.parse(prior).holds,'ERP_REFRESH_RETIREMENT_HOLDS_CHANGED');
   assert.deepEqual(physical(),before);
   assert.deepEqual(await pending(),holds);
   assert.deepEqual(physical(),before);

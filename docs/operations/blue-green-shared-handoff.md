@@ -30,9 +30,10 @@ matching the final controller, three held messages and no live edge. The personn
 owner reported ten minutes without errors or restarts. Four upgrades and 48 protected
 reads cannot establish authenticated catch-up in the same session.
 
-The staged reader and the installed direct reader must agree on all 6,867 bytes of
+For adoption, the installed observer pair must match the raw Git blobs at
+`735457ed`. The staged and installed readers must agree on all 8,450 bytes of
 the native SQL statement. Its SHA-256 is
-`b6f3c3df1a11773d167809fc59dd6a78904d7f62eba4f2862d9113f6f55ab078`.
+`24a94e6c869291d1e2c0ee82b2ea7722136c83dfebddb7acaa9789b971a098b8`.
 The original historical predicates stay inside that read-only statement.
 The edge rejects any cross-commit rollback row. Leave adjudication of such
 history with the original protected controller. Check both direct file hashes

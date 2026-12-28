@@ -21,8 +21,8 @@ from docker_engine_controller import require
 ROOT = Path('/opt/sabalanerp')
 STATE = ROOT / '.deploy-state'
 DIRECT_PAIR = {
-    'same-release-host.py': '767405f9f653b8e66d84800f97be81521a7cde89eb8146e8289306297ccc74b3',
-    'native_postgres.py': '68e7de55e867b68778bbfc6d9b6f5049fcd77a8fcae00633cf32be5d1563a01b',
+    'same-release-host.py': '288aefdbdb01db8914515b8e955513d26d2e1a46abf683762691d7f0956a982b',
+    'native_postgres.py': 'd43a68b1c11025bd934e88b3d6b5b70a7a80adc1af4629fa0d0819f1c01ab963',
 }
 
 
@@ -34,7 +34,7 @@ def paired_direct(recovery):
     require(all(installed[k] == v for k, v in DIRECT_PAIR.items()))
     require(recovery.file_digest(HERE / 'native_postgres.py') == DIRECT_PAIR['native_postgres.py'])
     require(hashlib.sha256(recovery.SQL.encode()).hexdigest() ==
-            'b6f3c3df1a11773d167809fc59dd6a78904d7f62eba4f2862d9113f6f55ab078')
+            '24a94e6c869291d1e2c0ee82b2ea7722136c83dfebddb7acaa9789b971a098b8')
     return True
 
 

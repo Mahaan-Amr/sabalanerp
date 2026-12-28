@@ -10,6 +10,7 @@ import https from 'https';
 import type { LookupFunction } from 'net';
 import { captureLocalDispatchSms } from './localDispatchSmsInbox';
 import { resolveHiringInvitationTemplate } from './hiringSmsTemplate';
+import { trackSmsSubmission } from './smsTracking';
 
 interface SendVerificationCodeResponse {
   status: number;
@@ -426,6 +427,15 @@ class SmsService {
     templateId: number,
     parameters: SmsTemplateParameter[]
   ): Promise<SmsSendResult> {
+    return trackSmsSubmission(templateId, formattedPhone, () =>
+      this.submitTemplate(formattedPhone, templateId, parameters));
+  }
+
+  private async submitTemplate(
+    formattedPhone: string,
+    templateId: number,
+    parameters: SmsTemplateParameter[]
+  ): Promise<SmsSendResult> {
     const invalid = parameters.find(parameter => parameter.value.length > SMS_PARAMETER_LIMIT);
     if (invalid) return parameterLimitFailure(invalid.name);
     try {
@@ -578,7 +588,9 @@ class SmsService {
   }): Promise<SmsSendResult> {
     if (!this.hasSalesInvoiceBuyerTemplate()) return { success: false, submissionSkipped: true, error: 'Buyer invoice SMS template is not configured.' };
     if (params.invoiceNumber.length > SMS_PARAMETER_LIMIT) {
-      return parameterLimitFailure('INVOICENO');
+      // The buyer parameter builder rejects this before reaching sendTemplate.
+      return trackSmsSubmission(this.salesInvoiceBuyerTemplateId, this.formatPhoneNumber(params.phoneNumber),
+        async () => parameterLimitFailure('INVOICENO'));
     }
     const parameters = buildSalesInvoiceBuyerTemplateParameters(params.invoiceNumber, params.token, params.code);
     if (captureLocalDispatchSms({ ...params, kind: 'BUYER', reference: params.invoiceNumber })) return { success: true };

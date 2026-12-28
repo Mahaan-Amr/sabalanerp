@@ -323,6 +323,7 @@ export const filterCurrentlyAuthorizedNotifications = async <
       .filter((assignedUserId): assignedUserId is string => Boolean(assignedUserId)),
   }] as const));
   return rows.filter((row) => {
+    if (row.type === 'SMS_FAILURE') return user.isActive === true && user.role === 'ADMIN' && row.userId === user.id;
     const event = row.event;
     if (event?.resourceType === 'CONTRACT_DISPATCH') return dispatchAccess.get(event.resourceId ?? '') === true
       && (row.type !== 'CONTRACT_MANAGER_DISPATCH_REQUESTED' || reviewManagerDispatch);

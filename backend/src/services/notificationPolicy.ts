@@ -33,6 +33,14 @@ export interface NotificationPolicyDraft {
 }
 
 const REGISTERED_NOTIFICATION_EVENTS = {
+  SMS_FAILURE: {
+    type: 'SMS_FAILURE', mandatory: true, priority: 'HIGH',
+    titleTemplate: 'اختلال در ارسال یا پیگیری پیامک',
+    messageTemplate: 'الگوی {{templateId}} — {{reason}}',
+    allowedVariables: ['templateId', 'reason'],
+    allowedChannels: ['IN_APP', 'REALTIME'],
+    allowedRecipientResolvers: ['ACTIVE_ADMINS'],
+  },
   PURCHASING_UPDATED: {
     type: 'PURCHASING_UPDATED', mandatory: false, titleTemplate: 'پیگیری خرید',
     messageTemplate: 'یکی از پرونده‌های خرید مرتبط با شما به‌روز شد؛ جزئیات را در فضای خرید بررسی کنید.',

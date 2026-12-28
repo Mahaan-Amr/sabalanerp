@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {readPinnedContent} from './prebuilt-release-plan.mjs';
+import {erpFrontendRotationPlan} from './erp-frontend-slots.mjs';
 
 const root='/opt/sabalanerp/.deploy-state/erp-blue-green';
 const readReceipt=id=>JSON.parse(readPinnedContent(root+'/refresh-'+id+'.json',undefined,
@@ -21,6 +22,27 @@ export function nativeEdgeRelease(adoption,deploymentId,mounted,read=readReceipt
   return {...binding,checkpoint:receipt.checkpoint,treeSha256:receipt.treeSha256};
 }
 
+// A freshly adopted, unpublished Green must not already be running. Never
+// interpret the disappearance of a retained carrier as a fresh adoption.
+export function firstPairedRefresh(adoption,head,decision) {
+  if (head.generation!==1) return false;
+  const {builds,apiBindings,current,legacy}=head.registry;
+  assert.equal(head.publicationSha256,adoption.publicationSha256);
+  assert.equal(builds.length,1);
+  assert.equal(apiBindings.length,1);
+  const [blue]=builds, [binding]=apiBindings;
+  assert.equal(blue.slotId,'frontend_blue');
+  assert.equal(blue.id,current.erp);
+  assert.equal(blue.id,legacy.erp);
+  assert.equal(blue.image,adoption.blueImage);
+  assert.equal(binding.buildId,blue.id);
+  assert.equal(binding.slotId,'backend_single');
+  assert.equal(binding.image,adoption.backendImage);
+  assert.equal(decision.servingCommit,adoption.commit);
+  assert.ok(decision.api && decision.slotService==='frontend-green');
+  return true;
+}
+
 export async function verifyRefreshQualification(plan,adoption) {
   const {verifyErpNativeQualification}=await import('./erp-edge-native-qualification.mjs');
   const decision=verifyErpNativeQualification({file:root+'/qualifications/'+plan.operations+'.json',
@@ -30,7 +52,11 @@ export async function verifyRefreshQualification(plan,adoption) {
   assert.equal(decision.backendCommit,adoption.commit);
   for (const key of ['backendImage','edgeImage']) assert.equal(decision[key],adoption[key]);
   const {BrowserRoutingStore}=await import('./browser-routing-store.mjs');
-  const head=await new BrowserRoutingStore({directory:root+'/publications'}).readPublication();
+  const store=new BrowserRoutingStore({directory:root+'/publications'});
+  await store.readErpFrontendHistory();
+  const head=await store.readPublication();
   assert.equal(head.publicationSha256,plan.head);
   assert.equal(head.registry.builds.find(b=>b.id===head.registry.current.erp).image,decision.blueImage);
+  assert.deepEqual(erpFrontendRotationPlan(head),{service:decision.slotService,retire:null});
+  return firstPairedRefresh(adoption,head,decision);
 }

@@ -35,6 +35,7 @@ export function createCommonReleaseEdge({loadSnapshot,uiEndpoints,backendEndpoin
   // and the fence consult the SAME closure, so an unselected old request cannot
   // disappear between the journal census and the final quiescence check.
   const admission=Object.freeze({
+    assertFenced(buildId){if(!blockedBuilds.has(buildId))throw fail('COMMON_EDGE_BUILD_FENCE_UNPROVEN');},
     begin(){const ticket={buildId:null,finished:false,holds:0};tickets.add(ticket);return ticket;},
     beginClose(buildId){if(!blockedBuilds.has(buildId))throw fail('COMMON_EDGE_BUILD_FENCE_UNPROVEN');const ticket={buildId,finished:false,holds:0};tickets.add(ticket);return ticket;},
     select(ticket,buildId){if(blockedBuilds.has(buildId))throw fail('COMMON_EDGE_BUILD_FENCED');ticket.buildId=buildId;},
@@ -52,22 +53,28 @@ export function createCommonReleaseEdge({loadSnapshot,uiEndpoints,backendEndpoin
     const snapshot=await loadPairedSnapshot();
     if(snapshot.publicationSha256!==publicationSha256)throw fail('COMMON_EDGE_PUBLICATION_CHANGED');
     const registry=compileBrowserRoutingRegistry(snapshot.browser),now=Date.now();
-    return buildIds.map(id=>{
+    const deadlines=buildIds.map(id=>{
       const build=registry.builds[id];
       if(!build || build.retiredAt===null || build.supportUntil===null || now<build.supportUntil
         || Object.values(registry.current).includes(id))throw fail('COMMON_EDGE_BUILD_NOT_EXPIRED');
       return Object.freeze({buildId:id,retiredAt:build.retiredAt,supportUntil:build.supportUntil,
         slotId:build.slotId,image:build.image,manifestSha256:build.manifestSha256});
     });
+    const bindings=new Map(registry.apiBindings.map(binding=>[binding.buildId,binding]));
+    return {deadlines,owners:new Map(buildIds.map(id=>[id,bindings.get(id)]))};
   };
   const count=state=>({
     active:[...tickets].filter(ticket=>state.ids.has(ticket.buildId)).length,
     unselected:[...state.preselection].filter(ticket=>tickets.has(ticket)&&ticket.buildId===null).length,
     unknown:[...unknown].filter(ticket=>state.ids.has(ticket.buildId)).length,
   });
+  const checkFence=async state=>{
+    const {deadlines,owners}=await expiry(state.facts.buildIds,state.facts.publicationSha256);
+    if(JSON.stringify(deadlines)!==JSON.stringify(state.facts.deadlines)
+      || JSON.stringify([...owners])!==JSON.stringify([...state.owners]))throw fail('COMMON_EDGE_BUILD_IDENTITY_CHANGED');
+  };
   const census=async state=>{
-    const deadlines=await expiry(state.facts.buildIds,state.facts.publicationSha256);
-    if(JSON.stringify(deadlines)!==JSON.stringify(state.facts.deadlines))throw fail('COMMON_EDGE_BUILD_IDENTITY_CHANGED');
+    await checkFence(state);
     const pending=await Promise.all(['ui','api','socket'].map(async key=>(await journals[key].pending()).filter(intent=>state.ids.has(intent.buildId)).length));
     // Journal I/O may yield. Never issue the receipt after a backward clock
     // adjustment has put the promise back inside its support window.
@@ -98,13 +105,15 @@ export function createCommonReleaseEdge({loadSnapshot,uiEndpoints,backendEndpoin
       if(!Array.isArray(buildIds)||!buildIds.length||buildIds.length>256||new Set(buildIds).size!==buildIds.length
         ||buildIds.some(id=>typeof id!=='string'||!/^[a-z][a-z0-9_-]{7,95}$/.test(id))
         ||!/^[a-f0-9]{64}$/.test(publicationSha256))throw fail('COMMON_EDGE_BUILD_FENCE_INVALID');
-      const ids=Object.freeze([...buildIds].sort()),deadlines=Object.freeze(await expiry(ids,publicationSha256));
+      const ids=Object.freeze([...buildIds].sort());
+      const {deadlines,owners}=await expiry(ids,publicationSha256);
+      Object.freeze(deadlines);
       const facts=Object.freeze({edgeInstanceId,fenceId:randomBytes(32).toString('hex'),buildIds:ids,publicationSha256,deadlines});
       const token=Object.freeze({});
       // No await between blocking every selected build and capturing the older
       // unselected tickets. Later unrelated traffic cannot starve this fence.
       for(const id of ids)blockedBuilds.add(id);
-      fences.set(token,{facts,ids:new Set(ids),preselection:new Set([...tickets].filter(ticket=>ticket.buildId===null)),edgeInstanceId});
+      fences.set(token,{facts,owners,ids:new Set(ids),preselection:new Set([...tickets].filter(ticket=>ticket.buildId===null)),edgeInstanceId});
       return token;
     },
     async readBuildQuiescence(token){
@@ -113,11 +122,15 @@ export function createCommonReleaseEdge({loadSnapshot,uiEndpoints,backendEndpoin
       quiescences.set(completion,{facts:Object.freeze({...state.facts,counts}),check:()=>census(state)});
       return completion;
     },
+    async closeFencedWebSockets(token){
+      const state=fences.get(token);if(!state||state.edgeInstanceId!==edgeInstanceId)throw fail('COMMON_EDGE_BUILD_FENCE_UNPROVEN');
+      await checkFence(state);
+      return Object.freeze({...state.facts,...await socket.closeFencedWebSockets(state.owners)});
+    },
     async closeFencedPollingSessions(token){
       const state=fences.get(token);if(!state||state.edgeInstanceId!==edgeInstanceId)throw fail('COMMON_EDGE_BUILD_FENCE_UNPROVEN');
-      const deadlines=await expiry(state.facts.buildIds,state.facts.publicationSha256);
-      if(JSON.stringify(deadlines)!==JSON.stringify(state.facts.deadlines))throw fail('COMMON_EDGE_BUILD_IDENTITY_CHANGED');
-      return Object.freeze({...state.facts,...await socket.closeFencedPollingSessions(state.facts.buildIds)});
+      await checkFence(state);
+      return Object.freeze({...state.facts,...await socket.closeFencedPollingSessions(state.owners)});
     },
     status(){return {ui:ui.status(),api:api.status(),socket:socket.status()};},
     async assertDrained(){await Promise.all([ui.assertDrained(),api.assertDrained(),socket.assertDrained()]);},

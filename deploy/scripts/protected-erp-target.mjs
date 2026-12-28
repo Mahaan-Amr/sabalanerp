@@ -66,8 +66,10 @@ export function verifyProtectedErpTarget(repository, envFile, environment = proc
 // after the image selector and protected controller have bound local images.
 export function protectedQaSelectorEnvironment(environment) {
   const selected = { ...environment };
+  // The selector renders the pinned baseline. The parent keeps the new
+  // Maintenance release ID for the session, checkpoint and replacement fleet.
   for (const name of [
-    'APP_COMMIT', 'DEPLOYMENT_TARGET_COMMIT', 'DEPLOYMENT_TARGET_BACKEND_IMAGE', 'DEPLOYMENT_BACKEND_IMAGE',
+    'APP_COMMIT', 'DEPLOYMENT_RELEASE_ID', 'DEPLOYMENT_TARGET_COMMIT', 'DEPLOYMENT_TARGET_BACKEND_IMAGE', 'DEPLOYMENT_BACKEND_IMAGE',
     'DEPLOYMENT_FRONTEND_IMAGE', 'DEPLOYMENT_INQUIRY_IMAGE', 'DEPLOYMENT_NGINX_IMAGE', 'DEPLOYMENT_POSTGRES_IMAGE',
     'DEPLOYMENT_CLAMAV_IMAGE', 'DEPLOYMENT_BROWSER_BUILD_ID', 'PERFORMANCE_SOURCE_COMMIT', 'PERFORMANCE_SOURCE_HASH',
     'PERFORMANCE_RELEASE_COMMIT', 'PERFORMANCE_RELEASE_SOURCE_HASH', 'PERFORMANCE_RELEASE_BACKEND_IMAGE',

@@ -60,6 +60,17 @@ export function assertPrivatePreviewIngress(docker,nginxId,mode) {
 }
 
 export function validatePreviewCarrier(row, intent, docker, readProcess) {
+  return verifyPreview(row,intent,docker,readProcess,'unless-stopped');
+}
+
+// A short-lived, never-routable observation must stay down after a host restart.
+export function validateEphemeralPreview(row,intent,docker,readProcess) {
+  assert.match(intent.nonce,digest);
+  assert.equal(row.Config.Labels['io.sabalan.private-observation'],intent.nonce);
+  return verifyPreview(row,intent,docker,readProcess,'no');
+}
+
+function verifyPreview(row,intent,docker,readProcess,restart) {
   const {service,image,commit,sourceHash,buildId,networkId} = intent.spec;
   const labels = row.Config.Labels;
   const host = row.HostConfig, state = row.State;
@@ -74,7 +85,7 @@ export function validatePreviewCarrier(row, intent, docker, readProcess) {
     && host.Memory === previewMemoryLimit && host.NetworkMode === networkName
     && !Object.keys(host.PortBindings ?? {}).length && !Object.values(row.NetworkSettings.Ports ?? {}).some(Boolean)
     && !host.Binds?.length && !host.Mounts?.length && !host.CapAdd?.length
-    && host.RestartPolicy?.Name === 'unless-stopped' && host.RestartPolicy.MaximumRetryCount === 0
+    && host.RestartPolicy?.Name === restart && host.RestartPolicy.MaximumRetryCount === 0
     && Object.keys(host.Tmpfs ?? {}).length === previewTmpfs.length
     && previewTmpfs.every(destination => host.Tmpfs[destination] === 'rw,noexec,nosuid,nodev,size=64m')
     && host.CapDrop?.length === 1 && host.CapDrop[0] === 'ALL'
@@ -182,6 +193,18 @@ async function assertUnpublished({repository,sessionFile},spec,{creating=false}=
   if (creating) return;
   const {readArchivedErpEpochs} = await import('./erp-edge-epochs.mjs');
   assertUnreferencedBuild(spec,await readArchivedErpEpochs(repository,[path.dirname(sessionFile)]));
+}
+
+// Before touching a direct host, establish that this unpublished image
+// is not held by an archive, operation, routing history or recovery point.
+// Removal rechecks the same constraints against the actual container.
+export async function assertPrivateReturnable(context,spec) {
+  context.assertIdle();
+  assert.ok(spec.service==='frontend-green' && spec.predecessor===null);
+  await assertUnpublished(context,spec);
+  assertUnheldMarker(context.repository,spec);
+  await assertUnheldStorage(context,spec);
+  context.assertIdle();
 }
 
 export function assertUnreferencedBuild(spec, epochs) {

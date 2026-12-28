@@ -114,9 +114,9 @@ async function main(){
   assert.equal(process.env.DEPLOYMENT_QA_REHEARSAL_PLAN_SHA256,qaPin);assert.ok(process.env.DEPLOYMENT_QA_REHEARSAL_PLAN_FILE);
   // Re-run the real selector, including mount/network/Engine identity and both renders.
   const selectorEnvironment={...process.env};
-  // Re-render the original plan-pinned QA environment. These are only the
-  // content exports this module supplies; all isolation/custody overrides
-  // continue through the existing selector's inherited-environment guard.
+  // The host has allocated a new operation ID by the second verification.
+  // Re-render the original plan without modifying that host session.
+  delete selectorEnvironment.DEPLOYMENT_RELEASE_ID;
   for(const name of ['DEPLOYMENT_TARGET_COMMIT','DEPLOYMENT_TARGET_BACKEND_IMAGE','DEPLOYMENT_BACKEND_IMAGE','DEPLOYMENT_FRONTEND_IMAGE','DEPLOYMENT_INQUIRY_IMAGE','DEPLOYMENT_BROWSER_BUILD_ID','PERFORMANCE_RELEASE_COMMIT','PERFORMANCE_RELEASE_SOURCE_HASH','PERFORMANCE_RELEASE_BACKEND_IMAGE','PERFORMANCE_RELEASE_FRONTEND_IMAGE','PERFORMANCE_RELEASE_INQUIRY_IMAGE','DEPLOYMENT_APPLICATION_TOPOLOGY'])delete selectorEnvironment[name];
   const selector=spawnSync(process.execPath,[path.join(operationsRoot,'deploy/scripts/qa-rehearsal-target.mjs'),process.env.DEPLOYMENT_QA_REHEARSAL_PLAN_FILE,qaPin,repository,process.env.DEPLOYMENT_PREBUILT_ENV_FILE],{cwd:repository,env:selectorEnvironment,encoding:'utf8',stdio:['ignore','pipe','pipe']});
   assert.ifError(selector.error);assert.equal(selector.status,0,'MAINTENANCE_QA_SELECTOR_REFUSED');assert.equal(selector.signal,null);assert.equal(selector.stdout.trim(),composeFile);

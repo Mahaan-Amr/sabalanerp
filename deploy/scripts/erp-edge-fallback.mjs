@@ -7,7 +7,7 @@ import {BrowserOperationJournal} from './browser-operation-journal.mjs';
 import {BrowserRoutingStore} from './browser-routing-store.mjs';
 import {readPinnedContent} from './prebuilt-release-plan.mjs';
 import {assertProtectedLock} from './erp-protected-routing-owner.mjs';
-import {erpFrontendService,erpFrontendServices} from './erp-frontend-slots.mjs';
+import {assertErpLoginBuild,erpFrontendService,erpFrontendServices} from './erp-frontend-slots.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -132,7 +132,7 @@ async function main() {
       const probe = (resource, bound) => docker(['wget','-q','-O','-','--header','Host: '+domain,'--header','X-Forwarded-Proto: https',
         '--header','X-Forwarded-For: 127.0.0.1',...(bound ? ['--header','x-deployment-id: '+buildId] : []),
         'http://erp-routing-ingress:3199'+resource]);
-      assert.ok(probe('/login',false).includes('dpl='+buildId),'ERP_EDGE_RETAINED_PUBLICATION_REQUIRED');
+      assertErpLoginBuild(probe('/login',false),buildId,'ERP_EDGE_RETAINED_PUBLICATION_REQUIRED');
       assert.deepEqual(JSON.parse(probe('/api/ready',true)),{ready:true,runtimeRole:'standalone'},'ERP_EDGE_RETAINED_BACKEND_NOT_READY');
       return;
     }

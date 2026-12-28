@@ -111,3 +111,13 @@ test('return probes skip only the known failed producer and require the healthy 
   assert.deepEqual(erpReturnProbes(head).registry.builds,registry.builds);
   for(const id of ['older','blue']) assert.throws(()=>erpReturnProbes(head,id));
 });
+
+test('rollback readback rejects ambiguous or truncated deployment markers', async () => {
+  const {verifyErpBrowserReadback} = await import('../../deploy/scripts/erp-frontend-slots.mjs');
+  const head = {registry:{current:{erp:'erp_blue_v1'},builds:[]}};
+  for (const page of ['?dpl=erp_blue_v1.extra','?dpl=erp_blue_v1&amp;dpl=erp_green_v1',
+    '?dpl=erp_blue_v1&dpl=', '?dpl=erp_blue_v1%20']) {
+    assert.throws(() => verifyErpBrowserReadback(head, () => page), /PUBLIC_BROWSER_NOT_OBSERVED/);
+  }
+  verifyErpBrowserReadback(head, () => '<script src="/_next/static/main.js?v=1&amp;dpl=erp_blue_v1"></script>');
+});

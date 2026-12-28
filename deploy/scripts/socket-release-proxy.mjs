@@ -33,6 +33,7 @@ function respond(response,status,code) {
  * opaque and is never buffered, acknowledged, interpreted or replayed. */
 function webSocketClosure(masked) {
   let header=[],required=2,remaining=0n,isClose=false,closed=false,invalid=false;
+  let fragmented=false,canRestart=true;
   const finish=()=>{if(isClose)closed=true;header=[];required=2;isClose=false;};
   return {
     feed(chunk) {
@@ -54,12 +55,20 @@ function webSocketClosure(masked) {
         let size=BigInt(short);
         if(short===126)size=BigInt(header[2]*256+header[3]);
         if(short===127){size=0n;for(let i=2;i<10;i++)size=size*256n+BigInt(header[i]);if(header[2]&128)invalid=true;}
+        // Never initiate a close inside a fragmented message, on an extension
+        // frame or after a noncanonical length or continuation sequence.
+        if((header[0]&0x70) || (short===126 && size<126n) || (short===127 && size<65536n))canRestart=false;
+        if(opcode<8){
+          if((opcode===0)!==fragmented)canRestart=false;
+          fragmented=!(header[0]&128);
+        }
         if(opcode>=8 && (!(header[0]&128) || (header[0]&0x70)!==0 || size>125n))invalid=true;
         isClose=opcode===8;if(isClose && size===1n)invalid=true;
         remaining=size;if(remaining===0n)finish();
       }
     },
     complete(){return closed && !invalid && header.length===0 && remaining===0n;},
+    restartable(){return canRestart && !fragmented && !closed && !invalid && header.length===0 && remaining===0n;},
   };
 }
 
@@ -289,6 +298,7 @@ export function createSocketReleaseProxy({loadSnapshot,slotEndpoints=[],endpoint
               const session={sid:sessionId,intentId:id,baseOperation:operation,reservation:operation.reservation,progress:new Map(),waitingProgress:new Set(),
                 pollingOwner:Object.freeze({endpoint:Object.freeze({...selected.endpoint}),headers:Object.freeze({...forward}),hash:selected.hash,generation:selected.registry.generation}),
                 state:'ACTIVE',buildId:selected.selection.buildId,slotId:selected.selection.slotId,
+                browserManifestSha256:selected.selection.browserManifestSha256,
                 image:selected.selection.image,manifestSha256:selected.selection.manifestSha256,
                 clientSeen:new WeakSet(),upstreamSeen:new WeakSet(),clientLive:new Set(),upstreamLive:new Set(),clientClosed:0,upstreamClosed:0};
               operation.session=session;attachOperation(session,operation);sessions.set(sessionId,session);
@@ -328,6 +338,7 @@ export function createSocketReleaseProxy({loadSnapshot,slotEndpoints=[],endpoint
     client.on('error',()=>{});
     const task=(async()=>{
       const selected=await select(request,true,operation);
+      operation.binding=selected.selection;
       const key=request.headers['sec-websocket-key'];
       if(request.headers.upgrade?.toLowerCase()!=='websocket' || request.headers['sec-websocket-version']!=='13'
         || typeof key!=='string' || !/^[A-Za-z0-9+/]{22}==$/.test(key)
@@ -387,6 +398,24 @@ export function createSocketReleaseProxy({loadSnapshot,slotEndpoints=[],endpoint
           if(upstreamHead.length){upstreamProtocol.feed(upstreamHead);client.write(upstreamHead);}
           if(head.length){clientProtocol.feed(head);upstream.write(head);}
           client.pipe(upstream);upstream.pipe(client);
+          // A polling upgrade may still be a probe. A 101 alone cannot
+          // authorize us to end its separate Engine.IO session.
+          if(!selected.identity.sid && !incoming.headers['sec-websocket-extensions']){
+            operation.requestRestart=()=>{
+              if(failed || clientEnded || upstreamEnded || client.destroyed || upstream.destroyed
+                || !client.writable || !upstream.writable || client.writableLength || upstream.writableLength
+                || !clientProtocol.restartable() || !upstreamProtocol.restartable())return false;
+              operation.requestRestart=null;
+              // Only initiate toward the browser. Its real masked reply goes
+              // to the original owner. Consume the owner's reply locally so
+              // no data or second Close follows our 1012 on the wire.
+              upstream.unpipe(client);
+              upstream.once('end',()=>client.end());
+              client.write(Buffer.from([0x88,0x02,0x03,0xf4]));
+              upstream.resume();
+              return true;
+            };
+          }
         });
         forwarded=true;outgoing.end();
       });
@@ -404,18 +433,53 @@ export function createSocketReleaseProxy({loadSnapshot,slotEndpoints=[],endpoint
     }).finally(()=>{active.delete(operation);admission?.finish(operation.ticket);});
   });
   server.requestTimeout=timeoutMs;server.headersTimeout=Math.min(30000,timeoutMs);
+  function verifyOwner(bindings,selection){
+    if(!admission?.assertFenced)throw fail('SOCKET_ORIGINAL_EDGE_FENCE_REQUIRED');
+    admission.assertFenced(selection.buildId);
+    const owner=bindings.get(selection.buildId);
+    if(!owner || ['slotId','image','manifestSha256','browserManifestSha256'].some(key=>owner[key]!==selection[key]))
+      throw fail('SOCKET_SESSION_OWNER_UNPROVEN');
+  }
   return Object.freeze({server,beginDrain(){accepting=false;},
-    async closeFencedPollingSessions(buildIds){
+    async closeFencedWebSockets(bindings){
+      if(!admission?.assertFenced)throw fail('SOCKET_ORIGINAL_EDGE_FENCE_REQUIRED');
+      const targets=[];
+      for(const operation of active){
+        if(operation.kind!=='websocket' || !operation.binding || !bindings.has(operation.binding.buildId))continue;
+        verifyOwner(bindings,operation.binding);
+        targets.push(operation);
+      }
+      const requested=targets.filter(operation=>operation.requestRestart?.());
+      // The timeout is only a limit on waiting. The original tickets and
+      // journal census still block publication on any incomplete handshake.
+      if(requested.length){
+        let timer;
+        try{
+          await Promise.race([Promise.allSettled(requested.map(operation=>operation.finished)),
+            new Promise(resolve=>{timer=setTimeout(resolve,10000);})]);
+        }finally{clearTimeout(timer);}
+      }
+      return {requested:requested.length};
+    },
+    async closeFencedPollingSessions(bindings){
       if(!admission?.beginClose)throw fail('SOCKET_ORIGINAL_EDGE_FENCE_REQUIRED');
-      const ids=new Set(buildIds),failureCodes=[];let closed=0,pending=0,skippedWebSocket=0;
+      const failureCodes=[];let closed=0,pending=0,skippedWebSocket=0;
+      const deadline=performance.now()+10000;
       for(const session of [...sessions.values()]){
-        if(!ids.has(session.buildId))continue;
+        if(!bindings.has(session.buildId))continue;
+        verifyOwner(bindings,session);
         if(session.upgraded||session.progress.has('upgrade')){skippedWebSocket++;continue;}
         if(session.state!=='ACTIVE'){pending++;continue;}
+        const remaining=deadline-performance.now();
+        if(remaining<=0){pending++;continue;}
         // Store the original promise before yielding: retries observe this same
         // attempt, including UNKNOWN, and cannot emit a second control packet.
         session.edgeCloseTask??=closeOriginalPollingSession(session);
-        if(await session.edgeCloseTask)closed++;else{pending++;failureCodes.push(session.edgeCloseError);}
+        let timer;
+        try{
+          if(await Promise.race([session.edgeCloseTask,new Promise(resolve=>{timer=setTimeout(()=>resolve(false),remaining);})]))closed++;
+          else{pending++;failureCodes.push(session.edgeCloseError??'SOCKET_OWNED_CLOSE_PENDING');}
+        }finally{clearTimeout(timer);}
       }
       return {closed,pending,skippedWebSocket,failureCodes:Object.freeze(failureCodes)};
     },

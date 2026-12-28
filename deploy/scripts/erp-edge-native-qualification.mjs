@@ -5,7 +5,7 @@ import {execFileSync} from 'node:child_process';
 import {createHash,randomUUID} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import {readPinnedContent} from './prebuilt-release-plan.mjs';
-import {erpFrontendService} from './erp-frontend-slots.mjs';
+import {assertErpLoginBuild,erpFrontendService} from './erp-frontend-slots.mjs';
 import * as routing from './browser-release-routing.mjs';
 import {browserRoutingIdentity} from './browser-release-routing.mjs';
 import {manifestFrom} from './qualified-erp-artifacts.mjs';
@@ -20,6 +20,11 @@ const build = /^erp_[a-z0-9_-]{8,90}$/;
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const maxEvidence = 32 * 1024 ** 2;
 const authorities = new WeakMap();
+const firstCandidates = new Map([
+  ['f0957f6366df809c5e1ef52571d3385f98a383c9','e18dd4579e0454de7827dcf6c210cc04d2129a76'],
+  ['c7cc8358d2a742f1d1623508d14060eabdbc0585','0607764cfee13baed3ee7638acd966e5e711daaf'],
+]);
+export const isFirstErpBaseline = commit => firstCandidates.has(commit);
 const lost = Symbol('ERP_EDGE_QA_PUBLICATION_ACK_LOST');
 const evidenceFormat = 'sabalan-erp-native-rehearsal-evidence/v2';
 const qualificationFormat = 'sabalan-erp-native-edge-qualification/v2';
@@ -41,8 +46,9 @@ function observation(row,method,resource,buildId,domain) {
     status:row.status,remoteIp:row.remoteIp,tlsVerifyResult:row.tlsVerifyResult,deploymentHeader:row.deploymentHeader},
   {method,resource,buildId,domain,status:qaResponseStatus(method,resource),remoteIp:'127.0.0.1',tlsVerifyResult:0,
     deploymentHeader:resource === '/login' ? null : buildId},'ERP_EDGE_QA_TLS_INVOCATION_CHANGED');
-  if (resource === '/login') assert.ok(row.body.includes('dpl='+buildId),'ERP_EDGE_QA_TLS_BROWSER_CHANGED');
-  else assert.equal(row.body.success,true,'ERP_EDGE_QA_HTTP_RESULT_FAILED');
+  if (resource === '/login') {
+    assertErpLoginBuild(row.body,buildId,'ERP_EDGE_QA_TLS_BROWSER_CHANGED');
+  } else assert.equal(row.body.success,true,'ERP_EDGE_QA_HTTP_RESULT_FAILED');
 }
 
 function assertNativeIdentity(row,imageId,source) {
@@ -56,12 +62,21 @@ function promotionMarker(run) {
   return 'erp-edge-qa:'+run.runId+':'+run.publications.promoted.sha256;
 }
 
+function assertRealtimeEvidence({green,blue},greenBuild,blueBuild) {
+  for (const [result,buildId] of [[green,greenBuild],[blue,blueBuild]]) {
+    assert.deepEqual(result.realtime,{buildId,upgrade:101,engineOpen:true,namespace:true,authorizedRead:200},
+      'ERP_EDGE_QA_REALTIME_UNPROVEN');
+  }
+}
+
 function assertBusinessEvidence(run,greenBuild,blueBuild,qa) {
   const {green,blue} = run.business;
+  assertRealtimeEvidence(run.business,greenBuild,blueBuild);
   const marker = promotionMarker(run);
   for (const row of [green.write.body.data,green.readback.body.data,blue.readback.body.data,
     green.before,green.after,blue.after]) {
     assert.equal(row.notes,marker,'ERP_EDGE_QA_WRITE_NOT_BOUND_TO_PROMOTION');
+    assert.equal(row.customerId,erpQaCustomer,'ERP_EDGE_QA_CONTRACT_CUSTOMER_CHANGED');
   }
   const domain = qa.plan.domain;
   observation(green.login,'POST','/api/auth/login',greenBuild,domain);
@@ -91,7 +106,6 @@ function assertBusinessEvidence(run,greenBuild,blueBuild,qa) {
     assert.equal(row.id,id);
     assert.equal(row.number,contractNumber);
     assert.equal(Number(row.amount),23071875);
-    assert.equal(row.customerId,erpQaCustomer);
     assert.equal(row.systemIdentifier,qa.database.systemIdentifier);
     assert.equal(row.database,erpQaDatabase);
   }
@@ -128,6 +142,8 @@ function assertBusinessEvidence(run,greenBuild,blueBuild,qa) {
     'ERP_EDGE_QA_ROLLBACK_STALE_ATTEMPT');
   assert.equal(green.provider.length,1);
   assert.deepEqual(blue.provider,green.provider,'ERP_EDGE_QA_ROLLBACK_PROVIDER_CHANGED');
+  assert.deepEqual(blue.providerEnd,{status:'closed',receiptCount:1,stdoutDrained:true,exitCode:0},
+    'ERP_EDGE_QA_PROVIDER_END_UNPROVEN');
   const [provider] = green.provider;
   assert.equal(provider.sequence,1);
   assert.equal(provider.mobile,attempt.phone,'ERP_EDGE_QA_PROVIDER_MOBILE_CHANGED');
@@ -136,7 +152,9 @@ function assertBusinessEvidence(run,greenBuild,blueBuild,qa) {
   assert.equal(provider.templateId,774074);
   assert.equal(provider.remoteIp,'127.0.0.1');
   assert.equal(provider.path,'/send/verify');
-  assert.ok(Date.parse(provider.workedAt)>0 && Date.parse(provider.workedAt)<=Date.parse(blue.observedAt));
+  const workedAt = Date.parse(provider.workedAt);
+  assert.ok(workedAt>=Date.parse(run.runtime.before.backend.startedAt) && workedAt<=Date.parse(blue.observedAt),
+    'ERP_EDGE_QA_PROVIDER_TIME_CHANGED');
   assert.ok(Date.parse(blue.completedAt)-Date.parse(blue.observedAt)>=erpQaWorkerPollMs,
     'ERP_EDGE_QA_POST_ROLLBACK_WORKER_CYCLE_UNPROVEN');
 }
@@ -164,6 +182,9 @@ export function verifyErpNativeRehearsalEvidence(decision,raw,artifactRaw) {
     assert.match(api.backendTree,commit);
     assert.match(api.operationsTree,commit);
     assert.match(run.api.workerSha256,digest);
+    for (const phase of ['before','promoted','rolledBack','completed']) {
+      assert.equal(run.runtime[phase].backend.workerSha256,run.api.workerSha256,'ERP_EDGE_QA_WORKER_CHANGED');
+    }
     const backend = artifact.images.backend.archiveGraph;
     assert.ok([backend.index,backend.config].includes(api.image) && api.image!==decision.backendImage,
       'ERP_EDGE_QA_API_IMAGE_CHANGED');
@@ -207,6 +228,9 @@ export function verifyErpNativeRehearsalEvidence(decision,raw,artifactRaw) {
   assert.equal(before.sha256,preview.publicationSha256,'ERP_EDGE_QA_PREVIEW_PUBLICATION_CHANGED');
   assert.deepEqual(reconciled,promoted,'ERP_EDGE_QA_LOST_ACK_REPLAY_CHANGED');
   const [baseline,green,blue] = [before,promoted,rolledBack].map(publication);
+  if (decision.api && firstCandidates.get(decision.servingCommit)===decision.candidateCommit) {
+    assert.ok(qa.priorUi,'ERP_EDGE_QA_UI_LINK_REQUIRED');
+  }
   assert.equal(green.generation,baseline.generation+1);
   assert.equal(blue.generation,green.generation+1);
   assert.equal(green.previousPublicationSha256,before.sha256);
@@ -275,6 +299,7 @@ export function verifyErpNativeRehearsalEvidence(decision,raw,artifactRaw) {
     {operation:'rollback',predecessor:reconciled.sha256,result:'acknowledgement-lost'},
     {operation:'observe-rollback',predecessor:reconciled.sha256,result:rolledBack.sha256},
   ],'ERP_EDGE_QA_PROTECTED_INVOCATIONS_UNPROVEN');
+  assert.equal(run.publications.completedSha256,rolledBack.sha256,'ERP_EDGE_QA_ROLLBACK_HEAD_CHANGED');
   assertNativeIdentity(run.runtime.before.backend,decision.backendImage,decision.backendCommit);
   assertNativeIdentity(run.runtime.before.postgres,decision.postgresImage,null);
   assertNativeIdentity(run.runtime.before.edge,decision.edgeImage,decision.backendCommit);
@@ -292,7 +317,11 @@ export function verifyErpNativeRehearsalEvidence(decision,raw,artifactRaw) {
   observation(run.tls.promoted,'GET','/login',greenBuild,qa.plan.domain);
   observation(run.tls.rolledBack,'GET','/login',blueBuild,qa.plan.domain);
   assertBusinessEvidence(run,greenBuild,blueBuild,qa);
-  if (decision.operation==='bootstrap') {
+  if (decision.operation==='bootstrap' || qa.priorUi) {
+    if (qa.priorUi) {
+      assert.ok(decision.operation==='promote' && decision.api,'ERP_EDGE_QA_API_PROOF_REQUIRED');
+      for (const field of ['bootstrapSha256','promoteSha256','evidenceSha256']) assert.match(qa.priorUi[field],digest);
+    } else assert.ok(!decision.api && !preview.api,'ERP_EDGE_QA_BOOTSTRAP_UI_ONLY');
     assert.equal(baseline.generation,1,'ERP_EDGE_QA_BOOTSTRAP_NOT_OBSERVED');
     assert.equal(baseline.previousPublicationSha256,null);
     assert.equal(decision.servingCommit,decision.backendCommit);
@@ -374,9 +403,44 @@ export function loseErpQaAcknowledgement(authority,operation) {
   throw lost;
 }
 
-async function qualify(args) {
+function independentUiProof(ui,qa,selected) {
+  const [file,sha256,promoteSha] = ui;
+  assert.equal(path.basename(file),'bootstrap.json');
+  qaPrivateFile(file,sha256,64*1024);
+  const repository = selected.repository;
+  const bootstrap = verifyErpNativeQualification({file,sha256,repository,operation:'bootstrap'});
+  const promotion = path.join(path.dirname(file),selected.candidateCommit+'.json');
+  qaPrivateFile(promotion,promoteSha,64*1024);
+  assert.deepEqual(verifyErpNativeQualification({file:promotion,sha256:promoteSha,repository,operation:'promote'}),
+    {...bootstrap,operation:'promote'});
+  for (const field of ['servingCommit','backendCommit','candidateCommit','candidateTree','candidateSourceHash',
+    'backendImage','blueImage','greenImage','edgeImage','postgresImage','artifactManifestSha256']) {
+    assert.equal(bootstrap[field],selected[field],'ERP_EDGE_QA_PAIR_CHANGED:'+field);
+  }
+  const prior = JSON.parse(qaPrivateFile(file+'.run',bootstrap.evidenceSha256,maxEvidence));
+  assert.notEqual(prior.qa.planSha256,qa.target.qaPlanSha256);
+  assert.notEqual(prior.qa.database.systemIdentifier,qa.identity.systemIdentifier);
+  assert.notEqual(JSON.parse(prior.qa.rawPlan).engineId,qa.plan.engineId);
+  assert.notEqual(prior.bootstrap.deploymentId,qa.bootstrap.deploymentId);
+  assert.notEqual(prior.bootstrap.checkpointSha256,qa.bootstrap.checkpointSha256);
+  return {bootstrapSha256:sha256,promoteSha256:promoteSha,evidenceSha256:bootstrap.evidenceSha256};
+}
+
+function verifyPair(repository,file,sha256,...ui) {
+  assert.equal(ui.length,3);
+  qaPrivateFile(file,sha256,64*1024);
+  const selected = verifyErpNativeQualification({file,sha256,repository,operation:'promote'});
+  assert.ok(selected.api);
+  const run = JSON.parse(qaPrivateFile(file+'.run',selected.evidenceSha256,maxEvidence));
+  const observed = independentUiProof(ui,{
+    target:{qaPlanSha256:run.qa.planSha256},identity:run.qa.database,plan:JSON.parse(run.qa.rawPlan),bootstrap:run.bootstrap,
+  },selected);
+  assert.deepEqual(run.qa.priorUi,observed,'ERP_EDGE_QA_UI_LINK_CHANGED');
+}
+
+async function qualify(mode,args) {
   const [repository,envFile,artifactManifestFile,artifactManifestSha256,destination,output,fixtureFile,fixtureSha,passwordFile] = args;
-  assert.equal(args.length,9,'ERP_EDGE_QA_RECORDER_ARGUMENTS_REQUIRED');
+  assert.equal(args.length,mode==='record-api'?12:9,'ERP_EDGE_QA_RECORDER_ARGUMENTS_REQUIRED');
   assert.ok(path.isAbsolute(destination) && path.normalize(destination)===destination);
   assert.ok(path.isAbsolute(output) && output.startsWith('/srv/sabalanerp-qa/') && path.normalize(output)===output);
   assert.equal(fs.realpathSync(path.dirname(output)),path.dirname(output),'ERP_EDGE_QA_CUSTODY_REQUIRED');
@@ -386,13 +450,20 @@ async function qualify(args) {
   ]);
   assertProtectedLock(repository);
   const qa = observeQaErpRuntime(repository,envFile,{syntheticFixture:true});
+  const firstPair = isFirstErpBaseline(qa.plan.applicationCommit);
+  if (firstPair || mode!=='record') {
+    const scripts = qa.service('erp-release-edge').Mounts.filter(row=>row.Destination==='/opt/sabalan-edge');
+    assert.equal(scripts.length,1);
+    assert.ok(scripts[0].Type==='bind' && !scripts[0].RW && scripts[0].Source===here,
+      'ERP_EDGE_QA_MOUNTED_OPERATOR_REQUIRED');
+  }
   const artifactRaw = qaPrivateFile(artifactManifestFile,artifactManifestSha256,64 * 1024);
   const artifact = manifestFrom(artifactRaw,artifactManifestSha256);
   assert.match(fixtureSha,digest);
   const fixture = qaPrivateFile(fixtureFile,fixtureSha,128 * 1024).toString();
   const password = qaPrivateFile(passwordFile,undefined,4096).toString().trim();
   assert.ok(password.length>=16);
-  const witness = await makeQaBusinessWitness({repository,qa,fixture,password});
+  const witness = await makeQaBusinessWitness({repository,qa,fixture,password,passwordFile});
   const state = path.join(repository,'.deploy-state/erp-blue-green');
   const directory = path.join(state,'publications');
   const store = new BrowserRoutingStore({directory});
@@ -410,6 +481,22 @@ async function qualify(args) {
   const preview = JSON.parse(previewRaw);
   const before = await durableHead();
   const baseline = publication(before);
+  const bootstrap = path.join(state,'qa-bootstrap-observation.json');
+  let initialBootstrap;
+  if (mode!=='record' || (firstPair && (baseline.generation===1 ||
+    artifact.commit===firstCandidates.get(qa.plan.applicationCommit)))) {
+    assert.ok(mode==='record-ui' || mode==='record-api','ERP_EDGE_QA_EXPLICIT_WITNESS_REQUIRED');
+    assert.equal(Boolean(preview.api),mode==='record-api','ERP_EDGE_QA_WRONG_PREVIEW');
+    assert.equal(baseline.generation,1,'ERP_EDGE_QA_FRESH_GENERATION_REQUIRED');
+    assert.equal(baseline.previousPublicationSha256,null);
+    initialBootstrap = JSON.parse(readPinnedContent(bootstrap,undefined,{privatePlan:true,maximum:4096}));
+    assert.equal(initialBootstrap.format,'sabalan-erp-qa-bootstrap-observation/v1');
+    assert.equal(initialBootstrap.qaPlanSha256,qa.target.qaPlanSha256);
+    assert.equal(initialBootstrap.publicationSha256,before.sha256);
+    assert.equal(initialBootstrap.targetCommit,preview.servingCommit);
+    assert.match(initialBootstrap.deploymentId,/^deploy-[a-zA-Z0-9_-]+$/);
+    for (const key of ['checkpointSha256','intentSha256','maintenancePlanSha256']) assert.match(initialBootstrap[key],digest);
+  }
   assert.equal(before.sha256,preview.publicationSha256,'ERP_EDGE_QA_ADOPTED_BASELINE_REQUIRED');
   assert.equal(preview.candidateCommit,artifact.commit);
   const blueBuild = baseline.registry.builds.find(row=>row.id===baseline.registry.current.erp);
@@ -431,6 +518,7 @@ async function qualify(args) {
     selected.api=preview.api;
     originalServices.api=routing.erpApiService({slotId:routing.erpApiSlot(artifact.browserId),buildId:artifact.browserId});
   }
+  const priorUi = mode==='record-api' ? independentUiProof(args.slice(9),{...qa,bootstrap:initialBootstrap},selected) : undefined;
   for (const build of baseline.registry.builds) {
     const role = erpFrontendService(build.slotId,build.id);
     if (role!==blueService) originalServices[role]=role;
@@ -440,15 +528,18 @@ async function qualify(args) {
     const name = routing.erpApiService(binding);
     originalServices[name]=name;
   }
-  const runtime = () => Object.fromEntries(Object.entries(originalServices).map(([role,service])=>
-    [role,qaRuntimeIdentity(qa.service(service))]));
+  const workerClaim = preview.api ? (await import('./erp-api-carrier.mjs')).erpWorkerSha256 : null;
+  const runtime = () => Object.fromEntries(Object.entries(originalServices).map(([role,service])=>{
+    const row = qa.service(service);
+    const identity = qaRuntimeIdentity(row);
+    if (role==='backend' && workerClaim) identity.workerSha256=workerClaim(row);
+    return [role,identity];
+  }));
   const trace = {format:evidenceFormat,runId:randomUUID(),repository:destination,preview:previewRaw,
-    qa:{rawPlan:qa.rawPlan,planSha256:qa.target.qaPlanSha256,database:qa.identity},
+    qa:{rawPlan:qa.rawPlan,planSha256:qa.target.qaPlanSha256,database:qa.identity,priorUi},
     runtime:{before:runtime()},tls:{before:witness.browser(blueBuild.id)},publications:{before},invocations:[],business:{}};
   if (preview.api) {
-    const {erpWorkerSha256}=await import('./erp-api-carrier.mjs');
-    const workerSha256=erpWorkerSha256(qa.backend);
-    trace.api={...preview.api,workerSha256};
+    trace.api={...preview.api,workerSha256:workerClaim(qa.backend)};
   }
   const invoke = async (operation,predecessor) => {
     const authority = {};
@@ -482,8 +573,11 @@ async function qualify(args) {
     trace.runtime.rolledBack = runtime();
     trace.tls.rolledBack = witness.browser(blueBuild.id);
     trace.business.blue = await witness.readAfterRollback(blueBuild.id);
+    assertRealtimeEvidence(trace.business,artifact.browserId,blueBuild.id);
     trace.runtime.completed = runtime();
-    assert.deepEqual(await durableHead(),rolledBack,'ERP_EDGE_QA_ROLLBACK_HEAD_CHANGED');
+    const completed = await durableHead();
+    assert.deepEqual(completed,rolledBack,'ERP_EDGE_QA_ROLLBACK_HEAD_CHANGED');
+    trace.publications.completedSha256=completed.sha256;
   } finally {
     try {
       if (!rolledBack) {
@@ -492,13 +586,15 @@ async function qualify(args) {
       }
     } finally {await witness.closeProvider();}
   }
-  const bootstrap = path.join(state,'qa-bootstrap-observation.json');
   if (baseline.generation===1 && fs.lstatSync(bootstrap,{throwIfNoEntry:false})) {
     trace.bootstrap = JSON.parse(readPinnedContent(bootstrap,undefined,{privatePlan:true,maximum:4096}));
   }
+  if (initialBootstrap) assert.deepEqual(trace.bootstrap,initialBootstrap,'ERP_EDGE_QA_BOOTSTRAP_CHANGED');
   const raw = Buffer.from(JSON.stringify(trace)+'\n');
   assert.ok(raw.length<=maxEvidence,'ERP_EDGE_QA_EVIDENCE_OVERSIZE');
-  const decisions = (trace.bootstrap ? ['bootstrap','promote'] : ['promote']).map(operation => {
+  // An API preview may follow a fresh same-image adoption. Its evidence
+  // authorizes only the pair, never the independent bootstrap decision.
+  const decisions = (trace.bootstrap && !preview.api ? ['bootstrap','promote'] : ['promote']).map(operation => {
     const decision = {...selected,operation,evidenceSha256:sha(raw)};
     verifyErpNativeRehearsalEvidence(decision,raw,artifactRaw);
     return decision;
@@ -512,14 +608,20 @@ async function qualify(args) {
     persist(file,bytes);
     persist(file+'.sha256',sha(bytes)+'\n');
     verifyErpNativeQualification({file,sha256:sha(bytes),repository:destination,operation:decision.operation});
+    if (priorUi) verifyPair(destination,file,sha(bytes),...args.slice(9));
     console.log(JSON.stringify({operation:decision.operation,file,sha256:sha(bytes)}));
   }
 }
 
 if (path.resolve(process.argv[1] ?? '') === fileURLToPath(import.meta.url)) {
   Promise.resolve().then(() => {
-    assert.equal(process.argv[2],'record');
-    return qualify(process.argv.slice(3));
+    if (process.argv[2]==='verify-pair') {
+      verifyPair(...process.argv.slice(3));
+      console.log('ERP_EDGE_QA_INDEPENDENT_PAIR_VERIFIED');
+      return;
+    }
+    assert.ok(['record','record-ui','record-api'].includes(process.argv[2]));
+    return qualify(process.argv[2],process.argv.slice(3));
   }).catch(error => {
     console.error(String(error?.message ?? error).split('\n')[0]);
     process.exitCode = 1;

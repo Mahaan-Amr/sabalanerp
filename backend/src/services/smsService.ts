@@ -47,7 +47,9 @@ export const buildHiringCorrectionTemplateParameters = (
   ];
 };
 
-type SmsSendResult = {
+const SMS_PARAMETER_LIMIT = 25;
+
+export type SmsSendResult = {
   success: boolean;
   submissionSkipped?: boolean;
   messageId?: number;
@@ -95,7 +97,7 @@ export const buildSalesInvoiceBuyerTemplateParameters = (
   token: string,
   code: string,
 ): SmsTemplateParameter[] => {
-  if (!invoiceNumber.trim() || invoiceNumber.length > 25) throw new Error('Invalid buyer invoice number.');
+  if (!invoiceNumber.trim() || invoiceNumber.length > SMS_PARAMETER_LIMIT) throw new Error('Invalid buyer invoice number.');
   if (!/^[A-Za-z0-9_-]{22}$/.test(token)) throw new Error('Invalid buyer invoice link token.');
   if (!/^\d{6}$/.test(code)) throw new Error('Invalid buyer invoice code.');
   return [
@@ -104,6 +106,15 @@ export const buildSalesInvoiceBuyerTemplateParameters = (
     { name: 'CODE', value: code },
   ];
 };
+
+function parameterLimitFailure(name: string): SmsSendResult {
+  return {
+    success: false,
+    submissionSkipped: true,
+    errorCode: 'SMS_PARAMETER_LIMIT',
+    error: `SMS_PARAMETER_LIMIT: مقدار ${name} در پیامک نباید بیشتر از ${SMS_PARAMETER_LIMIT} نویسه باشد.`,
+  };
+}
 
 function maskPhoneNumber(phoneNumber: string): string {
   if (phoneNumber.length <= 4) {
@@ -162,7 +173,7 @@ class SmsService {
       10
     );
     this.dispatchExitManualRetryTemplateId = parseInt(
-      process.env.SMS_IR_DISPATCH_EXIT_MANUAL_RETRY_TEMPLATE_ID || '3429496',
+      process.env.SMS_IR_DISPATCH_EXIT_MANUAL_RETRY_TEMPLATE_ID || '342946',
       10
     );
     this.salesInvoiceBuyerTemplateId = Number(process.env.SMS_IR_SALES_INVOICE_BUYER_TEMPLATE_ID || '0');
@@ -346,11 +357,11 @@ class SmsService {
     code: string;
     customerName: string;
     contractNumber: string;
-  }): Promise<{ success: boolean; messageId?: number; error?: string; rawResponse?: unknown }> {
+  }): Promise<SmsSendResult> {
     if (this.environment === 'sandbox' && !this.apiKey) return { success: true };
     const formattedPhone = this.formatPhoneNumber(params.phoneNumber);
     return this.sendTemplate(formattedPhone, this.contractConfirmationTemplateId, [
-      { name: 'Name', value: params.customerName },
+      { name: 'Name', value: params.customerName.length > SMS_PARAMETER_LIMIT ? 'مشتری گرامی' : params.customerName },
       { name: 'ContractNumber', value: params.contractNumber },
       { name: 'Code', value: params.code }
     ]);
@@ -415,6 +426,8 @@ class SmsService {
     templateId: number,
     parameters: SmsTemplateParameter[]
   ): Promise<SmsSendResult> {
+    const invalid = parameters.find(parameter => parameter.value.length > SMS_PARAMETER_LIMIT);
+    if (invalid) return parameterLimitFailure(invalid.name);
     try {
       console.info('[sms.ir] sending template SMS', {
         templateId,
@@ -564,6 +577,9 @@ class SmsService {
     phoneNumber: string; invoiceNumber: string; token: string; code: string; expiresAt?: Date;
   }): Promise<SmsSendResult> {
     if (!this.hasSalesInvoiceBuyerTemplate()) return { success: false, submissionSkipped: true, error: 'Buyer invoice SMS template is not configured.' };
+    if (params.invoiceNumber.length > SMS_PARAMETER_LIMIT) {
+      return parameterLimitFailure('INVOICENO');
+    }
     const parameters = buildSalesInvoiceBuyerTemplateParameters(params.invoiceNumber, params.token, params.code);
     if (captureLocalDispatchSms({ ...params, kind: 'BUYER', reference: params.invoiceNumber })) return { success: true };
     if (this.environment === 'sandbox' && !this.apiKey) return { success: true };

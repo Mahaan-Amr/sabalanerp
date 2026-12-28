@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {createPublicKey,publicEncrypt,randomBytes} from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {execFileSync} from 'node:child_process';
@@ -70,12 +71,44 @@ function observeDatabase(repository,envFile,{syntheticFixture=false,empty=false}
 }
 
 // Preparation only. Never return an authority for adoption, routing or qualification.
+export function verifyQaCheckpointKeys(local,remote) {
+  try {
+    assert.ok(local.trim().length>=32 && !/REPLACE|CHANGE_ME|UNCONFIGURED/.test(local));
+    assert.ok(/^-----BEGIN PUBLIC KEY-----\r?\n[A-Za-z0-9+/=\r\n]+\n-----END PUBLIC KEY-----$/.test(remote.trim()));
+    const key=createPublicKey(remote);
+    assert.ok(key.asymmetricKeyType==='rsa' && key.asymmetricKeyDetails.modulusLength>=2048);
+    publicEncrypt({key,oaepHash:'sha256'},randomBytes(32));
+  } catch {
+    throw new Error('ERP_EDGE_QA_CHECKPOINT_KEYS_INVALID');
+  }
+}
+
+export function assertQaCheckpointFiles(raw) {
+  const matches=[...raw.matchAll(/^DEPLOYMENT_SECRET_DIR=([^\r\n]+)\r?$/gm)];
+  assert.ok(matches.length===1 && /^\/srv\/sabalanerp-qa\/[a-z0-9-]+$/.test(matches[0][1]),
+    'ERP_EDGE_QA_SECRET_DIRECTORY_REQUIRED');
+  const dir=matches[0][1];
+  const root=fs.lstatSync(dir);
+  assert.ok(fs.realpathSync(dir)===dir && root.isDirectory() && root.uid===0 && !(root.mode&0o077));
+  function read(name,forbidden) {
+    const fd=fs.openSync(path.join(dir,name),fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK);
+    try {
+      const file=fs.fstatSync(fd);
+      assert.ok(file.isFile() && file.uid===0 && file.nlink===1 && !(file.mode&forbidden)
+        && file.size>0 && file.size<=16384,'ERP_EDGE_QA_CHECKPOINT_FILE_UNSAFE');
+      return fs.readFileSync(fd,'utf8');
+    } finally { fs.closeSync(fd); }
+  }
+  verifyQaCheckpointKeys(read('local-rollback-key',0o077),read('remote-recovery-public.pem',0o022));
+}
+
 function prefixTarget(qa,envFile) {
   assert.equal(qa.plan.applicationCommit,'c7cc8358d2a742f1d1623508d14060eabdbc0585');
   assert.equal(qa.plan.applicationTree,'b13108d63dc4ddae578943bd429cda4fdd1468b3');
   assert.equal(qa.postgres.Image,'sha256:5fe8ca7fc662071188c30271cb870d1ce9a6ec4578c934b064697ae77a9241e1');
   assert.equal(qa.docker(['ps','--no-trunc','-q']).trim(),qa.postgres.Id,'ERP_EDGE_QA_POSTGRES_ONLY_REQUIRED');
   const raw = qaPrivateFile(envFile,qa.plan.environmentSha256,1024**2).toString();
+  assertQaCheckpointFiles(raw);
   const image = name => {
     const matches = [...raw.matchAll(new RegExp('^DEPLOYMENT_'+name+'_IMAGE=(sha256:[a-f0-9]{64})\\r?$','gm'))];
     assert.equal(matches.length,1);

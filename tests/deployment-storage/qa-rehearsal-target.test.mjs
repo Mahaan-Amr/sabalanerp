@@ -256,7 +256,10 @@ test('QA target refuses an escaped rendered secret bind and symlinked custody so
     fs.writeFileSync(trust, 'QA-only public trust fixture');
     const ownerPublic = path.join(secretDir, 'system-recovery-owner-public.pem');
     fs.writeFileSync(ownerPublic, '-----BEGIN PUBLIC KEY-----\nQA-fixture\n'); fs.chmodSync(ownerPublic, 0o444);
+    const runtimePeer = path.join(repositoryRoot, 'deploy/runtime-peer');
+    fs.mkdirSync(runtimePeer, { recursive: true });
     const sources = {
+      '/run/sabalan-runtime': runtimePeer,
       '/run/deployment-secrets/partner-release-trust-public.der': trust,
       '/run/deployment-secrets/system-recovery-owner-public.pem': ownerPublic,
       '/run/deployment-secrets': secretDir,
@@ -300,7 +303,10 @@ test('QA target refuses a directory in place of the Partner trust public-key fil
     fs.writeFileSync(trust, 'public test fixture');
     const ownerPublic = path.join(secretDir, 'system-recovery-owner-public.pem');
     fs.writeFileSync(ownerPublic, '-----BEGIN PUBLIC KEY-----\nQA-fixture\n'); fs.chmodSync(ownerPublic, 0o444);
+    const runtimePeer = path.join(repositoryRoot, 'deploy/runtime-peer');
+    fs.mkdirSync(runtimePeer, { recursive: true });
     const config = { services: { backend: { volumes: renderedConfig().services.backend.volumes.map(volume =>
+      volume.target === '/run/sabalan-runtime' ? { ...volume, source: runtimePeer } :
       volume.target === '/run/deployment-secrets/partner-release-trust-public.der'
         ? { ...volume, source: trust } : volume.target === '/run/deployment-secrets/system-recovery-owner-public.pem'
           ? { ...volume, source: ownerPublic } : volume) } } };

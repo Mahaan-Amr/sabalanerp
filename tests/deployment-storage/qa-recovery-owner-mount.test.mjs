@@ -27,6 +27,9 @@ function fixture(inquiryRetained = false) {
   const volumes = Object.entries(names).map(([target, source]) => ({ type: 'volume', target, source }));
   volumes.push({ type: 'bind', target: '/run/deployment-secrets/partner-release-trust-public.der', source: trust, read_only: true });
   const recovery = { type: 'bind', target: '/run/deployment-secrets/system-recovery-owner-public.pem', source: publicKey, read_only: true };
+  const runtimePeer = path.join(repositoryRoot, 'deploy/runtime-peer');
+  fs.mkdirSync(runtimePeer, { recursive: true });
+  volumes.push({ type: 'bind', target: '/run/sabalan-runtime', source: runtimePeer, read_only: true });
   volumes.push(recovery);
   return { root, config: { services: { backend: { volumes } } }, recovery, publicKey,
     options: { qaRoot, repositoryRoot, inquiryRetained, environment: { DEPLOYMENT_SECRET_DIR: secret } } };

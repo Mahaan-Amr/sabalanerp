@@ -2743,7 +2743,7 @@ installation_under_hold() {
     inspect-early-installation)
       case "$observation" in no-registration|started-incomplete|storage-incomplete|stored-unsealed) ;; *) return 1 ;; esac ;;
     inspect-installation)
-      case "$observation" in sealed-absent|published-pending|pointer-pending|committed) ;; *) return 1 ;; esac ;;
+      case "$observation" in sealed-absent|published-pending|pointer-pending|pointer-evidence-pending|committed) ;; *) return 1 ;; esac ;;
     *) return 1 ;;
   esac
   printf 'Biometric installation observation: %s. Maintenance hold retained.\n' "$observation"

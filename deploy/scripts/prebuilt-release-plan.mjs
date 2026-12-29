@@ -33,6 +33,7 @@ const configurationFiles = [
   'erp-edge-epochs','erp-edge-fallback','erp-edge-native-business','erp-edge-native-qualification',
   'erp-edge-qa-runtime','erp-edge-qa-socket','erp-edge-refresh','erp-edge-retirement-channel',
   'erp-edge-transition','erp-frontend-slots','erp-layer-reserve','erp-preview-carriers',
+  'erp-sms-worker-compatibility',
   'legacy-scanner-retention','maintenance-image-selection','prebuilt-release-plan','preserved-clamav',
   'production-image-execution-binding','protected-erp-target','qa-remote-mount-guard','qualified-erp-artifacts',
   'qualified-erp-retention','release-endpoint-catalog','release-forwarding','serving-application-topology',

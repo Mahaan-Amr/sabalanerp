@@ -53,24 +53,27 @@ def _check_root(directory):
              and info.st_uid == info.st_gid == 0 and stat.S_IMODE(info.st_mode) == 0o700)
 
 
-def _read_back(directory, name, expected):
+def _read_back(directory, name, expected, *, sync=True):
     fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
     try:
         before = os.fstat(fd)
         _require(stat.S_ISREG(before.st_mode) and before.st_nlink == 1
                  and before.st_uid == before.st_gid == 0 and stat.S_IMODE(before.st_mode) == 0o400
                  and before.st_size == len(expected) and before.st_dev == os.fstat(directory).st_dev)
-        _require(os.read(fd, len(expected) + 1) == expected and not os.read(fd, 1))
+        raw = os.read(fd, len(expected) + 1)
+        _require(raw == expected and not os.read(fd, 1))
         # A previous attempt may have stopped before syncing the directory.
-        os.fsync(fd)
+        if sync:
+            os.fsync(fd)
         for current in (os.fstat(fd), os.stat(name, dir_fd=directory, follow_symlinks=False)):
             _require(os.path.samestat(before, current) and before.st_ctime_ns == current.st_ctime_ns
                      and before.st_mtime_ns == current.st_mtime_ns and before.st_size == current.st_size)
+        return raw
     finally:
         os.close(fd)
 
 
-def _validated_pair(pair, operation, identity):
+def _validated_pair(pair, operation, identity, *, checkpoint_checksum=None):
     from erp_sms_return import _compare_record, _compare_receipts, _matches
 
     initial = {'installation_bytes', 'installation_sha256'}
@@ -89,11 +92,60 @@ def _validated_pair(pair, operation, identity):
              and _matches('[1-9][0-9]{0,15}000', row['activation_micros']))
     _require(raw == (json.dumps(row, sort_keys=True, separators=(',', ':')) + '\n').encode())
     if set(pair) == initial:
-        _require(operation == row['deployment_id'])
+        _require(checkpoint_checksum is None and operation == row['deployment_id'])
         return 'installation.json', raw
     conflicts, records = _compare_receipts(identity, **pair)
     _require(not conflicts and operation == records['latest']['latest_deployment_id'])
+    if checkpoint_checksum is not None:
+        _require(records['latest']['checkpoint_sha256'] == checkpoint_checksum)
     return 'checkpoint-' + records['latest']['latest_deployment_id'] + '.json', pair['latest_bytes']
+
+
+def inventory_installation_sha256(*, checkpoint_id, checksum, source_database):
+    """Compare inventory id/checksum/sourceDatabase against one owner-selected generation.
+
+    The three arguments are comparison keys only. The session must already
+    identify this checkpoint and authenticate both receipt digests. Never
+    select a path or a trust anchor from inventory or return receipt bytes.
+    """
+    custodian = _current_custodian()
+    lock = _storage_lock()
+    binding = custodian.binding()
+    _require(type(binding) is tuple and len(binding) == 4)
+    operation, session, held, source = binding
+    _require(type(operation) is str and re.fullmatch('deploy-[a-zA-Z0-9_-]{1,43}', operation)
+             and type(session) is str and session and type(held) is tuple and held == lock
+             and type(source) is dict and type(checkpoint_id) is str and checkpoint_id == operation
+             and type(checksum) is str and re.fullmatch('[a-f0-9]{64}', checksum)
+             and type(source_database) is dict and all(type(v) is str for v in source_database.values()))
+    identity = source.copy()
+    expected_source = dict(name=identity['database'], oid=identity['databaseOid'],
+                           systemIdentifier=identity['systemIdentifier'])
+    _require(source_database == expected_source)
+    authenticated = custodian.read_authenticated_receipts()
+    _require(type(authenticated) is dict)
+    pair = authenticated.copy()
+    _validated_pair(pair, operation, identity, checkpoint_checksum=checksum)
+    generation = 'checkpoint-' + operation + '.json'
+    directory = os.open(_ROOT, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        def recheck():
+            _require(_current_custodian() is custodian and _storage_lock() == lock
+                     and custodian.binding() == (operation, session, lock, identity)
+                     and source_database == expected_source)
+            _check_root(directory)
+
+        recheck()
+        stored = dict(pair)
+        stored['installation_bytes'] = _read_back(directory, 'installation.json',
+                                                  pair['installation_bytes'], sync=False)
+        stored['latest_bytes'] = _read_back(directory, generation, pair['latest_bytes'], sync=False)
+        _validated_pair(stored, operation, identity, checkpoint_checksum=checksum)
+        _require(custodian.read_authenticated_receipts() == pair)
+        recheck()
+        return pair['installation_sha256']
+    finally:
+        os.close(directory)
 
 
 def retain_authenticated_receipt():

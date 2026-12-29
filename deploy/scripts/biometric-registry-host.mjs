@@ -204,7 +204,94 @@ function authenticatedHandoff(proof, request, rollbackReleaseSetSha256) {
 function requireInstallationRecovery() {
   throw new Error('BIOMETRIC_INSTALLATION_RECOVERY_UNAVAILABLE');
 }
-function stageInstallationFleet() {
+// Read-only preparation at MUTATION_STARTED. The old Worker has already
+// drained. Its claim identifies the predecessor, never a new launch grant.
+async function prepareInstallationReaders({session, rows, reports, request, pin, settings, approval}) {
+  const {deploymentId, maintenanceImages, rollbackReleaseSet} = session;
+  required(/^deploy-[a-zA-Z0-9_-]{1,153}$/.test(deploymentId) && request.command === 'installation-stage' &&
+    request.phase === 'MUTATION_STARTED' && session.phase === request.phase);
+  const record = readMaintenanceRecord(path.join(reports, 'maintenance-images-' + deploymentId + '.json'), maintenanceImages);
+  const binding = validateMaintenanceResume(session, rows[0], record, maintenanceImages);
+  required(isDeepStrictEqual(binding, maintenanceImages) && binding.content.inquirySourceCommit === null &&
+    installationRollbackPin(request, session, rows[0].details) === approval.rollbackReleaseSetSha256);
+  const plan = JSON.parse(Buffer.from(record.planRawBase64, 'base64').toString('utf8'));
+  const root = fileURLToPath(new URL('../../', import.meta.url));
+  for (const file of ['deploy/scripts/erp-api-carrier.mjs','deploy/scripts/browser-routing-store.mjs',
+    'deploy/scripts/protected-configuration.mjs','deploy/scripts/deploy.sh',
+    'backend/dist/services/biometricWorkstationRegistry.js',
+    'deploy/scripts/browser-release-routing.mjs','deploy/scripts/biometric-registry-binding.mjs',
+    'deploy/scripts/biometric-registry-host.mjs','backend/scripts/maintenance-image-binding.mjs']) {
+    const expected = plan.operations.files[file];
+    required(digest(expected));
+    readPinnedContent(path.join(root, file), expected);
+  }
+  const {BrowserRoutingStore} = await import('./browser-routing-store.mjs');
+  const {compileBrowserApiBindings, erpApiService} = await import('./browser-release-routing.mjs');
+  const {erpApiCarrierPlan, verifyErpApiClaim} = await import('./erp-api-carrier.mjs');
+  settings.check();
+  const registry = bundle('biometricWorkstationRegistry');
+  registry.parseRegistryBase(settings.composeBase());
+  const routing = new BrowserRoutingStore({directory: path.join(repository, '.deploy-state/erp-blue-green/publications')});
+  const head = await routing.readPublication();
+  await routing.readErpFrontendHistory();
+  const {builds, apiBindings, current, legacy} = head.registry;
+  const owners = compileBrowserApiBindings(Object.fromEntries(builds.map(build => [build.id, build])), apiBindings);
+  required(Object.hasOwn(owners, current.erp) && Object.hasOwn(owners, legacy.erp) &&
+    (head.rollbackBuildId === null || Object.hasOwn(owners, head.rollbackBuildId)));
+
+  const coordination = '/var/lib/docker/volumes/sabalanerp_recovery_coordination/_data';
+  const claimAt = directory => {
+    const claim = privateDocument(path.join(directory, 'deployment-runtime-native.json'), 0o600, 16384);
+    required(claim.format === 'sabalan-runtime-native/v1' && claim.phase === 'QUIESCENT' &&
+      claim.nativeReaped === true && claim.databaseQuiet === true && claim.nativeStatus === 0 &&
+      digest(claim.activeClaimSha256) && claim.clusterIdentifier === pin.systemIdentifier &&
+      claim.initialDatabase.name === 'sabalanerp' && claim.initialDatabase.oid === pin.databaseOid);
+    return claim;
+  };
+  const backend = claimAt(coordination);
+  required(backend.role === 'standalone' && backend.commandSha256 === sha('["sh","scripts/start-backend.sh"]\n') &&
+    isDeepStrictEqual(backend.connection, {host: '/run/sabalan-postgres', port: 5432, user: 'sabalan_application_runtime'}));
+  const slots = path.join(coordination, 'erp-api');
+  const expectedSlots = [];
+  const terminalClaims = [sha(JSON.stringify(backend))];
+  const readers = [];
+  for (const owner of Object.values(owners)) {
+    const service = erpApiService(owner);
+    if (service === 'backend') {
+      required(owner.slotId === 'backend_single' && owner.image === rollbackReleaseSet.backend);
+    } else {
+      const slot = sha(owner.buildId);
+      expectedSlots.push(slot);
+      const claim = claimAt(path.join(slots, slot));
+      const api = erpApiCarrierPlan({buildId: owner.buildId, image: owner.image, commit: claim.commit,
+        workerSha256: backend.activeClaimSha256, edgeAddress: claim.edgeAddress});
+      required(api.service === service && claim.workerSha256 === backend.activeClaimSha256 &&
+        isDeepStrictEqual(owner, {...api.binding, buildId: owner.buildId, browserManifestSha256: owner.browserManifestSha256}));
+      verifyErpApiClaim({claim, plan: api, interrupted: true});
+      terminalClaims.push(sha(JSON.stringify(claim)));
+    }
+    readers.push({service, buildId: owner.buildId, image: owner.image});
+  }
+  // An unaccounted slot may be an unpromoted candidate or a retained reader.
+  // Never infer that a missing publication authorizes retiring it.
+  if (fs.lstatSync(slots, {throwIfNoEntry: false})) {
+    required(fs.realpathSync(slots) === slots && isDeepStrictEqual(fs.readdirSync(slots).sort(), expectedSlots.sort()));
+  } else required(!expectedSlots.length);
+  required(isDeepStrictEqual(await routing.readPublication(), head));
+  await routing.readErpFrontendHistory();
+  settings.check();
+  return {publicationSha256: head.publicationSha256, readers, terminalClaims, priorWorker: backend.activeClaimSha256,
+    previousBackend: rollbackReleaseSet.backend, candidateBackend: binding.content.images.backend.image};
+}
+
+async function stageInstallationFleet(context) {
+  await context.assertOwnership();
+  const before = await prepareInstallationReaders(context);
+  await context.assertOwnership();
+  required(isDeepStrictEqual(await prepareInstallationReaders(context), before));
+  await context.assertOwnership();
+  // launchErpApiCarrier requires an ACTIVE Worker and uses --no-recreate.
+  // It cannot replace existing binds or supply a fenced, whole-fleet cut.
   throw new Error('BIOMETRIC_INSTALLATION_STAGER_UNAVAILABLE');
 }
 
@@ -286,7 +373,7 @@ export async function withVerifiedBiometricInstallation(input, work) {
         required(st.isDirectory() && fs.realpathSync(dir) === dir && (st.mode & 0o7777) === 0o700 &&
           (dir === inbox ? st.dev === mount.dev && st.uid === mount.uid : st.uid === 0 && fs.statfsSync(dir).type === 0x01021994));
       }
-      if (!gate.started) {
+      if (!gate.started || staging) {
         required(!state.current() && absent(path.join(reports, 'biometric-registry.prepared.json')) &&
           absent(registrySource) === !initializing);
       } else if (gate.result) {
@@ -352,7 +439,8 @@ export async function withVerifiedBiometricInstallation(input, work) {
         required(staging && gate.ready && !gate.started);
         await gate.assertOwnership();
         gate.started = true;
-        required(await stageInstallationFleet() === true);
+        required(await stageInstallationFleet({session, rows, reports, request, pin, settings, approval,
+          assertOwnership: gate.assertOwnership}) === true);
         return gate.assertOwnership();
       },
       async readVerifiedInstallationPreparation() {

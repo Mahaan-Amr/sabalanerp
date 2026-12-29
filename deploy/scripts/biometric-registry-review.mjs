@@ -47,11 +47,19 @@ function readDecision(file, trust) {
 // Historical signatures establish provenance only. A fresh interruption
 // decision is mandatory even if both old decisions have yet to expire.
 export function installationHistory(remote, trust, challenge, rows, preparation, cut, member) {
+  return historyFor(remote, trust, challenge, rows, preparation, cut, member, ['installation','initial']);
+}
+
+export function installationStartHistory(remote, trust, challenge, rows, operationId, cut, member) {
+  return historyFor(remote, trust, challenge, rows, {operationId}, cut, member, ['installation']);
+}
+
+function historyFor(remote, trust, challenge, rows, preparation, cut, member, kinds) {
   const {operationId} = preparation;
   required(digest(operationId));
   const history = {};
   let original;
-  for (const kind of ['installation','initial']) {
+  for (const kind of kinds) {
     const prefix = path.join(remote, operationId + '-' + kind);
     const file = prefix + '.json';
     const stat = fs.lstatSync(file);
@@ -87,6 +95,7 @@ export function installationHistory(remote, trust, challenge, rows, preparation,
 export function independentRegistryReview({trust, store, local, remote, guard, challenge}) {
   const operationId = randomBytes(32).toString('hex');
   const gate = kind => kind === 'installation-gate' || kind === 'installation-completion';
+  const transient = kind => gate(kind) || kind === 'compose' || kind === 'early-interruption';
   const requests = new Map();
   const decisions = new Map();
   async function send(kind, fields) {
@@ -98,7 +107,7 @@ export function independentRegistryReview({trust, store, local, remote, guard, c
     const target = path.join(remote, name);
     required(!fs.lstatSync(target, {throwIfNoEntry: false}) &&
       !fs.lstatSync(target + '.uploading', {throwIfNoEntry: false}));
-    if (gate(kind) || ['compose','installation','initial','interruption'].includes(kind)) required(body.length <= 65536 &&
+    if (transient(kind) || ['installation','initial','interruption'].includes(kind)) required(body.length <= 65536 &&
       !fs.lstatSync(path.join(remote, operationId + '-' + kind + '.signed'), {throwIfNoEntry: false}));
     const fd = fs.openSync(file, 'wx', 0o600);
     try {
@@ -106,7 +115,7 @@ export function independentRegistryReview({trust, store, local, remote, guard, c
       const dir = fs.openSync(local, 'r');
       try { fs.fsyncSync(dir); } finally { fs.closeSync(dir); }
       await store.assertAvailable(body.length);
-      if (gate(kind) || ['compose','installation','initial','interruption'].includes(kind)) await guard();
+      if (transient(kind) || ['installation','initial','interruption'].includes(kind)) await guard();
       const receipt = await store.uploadVerified(file, name, sha(body));
       required(receipt.objectPath === target && receipt.checksum === sha(body) && receipt.size === body.length);
       const saved = fs.lstatSync(target);
@@ -115,7 +124,7 @@ export function independentRegistryReview({trust, store, local, remote, guard, c
       await guard();
       return sha(body);
     } finally {
-      if (kind === 'compose' || gate(kind)) fs.unlinkSync(file);
+      if (transient(kind)) fs.unlinkSync(file);
     }
   }
   async function request(kind, fields) {
@@ -137,7 +146,7 @@ export function independentRegistryReview({trust, store, local, remote, guard, c
     await guard();
     timely();
     const signed = readDecision(file, trust);
-    if (gate(kind) || ['compose','installation','initial','interruption'].includes(kind)) {
+    if (transient(kind) || ['installation','initial','interruption'].includes(kind)) {
       if (kind === 'compose') required(isDeepStrictEqual(signed.proof?.compose, challenge));
       await guard();
       timely();

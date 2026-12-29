@@ -232,7 +232,76 @@ function checkSource(r, source) {
     same([...images].sort(), r.images));
 }
 
+// The recovery owner independently measures the restored legacy readers.
+// Compare the measured topology, not a caller's readiness flag. A recovered
+// Worker has its own identity and all restored APIs must reference it.
+function checkReaderRecovery(r, details, policy, source, evidence) {
+  const {inventory, inventorySha256, rollbackInventory} = details;
+  const {executorSha256, workerSha256, readers, carriers} = evidence;
+  check(evidence.format === 'sabalan-biometric-reader-recovery/v1' &&
+    ['deploymentId','releaseId','targetCommit'].every(key => evidence[key] === r[key] && inventory[key] === r[key]) &&
+    inventorySha256 === sha(JSON.stringify(inventory)) && inventorySha256 === policy.inventorySha256 &&
+    evidence.inventorySha256 === inventorySha256 && evidence.rollbackInventory === rollbackInventory &&
+    evidence.publicationSha256 === inventory.publicationSha256 && evidence.rollbackBuildId === inventory.rollbackBuildId &&
+    evidence.previousBackend === inventory.previousBackend && evidence.priorWorker === inventory.priorWorker &&
+    evidence.maintenanceSha256 === inventory.maintenanceSha256 &&
+    evidence.rollbackReleaseSetSha256 === inventory.rollbackReleaseSetSha256 &&
+    [workerSha256, executorSha256, evidence.readbackSha256, evidence.restoreSha256].every(digest) &&
+    executorSha256 === policy.readerRecoveryExecutorSha256 &&
+    evidence.readbackSha256 === policy.readerReadbackSha256 && evidence.restoreSha256 === policy.readerRestoreSha256 &&
+    policy.recoveryReadySha256 === sha(JSON.stringify(evidence)) && source.recoveryReadySha256 === policy.recoveryReadySha256 &&
+    Array.isArray(readers) && readers.length && same(readers, inventory.readers) &&
+    Array.isArray(carriers) && carriers.length === inventory.carriers.length &&
+    new Set(carriers.map(item => item.service)).size === carriers.length &&
+    new Set(carriers.map(item => item.activeClaimSha256)).size === carriers.length);
+  const expected = new Set(['backend', ...readers.map(item => item.service)]);
+  for (const [i, old] of inventory.carriers.entries()) {
+    const item = carriers[i];
+    check(expected.delete(old.service) && item.service === old.service && item.image === old.image &&
+      item.mountsSha256 === old.mountsSha256 && digest(item.mountsSha256) &&
+      item.role === (old.service === 'backend' ? 'standalone' : 'erp-api') &&
+      item.status === 'running' && item.health === 'healthy' && item.registry === 'absent' &&
+      item.workerSha256 === workerSha256 && digest(item.activeClaimSha256) &&
+      (old.service !== 'backend' || item.activeClaimSha256 === workerSha256));
+  }
+  check(!expected.size);
+}
+
+function checkClosedReaders(r, rows, policy, source, restore) {
+  const one = event => {
+    const matches = rows.filter(row => row.event === event);
+    check(matches.length === 1);
+    return matches[0];
+  };
+  const entry = one('biometric-reader-inventory'), closure = one('biometric-readers-drained');
+  const phases = rows.filter(row => row.event === 'phase-transition');
+  const transitions = phase => phases.filter(row => row.phase === phase);
+  const blocked = transitions('TRAFFIC_BLOCKED'), drained = transitions('SERVICES_DRAINED');
+  check(blocked.length === 1 && drained.length === 1 && closure.sequence < drained[0].sequence);
+  for (const [row, after] of [[entry, blocked[0]], [closure, entry]]) {
+    const beat = rows[row.sequence - 2];
+    check(row.phase === 'TRAFFIC_BLOCKED' && beat.phase === row.phase && beat.event === 'lease-heartbeat' &&
+      beat.sequence > after.sequence && row.previousHash === beat.hash &&
+      Date.parse(row.at) >= Date.parse(beat.at) && Date.parse(row.at) < Date.parse(beat.details.leaseExpiresAt));
+  }
+  const d = closure.details, {inventory, inventorySha256, rollbackInventory, independentReadback} = entry.details;
+  check(same(Object.keys(d), ['heartbeat','inventorySha256','rollbackInventory','terminalClaims',
+    'descendantClosureSha256','sqlQuietSha256','independentReadback']) &&
+    inventory.format === 'sabalan-biometric-reader-inventory/v1' && inventory.heartbeat === entry.previousHash &&
+    inventory.maintenanceSha256 === rows[0].details.maintenanceImages.planSha256 &&
+    d.heartbeat === closure.previousHash && d.heartbeat !== inventory.heartbeat &&
+    d.inventorySha256 === inventorySha256 && d.rollbackInventory === rollbackInventory &&
+    rollbackInventory === restore.legacy.rollbackInventory && d.independentReadback !== independentReadback &&
+    [independentReadback, d.descendantClosureSha256, d.sqlQuietSha256, d.independentReadback].every(digest) &&
+    Array.isArray(d.terminalClaims) && d.terminalClaims.length === inventory.carriers.length &&
+    new Set(d.terminalClaims).size === d.terminalClaims.length && d.terminalClaims.every(digest) &&
+    sha(JSON.stringify(d)) === r.closureSha256 && r.closureSha256 === policy.closureSha256 &&
+    source.closureSha256 === r.closureSha256 && restore.closureSha256 === r.closureSha256);
+  checkReaderRecovery(r, entry.details, policy, source, restore.readerRecovery);
+}
+
 function installationBoundary(r, rows, policy, source, restore) {
+  checkClosedReaders(r, rows, policy, source, restore);
   const first = rows[0], tail = rows.at(-1);
   const phases = rows.filter(row => row.event === 'phase-transition');
   const cuts = rows.filter(row => row.event === 'biometric-installation-prepared');
@@ -277,7 +346,7 @@ function initialJournal(r, entries, restore) {
       journalAnchor: entries[2].hash}) && restore.members[p.reference].registryMemberSha256 === restore.initialMemberSha256);
 }
 
-function pointerEvidenceBoundary(r, rows, uid) {
+function pointerEvidenceBoundary(r, rows, uid, policy) {
   const {status, preparation, evidence, history} = r.interruption;
   const {operationId, reference} = preparation;
   const {writer, linkedTemporary, localSha256, remoteSha256, uploadSha256} = evidence;
@@ -293,7 +362,7 @@ function pointerEvidenceBoundary(r, rows, uid) {
   const bytes = read(prefix + '-' + kind + '.json', uid, 0o600, 65536);
   const request = json(bytes);
   check(sha(bytes) === evidence.requestSha256 && request.operationId === writer &&
-    request.kind === kind && request.installation === r.installation);
+    request.kind === kind && request.installation === r.installation && request.closureSha256 === r.closureSha256);
   if (recovered) {
     const p = request.pointerRecovery;
     const beat = rows.find(row => row.hash === request.heartbeat);
@@ -308,7 +377,8 @@ function pointerEvidenceBoundary(r, rows, uid) {
     const envelope = JSON.parse(read(prefix + '-pointer-recovery.signed', uid, 0o600, 65536).toString('utf8'));
     const decision = JSON.parse(Buffer.from(envelope.payload, 'base64').toString('utf8'));
     check(decision.kind === kind && decision.approved === true && decision.requestSha256 === sha(bytes) &&
-      decision.proof.operationId === writer && same(decision.proof.pointerRecovery, p));
+      decision.proof.operationId === writer && same(decision.proof.pointerRecovery, p) &&
+      decision.proof.closureSha256 === r.closureSha256 && decision.proof.recoveryReadySha256 === policy.recoveryReadySha256);
     for (const suffix of ['-evidence.json','-evidence.json.uploading'])
       check(!fs.lstatSync(incoming + '/' + operationId + suffix, {throwIfNoEntry: false}));
   } else check(evidence.requestSha256 === history.installation.requestSha256);
@@ -341,7 +411,7 @@ function interruptionBoundary(r, entries, rows, restore, policy, source, uid) {
     same(source.interruption, r.interruption) &&
     same(policy.interruption, r.interruption) && entries.at(-1).hash === r.journalAnchor &&
     r.generation === Number(present) && r.recoveryReference === (present ? reference : null));
-  if (present) pointerEvidenceBoundary(r, rows, uid);
+  if (present) pointerEvidenceBoundary(r, rows, uid, policy);
   initialJournal({...r, operationId, preparation}, entries.slice(0, 3), restore);
   const last = entries[3];
   check(entries.length === 3 ? !completed : entries.length === 4 &&
@@ -394,6 +464,7 @@ function interruptionBoundary(r, entries, rows, restore, policy, source, uid) {
     const decision = JSON.parse(Buffer.from(envelope.payload, 'base64').toString('utf8'));
     check(decision.kind === kind && decision.approved === true && decision.requestSha256 === sha(bytes) &&
       decision.proof.operationId === operationId && decision.proof.installation === r.installation &&
+      decision.proof.closureSha256 === r.closureSha256 && decision.proof.recoveryReadySha256 === policy.recoveryReadySha256 &&
       decision.proof.initialMemberSha256 === restore.initialMemberSha256 &&
       same(history[kind], {requestSha256: sha(bytes), decisionSha256: sha(JSON.stringify(decision))}));
   }
@@ -466,6 +537,7 @@ function gateRequest(r, policy, source) {
     'installationRequestSha256','rollbackReleaseSetSha256','reviewExpiresAt'];
   const identity = ['deploymentId','releaseId','targetCommit','heartbeat','installation'];
   if (!preflight) fields.push(...identity, 'databaseOid', 'systemIdentifier');
+  if (!preflight && !capturing) fields.push('closureSha256');
   if (completing) fields.push('completed');
   if (staged) {
     check(r.command === 'installation-stage');
@@ -594,6 +666,7 @@ function readerObservations(r, rows, policy, source, second) {
     previousBackend, candidateBackend, readers, carriers};
   check(sha(JSON.stringify(inventory)) === policy.inventorySha256);
   if (!prior) return;
+  checkReaderRecovery(r, prior, policy, source, source.readerRecovery);
   check(same(prior.inventory, inventory) && policy.independentReadback !== prior.independentReadback &&
     digest(policy.executorSha256) && source.executorSha256 === policy.executorSha256 &&
     digest(policy.recoveryReadySha256) && source.recoveryReadySha256 === policy.recoveryReadySha256 &&
@@ -655,14 +728,14 @@ function gateCut(r, rows, policy, source, restore) {
     if (!inventories.length) return;
   }
   const {legacyCheckpoint, rollbackInventory, independentReadback} = capturing ? policy : restore.legacy;
-  if (r.kind !== 'early-interruption') {
+  if (capturing) {
     const event = inventories[0];
     const prior = rows[event.sequence - 2];
     check(inventories.length === 1 && event.phase === 'TRAFFIC_BLOCKED' &&
       prior.event === 'lease-heartbeat' && prior.phase === event.phase && prior.hash === event.previousHash &&
       Date.parse(event.at) >= Date.parse(prior.at) && Date.parse(event.at) < Date.parse(prior.details.leaseExpiresAt) &&
       event.sequence > phases.find(row => row.phase === 'TRAFFIC_BLOCKED').sequence &&
-      event.sequence < (capturing ? tail : phases.find(row => row.phase === 'SERVICES_DRAINED')).sequence &&
+      event.sequence < tail.sequence &&
       event.details.rollbackInventory === rollbackInventory && digest(event.details.independentReadback) &&
       event.details.inventorySha256 === policy.inventorySha256 &&
       event.details.inventorySha256 === sha(JSON.stringify(event.details.inventory)) &&
@@ -672,18 +745,12 @@ function gateCut(r, rows, policy, source, restore) {
       event.details.inventory.previousBackend === source.rollbackReleaseSet.backend &&
       event.details.inventory.candidateBackend === source.controlImage &&
       event.details.inventory.heartbeat === event.previousHash);
-    if (capturing) return;
-    const closures = rows.filter(row => row.event === 'biometric-readers-drained');
-    const closure = closures[0], beat = rows[closure.sequence - 2], d = closure.details;
-    check(closures.length === 1 && closure.phase === event.phase && beat.phase === closure.phase &&
-      beat.event === 'lease-heartbeat' && beat.sequence > event.sequence && closure.previousHash === beat.hash &&
-      closure.sequence < phases.find(row => row.phase === 'SERVICES_DRAINED').sequence &&
-      Date.parse(closure.at) >= Date.parse(beat.at) && Date.parse(closure.at) < Date.parse(beat.details.leaseExpiresAt) &&
-      d.heartbeat === beat.hash && d.inventorySha256 === policy.inventorySha256 && d.rollbackInventory === rollbackInventory &&
-      sha(JSON.stringify(d)) === policy.closureSha256 && d.terminalClaims.length === event.details.inventory.carriers.length &&
-      new Set(d.terminalClaims).size === d.terminalClaims.length && d.terminalClaims.every(digest) &&
-      [d.descendantClosureSha256, d.sqlQuietSha256, d.independentReadback].every(digest));
+    return;
   }
+  checkClosedReaders(r, rows, policy, source, restore);
+  const inventory = inventories[0].details.inventory;
+  check(inventory.previousBackend === source.rollbackReleaseSet.backend && inventory.candidateBackend === source.controlImage &&
+    inventory.maintenanceSha256 === r.maintenanceSha256 && inventory.rollbackReleaseSetSha256 === r.rollbackReleaseSetSha256);
   check([legacyCheckpoint, rollbackInventory, independentReadback].every(digest) &&
     same(policy.legacy, {legacyCheckpoint, rollbackInventory, independentReadback}) &&
     same(restore.legacy, policy.legacy) && source.legacyCheckpoint === legacyCheckpoint &&
@@ -713,6 +780,7 @@ function priorGate(r, policy, source, root, uid, capture) {
     original.kind === 'installation-gate' && original.operationId === operationId &&
     original.target === 'production' && original.format === policy.format &&
     original.recoveryHandoff === policy.recoveryHandoff && same(original.manifest, policy.manifest) &&
+    original.closureSha256 === r.closureSha256 && original.recoveryReadySha256 === policy.recoveryReadySha256 &&
     original.rollbackReleaseSetSha256 === policy.rollbackReleaseSetSha256 && same(original.legacy, policy.legacy) &&
     original.deploymentJournalSha256 === policy.deploymentJournalSha256 &&
     Number.isSafeInteger(original.validFrom) && Number.isSafeInteger(original.validUntil) &&
@@ -729,6 +797,7 @@ function priorGate(r, policy, source, root, uid, capture) {
     decision.approved === true && decision.requestSha256 === sha(prior) && p.operationId === operationId &&
     p.format === 'sabalan-biometric-installation-gate/v1' && p.target === 'production' &&
     same(p.binding, binding) && p.independentAdmission === r.approvalSha256 &&
+    p.closureSha256 === r.closureSha256 && p.recoveryReadySha256 === policy.recoveryReadySha256 &&
     p.recoveryHandoff === policy.recoveryHandoff && same(p.manifest, policy.manifest) &&
     p.rollbackReleaseSetSha256 === policy.rollbackReleaseSetSha256 && Number.isSafeInteger(p.expiresAt) &&
     Number.isSafeInteger(p.validFrom) && p.validFrom >= original.validFrom && p.validFrom <= Date.now() &&
@@ -785,7 +854,7 @@ function gateCompletion(r, entries, source, restore, uid, capture) {
 function checkEarly(r, rows, policy, source, restore, pinned, uid, capture) {
   const fields = ['format','kind','operationId','command','action','deploymentId','releaseId','targetCommit',
     'phase','generation','recoveryReference','leaseExpiresAt','heartbeat','journalAnchor','images','containers',
-    'databaseOid','systemIdentifier','installation','maintenanceSha256','rollbackReleaseSetSha256','early'];
+    'databaseOid','systemIdentifier','installation','closureSha256','maintenanceSha256','rollbackReleaseSetSha256','early'];
   const e = r.early;
   check(same(Object.keys(r).sort(), fields.sort()) && r.command === 'inspect-early-installation' &&
     r.action === 'verify' && id(r.deploymentId) && id(r.releaseId) && /^[a-f0-9]{40}$/.test(r.targetCommit) &&
@@ -859,6 +928,7 @@ function checkEarly(r, rows, policy, source, restore, pinned, uid, capture) {
   check(same(e.history, {installation: {requestSha256: sha(files.get(request)), decisionSha256: sha(JSON.stringify(decision))}}) &&
     decision.kind === 'installation' && decision.approved === true && decision.requestSha256 === sha(files.get(request)) &&
     decision.proof.operationId === e.operationId && decision.proof.installation === cut.hash &&
+    decision.proof.closureSha256 === r.closureSha256 && decision.proof.recoveryReadySha256 === policy.recoveryReadySha256 &&
     decision.proof.initialMemberSha256 === restore.initialMemberSha256 &&
     same(e.local.find(item => item.name === request), e.independent.find(item => item.name === request)));
   const local = e.local.filter(item => item.name !== request);
@@ -972,7 +1042,7 @@ function inspect(operationId, kind) {
     'databaseOid','systemIdentifier'];
   if (kind === 'deployment') fields.push('deployment');
   if (kind === 'compose') fields.push('composeAction','direction','checkpointReference','image');
-  if (installing) fields.push('installation');
+  if (installing) fields.push('installation','closureSha256');
   if (kind === 'initial') fields.push('preparation');
   if (inspecting) fields.push('interruption');
   if (kind === 'pointer-recovery') fields.push('pointerRecovery');

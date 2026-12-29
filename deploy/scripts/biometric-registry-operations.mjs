@@ -1,15 +1,11 @@
 import { lstatSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 import { registrySource, verifyBiometricFleet } from './biometric-registry-binding.mjs';
+import { readBack, snapshot } from './biometric-registry-checkpoint.mjs';
 
-const schema = 'sabalan-biometric-registry/v1';
 const safeId = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(value);
 function requireSafe(value) {
   if (!value) throw new Error('Protected biometric operation refused');
-}
-
-function snapshot(base, entries) {
-  return Buffer.from(JSON.stringify({ schema, base, entries }));
 }
 
 async function protect(lease, phase, bytes, previous) {
@@ -18,14 +14,6 @@ async function protect(lease, phase, bytes, previous) {
   requireSafe(safeId(ref) && ref !== previous && ref !== lease.recoveryReference);
   await readBack(lease, ref, bytes);
   return ref;
-}
-
-async function readBack(lease, ref, expected) {
-  const local = await lease.openLocal(ref);
-  const remote = await lease.openIndependent(ref);
-  requireSafe(Buffer.isBuffer(local) && Buffer.isBuffer(remote) && local.length <= 525000 &&
-    local.equals(remote) && (!expected || expected.equals(remote)));
-  return remote;
 }
 
 // The operations bundle supplies the pinned compiled biometricWorkstationRegistry module.

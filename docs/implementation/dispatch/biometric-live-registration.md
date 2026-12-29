@@ -42,12 +42,20 @@ An error after rename may mean the addition was already published.
 
 ## Controller integration required before activation
 
-- Pin the two deploy/scripts/biometric-registry-*.mjs modules and the compiled
+- Pin all deploy/scripts/biometric-registry-*.mjs modules and the compiled
   backend dist/services/biometricWorkstationRegistry.js in the operations bundle.
   Import the latter as registry. Never load code from an operator-selected path.
-- In the protected backend Compose definition and erp-api-carrier.mjs
-  erpApiCompose, apply biometricBinding().environment and append its mount
-  exactly once. Allow only that exact additional bind during mount copying.
+- Inside the existing protected lease, call withBiometricCarriers(lease, registry, work)
+  from biometric-registry-binding.mjs. Keep public admission outside and after
+  successful completion. Inside work, use biometricProductionOverlay(image,
+  effectiveBaseJson) as the final private Compose input after docker-compose.prod.yml
+  and native overrides. Pass the approved immutable backend image ID and the
+  resolved base setting without logging either Compose document. Keep the same
+  inputs for config, up and rollback. The base Compose file stays inactive.
+  erpApiCompose copies the verified whole-directory bind into each API and
+  assertServingContext checks the binding in launch and recovery paths.
+  All participating Node processes need their own authenticated scope. Neither
+  environment variables nor a mounted backend automatically admit a carrier.
   The private Linux host directory /var/lib/sabalanerp/biometric-registry maps
   to /run/sabalan-biometric-registry with rprivate propagation. Provision the
   real directory 0700, files 0600, under protected ancestors, with no ACLs,
@@ -64,6 +72,26 @@ An error after rename may mean the addition was already published.
   through deploy.sh legacy configuration mode and deployment-biometric-configuration.mjs
   while enabled. Keep base JSON unchanged. Change the mount setting only through
   protected configuration rollout. No direct environment patch or dual writer.
+
+### Carrier admission contract
+
+The controller implements lease.verifyBiometricAdmission() by authenticating
+the independent decision and its bound encrypted backup, full independent
+readback, restore readiness, base identity, reader images and target under the
+current lease. Return only verified claims, never caller-provided JSON.
+The format is sabalan-biometric-carriers/v1 with target production, releaseId,
+operationId, recoveryReference, expiresAt (Unix milliseconds), images (immutable
+sha256 IDs for backend and all allowed APIs), and lowercase SHA-256 receipt
+digests encryptedBackup, independentReadback, restore and independentAdmission.
+The adapter owns authenticity and revocation. A digest alone proves neither.
+
+The wrapper checks the existing fleet and committed readbacks before work.
+Only first installation under closed maintenance can start with a null reference
+and an absent file. Stage all approved carriers and complete initialize inside
+that scope using the owning lease. lease.currentBiometricReference() must read
+the durable committed reference after work. The wrapper checks the whole fleet
+and both readbacks again before returning. A missing or corrupt existing file
+needs protected restore before this scope. Never reopen traffic on failure.
 
 ## Private operation interface
 

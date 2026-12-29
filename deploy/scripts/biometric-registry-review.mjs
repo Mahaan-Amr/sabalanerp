@@ -90,6 +90,71 @@ function historyFor(remote, trust, challenge, rows, preparation, cut, member, ki
   return history;
 }
 
+// A generation-one pointer attests neither upload nor readback. The writer
+// may be the original installer or a separate, signed pointer recovery.
+export function pointerEvidence({local, remote, trust, challenge, rows, record, journalAnchor, history, linkedTemporary}) {
+  const {operationId, reference} = record;
+  const recoveries = root => fs.readdirSync(root).filter(name => name.endsWith('-pointer-recovery.json'));
+  const names = recoveries(remote);
+  required(names.length <= 1 && isDeepStrictEqual(names, recoveries(local)));
+  const recovered = names.length === 1;
+  const writer = recovered ? names[0].slice(0, -'-pointer-recovery.json'.length) : operationId;
+  required(digest(writer) && (!recovered || writer !== operationId));
+  const read = file => {
+    const stat = fs.lstatSync(file, {bigint: true, throwIfNoEntry: false});
+    if (!stat) return null;
+    required(stat.isFile() && stat.nlink === 1n && stat.size <= 65536n && (stat.mode & 0o7777n) === 0o600n &&
+      fs.realpathSync(file) === file);
+    const fd = fs.openSync(file, fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK | fs.constants.O_RDONLY);
+    try {
+      const bytes = fs.readFileSync(fd);
+      const after = fs.lstatSync(file, {bigint: true});
+      required(after.dev === stat.dev && after.ino === stat.ino && after.ctimeNs === stat.ctimeNs &&
+        BigInt(bytes.length) === stat.size);
+      return bytes;
+    } finally { fs.closeSync(fd); }
+  };
+  const kind = recovered ? 'pointer-recovery' : 'installation';
+  const name = writer + '-' + kind;
+  const raw = read(path.join(remote, name + '.json'));
+  required(raw && raw.equals(read(path.join(local, name + '.json'))));
+  const request = JSON.parse(raw.toString('utf8'));
+  const decision = readDecision(path.join(remote, name + '.signed'), trust);
+  required(decision.approved === true && decision.kind === kind && decision.requestSha256 === sha(raw) &&
+    decision.format === 'sabalan-biometric-independent/v1' && decision.proof.operationId === writer &&
+    decision.proof.installation === challenge.installation);
+  if (recovered) {
+    const p = request.pointerRecovery;
+    const beat = rows.find(row => row.hash === request.heartbeat);
+    required(beat?.event === 'lease-heartbeat' && beat.phase === challenge.phase &&
+      Date.parse(beat.details.leaseExpiresAt) === request.leaseExpiresAt &&
+      isDeepStrictEqual(request, {format: 'sabalan-biometric-review/v1', kind, operationId: writer, ...challenge,
+        command: 'reconcile-installation-pointer', action: 'reconcile', heartbeat: beat.hash,
+        leaseExpiresAt: request.leaseExpiresAt, journalAnchor, pointerRecovery: p,
+        interruption: {status: 'pointer-pending', preparation: record, history}}) &&
+      p.operationId === operationId && p.generation === 1 && p.recoveryReference === reference &&
+      p.preparedAnchor === record.journalAnchor && p.journalAnchor === journalAnchor &&
+      p.installation === challenge.installation && p.heartbeat === beat.hash &&
+      isDeepStrictEqual(decision.proof.pointerRecovery, p));
+    for (const root of [local, remote]) required(!read(path.join(root, operationId + '-evidence.json')) &&
+      !read(path.join(root, operationId + '-evidence.json.uploading')));
+  } else required(sha(raw) === history.installation.requestSha256 && !linkedTemporary);
+  const evidence = {installation: challenge.installation, ...(recovered ? {operationId} : {}),
+    generation: 1, recoveryReference: reference, journalAnchor, ...(recovered ? {result: 'pointer-recovered'} : {})};
+  const expected = Buffer.from(JSON.stringify({...request, kind: 'evidence', evidence}) + '\n');
+  const file = writer + '-evidence.json';
+  const source = read(path.join(local, file));
+  const copy = read(path.join(remote, file));
+  const upload = read(path.join(remote, file + '.uploading'));
+  required(!read(path.join(local, file + '.uploading')) &&
+    (!source || expected.subarray(0, source.length).equals(source)) &&
+    (!copy || (source?.equals(expected) && copy.equals(expected) && !upload)) &&
+    (!upload || (source?.equals(expected) && expected.subarray(0, upload.length).equals(upload))) &&
+    (!linkedTemporary || (!source && !copy && !upload)));
+  return {writer, requestSha256: sha(raw), linkedTemporary,
+    localSha256: source && sha(source), remoteSha256: copy && sha(copy), uploadSha256: upload && sha(upload)};
+}
+
 // Only bounded, signed answers from the independent mount are accepted.
 // The request contains no environment, key material, workstation data or lease token.
 export function independentRegistryReview({trust, store, local, remote, guard, challenge}) {

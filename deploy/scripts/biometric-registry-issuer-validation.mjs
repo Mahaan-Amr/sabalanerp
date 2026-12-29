@@ -41,7 +41,8 @@ function directory(name, uid) {
 function read(file, uid, mode, limit, allowEmptyUpload = false) {
   const stat = fs.lstatSync(file, {bigint: true});
   check(stat.isFile() && stat.uid === BigInt(uid) && stat.nlink === 1n &&
-    (stat.mode & 0o7777n) === BigInt(mode) && (stat.size > 0n || (allowEmptyUpload && file.endsWith('.sabrec.uploading'))) && stat.size <= BigInt(limit) &&
+    (stat.mode & 0o7777n) === BigInt(mode) && (stat.size > 0n || (allowEmptyUpload &&
+      (file.endsWith('.sabrec.uploading') || file.endsWith('-evidence.json.uploading')))) && stat.size <= BigInt(limit) &&
     fs.realpathSync(file) === file);
   const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
   const stable = s => s.dev === stat.dev && s.ino === stat.ino && s.ctimeNs === stat.ctimeNs && s.size === stat.size;
@@ -276,16 +277,71 @@ function initialJournal(r, entries, restore) {
       journalAnchor: entries[2].hash}) && restore.members[p.reference].registryMemberSha256 === restore.initialMemberSha256);
 }
 
+function pointerEvidenceBoundary(r, rows, uid) {
+  const {status, preparation, evidence, history} = r.interruption;
+  const {operationId, reference} = preparation;
+  const {writer, linkedTemporary, localSha256, remoteSha256, uploadSha256} = evidence;
+  const recovered = writer !== operationId;
+  const names = fs.readdirSync(incoming).filter(name => name.endsWith('-pointer-recovery.json'));
+  check(digest(writer) && writer !== r.operationId && typeof linkedTemporary === 'boolean' &&
+    same(names, recovered ? [writer + '-pointer-recovery.json'] : []) &&
+    (!linkedTemporary || (recovered && localSha256 === null && uploadSha256 === null)) &&
+    same(Object.keys(evidence).sort(), ['linkedTemporary','localSha256','remoteSha256','requestSha256','uploadSha256','writer']));
+  const prefix = incoming + '/' + writer;
+  const file = prefix + '-evidence.json';
+  const kind = recovered ? 'pointer-recovery' : 'installation';
+  const bytes = read(prefix + '-' + kind + '.json', uid, 0o600, 65536);
+  const request = json(bytes);
+  check(sha(bytes) === evidence.requestSha256 && request.operationId === writer &&
+    request.kind === kind && request.installation === r.installation);
+  if (recovered) {
+    const p = request.pointerRecovery;
+    const beat = rows.find(row => row.hash === request.heartbeat);
+    check(beat?.event === 'lease-heartbeat' && beat.phase === r.phase && beat.sequence < rows.at(-1).sequence &&
+      Date.parse(beat.details.leaseExpiresAt) === request.leaseExpiresAt &&
+      request.command === 'reconcile-installation-pointer' && request.action === 'reconcile' &&
+      request.deploymentId === r.deploymentId && request.releaseId === r.releaseId && request.targetCommit === r.targetCommit &&
+      same(request.interruption, {status: 'pointer-pending', preparation, history}) &&
+      p.operationId === operationId && p.generation === 1 && p.recoveryReference === reference &&
+      p.journalAnchor === r.journalAnchor && p.preparedAnchor === preparation.journalAnchor &&
+      p.heartbeat === beat.hash && p.installation === r.installation);
+    const envelope = JSON.parse(read(prefix + '-pointer-recovery.signed', uid, 0o600, 65536).toString('utf8'));
+    const decision = JSON.parse(Buffer.from(envelope.payload, 'base64').toString('utf8'));
+    check(decision.kind === kind && decision.approved === true && decision.requestSha256 === sha(bytes) &&
+      decision.proof.operationId === writer && same(decision.proof.pointerRecovery, p));
+    for (const suffix of ['-evidence.json','-evidence.json.uploading'])
+      check(!fs.lstatSync(incoming + '/' + operationId + suffix, {throwIfNoEntry: false}));
+  } else check(evidence.requestSha256 === history.installation.requestSha256);
+  const body = {installation: r.installation, ...(recovered ? {operationId} : {}), generation: 1,
+    recoveryReference: reference, journalAnchor: r.journalAnchor, ...(recovered ? {result: 'pointer-recovered'} : {})};
+  const expected = Buffer.from(JSON.stringify({...request, kind: 'evidence', evidence: body}) + '\n');
+  if (status === 'committed') {
+    check(!linkedTemporary && remoteSha256 === sha(expected) && localSha256 === remoteSha256 &&
+      read(file, uid, 0o600, 65536).equals(expected) && uploadSha256 === null);
+  } else {
+    check(status === 'pointer-evidence-pending' && remoteSha256 === null &&
+      (localSha256 === null || digest(localSha256)) && !fs.lstatSync(file, {throwIfNoEntry: false}) &&
+      !rows.some(row => row.event === 'biometric-installation-completed'));
+  }
+  if (uploadSha256 === null) check(!fs.lstatSync(file + '.uploading', {throwIfNoEntry: false}));
+  else {
+    const partial = read(file + '.uploading', uid, 0o600, 65536, true);
+    check(localSha256 === sha(expected) && uploadSha256 === sha(partial) && expected.subarray(0, partial.length).equals(partial));
+  }
+}
+
 function interruptionBoundary(r, entries, rows, restore, policy, source, uid) {
   const {status, preparation, history} = r.interruption;
   const {operationId, reference} = preparation;
-  const completed = status === 'committed' || status === 'pointer-pending';
+  const present = status === 'committed' || status === 'pointer-evidence-pending';
+  const completed = present || status === 'pointer-pending';
   check(digest(operationId) && operationId !== r.operationId &&
     (completed || status === 'sealed-absent' || status === 'published-pending') &&
-    same(r.interruption, {status, preparation, history}) && same(source.interruption, r.interruption) &&
+    same(r.interruption, {status, preparation, history, ...(present ? {evidence: r.interruption.evidence} : {})}) &&
+    same(source.interruption, r.interruption) &&
     same(policy.interruption, r.interruption) && entries.at(-1).hash === r.journalAnchor &&
-    r.generation === Number(status === 'committed') &&
-    r.recoveryReference === (status === 'committed' ? reference : null));
+    r.generation === Number(present) && r.recoveryReference === (present ? reference : null));
+  if (present) pointerEvidenceBoundary(r, rows, uid);
   initialJournal({...r, operationId, preparation}, entries.slice(0, 3), restore);
   const last = entries[3];
   check(entries.length === 3 ? !completed : entries.length === 4 &&

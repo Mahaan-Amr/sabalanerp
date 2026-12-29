@@ -14,7 +14,7 @@ import {validateMaintenanceBinding} from '../../backend/scripts/maintenance-imag
 import {loseErpQaAcknowledgement,readErpQaRehearsalAuthority,recordQaErpBootstrap,verifyErpBootstrapAuthority,
   verifyErpNativeQualification} from './erp-edge-native-qualification.mjs';
 import {assertErpLoginBuild,erpReturnProbes,erpFrontendRotationPlan,erpFrontendService,verifyErpBrowserReadback,verifyErpRestore,verifyRetiredApi} from './erp-frontend-slots.mjs';
-import {openNativeErpRetirementChannel} from './erp-edge-retirement-channel.mjs';
+import {assertTerminalAcksIdle,openNativeErpRetirementChannel} from './erp-edge-retirement-channel.mjs';
 
 const project = 'sabalanerp';
 const directoryName = '.deploy-state/erp-blue-green';
@@ -693,13 +693,8 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
         installPrivate(apiReceipt,bytes,createHash('sha256').update(bytes).digest('hex'));
         syncDirectory(root);
       }
-      const initPid = edge.State.Pid;
-      const command = '/opt/sabalan-edge/erp-blue-green-edge-service.mjs';
-      const children = fs.readFileSync(`/proc/${initPid}/task/${initPid}/children`,'utf8').trim().split(/\s+/).filter(Boolean).map(Number);
-      const node = [initPid,...children].filter(pid=>fs.readFileSync(`/proc/${pid}/cmdline`,'utf8').split('\0').includes(command));
-      assert.equal(node.length,1,'ERP_ROUTING_RETIREMENT_EDGE_PROCESS_CHANGED');
       const channel = openNativeErpRetirementChannel({journalDirectory:path.join(root,'journals'),
-        edgePid:node[0],edgeSocketPath:'/app/erp-edge-journals/retirement.sock'});
+        edgePid:edge.State.Pid,edgeSocketPath:'/app/erp-edge-journals/retirement.sock'});
       remaining = await store.retireExpiredErpFrontends([build.id],head.publicationSha256,channel);
     }
     const retired = JSON.parse(readPinnedContent(receipt,undefined,{privatePlan:true,maximum:4096}));
@@ -726,6 +721,7 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
         lock.assertOwned();
         // Keep the process alive until its guardian has reaped all descendants
         // and observed SQL quiet. A lost Docker response resumes from the receipt.
+        assertTerminalAcksIdle(path.join(root,'journals'));
         if (api.State.Running) docker(['stop','--time','-1',api.Id]);
         const stopped=service(name,true);
         assert.deepEqual(record.carrier,birth(stopped),'ERP_ROUTING_RETIREMENT_API_CHANGED');
@@ -737,18 +733,21 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
         assertProtectedLock(repository);
         lock.assertOwned();
         assert.equal((await store.readPublication()).publicationSha256,after.publicationSha256);
+        assertTerminalAcksIdle(path.join(root,'journals'));
         docker(['rm',stopped.Id]);
         assert.equal(service(name,true),null,'ERP_ROUTING_RETIREMENT_API_STILL_PRESENT');
       }
     }
     const pinned = service(target,true);
     assert.deepEqual(birth(pinned),birth(carrier),'ERP_ROUTING_RETIREMENT_CARRIER_CHANGED');
+    assertTerminalAcksIdle(path.join(root,'journals'));
     if (pinned.State.Running) docker(['stop','--time','30',pinned.Id]);
     assertProtectedLock(repository);
     lock.assertOwned();
     const stopped = service(target,true);
     assert.deepEqual(birth(stopped),birth(carrier),'ERP_ROUTING_RETIREMENT_CARRIER_CHANGED');
     assert.equal(stopped.State.Status,'exited','ERP_ROUTING_RETIREMENT_CARRIER_STILL_RUNNING');
+    assertTerminalAcksIdle(path.join(root,'journals'));
     docker(['rm',stopped.Id]);
     assert.equal(service(target,true),null,'ERP_ROUTING_RETIREMENT_SLOT_STILL_OCCUPIED');
     return after;

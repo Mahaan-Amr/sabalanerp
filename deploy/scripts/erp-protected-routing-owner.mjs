@@ -807,7 +807,12 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
           'lockPid','paperReceipt','readerReceipt','releaseId','size']);
         if (unchanged) return;
       } else {
-        assert.equal(checkpoint.ledger?.count,559,'ERP_ROUTING_API_RETURN_CATALOG_UNPROVEN');
+        const count=checkpoint.ledger?.count;
+        assert.ok(count===559 || count===560,'ERP_ROUTING_API_RETURN_CATALOG_UNPROVEN');
+        assert.deepEqual(checkpoint.ledger,{count,sha256:count===560
+          ? '5535053d0dc2a441ef523e00abb8100cf9033eeec4ea56c193b1922af930a1a4'
+          : '07f8c1c934499b78dd4b0bcd44ffe340af46ad9a158ddea52b87fe77a9cc2218'},
+          'ERP_ROUTING_API_RETURN_CATALOG_UNPROVEN');
       }
       const {erpWorkerSha256}=await import('./erp-api-carrier.mjs');
       lock.assertOwned();
@@ -833,6 +838,7 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
         assert.equal(observed.commit,worker.Config.Labels['io.sabalan.performance.source-commit'],
           'ERP_ROUTING_WORKER_SOURCE_CHANGED');
       }
+      assert.deepEqual(evidence.before?.ledger,checkpoint.ledger,'ERP_ROUTING_WORKER_LEDGER_CHANGED');
       assert.deepEqual(evidence.after?.ledger,checkpoint.ledger,'ERP_ROUTING_WORKER_LEDGER_CHANGED');
       assert.equal(evidence.after?.activationMicros,checkpoint.smsActivationMicros,
         'ERP_ROUTING_WORKER_ACTIVATION_CHANGED');
@@ -840,7 +846,7 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
       const review=assessSmsWorkerCompatibility({action:'rollback',image:worker.Image,
         cutSha256:receipt.cutSha256},evidence);
       assert.equal(review.status,'independent-admission-required','ERP_ROUTING_WORKER_RETURN_INCOMPATIBLE');
-      // No approved independent issuer exists for a 559 public return.
+      // Never downgrade a 560 observation to the 559 worker qualification.
       // A consistent observation, including a private one, grants no switch.
       assert.fail('ERP_ROUTING_WORKER_RETURN_INDEPENDENT_ADMISSION_REQUIRED');
     }

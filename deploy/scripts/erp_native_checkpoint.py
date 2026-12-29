@@ -17,12 +17,46 @@ from native_host_packages import _lock
 # SHA-256 of LF-joined name:checksum pairs, sorted by ASCII migration name
 # without a trailing LF. This pins source bytes, never a deployment receipt.
 LEDGER_SHA256 = '10c11e96e950fe14640bbadd075ac51dfb1c261cf2bc2d4c01d74766df9b69d6'
+MEASUREMENT = '20261228131500_project_return_measurement_modes'
+MEASUREMENT_SHA256 = '0fff1b8c2b4ce3cfdf2fec88d90d49c93cef4687dae5031859be65f7cc75950a'
+MEASURED_SMS_LEDGER_SHA256 = '5535053d0dc2a441ef523e00abb8100cf9033eeec4ea56c193b1922af930a1a4'
 PAPER = '20261227100000_paper_delivery_receipt'
 PAPER_SHA256 = '1e7d8668b3c91d453817f782f470dae7960f56664b0a68ee1f5edbc5b671ad6a'
 DAY = '20261227090000_attendance_day_completion'
 DAY_SHA256 = '70751c377ddefd4457a093ad35c7d38de994afcb7bbf2a1dc42fa37be609174e'
 READER = '20261223080000_attendance_reader_diagnostics'
 READER_SHA256 = '34c90df54747ea75225774c571792e1ebbe7aba27506de9feb96aaf07b761370'
+
+
+def measured_sms_return_sql():
+    """Check the replacement independently of the migration ledger (PostgreSQL 15)."""
+    def calculation(group):
+        column = f'"{group}Calculation"'
+        length = f"(({column} ->> 'lengthMeters'::text))::numeric"
+        rows = f"({column} -> 'rows'::text)"
+        return (f"(({column} IS NULL) OR ((jsonb_typeof({rows}) = 'array'::text)"
+                f" AND (jsonb_array_length({rows}) > 0) AND ({length} > (0)::numeric)"
+                f' AND (round(({length} * "effectiveWidthMeters"), 30) = "{group}Quantity")))')
+
+    expression = (
+        """((unit = 'meter'::text) OR (("healthyCalculation" IS NULL) AND ("damagedCalculation" IS NULL))"""
+        """ OR (((unit = 'squareMeter'::text) AND ("configurationKey" <> ''::text)"""
+        ' AND ("effectiveWidthMeters" > (0)::numeric) AND ("healthyAreaSquareMeters" = "healthyQuantity")'
+        ' AND ("damagedAreaSquareMeters" = "damagedQuantity")'
+        f" AND {calculation('healthy')} AND {calculation('damaged')}) IS TRUE))")
+    return f"""(SELECT count(*)=1 FROM public._prisma_migrations WHERE migration_name='{MEASUREMENT}')
+      AND EXISTS (SELECT FROM public._prisma_migrations p WHERE p.migration_name='{MEASUREMENT}'
+        AND p.rolled_back_at IS NULL AND p.applied_steps_count=1 AND p.checksum='{MEASUREMENT_SHA256}'
+        AND p.finished_at<=m.started_at)
+      AND (SELECT count(*)=1 AND bool_and(
+        c.relkind='r' AND c.relpersistence='p' AND NOT c.relispartition
+        AND k.conname='project_return_item_calculation_basis_check'
+        AND k.contype='c' AND k.convalidated AND k.conislocal AND k.coninhcount=0
+        AND NOT k.connoinherit AND NOT k.condeferrable AND NOT k.condeferred
+        AND pg_get_expr(k.conbin,k.conrelid,false) COLLATE "C"=$basis${expression}$basis$)
+      FROM pg_constraint k JOIN pg_class c ON c.oid=k.conrelid
+      WHERE c.oid='public.project_return_version_items'::regclass
+        AND k.conname IN ('project_return_item_calculation_basis_check','project_return_item_calculation_unit_check'))"""
 
 
 def day_shape_sql():

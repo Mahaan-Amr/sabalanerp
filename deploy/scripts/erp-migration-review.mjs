@@ -44,6 +44,38 @@ function ledger(checksums) {
   return {count:lines.length,sha256:sha(lines.join('\n'))};
 }
 
+// Diagnostic only. Match the complete Prisma trees of 0607764c -> 0804b08c
+// (including schema and lock), even when a later commit only changes tooling.
+// These are source expectations, never observations of the live database.
+function smsMaintenanceBlocker(repository, api, candidate) {
+  const git = candidateGit(repository);
+  const tree = id => git('rev-parse','--verify',id+':backend/prisma').trim();
+  if (tree(api)!=='90e3f7c69d4cd7884ee15c9df0dbb974f18a803d' ||
+      tree(candidate)!=='a4284473b38bb927f66c49c1a2008a1354a8a858') return;
+  const migration = '20261228170000_sms_tracking';
+  const before = ledger(catalog(repository,api).checksums);
+  const {checksums} = catalog(repository,candidate,migration);
+  const after = ledger(checksums);
+  const sqlSha256 = checksums.get(migration);
+  checksums.delete(migration);
+  if (before.count!==558 || before.sha256!=='10c11e96e950fe14640bbadd075ac51dfb1c261cf2bc2d4c01d74766df9b69d6' ||
+      ledger(checksums).sha256!==before.sha256 ||
+      sqlSha256!=='67eb830d856e7bd55345c758eb631970d611086a93bbabe7d0663f47e5a49dfa' ||
+      after.count!==559 || after.sha256!=='07f8c1c934499b78dd4b0bcd44ffe340af46ad9a158ddea52b87fe77a9cc2218') return;
+  return {
+    reason:'sms-tracking-requires-protected-maintenance-dedicated-executor-and-worker-replacement',
+    stopBeforeMutation:true, maintenanceReviewRequired:true, publicMigrationAuthorized:false,
+    sourceTransition:{migration,sqlSha256,before,after},
+    blockers:['protected-plan-ends-at-paper-receipt','sms-tracking-executor-unavailable',
+      'native-refresh-requires-unchanged-worker-image','post-migration-catalog-verifier-required'],
+    requiredEvidence:['verified-baseline-and-only-sms-pending','public-writes-blocked',
+      'worker-drained-and-database-quiet','existing-sms-holds-preserved',
+      'fresh-checkpoint-and-independent-readback','leased-bounded-ddl-and-atomic-ledger-receipt',
+      'post-migration-ledger-schema-runtime-grants-and-single-activation',
+      'safe-worker-replacement-before-reopening','rollback-preserves-acknowledged-writes-and-sms-effects'],
+  };
+}
+
 // Evaluate the API pair used by the private controller. The offline fleet
 // wrapper below also checks every additional producer against this baseline.
 export function reviewMigration(repository, api, candidate, reviewFile, reviewSha256) {
@@ -54,6 +86,10 @@ export function reviewMigration(repository, api, candidate, reviewFile, reviewSh
   if (comparison.classification==='unchanged') {
     const current = ledger(catalog(repository,candidate).checksums);
     return {report:{...identity,route:'no-migration',before:current,after:current}};
+  }
+  if (comparison.reason==='unsupported-schema-change') {
+    const blocker = smsMaintenanceBlocker(repository,api,candidate);
+    if (blocker) return {report:{...identity,route:'protected-maintenance',...blocker}};
   }
   if (comparison.classification!=='nullable-addition') return refuse(comparison.reason);
   if (!reviewFile || !reviewSha256) return refuse('pinned-expansion-review-required');

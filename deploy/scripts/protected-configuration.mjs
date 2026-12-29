@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { readPinnedContent } from './prebuilt-release-plan.mjs';
 import { assertProtectedLock } from './erp-protected-routing-owner.mjs';
@@ -863,19 +863,62 @@ function watchApiRebind(inventory, id, workerSha256) {
   const bytes = Buffer.from(JSON.stringify({ container: id, format: 'sabalan-api-rebind/v1',
     image, service, workerSha256 }) + '\n');
   const digestPin = bytesDigest(bytes);
-  let identity;
-  return signedPin => {
+  let identity, attempted = false;
+  const verify = signedPin => {
     assert.equal(signedPin, digestPin);
     assert.deepEqual(directoryIdentity(), root);
     const current = fs.lstatSync(file, { bigint: true });
     assert.ok(current.isFile() && current.uid === 0n && current.nlink === 1n && !(current.mode & 0o077n));
-    identity ??= [current.dev, current.ino, current.ctimeNs, current.mtimeNs];
+    assert.ok(identity);
     assert.deepEqual([current.dev, current.ino, current.ctimeNs, current.mtimeNs], identity);
     assert.ok(readPinnedContent(file, signedPin, { maximum: 16384 }).equals(bytes));
     const after = fs.lstatSync(file, { bigint: true });
     assert.deepEqual([after.dev, after.ino, after.ctimeNs, after.mtimeNs], identity);
     assert.deepEqual(directoryIdentity(), root);
   };
+  const publish = async (decision, check) => {
+    assert.ok(!attempted && !identity);
+    attempted = true;
+    const authorize = async () => {
+      await check();
+      assertProtectedLock(repository);
+      assert.ok(decision.stage === 'before' && decision.carrier.id === id && decision.carrier.status === 'exited' &&
+        decision.workerSha256 === workerSha256 && decision.rebindGrantSha256 === digestPin &&
+        decision.expiresAt > Date.now() + 30000);
+      assert.equal(readerClaim(null, workerSha256, false).active, workerSha256);
+      assert.deepEqual(directoryIdentity(), root);
+      assert.ok(!stat(file));
+    };
+    await authorize();
+    const dir = fs.openSync(directory, fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW | fs.constants.O_RDONLY);
+    try {
+      const parent = fs.fstatSync(dir, { bigint: true });
+      assert.deepEqual([parent.dev, parent.ino], root);
+      // Keep both names relative to the same pinned directory. An interrupted
+      // publication remains held by the exclusive recovery intent.
+      const base = '/proc/self/fd/' + dir;
+      const temporary = path.join(base, '.runtime-' + randomBytes(24).toString('hex'));
+      const fd = fs.openSync(temporary, 'wx', 0o600);
+      try {
+        fs.writeFileSync(fd, bytes);
+        fs.fsyncSync(fd);
+        await authorize();
+        const written = fs.fstatSync(fd, { bigint: true });
+        const named = fs.lstatSync(temporary, { bigint: true });
+        assert.ok(written.isFile() && written.uid === 0n && written.nlink === 1n &&
+          (written.mode & 0o7777n) === 0o600n && written.size === BigInt(bytes.length) &&
+          written.dev === named.dev && written.ino === named.ino);
+        // link is atomic and refuses even an identical pre-existing target.
+        fs.linkSync(temporary, path.join(base, path.basename(file)));
+        fs.unlinkSync(temporary);
+        fs.fsyncSync(dir);
+        const installed = fs.fstatSync(fd, { bigint: true });
+        identity = [installed.dev, installed.ino, installed.ctimeNs, installed.mtimeNs];
+        verify(decision.rebindGrantSha256);
+      } finally { fs.closeSync(fd); }
+    } finally { fs.closeSync(dir); }
+  };
+  return Object.freeze({ publish, verify });
 }
 
 // No dispatch from main(), install() or the observation callback. A separate
@@ -939,7 +982,7 @@ async function recoverInterruptedReaders(owner, request) {
   let previousReadback = proof.independentReadback;
   const review = async (stage, index) => {
     await check();
-    const decision = await owner.readVerifiedReaderRecoveryStep();
+    const decision = Object.freeze(structuredClone(await owner.readVerifiedReaderRecoveryStep()));
     const { independentReadback, carrier } = decision;
     assert.ok(decision.recoveryIntentSha256 === pin && decision.heartbeat === request.heartbeat &&
       decision.stage === stage && decision.index === index && decision.previousReadback === previousReadback &&
@@ -977,10 +1020,18 @@ async function recoverInterruptedReaders(owner, request) {
       } else if (stage === 'before') {
         assert.ok(id !== worker.id && rebindChecks.has(id) && !admittedGrants.has(id) &&
           digest(decision.rebindGrantSha256));
+        await rebindChecks.get(id).publish(decision, async () => {
+          await check();
+          assert.ok(fence && remaining.has(id) && !remaining.has(worker.id) &&
+            decision.index === index && decision.recoveryIntentSha256 === pin &&
+            decision.independentReadback === previousReadback && admissionUntil > Date.now() + 30000);
+          for (const [api, grant] of admittedGrants) rebindChecks.get(api).verify(grant);
+        });
         admittedGrants.set(id, decision.rebindGrantSha256);
+        await census();
       }
       // Pin the exact grant through the API start and all later reviews.
-      for (const [api, grant] of admittedGrants) rebindChecks.get(api)(grant);
+      for (const [api, grant] of admittedGrants) rebindChecks.get(api).verify(grant);
     }
     assert.ok(decision.expiresAt > Date.now() + 30000);
     return decision.expiresAt;

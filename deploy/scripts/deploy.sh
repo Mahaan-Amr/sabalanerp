@@ -2104,11 +2104,13 @@ async function run(){
     if(exists(active)){
       const raw=read(active,16*1024**2).toString();
       // A stopped pre-drain inventory belongs to the installation owner.
-      if(command==='status' && raw.includes('biometric-reader-inventory'))throw Error();
-      if(raw.includes('biometric-installation-')){
+      if(raw.includes('biometric-installation-') || (command==='status' && raw.includes('biometric-reader-inventory'))){
         assert.ok(raw.endsWith('\n'));
-        for(const line of raw.slice(0,-1).split('\n'))
-          assert.ok(!JSON.parse(line).event.startsWith('biometric-installation-'));
+        for(const line of raw.slice(0,-1).split('\n')){
+          const {event}=JSON.parse(line);
+          assert.ok(!event.startsWith('biometric-installation-') &&
+            !(command==='status' && event==='biometric-reader-inventory'));
+        }
       }
     }
   }

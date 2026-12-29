@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
 import path from 'node:path';
 
 export interface WorkstationConfig {
@@ -21,7 +22,7 @@ function key(value: unknown): string {
 }
 
 // The registry accepts new identities only. Existing environment entries always stay authoritative.
-function parse(text: string, base: ConfigDocument): ConfigDocument {
+function parse(text: string, base: ConfigDocument, environment = false): ConfigDocument {
   if (Buffer.byteLength(text) > limit) return invalid();
   let document;
   try { document = JSON.parse(text); } catch { return invalid(); }
@@ -35,10 +36,11 @@ function parse(text: string, base: ConfigDocument): ConfigDocument {
         Object.keys(c).sort().join(',') !== 'activeTransportKeyId,commandSecretBase64,transportKeysBase64' ||
         typeof c.activeTransportKeyId !== 'string' || !validId.test(c.activeTransportKeyId) ||
         !c.transportKeysBase64 || typeof c.transportKeysBase64 !== 'object' || Array.isArray(c.transportKeysBase64) ||
-        Object.keys(c.transportKeysBase64).length !== 1 ||
+        (!environment && Object.keys(c.transportKeysBase64).length !== 1) ||
+        Object.keys(c.transportKeysBase64).some(name => !validId.test(name)) ||
         !Object.prototype.hasOwnProperty.call(c.transportKeysBase64, c.activeTransportKeyId)) return invalid();
     ids.add(id.toUpperCase());
-    for (const secret of [key(c.commandSecretBase64), key(c.transportKeysBase64[c.activeTransportKeyId])]) {
+    for (const secret of [key(c.commandSecretBase64), ...Object.values(c.transportKeysBase64).map(key)]) {
       if (keys.has(secret)) return invalid();
       keys.add(secret);
     }
@@ -46,24 +48,34 @@ function parse(text: string, base: ConfigDocument): ConfigDocument {
   return document;
 }
 
+export function parseRegistryBase(text: string): ConfigDocument {
+  const base = parse(text, {}, true);
+  if (!Object.keys(base).length) return invalid();
+  return base;
+}
+
+export function parseRegistrySnapshot(text: string, base: ConfigDocument): ConfigDocument {
+  return parse(text, base);
+}
+
 function checkDirectory(directory: string) {
   if (!path.isAbsolute(directory) || fs.realpathSync(directory) !== directory) return invalid();
   const stat = fs.lstatSync(directory);
   if (!stat.isDirectory() || (process.platform !== 'win32' &&
-      (stat.uid !== process.getuid!() || (stat.mode & 0o077) !== 0))) return invalid();
+      (stat.uid !== process.getuid!() || (stat.mode & 0o7777) !== 0o700))) return invalid();
 }
 
-export function readRegistry(directory: string, base: ConfigDocument): ConfigDocument {
+export function readRegistry(directory: string, base: ConfigDocument, required = false): ConfigDocument {
   checkDirectory(directory);
   const file = path.join(directory, filename);
   const stat = fs.lstatSync(file, { throwIfNoEntry: false });
-  if (!stat) return {};
+  if (!stat) return required ? invalid() : {};
   if (!stat.isFile() || stat.isSymbolicLink()) return invalid();
   const fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0));
   try {
     const actual = fs.fstatSync(fd);
     if (!actual.isFile() || actual.size > limit || actual.nlink > 1 ||
-        (process.platform !== 'win32' && (actual.uid !== process.getuid!() || (actual.mode & 0o077) !== 0))) return invalid();
+        (process.platform !== 'win32' && (actual.uid !== process.getuid!() || (actual.mode & 0o7777) !== 0o600))) return invalid();
     return parse(fs.readFileSync(fd, 'utf8'), base);
   } finally { fs.closeSync(fd); }
 }
@@ -79,12 +91,29 @@ export function prepareAddition(directory: string, base: ConfigDocument, expecte
 
 // Called only by the private operator tool. The serving process needs a read-only directory mount.
 export function addWorkstation(directory: string, base: ConfigDocument, expected: string, input: string) {
+  publish(directory, () => prepareAddition(directory, base, expected, input));
+}
+
+// Compare again under the writer lock. Recovery may fill missing entries but never discard a newer one.
+export function publishRegistry(directory: string, base: ConfigDocument, before: string | null, after: string) {
+  publish(directory, () => {
+    const current = readRegistry(directory, base, before !== null);
+    if (before === null ? fs.existsSync(path.join(directory, filename)) : JSON.stringify(current) !== before) return invalid();
+    const next = parse(after, base);
+    for (const [id, config] of Object.entries(current)) {
+      if (!Object.prototype.hasOwnProperty.call(next, id) || !isDeepStrictEqual(next[id], config)) return invalid();
+    }
+    return JSON.stringify(next);
+  });
+}
+
+function publish(directory: string, prepare: () => string) {
   checkDirectory(directory);
   const lock = path.join(directory, '.register');
   fs.mkdirSync(lock, { mode: 0o700 });
   const pending = path.join(lock, filename);
   try {
-    const next = prepareAddition(directory, base, expected, input);
+    const next = prepare();
     const fd = fs.openSync(pending, 'wx', 0o600);
     try { fs.writeFileSync(fd, next); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
     fs.renameSync(pending, path.join(directory, filename));

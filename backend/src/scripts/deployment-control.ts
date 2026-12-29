@@ -12,6 +12,7 @@ import {
   transitionDeployment,
   type DeploymentPhase,
 } from '../services/deploymentControl';
+import { configurationPointer } from '../services/deploymentCheckpointStorage';
 import { appendDeploymentHostJournal, validateDeploymentHostJournal } from '../services/deploymentHostJournal';
 import { recordCustomerChequeAdmission, type CustomerChequeQualification } from '../services/customerChequeDeployment';
 import { assertRuntimeControlOwnership } from '../services/runtimeControlOwnership';
@@ -225,6 +226,10 @@ const prepare = async (firstSplit = false) => {
     throw new Error('First-role cutover requires its dedicated existing scanner-free release operation.');
   }
   if (preservedClamav && (process.env.DEPLOYMENT_CLAMAV_REPAIR === 'true' || clamavOperation === 'incident-recovery')) throw new Error('Scanner preservation cannot perform repair.');
+  const protectedConfiguration = await configurationPointer(REPORT_DIR);
+  if (protectedConfiguration && (firstSplit || process.env.DEPLOYMENT_MODE !== 'release')) {
+    throw new Error('DEPLOYMENT_PROTECTED_CONFIGURATION_MODE_INVALID');
+  }
   const session: Session = {
     deploymentId: process.env.DEPLOYMENT_ID || `deploy-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
     leaseToken: crypto.randomBytes(32).toString('hex'),
@@ -283,6 +288,7 @@ const prepare = async (firstSplit = false) => {
   await writeSession(session, true);
   await fs.promises.rm(JOURNAL_PATH, { force: true });
   await journal(session, 'deployment-prepared', {
+    ...(protectedConfiguration ? { protectedConfigurationRequired: true, protectedConfiguration } : {}),
     clamavOperation: session.clamavOperation,
     ...(customerChequeQualification ? { customerChequeQualification } : {}),
     ...(rollbackPerformanceEnvironment.DEPLOYMENT_RELEASE_ID

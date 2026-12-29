@@ -1073,6 +1073,7 @@ async function checkpointCatalog(tx: Prisma.TransactionClient, options: CatalogV
   const sms = await readInstalledSmsReceipt(tx, packagedSmsSources(), latest.logs, latest.files, original.installation);
   if (!sameCatalogDatabase(original.database, sms.receipt.catalogDatabase)) failure('SMS_RECEIPT_CHANGED');
   const scope = currentCatalogScope(latest.files, latest.index);
+  if (sms.measurementName) scope.appliedNames.add(sms.measurementName);
   scope.appliedNames.add(sms.migrationName);
   scope.tables = [...new Set([...scope.tables, 'sms_tracking_activation', 'sms_delivery_records'])].sort();
   return { ...sms, scope, smsInstallation: original.installation };

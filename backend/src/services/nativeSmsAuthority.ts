@@ -49,7 +49,7 @@ function exact(value: object, fields: string) {
 // No grant writer, transaction creation, command dispatch or DDL lives here.
 export function nativeSmsAuthority(owner: Owner, sources: ReadonlyMap<string, Buffer>) {
   const { deploymentId, releaseId, leaseToken } = owner;
-  const { sqlSha256, before, after, migration } = reviewProtectedSmsSources(sources);
+  const { sqlSha256, before, after, migration, count, releaseSet } = reviewProtectedSmsSources(sources);
   const pin = process.env.DEPLOYMENT_SMS_GRANT_SHA256;
   const read = () => {
     const env = process.env;
@@ -72,7 +72,7 @@ export function nativeSmsAuthority(owner: Owner, sources: ReadonlyMap<string, Bu
       || fs.readFileSync('/app/.allocation-build-commit', 'utf8').trim() !== g.target
       || !image(g.image) || g.image !== env.DEPLOYMENT_CONTROL_IMAGE
       || !image(g.previous) || g.previous !== env.DEPLOYMENT_PREVIOUS_BACKEND_IMAGE || g.image === g.previous
-      || g.releaseSet !== sqlSha256 || g.before !== before || g.after !== after
+      || g.releaseSet !== releaseSet || g.before !== before || g.after !== after
       || ![g.checkpoint, g.rows, g.delivery, g.hold, g.worker].every(digest)
       || typeof g.operator !== 'string' || !/^[a-z_][a-z0-9_]{0,62}$/.test(g.operator)
       || g.operator === env.DEPLOYMENT_CHECKPOINT_RUNTIME_USER
@@ -146,7 +146,7 @@ export function nativeSmsAuthority(owner: Owner, sources: ReadonlyMap<string, Bu
           AND classid=0 AND objid=741936426 AND objsubid=1)
         AND (${phase === 0} OR EXISTS (SELECT FROM pg_locks WHERE pid=pg_backend_pid() AND granted
           AND relation='public._prisma_migrations'::regclass AND mode='ShareRowExclusiveLock'))
-        AND (SELECT count(*)=${phase === 2 ? 559 : 558} AND count(DISTINCT migration_name)=count(*)
+        AND (SELECT count(*)=${phase === 2 ? count : 558} AND count(DISTINCT migration_name)=count(*)
           AND bool_and(finished_at IS NOT NULL AND checksum IS NOT NULL)
           AND encode(sha256(convert_to(string_agg(migration_name || ':' || checksum,chr(10)
             ORDER BY migration_name COLLATE "C"),'UTF8')),'hex')=${phase === 2 ? after : before} FROM ledger)

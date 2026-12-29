@@ -236,7 +236,7 @@ the final independent readbacks before releasing the scope.
 
 ### Independent trust and storage
 
-Install the separately authorized review issuer's Ed25519 public key as binary
+For the optional signed-file transport only, pin the authorized issuer's Ed25519 public key as binary
 DER SubjectPublicKeyInfo at /etc/sabalan-runtime/biometric-admission.der.
 The file must be root-owned 0400 and single-link, under a root-owned directory
 without group or public write access. Verify the issuer fingerprint out of band.
@@ -304,3 +304,81 @@ A crash after terminal journal sync but before pointer rename requires a
 recovery-authorized private verify with the surviving sealed preparation.
 The deployment cut never repairs the pointer. Rollback reuses the original
 checkpointReference and independently verifies the current generation.
+
+## Independent request validation and authority limits
+
+[ADR-0039](../../adr/0039-require-verified-zero-data-loss-deployments.md)
+requires a fresh protected checkpoint and full independent readback.
+[ADR-0144](../../adr/0144-make-product-qa-and-periodic-drills-independent-of-release.md)
+keeps periodic drills separate. Neither specifies a new biometric signing
+identity. The Ed25519 pin, request files, response timeout and review input
+layout are implementation choices in this branch. Retain the separate
+authorization for this feature. A new host or a newly generated key is not
+inherently required. An existing independently controlled issuer can serve
+only if its mandate explicitly covers these decisions and the approved client
+can authenticate them.
+
+The [independent host procedure](../../operations/phase-one-independent-backup-rollout.md)
+provides the administrator channel, independent storage and restore custody.
+The backup owner's exclusive storage lock and encrypted objects are reusable.
+The [forced SSH command](../../../deploy/scripts/backup-preflight-client.sh)
+permits only forecast, preflight, compatibility and retention. Its transport
+identity gives no authority to approve requests. Recovery decryption custody,
+a periodic drill, and the historical Windows online qualification issuer have
+different purposes. No reviewed biometric signing authority was identified
+in these repository contracts. No change to those roles is part of this work.
+
+### Validation only on the independent host
+
+[validateIndependentBiometricRequest](../../../deploy/scripts/biometric-registry-issuer-validation.mjs)
+takes only operationId and kind (carrier or deployment). It runs under the
+existing backup storage owner's exclusive FD 9. It has no CLI, signing function,
+approval output, writable state or dependency on the requesting client.
+On success it returns nothing. A failure raises BIOMETRIC_INDEPENDENT_EVIDENCE_UNPROVEN.
+Never use a successful comparison as an authorization or as a transferable
+receipt. The issuer must retain ownership, prevent replay and independently
+decide whether any response is allowed.
+
+Transfer-owned input is untrusted. The validator reads the bounded request
+from the biometric-registry subdirectory of the independent checkpoints tree,
+replays both pinned journals and checks the exact lease, phase, generation,
+container and image inventory. It reads every referenced encrypted object in
+full and compares its digest, size, recipient configuration and recorded
+binding. It cannot authenticate plaintext from the header. Independent
+recovery custody must supply the actual authenticated member measurements.
+A fresh cut must match its original committed member even during rollback.
+
+The following issuer-side inputs are external dependencies. They are **not**
+installed, generated, or inferred from the request by this module. The local
+input convention uses root-only 0700 /run/sabalan-biometric-review and its
+operationId subdirectory outside the transfer tree. Files are root-owned 0400,
+compact UTF-8 JSON with final LF or the exact original JSONL journal bytes.
+Prefix each filename with the kind and a dot.
+
+- policy.json is the independent administrator's short-lived scope and digest
+  pins. Its format is sabalan-biometric-review-policy/v1. It binds production,
+  kind, operationId, validFrom and validUntil in milliseconds, requestSha256,
+  sourceSha256, deploymentJournalSha256, registryJournalSha256 and restoreSha256.
+  Deployment also binds carrierRequestSha256. The administrator must authenticate
+  the policy and each source through independent custody before staging. File
+  permissions alone cannot prove provenance.
+- source.json is a separately measured live source observation in
+  sabalan-biometric-source-observation/v1. It includes the cut, database identity,
+  advisory session and birth, heartbeat, journal anchor, current generation,
+  recovery reference and complete measured fleet. The source must retain live
+  lock supervision. A copied client request or a stale database snapshot cannot
+  establish ownership.
+- deployment.jsonl and registry.jsonl are independently pinned, complete
+  journal prefixes for that observation. Carrier uses the pre-operation anchor.
+  Deployment includes the matching completed registry operation.
+- restore.json is the recovery custodian's authenticated measurement in
+  sabalan-biometric-restore-readiness/v1, bound to operationId and requestSha256.
+  Its members are indexed by ciphertext SHA-256. Each records size, recipient,
+  bindingSha256 over the decrypted binding line excluding LF, and
+  registryMemberSha256 over the exact remaining plaintext bytes. No secrets
+  belong in this input. This is specific member readiness, not a periodic drill.
+
+The independent live observation, authenticated recovery measurements,
+approved policy provenance and final issuer decision remain external. If any
+are missing, leave the feature disabled. Do not copy client assertions into
+the protected input directory or extend the forced SSH command.

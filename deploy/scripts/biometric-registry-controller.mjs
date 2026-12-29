@@ -3,9 +3,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { configurationState, digest, privateDocument, required } from './biometric-registry-state.mjs';
-import { verifyBiometricFleet, registrySource } from './biometric-registry-binding.mjs';
+import { biometricProductionOverlay, verifyBiometricFleet, registrySource, withBiometricCarriers } from './biometric-registry-binding.mjs';
 import { readBack, snapshot } from './biometric-registry-checkpoint.mjs';
-import { isLiveDeploymentOwner, withVerifiedDeploymentOwner } from './biometric-registry-host.mjs';
+import { isLiveDeploymentOwner, withVerifiedDeploymentOwner, withComposeOwner } from './biometric-registry-host.mjs';
 
 export { withVerifiedDeploymentOwner };
 
@@ -254,4 +254,35 @@ export async function withDeploymentRegistry(context, work) {
   scope.entered = true;
   try { return await deploymentRegistry(context, work, scope); }
   catch { throw new Error('BIOMETRIC_DEPLOYMENT_REGISTRY_UNPROVEN'); }
+}
+
+function freezeOverlay(value) {
+  if (value && typeof value === 'object') {
+    for (const child of Object.values(value)) freezeOverlay(child);
+    Object.freeze(value);
+  }
+  return value;
+}
+
+export async function withVerifiedBiometricCompose(request, work) {
+  required(typeof work === 'function' && !owners.getStore(), 'BIOMETRIC_COMPOSE_SCOPE_INVALID');
+  // A directory alone never authorizes enrollment or an automatic downgrade.
+  required(request && ![request.composeAction, request.command, request.action].includes('initialize'),
+    'BIOMETRIC_INITIAL_INSTALLATION_UNAVAILABLE');
+  return withComposeOwner(Object.freeze({...request}), async ({lease, registry, image, effectiveBaseJson, finish}) =>
+    withBiometricCarriers(lease, registry, async () => {
+      const overlay = freezeOverlay(biometricProductionOverlay(image, effectiveBaseJson));
+      let live = true;
+      const assertOwnership = async () => {
+        required(live && await lease.assertOwnership() === true && live);
+        return true;
+      };
+      try {
+        await assertOwnership();
+        const result = await work(Object.freeze({overlay, assertOwnership}));
+        await assertOwnership();
+        finish();
+        return result;
+      } finally { live = false; }
+    }));
 }

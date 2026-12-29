@@ -101,7 +101,8 @@ export async function withBiometricCarriers(lease, registry, work) {
     } else {
       await checkRecovery(lease, registry, base, reference);
     }
-    grant = { live: true, registry, base, reference, expiresAt: proof.expiresAt, images: new Set(proof.images) };
+    grant = { live: true, registry, base, reference, expiresAt: proof.expiresAt,
+      images: new Set(proof.images), composeImage: proof.compose?.image };
     if (reference !== null) await checkFleet(lease, grant);
     requireSafe(await lease.assertOwnership() === true && Date.now() < grant.expiresAt);
   } catch {
@@ -130,8 +131,8 @@ export async function withBiometricCarriers(lease, registry, work) {
 
 // Final in-memory overlay for docker-compose.prod.yml. No persistent opt-in file.
 export function biometricProductionOverlay(image, effectiveBaseJson) {
-  const {registry, base} = authorized(image);
-  requireSafe(isDeepStrictEqual(registry.parseRegistryBase(effectiveBaseJson), base));
+  const {registry, base, composeImage} = authorized(image);
+  requireSafe(composeImage === image && isDeepStrictEqual(registry.parseRegistryBase(effectiveBaseJson), base));
   const {environment, mount} = biometricBinding(image);
   return {services: {backend: {image, environment, volumes: [mount]}}};
 }

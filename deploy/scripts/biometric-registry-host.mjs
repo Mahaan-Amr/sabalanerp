@@ -8,8 +8,8 @@ import { isDeepStrictEqual } from 'node:util';
 import { readPinnedContent } from './prebuilt-release-plan.mjs';
 import { assertProtectedErpRemoteMount, verifyProtectedErpTarget } from './protected-erp-target.mjs';
 import { configurationState, digest, privateDocument, required } from './biometric-registry-state.mjs';
-import { admissionTrust, independentRegistryReview } from './biometric-registry-review.mjs';
-import { verifyBiometricFleet } from './biometric-registry-binding.mjs';
+import { admissionTrust, independentRegistryReview, readComposeAdmission } from './biometric-registry-review.mjs';
+import { registrySource, registryTarget, verifyBiometricFleet } from './biometric-registry-binding.mjs';
 
 const liveOwners = new WeakSet();
 export const isLiveDeploymentOwner = owner => liveOwners.has(owner);
@@ -115,6 +115,16 @@ function deploymentSettings() {
   }
   return {
     reports: root('DEPLOYMENT_REPORT_DIR_HOST'), remote, backupHost: setting('DEPLOYMENT_BACKUP_HOST'),
+    composeBase() {
+      const key = 'BIOMETRIC_WORKSTATIONS_JSON';
+      const entries = lines.filter(line => /^\s*(?:export\s+)?BIOMETRIC_WORKSTATIONS_JSON\s*=/.test(line));
+      required(entries.length === 1 && entries[0].startsWith(key + '='));
+      const raw = entries[0].slice(key.length + 1);
+      const value = raw.startsWith("'") && raw.endsWith("'") ? raw.slice(1, -1) : raw;
+      required(value.startsWith('{') && value.endsWith('}') &&
+        (process.env[key] === undefined || process.env[key] === value));
+      return value;
+    },
     check: () => required(readPinnedContent(envFile, sha(bytes), {maximum: 1024 ** 2}).equals(bytes)),
     checkpointStorage: {
       readSecret(name) {
@@ -129,7 +139,15 @@ function deploymentSettings() {
   };
 }
 
-export async function withVerifiedDeploymentOwner(request, work) {
+export function withVerifiedDeploymentOwner(request, work) {
+  return withHost(request, work, false);
+}
+
+export function withComposeOwner(request, work) {
+  return withHost(request, work, true);
+}
+
+async function withHost(request, work, compose) {
   let live = true;
   let runtime;
   try {
@@ -144,15 +162,17 @@ export async function withVerifiedDeploymentOwner(request, work) {
     const { reports, remote, backupHost, checkpointStorage } = settings;
     const {command, phase, deploymentId, releaseId, targetCommit, action, sessionPath} = request;
     required(sessionPath === path.join(reports, 'active-deployment-session.json') &&
-      ['record','verify','unchanged'].includes(command) && ['checkpoint','verify'].includes(action));
+      (compose ? ['config','up'].includes(request.composeAction) && action === 'verify' &&
+        ['compose','verify','unchanged'].includes(command) :
+        ['record','verify','unchanged'].includes(command) && ['checkpoint','verify'].includes(action)));
     const session = privateDocument(sessionPath, 0o600, 1024 ** 2);
     required(session.bootstrap === false && digest(session.leaseToken) &&
       ['deploymentId','releaseId','targetCommit','phase'].every(k => session[k] === request[k]));
     const active = path.join(reports, 'active-deployment.jsonl');
     const state = configurationState(reports);
     const current = state.current();
-    required(current && ['SERVICES_DRAINED','ROLLBACK_STARTED','LEASE_ACQUIRED','MAINTENANCE_REQUESTED',
-      'TRAFFIC_BLOCKED','LOCAL_CHECKPOINT_VERIFIED','REMOTE_CHECKPOINT_VERIFIED','GATES_PASSED'].includes(phase));
+    required(current && ((compose && phase === 'RELEASE_STARTED') || ['SERVICES_DRAINED','ROLLBACK_STARTED','LEASE_ACQUIRED','MAINTENANCE_REQUESTED',
+      'TRAFFIC_BLOCKED','LOCAL_CHECKPOINT_VERIFIED','REMOTE_CHECKPOINT_VERIFIED','GATES_PASSED'].includes(phase)));
     readPinnedContent(active, undefined, {maximum: 16 * 1024 ** 2});
     const rows = await validateDeploymentHostJournal(active);
     const heartbeat = rows.at(-1);
@@ -202,6 +222,13 @@ export async function withVerifiedDeploymentOwner(request, work) {
       return true;
     };
     await guard();
+    if (compose) {
+      const effectiveBaseJson = settings.composeBase();
+      required(isDeepStrictEqual(registry.parseRegistryBase(effectiveBaseJson), base));
+      return await composeScope({effectiveBaseJson, request, session, rows, current, journalAnchor, journalRoot, localRoot,
+        remoteRoot, memoryRoot, checkpointStorage, trust, guard, mounted, registry, recovery, store, actor,
+        initial, base, images, pin, leaseExpiresAt, validateDeploymentHostJournal, active, journalFile, work});
+    }
     const review = independentRegistryReview({trust, store: new FilesystemRemoteCheckpointStore(remoteRoot),
       local: localRoot, remote: remoteRoot, guard, challenge: {
         command, action, deploymentId, releaseId, targetCommit, phase, ...current, leaseExpiresAt,
@@ -287,4 +314,122 @@ export async function withVerifiedDeploymentOwner(request, work) {
   } catch {
     throw new Error('BIOMETRIC_HOST_AUTHORITY_UNAVAILABLE');
   } finally { live = false; if (runtime) liveOwners.delete(runtime); }
+}
+
+function composeTarget(request, session, rows, current) {
+  const { phase, deploymentId, releaseId, targetCommit, command, composeAction } = request;
+  const previous = session.rollbackReleaseSet?.backend;
+  const original = rows[0].details.protectedConfiguration;
+  const receipts = rows.filter(row => row.event === 'protected-configuration-verified');
+  const rollback = phase === 'ROLLBACK_STARTED';
+  const unchanged = command === 'unchanged';
+  required(digest(original?.recoveryReference) && Number.isSafeInteger(original.generation) && original.generation > 0);
+  if (unchanged) {
+    required(['LEASE_ACQUIRED','MAINTENANCE_REQUESTED','TRAFFIC_BLOCKED','SERVICES_DRAINED',
+      'LOCAL_CHECKPOINT_VERIFIED','REMOTE_CHECKPOINT_VERIFIED'].includes(phase) && receipts.length <= 1 &&
+      !rows.some(row => ['MUTATION_STARTED','ROLLBACK_STARTED','TRAFFIC_OPENED'].includes(row.phase)));
+  } else {
+    required((rollback || phase === 'RELEASE_STARTED' ||
+      (composeAction === 'config' && phase === 'GATES_PASSED')) && receipts.length === (rollback ? 2 : 1) &&
+      rows.filter(row => row.event === 'phase-transition').at(-1)?.phase === phase);
+  }
+  required(current.generation >= original.generation && (rollback || current.generation === original.generation) &&
+    (current.generation === original.generation) === (current.recoveryReference === original.recoveryReference));
+  for (const [i, row] of receipts.entries()) {
+    const d = row.details, expected = i ? current : original;
+    required(row.phase === (i ? 'ROLLBACK_STARTED' : 'SERVICES_DRAINED') &&
+      d.format === 'sabalan-protected-configuration/v1' && d.releaseId === releaseId && d.targetCommit === targetCommit &&
+      digest(d.checkpointReference) && d.checkpointReference === receipts[0].details.checkpointReference &&
+      d.checkpointReference !== original.recoveryReference && d.checkpointReference !== current.recoveryReference &&
+      d.generation === expected.generation && d.recoveryReference === expected.recoveryReference &&
+      [d.encryptedBackup,d.independentReadback,d.restore,d.independentAdmission].every(digest));
+  }
+  const image = rollback || unchanged ? previous : session.controlImage;
+  required(/^sha256:[a-f0-9]{64}$/.test(image) && deploymentId === session.deploymentId &&
+    (!process.env.DEPLOYMENT_BACKEND_IMAGE || process.env.DEPLOYMENT_BACKEND_IMAGE === image));
+  return {image, direction: rollback ? 'rollback' : unchanged ? 'unchanged' : 'release',
+    checkpointReference: receipts[0]?.details.checkpointReference ?? null};
+}
+
+function verifyRunningBind(row) {
+  if (!row.State.Running) return;
+  const pid = row.State.Pid;
+  required(Number.isSafeInteger(pid) && pid > 1);
+  const proc = '/proc/' + pid;
+  required(fs.readFileSync(proc + '/cgroup', 'utf8').includes(row.Id));
+  const mounts = fs.readFileSync(proc + '/mountinfo', 'utf8').split('\n').map(line => line.split(' '))
+    .filter(parts => parts[4] === registryTarget || parts[4]?.startsWith(registryTarget + '/'));
+  required(mounts.length === 1 && mounts[0][4] === registryTarget && mounts[0][5].split(',').includes('ro'));
+  for (const suffix of ['', '/workstations.json']) {
+    const source = fs.lstatSync(registrySource + suffix, {bigint: true});
+    const mounted = fs.lstatSync(proc + '/root' + registryTarget + suffix, {bigint: true});
+    required(!source.isSymbolicLink() && source.dev === mounted.dev && source.ino === mounted.ino);
+  }
+}
+
+// Read-only path. Do not send an admission request, append to either journal,
+// or reuse an earlier checkpoint/verification decision as permission to recreate.
+async function composeScope({effectiveBaseJson, request, session, rows, current, journalAnchor, journalRoot, localRoot,
+  remoteRoot, memoryRoot, checkpointStorage, trust, guard, mounted, registry, recovery, store, actor,
+  initial, base, images, pin, leaseExpiresAt, validateDeploymentHostJournal, active, journalFile, work}) {
+  const {command, action, composeAction, phase, deploymentId, releaseId, targetCommit} = request;
+  const {image, direction, checkpointReference} = composeTarget(request, session, rows, current);
+  const [installed] = JSON.parse(execute('/usr/bin/docker', ['--host=unix:///var/run/docker.sock',
+    'image','inspect',image]));
+  required(installed?.Id === image && (direction !== 'release' ||
+    installed.Config.Labels['io.sabalan.performance.source-commit'] === targetCommit));
+  const binding = {command, action, composeAction, direction, deploymentId, releaseId, targetCommit, phase,
+    checkpointReference, generation: current.generation, recoveryReference: current.recoveryReference,
+    heartbeat: rows.at(-1).hash, leaseExpiresAt, journalAnchor, image,
+    images: [...new Set([...images, image])].sort(), containers: initial.expectedIds,
+    databaseOid: pin.databaseOid, systemIdentifier: pin.systemIdentifier};
+  const proof = readComposeAdmission(remoteRoot, trust, binding);
+  const assertOwnership = async () => {
+    await guard();
+    required(isDeepStrictEqual(readComposeAdmission(remoteRoot, trust, binding), proof) &&
+      isDeepStrictEqual(await validateDeploymentHostJournal(active), rows) &&
+      (await validateDeploymentHostJournal(journalFile)).at(-1)?.hash === journalAnchor);
+    return true;
+  };
+  await assertOwnership();
+  const backend = row => row.Config.Labels['com.docker.compose.service'] === 'backend';
+  const retained = fleet => fleet.rows.filter(row => !backend(row)).map(row => [row.Id, row.Image]);
+  const prior = initial.rows.find(backend);
+  const baseline = retained(initial);
+  let finished = false;
+  const inspectFleet = async () => {
+    await assertOwnership();
+    const observed = inventory();
+    required(isDeepStrictEqual(retained(observed), baseline));
+    const standalone = observed.rows.find(backend);
+    if (finished && composeAction === 'up') {
+      required(standalone.Image === image && standalone.State.Running === true &&
+        standalone.State.Health?.Status === 'healthy');
+    } else required(standalone.Id === prior.Id && standalone.Image === prior.Image);
+    verifyBiometricFleet(registry, base, observed.expectedIds, observed.rows);
+    for (const row of observed.rows) verifyRunningBind(row);
+    return {expectedIds: observed.expectedIds, rows: observed.rows};
+  };
+  const adapter = await recovery.createBiometricRecoveryAdapter({
+    actor, operationId: proof.operationId, releaseId, action: 'verify', baseJson: initial.baseJson,
+    store, deploymentId, deploymentReleaseId: releaseId, leaseToken: session.leaseToken,
+    journalRoot, localRoot, remoteRoot, memoryRoot, journalAnchor,
+    localKey: checkpointStorage.readSecret('DEPLOYMENT_LOCAL_ROLLBACK_KEY'),
+    remotePublicKey: checkpointStorage.readConfiguredFile('DEPLOYMENT_REMOTE_RECOVERY_PUBLIC_KEY'),
+    assertControllerOwnership: assertOwnership, assertFirstInstallation: async () => false,
+    sealPreparation: async () => false,
+  });
+  required(adapter.generation === current.generation && adapter.recoveryReference === current.recoveryReference);
+  const lease = Object.freeze({
+    operationId: proof.operationId, releaseId, baseJson: initial.baseJson, recoveryReference: current.recoveryReference,
+    openLocal: adapter.openLocal, openIndependent: adapter.openIndependent, assertOwnership: adapter.assertOwnership,
+    currentBiometricReference: adapter.currentBiometricReference, inspectFleet,
+    verifyBiometricAdmission: async () => { await assertOwnership(); return structuredClone(proof); },
+  });
+  const result = await work({lease, registry, image, effectiveBaseJson, finish: () => { finished = true; }});
+  required(finished && isDeepStrictEqual(databaseIdentity(), pin));
+  await mounted();
+  await inspectFleet();
+  await assertOwnership();
+  return result;
 }

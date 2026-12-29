@@ -69,3 +69,23 @@ The protected runner recognizes the five-service graph from the immutable backen
 After the first release completes and the checks above pass, the operator can stop the retired scanner's exact container under the deployment lock. Inspect its ID, Compose project and service labels, and recorded rollback image before stopping it. Preserve the stopped container, immutable image, bank volume and any recovery dependencies while a retained release, verified recovery point or incident hold references them. Clean up eligible artifacts through the reference-aware storage procedure. A later deployment from the five-service graph has no scanner health gate or scanner entry in its rollback set.
 
 The old `b58c53c0` backend had no native proof of completion for external effects. The owner accepted possible unknown or duplicate legacy SMS outcomes for the first update; that did not relax any database, checkpoint, or reopening gate. A future release must use its own current runtime evidence.
+
+
+### Native ERP preflight for the measured 558 to 560 transition
+
+After forecasting both hosts, the protected operator can run
+`erp_sms_plan.py plan <maintenance-sha256> <fleet-sha256>` with
+`/usr/bin/python3 -IB` from the serving repository under the existing
+deployment lock on FD 9. Use the reviewed operator's absolute script path.
+The two inputs identify the private Maintenance selection and fleet comparison.
+This is specific to the witnessed Paper receipt database exchange.
+The candidate reads its original restore certificate from a single read-only
+bind, alongside the native PostgreSQL socket. Keep the deployment and
+application roles distinct. No credential belongs on the command line.
+
+Require the original 558 ledger, the ordered measurement and SMS migrations,
+the exact 560 target digest and an unchanged armed fleet, including all
+three held buyer messages. An error stops preparation. Do not retry an
+apply operation on the basis of a plan result. The plan does not acquire
+the mutation lease, issue a grant, prove the return path or admit a release.
+The ordinary migration dispatcher must continue to reject this transition.

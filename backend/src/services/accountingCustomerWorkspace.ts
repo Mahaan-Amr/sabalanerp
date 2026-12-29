@@ -58,14 +58,15 @@ export async function ensureCustomerWorkspaceProfile(database: Database, id: str
   return profile;
 }
 
-export async function listCustomerWorkspaceAccounts(database: PrismaClient, input: { actorId?:string; search?: string; page?: number; pageSize?: number; asOf: Date }) {
+type PageInput = { actorId?:string; search?: string; page?: number; pageSize?: number; asOf: Date };
+export async function customerWorkspacePage(tx: Prisma.TransactionClient, input: PageInput) {
   if ((input.page != null && !Number.isNaN(input.page) && (!Number.isSafeInteger(input.page) || input.page < 1))
     || (input.pageSize != null && !Number.isNaN(input.pageSize) && (!Number.isSafeInteger(input.pageSize) || input.pageSize < 1))) return fail('INVALID_PAGINATION', 'شماره صفحه معتبر نیست.', 400);
   const page = Math.max(1, Math.floor(input.page || 1));
   const pageSize = Math.min(50, Math.max(1, Math.floor(input.pageSize || 25)));
   const search = input.search?.trim();
   const where: Prisma.CrmCustomerWhereInput = { partnerOwnerProfileId: null, ...(search ? { OR: ['firstName', 'lastName', 'companyName', 'nationalCode'].map(key => ({ [key]: { contains: search, mode: 'insensitive' } })) } : {}) };
-  return database.$transaction(async tx => {
+
     const [customers, total, book] = await Promise.all([
       tx.crmCustomer.findMany({ where, select: { id: true, firstName: true, lastName: true, companyName: true, trustCategory: true, cardDeletedAt: true },
         orderBy: [{ lastName: 'asc' }, { id: 'asc' }], skip: (page - 1) * pageSize, take: pageSize }),
@@ -93,6 +94,12 @@ export async function listCustomerWorkspaceAccounts(database: PrismaClient, inpu
       {partySourceKind:'CUSTOMER',partySourceId:{in:customers.map(row=>row.id)}},
       {partySourceKind:'PARTNER',partySourceId:{in:pagePartners.map(row=>row.id)}}] } }) : [];
     const projections = await projectCustomerAccountsPrisma(tx, { profileIds: profiles.map(row => row.id), asOf: input.asOf });
+    return {customers,profiles,projections,pagePartners,total:total+visible.length,page,pageSize};
+}
+
+export async function listCustomerWorkspaceAccounts(database: PrismaClient, input: PageInput) {
+  return database.$transaction(async tx => {
+    const {customers,profiles,projections,pagePartners,total,page,pageSize} = await customerWorkspacePage(tx,input);
     const items = customers.map(customer => {
       const profile = profiles.find(row => row.partySourceKind==='CUSTOMER' && row.partySourceId === customer.id);
       const projection = profile ? projections.find(row => row.profile.id === profile.id) : null;
@@ -112,7 +119,7 @@ export async function listCustomerWorkspaceAccounts(database: PrismaClient, inpu
         sourceKind:'PARTNER',trustCategory:'NORMAL',historical:false,receivableRials,unallocatedCreditRials,netBalanceRials:receivableRials-unallocatedCreditRials,
         openItemCount:projection?.openItems.length ?? 0,hasActivity:Boolean(projection && (projection.activityItems.length || projection.receipts.length))});
     }
-    return { items, total:total+visible.length, page, pageSize };
+    return { items, total, page, pageSize };
   }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, timeout: 30_000 });
 }
 

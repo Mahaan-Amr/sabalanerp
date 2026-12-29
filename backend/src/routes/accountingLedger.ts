@@ -1,3 +1,4 @@
+import { customerBalanceCutoff, readCustomerBalances } from '../services/customerBalances';
 import { createHash, randomUUID } from 'node:crypto';
 import express, { type RequestHandler, Response } from 'express';
 import { Prisma } from '@prisma/client';
@@ -214,6 +215,18 @@ router.post('/evidence/vat-inputs', ...evidenceCommandAccess, run((req) => publi
   sourceVersion: Number(req.body.sourceVersion), payload: req.body.payload,
   occurredAt: validDate(req.body.occurredAt, 'زمان شاهد ارزش افزوده'),
 })));
+
+router.get('/customer-balances', ...viewAccess, preventPrivateReadCaching, run(async req => {
+  const { customerId, search, page, pageSize, asOf } = req.query;
+  const report = await readCustomerBalances(prisma, { actorId:req.user!.id,
+    customerId:customerId===undefined ? undefined : String(customerId), search:String(search ?? ''),
+    page:Number(page ?? 1), pageSize:Number(pageSize ?? 25), asOf:customerBalanceCutoff(asOf),
+  });
+  const access = await resolveNarrowFeatureAccess(prisma, { userId:req.user!.id, role:req.user!.role,
+    workspace:WORKSPACES.ACCOUNTING, feature:FEATURES.ACCOUNTING_CUSTOMER_STATEMENTS_EXPORT,
+    requiredPermission:FEATURE_PERMISSIONS.VIEW });
+  return { ...report, canExport:access.allowed };
+}));
 
 router.get('/customer-accounts', ...viewAccess, preventPrivateReadCaching, run(async req => {
   const canReviewDispatch=profileOf(req)==='ACCOUNTING_MANAGER' && (await Promise.all(

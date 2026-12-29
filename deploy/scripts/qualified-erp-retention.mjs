@@ -125,17 +125,7 @@ function unusedRetry(release, { repository, journals, journalRoots }) {
   return { ...release, unused: true, retirementSha256: sha(raw) };
 }
 
-function bundle(directory, pin, recordsByPlan, retryContext) {
-  safeDirectory(directory, true);
-  const manifest = manifestFrom(readPinnedContent(path.join(directory, 'release.json'), pin, {
-    privatePlan: true, maximum: 64 * 1024,
-  }), pin);
-  const planRaw = readPinnedContent(path.join(directory, 'maintenance-images.json'), undefined, {
-    privatePlan: true, maximum: 8 * 1024 ** 2,
-  });
-  const planPin = sha(planRaw);
-  const plan = JSON.parse(planRaw);
-  const binding = maintenanceImageBinding(plan, planPin);
+function assertBundlePlan(directory, manifest, plan) {
   assert.equal(plan.format, 'sabalan-maintenance-image-selection/v2');
   assert.equal(plan.target.composeFile, 'docker-compose.prod.yml');
   assert.equal(plan.uploadPolicy, 'no-malware-scan');
@@ -149,6 +139,43 @@ function bundle(directory, pin, recordsByPlan, retryContext) {
       archiveFile: path.join(directory, role + '.tar'), archiveGraph, browser });
   }
   assert.notEqual(plan.images.backend.image, plan.images.frontend.image);
+}
+
+// Diagnostic only. A journal-bound copy can identify the missing selection,
+// but cannot replace the local plan or establish retention eligibility.
+function hasSavedBundlePlan(directory, manifest, journals) {
+  for (const { root, entries } of journals) {
+    const first = entries[0];
+    const binding = first?.details?.maintenanceImages;
+    if (first?.event !== 'deployment-prepared' || first.phase !== 'PREFLIGHT'
+      || binding?.format !== 'sabalan-maintenance-image-binding/v2'
+      || binding.content?.applicationCommit !== manifest.commit
+      || binding.content?.images?.frontend?.browser?.id !== manifest.browserId
+      || !/^deploy-[a-zA-Z0-9_-]+$/.test(first.deploymentId)) continue;
+    try {
+      const file = path.join(root, 'maintenance-images-' + first.deploymentId + '.json');
+      const saved = readMaintenanceRecord(file, binding);
+      assertBundlePlan(directory, manifest, JSON.parse(Buffer.from(saved.planRawBase64, 'base64')));
+      return true;
+    } catch {
+      // Unavailable or mismatched evidence cannot identify this bundle.
+    }
+  }
+  return false;
+}
+
+function bundle(directory, pin, recordsByPlan, retryContext) {
+  safeDirectory(directory, true);
+  const manifest = manifestFrom(readPinnedContent(path.join(directory, 'release.json'), pin, {
+    privatePlan: true, maximum: 64 * 1024,
+  }), pin);
+  const planRaw = readPinnedContent(path.join(directory, 'maintenance-images.json'), undefined, {
+    privatePlan: true, maximum: 8 * 1024 ** 2,
+  });
+  const planPin = sha(planRaw);
+  const plan = JSON.parse(planRaw);
+  const binding = maintenanceImageBinding(plan, planPin);
+  assertBundlePlan(directory, manifest, plan);
   const records = recordsByPlan.get(planPin);
   if (!records && retryContext && hasReceipt(path.join(directory, 'retry-released.json'))) {
     return unusedRetry({ directory, pin, planPin, plan, manifest }, retryContext);
@@ -177,7 +204,7 @@ function bundle(directory, pin, recordsByPlan, retryContext) {
   return { directory, pin, planPin, plan, manifest, ...successes[0] };
 }
 
-function onlineBundle(directory, pin, history, managedImages) {
+function onlineBundle(directory, pin, history, managedImages, journals) {
   safeDirectory(directory, true);
   const manifest = manifestFrom(readPinnedContent(path.join(directory, 'release.json'), pin, {
     privatePlan: true, maximum: 64 * 1024,
@@ -186,6 +213,7 @@ function onlineBundle(directory, pin, history, managedImages) {
   managedImages.add(archiveGraph.index);
   managedImages.add(archiveGraph.config);
   const promotion = history?.promotedFrontends.get(manifest.browserId);
+  if (!promotion && hasSavedBundlePlan(directory, manifest, journals)) throw Error('maintenance-plan-file-missing');
   assert.ok(promotion, 'online-publication-unavailable');
   const intent = JSON.parse(readPinnedContent(path.join(directory, 'online-publication-' + promotion.predecessor + '.json'),
     undefined, { privatePlan: true, maximum: 4096 }));
@@ -255,9 +283,10 @@ export async function inspectQualifiedRetention({ repository, project, journalRo
       if (hasReceipt(path.join(directory, 'maintenance-images.json'))) {
         const release = bundle(directory, pin, records, manageRetries && { repository, journals, journalRoots });
         (release.unused ? unused : known).push(release);
-      } else online.push(onlineBundle(directory, pin, history, result.managedImages));
+      } else online.push(onlineBundle(directory, pin, history, result.managedImages, journals));
     } catch (error) {
-      result.held.push({ pin, reason: ['journal-unavailable', 'journal-does-not-prove-success', 'online-publication-unavailable', 'online-browser-still-enrolled'].includes(error.message)
+      result.held.push({ pin, reason: ['journal-unavailable', 'journal-does-not-prove-success', 'maintenance-plan-file-missing',
+        'online-publication-unavailable', 'online-browser-still-enrolled'].includes(error.message)
         ? error.message : 'bundle-proof-unavailable' });
     }
   }

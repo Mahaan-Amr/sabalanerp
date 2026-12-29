@@ -76,7 +76,7 @@ function activeStore(pin, session) {
   }};
 }
 
-function inventory() {
+function readerRows() {
   const docker = args => execute('/usr/bin/docker', ['--host=unix:///var/run/docker.sock', ...args]);
   const ids = docker(['ps', '-aq', '--no-trunc', '--filter', 'label=com.docker.compose.project=sabalanerp',
     '--filter', 'label=com.docker.compose.oneoff=False']).split(/\s+/);
@@ -86,9 +86,15 @@ function inventory() {
     return name === 'backend' || name.startsWith('backend-api-') ||
       row.Config.Env.some(line => line.startsWith('BIOMETRIC_WORKSTATION_REGISTRY_DIR=') || line === 'BACKEND_RUNTIME_ROLE=erp-api');
   }).sort((a,b) => a.Id.localeCompare(b.Id));
-  const backend = rows.filter(row => row.Config.Labels['com.docker.compose.service'] === 'backend');
-  required(backend.length === 1 && rows.every(row => ['running','exited'].includes(row.State.Status)));
-  const base = backend[0].Config.Env.filter(line => line.startsWith('BIOMETRIC_WORKSTATIONS_JSON='));
+  required(rows.filter(row => row.Config.Labels['com.docker.compose.service'] === 'backend').length === 1);
+  return rows;
+}
+
+function inventory() {
+  const rows = readerRows();
+  const backend = rows.find(row => row.Config.Labels['com.docker.compose.service'] === 'backend');
+  required(rows.every(row => ['running','exited'].includes(row.State.Status)));
+  const base = backend.Config.Env.filter(line => line.startsWith('BIOMETRIC_WORKSTATIONS_JSON='));
   required(base.length === 1);
   return {rows, expectedIds: rows.map(row => row.Id), baseJson: base[0].slice('BIOMETRIC_WORKSTATIONS_JSON='.length)};
 }
@@ -284,15 +290,90 @@ async function prepareInstallationReaders({session, rows, reports, request, pin,
     previousBackend: rollbackReleaseSet.backend, candidateBackend: binding.content.images.backend.image};
 }
 
+// A created container has never served traffic. Only the installation boundary
+// can inspect this state. Do not feed these rows to the runtime admission path.
+function inspectCreatedReaders(context, plan) {
+  const gate = installationGate.getStore();
+  required(gate?.live && gate.ready && gate.started && gate.inspectingCreated &&
+    gate.assertOwnership === context.assertOwnership && context.request.command === 'installation-stage' &&
+    context.request.phase === 'MUTATION_STARTED');
+  const registry = bundle('biometricWorkstationRegistry');
+  const base = registry.parseRegistryBase(context.settings.composeBase());
+  registry.readRegistry(registrySource, base);
+  required(fs.readdirSync(registrySource).length === 0);
+  const rows = readerRows();
+  const expected = new Map([['backend', {image: plan.candidateBackend, buildId: null}]]);
+  for (const reader of plan.readers) {
+    if (reader.service === 'backend') {
+      required(reader.image === plan.candidateBackend);
+    } else {
+      required(!expected.has(reader.service));
+      expected.set(reader.service, reader);
+    }
+  }
+  required(rows.some(row => row.Image === plan.previousBackend));
+  const identities = rows.map(row => {
+    const {State: s, HostConfig: host, Config: config} = row;
+    const service = config.Labels['com.docker.compose.service'];
+    const reader = expected.get(service);
+    required(reader && expected.delete(service) && row.Image === reader.image &&
+      config.Labels['com.docker.compose.project'] === 'sabalanerp' &&
+      config.Labels['com.docker.compose.oneoff'] === 'False');
+    const values = key => config.Env.filter(line => line.startsWith(key + '=')).map(line => line.slice(key.length + 1));
+    const roles = values('BACKEND_RUNTIME_ROLE');
+    if (service === 'backend') required(!roles.length || isDeepStrictEqual(roles, ['standalone']));
+    else required(isDeepStrictEqual(roles, ['erp-api']) &&
+      isDeepStrictEqual(values('ERP_API_BUILD_ID'), [reader.buildId]) &&
+      isDeepStrictEqual(values('ERP_API_IMAGE'), [reader.image]) &&
+      config.Labels['io.sabalan.browser.build-id'] === reader.buildId);
+    required(s.Status === 'created' && s.Pid === 0 && s.Running === false && s.Paused === false &&
+      s.Restarting === false && s.Dead === false && s.OOMKilled === false && s.ExitCode === 0 &&
+      s.Error === '' && s.StartedAt === '0001-01-01T00:00:00Z' && s.FinishedAt === s.StartedAt &&
+      row.RestartCount === 0 && host.RestartPolicy.Name === 'no' && host.RestartPolicy.MaximumRetryCount === 0 &&
+      host.AutoRemove === false && host.PublishAllPorts === false &&
+      ['none','sabalanerp_app_network'].includes(host.NetworkMode) &&
+      [host.PortBindings, row.NetworkSettings.Ports].every(ports => ports === null || isDeepStrictEqual(ports, {})));
+    return [row.Id, service, row.Image, reader.buildId];
+  });
+  required(!expected.size);
+  verifyBiometricFleet(registry, base, identities.map(item => item[0]), rows);
+  return sha(JSON.stringify(identities.sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)));
+}
+
+function createInstallationReaders() {
+  // launchErpApiCarrier requires an ACTIVE Worker and uses --no-recreate.
+  // It cannot replace existing binds or supply a fenced, whole-fleet cut.
+  throw new Error('BIOMETRIC_INSTALLATION_STAGER_UNAVAILABLE');
+}
+
 async function stageInstallationFleet(context) {
   await context.assertOwnership();
   const before = await prepareInstallationReaders(context);
   await context.assertOwnership();
   required(isDeepStrictEqual(await prepareInstallationReaders(context), before));
   await context.assertOwnership();
-  // launchErpApiCarrier requires an ACTIVE Worker and uses --no-recreate.
-  // It cannot replace existing binds or supply a fenced, whole-fleet cut.
-  throw new Error('BIOMETRIC_INSTALLATION_STAGER_UNAVAILABLE');
+  const gate = installationGate.getStore();
+  required(gate?.live && gate.ready && gate.started && gate.assertOwnership === context.assertOwnership);
+  await createInstallationReaders(context, before);
+  gate.inspectingCreated = true;
+  await context.assertOwnership();
+  const stagedFleetSha256 = inspectCreatedReaders(context, before);
+  await context.review.request('installation-staged', {stagedFleetSha256});
+  const proof = await context.review.read('installation-staged');
+  authenticatedHandoff(proof, context.request, context.approval.rollbackReleaseSetSha256);
+  required(proof.stagedFleetSha256 === stagedFleetSha256 && proof.recoveryHandoff === context.approval.recoveryHandoff &&
+    proof.expiresAt <= context.approval.expiresAt &&
+    ['legacyCheckpoint','rollbackInventory','independentReadback'].every(key => proof[key] === context.approval[key]));
+  const recheck = async () => {
+    await context.assertOwnership();
+    required(isDeepStrictEqual(await prepareInstallationReaders(context), before) &&
+      inspectCreatedReaders(context, before) === stagedFleetSha256);
+    await context.review.read('installation-staged');
+    await context.assertOwnership();
+    required(proof.expiresAt > Date.now() + 30000);
+  };
+  await recheck();
+  return recheck;
 }
 
 export async function withVerifiedBiometricInstallation(input, work) {
@@ -375,7 +456,7 @@ export async function withVerifiedBiometricInstallation(input, work) {
       }
       if (!gate.started || staging) {
         required(!state.current() && absent(path.join(reports, 'biometric-registry.prepared.json')) &&
-          absent(registrySource) === !initializing);
+          absent(registrySource) === !(initializing || (staging && gate.inspectingCreated === true)));
       } else if (gate.result) {
         required(isDeepStrictEqual(state.current(), {generation: 1, recoveryReference: gate.result.recoveryReference}));
         const history = await validateDeploymentHostJournal(path.join(reports, 'biometric-registry', 'biometric-registry.jsonl'));
@@ -439,8 +520,8 @@ export async function withVerifiedBiometricInstallation(input, work) {
         required(staging && gate.ready && !gate.started);
         await gate.assertOwnership();
         gate.started = true;
-        required(await stageInstallationFleet({session, rows, reports, request, pin, settings, approval,
-          assertOwnership: gate.assertOwnership}) === true);
+        gate.recheckStaged = await stageInstallationFleet({session, rows, reports, request, pin, settings, approval, review,
+          assertOwnership: gate.assertOwnership});
         return gate.assertOwnership();
       },
       async readVerifiedInstallationPreparation() {
@@ -470,8 +551,15 @@ export async function withVerifiedBiometricInstallation(input, work) {
       },
     });
     await gate.assertOwnership();
-    const result = await installationGate.run(gate, () => work(owner));
-    required(gate.ready && (!staging || gate.started));
+    const result = await installationGate.run(gate, async () => {
+      const value = await work(owner);
+      required(gate.ready);
+      if (staging) {
+        required(gate.started && typeof gate.recheckStaged === 'function');
+        await gate.recheckStaged();
+      }
+      return value;
+    });
     if (preparing || initializing) {
       const observed = await validateDeploymentHostJournal(journal);
       appended = observed.at(-1);

@@ -59,11 +59,11 @@ export async function ensureCustomerWorkspaceProfile(database: Database, id: str
 }
 
 type PageInput = { actorId?:string; search?: string; page?: number; pageSize?: number; asOf: Date };
-export async function customerWorkspacePage(tx: Prisma.TransactionClient, input: PageInput) {
+export async function customerWorkspacePage(tx: Prisma.TransactionClient, input: PageInput, maxPageSize=50) {
   if ((input.page != null && !Number.isNaN(input.page) && (!Number.isSafeInteger(input.page) || input.page < 1))
     || (input.pageSize != null && !Number.isNaN(input.pageSize) && (!Number.isSafeInteger(input.pageSize) || input.pageSize < 1))) return fail('INVALID_PAGINATION', 'شماره صفحه معتبر نیست.', 400);
   const page = Math.max(1, Math.floor(input.page || 1));
-  const pageSize = Math.min(50, Math.max(1, Math.floor(input.pageSize || 25)));
+  const pageSize = Math.min(maxPageSize, Math.max(1, Math.floor(input.pageSize || 25)));
   const search = input.search?.trim();
   const where: Prisma.CrmCustomerWhereInput = { partnerOwnerProfileId: null, ...(search ? { OR: ['firstName', 'lastName', 'companyName', 'nationalCode'].map(key => ({ [key]: { contains: search, mode: 'insensitive' } })) } : {}) };
 

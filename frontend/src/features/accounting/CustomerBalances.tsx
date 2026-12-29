@@ -131,6 +131,8 @@ export function BalanceResults({ report, kind, asOf, ...props }: Props & {
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
   const [query,setQuery]=useState('');
+  const [offset,setOffset]=useState(0);
+  const limit=25;
   const normalize=(text:string)=>text.replace(/[۰-۹٠-٩]/g,n=>String(n.charCodeAt(0)%16)).replace(/ي/g,'ی').replace(/ك/g,'ک').trim();
   const term=normalize(query);
   const rows = report.rows.filter(row => row.kind === kind && (!term || normalize([
@@ -150,8 +152,10 @@ export function BalanceResults({ report, kind, asOf, ...props }: Props & {
   }
   return <div className="space-y-3">
     <ErpField label="جستجو در شرح، شماره یا وضعیت">
-      <ErpInput type="search" value={query} onChange={event=>setQuery(event.target.value)} />
+      <ErpInput type="search" value={query} onChange={event=>{setQuery(event.target.value); setOffset(0);}} />
     </ErpField>
+    {kind!=='contract' && report.issues.filter(issue=>issue.startsWith('برخی حساب‌های داخلی')).map(issue=>
+      <ErpInlineState key={issue} kind="stale" title={issue} guidance={false} />)}
     {kind==='contract' && report.issues.length>0 && <ErpDisclosure density="compact"
       title={report.issues.length.toLocaleString('fa-IR')+' مورد نیازمند بررسی · مبالغ نامشخص در جمع نیامده‌اند'}>
       {report.issues.map(issue => <p key={issue}>{issue}</p>)}
@@ -167,7 +171,12 @@ export function BalanceResults({ report, kind, asOf, ...props }: Props & {
         <ErpButton label="خروجی اکسل" disabled={busy} onClick={() => void download('xlsx')} />
       </div>}
       {failed && <ErpInlineState kind="error" title="ساخت خروجی انجام نشد" guidance="دوباره تلاش کنید." />}
-      {rows.map(row => <BalanceItem key={JSON.stringify([row.customerId, row.kind, row.id])} row={row} asOf={asOf} {...props} />)}
+      {rows.length>limit && <div className="flex items-center gap-3">
+        <ErpButton label="قبلی" disabled={!offset} onClick={()=>setOffset(offset-limit)} />
+        <span>{(offset+1).toLocaleString('fa-IR')} تا {Math.min(offset+limit,rows.length).toLocaleString('fa-IR')} از {rows.length.toLocaleString('fa-IR')}</span>
+        <ErpButton label="بعدی" disabled={offset+limit>=rows.length} onClick={()=>setOffset(offset+limit)} />
+      </div>}
+      {rows.slice(offset,offset+limit).map(row => <BalanceItem key={JSON.stringify([row.customerId, row.kind, row.id])} row={row} asOf={asOf} {...props} />)}
     </> : <ErpInlineState kind="empty" title="در این گروه مانده بازی وجود ندارد" guidance={false} />}
   </div>;
 }

@@ -27,7 +27,7 @@ async function loadPage(tx:Prisma.TransactionClient,input:Query) {
     const projections = await projectCustomerAccountsPrisma(tx,{profileIds:resolved.profile?[resolved.profile.id]:[],asOf:input.asOf});
     return {owners:[resolved],projections,page:1,totalPages:1};
   }
-  const {customers,pagePartners,profiles,projections,page,pageSize,total} = await customerWorkspacePage(tx,input);
+  const {customers,pagePartners,profiles,projections,page,pageSize,total} = await customerWorkspacePage(tx,input,input.all?250:50);
   const owners = [
     ...customers.map(row=>({customerId:row.id,displayName:customerName(row),sourceKind:'CUSTOMER' as const})),
     ...pagePartners.map(row=>({customerId:row.id,displayName:row.displayName,sourceKind:'PARTNER' as const})),
@@ -50,7 +50,7 @@ export async function readCustomerBalances(database:PrismaClient,input:Query) {
       for(const customerId of input.selectedIds) append(await reportPage(tx,{...input,customerId}));
     } else {
       for(let page=1;;page++){
-        const data=await reportPage(tx,{...input,page,pageSize:50});
+        const data=await reportPage(tx,{...input,page,pageSize:250});
         append(data);
         if(page>=data.totalPages) break;
       }
@@ -70,8 +70,17 @@ async function reportPage(tx:Prisma.TransactionClient,input:Query){
         commercialFlowVersion:true,commercialRevision:true,salesApprovalRevision:true,customerAcceptanceRevision:true,
         customerCreditAmountRials:true,customerCreditPromisedDate:true},orderBy:{id:'asc'},
     });
-    const internal = (await Promise.all(owners.filter(row=>row.sourceKind==='PARTNER').map(async owner=>
-      (await internalContracts(tx,owner.customerId,asOf)).map(row=>({...row,customerId:owner.customerId}))))).flat();
+    // Never expose a partial partner account or let its inaccessible records block unrelated customers.
+    const unavailable=new Set<string>();
+    const internal = (await Promise.all(owners.filter(row=>row.sourceKind==='PARTNER').map(async owner=>{
+      try {
+        return (await internalContracts(tx,owner.customerId,asOf)).map(row=>({...row,customerId:owner.customerId}));
+      } catch(error) {
+        if(input.customerId || !(error instanceof AccountingCustomerTreasuryError && error.code==='PARTNER_ACCOUNT_FORBIDDEN')) throw error;
+        unavailable.add(owner.customerId);
+        return [];
+      }
+    }))).flat();
     const contracts = [...ordinary,...internal].map(contract=>({...contract,
       historyUnavailable:'updatedAt' in contract && contract.updatedAt>asOf,
       currentFinal:isCommerciallyFinal(contract) && !commercialDeadlinePassed(contract,asOf),
@@ -97,7 +106,9 @@ async function reportPage(tx:Prisma.TransactionClient,input:Query){
       status:row._count.events ? customerCheckAt(row,asOf)?.status ?? '' : row.status}]));
     const rows:BalanceRow[] = [];
     const issues:string[] = [];
+    if(unavailable.size) issues.push('برخی حساب‌های داخلی همکاران به دلیل محدودیت دسترسی یا نقص مستندات در جمع گزارش منظور نشدند.');
     for (const owner of owners) {
+      if(owner.sourceKind==='PARTNER' && unavailable.has(owner.customerId)) continue;
       const account = projections.find(row=>row.profile.id===owner.profile?.id) ?? null;
       const result = customerBalanceRows({
         customerId:owner.profile?.id ?? owner.sourceKind.toLowerCase()+':'+owner.customerId,customerName:owner.displayName,

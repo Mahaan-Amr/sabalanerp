@@ -33,8 +33,9 @@ def parse_inventory(raw, pin):
         return fields
 
     plan = json.loads(raw, object_pairs_hook=unique_fields)
-    require(set(plan) == {"checkpointId", "ciphertextSha256", "ciphertextSize", "snapshotSha256",
-                          "sourceDatabase", "owner", "roles"})
+    fields = {"checkpointId", "ciphertextSha256", "ciphertextSize", "snapshotSha256",
+              "sourceDatabase", "owner", "roles"}
+    require(type(plan) is dict and set(plan) in (fields, fields | {"smsInstallationSha256"}))
     source, owner, roles = plan["sourceDatabase"], plan["owner"], plan["roles"]
     require(re.fullmatch("deploy-[A-Za-z0-9_-]{1,153}", plan["checkpointId"])
             and all(re.fullmatch("[a-f0-9]{64}", plan[k]) for k in ("ciphertextSha256", "snapshotSha256"))
@@ -50,6 +51,17 @@ def parse_inventory(raw, pin):
                 and type(role["connectionLimit"]) is int
                 and -1 <= role["connectionLimit"] < 2**31
                 and (role["validUntil"] is None or re.fullmatch(EXPIRY, role["validUntil"], re.ASCII)))
+    if "smsInstallationSha256" in plan:
+        claimed = plan["smsInstallationSha256"]
+        require(type(claimed) is str and re.fullmatch("[a-f0-9]{64}", claimed))
+        import erp_sms_custody
+        require(Path(erp_sms_custody.__file__).resolve(strict=True)
+                == Path(__file__).resolve(strict=True).with_name("erp_sms_custody.py"))
+        authenticated = erp_sms_custody.inventory_installation_sha256(
+            checkpoint_id=plan["checkpointId"], checksum=plan["ciphertextSha256"],
+            source_database=source.copy())
+        require(type(authenticated) is str and authenticated == claimed)
+        plan["smsInstallationSha256"] = authenticated
     return plan
 
 

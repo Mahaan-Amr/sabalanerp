@@ -27,6 +27,40 @@ function decode(value, maximum) {
   return bytes;
 }
 
+function readDecision(file, trust) {
+  trust.current();
+  const stat = fs.lstatSync(file);
+  required(stat.isFile() && stat.nlink === 1 && stat.size <= 65536 && fs.realpathSync(file) === file);
+  const fd = fs.openSync(file, fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK | fs.constants.O_RDONLY);
+  let envelope;
+  try {
+    const buf = Buffer.alloc(65537);
+    const n = fs.readSync(fd, buf);
+    required(n === stat.size && n < buf.length);
+    envelope = JSON.parse(buf.subarray(0, n).toString('utf8'));
+  } finally { fs.closeSync(fd); }
+  const payload = decode(envelope.payload, 45000);
+  required(verify(null, Buffer.concat([domain, payload]), trust.key, decode(envelope.signature, 64)));
+  return JSON.parse(payload.toString('utf8'));
+}
+
+// A Compose call never uploads a request. The independent owner must already
+// have authorized this exact transition under the live deployment heartbeat.
+export function readComposeAdmission(remote, trust, binding) {
+  const operationId = sha(Buffer.from(JSON.stringify(binding)));
+  const signed = readDecision(path.join(remote, operationId + '-compose.signed'), trust);
+  const proof = signed.proof;
+  required(signed.format === 'sabalan-biometric-independent/v1' && signed.kind === 'compose' &&
+    signed.approved === true && signed.requestSha256 === operationId && proof?.operationId === operationId &&
+    proof.format === 'sabalan-biometric-carriers/v1' && proof.target === 'production' &&
+    proof.releaseId === binding.releaseId && proof.recoveryReference === binding.recoveryReference &&
+    Number.isSafeInteger(proof.expiresAt) && proof.expiresAt > Date.now() &&
+    proof.expiresAt <= binding.leaseExpiresAt && isDeepStrictEqual(proof.compose, binding) &&
+    isDeepStrictEqual(proof.images, binding.images) &&
+    [proof.encryptedBackup, proof.independentReadback, proof.restore, proof.independentAdmission].every(digest));
+  return proof;
+}
+
 // Only bounded, signed answers from the independent mount are accepted.
 // The request contains no environment, key material, workstation data or lease token.
 export function independentRegistryReview({trust, store, local, remote, guard, challenge}) {
@@ -69,20 +103,7 @@ export function independentRegistryReview({trust, store, local, remote, guard, c
       await guard();
     }
     await guard();
-    trust.current();
-    const stat = fs.lstatSync(file);
-    required(stat.isFile() && stat.nlink === 1 && stat.size <= 65536 && fs.realpathSync(file) === file);
-    const fd = fs.openSync(file, fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK | fs.constants.O_RDONLY);
-    let envelope;
-    try {
-      const buf = Buffer.alloc(65537);
-      const n = fs.readSync(fd, buf);
-      required(n === stat.size && n < buf.length);
-      envelope = JSON.parse(buf.subarray(0, n).toString('utf8'));
-    } finally { fs.closeSync(fd); }
-    const payload = decode(envelope.payload, 45000);
-    required(verify(null, Buffer.concat([domain, payload]), trust.key, decode(envelope.signature, 64)));
-    const signed = JSON.parse(payload.toString('utf8'));
+    const signed = readDecision(file, trust);
     const proof = signed.proof;
     required(signed.format === 'sabalan-biometric-independent/v1' && signed.kind === kind &&
       signed.requestSha256 === requests.get(kind) && signed.approved === true &&

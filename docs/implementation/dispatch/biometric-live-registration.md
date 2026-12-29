@@ -42,20 +42,17 @@ An error after rename may mean the addition was already published.
 
 ## Controller integration required before activation
 
-- Pin all deploy/scripts/biometric-registry-*.mjs modules and the compiled
-  backend dist/services/biometricWorkstationRegistry.js in the operations bundle.
-  Import the latter as registry. Never load code from an operator-selected path.
-- Inside the existing protected lease, call withBiometricCarriers(lease, registry, work)
-  from biometric-registry-binding.mjs. Keep public admission outside and after
-  successful completion. Inside work, use biometricProductionOverlay(image,
-  effectiveBaseJson) as the final private Compose input after docker-compose.prod.yml
-  and native overrides. Pass the approved immutable backend image ID and the
-  resolved base setting without logging either Compose document. Keep the same
-  inputs for config, up and rollback. The base Compose file stays inactive.
+- Pin the registryModules and registryServices closure from prebuilt-release-plan.mjs
+  in the original operations bundle. Keep the independent issuer validator off
+  the application host. Never load code from an operator-selected path.
+- Use withVerifiedBiometricCompose(request, work) from
+  biometric-registry-controller.mjs inside the authenticated Node process.
+  Only the protected owner may pass its frozen overlay as the final private
+  Compose input after docker-compose.prod.yml and native overrides. Keep the
+  same pinned inputs for rendering and recreation, with a separate approval
+  for each action. The base Compose file stays inactive.
   erpApiCompose copies the verified whole-directory bind into each API and
   assertServingContext checks the binding in launch and recovery paths.
-  All participating Node processes need their own authenticated scope. Neither
-  environment variables nor a mounted backend automatically admit a carrier.
   The private Linux host directory /var/lib/sabalanerp/biometric-registry maps
   to /run/sabalan-biometric-registry with rprivate propagation. Provision the
   real directory 0700, files 0600, under protected ancestors, with no ACLs,
@@ -86,12 +83,73 @@ digests encryptedBackup, independentReadback, restore and independentAdmission.
 The adapter owns authenticity and revocation. A digest alone proves neither.
 
 The wrapper checks the existing fleet and committed readbacks before work.
-Only first installation under closed maintenance can start with a null reference
-and an absent file. Stage all approved carriers and complete initialize inside
-that scope using the owning lease. lease.currentBiometricReference() must read
+Only a separate first-installation controller under closed maintenance could
+start with a null reference and an absent file. It would have to stage all
+approved carriers and complete initialize inside that scope using the owning
+lease. The Compose callback below rejects that case.
+lease.currentBiometricReference() must read
 the durable committed reference after work. The wrapper checks the whole fleet
 and both readbacks again before returning. A missing or corrupt existing file
 needs protected restore before this scope. Never reopen traffic on failure.
+
+### Protected Compose callback
+
+Call withVerifiedBiometricCompose directly inside the verified host bootstrap,
+outside any other admission scope. Pass repository, sessionPath, deploymentId,
+releaseId, targetCommit, phase, command, action and composeAction. Use action
+verify. The callback receives only two async functions. Invoke
+overlay(image, baseJson) once with the rendered backend image and base
+environment to obtain the frozen binding. Await assertOwnership immediately
+before invoking Compose and after completion. Keep all rendering in memory.
+Do not return or log the merged
+configuration. Never launch a detached command. The caller must enforce which
+command runs and verify the fully merged graph, including control service
+isolation. This helper does not run Compose.
+
+Alignment with composeUnderLease in e5f6e09a requires the following exact
+combinations. Each action needs its own signed composeAction, including
+config and hash when they render the same image. The selected image must
+equal DEPLOYMENT_BACKEND_IMAGE. Old means session.rollbackReleaseSet.backend
+and candidate means session.controlImage.
+
+| Phase | command | composeAction | direction and image |
+| --- | --- | --- | --- |
+| LEASE_ACQUIRED | unchanged | config, hash | unchanged for old, otherwise release for candidate |
+| LEASE_ACQUIRED | unchanged | rollback | unchanged, old |
+| MAINTENANCE_REQUESTED, TRAFFIC_BLOCKED, SERVICES_DRAINED, LOCAL_CHECKPOINT_VERIFIED, REMOTE_CHECKPOINT_VERIFIED | unchanged | config, rollback | unchanged, old |
+| RELEASE_STARTED | verify | config, hash, create | release, candidate |
+| ROLLBACK_STARTED | verify | config, rollback | rollback, old |
+
+Unchanged requires no mutation history and at most one protected receipt.
+Release requires one receipt and rollback after mutation requires both,
+preserving the current generation. GATES_PASSED grants no Compose action.
+Config and hash preserve the standalone backend ID and image. Create and
+rollback must produce a new, healthy, running standalone backend with the
+selected image. Retained API IDs and images stay pinned. Every running
+carrier must expose the same directory and member inodes under a read-only
+mount before and after the callback.
+Recheck the original lease, file lock and journals through completion.
+
+No Compose request, overlay, evidence or log is written by this scope. Existing
+encrypted readback uses the private tmpfs. The independent issuer must have
+already authorized the exact transition under the live heartbeat. The host
+reads the existing independent envelope format with kind compose from the
+verified remote registry directory. Its name is the lowercase SHA-256 of
+the compact UTF-8 JSON binding followed by -compose.signed. That digest is
+also requestSha256 and proof.operationId. proof.compose must equal the binding.
+The binding fields in serialization order are command, action, composeAction,
+direction, deploymentId, releaseId, targetCommit, phase, checkpointReference,
+generation, recoveryReference, heartbeat, leaseExpiresAt, journalAnchor, image,
+images, containers, databaseOid and systemIdentifier. Images include the
+selected immutable image and the exact existing fleet. Carrier and deployment
+approvals alone cannot authorize Compose. This branch neither produces a
+Compose decision nor grants the independent validator signing authority.
+
+First installation is closed. The existing session requires an enrolled
+pointer, journal and mounted fleet before it can grant ownership. A directory
+alone is insufficient. A disabled legacy session must stay legacy. A distinct
+approved initial cut with compatible rollback readers and recovery evidence
+is required before this callback can run.
 
 ## Private operation interface
 
@@ -193,8 +251,9 @@ records resolved or unpublished and never replays input. A divergent registry,
 unknown lock or unreadable copy blocks recovery. If completion was already
 durable, use verify. Reopen only after all ordinary release gates succeed.
 
-1. Run initialize once with an empty provisioned directory and the complete
-   compatible fleet under maintenance. Protect the initial state before rename.
+1. Reserve initialize for a separately admitted first installation. The existing
+   deployment and Compose owners cannot bootstrap it. Protect the initial
+   state before rename.
 2. Run checkpoint inside the fresh protected cut before mutation. Attach its
    returned reference to the release manifest. Run verify on each side of
    switching or rollback against the latest committed registry. Never rewind

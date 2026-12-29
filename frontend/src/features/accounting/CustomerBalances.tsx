@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState } from 'react';
 import { ErpBadge, ErpButton, ErpCard, ErpDisclosure, ErpField, ErpInlineState, ErpInput,
-  ErpLoading, ErpMetricGrid, ErpPersianDateField, ErpSelect, ErpSummaryGrid } from '@/components/erp';
+  ErpLoading, ErpMetricGrid, ErpPersianDateField, ErpSegmentedControl, ErpSummaryGrid } from '@/components/erp';
 import { accountMoney } from './customerAccountModel';
 import { accountingFailureMessage, dateFa } from './accountingUi';
 
@@ -129,7 +129,12 @@ export function BalanceResults({ report, kind, asOf, ...props }: Props & {
 }) {
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
-  const rows = report.rows.filter(row => row.kind === kind);
+  const [query,setQuery]=useState('');
+  const normalize=(text:string)=>text.replace(/[۰-۹٠-٩]/g,n=>String(n.charCodeAt(0)%16)).replace(/ي/g,'ی').replace(/ك/g,'ک').trim();
+  const term=normalize(query);
+  const rows = report.rows.filter(row => row.kind === kind && (!term || normalize([
+    row.label,row.contractNumber,row.status,...row.details.flatMap(d=>[d.label,d.contractNumber]),
+  ].join(' ')).includes(term)));
   const total = rows.reduce((sum, row) => sum + BigInt(row.remaining), BigInt(0));
   const title = categories[kind];
   async function download(format: 'xlsx' | 'pdf') {
@@ -143,7 +148,13 @@ export function BalanceResults({ report, kind, asOf, ...props }: Props & {
     } finally { setBusy(false); }
   }
   return <div className="space-y-3">
-    {report.issues.map(issue => <ErpInlineState key={issue} kind="stale" title={issue} guidance={false} />)}
+    <ErpField label="جستجو در شرح، شماره یا وضعیت">
+      <ErpInput type="search" value={query} onChange={event=>setQuery(event.target.value)} />
+    </ErpField>
+    {kind==='contract' && report.issues.length>0 && <ErpDisclosure density="compact"
+      title={report.issues.length.toLocaleString('fa-IR')+' مورد نیازمند بررسی · مبالغ نامشخص در جمع نیامده‌اند'}>
+      {report.issues.map(issue => <p key={issue}>{issue}</p>)}
+    </ErpDisclosure>}
     {rows.length ? <>
       <ErpMetricGrid density="compact" label={title} items={[
         { label: 'جمع مانده', value: accountMoney(total.toString()), tone: 'primary' },
@@ -151,7 +162,7 @@ export function BalanceResults({ report, kind, asOf, ...props }: Props & {
         ...(!props.customerId ? [{ label: 'تعداد مشتریان', value: new Set(rows.map(row => row.customerId)).size.toLocaleString('fa-IR') }] : []),
       ]} />
       {report.canExport && props.canExport !== false && <div className="flex flex-wrap gap-2">
-        <ErpButton label="خروجی PDF" disabled={busy} onClick={() => void download('pdf')} />
+        <ErpButton label="خروجی پی‌دی‌اف" disabled={busy} onClick={() => void download('pdf')} />
         <ErpButton label="خروجی اکسل" disabled={busy} onClick={() => void download('xlsx')} />
       </div>}
       {failed && <ErpInlineState kind="error" title="ساخت خروجی انجام نشد" guidance="دوباره تلاش کنید." />}
@@ -172,7 +183,7 @@ function BalanceQuery({ search, asOf, kind, ...props }: Props & { search: string
         const { default: api } = await import('@/lib/api');
         const result = await readBalances(async page => {
           const response = await api.get('/accounting/ledger/customer-balances', {
-            params: { customerId, asOf: asOf || undefined, page, pageSize: 25, search: search || undefined },
+            params: { customerId, asOf: asOf || undefined, page, pageSize: 50, search: search || undefined },
             signal,
           });
           return response.data.data;
@@ -197,15 +208,14 @@ export function CustomerBalances(props: Props) {
   const [refresh, setRefresh] = useState(0);
   const query = props.customerId ? '' : search.trim();
   return <div dir="rtl" className="min-w-0 space-y-3">
-    <ErpCard className="grid items-end gap-3 p-3 sm:grid-cols-2 xl:grid-cols-4">
+    <div className="overflow-x-auto">
+      <ErpSegmentedControl appearance="toolbar" mobileDensity="compact" value={kind} onChange={setKind}
+        options={(Object.keys(categories) as Kind[]).map(value=>({value,label:categories[value]}))} />
+    </div>
+    <ErpCard className={'grid items-end gap-3 p-3 sm:grid-cols-2 '+(props.customerId?'':'xl:grid-cols-3')}>
       {!props.customerId && <ErpField label="جستجوی مشتری">
         <ErpInput type="search" value={search} onChange={event => setSearch(event.target.value)} />
       </ErpField>}
-      <ErpField label="گروه مانده">
-        <ErpSelect value={kind} onChange={event => setKind(event.target.value as Kind)}>
-          {Object.entries(categories).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
-        </ErpSelect>
-      </ErpField>
       <ErpPersianDateField valueFormat="iso-date" value={asOf} onChange={setAsOf}
         label="تا پایان روز تهران" placeholder="مانده فعلی" disableFutureDates />
       <div className="flex flex-wrap gap-2">

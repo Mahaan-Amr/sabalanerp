@@ -35,11 +35,11 @@ test('invoice view shows exact rials, evidence and only authorized current actio
   const viewer = renderToStaticMarkup(<BalanceResults {...props} canExport={false} />);
   assert.match(viewer, /۹٬۰۰۷٬۱۹۹٬۲۵۴٬۷۴۰٬۹۹۵ ریال/);
   assert.match(viewer, /وصول بانکی/);
-  assert.doesNotMatch(viewer, /پیش‌دریافت اول|ثبت دریافت|ثبت تخفیف|PDF/);
+  assert.doesNotMatch(viewer, /پیش‌دریافت اول|ثبت دریافت|ثبت تخفیف|پی‌دی‌اف/);
   const editor = renderToStaticMarkup(<BalanceResults {...props} canEdit canManage />);
   assert.match(editor, /ثبت دریافت/);
   assert.match(editor, /ثبت تخفیف/);
-  assert.match(editor, /PDF/);
+  assert.match(editor, /پی‌دی‌اف/);
   const past = renderToStaticMarkup(<BalanceResults {...props} canEdit canManage asOf="2026-10-19" />);
   assert.doesNotMatch(past, /ثبت دریافت|ثبت تخفیف/);
 });
@@ -63,7 +63,7 @@ test('a shared invoice offers one action per open posting and authorized voucher
     canEdit onNavigate={() => {}} onEvidence={() => {}} />);
   assert.equal(html.match(/تخصیص دریافت/g)?.length, 1);
   assert.match(html, /مشاهده سند/);
-  assert.doesNotMatch(html, /ثبت تخفیف|PDF/);
+  assert.doesNotMatch(html, /ثبت تخفیف|پی‌دی‌اف/);
 });
 
 test('free receipts preserve their category link and gate refunds on permission and refundable amount', () => {

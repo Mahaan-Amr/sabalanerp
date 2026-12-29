@@ -58,7 +58,7 @@ function historyFor(remote, trust, challenge, rows, preparation, cut, member, ki
   const {operationId} = preparation;
   required(digest(operationId));
   const history = {};
-  let original;
+  let original, recoveryReadySha256;
   for (const kind of kinds) {
     const prefix = path.join(remote, operationId + '-' + kind);
     const file = prefix + '.json';
@@ -76,10 +76,13 @@ function historyFor(remote, trust, challenge, rows, preparation, cut, member, ki
     required(raw.equals(Buffer.from(JSON.stringify(expected) + '\n')));
     const signed = readDecision(prefix + '.signed', trust);
     const p = signed.proof;
+    recoveryReadySha256 ??= p.recoveryReadySha256;
     required(signed.format === 'sabalan-biometric-independent/v1' && signed.kind === kind &&
       signed.approved === true && signed.requestSha256 === sha(raw) && p?.operationId === operationId &&
       p.format === 'sabalan-biometric-carriers/v1' && p.target === 'production' &&
       p.releaseId === challenge.releaseId && p.recoveryReference === null && p.installation === cut.hash &&
+      p.closureSha256 === challenge.closureSha256 && digest(p.recoveryReadySha256) &&
+      p.recoveryReadySha256 === recoveryReadySha256 &&
       p.initialMemberSha256 === member && isDeepStrictEqual(p.images, challenge.images) &&
       Number.isSafeInteger(p.expiresAt) && p.expiresAt > Date.parse(beat.at) && p.expiresAt <= original.leaseExpiresAt &&
       [p.encryptedBackup, p.independentReadback, p.restore, p.independentAdmission].every(digest) &&
@@ -122,7 +125,8 @@ export function pointerEvidence({local, remote, trust, challenge, rows, record, 
   const decision = readDecision(path.join(remote, name + '.signed'), trust);
   required(decision.approved === true && decision.kind === kind && decision.requestSha256 === sha(raw) &&
     decision.format === 'sabalan-biometric-independent/v1' && decision.proof.operationId === writer &&
-    decision.proof.installation === challenge.installation);
+    decision.proof.installation === challenge.installation && request.closureSha256 === challenge.closureSha256 &&
+    decision.proof.closureSha256 === challenge.closureSha256 && digest(decision.proof.recoveryReadySha256));
   if (recovered) {
     const p = request.pointerRecovery;
     const beat = rows.find(row => row.hash === request.heartbeat);
@@ -221,6 +225,9 @@ export function independentRegistryReview({trust, store, local, remote, guard, c
       signed.requestSha256 === requests.get(kind) && signed.approved === true &&
       proof?.operationId === operationId && proof.target === 'production' && Number.isSafeInteger(proof.expiresAt) &&
       proof.expiresAt > Date.now() && proof.expiresAt <= expires);
+    if (challenge.closureSha256 !== undefined) required(digest(challenge.closureSha256) &&
+      proof.closureSha256 === challenge.closureSha256 && digest(proof.recoveryReadySha256) &&
+      [...decisions.values()].every(item => item.recoveryReadySha256 === proof.recoveryReadySha256));
     if (gate(kind)) {
       required(proof.format === 'sabalan-biometric-installation-gate/v1' &&
         isDeepStrictEqual(proof.binding, challenge) && digest(proof.recoveryHandoff) &&

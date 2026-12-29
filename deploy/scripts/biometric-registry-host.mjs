@@ -218,6 +218,44 @@ function requireDrainExecutor() {
 const inventoryEvent = 'biometric-reader-inventory';
 const drainEvent = 'biometric-readers-drained';
 
+// Hash exactly the details written by the public controller. Neither a
+// policy digest nor a later heartbeat can substitute for this journal cut.
+function readerClosure(rows, session) {
+  const one = predicate => {
+    const matches = rows.filter(predicate);
+    required(matches.length === 1);
+    return matches[0];
+  };
+  const transition = phase => one(row => row.event === 'phase-transition' && row.phase === phase);
+  const blocked = transition('TRAFFIC_BLOCKED'), drained = transition('SERVICES_DRAINED');
+  const entry = one(row => row.event === inventoryEvent), closure = one(row => row.event === drainEvent);
+  for (const [row, after] of [[entry, blocked], [closure, entry]]) {
+    const beat = rows[row.sequence - 2];
+    required(row.deploymentId === session.deploymentId && row.phase === blocked.phase &&
+      beat.phase === row.phase && beat.event === 'lease-heartbeat' && beat.sequence > after.sequence &&
+      beat.hash === row.previousHash && Date.parse(row.at) >= Date.parse(beat.at) &&
+      Date.parse(row.at) < Date.parse(beat.details.leaseExpiresAt));
+  }
+  const {inventory, inventorySha256, rollbackInventory, independentReadback} = entry.details;
+  const d = closure.details;
+  required(closure.sequence < drained.sequence && inventory.heartbeat === entry.previousHash &&
+    inventory.format === 'sabalan-biometric-reader-inventory/v1' &&
+    ['deploymentId','releaseId','targetCommit'].every(key => inventory[key] === session[key]) &&
+    inventory.maintenanceSha256 === session.maintenanceImages.planSha256 &&
+    inventory.previousBackend === session.rollbackReleaseSet.backend && inventory.candidateBackend === session.controlImage &&
+    inventorySha256 === sha(JSON.stringify(inventory)) && d.inventorySha256 === inventorySha256 &&
+    d.rollbackInventory === rollbackInventory && d.heartbeat === closure.previousHash &&
+    d.heartbeat !== inventory.heartbeat && d.independentReadback !== independentReadback &&
+    [rollbackInventory, independentReadback, d.descendantClosureSha256, d.sqlQuietSha256, d.independentReadback].every(digest) &&
+    Array.isArray(d.terminalClaims) && d.terminalClaims.length > 0 && d.terminalClaims.length === inventory.carriers.length &&
+    new Set(d.terminalClaims).size === d.terminalClaims.length && d.terminalClaims.every(digest) &&
+    isDeepStrictEqual(Object.keys(d), ['heartbeat','inventorySha256','rollbackInventory','terminalClaims',
+      'descendantClosureSha256','sqlQuietSha256','independentReadback']));
+  for (const cut of rows.filter(row => row.event === 'biometric-installation-prepared'))
+    required(cut.details.rollbackInventory === rollbackInventory);
+  return sha(JSON.stringify(d));
+}
+
 function recordedReaders(rows, request, session, approval, capturing = false) {
   const entries = rows.filter(row => row.event === inventoryEvent);
   const transitions = phase => rows.filter(row => row.event === 'phase-transition' && row.phase === phase);
@@ -251,18 +289,7 @@ function recordedReaders(rows, request, session, approval, capturing = false) {
     inventory.carriers.every(c => c.status === 'running' && c.health === 'healthy' && c.image === services.get(c.service) &&
       [c.id, c.activeClaimSha256, c.instanceSha256, c.lifetimeSha256, c.mountsSha256].every(digest)) &&
     inventory.carriers[0].activeClaimSha256 === inventory.priorWorker);
-  if (!beforeDrain) {
-    const closures = rows.filter(row => row.event === drainEvent);
-    const closure = closures[0], beat = rows[closure.sequence - 2], d = closure.details;
-    required(closures.length === 1 && closure.phase === entry.phase && beat.phase === entry.phase &&
-      beat.event === 'lease-heartbeat' && beat.sequence > entry.sequence && closure.sequence < drained[0].sequence &&
-      closure.previousHash === beat.hash && d.heartbeat === beat.hash && Date.parse(closure.at) >= Date.parse(beat.at) &&
-      Date.parse(closure.at) < Date.parse(beat.details.leaseExpiresAt) && d.inventorySha256 === inventorySha256 &&
-      d.rollbackInventory === rollbackInventory && d.terminalClaims.length === services.size &&
-      new Set(d.terminalClaims).size === services.size && d.terminalClaims.every(digest) &&
-      [d.descendantClosureSha256, d.sqlQuietSha256, d.independentReadback].every(digest) &&
-      approval.closureSha256 === sha(JSON.stringify(d)));
-  }
+  if (!beforeDrain) required(approval.closureSha256 === readerClosure(rows, session));
   return inventory;
 }
 
@@ -546,6 +573,7 @@ export async function withVerifiedBiometricInstallation(input, work) {
       return true;
     };
     const binding = {command, phase, approvalSha256, maintenanceSha256, rollbackReleaseSetSha256,
+      ...(preflight || blocked ? {} : {closureSha256: readerClosure(rows, session)}),
       installationRequestSha256: sha(JSON.stringify(fields.map(key => [key, request[key]]))),
       ...(preflight ? {} : {deploymentId, releaseId, targetCommit, heartbeat, installation,
         databaseOid: pin.databaseOid, systemIdentifier: pin.systemIdentifier}),
@@ -591,12 +619,15 @@ export async function withVerifiedBiometricInstallation(input, work) {
       await gate.assertOwnership();
       // The signed document binds the expected roles. Only the installed,
       // independently qualified recovery implementation can prove them live.
-      required(await requireInstallationRecovery(handoff) === true);
+      required(await requireInstallationRecovery(handoff, binding.closureSha256, approval.recoveryReadySha256) === true);
       await gate.assertOwnership();
       return handoff;
     };
-    if (initializing) gate.initialize = {repository, sessionPath, deploymentId, releaseId, targetCommit, phase,
-      action: 'initialize', command: 'initialize'};
+    if (initializing) {
+      gate.initialize = {repository, sessionPath, deploymentId, releaseId, targetCommit, phase,
+        action: 'initialize', command: 'initialize'};
+      gate.readerRecovery = {closureSha256: binding.closureSha256, recoveryReadySha256: approval.recoveryReadySha256};
+    }
     const owner = Object.freeze({
       assertOwnership: gate.assertOwnership,
       async assertRecoveryReady() {
@@ -1144,7 +1175,7 @@ async function installationScope({inspecting, repairing, inspected, lifecycle, a
   const challenge = {command: 'initialize', action: 'initialize', deploymentId, releaseId, targetCommit, phase,
     generation: 0, recoveryReference: null, leaseExpiresAt, heartbeat: rows.at(-1).hash, journalAnchor: null,
     images, containers: initial.expectedIds, databaseOid: pin.databaseOid, systemIdentifier: pin.systemIdentifier,
-    installation: cut.hash};
+    installation: cut.hash, closureSha256: readerClosure(rows, session)};
   if (inspecting) return inspectInterruption({challenge, cut, rows, guardCut, inspectFleet, preparation,
     repairing, inspected, lifecycle, approvalSha256, session, allowCommit, mounted, pin,
     journalAnchor, journalFile, validateDeploymentHostJournal, state, registry, recovery, store, actor, leaseToken,
@@ -1154,7 +1185,9 @@ async function installationScope({inspecting, repairing, inspected, lifecycle, a
   await review.request('installation', {});
   const approval = await review.read('installation');
   const baseline = sha(snapshot(base, {}));
-  required(approval.installation === cut.hash && approval.encryptedBackup === cut.details.legacyCheckpoint &&
+  required(isDeepStrictEqual(installationGate.getStore()?.readerRecovery,
+    {closureSha256: challenge.closureSha256, recoveryReadySha256: approval.recoveryReadySha256}) &&
+    approval.installation === cut.hash && approval.encryptedBackup === cut.details.legacyCheckpoint &&
     approval.independentReadback === cut.details.independentReadback && approval.initialMemberSha256 === baseline);
   pristine();
   let sealed, completed;
@@ -1291,7 +1324,7 @@ async function earlyInterruption({session, rows, reports, active, validateDeploy
   const challenge = {command: 'initialize', action: 'initialize', deploymentId, releaseId, targetCommit, phase,
     generation: 0, recoveryReference: null, leaseExpiresAt, heartbeat: rows.at(-1).hash, journalAnchor: null,
     images, containers: initial.expectedIds, databaseOid: pin.databaseOid, systemIdentifier: pin.systemIdentifier,
-    installation: cut.hash};
+    installation: cut.hash, closureSha256: readerClosure(rows, session)};
   const member = sha(snapshot(base, {}));
   const observe = async () => {
     await guard();

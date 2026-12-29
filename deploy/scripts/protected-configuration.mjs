@@ -766,6 +766,7 @@ async function interruptedReaderRecovery(owner, request) {
     proof.remainingDescendants === 0 && proof.remainingSessions === 0 && proof.preparedTransactions === 0 &&
     Number.isSafeInteger(proof.expiresAt) && proof.expiresAt <= expires);
   assert.deepEqual(proof.stopped, measured.stopped);
+  assert.deepEqual(proof.finished, measured.finished);
   assert.deepEqual(proof.terminalClaims, measured.terminalClaims);
   assert.equal(verifyDrainIntent(before, predecessor, handoff, request, proof), pin);
   assert.deepEqual(await recoveryHandoff(owner, request, rollbackReleaseSetSha256, predecessor), handoff);
@@ -1101,7 +1102,44 @@ async function install() {
   assert.ok(done);
 }
 
+// The normal installation gate writes and uploads a review request. This
+// command can only consume an already authenticated, current observation.
+async function observeInterruptedDrain() {
+  const [approvalSha256, maintenanceSha256, ...extra] = process.argv.slice(9);
+  assert.ok(command === 'installation-drain-recovery-check' && phase === 'TRAFFIC_BLOCKED' &&
+    !extra.length && digest(approvalSha256) && digest(maintenanceSha256) &&
+    repository === '/opt/sabalanerp' && sessionPath === path.join(reports, 'active-deployment-session.json') &&
+    /^deploy-[a-zA-Z0-9_-]{1,153}$/.test(deploymentId) && valid(releaseId) && /^[a-f0-9]{40}$/.test(targetCommit));
+  assertProtectedLock(repository);
+  const { withVerifiedInterruptedDrainObservation } = await import('./biometric-registry-controller.mjs');
+  if (typeof withVerifiedInterruptedDrainObservation !== 'function')
+    throw new Error('BIOMETRIC_HOST_AUTHORITY_UNAVAILABLE');
+  const { before } = beforeReaderDrain(false);
+  const request = Object.freeze({ repository, sessionPath, command, phase, approvalSha256, maintenanceSha256,
+    deploymentId, releaseId, targetCommit, heartbeat: before.previousHash, installation: null });
+  const unchanged = () => {
+    assertProtectedLock(repository);
+    assert.deepEqual(observeSession(), before);
+    assert.ok(!stat(pointer) && !stat(registryRoot) && !stat(path.join(reports, 'biometric-registry.prepared.json')));
+  };
+  unchanged();
+  let entered = false, verifiedUntil;
+  await withVerifiedInterruptedDrainObservation(request, async owner => {
+    assert.ok(!entered);
+    entered = true;
+    unchanged();
+    const { expiresAt } = await interruptedReaderRecovery(owner, request);
+    assert.equal(await owner.assertOwnership(), true);
+    unchanged();
+    verifiedUntil = expiresAt;
+  });
+  unchanged();
+  // Exit status alone reports verification. Never export a restart plan.
+  assert.ok(entered && Number.isSafeInteger(verifiedUntil) && verifiedUntil > Date.now() + 30000);
+}
+
 async function main() {
+  if (command === 'installation-drain-recovery-check') return observeInterruptedDrain();
   if (['inspect-installation', 'inspect-early-installation', 'reconcile-installation-pointer'].includes(command))
     return installationUnderHold();
   // No stop operation is exposed here. These commands require independent

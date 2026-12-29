@@ -140,9 +140,12 @@ async function mountedGrant(container,grant) {
 
 // Only the fixed controller can supply argv. The original host keeps the Map
 // and child handles on all exits, including uncertain Docker transport loss.
-export async function runNativePrivateExpansion({host,selectorDirectory,containers,network,coordination,custody,postgres,business,retained=[],...input}) {
+// publication: {envFile,publicationSha256}. Each retained row carries
+// {buildId,container,grant}. Even an explicit [] must match the mounted head.
+export async function runNativePrivateExpansion({host,selectorDirectory,containers,network,coordination,custody,postgres,business,publication,retained,...input}) {
   const keys=['blue','jobs','green','greenJobs','returnJobs'];
-  assert.ok(Array.isArray(retained) && retained.length<=255);
+  assert.ok(Array.isArray(retained) && retained.length<=255,'ERP_PRIVATE_EXPLICIT_INVENTORY_REQUIRED');
+  assert.ok(publication && typeof publication.envFile==='string','ERP_PRIVATE_PUBLICATION_REQUIRED');
   retained=structuredClone(retained);
   const ids=[...keys.map(key=>containers[key]),...retained.map(row=>row.container)];
   assert.equal(new Set(ids).size,ids.length,'ERP_PRIVATE_DISTINCT_CONTAINERS_REQUIRED');
@@ -166,6 +169,9 @@ export async function runNativePrivateExpansion({host,selectorDirectory,containe
     return [scope.runtimeId,{scope,grant,id:ids[i],network,coordination,contractStorage}];
   }));
   assert.equal(pins.size,ids.length);
+  const {bindPrivatePublication}=await import('./erp-private-publication.mjs');
+  const checkPublication=await bindPrivatePublication(input.repository,structuredClone(publication),
+    input.grants.blue,retained,readEngine);
   for (const {scope} of pins.values()) {
     assert.match(scope.image,/^sha256:[a-f0-9]{64}$/);
     const [image]=await readEngine('image','inspect',scope.image);
@@ -203,6 +209,7 @@ export async function runNativePrivateExpansion({host,selectorDirectory,containe
   const ready=new Map();
   const owned=new Map();
   async function readInventory() {
+    await checkPublication();
     // Sample all peers, not just the caller's proposed container list.
     const [link]=await readEngine('network','inspect',network);
     assert.deepEqual(Object.keys(link.Containers).sort(),[...ids].sort(),'ERP_PRIVATE_NETWORK_CHANGED');

@@ -1,8 +1,11 @@
 import fs from 'node:fs/promises';
 import {constants} from 'node:fs';
 import path from 'node:path';
+import {erpApiSlot} from './browser-release-routing.mjs';
 import {createHash,randomBytes} from 'node:crypto';
 
+const absent=error=>{if(error.code!=='ENOENT')throw error;};
+const encode=value=>JSON.stringify(value)+'\n';
 const sha256=value=>createHash('sha256').update(value).digest('hex');
 const fail=code=>{throw Object.assign(new Error(code),{code});};
 const idPattern=/^[a-f0-9]{32}$/;
@@ -21,6 +24,7 @@ export class BrowserOperationJournal {
   #instanceId;
   #rootIdentity;
   #socketHolds;
+  #receiptRoot;
   constructor({directory,instanceId}) {
     if(typeof directory!=='string' || !path.isAbsolute(directory) || !digest.test(instanceId)) fail('BROWSER_JOURNAL_CONFIGURATION_INVALID');
     this.#directory=path.resolve(directory);this.#instanceId=instanceId;
@@ -56,10 +60,10 @@ export class BrowserOperationJournal {
     if(!this.#rootIdentity)fail('BROWSER_JOURNAL_NOT_INITIALIZED');
     await this.#assertRoot();
     const handle=await fs.open(file,'wx',0o600);
-    const bytes=JSON.stringify(value)+'\n';
+    const bytes=encode(value);
     try {await handle.writeFile(bytes);await handle.sync();}
     finally {await handle.close();}
-    await this.#syncDirectory();
+    await this.#syncDirectory(path.dirname(file));
     onPersisted?.(sha256(bytes));
   }
 
@@ -106,7 +110,7 @@ export class BrowserOperationJournal {
     return intent.value;
   }
 
-  async complete(id,outcome,expectedIntentHash) {
+  async complete(id,outcome,expectedIntentHash,receiptCapability) {
     if(!idPattern.test(id) || !['UPSTREAM_ENDED','NOT_FORWARDED'].includes(outcome)) fail('BROWSER_JOURNAL_COMPLETION_INVALID');
     const intent=await this.#readStrict(path.join(this.#directory,`${id}.intent.json`));
     this.#validateIntent(intent.value,id);
@@ -115,12 +119,30 @@ export class BrowserOperationJournal {
     const record={format:'sabalan-browser-operation-completion/v1',id,instanceId:this.#instanceId,
       intentSha256:intent.hash,outcome,completedAt:new Date().toISOString()};
     const file=path.join(this.#directory,`${id}.complete.json`);
+    if(receiptCapability!==undefined){
+      if(receiptCapability!=='durable-v1' || expectedIntentHash!==intent.hash)fail('SOCKET_RECEIPT_UNPROVEN');
+      this.#validateCompletion(record,intent,id);
+      this.#validateSocketReceipt(intent.value,record);
+      // A torn link or an intent without completion blocks admission. Never
+      // retrofit a capability to a previous completion, even on EEXIST.
+      if(!await fs.lstat(file).catch(absent)){
+        const directory=await this.#receiptDirectory(true);
+        await this.#writeExclusive(path.join(directory,id),sha256(encode(record)));
+        await this.#receiptDirectory();
+      }
+    }
     try {await this.#writeExclusive(file,record);}
     catch(failure) {
       if(failure.code!=='EEXIST')throw failure;
       const existing=await this.#readStrict(file);
       this.#validateCompletion(existing.value,intent,id);
       if(existing.value.outcome!==outcome)fail('BROWSER_JOURNAL_COMPLETION_CONFLICT');
+      if(path.basename(this.#directory)==='socket'){
+        const directory=await this.#receiptDirectory();
+        const link=directory && await this.#readStrict(path.join(directory,id)).catch(absent);
+        if(receiptCapability!==undefined ? link?.hash!==sha256(encode(existing.hash)) : !!link)
+          fail('BROWSER_JOURNAL_COMPLETION_CONFLICT');
+      }
       // A prior attempt can have created this exact file but failed before its
       // directory fsync. EEXIST proves visibility, not durable completion.
       await this.#persistExistingCompletion(file,existing.hash);
@@ -153,7 +175,43 @@ export class BrowserOperationJournal {
       || !timestamp(record.completedAt) || Date.parse(record.completedAt)<Date.parse(intent.value.startedAt)) fail('BROWSER_JOURNAL_COMPLETION_INVALID');
   }
 
+  #validateSocketReceipt(row,completion) {
+    if(path.basename(this.#directory)!=='socket' || completion.outcome!=='UPSTREAM_ENDED'
+      || row.method!=='GET' || row.slotId!==erpApiSlot(row.buildId)
+      || typeof row.image!=='string' || typeof row.manifestSha256!=='string')fail('SOCKET_RECEIPT_UNPROVEN');
+  }
+
+  // Keep the original journal and ACK inventories byte-compatible with rollback.
+  // Only the ID and hash of the unmodified completion survive here, never a token.
+  async #receiptDirectory(create=false) {
+    await this.#assertRoot();
+    const parent=path.dirname(this.#directory),directory=path.join(parent,'socket-durable-v1');
+    const check=async (dir,stat)=>{
+      if(!stat.isDirectory() || await fs.realpath(dir)!==dir
+        || (process.platform!=='win32' && (stat.uid!==process.getuid() || (stat.mode&0o7777)!==0o700)))
+        fail('SOCKET_RECEIPT_DIRECTORY_UNSAFE');
+    };
+    if(create && !this.#receiptRoot){
+      await check(parent,await fs.lstat(parent));
+      await fs.mkdir(directory,{mode:0o700}).catch(error=>{if(error.code!=='EEXIST')throw error;});
+    }
+    const stat=await fs.lstat(directory).catch(absent);
+    if(!stat && !create && !this.#receiptRoot)return;
+    if(!stat)fail('SOCKET_RECEIPT_DIRECTORY_UNSAFE');
+    await check(parent,await fs.lstat(parent));
+    await check(directory,stat);
+    if(this.#receiptRoot && (this.#receiptRoot.dev!==stat.dev || this.#receiptRoot.ino!==stat.ino))
+      fail('SOCKET_RECEIPT_DIRECTORY_UNSAFE');
+    this.#receiptRoot=stat;
+    if(create)await this.#syncDirectory(parent);
+    return directory;
+  }
+
   async pending() {
+    return (await this.#inventory()).pending;
+  }
+
+  async #inventory() {
     if(!this.#rootIdentity)fail('BROWSER_JOURNAL_NOT_INITIALIZED');
     await this.#assertRoot();
     const files=await fs.readdir(this.#directory,{withFileTypes:true});
@@ -169,7 +227,8 @@ export class BrowserOperationJournal {
       const intent=intents.get(id);if(!intent)fail('BROWSER_JOURNAL_ORPHAN_COMPLETION');
       this.#validateCompletion(record.value,intent,id);
     }
-    return [...intents].filter(([id])=>!completions.has(id)).map(([,record])=>({...record.value}));
+    const pending=[...intents].filter(([id])=>!completions.has(id)).map(([,record])=>({...record.value}));
+    return {pending,intents,completions};
   }
 
   // A sealed incident is never adopted as this instance's work. Only the
@@ -215,14 +274,28 @@ export class BrowserOperationJournal {
     }));
   }
 
-  async socketAdmissionHolds() {
-    if(!this.#socketHolds){
-      if((await this.originalPendingEvidence()).length)fail('SOCKET_JOURNAL_ORIGINAL_ADMISSION_UNPROVEN');
-      return [];
-    }
-    const rows=await this.pending(),holds=await this.retainedSocketIntents();
+  async socketAdmissionHolds(onDurable) {
+    const {pending:rows,intents,completions}=await this.#inventory();
+    if(!this.#socketHolds && (await this.#originalPendingEvidence(rows)).length)
+      fail('SOCKET_JOURNAL_ORIGINAL_ADMISSION_UNPROVEN');
+    const holds=await this.retainedSocketIntents();
     if(rows.length!==holds.length || holds.some(hold=>!rows.some(row=>JSON.stringify(row)===JSON.stringify(hold))))
       fail('ERP_EDGE_PENDING_WORK');
+    const directory=path.basename(this.#directory)==='socket' && await this.#receiptDirectory();
+    if(directory){
+      const carriers=[];
+      for(const id of await fs.readdir(directory)){
+        const completion=completions.get(id);
+        if(!idPattern.test(id) || !completion)fail('SOCKET_RECEIPT_UNPROVEN');
+        const link=await this.#readStrict(path.join(directory,id));
+        if(link.value!==completion.hash || link.hash!==sha256(encode(completion.hash)))fail('SOCKET_RECEIPT_UNPROVEN');
+        const row=intents.get(id).value;
+        this.#validateSocketReceipt(row,completion.value);
+        carriers.push(row);
+      }
+      await this.#receiptDirectory();
+      for(const row of carriers)onDurable?.(row);
+    }
     return holds;
   }
 
@@ -230,7 +303,11 @@ export class BrowserOperationJournal {
    * are the exact durable intent bytes, not a reserialized semantic hash.
    * An old instance's UNKNOWN cannot be adopted by constructing a new journal. */
   async originalPendingEvidence() {
-    const values=await this.pending(),result=[];
+    return this.#originalPendingEvidence(await this.pending());
+  }
+
+  async #originalPendingEvidence(values) {
+    const result=[];
     for(const value of values) {
       if(value.instanceId!==this.#instanceId)fail('BROWSER_JOURNAL_NOT_OWNED');
       const record=await this.#readStrict(path.join(this.#directory,`${value.id}.intent.json`));
@@ -241,9 +318,9 @@ export class BrowserOperationJournal {
     return Object.freeze(result);
   }
 
-  async #syncDirectory() {
+  async #syncDirectory(directory=this.#directory) {
     if(process.platform==='win32')return;
-    const handle=await fs.open(this.#directory,'r');
+    const handle=await fs.open(directory,'r');
     try{await handle.sync();}finally{await handle.close();}
   }
 }

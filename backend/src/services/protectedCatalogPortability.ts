@@ -16,6 +16,14 @@ type Table = { name: string; details: { columns: Column[] | null; foreignKeyEnfo
 export type CatalogProjection = { tables: Table[]; [key: string]: unknown };
 export type PhysicalColumnMap = { name: string; columns: Column[] }[];
 export type CatalogDatabaseIdentity = { name: string; oid: string; systemIdentifier: string };
+// Installation identity persists across later releases. The enclosing source
+// identifies the checkpoint operation, whose deployment and target may differ.
+export type SmsInstallation = Readonly<{
+  deploymentId: string;
+  targetCommit: string;
+  receiptSha256: string;
+  activationMicros: string;
+}>;
 export type ProtectedCatalogSource = {
   format: 'sabalan-protected-catalog-source/v1';
   deploymentId: string;
@@ -24,6 +32,7 @@ export type ProtectedCatalogSource = {
   receiptSha256: string;
   physicalColumns: PhysicalColumnMap | null;
   accountingRowsSha256?: string;
+  smsInstallation?: SmsInstallation;
 };
 export type ProtectedCatalogRestore = {
   format: 'sabalan-protected-catalog-restore/v1';
@@ -103,11 +112,24 @@ export function logicalCatalogHash(projection: CatalogProjection) {
   return catalogHash({ ...projection, tables });
 }
 
+// Shape validation only. A manifest cannot authenticate its own installation.
+function validSmsSource(value: ProtectedCatalogSource) {
+  const installation = value.smsInstallation;
+  if (value.migrationName !== '20261228170000_sms_tracking') return installation === undefined;
+  return !!installation && typeof installation === 'object' && !Array.isArray(installation)
+    && Object.keys(installation).sort().join(',') === 'activationMicros,deploymentId,receiptSha256,targetCommit'
+    && typeof installation.deploymentId === 'string' && /^deploy-[A-Za-z0-9_-]{1,43}$/.test(installation.deploymentId)
+    && typeof installation.targetCommit === 'string' && /^[0-9a-f]{40}$/.test(installation.targetCommit)
+    && typeof installation.activationMicros === 'string' && /^[1-9][0-9]{0,15}000$/.test(installation.activationMicros)
+    && typeof installation.receiptSha256 === 'string' && installation.receiptSha256 === value.receiptSha256
+    && value.physicalColumns === null && value.accountingRowsSha256 === undefined;
+}
+
 export function parseProtectedCatalogSource(raw: unknown): ProtectedCatalogSource {
   const value = raw as ProtectedCatalogSource;
   if (!value || value.format !== 'sabalan-protected-catalog-source/v1' || !isCatalogDatabaseIdentity(value.database)
     || !/^[a-zA-Z0-9_-]{1,160}$/.test(value.deploymentId) || !/^\d{14}_[a-zA-Z0-9_]+$/.test(value.migrationName)
-    || !hex.test(value.receiptSha256)
+    || !hex.test(value.receiptSha256) || !validSmsSource(value)
     || (value.accountingRowsSha256 !== undefined && (typeof value.accountingRowsSha256 !== 'string'
       || !hex.test(value.accountingRowsSha256)))
     || (value.physicalColumns !== null && (!Array.isArray(value.physicalColumns)

@@ -8,8 +8,8 @@ import { readBack, snapshot } from './biometric-registry-checkpoint.mjs';
 import { isLiveDeploymentOwner, withVerifiedDeploymentOwner, withComposeOwner } from './biometric-registry-host.mjs';
 
 export { withVerifiedDeploymentOwner };
-export { initializeBiometricMaintenance, inspectBiometricInstallation,
-  withVerifiedBiometricInstallation } from './biometric-registry-host.mjs';
+export { initializeBiometricMaintenance, inspectBiometricInstallation, inspectEarlyBiometricInstallation,
+  reconcileBiometricInstallationPointer, withVerifiedBiometricInstallation } from './biometric-registry-host.mjs';
 
 const owners = new AsyncLocalStorage();
 

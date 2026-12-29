@@ -38,10 +38,11 @@ function directory(name, uid) {
 
 // Requests and archives are writable by the transfer account. Never load code,
 // approval, policy or expected digests from that account's tree.
-function read(file, uid, mode, limit) {
+function read(file, uid, mode, limit, allowEmptyUpload = false) {
   const stat = fs.lstatSync(file, {bigint: true});
   check(stat.isFile() && stat.uid === BigInt(uid) && stat.nlink === 1n &&
-    (stat.mode & 0o7777n) === BigInt(mode) && stat.size > 0n && stat.size <= BigInt(limit) &&
+    (stat.mode & 0o7777n) === BigInt(mode) && (stat.size > 0n || (allowEmptyUpload &&
+      (file.endsWith('.sabrec.uploading') || file.endsWith('-evidence.json.uploading')))) && stat.size <= BigInt(limit) &&
     fs.realpathSync(file) === file);
   const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
   const stable = s => s.dev === stat.dev && s.ino === stat.ino && s.ctimeNs === stat.ctimeNs && s.size === stat.size;
@@ -236,8 +237,10 @@ function installationBoundary(r, rows, policy, source, restore) {
   const phases = rows.filter(row => row.event === 'phase-transition');
   const cuts = rows.filter(row => row.event === 'biometric-installation-prepared');
   const cut = cuts[0], d = cut.details;
-  const inspecting = r.kind === 'interruption';
-  check((inspecting ? r.command === 'inspect-installation' && r.action === 'verify' && digest(r.journalAnchor) :
+  const recovering = r.kind === 'pointer-recovery';
+  const inspecting = r.kind === 'interruption' || recovering;
+  check((inspecting ? r.command === (recovering ? 'reconcile-installation-pointer' : 'inspect-installation') &&
+    r.action === (recovering ? 'reconcile' : 'verify') && digest(r.journalAnchor) :
     r.command === 'initialize' && r.action === 'initialize' &&
     r.generation === 0 && r.journalAnchor === null && r.recoveryReference === null) && r.phase === 'MUTATION_STARTED' &&
     first.event === 'deployment-prepared' && !Object.hasOwn(first.details, 'protectedConfigurationRequired') &&
@@ -274,16 +277,71 @@ function initialJournal(r, entries, restore) {
       journalAnchor: entries[2].hash}) && restore.members[p.reference].registryMemberSha256 === restore.initialMemberSha256);
 }
 
+function pointerEvidenceBoundary(r, rows, uid) {
+  const {status, preparation, evidence, history} = r.interruption;
+  const {operationId, reference} = preparation;
+  const {writer, linkedTemporary, localSha256, remoteSha256, uploadSha256} = evidence;
+  const recovered = writer !== operationId;
+  const names = fs.readdirSync(incoming).filter(name => name.endsWith('-pointer-recovery.json'));
+  check(digest(writer) && writer !== r.operationId && typeof linkedTemporary === 'boolean' &&
+    same(names, recovered ? [writer + '-pointer-recovery.json'] : []) &&
+    (!linkedTemporary || (recovered && localSha256 === null && uploadSha256 === null)) &&
+    same(Object.keys(evidence).sort(), ['linkedTemporary','localSha256','remoteSha256','requestSha256','uploadSha256','writer']));
+  const prefix = incoming + '/' + writer;
+  const file = prefix + '-evidence.json';
+  const kind = recovered ? 'pointer-recovery' : 'installation';
+  const bytes = read(prefix + '-' + kind + '.json', uid, 0o600, 65536);
+  const request = json(bytes);
+  check(sha(bytes) === evidence.requestSha256 && request.operationId === writer &&
+    request.kind === kind && request.installation === r.installation);
+  if (recovered) {
+    const p = request.pointerRecovery;
+    const beat = rows.find(row => row.hash === request.heartbeat);
+    check(beat?.event === 'lease-heartbeat' && beat.phase === r.phase && beat.sequence < rows.at(-1).sequence &&
+      Date.parse(beat.details.leaseExpiresAt) === request.leaseExpiresAt &&
+      request.command === 'reconcile-installation-pointer' && request.action === 'reconcile' &&
+      request.deploymentId === r.deploymentId && request.releaseId === r.releaseId && request.targetCommit === r.targetCommit &&
+      same(request.interruption, {status: 'pointer-pending', preparation, history}) &&
+      p.operationId === operationId && p.generation === 1 && p.recoveryReference === reference &&
+      p.journalAnchor === r.journalAnchor && p.preparedAnchor === preparation.journalAnchor &&
+      p.heartbeat === beat.hash && p.installation === r.installation);
+    const envelope = JSON.parse(read(prefix + '-pointer-recovery.signed', uid, 0o600, 65536).toString('utf8'));
+    const decision = JSON.parse(Buffer.from(envelope.payload, 'base64').toString('utf8'));
+    check(decision.kind === kind && decision.approved === true && decision.requestSha256 === sha(bytes) &&
+      decision.proof.operationId === writer && same(decision.proof.pointerRecovery, p));
+    for (const suffix of ['-evidence.json','-evidence.json.uploading'])
+      check(!fs.lstatSync(incoming + '/' + operationId + suffix, {throwIfNoEntry: false}));
+  } else check(evidence.requestSha256 === history.installation.requestSha256);
+  const body = {installation: r.installation, ...(recovered ? {operationId} : {}), generation: 1,
+    recoveryReference: reference, journalAnchor: r.journalAnchor, ...(recovered ? {result: 'pointer-recovered'} : {})};
+  const expected = Buffer.from(JSON.stringify({...request, kind: 'evidence', evidence: body}) + '\n');
+  if (status === 'committed') {
+    check(!linkedTemporary && remoteSha256 === sha(expected) && localSha256 === remoteSha256 &&
+      read(file, uid, 0o600, 65536).equals(expected) && uploadSha256 === null);
+  } else {
+    check(status === 'pointer-evidence-pending' && remoteSha256 === null &&
+      (localSha256 === null || digest(localSha256)) && !fs.lstatSync(file, {throwIfNoEntry: false}) &&
+      !rows.some(row => row.event === 'biometric-installation-completed'));
+  }
+  if (uploadSha256 === null) check(!fs.lstatSync(file + '.uploading', {throwIfNoEntry: false}));
+  else {
+    const partial = read(file + '.uploading', uid, 0o600, 65536, true);
+    check(localSha256 === sha(expected) && uploadSha256 === sha(partial) && expected.subarray(0, partial.length).equals(partial));
+  }
+}
+
 function interruptionBoundary(r, entries, rows, restore, policy, source, uid) {
   const {status, preparation, history} = r.interruption;
   const {operationId, reference} = preparation;
-  const completed = status === 'committed' || status === 'pointer-pending';
+  const present = status === 'committed' || status === 'pointer-evidence-pending';
+  const completed = present || status === 'pointer-pending';
   check(digest(operationId) && operationId !== r.operationId &&
     (completed || status === 'sealed-absent' || status === 'published-pending') &&
-    same(r.interruption, {status, preparation, history}) && same(source.interruption, r.interruption) &&
+    same(r.interruption, {status, preparation, history, ...(present ? {evidence: r.interruption.evidence} : {})}) &&
+    same(source.interruption, r.interruption) &&
     same(policy.interruption, r.interruption) && entries.at(-1).hash === r.journalAnchor &&
-    r.generation === Number(status === 'committed') &&
-    r.recoveryReference === (status === 'committed' ? reference : null));
+    r.generation === Number(present) && r.recoveryReference === (present ? reference : null));
+  if (present) pointerEvidenceBoundary(r, rows, uid);
   initialJournal({...r, operationId, preparation}, entries.slice(0, 3), restore);
   const last = entries[3];
   check(entries.length === 3 ? !completed : entries.length === 4 &&
@@ -291,7 +349,34 @@ function interruptionBoundary(r, entries, rows, restore, policy, source, uid) {
     last.phase === 'BIOMETRIC_REGISTRY' && last.details.actor === entries[0].details.actor &&
     last.details.operationId === operationId && last.details.action === 'initialize' &&
     last.details.previous === null && last.details.reference === reference && last.details.releaseId === r.releaseId);
-  const {interruption, ...common} = r;
+  const {interruption, pointerRecovery, ...common} = r;
+  if (r.kind === 'pointer-recovery') {
+    const cut = rows.find(row => row.hash === r.installation);
+    const before = rows[cut.sequence - 2];
+    const maintenance = rows[0].details.maintenanceImages;
+    check(status === 'pointer-pending' && before.event === 'lease-heartbeat' && before.phase === cut.phase &&
+      Date.parse(cut.at) >= Date.parse(before.at) && Date.parse(cut.at) < Date.parse(before.details.leaseExpiresAt) &&
+      !rows.some(row => row.event.startsWith('biometric-installation-') && row !== cut) &&
+      policy.command === r.command && policy.action === r.action &&
+      policy.validFrom >= Date.parse(rows.at(-1).at) && policy.validUntil > Date.now() + 30000 &&
+      [policy.approvalSha256, policy.maintenanceSha256, source.executorSha256].every(digest) &&
+      maintenance.planSha256 === policy.maintenanceSha256 && source.maintenanceSha256 === maintenance.planSha256 &&
+      maintenance.content.applicationCommit === r.targetCommit &&
+      same(maintenance.content.target, {composeFile: 'docker-compose.prod.yml', qaPlanSha256: null}) &&
+      /^sha256:[a-f0-9]{64}$/.test(source.controlImage) && maintenance.content.images.backend.image === source.controlImage &&
+      (!Object.hasOwn(rows[0].details, 'rollbackRuntimeBackendImage') ||
+        rows[0].details.rollbackRuntimeBackendImage === source.rollbackReleaseSet.backend) &&
+      same(pointerRecovery, policy.pointerRecovery) && same(pointerRecovery, source.pointerRecovery) &&
+      same(pointerRecovery, {approvalSha256: policy.approvalSha256, maintenanceSha256: maintenance.planSha256,
+        rollbackReleaseSetSha256: policy.rollbackReleaseSetSha256, executorSha256: source.executorSha256,
+        installation: cut.hash, heartbeat: r.heartbeat, operationId, preparedAnchor: preparation.journalAnchor,
+        journalAnchor: last.hash, generation: 1, recoveryReference: reference}) &&
+      policy.manifest.interruptionRecovery === source.executorSha256 && restore.recoveryHandoff === policy.recoveryHandoff);
+    gateHandoff(pointerRecovery, policy, source);
+    for (const suffix of ['-evidence.json','-evidence.json.uploading']) {
+      check(!fs.lstatSync(incoming + '/' + operationId + suffix, {throwIfNoEntry: false}));
+    }
+  }
   let original;
   for (const kind of ['installation','initial']) {
     const prefix = incoming + '/' + operationId + '-' + kind;
@@ -314,19 +399,423 @@ function interruptionBoundary(r, entries, rows, restore, policy, source, uid) {
   }
 }
 
+// The administrator supplies the descriptor through independent custody.
+// Compare its fixed serialization with both the policy and the measured host.
+// This does not certify executable availability or authorize a handoff.
+function gateHandoff(r, policy, source) {
+  const manifest = {format: 'sabalan-biometric-recovery-handoff/v1', maintenanceSha256: r.maintenanceSha256};
+  for (const role of ['custody','earlyRecovery','interruptionRecovery','carrierStaging',
+    'generationOneHandoff','enrolledRollback','publicationGates']) {
+    check(digest(policy.manifest?.[role]));
+    manifest[role] = policy.manifest[role];
+  }
+  check(same(policy.manifest, manifest) && sha(JSON.stringify(manifest)) === policy.recoveryHandoff &&
+    source.recoveryHandoff === policy.recoveryHandoff &&
+    policy.rollbackReleaseSetSha256 === r.rollbackReleaseSetSha256);
+  if (r.command === 'installation-preflight') {
+    check(r.rollbackReleaseSetSha256 === null && source.rollbackReleaseSet === null);
+    return;
+  }
+  checkRollbackImages(r, source);
+}
+
+function checkRollbackImages(r, source) {
+  const images = source.rollbackReleaseSet;
+  const roles = ['backend','frontend','nginx','postgres'];
+  if (Object.hasOwn(images, 'clamav')) roles.push('clamav');
+  roles.sort();
+  check(same(Object.keys(images).sort(), roles) &&
+    roles.every(role => typeof images[role] === 'string' && /^sha256:[a-f0-9]{64}$/.test(images[role])) &&
+    sha(JSON.stringify(roles.map(role => [role, images[role]]))) === r.rollbackReleaseSetSha256 &&
+    source.previousApplicationTopology === 'erp-only' && source.targetApplicationTopology === 'erp-only');
+}
+
+function stagedReaders(r, policy, source) {
+  const services = new Set();
+  const identities = source.fleet.map(item => {
+    const {container, service, image, buildId, state, restartPolicy} = item;
+    check(!services.has(service) && item.project === 'sabalanerp' && item.oneoff === false &&
+      state.status === 'created' && state.pid === 0 && state.running === false && state.paused === false &&
+      state.restarting === false && state.dead === false && state.oomKilled === false &&
+      state.exitCode === 0 && state.error === '' && state.startedAt === '0001-01-01T00:00:00Z' &&
+      state.finishedAt === state.startedAt && item.restartCount === 0 && restartPolicy.name === 'no' &&
+      restartPolicy.maximumRetryCount === 0 && item.autoRemove === false && item.publishAllPorts === false &&
+      ['none','sabalanerp_app_network'].includes(item.networkMode) &&
+      [item.portBindings, item.ports].every(ports => ports === null || same(ports, {})));
+    services.add(service);
+    if (service === 'backend') check(image === source.controlImage && buildId === null && item.role === 'standalone');
+    else check(id(buildId) && item.role === 'erp-api' && service === 'backend-api-' + sha(buildId).slice(0,48));
+    return [container, service, image, buildId];
+  });
+  check(services.has('backend') && source.fleet.some(item => item.image === source.rollbackReleaseSet.backend) &&
+    digest(r.stagedFleetSha256) && policy.stagedFleetSha256 === r.stagedFleetSha256 &&
+    sha(JSON.stringify(identities.sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0))) === r.stagedFleetSha256);
+}
+
+// The request omits both host paths. Rebuild the exact host digest from
+// independent custody, never from a transfer-owned file or a caller path.
+function gateRequest(r, policy, source) {
+  const preflight = r.command === 'installation-preflight';
+  const preparing = r.command === 'installation-prepare';
+  const initializing = r.command === 'installation-initialize';
+  const completing = r.kind === 'installation-completion';
+  const staged = r.kind === 'installation-staged';
+  const fields = ['format','kind','operationId','command','phase','approvalSha256','maintenanceSha256',
+    'installationRequestSha256','rollbackReleaseSetSha256','reviewExpiresAt'];
+  const identity = ['deploymentId','releaseId','targetCommit','heartbeat','installation'];
+  if (!preflight) fields.push(...identity, 'databaseOid', 'systemIdentifier');
+  if (completing) fields.push('completed');
+  if (staged) {
+    check(r.command === 'installation-stage');
+    fields.push('stagedFleetSha256');
+  }
+  check(same(Object.keys(r).sort(), fields.sort()) && (preflight || preparing || initializing ||
+    r.command === 'installation-stage') && (!completing || initializing) &&
+    r.phase === (preflight ? 'PREFLIGHT' : preparing ? 'REMOTE_CHECKPOINT_VERIFIED' : 'MUTATION_STARTED') &&
+    [r.approvalSha256, r.maintenanceSha256, policy.recoveryHandoff].every(digest) &&
+    policy.command === r.command && policy.approvalSha256 === r.approvalSha256 &&
+    policy.maintenanceSha256 === r.maintenanceSha256 && source.maintenanceSha256 === policy.maintenanceSha256 &&
+    source.target === 'production' &&
+    source.format === 'sabalan-biometric-source-observation/v1' && source.repository === '/opt/sabalanerp' &&
+    typeof source.sessionPath === 'string' && source.sessionPath.startsWith('/') &&
+    source.sessionPath.endsWith('/active-deployment-session.json') && source.sessionPath === policy.sessionPath &&
+    !source.sessionPath.slice(1).split('/').some(s => !s || s === '.' || s === '..'));
+  gateHandoff(r, policy, source);
+  const keys = ['repository','sessionPath','phase','command','approvalSha256','maintenanceSha256'];
+  if (!preflight) keys.push(...identity);
+  const input = {...r, repository: source.repository, sessionPath: source.sessionPath};
+  check(sha(JSON.stringify(keys.sort().map(key => [key, input[key]]))) === r.installationRequestSha256);
+  check(source.registry === (completing ? 'published-empty' : initializing || staged ? 'empty' : 'absent') &&
+    source.generation === Number(completing) && source.priorEnrollment === 'absent');
+  if (!completing) check(source.recoveryReference === null && source.journalAnchor === null &&
+    policy.registryJournalSha256 === null);
+  if (preflight) {
+    check(source.cut === null && source.heartbeat === null && policy.deploymentJournalSha256 === null &&
+      r.reviewExpiresAt <= Date.now() + 60000);
+    return;
+  }
+  check(id(r.deploymentId) && id(r.releaseId) && typeof r.targetCommit === 'string' && /^[a-f0-9]{40}$/.test(r.targetCommit) &&
+    digest(r.heartbeat) && (preparing ? r.installation === null : digest(r.installation)) &&
+    typeof r.databaseOid === 'string' && typeof r.systemIdentifier === 'string' &&
+    /^[1-9][0-9]{0,9}$/.test(r.databaseOid) && /^[1-9][0-9]{0,19}$/.test(r.systemIdentifier) &&
+    source.maintenance === 'closed' && source.heartbeat === r.heartbeat &&
+    source.holder === 'sabalan-lock-' + r.deploymentId && source.advisoryId === 741936425 &&
+    Number.isSafeInteger(source.pid) && source.pid > 0 && /^\d+\.\d{6}$/.test(source.birth));
+  const {deploymentId, releaseId, targetCommit, phase, databaseOid, systemIdentifier} = r;
+  check(same(source.cut, {deploymentId, releaseId, targetCommit, phase, databaseOid, systemIdentifier,
+    leaseExpiresAt: r.reviewExpiresAt}));
+  if (initializing || staged) {
+    const containers = source.fleet.map(item => item.container).sort();
+    const images = [...new Set(source.fleet.map(item => item.image))].sort();
+    checkSource({...r, containers, images, leaseExpiresAt: r.reviewExpiresAt,
+      generation: Number(completing), recoveryReference: completing ? r.completed.recoveryReference : null,
+      journalAnchor: completing ? r.completed.journalAnchor : null}, source);
+    if (staged) stagedReaders(r, policy, source);
+  }
+}
+
+function gateCut(r, rows, policy, source, restore) {
+  const preparing = r.command === 'installation-prepare';
+  const early = r.kind === 'early-interruption' && r.phase === 'REMOTE_CHECKPOINT_VERIFIED';
+  const phases = rows.filter(row => row.event === 'phase-transition');
+  const expected = ['TRAFFIC_BLOCKED','SERVICES_DRAINED','LOCAL_CHECKPOINT_VERIFIED','REMOTE_CHECKPOINT_VERIFIED'];
+  if (!preparing && !early) expected.push('MUTATION_STARTED');
+  const tail = rows.at(-1), first = rows[0];
+  const cuts = rows.filter(row => row.event === 'biometric-installation-prepared');
+  const images = first.details.maintenanceImages;
+  check(images.planSha256 === r.maintenanceSha256 && images.content.applicationCommit === r.targetCommit &&
+    typeof source.controlImage === 'string' && /^sha256:[a-f0-9]{64}$/.test(source.controlImage) &&
+    images.content.images.backend.image === source.controlImage &&
+    same(images.content.target, {composeFile: 'docker-compose.prod.yml', qaPlanSha256: null}) &&
+    (!Object.hasOwn(first.details, 'rollbackRuntimeBackendImage') ||
+      first.details.rollbackRuntimeBackendImage === source.rollbackReleaseSet.backend));
+  check(first.event === 'deployment-prepared' && !Object.hasOwn(first.details, 'protectedConfigurationRequired') &&
+    !Object.hasOwn(first.details, 'protectedConfiguration') && cuts.length === Number(!preparing) &&
+    same(phases.slice(-expected.length).map(row => row.phase), expected) &&
+    rows.every(row => row.deploymentId === r.deploymentId &&
+      !['ROLLBACK_STARTED','RELEASE_STARTED','TRAFFIC_OPENED'].includes(row.phase) &&
+      row.event !== 'protected-configuration-verified' &&
+      (!row.event.startsWith('biometric-installation-') || row.event === 'biometric-installation-prepared')) &&
+    tail.event === 'lease-heartbeat' && tail.phase === r.phase && tail.hash === r.heartbeat &&
+    Date.parse(tail.details.leaseExpiresAt) === r.reviewExpiresAt);
+  const {legacyCheckpoint, rollbackInventory, independentReadback} = restore.legacy;
+  check([legacyCheckpoint, rollbackInventory, independentReadback].every(digest) &&
+    same(policy.legacy, {legacyCheckpoint, rollbackInventory, independentReadback}) &&
+    same(restore.legacy, policy.legacy) && source.legacyCheckpoint === legacyCheckpoint &&
+    source.rollbackInventory === rollbackInventory && restore.recoveryHandoff === policy.recoveryHandoff &&
+    restore.format === 'sabalan-biometric-restore-readiness/v1' && restore.operationId === r.operationId &&
+    restore.requestSha256 === policy.requestSha256 && digest(restore.initialMemberSha256) &&
+    restore.initialMemberSha256 === source.initialMemberSha256);
+  if (!preparing) {
+    const cut = cuts[0];
+    check(cut.hash === r.installation && cut.phase === 'REMOTE_CHECKPOINT_VERIFIED' &&
+      cut.sequence > phases.at(early ? -1 : -2).sequence && cut.sequence < (early ? tail : phases.at(-1)).sequence &&
+      same(cut.details, {format: 'sabalan-biometric-installation/v1', releaseId: r.releaseId,
+        targetCommit: r.targetCommit, legacyCheckpoint, rollbackInventory, independentReadback}));
+  }
+}
+
+// The independent owner must authenticate the previous decision before pinning
+// its exact envelope. A transfer-side "approved" field alone proves nothing.
+function priorGate(r, policy, source, root, uid, capture) {
+  const {completed, stagedFleetSha256, format, kind, operationId, ...binding} = r;
+  const prefix = storage + '/' + operationId + '-installation-gate';
+  const prior = capture(prefix + '.json', uid, 0o600, 65536);
+  const envelope = capture(prefix + '.signed', uid, 0o600, 65536);
+  const original = json(capture(root + '/installation-gate.policy.json', 0, 0o400, 16384));
+  check(same(json(prior), {format, kind: 'installation-gate', operationId, ...binding}) &&
+    sha(prior) === original.requestSha256 && sha(envelope) === policy.gateDecisionSha256 &&
+    original.kind === 'installation-gate' && original.operationId === operationId &&
+    original.target === 'production' && original.format === policy.format &&
+    original.recoveryHandoff === policy.recoveryHandoff && same(original.manifest, policy.manifest) &&
+    original.rollbackReleaseSetSha256 === policy.rollbackReleaseSetSha256 && same(original.legacy, policy.legacy) &&
+    original.deploymentJournalSha256 === policy.deploymentJournalSha256 &&
+    Number.isSafeInteger(original.validFrom) && Number.isSafeInteger(original.validUntil) &&
+    original.validFrom <= Date.now() && policy.validUntil <= original.validUntil &&
+    original.validUntil <= r.reviewExpiresAt);
+  const archived = JSON.parse(envelope.toString('utf8'));
+  const payload = Buffer.from(archived.payload, 'base64');
+  const signature = Buffer.from(archived.signature, 'base64');
+  check(payload.length > 0 && payload.length <= 45000 && payload.toString('base64') === archived.payload &&
+    signature.length === 64 && signature.toString('base64') === archived.signature);
+  const decision = JSON.parse(payload.toString('utf8'));
+  const p = decision.proof;
+  check(decision.format === 'sabalan-biometric-independent/v1' && decision.kind === 'installation-gate' &&
+    decision.approved === true && decision.requestSha256 === sha(prior) && p.operationId === operationId &&
+    p.format === 'sabalan-biometric-installation-gate/v1' && p.target === 'production' &&
+    same(p.binding, binding) && p.independentAdmission === r.approvalSha256 &&
+    p.recoveryHandoff === policy.recoveryHandoff && same(p.manifest, policy.manifest) &&
+    p.rollbackReleaseSetSha256 === policy.rollbackReleaseSetSha256 && Number.isSafeInteger(p.expiresAt) &&
+    Number.isSafeInteger(p.validFrom) && p.validFrom >= original.validFrom && p.validFrom <= Date.now() &&
+    policy.validUntil <= p.expiresAt && p.expiresAt <= original.validUntil &&
+    Object.keys(policy.legacy).every(key => p[key] === policy.legacy[key]));
+  const bytes = capture(root + '/installation-gate.source.json', 0, 0o400, 65536);
+  check(sha(bytes) === original.sourceSha256);
+  const before = json(bytes);
+  gateRequest(json(prior), original, before);
+  if (kind === 'installation-staged') {
+    // Container IDs change on recreation. Account for each drained service
+    // exactly once and keep every retained API on its original image.
+    const remaining = new Map(source.fleet.map(item => [item.service, item]));
+    const ids = new Set(source.fleet.map(item => item.container));
+    check(Array.isArray(before.fleet) && before.fleet.length === remaining.size);
+    for (const old of before.fleet) {
+      const next = remaining.get(old.service);
+      check(next && remaining.delete(old.service) && digest(old.container) && !ids.has(old.container) &&
+        old.registry === 'absent' && old.state.status === 'exited' && old.state.pid === 0 &&
+        old.state.running === false && old.role === next.role && old.buildId === next.buildId &&
+        old.image === (old.service === 'backend' ? source.rollbackReleaseSet.backend : next.image));
+      ids.add(old.container);
+    }
+    check(!remaining.size);
+  } else check(same(before.fleet, source.fleet));
+  check(['cut','pid','birth','initialMemberSha256','rollbackInventory','legacyCheckpoint','controlImage','rollbackReleaseSet']
+    .every(key => same(before[key], source[key])));
+}
+
+function gateCompletion(r, entries, source, restore, uid, capture) {
+  const {operationId, recoveryReference, journalAnchor} = r.completed;
+  check([operationId, recoveryReference, journalAnchor].every(digest) && operationId !== r.operationId &&
+    same(r.completed, {operationId, recoveryReference, journalAnchor, installation: r.installation, generation: 1}) &&
+    same(source.completed, r.completed) && same(Object.keys(restore.members), [recoveryReference]) &&
+    digest(restore.independentReadback) && restore.independentReadback !== restore.legacy.independentReadback &&
+    entries.length === 4);
+  initialJournal({operationId, deploymentId: r.deploymentId, releaseId: r.releaseId,
+    preparation: source.preparation}, entries.slice(0, 3), restore);
+  const last = entries[3];
+  check(source.preparation.reference === recoveryReference && last.hash === journalAnchor &&
+    last.event === 'completed' && last.phase === 'BIOMETRIC_REGISTRY' && last.deploymentId === r.deploymentId &&
+    same(last.details, {...entries[2].details, reference: recoveryReference}));
+  const member = restore.members[recoveryReference];
+  const {reference, ...details} = entries[1].details;
+  const bytes = capture(incoming + '/' + recoveryReference + '.sabrec', uid, 0o600, 600000);
+  check(reference === recoveryReference && !Object.hasOwn(details, 'deploymentId') &&
+    member.bindingSha256 === sha(JSON.stringify({deploymentId: r.deploymentId, ...details})) &&
+    member.recipient === 'remote-recovery' && member.size === bytes.length && sha(bytes) === recoveryReference);
+  checkEnvelope(bytes);
+}
+
+// A classification can only retain the hold. Replay the independent journal
+// and enumerate the transfer directory, including incomplete objects.
+function checkEarly(r, rows, policy, source, restore, pinned, uid, capture) {
+  const fields = ['format','kind','operationId','command','action','deploymentId','releaseId','targetCommit',
+    'phase','generation','recoveryReference','leaseExpiresAt','heartbeat','journalAnchor','images','containers',
+    'databaseOid','systemIdentifier','installation','maintenanceSha256','rollbackReleaseSetSha256','early'];
+  const e = r.early;
+  check(same(Object.keys(r).sort(), fields.sort()) && r.command === 'inspect-early-installation' &&
+    r.action === 'verify' && id(r.deploymentId) && id(r.releaseId) && /^[a-f0-9]{40}$/.test(r.targetCommit) &&
+    ['REMOTE_CHECKPOINT_VERIFIED','MUTATION_STARTED'].includes(r.phase) &&
+    [r.installation, r.maintenanceSha256, r.heartbeat, r.rollbackReleaseSetSha256].every(digest) &&
+    r.generation === 0 && r.recoveryReference === null && source.generation === 0 && source.recoveryReference === null &&
+    policy.maintenanceSha256 === r.maintenanceSha256 && source.maintenanceSha256 === r.maintenanceSha256 &&
+    policy.rollbackReleaseSetSha256 === r.rollbackReleaseSetSha256 && source.maintenance === 'closed' &&
+    digest(policy.recoveryHandoff) && source.recoveryHandoff === policy.recoveryHandoff &&
+    source.priorEnrollment === 'absent' && source.preparation === null && source.journalAnchor === r.journalAnchor &&
+    source.registry === (e.staged ? 'empty' : 'absent') && typeof e.staged === 'boolean' &&
+    same(policy.early, e) && same(source.early, e) && same(Object.keys(e).sort(),
+      ['history','independent','local','operationId','reference','staged','status']));
+  checkRollbackImages(r, source);
+  const cut = rows.find(row => row.hash === r.installation), prior = rows[cut.sequence - 2];
+  check(prior.event === 'lease-heartbeat' && prior.phase === cut.phase &&
+    Date.parse(cut.at) >= Date.parse(prior.at) && Date.parse(cut.at) < Date.parse(prior.details.leaseExpiresAt));
+  if (r.phase === 'REMOTE_CHECKPOINT_VERIFIED') check(!e.staged && !rows.some(row => row.phase === 'MUTATION_STARTED'));
+  if (e.staged) checkSource(r, source);
+  else {
+    const {deploymentId, releaseId, targetCommit, phase, databaseOid, systemIdentifier, leaseExpiresAt} = r;
+    check(source.format === 'sabalan-biometric-source-observation/v1' && source.target === 'production' &&
+      same(source.cut, {deploymentId, releaseId, targetCommit, phase, databaseOid, systemIdentifier, leaseExpiresAt}) &&
+      source.heartbeat === r.heartbeat && source.holder === 'sabalan-lock-' + deploymentId && source.advisoryId === 741936425 &&
+      Number.isSafeInteger(source.pid) && source.pid > 0 && /^\d+\.\d{6}$/.test(source.birth) &&
+      source.fleet.length && source.fleet.every(item => digest(item.container) && /^sha256:[a-f0-9]{64}$/.test(item.image) &&
+        item.registry === 'absent') && same(source.fleet.map(item => item.container).sort(), r.containers) &&
+      new Set(r.containers).size === r.containers.length && same([...new Set(source.fleet.map(item => item.image))].sort(), r.images));
+  }
+  const listing = () => {
+    if (!fs.lstatSync(incoming, {throwIfNoEntry: false})) return null;
+    check(directory(incoming, uid).dev === directory(storage, uid).dev);
+    return fs.readdirSync(incoming).sort();
+  };
+  const names = listing();
+  check(same(names, e.independent === null ? null : e.independent.map(file => file.name)));
+  if (r.journalAnchor === null) {
+    check(policy.registryJournalSha256 === null && e.status === 'no-registration' && e.operationId === null &&
+      (!e.staged || (Array.isArray(e.local) && Array.isArray(names))) &&
+      e.reference === null && e.history === null && (e.local === null || same(e.local, [])) &&
+      (!names || !names.length) && same(restore.members, {}));
+    return listing;
+  }
+  const entries = journal(pinned('registryJournalSha256', 'registry.jsonl', 65536));
+  const events = entries.map(row => row.event);
+  if (events.at(-1) === 'blocked') events.pop();
+  check(e.staged && digest(e.operationId) && e.operationId !== r.operationId &&
+    events.length > 0 && same(events, ['started','stored','prepared'].slice(0, events.length)) &&
+    entries.at(-1).hash === r.journalAnchor && entries.every(row => row.deploymentId === r.deploymentId &&
+      row.phase === 'BIOMETRIC_REGISTRY' && row.details.action === 'initialize' && row.details.previous === null &&
+      id(row.details.actor) && row.details.actor === entries[0].details.actor && row.details.operationId === e.operationId &&
+      row.details.releaseId === r.releaseId && (row.details.reference === undefined || row.details.reference === e.reference)));
+  const request = e.operationId + '-installation.json', signed = e.operationId + '-installation.signed';
+  const files = new Map();
+  check(names.length <= 3 && names.includes(request) && names.includes(signed));
+  for (const item of e.independent) {
+    check(item.name === request || item.name === signed || /^[a-f0-9]{64}\.sabrec(?:\.uploading)?$/.test(item.name));
+    const bytes = capture(incoming + '/' + item.name, uid, 0o600, 600000, true);
+    check(same(item, {name: item.name, size: bytes.length, checksum: sha(bytes)}));
+    files.set(item.name, bytes);
+  }
+  const original = json(files.get(request));
+  const {early, maintenanceSha256, rollbackReleaseSetSha256, ...common} = r;
+  const beat = rows.find(row => row.hash === original.heartbeat);
+  check(beat.event === 'lease-heartbeat' && beat.phase === r.phase && beat.sequence > cut.sequence &&
+    beat.sequence < rows.at(-1).sequence && Date.parse(beat.details.leaseExpiresAt) === original.leaseExpiresAt &&
+    same(original, {...common, kind: 'installation', operationId: e.operationId, command: 'initialize', action: 'initialize',
+      journalAnchor: null, heartbeat: beat.hash, leaseExpiresAt: original.leaseExpiresAt}));
+  const envelope = JSON.parse(files.get(signed).toString('utf8'));
+  const decision = JSON.parse(Buffer.from(envelope.payload, 'base64').toString('utf8'));
+  check(same(e.history, {installation: {requestSha256: sha(files.get(request)), decisionSha256: sha(JSON.stringify(decision))}}) &&
+    decision.kind === 'installation' && decision.approved === true && decision.requestSha256 === sha(files.get(request)) &&
+    decision.proof.operationId === e.operationId && decision.proof.installation === cut.hash &&
+    decision.proof.initialMemberSha256 === restore.initialMemberSha256 &&
+    same(e.local.find(item => item.name === request), e.independent.find(item => item.name === request)));
+  const local = e.local.filter(item => item.name !== request);
+  const remote = e.independent.filter(item => ![request, signed].includes(item.name));
+  if (events.length === 1) {
+    check(e.reference === null && same(restore.members, {}) && local.length <= 1 &&
+      e.status === (local.length ? 'storage-incomplete' : 'started-incomplete'));
+    if (local.length) {
+      const file = local[0];
+      check(digest(file.checksum) && Number.isSafeInteger(file.size) && file.size >= 0 && file.size <= 600000 &&
+        (file.name === file.checksum + '.sabrec' || /^[a-f0-9-]{36}\.pending$/.test(file.name)));
+    }
+    if (remote.length) check(local[0].name.endsWith('.sabrec') && (same(remote, local) ||
+      (remote[0].name === local[0].name + '.uploading' && (remote[0].size < local[0].size ||
+        (remote[0].size === local[0].size && remote[0].checksum === local[0].checksum)))));
+  } else {
+    const ref = e.reference;
+    check(e.status === 'stored-unsealed' && digest(ref) && ref !== restore.legacy.legacyCheckpoint &&
+      same(local, remote) && remote.length === 1 && remote[0].name === ref + '.sabrec' && remote[0].checksum === ref &&
+      same(Object.keys(restore.members), [ref]) && entries[1].details.phase === 'initial' &&
+      (events.length !== 3 || entries[2].details.reference === ref));
+    const {reference, ...details} = entries[1].details;
+    const member = restore.members[ref];
+    check(reference === ref && !Object.hasOwn(details, 'deploymentId') && member.size === remote[0].size &&
+      member.recipient === 'remote-recovery' && member.registryMemberSha256 === restore.initialMemberSha256 &&
+      member.bindingSha256 === sha(JSON.stringify({deploymentId: r.deploymentId, ...details})));
+    checkEnvelope(files.get(remote[0].name));
+  }
+  return listing;
+}
+
+function inspectInstallationGate(operationId, kind, root, uid, held) {
+  const captured = [];
+  function capture(...args) {
+    const bytes = read(...args);
+    captured.push({args, bytes});
+    return bytes;
+  }
+  const prefix = storage + '/' + operationId + '-' + kind;
+  const request = capture(prefix + '.json', uid, 0o600, 65536);
+  const r = json(request);
+  const early = kind === 'early-interruption';
+  const expires = early ? r.leaseExpiresAt : r.reviewExpiresAt;
+  const policy = json(capture(root + '/' + kind + '.policy.json', 0, 0o400, 16384));
+  const fresh = () => {
+    const now = Date.now();
+    check([policy.validFrom, policy.validUntil, expires].every(Number.isSafeInteger) &&
+      policy.validFrom <= now && now < policy.validUntil && policy.validUntil <= expires &&
+      expires > now + 30000);
+  };
+  fresh();
+  check(r.format === 'sabalan-biometric-review/v1' && r.kind === kind && r.operationId === operationId &&
+    policy.format === 'sabalan-biometric-review-policy/v1' && policy.target === 'production' &&
+    policy.operationId === operationId && policy.kind === kind && policy.requestSha256 === sha(request));
+  function pinned(key, suffix, limit = 65536) {
+    const bytes = capture(root + '/' + kind + '.' + suffix, 0, 0o400, limit);
+    check(sha(bytes) === policy[key]);
+    return bytes;
+  }
+  const source = json(pinned('sourceSha256', 'source.json'));
+  let listing;
+  if (!early) gateRequest(r, policy, source);
+  if (r.command !== 'installation-preflight') {
+    const rows = journal(pinned('deploymentJournalSha256', 'deployment.jsonl', 16 * 1024 ** 2));
+    const restore = json(pinned('restoreSha256', 'restore.json', 16384));
+    gateCut(early ? {...r, reviewExpiresAt: expires} : r, rows, policy, source, restore);
+    if (early) {
+      if (r.journalAnchor === null) check(!fs.lstatSync(root + '/' + kind + '.registry.jsonl', {throwIfNoEntry: false}));
+      listing = checkEarly(r, rows, policy, source, restore, pinned, uid, capture);
+    }
+    else if (kind === 'installation-completion') {
+      priorGate(r, policy, source, root, uid, capture);
+      gateCompletion(r, journal(pinned('registryJournalSha256', 'registry.jsonl', 65536)), source, restore, uid, capture);
+    } else {
+      if (kind === 'installation-staged') priorGate(r, policy, source, root, uid, capture);
+      check(same(restore.members, {}));
+    }
+  }
+  for (const {args, bytes} of captured) check(read(...args).equals(bytes));
+  if (early) check(listing && same(listing(), r.early.independent === null ? null : r.early.independent.map(file => file.name)));
+  check(!fs.lstatSync(prefix + '.signed', {throwIfNoEntry: false}) && same(storageLock(), held));
+  fresh();
+}
+
 // No path, expected checksum, approval flag or decision object is accepted
 // from the caller. The two selectors locate a request and its separate custody.
 function inspect(operationId, kind) {
-  const installing = kind === 'installation' || kind === 'initial' || kind === 'interruption';
-  check(digest(operationId) && (installing || ['carrier','deployment','compose'].includes(kind)));
+  const gate = ['installation-gate','installation-staged','installation-completion','early-interruption'].includes(kind);
+  const inspecting = kind === 'interruption' || kind === 'pointer-recovery';
+  const installing = kind === 'installation' || kind === 'initial' || inspecting;
+  check(digest(operationId) && (gate || installing || ['carrier','deployment','compose'].includes(kind)));
   const held = storageLock();
   const uid = Number(execFileSync('/usr/bin/id', ['-u', 'sabalan-backup'], {
     env: {PATH: '/usr/bin:/bin', LC_ALL: 'C'}, timeout: 2000, stdio: ['ignore','pipe','ignore'],
   }).toString().trim());
-  check(uid !== 0 && directory(storage, uid).dev === directory(incoming, uid).dev);
+  check(Number.isSafeInteger(uid) && uid > 0);
+  const device = directory(storage, uid).dev;
+  if (!gate || kind === 'installation-completion') check(device === directory(incoming, uid).dev);
   directory(custody, 0);
   const root = custody + '/' + operationId;
   directory(root, 0);
+  if (gate) return inspectInstallationGate(operationId, kind, root, uid, held);
   const name = incoming + '/' + operationId + '-' + kind + '.json';
   const raw = read(name, uid, 0o600, 65536);
   const r = json(raw);
@@ -337,7 +826,8 @@ function inspect(operationId, kind) {
   if (kind === 'compose') fields.push('composeAction','direction','checkpointReference','image');
   if (installing) fields.push('installation');
   if (kind === 'initial') fields.push('preparation');
-  if (kind === 'interruption') fields.push('interruption');
+  if (inspecting) fields.push('interruption');
+  if (kind === 'pointer-recovery') fields.push('pointerRecovery');
   check(same(Object.keys(r).sort(), fields.sort()) && r.format === 'sabalan-biometric-review/v1' &&
     r.kind === kind && r.operationId === operationId && id(r.deploymentId) && id(r.releaseId) &&
     /^[a-f0-9]{40}$/.test(r.targetCommit) && Number.isSafeInteger(r.generation) &&
@@ -373,7 +863,7 @@ function inspect(operationId, kind) {
   let initial;
   if (installing) {
     installationBoundary(r, rows, policy, source, restore);
-    if (kind === 'interruption') {
+    if (inspecting) {
       interruptionBoundary(r, registry, rows, restore, policy, source, uid);
       refs.add(r.interruption.preparation.reference);
     } else if (kind === 'installation') {

@@ -572,6 +572,94 @@ def verify_standalone(claim, host='postgres'):
             and re.fullmatch('[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}', birth['bootId']))
 
 
+NATIVE_RUNTIME_FILE = 'deployment-runtime-native.json'
+
+
+def publish_native_boundary(temporary, directory, directory_fd):
+    # One atomic publication point for the existing ACTIVE and QUIESCENT
+    # records. Keep their exact bytes and durability order for older readers.
+    os.replace(temporary, directory / NATIVE_RUNTIME_FILE)
+    os.fsync(directory_fd)
+
+
+def observe_sms_worker_boundary(directory, events, expected_claim_sha256, *, pinned_active=None):
+    """Protected reader, called separately from the writer under the owner lease.
+
+    Pin the first result while the guardian is independently verified. Supply
+    that result again after retirement, before a successor replaces the file.
+    Never export the native record, process IDs, or the input event stream.
+    """
+    require(directory.is_absolute() and directory.resolve(strict=True) == directory)
+    parent = directory.lstat()
+    require(stat.S_ISDIR(parent.st_mode) and parent.st_uid == os.getuid() and not parent.st_mode & 0o022)
+    file = directory / NATIVE_RUNTIME_FILE
+    lock = directory / 'deployment-runtime-control.lock'
+    named = lock.lstat()
+    require(stat.S_ISREG(named.st_mode) and named.st_nlink == 1 and named.st_uid == os.getuid()
+            and not named.st_mode & 0o022)
+    if pinned_active is None:
+        _, raw = read_state(file)
+        observed = sms_worker_observation(raw, events)
+    else:
+        closed, raw = assert_closed(directory, NATIVE_RUNTIME_FILE)
+        require(closed is not None and closed['activeClaimSha256'] == expected_claim_sha256)
+        # QUIESCENT replaces ACTIVE. Reverse only the wrapper's terminal
+        # update and require byte identity with the earlier live claim.
+        original = dict(closed, phase='ACTIVE')
+        for key in ('nativeReaped', 'databaseQuiet', 'nativeStatus', 'stoppedBySignal', 'activeClaimSha256'):
+            del original[key]
+        active_raw = encode(original)
+        observed = sms_worker_observation(active_raw, events, raw)
+        require(pinned_active == sms_worker_observation(active_raw, events[:1]))
+    require(observed['claimSha256'] == expected_claim_sha256
+            and observed['controlLock'] == dict(device=str(named.st_dev), inode=str(named.st_ino))
+            and read_state(file)[1] == raw and os.path.samestat(named, lock.lstat()))
+    return observed
+
+
+def sms_worker_observation(active_raw, events, terminal_raw=None):
+    """Offline projection for the protected observer. No command or admission.
+
+    Supply the exact saved ACTIVE bytes and the complete ordered worker-state
+    stream for that process. For retirement also supply the native bytes read
+    through assert_closed. The caller separately verifies provenance and FD9.
+    """
+    require(type(active_raw) is bytes and 0 < len(active_raw) <= 16384)
+    active = json.loads(active_raw)
+    require(encode(active) == active_raw)
+    verify_standalone(active, NATIVE_SOCKET)
+    claim = hashlib.sha256(active_raw).hexdigest()
+    database = dict(system=active['clusterIdentifier'], sourceOid=active['initialDatabase']['oid'])
+    require(all(re.fullmatch('[1-9][0-9]*', value) for value in database.values()))
+    lock = active['lock']
+    require(set(lock) == {'device', 'inode'} and re.fullmatch('[0-9]+', lock['device'])
+            and re.fullmatch('[1-9][0-9]*', lock['inode']))
+    phases = ['listening'] if terminal_raw is None else ['listening', 'drained']
+    require(type(events) is list and len(events) == len(phases))
+    for event, phase in zip(events, phases):
+        # stopAndDrain does not clear applicationWorkers in index.ts.
+        require(event['kind'] == 'backend_worker_state' and event['phase'] == phase
+                and event['runtimeRole'] == 'standalone' and event['schedulerStarted'] is True
+                and event['workerClaimSha256'] == claim and event['controlLock'] == lock
+                and type(event['pid']) is int and event['pid'] == events[0]['pid'] > 0
+                and re.fullmatch('[a-f0-9]{40}', event['commit']) and event['commit'] == events[0]['commit']
+                and re.fullmatch(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z', event['at'])
+                and event['at'] >= events[0]['at'])
+    result = dict(format='sabalan-sms-native-observation/v1', claimSha256=claim,
+                  database=database, controlLock=lock, commit=events[0]['commit'],
+                  processSha256=hashlib.sha256(encode(events)).hexdigest(), terminalSha256=None)
+    if terminal_raw is not None:
+        require(type(terminal_raw) is bytes and 0 < len(terminal_raw) <= 16384)
+        # SIGTERM forwarded by the wrapper is normal. Require successful child
+        # completion AND the wrapper's waitpid and SQL barriers on this claim.
+        stopped = json.loads(terminal_raw)['stoppedBySignal']
+        expected = dict(active, phase='QUIESCENT', activeClaimSha256=claim, nativeStatus=0,
+                        stoppedBySignal=stopped, nativeReaped=True, databaseQuiet=True)
+        require(type(stopped) is bool and terminal_raw == encode(expected))
+        result['terminalSha256'] = hashlib.sha256(terminal_raw).hexdigest()
+    return result
+
+
 def verify_api_rebind(grant, active, slot, image, hostname):
     require(isinstance(grant, dict) and re.fullmatch('[a-f0-9]{12}', hostname)
             and re.fullmatch('[a-f0-9]{64}', grant.get('container', ''))
@@ -782,7 +870,7 @@ def run():
                 require(admission.state()[0]['phase'] == 'OPEN')
             else:
                 admission.state()
-    file = directory / 'deployment-runtime-native.json'
+    file = directory / NATIVE_RUNTIME_FILE
     local_boot = local_compose_reboot_policy(directory, role, loaded)
     local_lock_filesystem = local_boot.lock_filesystem_id() if local_boot is not None else None
     interrupted = False
@@ -1037,8 +1125,7 @@ def run():
             finally:
                 os.close(coordination_fd)
         require(local_reboot_advisory is None or local_reboot_advisory.poll() is None)
-        os.replace(temporary, file)
-        os.fsync(directory_fd)
+        publish_native_boundary(temporary, directory, directory_fd)
         if local_reboot_advisory is not None:
             require(local_reboot_advisory.poll() is None)
             local_reboot_advisory.stdin.close()
@@ -1127,8 +1214,7 @@ def run():
         record.update(phase='QUIESCENT', nativeReaped=True, databaseQuiet=True, nativeStatus=root_status,
                       stoppedBySignal=cancelled, activeClaimSha256=hashlib.sha256(active).hexdigest())
         write_exclusive(temporary, encode(record))
-        os.replace(temporary, file)
-        os.fsync(directory_fd)
+        publish_native_boundary(temporary, directory, directory_fd)
         if loaded and loaded['scope']['worker']:
             write_exclusive(worker_temporary, encode(record))
             os.replace(worker_temporary, worker_file)

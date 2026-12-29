@@ -194,7 +194,36 @@ async function composeUnderLease(withVerifiedBiometricCompose, before) {
 const installationPrepared = 'biometric-installation-prepared';
 const digest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 
-function installationCut(preparing, inspecting = false) {
+// Validate historical appends against their own lease, not the later
+// inspection heartbeat. Neither event is a standalone publication grant.
+function assertInstallationAppend(rows, event, transition) {
+  const prior = rows[event.sequence - 2];
+  assert.ok(event.phase === transition.phase && prior.sequence > transition.sequence &&
+    prior.event === 'lease-heartbeat' && prior.phase === event.phase && prior.hash === event.previousHash &&
+    Date.parse(event.at) >= Date.parse(prior.at) &&
+    Date.parse(event.at) < Date.parse(prior.details.leaseExpiresAt));
+}
+
+function rollbackBinding(first) {
+  const session = JSON.parse(readPinnedContent(sessionPath, undefined, { maximum: 1024 ** 2 }));
+  assert.deepEqual(session.maintenanceImages, first.maintenanceImages);
+  const { rollbackReleaseSet: images, controlImage, maintenanceImages } = session;
+  assert.ok(digest(maintenanceImages.planSha256) && maintenanceImages.content.applicationCommit === targetCommit &&
+    maintenanceImages.content.images.backend.image === controlImage);
+  assert.deepEqual(maintenanceImages.content.target, { composeFile: 'docker-compose.prod.yml', qaPlanSha256: null });
+  assert.ok(session.previousApplicationTopology === 'erp-only' && session.targetApplicationTopology === 'erp-only');
+  const roles = ['backend', 'frontend', 'nginx', 'postgres'];
+  if (Object.hasOwn(images, 'clamav')) roles.push('clamav');
+  assert.deepEqual(Object.keys(images).sort(), roles.sort());
+  // Native Maintenance retains the retired PostgreSQL image ID as well.
+  for (const role of roles) assert.match(images[role], /^sha256:[a-f0-9]{64}$/);
+  if (Object.hasOwn(first, 'rollbackRuntimeBackendImage')) assert.equal(images.backend, first.rollbackRuntimeBackendImage);
+  // A local comparison key for the original session only. The independently
+  // measured rollbackInventory also covers retained readers and their data.
+  return hash(roles.map(role => [role, images[role]]));
+}
+
+function installationCut(preparing, allowCompletion = false) {
   const before = observeSession();
   const { rows } = before;
   const first = rows[0].details;
@@ -202,18 +231,23 @@ function installationCut(preparing, inspecting = false) {
     !Object.hasOwn(first, 'protectedConfiguration'));
   const transitions = rows.filter(row => row.event === 'phase-transition');
   const expected = ['TRAFFIC_BLOCKED', 'SERVICES_DRAINED', 'LOCAL_CHECKPOINT_VERIFIED', 'REMOTE_CHECKPOINT_VERIFIED'];
-  if (!preparing) expected.push('MUTATION_STARTED');
+  const beforeMutation = phase === 'REMOTE_CHECKPOINT_VERIFIED';
+  if (!beforeMutation) expected.push('MUTATION_STARTED');
+  else assert.ok(!rows.some(row => row.phase === 'MUTATION_STARTED'));
   assert.deepEqual(transitions.slice(-expected.length).map(row => row.phase), expected);
   const completion = 'biometric-installation-completed';
   assert.ok(!rows.some(row => ['ROLLBACK_STARTED', 'TRAFFIC_OPENED', 'RELEASE_STARTED'].includes(row.phase) ||
     row.event === receipt || (row.event.startsWith('biometric-installation-') &&
-      row.event !== installationPrepared && !(inspecting && row.event === completion))));
+      row.event !== installationPrepared && !(allowCompletion && row.event === completion))));
   const cuts = rows.filter(row => row.event === installationPrepared);
   assert.equal(cuts.length, preparing ? 0 : 1);
   const cut = cuts[0];
   if (cut) {
-    assert.ok(cut.phase === 'REMOTE_CHECKPOINT_VERIFIED' && cut.sequence > transitions.at(-2).sequence &&
-      cut.sequence < transitions.at(-1).sequence && cut.details.format === 'sabalan-biometric-installation/v1' &&
+    assertInstallationAppend(rows, cut, transitions.at(beforeMutation ? -1 : -2));
+    assert.deepEqual(Object.keys(cut.details).sort(), ['format', 'independentReadback', 'legacyCheckpoint',
+      'releaseId', 'rollbackInventory', 'targetCommit']);
+    assert.ok(cut.phase === 'REMOTE_CHECKPOINT_VERIFIED' && (beforeMutation || cut.sequence < transitions.at(-1).sequence) &&
+      cut.details.format === 'sabalan-biometric-installation/v1' &&
       cut.details.releaseId === releaseId && cut.details.targetCommit === targetCommit &&
       [cut.details.legacyCheckpoint, cut.details.rollbackInventory, cut.details.independentReadback].every(digest));
   }
@@ -223,17 +257,39 @@ function installationCut(preparing, inspecting = false) {
   assert.ok(expires > Date.now() + 30000);
   const completed = rows.filter(row => row.event === completion);
   assert.ok(completed.length <= 1);
-  return { before, cut, expires, completion: completed[0] };
+  if (completed.length) assertInstallationAppend(rows, completed[0], transitions.at(-1));
+  return { before, cut, expires, completion: completed[0], rollbackReleaseSetSha256: rollbackBinding(first) };
 }
 
 // Never export the recovery reference, challenge or proof. The launcher
 // releases only a classification after rechecking FD 9 and all executable pins.
 let inspection;
-async function inspectInstallation() {
-  assert.ok(process.argv.length === 9 && repository === '/opt/sabalanerp' &&
-    sessionPath === path.join(reports, 'active-deployment-session.json') && phase === 'MUTATION_STARTED' &&
+function checkEarlyObservation(result, cut) {
+  const { status, staged, operationId, reviewOperationId, journalAnchor, storedReference } = result;
+  assert.ok(['no-registration', 'started-incomplete', 'storage-incomplete', 'stored-unsealed'].includes(status));
+  assert.ok(typeof staged === 'boolean' && result.generation === 0 && result.recoveryReference === null);
+  if (phase === 'REMOTE_CHECKPOINT_VERIFIED') assert.ok(!staged && status === 'no-registration');
+  if (status === 'no-registration') assert.ok(operationId === null && journalAnchor === null);
+  else assert.ok(staged && digest(operationId) && digest(journalAnchor) && operationId !== reviewOperationId);
+  if (status === 'stored-unsealed') {
+    assert.ok(digest(storedReference) && storedReference !== cut.details.legacyCheckpoint);
+  } else assert.equal(storedReference, null);
+  assert.ok(!stat(pointer) && !stat(path.join(reports, 'biometric-registry.prepared.json')));
+  const root = stat(registryRoot);
+  if (staged) {
+    assert.ok(root?.isDirectory() && fs.realpathSync(registryRoot) === registryRoot && !fs.readdirSync(registryRoot).length);
+  } else assert.ok(!root);
+}
+
+async function installationUnderHold() {
+  const early = command === 'inspect-early-installation';
+  const repairing = command === 'reconcile-installation-pointer';
+  const approvalSha256 = process.argv[9];
+  assert.ok(process.argv.length === (repairing ? 10 : 9) && repository === '/opt/sabalanerp' &&
+    sessionPath === path.join(reports, 'active-deployment-session.json') &&
+    (phase === 'MUTATION_STARTED' || (early && phase === 'REMOTE_CHECKPOINT_VERIFIED')) &&
     valid(deploymentId) && valid(releaseId) && /^[a-f0-9]{40}$/.test(targetCommit));
-  const { before, cut, expires, completion } = installationCut(false, true);
+  const { before, cut, expires, completion, rollbackReleaseSetSha256 } = installationCut(false, !early && !repairing);
   // Check both public origins without changing ingress. Recheck the same
   // heartbeat after network waits, including the final executable pin check.
   const envFile = path.join(repository, 'deploy/.env.prod');
@@ -256,41 +312,220 @@ async function inspectInstallation() {
     assert.ok(expires > Date.now() + 30000);
   }
   verifyMaintenance();
-  const { inspectBiometricInstallation } = await import('./biometric-registry-controller.mjs');
-  const result = await inspectBiometricInstallation(Object.freeze({ repository, sessionPath, deploymentId,
-    releaseId, targetCommit, phase, command: 'inspect-installation', action: 'verify' }));
+  const controller = await import('./biometric-registry-controller.mjs');
+  const identity = { repository, sessionPath, deploymentId, releaseId, targetCommit, phase, command };
+  // Only a sealed inspection may observe a crash between link and unlink.
+  // Never relax enrollment(), or accept the temporary name for a write.
+  let readGenerationOne, initialPointer;
+  if (command === 'inspect-installation') {
+    const { configurationState } = await import('./biometric-registry-state.mjs');
+    readGenerationOne = configurationState(reports).inspectGenerationOne;
+    initialPointer = readGenerationOne();
+  }
+  let result;
+  if (repairing) {
+    // The pinned owner must re-establish pointer-pending from the sealed
+    // preparation, completed journal, published member and both backups.
+    // Only its fresh pointer-recovery decision may create the absent pointer.
+    assert.ok(digest(approvalSha256) && approvalSha256 !== before.rows[0].details.maintenanceImages.planSha256 &&
+      !stat(pointer) && stat(path.join(reports, 'biometric-registry.prepared.json'))?.isFile());
+    result = await controller.reconcileBiometricInstallationPointer(
+      Object.freeze({ ...identity, action: 'reconcile', approvalSha256 }));
+    assert.equal(result.status, 'committed');
+  } else {
+    const inspect = early ? controller.inspectEarlyBiometricInstallation : controller.inspectBiometricInstallation;
+    result = await inspect(Object.freeze({ ...identity, action: 'verify' }));
+  }
   const { status, installation, heartbeat, operationId, reviewOperationId, journalAnchor,
     generation, recoveryReference, preparedReference, expiresAt } = result;
   assert.ok(Object.isFrozen(result) && installation === cut.hash && heartbeat === before.previousHash &&
-    ['sealed-absent', 'published-pending', 'pointer-pending', 'committed'].includes(status) &&
-    [operationId, reviewOperationId, journalAnchor, preparedReference].every(digest) &&
-    operationId !== reviewOperationId && preparedReference !== cut.details.legacyCheckpoint &&
-    Number.isSafeInteger(expiresAt) && expiresAt <= expires && expiresAt > Date.now());
+    digest(reviewOperationId) && Number.isSafeInteger(expiresAt) && expiresAt <= expires && expiresAt > Date.now());
   const committed = status === 'committed';
-  assert.equal(generation, committed ? 1 : 0);
-  assert.equal(recoveryReference, committed ? preparedReference : null);
-  if (completion) {
-    assert.ok(committed && completion.phase === phase && completion.sequence > cut.sequence &&
-      digest(completion.details.independentReadback));
-    assert.deepEqual(completion.details, { format: 'sabalan-biometric-installation-completed/v1',
-      releaseId, targetCommit, installation, operationId, generation, recoveryReference, journalAnchor,
-      independentReadback: completion.details.independentReadback });
+  const evidencePending = status === 'pointer-evidence-pending';
+  if (early) {
+    checkEarlyObservation(result, cut);
+  } else {
+    assert.ok(['sealed-absent', 'published-pending', 'pointer-pending', 'pointer-evidence-pending', 'committed'].includes(status) &&
+      [operationId, journalAnchor, preparedReference].every(digest) &&
+      operationId !== reviewOperationId && preparedReference !== cut.details.legacyCheckpoint);
+    const hasPointer = committed || evidencePending;
+    assert.equal(generation, hasPointer ? 1 : 0);
+    assert.equal(recoveryReference, hasPointer ? preparedReference : null);
+    if (evidencePending) {
+      assert.ok(command === 'inspect-installation' && !completion && initialPointer &&
+        digest(result.evidenceOperationId) && result.evidenceOperationId !== reviewOperationId);
+      assert.equal(result.linkedTemporary, Boolean(initialPointer.pending));
+      if (result.linkedTemporary) assert.notEqual(result.evidenceOperationId, operationId);
+      assert.deepEqual(initialPointer.value, { generation, recoveryReference });
+    }
+    if (completion) {
+      assert.ok(committed && completion.phase === phase && completion.sequence > cut.sequence &&
+        digest(completion.details.independentReadback));
+      assert.deepEqual(completion.details, { format: 'sabalan-biometric-installation-completed/v1',
+        releaseId, targetCommit, installation, operationId, generation, recoveryReference, journalAnchor,
+        independentReadback: completion.details.independentReadback });
+    }
   }
   verifyMaintenance();
   inspection = () => {
     assert.deepEqual(observeSession(), before);
-    if (committed) assert.deepEqual(enrollment(), { generation, recoveryReference });
+    assert.equal(rollbackBinding(before.rows[0].details), rollbackReleaseSetSha256);
+    if (early) checkEarlyObservation(result, cut);
+    else if (evidencePending) assert.deepEqual(readGenerationOne(), initialPointer);
+    else if (committed) assert.deepEqual(enrollment(), { generation, recoveryReference });
     else assert.ok(!stat(pointer));
-    assert.ok(expires > Date.now() + 30000 && expiresAt > Date.now());
+    assert.ok(expires > Date.now() + 30000 && expiresAt > Date.now() + (early || repairing ? 30000 : 0));
     return status;
   };
 }
 
-export function releaseInstallationInspection() {
-  assert.ok(command === 'inspect-installation' && !process.exitCode && inspection);
+export function releaseInstallationResult() {
+  assert.ok(['inspect-installation', 'inspect-early-installation', 'reconcile-installation-pointer'].includes(command) && !process.exitCode && inspection);
   const status = inspection();
   inspection = undefined;
   process.stdout.write(status);
+}
+
+// Required extension to the pinned host owner. The host must authenticate
+// this descriptor against the signed gate's recoveryHandoff and verify the
+// actual executables and independent custody before returning it. No CLI,
+// environment, session or locally generated manifest supplies that authority.
+async function recoveryHandoff(owner, request, rollbackReleaseSetSha256) {
+  assert.equal(await owner.assertRecoveryReady(), true);
+  assert.equal(typeof owner.readVerifiedRecoveryHandoff, 'function');
+  const proof = await owner.readVerifiedRecoveryHandoff();
+  const { recoveryHandoff, manifest, expiresAt } = proof;
+  assert.ok(digest(recoveryHandoff) && Number.isSafeInteger(expiresAt) && expiresAt > Date.now());
+  assert.deepEqual(proof.request, request);
+  assert.ok(expiresAt > Date.now() + 30000);
+  assert.equal(proof.rollbackReleaseSetSha256, rollbackReleaseSetSha256 ?? null);
+  const keys = ['custody', 'earlyRecovery', 'interruptionRecovery', 'carrierStaging',
+    'generationOneHandoff', 'enrolledRollback', 'publicationGates'];
+  const expected = { format: 'sabalan-biometric-recovery-handoff/v1', maintenanceSha256: request.maintenanceSha256 };
+  for (const key of keys) {
+    assert.ok(digest(manifest[key]));
+    expected[key] = manifest[key];
+  }
+  assert.deepEqual(manifest, expected);
+  assert.equal(hash(expected), recoveryHandoff);
+  assert.equal(await owner.assertOwnership(), true);
+  return Object.freeze({ recoveryHandoff, expiresAt });
+}
+
+const inventoryEvent = 'biometric-reader-inventory';
+
+function beforeReaderDrain() {
+  const before = observeSession();
+  const { rows } = before;
+  const first = rows[0].details;
+  assert.ok(!Object.hasOwn(first, 'protectedConfigurationRequired') && !Object.hasOwn(first, 'protectedConfiguration'));
+  const transitions = rows.filter(row => row.event === 'phase-transition');
+  assert.equal(transitions.at(-1).phase, 'TRAFFIC_BLOCKED');
+  assert.equal(transitions.filter(row => row.phase === 'TRAFFIC_BLOCKED').length, 1);
+  assert.ok(rows.every(row => ['PREFLIGHT', 'LEASE_ACQUIRED', 'MAINTENANCE_REQUESTED', 'TRAFFIC_BLOCKED'].includes(row.phase) &&
+    row.event !== inventoryEvent && row.event !== receipt && !row.event.startsWith('biometric-installation-')));
+  assert.equal(rows.at(-1).event, 'lease-heartbeat');
+  const expires = Date.parse(rows.at(-1).details.leaseExpiresAt);
+  assert.ok(expires > Date.now() + 30000);
+  return { before, expires, rollbackReleaseSetSha256: rollbackBinding(first) };
+}
+
+// Keep Docker inspect output in memory only. Persist no environment, command,
+// mount paths, credentials or runtime claim bytes, even on a failed census.
+async function readerInventory(request, rollbackReleaseSetSha256, guard) {
+  const { BrowserRoutingStore } = await import('./browser-routing-store.mjs');
+  const { compileBrowserApiBindings, erpApiService } = await import('./browser-release-routing.mjs');
+  const { erpWorkerSha256, verifyErpApiCarrier } = await import('./erp-api-carrier.mjs');
+  const routing = new BrowserRoutingStore({ directory: path.join(repository, '.deploy-state/erp-blue-green/publications') });
+  const docker = args => execFileSync('/usr/bin/docker', ['--host=unix:///var/run/docker.sock', ...args], {
+    encoding: 'utf8', env: { PATH: '/usr/bin:/bin' }, timeout: 10000, maxBuffer: 16 * 1024 ** 2,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const census = () => {
+    const ids = docker(['ps', '-aq', '--no-trunc', '--filter', 'label=com.docker.compose.project=sabalanerp',
+      '--filter', 'label=com.docker.compose.oneoff=False']).trim().split(/\s+/).sort();
+    assert.ok(ids.length && ids.every(digest) && new Set(ids).size === ids.length);
+    return ids;
+  };
+  await guard();
+  const head = await routing.readPublication();
+  const history = await routing.readErpFrontendHistory();
+  const { builds, apiBindings, current, legacy } = head.registry;
+  const owners = compileBrowserApiBindings(Object.fromEntries(builds.map(build => [build.id, build])), apiBindings);
+  assert.ok(digest(head.publicationSha256) && Object.hasOwn(owners, current.erp) && Object.hasOwn(owners, legacy.erp) &&
+    (head.rollbackBuildId === null || Object.hasOwn(owners, head.rollbackBuildId)));
+  const ids = census();
+  const all = JSON.parse(docker(['inspect', '--type=container', ...ids]));
+  assert.deepEqual(all.map(row => row.Id).sort(), ids);
+  const serviceOf = row => row.Config.Labels['com.docker.compose.service'];
+  const rows = new Map();
+  for (const row of all) {
+    const service = serviceOf(row);
+    assert.ok(!row.Config.Env?.some(line => line.startsWith('BIOMETRIC_WORKSTATION_REGISTRY_DIR=')));
+    if (service !== 'backend' && !service.startsWith('backend-api-')) {
+      assert.ok(!row.Config.Env?.some(line => ['BACKEND_RUNTIME_ROLE=erp-api', 'BACKEND_RUNTIME_ROLE=standalone'].includes(line)));
+      continue;
+    }
+    assert.ok(!rows.has(service) && row.Name === '/sabalanerp-' + service + '-1' &&
+      row.State.Status === 'running' && row.State.Running && !row.State.Restarting && !row.State.Paused &&
+      row.State.Health?.Status === 'healthy' && !row.HostConfig.Privileged && row.State.Pid > 1);
+    rows.set(service, row);
+  }
+  const backend = rows.get('backend');
+  const session = JSON.parse(readPinnedContent(sessionPath, undefined, { maximum: 1024 ** 2 }));
+  assert.equal(session.maintenanceImages.planSha256, request.maintenanceSha256);
+  assert.equal(backend.Image, session.rollbackReleaseSet.backend);
+  const priorWorker = erpWorkerSha256(backend);
+  assert.ok(digest(priorWorker) && /^sha256:[a-f0-9]{64}$/.test(session.controlImage));
+  const expected = new Set(['backend']);
+  const readers = Object.values(owners).map(binding => {
+    const service = erpApiService(binding);
+    const row = rows.get(service);
+    assert.equal(row.Image, binding.image);
+    if (service !== 'backend') {
+      assert.ok(!expected.has(service));
+      const addresses = row.Config.Env.filter(line => line.startsWith('ERP_API_EDGE_IPV4='));
+      assert.equal(addresses.length, 1);
+      verifyErpApiCarrier({ row, binding, workerSha256: priorWorker, edgeAddress: addresses[0].split('=')[1] });
+      expected.add(service);
+    }
+    return { service, buildId: binding.buildId, image: binding.image };
+  });
+  assert.deepEqual([...rows.keys()].sort(), [...expected].sort());
+  const carriers = [...expected].sort().map(service => {
+    const row = rows.get(service);
+    const mounts = row.Mounts.map(m => {
+      assert.ok(typeof m.Type === 'string' && typeof m.Destination === 'string' && typeof m.RW === 'boolean');
+      return hash([m.Type, m.Name ?? null, m.Source ?? null, m.Destination, m.RW, m.Mode ?? null, m.Propagation ?? null]);
+    }).sort();
+    return { service, id: row.Id, image: row.Image, status: row.State.Status, health: row.State.Health.Status,
+      instanceSha256: hash([row.State.Pid, row.State.StartedAt, row.RestartCount]), mountsSha256: hash(mounts) };
+  });
+  assert.deepEqual(census(), ids);
+  assert.deepEqual(await routing.readPublication(), head);
+  assert.deepEqual(await routing.readErpFrontendHistory(), history);
+  await guard();
+  return { format: 'sabalan-biometric-reader-inventory/v1', deploymentId, releaseId, targetCommit,
+    maintenanceSha256: request.maintenanceSha256, heartbeat: request.heartbeat, rollbackReleaseSetSha256,
+    publicationSha256: head.publicationSha256, rollbackBuildId: head.rollbackBuildId, priorWorker,
+    previousBackend: backend.Image, candidateBackend: session.controlImage, readers, carriers };
+}
+
+function recordedReaderInventory(before, request, rollbackReleaseSetSha256) {
+  const entries = before.rows.filter(row => row.event === inventoryEvent);
+  assert.equal(entries.length, 1);
+  const entry = entries[0];
+  const transitions = before.rows.filter(row => row.event === 'phase-transition');
+  const blocked = transitions.find(row => row.phase === 'TRAFFIC_BLOCKED');
+  const drained = transitions.find(row => row.phase === 'SERVICES_DRAINED');
+  assertInstallationAppend(before.rows, entry, blocked);
+  assert.ok(entry.sequence < drained.sequence);
+  const { inventory, inventorySha256, rollbackInventory, independentReadback } = entry.details;
+  assert.ok(inventory.format === 'sabalan-biometric-reader-inventory/v1' && inventory.deploymentId === deploymentId &&
+    inventory.releaseId === releaseId && inventory.targetCommit === targetCommit && inventory.heartbeat === entry.previousHash &&
+    inventory.maintenanceSha256 === request.maintenanceSha256 && inventory.rollbackReleaseSetSha256 === rollbackReleaseSetSha256 &&
+    hash(inventory) === inventorySha256 && digest(rollbackInventory) && digest(independentReadback));
+  return entry.details;
 }
 
 // This separate authority must verify the signed pre-staging decision, the
@@ -307,44 +542,65 @@ async function install() {
     throw new Error('BIOMETRIC_HOST_AUTHORITY_UNAVAILABLE');
   const binding = { repository, sessionPath, phase, command, approvalSha256, maintenanceSha256 };
   const preflight = command === 'installation-preflight';
+  const capturing = command === 'installation-inventory';
   const preparing = command === 'installation-prepare';
   const staging = command === 'installation-stage';
-  assert.ok(preflight || preparing || staging || command === 'installation-initialize');
-  assert.equal(phase, preflight ? 'PREFLIGHT' : preparing ? 'REMOTE_CHECKPOINT_VERIFIED' : 'MUTATION_STARTED');
+  assert.ok(preflight || capturing || preparing || staging || command === 'installation-initialize');
+  assert.equal(phase, preflight ? 'PREFLIGHT' : capturing ? 'TRAFFIC_BLOCKED' : preparing ? 'REMOTE_CHECKPOINT_VERIFIED' : 'MUTATION_STARTED');
   assert.ok(!stat(pointer) && !stat(path.join(reports, 'biometric-registry.prepared.json')));
-  assert.equal(Boolean(stat(registryRoot)), !preflight && !preparing && !staging);
+  assert.equal(Boolean(stat(registryRoot)), !preflight && !capturing && !preparing && !staging);
   if (preflight) assert.ok(!stat(sessionPath));
   else assert.ok(valid(deploymentId) && valid(releaseId) && /^[a-f0-9]{40}$/.test(targetCommit));
-  const { before, cut, expires } = preflight ? {} : installationCut(preparing);
+  const { before, cut, expires, rollbackReleaseSetSha256 } = preflight ? {} : capturing ? beforeReaderDrain() : installationCut(preparing);
   const identity = { repository, sessionPath, deploymentId, releaseId, targetCommit, phase };
   const request = Object.freeze(preflight ? binding : { ...binding, ...identity,
     heartbeat: before.previousHash, installation: cut?.hash ?? null });
+  const predecessor = preflight || capturing ? null : recordedReaderInventory(before, request, rollbackReleaseSetSha256);
+  if (cut) assert.equal(predecessor.rollbackInventory, cut.details.rollbackInventory);
   let entered = false, done = false;
   await withVerifiedBiometricInstallation(request, async owner => {
     assert.ok(!entered);
     entered = true;
+    let handoff;
     const guard = async () => {
       assert.equal(await owner.assertOwnership(), true);
+      if (handoff) assert.ok(handoff.expiresAt > Date.now() + 30000);
       assertProtectedLock(repository);
       if (!preflight) {
         assert.deepEqual(observeSession(), before);
+        assert.equal(rollbackBinding(before.rows[0].details), rollbackReleaseSetSha256);
         assert.ok(expires > Date.now() + 30000);
       }
     };
     await guard();
-    assert.equal(await owner.assertRecoveryReady(), true);
+    handoff = await recoveryHandoff(owner, request, rollbackReleaseSetSha256);
     await guard();
     if (preflight) {
       assert.ok(!stat(sessionPath) && !stat(pointer) && !stat(registryRoot));
+    } else if (capturing) {
+      const inventory = await readerInventory(request, rollbackReleaseSetSha256, guard);
+      const inventorySha256 = hash(inventory);
+      // The independent observer must measure the fleet itself. Pass no
+      // receipt, environment or inventory for the owner to sign on our behalf.
+      const proof = await owner.readVerifiedReaderInventory();
+      const { rollbackInventory, independentReadback, expiresAt } = proof;
+      assert.ok(proof.inventorySha256 === inventorySha256 && digest(rollbackInventory) && digest(independentReadback) &&
+        Number.isSafeInteger(expiresAt) && expiresAt <= expires);
+      assert.deepEqual(await readerInventory(request, rollbackReleaseSetSha256, guard), inventory);
+      await guard();
+      assert.ok(!stat(pointer) && !stat(registryRoot) && expiresAt > Date.now() + 30000);
+      append(before, { inventory, inventorySha256, rollbackInventory, independentReadback },
+        inventoryEvent, Math.min(expiresAt, handoff.expiresAt));
     } else if (preparing) {
       const proof = await owner.readVerifiedInstallationPreparation();
+      assert.equal(proof.rollbackInventory, predecessor.rollbackInventory);
       const { legacyCheckpoint, rollbackInventory, independentReadback, expiresAt } = proof;
       assert.ok([legacyCheckpoint, rollbackInventory, independentReadback].every(digest) &&
         Number.isSafeInteger(expiresAt));
       await guard();
       assert.ok(!stat(pointer) && !stat(registryRoot));
       append(before, { format: 'sabalan-biometric-installation/v1', releaseId, targetCommit,
-        legacyCheckpoint, rollbackInventory, independentReadback }, installationPrepared, Math.min(expiresAt, expires));
+        legacyCheckpoint, rollbackInventory, independentReadback }, installationPrepared, Math.min(expiresAt, expires, handoff.expiresAt));
     } else if (staging) {
       // The authorized stager owns the entire fleet, including retained and
       // rollback readers. It must leave the registry and recovery roots empty.
@@ -356,17 +612,19 @@ async function install() {
         action: 'initialize', command: 'initialize' }));
       await guard();
       const { operationId, generation, recoveryReference, journalAnchor } = result;
-      assert.ok(valid(operationId) && generation === 1 && digest(journalAnchor) && digest(recoveryReference) &&
+      assert.ok(digest(operationId) && generation === 1 && digest(journalAnchor) && digest(recoveryReference) &&
         result.reference === recoveryReference && recoveryReference !== cut.details.legacyCheckpoint);
       const completed = Object.freeze({ installation: cut.hash, operationId, generation, recoveryReference, journalAnchor });
       const proof = await owner.readVerifiedInstallationCompletion(completed);
       assert.deepEqual(proof.completed, completed);
+      assert.equal(proof.independentAdmission, approvalSha256);
+      assert.equal(proof.recoveryHandoff, handoff.recoveryHandoff);
       assert.ok(digest(proof.independentReadback) && Number.isSafeInteger(proof.expiresAt));
       await guard();
       assert.deepEqual(enrollment(), { generation, recoveryReference });
       append(before, { format: 'sabalan-biometric-installation-completed/v1', releaseId, targetCommit,
         ...completed, independentReadback: proof.independentReadback }, 'biometric-installation-completed',
-        Math.min(proof.expiresAt, expires));
+        Math.min(proof.expiresAt, expires, handoff.expiresAt));
     }
     done = true;
   });
@@ -374,7 +632,11 @@ async function install() {
 }
 
 async function main() {
-  if (command === 'inspect-installation') return inspectInstallation();
+  if (['inspect-installation', 'inspect-early-installation', 'reconcile-installation-pointer'].includes(command))
+    return installationUnderHold();
+  // Inventory is the only pre-drain command. The authenticated owner must
+  // admit this exact phase and seal the append. No drain or install follows.
+  if (command === 'installation-inventory') return install();
   // Also reject direct invocations of the authenticated runner. Enabling
   // staging alone cannot supply enrollment-aware publication and rollback.
   if (command.startsWith('installation-')) throw new Error('BIOMETRIC_INSTALLATION_HANDOFF_UNAVAILABLE');

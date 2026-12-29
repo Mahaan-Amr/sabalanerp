@@ -1,5 +1,127 @@
 #!/bin/sh
 set -eu
+# Terminal, offline review only. Never pass this operation into native
+# refresh, a legacy release, failure recovery or the Maintenance trap.
+# Arguments: private Maintenance plan + SHA256, optionally a separately
+# pinned comparison document + SHA256. Pins select bytes, not authority.
+if [ "${1:-}" = --review-backend-sms-maintenance ]; then
+  shift
+  [ "$#" -eq 2 ] || [ "$#" -eq 4 ] || exit 1
+  review_root="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd -P)" || exit 1
+  exec /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/node --input-type=module - "$review_root" "$@" <<'BACKEND_SMS_REVIEW_NODE'
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import {createHash} from 'node:crypto';
+import {pathToFileURL} from 'node:url';
+
+const [root,planFile,planPin,comparisonFile,comparisonPin]=process.argv.slice(2);
+const digest=value=>typeof value==='string' && /^[a-f0-9]{64}$/.test(value);
+const image=value=>typeof value==='string' && /^sha256:[a-f0-9]{64}$/.test(value);
+const baseline='0607764cfee13baed3ee7638acd966e5e711daaf';
+const candidate='0804b08c4763beba9dac374fa007fe1d69412d3e';
+const denied={format:'sabalan-backend-sms-maintenance-review/v1',status:'blocked',stopBeforeMaintenance:true,
+  productionAdmission:false,maintenanceAllowed:false,workerStartAllowed:false,
+  onlineMutation:false,publicMigrationAuthorized:false,trafficOpenAllowed:false};
+function pinned(file,pin,privateFile=false){
+  assert.ok(digest(pin) && path.isAbsolute(file) && fs.realpathSync(file)===file);
+  const fd=fs.openSync(file,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK);
+  try{
+    const before=fs.fstatSync(fd,{bigint:true});
+    assert.ok(before.isFile() && before.uid===0n && before.nlink===1n && !(before.mode&0o022n) &&
+      before.size>0n && before.size<=8388608n && (!privateFile || (before.mode&0o777n)===0o400n));
+    const bytes=fs.readFileSync(fd);
+    assert.equal(createHash('sha256').update(bytes).digest('hex'),pin);
+    for(const stat of [fs.fstatSync(fd,{bigint:true}),fs.lstatSync(file,{bigint:true})])
+      for(const field of ['dev','ino','size','mtimeNs','ctimeNs','uid','mode','nlink'])
+        assert.equal(stat[field],before[field]);
+    return bytes;
+  }finally{fs.closeSync(fd);}
+}
+async function review(){
+  assert.ok(process.platform==='linux' && process.geteuid()===0);
+  const plan=JSON.parse(pinned(planFile,planPin,true));
+  assert.equal(plan.format,'sabalan-maintenance-image-selection/v2');
+  assert.deepEqual(plan.target,{composeFile:'docker-compose.prod.yml',qaPlanSha256:null});
+  assert.ok(plan.applicationCommit===candidate && plan.applicationTree==='9375577124ca01901001257d8936aee80e1f2dd5' &&
+    plan.inquirySourceCommit===null && image(plan.images.backend.image));
+  // These are Maintenance Git inventory entries, not online host-pack
+  // capabilities. Verify the complete evaluator closure before importing it.
+  const modules=['deploy.sh','erp-migration-review.mjs','erp-schema-compatibility.mjs',
+    'erp-blue-green-candidate.mjs','erp-data-qualification.mjs','browser-release-routing.mjs',
+    'erp-sms-worker-compatibility.mjs','../../backend/scripts/maintenance-image-binding.mjs',
+    '../../backend/scripts/preserved-clamav-policy.mjs'];
+  const file=name=>path.resolve(root,'deploy/scripts',name);
+  function verify(){
+    for(const name of modules){
+      const relative=path.relative(root,file(name));
+      pinned(file(name),plan.operations.files[relative]);
+    }
+  }
+  verify();
+  const load=name=>import(pathToFileURL(file(name)).href);
+  const {maintenanceImageBinding}=await load('../../backend/scripts/maintenance-image-binding.mjs');
+  const binding=maintenanceImageBinding(plan,planPin);
+  const {reviewMigration,reviewMigrationFleet}=await load('erp-migration-review.mjs');
+  const {assessSmsWorkerCompatibility}=await load('erp-sms-worker-compatibility.mjs');
+  const {candidateGit}=await load('erp-blue-green-candidate.mjs');
+  const git=candidateGit(root);
+  assert.equal(git('rev-parse','--verify',candidate+'^{tree}').trim(),plan.applicationTree);
+  const target=binding.content.images.backend.image;
+  const blockers=new Set(['dedicated-maintenance-executor-unavailable','independent-admission-required',
+    'live-fleet-and-holds-required','current-ledger-rollback-unverified','publication-gates-unavailable']);
+  const comparison=comparisonFile===undefined?null:JSON.parse(pinned(comparisonFile,comparisonPin,true));
+  if(comparisonFile!==undefined){
+    assert.equal(comparison.format,'sabalan-backend-sms-comparison/v1');
+    assert.equal(comparison.maintenanceSha256,planPin);
+    assert.ok(comparison.fleet.api===baseline && comparison.fleet.candidate===candidate);
+    assert.ok(image(comparison.previousBackendImage) && comparison.previousBackendImage!==target);
+  }else blockers.add('fleet-inventory-required');
+  const migration=comparison?reviewMigrationFleet(root,comparison.fleet):reviewMigration(root,baseline,candidate).report;
+  assert.ok(migration.productionAdmission===false && migration.onlineMutation===false &&
+    migration.route==='protected-maintenance');
+  if(migration.stopBeforeMutation!==true || migration.publicMigrationAuthorized!==false ||
+      migration.sourceTransition?.migration!=='20261228170000_sms_tracking' ||
+      migration.sourceTransition.before.count!==558 || migration.sourceTransition.after.count!==559){
+    blockers.add('sms-source-transition-unproven');
+  }else for(const reason of migration.blockers)blockers.add(reason);
+
+  // The evaluator consumes adjacent observations at an actual fenced cut.
+  // Never synthesize the future post-DDL state from a preflight snapshot.
+  // A post-559 code return retains the qualified tracking owner and ledger.
+  const worker={};
+  for(const action of ['handoff','rollback']){
+    const sample=comparison?.[action];
+    if(!sample){
+      blockers.add(action+'-cut-observations-required');
+      continue;
+    }
+    const result=assessSmsWorkerCompatibility({action,image:target,cutSha256:sample.cutSha256},sample.evidence);
+    assert.ok(result.productionAdmission===false && result.workerStartAllowed===false && result.onlineMutation===false);
+    worker[action]={status:result.status,conflicts:result.conflicts};
+    for(const reason of result.conflicts)blockers.add(action+':'+reason);
+  }
+  if(comparison?.handoff && comparison.handoff.evidence?.supervisor?.retired?.image!==comparison.previousBackendImage)
+    blockers.add('previous-worker-image-mismatch');
+  if(comparison?.handoff && comparison?.rollback){
+    const from=comparison.handoff,back=comparison.rollback;
+    const held=from.evidence?.incident?.heldBuyerSms;
+    if(from.cutSha256===back.cutSha256 || !digest(held?.sha256) ||
+        held.sha256!==back.evidence?.incident?.heldBuyerSms?.sha256 ||
+        from.evidence?.after?.activationMicros!==back.evidence?.before?.activationMicros ||
+        from.evidence?.manifest?.artifactManifestSha256!==back.evidence?.manifest?.artifactManifestSha256)
+      blockers.add('worker-return-lineage-unproven');
+  }
+  verify();
+  return {...denied,observationsAuthenticated:false,
+    migration:{reason:migration.reason,sourceTransition:migration.sourceTransition,requiredEvidence:migration.requiredEvidence},
+    worker,blockers:[...blockers]};
+}
+try{console.log(JSON.stringify(await review()));}
+catch{console.log(JSON.stringify({...denied,blockers:['pinned-backend-sms-review-unavailable']}));}
+process.exitCode=1;
+BACKEND_SMS_REVIEW_NODE
+fi
 NATIVE_EDGE=0
 NATIVE_REFRESH=0
 NATIVE_CONTROL=0
@@ -13,14 +135,26 @@ if [ "${1:-}" = --initialize-biometric-maintenance ]; then
   exit 1
 fi
 readonly installation_pin
-installation_inspection=0
+installation_recovery=
+pointer_approval=
 configuration_render=base
-if [ "${1:-}" = --inspect-biometric-installation ]; then
-  # Only the existing owner may inspect. No acquisition or generic resume.
+case "${1:-}" in
+  --inspect-biometric-installation) installation_recovery=inspect-installation ;;
+  --inspect-early-biometric-installation) installation_recovery=inspect-early-installation ;;
+  --reconcile-biometric-installation-pointer)
+    # This digest selects an independent decision. It cannot grant authority.
+    [ "$#" -eq 5 ] && [ "${#5}" -eq 64 ] && [ "$5" != "$4" ] || exit 1
+    case "$5" in *[!0-9a-f]*) exit 1 ;; esac
+    pointer_approval="$5"
+    installation_recovery=reconcile-installation-pointer
+    set -- "$1" "$2" "$3" "$4" ;;
+esac
+readonly installation_recovery pointer_approval
+if [ -n "$installation_recovery" ]; then
+  # Only the existing owner may enter. No acquisition or generic resume.
   [ "$#" -eq 4 ] && [ "$2" = /opt/sabalanerp/deploy/.env.prod ] &&
     [ -z "${SABALAN_DATABASE_TRANSPORT:-}" ] && [ -f /etc/sabalan-postgres/pin.json ] &&
     [ -S /run/sabalan-ingress/upstream.sock ] || exit 1
-  installation_inspection=1
 elif [ "${1:-}" != --verify-native-postgres ] && { [ -n "${SABALAN_DATABASE_TRANSPORT:-}" ] || [ -e /run/sabalan-postgres ] || [ -e /etc/sabalan-postgres ]; }; then
   if [ "$#" -eq 7 ] && { [ "$1" = --adopt-erp-edge ] || [ "$1" = --refresh-erp-edge ]; } && [ "$4" = --maintenance-images ] &&
     [ "$5" = /opt/sabalanerp/deploy/.env.prod ] && [ -z "${SABALAN_DATABASE_TRANSPORT:-}" ] &&
@@ -32,7 +166,6 @@ elif [ "${1:-}" != --verify-native-postgres ] && { [ -n "${SABALAN_DATABASE_TRAN
   fi
 fi
 
-readonly installation_inspection
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 REPO_ROOT="${DEPLOYMENT_REPO_ROOT:-$(CDPATH= cd -- "${SCRIPT_DIR}/../.." && pwd)}"
 OPERATIONS_ROOT="$(CDPATH= cd -- "${SCRIPT_DIR}/../.." && pwd)"
@@ -169,7 +302,7 @@ PREBUILT_RELEASE_PLAN=""
 PREBUILT_RELEASE_SHA256=""
 MAINTENANCE_RECOVERY_ID=""
 MAINTENANCE_RECOVERY_PLAN_SHA256=""
-if [ "$installation_inspection" = 1 ] || [ "${1:-}" = "--resume-maintenance-images" ]; then
+if [ -n "$installation_recovery" ] || [ "${1:-}" = "--resume-maintenance-images" ]; then
   [ "$#" -eq 4 ] || { echo 'Usage: deploy.sh --resume-maintenance-images <env> <deployment-id> <plan-sha256>' >&2; exit 1; }
   MAINTENANCE_IMAGE_SELECTION=1
   MAINTENANCE_RECOVERY_ID="$3"
@@ -1927,12 +2060,16 @@ function checkLock(){
 async function run(){
   const enrolled=exists('/var/lib/sabalanerp/biometric-registry') ||
     exists(path.join(reports,'protected-configuration.current.json'));
-  const inspecting=command==='inspect-installation';
-  if(inspecting){
-    assert.ok(maintenance==='1' && recoveryId && recoveryHash && args.length===7 && exists(session));
+  const early=command==='inspect-early-installation';
+  const repairing=command==='reconcile-installation-pointer';
+  const recovering=early || command==='inspect-installation' || repairing;
+  if(recovering){
+    assert.ok(maintenance==='1' && recoveryId && recoveryHash && args.length===(repairing?8:7) && exists(session));
+    if(repairing)assert.ok(digest.test(args[7]) && args[7]!==recoveryHash &&
+      !exists(path.join(reports,'protected-configuration.current.json')) && enrolled);
     checkLock();
   }
-  const installing=['installation-preflight','installation-prepare','installation-stage','installation-initialize'].includes(command);
+  const installing=['installation-preflight','installation-inventory','installation-prepare','installation-stage','installation-initialize'].includes(command);
   if(installing){
     assert.ok(maintenance==='1' && !recoveryId && !recoveryHash && args.length===8 && digest.test(args[7]));
     assert.equal(enrolled,command==='installation-initialize');
@@ -1943,6 +2080,8 @@ async function run(){
     const active=path.join(reports,'active-deployment.jsonl');
     if(exists(active)){
       const raw=read(active,16*1024**2).toString();
+      // A stopped pre-drain inventory belongs to the installation owner.
+      if(command==='status' && raw.includes('biometric-reader-inventory'))throw Error();
       if(raw.includes('biometric-installation-')){
         assert.ok(raw.endsWith('\n'));
         for(const line of raw.slice(0,-1).split('\n'))
@@ -1950,7 +2089,7 @@ async function run(){
       }
     }
   }
-  if(!enrolled && !installing && !inspecting){
+  if(!enrolled && !installing && !recovering){
     assert.ok(command==='legacy' || command==='status');
     if(command==='legacy')checkLock();
     if(exists(session)){
@@ -1996,8 +2135,9 @@ async function run(){
       const saved=JSON.parse(read(session,1024**2,0o600n));
       if(recoveryId)assert.equal(saved.deploymentId,recoveryId);
       assert.equal(saved.maintenanceImages?.planSha256,expected);
-      if(inspecting){
-        assert.ok(saved.phase==='MUTATION_STARTED' && saved.bootstrap===false);
+      if(recovering){
+        assert.ok(saved.bootstrap===false && (saved.phase==='MUTATION_STARTED' ||
+          (early && saved.phase==='REMOTE_CHECKPOINT_VERIFIED')));
         args.splice(3,4,recoveryId,saved.releaseId,saved.targetCommit,saved.phase);
       }
     }
@@ -2034,12 +2174,36 @@ async function run(){
   verify('deploy/scripts/native_postgres.py');
   for(const service of registryServices)assert.ok(verified.has('backend/dist/services/'+service+'.js'));
   checkLock();
+  // The externally pinned plan must also agree with the original session,
+  // the first deployment row and the saved record. Do not execute resume.
+  let checkCut;
+  if(recovering || (installing && command!=='installation-preflight')){
+    const binding='backend/scripts/maintenance-image-binding.mjs';
+    verify(binding);
+    verify('backend/scripts/preserved-clamav-policy.mjs');
+    const {readMaintenanceRecord,validateMaintenanceResume,maintenanceImageBinding}=await import(url(binding));
+    const original=read(session,1024**2,0o600n);
+    const inherited=maintenanceImageBinding(plan,expected);
+    assert.deepEqual(inherited.content.target,{composeFile:'docker-compose.prod.yml',qaPlanSha256:null});
+    checkCut=()=>{
+      const current=read(session,1024**2,0o600n);
+      assert.ok(current.equals(original));
+      const saved=JSON.parse(current);
+      assert.equal(saved.deploymentId,args[3]);
+      const first=JSON.parse(read(path.join(reports,'active-deployment.jsonl'),16*1024**2).toString().split('\n',1)[0]);
+      const record=readMaintenanceRecord(path.join(reports,'maintenance-images-'+saved.deploymentId+'.json'),inherited);
+      assert.deepEqual(validateMaintenanceResume(saved,first,record,inherited),inherited);
+    };
+    checkCut();
+    checkLock();
+  }
   const runnerModule=await import(url(runner));
   assert.ok(!process.exitCode);
   checkLock();
   for(const name of verified)verify(name);
   if(command==='compose')runnerModule.releaseComposeResult();
-  if(inspecting)runnerModule.releaseInstallationInspection();
+  if(checkCut){checkCut();checkLock();}
+  if(recovering)runnerModule.releaseInstallationResult();
 }
 try{await run();}catch{
   console.error('Protected configuration requires the original verified operations files and deployment lock.');
@@ -2560,20 +2724,37 @@ recover_failure() {
   exit "${exit_code}"
 }
 
-# Terminal inspection branch before the recovery trap, chmod, lock creation,
+# Terminal recovery branch before the recovery trap, chmod, lock creation,
 # storage housekeeping or any generic resume. The live owner renews its own
 # heartbeat first. This child must never take over, finish or release it.
-inspect_installation_hold() {
+installation_under_hold() {
   [ "$REPO_ROOT" = /opt/sabalanerp ] && [ "$DEPLOYMENT_MODE" = release ] &&
     [ "$MAINTENANCE_IMAGE_SELECTION" = 1 ] && [ -n "$MAINTENANCE_RECOVERY_ID" ] &&
     [ "$(id -u)" = 0 ] && [ -z "${DEPLOYMENT_QA_REHEARSAL_PLAN_FILE:-}${DEPLOYMENT_QA_REHEARSAL_PLAN_SHA256:-}" ] || return 1
   SESSION_HOST_PATH="$REPO_ROOT/reports/deploy/active-deployment-session.json"
-  observation="$(configuration_owner inspect-installation)" || return 1
-  case "$observation" in sealed-absent|published-pending|pointer-pending|committed) ;; *) return 1 ;; esac
+  # Separate terminal action. Inspection failures never enter this branch.
+  if [ "$installation_recovery" = reconcile-installation-pointer ]; then
+    result="$(configuration_owner reconcile-installation-pointer "$pointer_approval")" || return 1
+    [ "$result" = committed ] || return 1
+    echo 'Generation-one pointer confirmed. Maintenance hold retained.'
+    return 0
+  fi
+  # Never reinterpret a failed sealed inspection as a pre-seal interruption.
+  observation="$(configuration_owner "$installation_recovery")" || return 1
+  case "$installation_recovery" in
+    inspect-early-installation)
+      case "$observation" in no-registration|started-incomplete|storage-incomplete|stored-unsealed) ;; *) return 1 ;; esac ;;
+    inspect-installation)
+      case "$observation" in sealed-absent|published-pending|pointer-pending|pointer-evidence-pending|committed) ;; *) return 1 ;; esac ;;
+    *) return 1 ;;
+  esac
   printf 'Biometric installation observation: %s. Maintenance hold retained.\n' "$observation"
 }
-if [ "$installation_inspection" = 1 ]; then
-  inspect_installation_hold || { echo 'Biometric installation unclassified. Preserve maintenance and custody.' >&2; exit 1; }
+if [ -n "$installation_recovery" ]; then
+  installation_under_hold || {
+    echo 'Biometric installation state unconfirmed. Preserve maintenance and custody. Do not retry automatically.' >&2
+    exit 1
+  }
   exit 0
 fi
 
@@ -3464,7 +3645,7 @@ if [ "$configuration_owner_mode" = protected ]; then
 fi
 
 if ! try_acquire_advisory; then
-  [ "$NATIVE_CONTROL" -eq 0 ] || exit 1
+  [ "$NATIVE_CONTROL" -eq 0 ] && [ -z "$installation_pin" ] || exit 1
   [ "${FIRST_ROLE_FORWARD}" -eq 0 ] || { echo 'First-role cutover requires the PostgreSQL advisory lease before maintenance.' >&2; exit 1; }
   if [ "${DEPLOYMENT_CLAMAV_OPERATION}" = incident-recovery ]; then
     echo 'ClamAV incident recovery requires the advisory lease before maintenance.' >&2; exit 1
@@ -3529,6 +3710,15 @@ if [ "${DRAINED_EARLY}" -eq 0 ]; then
   enter_maintenance
 fi
 phase TRAFFIC_BLOCKED
+if [ -n "$installation_pin" ]; then
+  installation_hold=1
+  [ "$DRAINED_EARLY" = 0 ] && [ "$NATIVE_REFRESH" = 1 ] && [ "$NATIVE_CONTROL" = 1 ] || exit 1
+  installation_boundary installation-inventory || exit 1
+  # Capturing a predecessor is not permission to stop it. A dedicated
+  # whole-fleet drain and recovery executor is still unavailable.
+  echo 'BIOMETRIC_INSTALLATION_DRAIN_UNAVAILABLE' >&2
+  exit 1
+fi
 if [ "${DRAINED_EARLY}" -eq 0 ]; then drain_current_services; fi
 phase SERVICES_DRAINED
 if [ "$NATIVE_REFRESH" = 1 ]; then

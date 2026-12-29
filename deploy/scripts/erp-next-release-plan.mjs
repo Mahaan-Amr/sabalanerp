@@ -79,14 +79,14 @@ export function nextReleasePlan(repository, inventory, ...review) {
 }
 
 // One reviewed set. Operator, preview and readiness from e3ada17d936d4020bfffc9578b78216220d3fd45.
-// Imported prebuilt-release-plan.mjs from f6dd655eb9534367b702cbbc02f0454e36a450a1.
+// Imported prebuilt-release-plan.mjs from d7348200f1207e9e16e28c14db56232f4a364874 (87d32cbd SMS worker allowlist).
 // The installed operations checkout may differ from both this planner and
 // the application. Do not infer support from a filename or run a help probe.
 const readinessFiles = {
   'erp_release_operator.py':'0c4b71e1443c5592c6e91a81206f820c6a8a674c0d4d19b71d557613f1e333ba',
   'erp-blue-green-preview.mjs':'60468cd5568d08e14d129f1109d94da371be8fd32026d8580a8a4c030987955d',
   'erp-api-readiness.mjs':'96e86a55d3ea5780b24c74e4b4e29c8396282be789a94d29d7ea9c8ca8cef1c0',
-  'prebuilt-release-plan.mjs':'ae74922524d732e95ed90a48e21eafe34036127b6183763073a6bd571ed0f721',
+  'prebuilt-release-plan.mjs':'f02764b37571dab37962a4d77558d9f908ad978b1616f64e02f6a6581c2bcb72',
 };
 
 function verifyReadiness(base,operations,candidate,digest,pinned) {

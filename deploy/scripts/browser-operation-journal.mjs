@@ -20,6 +20,7 @@ export class BrowserOperationJournal {
   #directory;
   #instanceId;
   #rootIdentity;
+  #socketHolds;
   constructor({directory,instanceId}) {
     if(typeof directory!=='string' || !path.isAbsolute(directory) || !digest.test(instanceId)) fail('BROWSER_JOURNAL_CONFIGURATION_INVALID');
     this.#directory=path.resolve(directory);this.#instanceId=instanceId;
@@ -151,6 +152,60 @@ export class BrowserOperationJournal {
       this.#validateCompletion(record.value,intent,id);
     }
     return [...intents].filter(([id])=>!completions.has(id)).map(([,record])=>({...record.value}));
+  }
+
+  // A sealed incident is never adopted as this instance's work. Only the
+  // five original GETs can be reserved against capacity for unrelated slots.
+  // pending(), originalPendingEvidence() and complete() retain full custody.
+  async bindRetainedSockets(routingDirectory) {
+    if(this.#socketHolds || path.basename(this.#directory)!=='socket')fail('ERP_EDGE_INVALID_HOLD');
+    const file=path.join(path.dirname(this.#directory),'transport-hold-deploy-20261228T164831Z-259d24e4a028c1e3-release.json');
+    const stat=await fs.lstat(file).catch(error=>{if(error.code!=='ENOENT')throw error;});
+    const head=await fs.readFile(path.join(routingDirectory,'published-00000001.json'))
+      .catch(error=>{if(error.code!=='ENOENT')throw error;});
+    // This immutable first generation already has an incident. Losing both
+    // its receipt and its intents must not masquerade as an empty journal.
+    const affected=head && sha256(head)==='c0cf1150c712884753be9349c416fbdd181f218a28ff90e022a54ae826dcf211';
+    if(!stat && !affected)return;
+    if(!stat || !affected)fail('ERP_EDGE_INVALID_HOLD');
+    this.#socketHolds={file,routingDirectory};
+    await this.retainedSocketIntents();
+  }
+
+  async retainedSocketIntents() {
+    if(!this.#socketHolds)return [];
+    const {file,routingDirectory}=this.#socketHolds;
+    const stat=await fs.lstat(file);
+    if(!stat.isFile() || stat.uid!==0 || stat.nlink!==1 || (stat.mode&0o777)!==0o400
+      || stat.size!==1107 || await fs.realpath(file)!==file)fail('ERP_EDGE_INVALID_HOLD');
+    const raw=await fs.readFile(file);
+    if(sha256(raw)!=='852a733038102e737b5890f18d3f2df9337de3a550454e3fd0796cca14e3f063')fail('ERP_EDGE_INVALID_HOLD');
+    const receipt=JSON.parse(raw);
+    if(sha256(await fs.readFile(path.join(routingDirectory,'published-00000001.json')))!==receipt.head
+      || receipt.transport.quiet!==true || receipt.retirementAllowed!==false || receipt.businessOutcome!=='UNKNOWN'
+      || receipt.holds.length!==5)fail('ERP_EDGE_INVALID_HOLD');
+    return Promise.all(receipt.holds.map(async entry=>{
+      const record=await this.#readStrict(path.join(this.#directory,entry.id+'.intent.json'));
+      const row=record.value;
+      this.#validateIntent(row,entry.id);
+      if(record.hash!==entry.sha256 || row.method!=='GET' || row.generation!==1 || row.slotId!=='backend_single'
+        || row.instanceId===this.#instanceId)fail('ERP_EDGE_INVALID_HOLD');
+      const completion=await fs.lstat(path.join(this.#directory,entry.id+'.complete.json'))
+        .catch(error=>{if(error.code!=='ENOENT')throw error;});
+      if(completion)fail('ERP_EDGE_INVALID_HOLD');
+      return Object.freeze(row);
+    }));
+  }
+
+  async socketAdmissionHolds() {
+    if(!this.#socketHolds){
+      if((await this.originalPendingEvidence()).length)fail('SOCKET_JOURNAL_ORIGINAL_ADMISSION_UNPROVEN');
+      return [];
+    }
+    const rows=await this.pending(),holds=await this.retainedSocketIntents();
+    if(rows.length!==holds.length || holds.some(hold=>!rows.some(row=>JSON.stringify(row)===JSON.stringify(hold))))
+      fail('ERP_EDGE_PENDING_WORK');
+    return holds;
   }
 
   /** Original-instance read-only custody for controller reconciliation. These

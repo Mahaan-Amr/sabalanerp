@@ -27,20 +27,52 @@ function respond(response,status,code) {
   response.writeHead(status,{'content-type':'text/plain','cache-control':'no-store, private'});response.end(code);
 }
 
-/** Constant-memory protocol closure evidence. TCP FIN alone can be an abrupt
- * disconnect (including ws.terminate), so it cannot settle an upgraded stream.
- * Inspect only frame headers and consume lengths; application payload stays
- * opaque and is never buffered, acknowledged, interpreted or replayed. */
-function webSocketClosure(masked) {
+// Only inspect bounded Close control data and the three Engine.IO probe
+// tokens. Never retain, decode, acknowledge or replay application messages.
+function validClose(payload) {
+  if(!payload.length)return true;
+  if(payload.length===1)return false;
+  const code=payload.readUInt16BE();
+  if(!((code>=1000 && code<=1014 && ![1004,1005,1006].includes(code)) || (code>=3000 && code<=4999)))return false;
+  try {new TextDecoder('utf-8',{fatal:true}).decode(payload.subarray(2));return true;}
+  catch{return false;}
+}
+
+// A 101 may only be an Engine.IO probe. Only the original polling session
+// that actually switched transports can be closed by the upgraded socket.
+function upgradeProbe() {
+  const steps=[[true,'2probe'],[false,'3probe'],[true,'5']];
+  let index=0;
+  return {
+    next(masked){return steps[index]?.[0]===masked ? steps[index][1] : undefined;},
+    frame(matches){if(index<steps.length)index=matches?index+1:-1;},
+    switched(){return index===steps.length;},
+  };
+}
+
+function webSocketClosure(masked,probe) {
   let header=[],required=2,remaining=0n,isClose=false,closed=false,invalid=false;
-  let fragmented=false,canRestart=true;
-  const finish=()=>{if(isClose)closed=true;header=[];required=2;isClose=false;};
+  let fragmented=false,canRestart=true,closePayload,probeToken,position=0,restarting=false;
+  const finish=()=>{
+    if(isClose){
+      if(!validClose(closePayload))invalid=true;
+      closed=true;
+    }else if(probe && (header[0]&15)<8)probe.frame(Boolean(probeToken));
+    header=[];required=2;isClose=false;closePayload=probeToken=undefined;position=0;
+  };
   return {
     feed(chunk) {
       let offset=0;
       while(offset<chunk.length && !invalid) {
         if(remaining>0n) {
           const available=BigInt(chunk.length-offset),count=Number(remaining<available?remaining:available);
+          if(closePayload || probeToken){
+            for(let i=0;i<count;i++,position++){
+              const byte=chunk[offset+i]^(masked?header[required-4+(position%4)]:0);
+              if(closePayload)closePayload[position]=byte;
+              else if(probeToken && byte!==probeToken.charCodeAt(position))probeToken=undefined;
+            }
+          }
           remaining-=BigInt(count);offset+=count;if(remaining===0n)finish();continue;
         }
         if(closed){invalid=true;break;}
@@ -57,17 +89,25 @@ function webSocketClosure(masked) {
         if(short===127){size=0n;for(let i=2;i<10;i++)size=size*256n+BigInt(header[i]);if(header[2]&128)invalid=true;}
         // Never initiate a close inside a fragmented message, on an extension
         // frame or after a noncanonical length or continuation sequence.
-        if((header[0]&0x70) || (short===126 && size<126n) || (short===127 && size<65536n))canRestart=false;
+        if((short===126 && size<126n) || (short===127 && size<65536n)){invalid=true;break;}
+        if(header[0]&0x70)canRestart=false;
         if(opcode<8){
-          if((opcode===0)!==fragmented)canRestart=false;
+          if((opcode===0)!==fragmented || restarting){invalid=true;break;}
           fragmented=!(header[0]&128);
         }
         if(opcode>=8 && (!(header[0]&128) || (header[0]&0x70)!==0 || size>125n))invalid=true;
         isClose=opcode===8;if(isClose && size===1n)invalid=true;
+        if(invalid)break;
+        if(isClose)closePayload=Buffer.alloc(Number(size));
+        if(probe && header[0]===0x81){
+          const token=probe.next(masked);
+          if(token && size===BigInt(token.length))probeToken=token;
+        }
         remaining=size;if(remaining===0n)finish();
       }
     },
-    complete(){return closed && !invalid && header.length===0 && remaining===0n;},
+    restarting(){restarting=true;},
+    complete(){return closed && !fragmented && !invalid && header.length===0 && remaining===0n;},
     restartable(){return canRestart && !fragmented && !closed && !invalid && header.length===0 && remaining===0n;},
   };
 }
@@ -119,10 +159,14 @@ export function createSocketReleaseProxy({loadSnapshot,slotEndpoints=[],endpoint
   const reservations=new Set();let reservedIntents=0;
   let initialAdmission;
   async function reserveOperation(operation,selected,upgrade) {
-    initialAdmission??=operationJournal.originalPendingEvidence().then(values=>{
+    initialAdmission??=operationJournal.socketAdmissionHolds?.() ?? operationJournal.originalPendingEvidence().then(values=>{
       if(values.length)throw fail('SOCKET_JOURNAL_ORIGINAL_ADMISSION_UNPROVEN');
     });
-    await initialAdmission;
+    const holds=(await initialAdmission) ?? [];
+    if(holds.length)await operationJournal.retainedSocketIntents();
+    if(holds.some(row=>row.buildId===selected.selection.buildId || row.slotId===selected.selection.slotId
+      || row.image===selected.selection.image))throw fail('SOCKET_RETAINED_OWNER_HELD');
+
     const session=selected.identity.sid?sessions.get(selected.identity.sid):null;
     if(selected.identity.sid&&(!session||session!==selected.session||session.state!=='ACTIVE'))
       throw fail('SOCKET_SESSION_OWNER_UNPROVEN',400);
@@ -139,13 +183,19 @@ export function createSocketReleaseProxy({loadSnapshot,slotEndpoints=[],endpoint
       operation.reservation=session.reservation;
     } else {
       const cost=upgrade?1:4;
-      if(reservations.size>=connectionLimit || reservedIntents+cost>1024)throw fail('SOCKET_PROXY_CAPACITY',503);
+      if(reservations.size+holds.length>=connectionLimit || reservedIntents+cost+holds.length>1024)throw fail('SOCKET_PROXY_CAPACITY',503);
       const reservation={cost,pending:new Set()};reservations.add(reservation);reservedIntents+=cost;
       operation.reservation=reservation;
     }
     operation.reservation.pending.add(operation);
     operation.finished=new Promise((resolve,reject)=>{operation.finishProgress=resolve;operation.failProgress=reject;});
     void operation.finished.catch(()=>undefined);
+  }
+  // The intent write can yield across a SID closing and being reused.
+  function assertOriginalSession(operation) {
+    const session=operation.session;
+    if(session && (sessions.get(session.sid)!==session || session.state!=='ACTIVE'
+      || session.progress.get(operation.progress)!==operation))throw fail('SOCKET_SESSION_OWNER_UNPROVEN');
   }
   async function completeOperation(operation,outcome) {
     await operationJournal.complete(operation.intentId,outcome);
@@ -173,9 +223,12 @@ export function createSocketReleaseProxy({loadSnapshot,slotEndpoints=[],endpoint
   function attachOperation(session,operation) {
     attachSocket(session,operation.clientFact,'client');attachSocket(session,operation.upstreamFact,'upstream');
   }
-  async function closeSession(sid) {
-    const session=sessions.get(sid);
-    if(!session)return;
+  async function closeSession(session) {
+    const sid=session.sid;
+    if(sessions.get(sid)!==session){
+      if(session.state==='CLOSING')return await session.completion;
+      throw fail('SOCKET_SESSION_OWNER_UNPROVEN');
+    }
     if(session.originalCloseBarrier)await session.originalCloseBarrier;
     if(session.state==='CLOSING')return await session.completion;
     if(session.state!=='ACTIVE')throw fail('SOCKET_SESSION_COMPLETION_UNPROVEN');
@@ -191,7 +244,7 @@ export function createSocketReleaseProxy({loadSnapshot,slotEndpoints=[],endpoint
       ticket:admission.beginClose(session.buildId)};
     active.add(operation);let forwarded=false,completed=false,acknowledge,refuse;
     try{
-      await reserveOperation(operation,{identity:{sid:session.sid},session},false);
+      await reserveOperation(operation,{identity:{sid:session.sid},session,selection:session},false);
       // Existing GET may receive the close packet concurrently. Its logical
       // session completion must also wait for this original control's actual
       // response and socket closure, never just for seeing a packet byte.
@@ -200,6 +253,7 @@ export function createSocketReleaseProxy({loadSnapshot,slotEndpoints=[],endpoint
       const source=session.pollingOwner;
       operation.intentId=await operationJournal.begin({registryIdentity:source.hash,generation:source.generation,
         buildId:session.buildId,slotId:session.slotId,image:session.image,manifestSha256:session.manifestSha256,method:'POST'});
+      assertOriginalSession(operation);
       await new Promise((resolve,reject)=>{
         let ended=false,requestClosed=false,socketClosed=false,valid=false,bytes=0;const chunks=[];
         const check=()=>{if(ended&&requestClosed&&socketClosed){if(valid)resolve();else reject(fail('SOCKET_OWNED_CLOSE_UNPROVEN'));}};
@@ -217,7 +271,7 @@ export function createSocketReleaseProxy({loadSnapshot,slotEndpoints=[],endpoint
         outgoing.once('close',()=>{requestClosed=true;operation.requestClosed=true;outbound.delete(outgoing);release();check();});
         outgoing.once('error',reject);forwarded=true;outgoing.end('1');
       });
-      acknowledge();await closeSession(session.sid);await completeOperation(operation,'UPSTREAM_ENDED');completed=true;return true;
+      acknowledge();await closeSession(session);await completeOperation(operation,'UPSTREAM_ENDED');completed=true;return true;
     }catch(error){
       session.edgeCloseError=error.code||'SOCKET_OWNED_CLOSE_UNPROVEN';
       refuse?.(error);operation.failProgress?.(error);
@@ -268,6 +322,7 @@ export function createSocketReleaseProxy({loadSnapshot,slotEndpoints=[],endpoint
         buildId:selected.selection.buildId,slotId:selected.selection.slotId,image:selected.selection.image,
         manifestSha256:selected.selection.manifestSha256,method:request.method});
       operation.intentId=id;
+      assertOriginalSession(operation);
       forward['x-sabalan-proxy-operation-id']=id;
       await new Promise((resolve,reject)=>{
         let upstream;
@@ -277,12 +332,17 @@ export function createSocketReleaseProxy({loadSnapshot,slotEndpoints=[],endpoint
           upstream=incoming;const value=headers(incoming.headers);value['cache-control']='no-store, private';value['x-sabalan-proxy-operation-id']=id;
           const initial=!selected.identity.sid && request.method==='GET' && incoming.statusCode===200;
           const handshake=[];let handshakeBytes=0;
+          const closePost=request.method==='POST' && body.toString().split('\x1e').includes('1');
+          const controlLimit=closePost?2:16384;
           const control=[];let controlBytes=0;
           if(!response.destroyed)response.writeHead(incoming.statusCode||502,value);
           incoming.on('data',chunk=>{
             if(initial){handshakeBytes+=chunk.length;if(handshakeBytes>16384){incoming.destroy(fail('SOCKET_HANDSHAKE_CAPACITY'));return;}handshake.push(Buffer.from(chunk));}
             else {
-              if(selected.identity.sid && request.method==='GET' && controlBytes<=16384){controlBytes+=chunk.length;if(controlBytes<=16384)control.push(Buffer.from(chunk));}
+              if(selected.identity.sid && (request.method==='GET' || closePost) && controlBytes<=controlLimit){
+                controlBytes+=chunk.length;
+                if(controlBytes<=controlLimit)control.push(Buffer.from(chunk));
+              }
               if(!response.destroyed && !response.write(chunk))incoming.pause();
             }
           });
@@ -306,9 +366,14 @@ export function createSocketReleaseProxy({loadSnapshot,slotEndpoints=[],endpoint
               // session, including the idle gaps between polling requests.
               completed=true;if(!response.destroyed)response.end(bytes);
             } else {
-              const closed=request.method==='POST' ? body.toString().split('\x1e').includes('1')
+              const accepted=incoming.statusCode>=200 && incoming.statusCode<300;
+              const closed=request.method==='POST'
+                ? closePost && controlBytes===2 && Buffer.concat(control).toString()==='ok'
                 : controlBytes<=16384 && Buffer.concat(control).toString().split('\x1e').includes('1');
-              if(selected.identity.sid && incoming.statusCode>=200 && incoming.statusCode<300 && closed)await closeSession(selected.identity.sid);
+              if(selected.session && closePost && (!accepted || !closed)){
+                // An ambiguous client Close must never trigger a second edge POST.
+                if(selected.session.state==='ACTIVE')selected.session.state='HELD';
+              }else if(selected.session && accepted && closed)await closeSession(selected.session);
               await completeOperation(operation,'UPSTREAM_ENDED');completed=true;if(!response.destroyed)response.end();
             }
             resolve();
@@ -316,8 +381,8 @@ export function createSocketReleaseProxy({loadSnapshot,slotEndpoints=[],endpoint
           incoming.once('aborted',()=>reject(fail('SOCKET_UPSTREAM_OUTCOME_UNKNOWN')));incoming.once('error',reject);
         });
         outgoing.once('socket',socket=>{operation.upstreamFact=observeSocket(socket);
-          const session=selected.identity.sid?sessions.get(selected.identity.sid):null;if(session)attachOperation(session,operation);});
-        const session=selected.identity.sid?sessions.get(selected.identity.sid):null;if(session)attachOperation(session,operation);
+          if(selected.session)attachOperation(selected.session,operation);});
+        if(selected.session)attachOperation(selected.session,operation);
         outbound.add(outgoing);const release=admission?.hold(operation.ticket);outgoing.once('close',()=>release?.());
         const timer=setTimeout(()=>outgoing.destroy(fail('SOCKET_UPSTREAM_OUTCOME_UNKNOWN')),timeoutMs);
         outgoing.once('close',()=>{operation.requestClosed=true;outbound.delete(outgoing);clearTimeout(timer);response.off('drain',resume);response.off('close',resume);});
@@ -352,13 +417,15 @@ export function createSocketReleaseProxy({loadSnapshot,slotEndpoints=[],endpoint
         buildId:selected.selection.buildId,slotId:selected.selection.slotId,image:selected.selection.image,
         manifestSha256:selected.selection.manifestSha256,method:'GET'});
       operation.intentId=id;
+      assertOriginalSession(operation);
       forward['x-sabalan-proxy-operation-id']=id;
       if(client.destroyed)throw fail('SOCKET_CLIENT_DISCONNECTED',400);
       await new Promise((resolve,reject)=>{
         const outgoing=http.request({hostname:selected.endpoint.host,port:selected.endpoint.port,path:selected.identity.path,method:'GET',headers:forward});
         outgoing.once('socket',socket=>{operation.upstreamFact=observeSocket(socket);
-          const session=selected.identity.sid?sessions.get(selected.identity.sid):null;if(session)attachOperation(session,operation);});
-        const session=selected.identity.sid?sessions.get(selected.identity.sid):null;if(session)attachOperation(session,operation);
+          if(selected.session)attachOperation(selected.session,operation);});
+        const session=selected.session;
+        if(session)attachOperation(session,operation);
         outbound.add(outgoing);const releaseRequest=admission?.hold(operation.ticket);outgoing.once('close',()=>releaseRequest?.());
         const timer=setTimeout(()=>outgoing.destroy(fail('SOCKET_HANDSHAKE_OUTCOME_UNKNOWN')),timeoutMs);
         outgoing.once('error',reject);outgoing.once('close',()=>{operation.requestClosed=true;outbound.delete(outgoing);clearTimeout(timer);});
@@ -374,19 +441,22 @@ export function createSocketReleaseProxy({loadSnapshot,slotEndpoints=[],endpoint
           upstream.once('close',()=>outbound.delete(upstream));
           const expected=createHash('sha1').update(key+'258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
           if(incoming.statusCode!==101 || incoming.headers.upgrade?.toLowerCase()!=='websocket'
+            || (session && (sessions.get(session.sid)!==session || session.state!=='ACTIVE' || session.progress.get('upgrade')!==operation))
             || incoming.headers['sec-websocket-accept']!==expected || upstreamHead.length>65536 || client.destroyed){upstream.destroy();reject(fail('SOCKET_HANDSHAKE_OUTCOME_UNKNOWN'));return;}
           const result=headers(incoming.headers);result.connection='Upgrade';result.upgrade='websocket';result['x-sabalan-proxy-operation-id']=id;
           if(operation.session)operation.session.upgraded=true;
           client.write('HTTP/1.1 101 Switching Protocols\r\n'+Object.entries(result).flatMap(([k,v])=>(Array.isArray(v)?v:[v]).map(value=>k+': '+value+'\r\n')).join('')+'\r\n');
-          const clientProtocol=webSocketClosure(true),upstreamProtocol=webSocketClosure(false);
+          const probe=selected.identity.sid?upgradeProbe():undefined;
+          const clientProtocol=webSocketClosure(true,probe),upstreamProtocol=webSocketClosure(false,probe);
           let clientEnded=false,upstreamEnded=false,clientClosed=false,upstreamClosed=false,failed=false;
           const check=()=>{
             if(!clientClosed || !upstreamClosed)return;
-            if(failed || !clientEnded || !upstreamEnded || !clientProtocol.complete() || !upstreamProtocol.complete()){
+            if(failed || !clientEnded || !upstreamEnded || !client.writableFinished || !upstream.writableFinished
+              || !clientProtocol.complete() || !upstreamProtocol.complete() || (probe && !probe.switched())){
               reject(fail('SOCKET_TRANSPORT_OUTCOME_UNKNOWN'));return;
             }
             (async()=>{
-              if(selected.identity.sid)await closeSession(selected.identity.sid);
+              if(selected.identity.sid)await closeSession(selected.session);
               await completeOperation(operation,'UPSTREAM_ENDED');settled=true;resolve();
             })().catch(reject);
           };
@@ -400,12 +470,16 @@ export function createSocketReleaseProxy({loadSnapshot,slotEndpoints=[],endpoint
           client.pipe(upstream);upstream.pipe(client);
           // A polling upgrade may still be a probe. A 101 alone cannot
           // authorize us to end its separate Engine.IO session.
-          if(!selected.identity.sid && !incoming.headers['sec-websocket-extensions']){
+          if(!incoming.headers['sec-websocket-extensions']){
             operation.requestRestart=()=>{
+              if(probe && (!probe.switched() || sessions.get(selected.identity.sid)!==session
+                || session.state!=='ACTIVE' || session.progress.get('upgrade')!==operation
+                || session.progress.size!==1 || session.waitingProgress.size || session.edgeCloseTask))return false;
               if(failed || clientEnded || upstreamEnded || client.destroyed || upstream.destroyed
                 || !client.writable || !upstream.writable || client.writableLength || upstream.writableLength
                 || !clientProtocol.restartable() || !upstreamProtocol.restartable())return false;
               operation.requestRestart=null;
+              clientProtocol.restarting();upstreamProtocol.restarting();
               // Only initiate toward the browser. Its real masked reply goes
               // to the original owner. Consume the owner's reply locally so
               // no data or second Close follows our 1012 on the wire.
@@ -422,7 +496,7 @@ export function createSocketReleaseProxy({loadSnapshot,slotEndpoints=[],endpoint
     })();
     // Observe immediately; an async admission failure cannot escape the owned
     // transport cleanup and leave an unhandled rejection in the edge process.
-    void task.catch(async error=>{
+    operation.transportFinished=task.catch(async error=>{
       operation.failProgress?.(error);
       if(id && !forwarded)try{await completeOperation(operation,'NOT_FORWARDED');settled=true;}catch{unresolved.add(operation);admission?.unknown(operation.ticket);}
       if(forwarded && !settled){unresolved.add(operation);admission?.unknown(operation.ticket);}
@@ -455,7 +529,7 @@ export function createSocketReleaseProxy({loadSnapshot,slotEndpoints=[],endpoint
       if(requested.length){
         let timer;
         try{
-          await Promise.race([Promise.allSettled(requested.map(operation=>operation.finished)),
+          await Promise.race([Promise.allSettled(requested.map(operation=>operation.transportFinished)),
             new Promise(resolve=>{timer=setTimeout(resolve,10000);})]);
         }finally{clearTimeout(timer);}
       }
@@ -469,7 +543,7 @@ export function createSocketReleaseProxy({loadSnapshot,slotEndpoints=[],endpoint
         if(!bindings.has(session.buildId))continue;
         verifyOwner(bindings,session);
         if(session.upgraded||session.progress.has('upgrade')){skippedWebSocket++;continue;}
-        if(session.state!=='ACTIVE'){pending++;continue;}
+        if(session.state!=='ACTIVE' || session.waitingProgress.size || (session.progress.has('POST') && !session.edgeCloseTask)){pending++;continue;}
         const remaining=deadline-performance.now();
         if(remaining<=0){pending++;continue;}
         // Store the original promise before yielding: retries observe this same

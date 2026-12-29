@@ -17,37 +17,6 @@ import {listenForErpRetirementProof} from './erp-edge-retirement-channel.mjs';
 
 const digest = value => createHash('sha256').update(value).digest('hex');
 
-// A stopped transport is not proof of a business outcome. Keep each intent
-// visible to admission and retirement forever, with the original controller's
-// independently pinned physical closure receipt. Never synthesize a completion.
-async function assertRetainedSockets(routingDirectory,journalDirectory,pending) {
-  const name='transport-hold-deploy-20261228T164831Z-259d24e4a028c1e3-release.json';
-  const file=path.join(journalDirectory,name);
-  const stat=await fs.lstat(file).catch(error=>{if(error.code!=='ENOENT')throw error;});
-  if(!stat){
-    assert.ok(pending.every(batch=>batch.length===0),'ERP_EDGE_PENDING_WORK');
-    return;
-  }
-  assert.ok(stat.isFile() && stat.uid===0 && stat.nlink===1 && (stat.mode&0o777)===0o400
-    && stat.size===1107 && await fs.realpath(file)===file,'ERP_EDGE_INVALID_HOLD');
-  const raw=await fs.readFile(file);
-  assert.equal(digest(raw),'852a733038102e737b5890f18d3f2df9337de3a550454e3fd0796cca14e3f063');
-  const receipt=JSON.parse(raw);
-  assert.equal(digest(await fs.readFile(path.join(routingDirectory,'published-00000001.json'))),receipt.head);
-  assert.equal(receipt.transport.quiet,true);
-  assert.equal(receipt.retirementAllowed,false);
-  assert.equal(receipt.businessOutcome,'UNKNOWN');
-  const [ui,api,socket]=pending;
-  assert.ok(!ui.length && !api.length && socket.length===receipt.holds.length,'ERP_EDGE_PENDING_WORK');
-  for(const entry of receipt.holds){
-    const row=socket.find(item=>item.id===entry.id);
-    assert.ok(row && row.method==='GET' && row.generation===1 && row.slotId==='backend_single','ERP_EDGE_PENDING_WORK');
-    const intent=await fs.readFile(path.join(journalDirectory,'socket',entry.id+'.intent.json'));
-    assert.equal(digest(intent),entry.sha256);
-    assert.deepEqual(JSON.parse(intent),row);
-  }
-}
-
 /** Prepare a native reader from the durable publication and existing journals.
  * It can only listen on a private interface chosen by the system service. */
 export async function readDurableErpEdge({routingDirectory, journalDirectory, domain, ingressAddress, allowUnpublished=false}) {
@@ -64,8 +33,10 @@ export async function readDurableErpEdge({routingDirectory, journalDirectory, do
   })]));
   await Promise.all(Object.values(journals).map(journal => journal.initialize()));
   // Restarting cannot make unknown writes or surviving transport work disappear.
-  const pending = await Promise.all(Object.values(journals).map(journal => journal.pending()));
-  await assertRetainedSockets(routingDirectory,journalDirectory,pending);
+  await journals.socket.bindRetainedSockets(routingDirectory);
+  const pending = await Promise.all([journals.ui.pending(),journals.api.pending()]);
+  assert.ok(pending.every(batch=>batch.length===0),'ERP_EDGE_PENDING_WORK');
+  await journals.socket.socketAdmissionHolds();
 
   async function snapshot() {
     let head;
@@ -81,7 +52,7 @@ export async function readDurableErpEdge({routingDirectory, journalDirectory, do
       return {slotId:binding.slotId, host:erpApiService(binding), port:5000, image:binding.image, manifestSha256:binding.manifestSha256};
     });
     catalog.append({backend});
-    return {...apiRoutingSnapshot(head.registry),publicationSha256:head.publicationSha256};
+    return {...apiRoutingSnapshot(head.registry),publicationSha256:head.publicationSha256,rollbackBuildId:head.rollbackBuildId};
   }
   try {await snapshot();}
   catch(error) {if (!allowUnpublished || error.code !== 'BROWSER_ROUTING_NOT_PUBLISHED') throw error;}

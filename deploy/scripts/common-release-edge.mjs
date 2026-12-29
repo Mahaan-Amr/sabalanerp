@@ -52,9 +52,22 @@ export function createCommonReleaseEdge({loadSnapshot,uiEndpoints,backendEndpoin
   const expiry=async(buildIds,publicationSha256)=>{
     const snapshot=await loadPairedSnapshot();
     if(snapshot.publicationSha256!==publicationSha256)throw fail('COMMON_EDGE_PUBLICATION_CHANGED');
-    const registry=compileBrowserRoutingRegistry(snapshot.browser),now=Date.now();
+    const registry=compileBrowserRoutingRegistry(snapshot.browser);
+    const held=(await journals.socket.retainedSocketIntents?.()) ?? [];
+    const now=Date.now();
     const deadlines=buildIds.map(id=>{
       const build=registry.builds[id];
+      if(registry.erpOnly){
+        // Refuse before fencing or initiating a 1012, not just at publication.
+        const rollback=snapshot.rollbackBuildId;
+        if(!rollback || rollback===id || !registry.builds[rollback] || rollback===registry.current.erp)
+          throw fail('COMMON_EDGE_ROLLBACK_PROTECTED');
+        const owner=registry.apiBindings.find(binding=>binding.buildId===id);
+        if(!owner || held.some(row=>row.buildId===id || row.slotId===owner.slotId || row.image===owner.image))
+          throw fail('COMMON_EDGE_RETAINED_OWNER_HELD');
+        if(owner.slotId!=='backend_single' && registry.apiBindings.some(other=>other.buildId!==id && other.slotId===owner.slotId))
+          throw fail('COMMON_EDGE_BACKEND_STILL_REFERENCED');
+      }
       if(!build || build.retiredAt===null || build.supportUntil===null || now<build.supportUntil
         || Object.values(registry.current).includes(id))throw fail('COMMON_EDGE_BUILD_NOT_EXPIRED');
       return Object.freeze({buildId:id,retiredAt:build.retiredAt,supportUntil:build.supportUntil,
@@ -76,6 +89,7 @@ export function createCommonReleaseEdge({loadSnapshot,uiEndpoints,backendEndpoin
   const census=async state=>{
     await checkFence(state);
     const pending=await Promise.all(['ui','api','socket'].map(async key=>(await journals[key].pending()).filter(intent=>state.ids.has(intent.buildId)).length));
+    await checkFence(state);
     // Journal I/O may yield. Never issue the receipt after a backward clock
     // adjustment has put the promise back inside its support window.
     if(state.facts.deadlines.some(build=>Date.now()<build.supportUntil))throw fail('COMMON_EDGE_BUILD_NOT_EXPIRED');

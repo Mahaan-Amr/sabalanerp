@@ -37,16 +37,8 @@ def _compare_record(raw, expected_digest, fields):
     return record
 
 
-def diagnose_sms_return_receipts(identity, *, installation_bytes, latest_bytes,
-                                 installation_sha256, latest_sha256):
-    """Offline consistency only. No path, issuer, SQL, or seven-field proof.
-
-    The independent custodian must pin the installation bytes for the whole
-    SMS lifetime and authenticate the latest completed checkpoint digest anew
-    under the edge session. Neither digest may come from the records, routing
-    request or catalog under review. This comparison cannot establish those
-    origins, detect replay of an entire pair, or establish archive freshness.
-    """
+def _compare_receipts(identity, *, installation_bytes, latest_bytes,
+                      installation_sha256, latest_sha256):
     conflicts = []
     common = {'database', 'databaseOid', 'systemIdentifier'}
     records = {}
@@ -79,9 +71,74 @@ def diagnose_sms_return_receipts(identity, *, installation_bytes, latest_bytes,
         if (latest['latest_deployment_id'] == original['deployment_id']
                 and latest['latest_target_commit'] != original['target_commit']):
             conflicts.append('same-deployment-commit-mismatch')
-    # Never return the pin values or a success flag usable by read_sms_return_checkpoint.
+    return conflicts, records
+
+
+def diagnose_sms_return_receipts(identity, *, installation_bytes, latest_bytes,
+                                 installation_sha256, latest_sha256):
+    """Offline consistency only. Cannot establish origin, freshness or prevent replay."""
+    conflicts, _ = _compare_receipts(identity, installation_bytes=installation_bytes,
+                                     latest_bytes=latest_bytes, installation_sha256=installation_sha256,
+                                     latest_sha256=latest_sha256)
     return dict(status='blocked', conflicts=conflicts, independentVerificationRequired=True,
                 productionAdmission=False, rollbackAllowed=False, workerStartAllowed=False)
+
+
+def verified_sms_return_evidence(identity, operation, session):
+    """Consumer for read_sms_return_checkpoint, never an issuer or admission.
+
+    Only the protected observer may inject a custodian bound to the current
+    in-process owner. The resolver takes no request values and must return
+    the same live capability throughout the read. No fallback to caller
+    callbacks, local files, advisory names, or catalog-derived pins.
+    """
+    from erp_native_release import observer
+    from native_host_packages import _lock
+
+    resolve = getattr(observer(), 'current_sms_return_custodian', None)
+    _require(callable(resolve))
+    custodian = resolve()
+    _require(custodian is not None and callable(getattr(custodian, 'binding', None))
+             and callable(getattr(custodian, 'read_authenticated_receipts', None)))
+    _require(type(identity) is dict and identity.get('database') == 'sabalanerp'
+             and identity.get('auth') == 'scram' and identity.get('operator') == identity.get('peerRole')
+             and _matches('[a-zA-Z_][a-zA-Z_0-9]{0,62}', identity.get('operator'))
+             and _matches('[1-9][0-9]{0,19}', identity.get('systemIdentifier'))
+             and _matches('[1-9][0-9]{0,9}', identity.get('databaseOid'))
+             and _matches('edge-[0-9a-f]{32}', operation)
+             and type(session) is tuple and len(session) == 4
+             and type(session[0]) is int and session[0] > 0
+             and _matches(r'[0-9]+\.[0-9]{6}', session[1])
+             and session[2:] == ('postgres', identity['systemIdentifier']))
+    expected = identity.copy()
+    lock = _lock()
+
+    def check_binding():
+        # binding() must refuse a closed, replaced or stale advisory owner.
+        # The outer checkpoint owner also rechecks its actual NativeAdvisory.
+        binding = custodian.binding()
+        _require(type(binding) is tuple and len(binding) == 4
+                 and type(binding[0]) is str and type(binding[1]) is tuple
+                 and type(binding[2]) is tuple and type(binding[3]) is dict
+                 and binding == (operation, session, lock, expected)
+                 and type(binding[1][0]) is int and all(type(n) is int for n in binding[2])
+                 and resolve() is custodian and identity == expected and _lock() == lock)
+
+    check_binding()
+    # The custodian independently authenticates both lifetime installation
+    # bytes and the latest completed checkpoint on every read. It must not
+    # obtain expected digests from the records it is asked to authenticate.
+    pair = custodian.read_authenticated_receipts()
+    _require(type(pair) is dict and set(pair) == {
+        'installation_bytes', 'latest_bytes', 'installation_sha256', 'latest_sha256',
+    })
+    conflicts, records = _compare_receipts(expected, **pair)
+    _require(not conflicts)
+    check_binding()
+    return {key: records[record][key] for record, keys in (
+        ('installation', ('deployment_id', 'target_commit', 'receipt_sha256', 'activation_micros')),
+        ('latest', ('latest_deployment_id', 'latest_target_commit', 'checkpoint_sha256')),
+    ) for key in keys}
 
 
 def sms_return_catalog_sql(identity, *, deployment_id, target_commit, receipt_sha256,

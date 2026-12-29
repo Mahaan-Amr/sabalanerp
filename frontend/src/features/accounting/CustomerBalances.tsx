@@ -161,7 +161,7 @@ export function BalanceResults({ report, kind, asOf, ...props }: Props & {
       {report.issues.map(issue => <p key={issue}>{issue}</p>)}
     </ErpDisclosure>}
     {rows.length ? <>
-      <ErpMetricGrid density="compact" label={title} items={[
+      <ErpMetricGrid label={title} items={[
         { label: 'جمع مانده', value: accountMoney(total.toString()), tone: 'primary' },
         { label: 'تعداد اقلام', value: rows.length.toLocaleString('fa-IR') },
         ...(!props.customerId ? [{ label: 'تعداد مشتریان', value: new Set(rows.map(row => row.customerId)).size.toLocaleString('fa-IR') }] : []),

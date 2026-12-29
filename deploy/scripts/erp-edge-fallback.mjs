@@ -134,12 +134,50 @@ function syncEdgeDirectory(dir) {
   try{fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
 }
 
+// Match deployment-capacity.mjs: charge at least 4 KiB per object and
+// preserve the filesystem's 1 GiB margin. This is only the on-volume copy;
+// the encrypted package and rollback allocations remain in storage preflight.
+function edgeCheckpointCapacity(directory) {
+  const {bsize}=fs.statfsSync(directory,{bigint:true});
+  assert.ok(bsize>0n);
+  const reserveBytes=1024n**3n;
+  const round=(bytes,unit=bsize)=>((bytes+unit-1n)/unit)*unit;
+  // Exclusive operation directory and staging directory (renamed in place).
+  // Allow another destination block for the existing volume root's new entry.
+  let snapshotBytes=2n*round(4096n)+bsize, snapshotInodes=2n;
+  // Uncompressed GNU tar of state/ on the same volume. The closed inventory
+  // fits short names. Include the state/ header and both end-of-archive blocks.
+  const record=512n;
+  let archiveSize=3n*record;
+  return {
+    count(stat) {
+      const allocated=stat.blocks*512n;
+      const bytes=stat.size>allocated?stat.size:allocated;
+      snapshotBytes+=round(bytes>4096n?bytes:4096n);
+      snapshotInodes++;
+      archiveSize+=record+(stat.isFile()?round(stat.size,record):0n);
+    },
+    check(beforeCopy) {
+      const disk=fs.statfsSync(directory,{bigint:true});
+      // Default blocking factor is 20 records. Retain tar space even after
+      // state has been copied; packaging is owned by the checkpoint caller.
+      const tarBytes=round(round(archiveSize,20n*record));
+      const requiredBytes=reserveBytes+tarBytes+(beforeCopy?snapshotBytes:0n);
+      const requiredInodes=1n+(beforeCopy?snapshotInodes:0n);
+      if(disk.bsize!==bsize || disk.bavail<0n || disk.bavail>disk.blocks ||
+        disk.files<=0n || disk.ffree>disk.files || disk.ffree<=requiredInodes ||
+        disk.bavail*bsize<requiredBytes)throw Error('ERP_EDGE_CHECKPOINT_CAPACITY_UNPROVEN');
+    }
+  };
+}
+
 // Closed inventory. The retirement socket is process state; neither it nor
 // anything from the ACK outbox is opened as a file or included in the package.
-function edgeInventory(root,destination) {
+function edgeInventory(root,destination,capacity) {
   const hash=createHash('sha256'),identity=createHash('sha256'),journals=path.join(root,'journals');
   const pin=file=>{
     const st=fs.lstatSync(file,{bigint:true});
+    capacity?.count(st);
     identity.update([st.dev,st.ino,st.mtimeNs,st.ctimeNs].join(':')+'\n');
   };
   assertTerminalAcksIdle(journals);
@@ -195,10 +233,12 @@ async function checkpointEdge(repository,state,sessionFile,nginxId,retained=fals
     const recheck=()=>assert.deepEqual(checkpointOwner(repository,sessionFile,nginxId),owner);
     const parent=path.join(owner.directory,'erp-edge-'+owner.deploymentId);
     const stage=path.join(parent,'deployment-pending'),target=path.join(parent,'state');
-    const before=edgeInventory(state.root);
+    const capacity=edgeCheckpointCapacity(owner.directory);
+    const before=edgeInventory(state.root,undefined,capacity);
     await check(state.root);
     recheck();
     // Exclusive parent under the deployment lock. No reuse after interruption.
+    capacity.check(true);
     fs.mkdirSync(parent,{mode:0o700});
     syncEdgeDirectory(owner.directory);
     fs.mkdirSync(stage,{mode:0o700});
@@ -208,13 +248,18 @@ async function checkpointEdge(repository,state,sessionFile,nginxId,retained=fals
     await check(state.root);
     assert.deepEqual(edgeInventory(state.root),before);
     recheck();
+    capacity.check(false);
     assert.ok(!fs.lstatSync(target,{throwIfNoEntry:false}));
     fs.renameSync(stage,target);
     syncEdgeDirectory(parent);
     assert.equal(edgeInventory(target).bytes,before.bytes);
     assert.deepEqual(edgeInventory(state.root),before);
     recheck();
-  } catch {throw Error('ERP_EDGE_CHECKPOINT_UNPROVEN');}
+    capacity.check(false);
+  } catch(error) {
+    if(error.message==='ERP_EDGE_CHECKPOINT_CAPACITY_UNPROVEN')throw error;
+    throw Error('ERP_EDGE_CHECKPOINT_UNPROVEN');
+  }
 }
 
 // A refresh retains the original publication and all supported carriers. It must

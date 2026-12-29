@@ -1506,6 +1506,17 @@ async function withHost(request, work, mode) {
       ['deploymentId','releaseId','targetCommit','phase'].every(k => session[k] === request[k]));
     const active = path.join(reports, 'active-deployment.jsonl');
     const state = configurationState(reports);
+    // Neither deployment verification nor Compose may replace an enrolled
+    // member or its pointer, even with byte-identical content.
+    const enrolledFiles = () => [
+      path.join(reports, 'protected-configuration.current.json'),
+      path.join(registrySource, 'workstations.json'),
+    ].map(file => {
+      const stat = fs.lstatSync(file, {bigint: true});
+      required(stat.isFile() && stat.nlink === 1n);
+      return [stat.dev, stat.ino, stat.ctimeNs, stat.mtimeNs, stat.size];
+    });
+    const identities = installing ? null : enrolledFiles();
     const inspected = mode === inspectInstall ? state.inspectGenerationOne() : null;
     const current = inspected?.value ?? state.current();
     if (repairing) required(current === null);
@@ -1565,6 +1576,8 @@ async function withHost(request, work, mode) {
       trust.current();
       const observed = await store.findActive();
       required(observed.leaseExpiresAt.getTime() === leaseExpiresAt);
+      if (!installing) required(isDeepStrictEqual(state.current(), current) &&
+        isDeepStrictEqual(enrolledFiles(), identities));
       return true;
     };
     await guard();

@@ -20,7 +20,7 @@ test('manager posts an independent non-cash discount without debt and reverses t
       const discountAccount = await admin.createAccount({...base,code:'411002',level:'MOIN',normalSide:'DEBIT',parentId:kol.id,
         contraAccountId:counter.id,titlePersian:'تخفیفات تسویه فروش'});
       const id = await f.customer();
-      const read = () => readCustomerWorkspace(db,{id,asOf:new Date(),userId:actor.id});
+      const read = () => readCustomerWorkspace(db,{id,asOf:new Date(),openingBasisAt:common.occurredAt,userId:actor.id});
       const before = await read();
       const ordinary = {...common,counterAccountId:discountAccount.id,amountRials:137n};
       await assert.rejects(recordCustomerAccountOperation(db,id,{...ordinary,kind:'CREDIT',idempotencyKey:randomUUID()}),

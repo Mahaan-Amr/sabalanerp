@@ -130,13 +130,19 @@ carrier must expose the same directory and member inodes under a read-only
 mount before and after the callback.
 Recheck the original lease, file lock and journals through completion.
 
-No Compose request, overlay, evidence or log is written by this scope. Existing
-encrypted readback uses the private tmpfs. The independent issuer must have
-already authorized the exact transition under the live heartbeat. The host
-reads the existing independent envelope format with kind compose from the
-verified remote registry directory. Its name is the lowercase SHA-256 of
-the compact UTF-8 JSON binding followed by -compose.signed. That digest is
-also requestSha256 and proof.operationId. proof.compose must equal the binding.
+Each configuration_compose invocation in 51dfb73b has a new heartbeat.
+After pinning it, generate a fresh 256-bit operationId and upload only
+<operationId>-compose.json through the verified checkpoint store. Stage this
+non-secret request in private tmpfs and remove the staging file after upload
+or failure. Keep the overlay, environment and registry contents out of the
+request and logs. The request starts with format sabalan-biometric-review/v1,
+kind compose and operationId, followed by the binding fields below.
+After verified upload, wait up to eight seconds for <operationId>-compose.signed
+with a 30-second lease reserve. Recheck ownership, heartbeat, journal anchor
+and selected image while waiting. A missing decision after first acceptance,
+changed decision, rejection, expiry or timeout stops the operation.
+The signed requestSha256 covers the complete request including LF.
+proof.operationId must equal the fresh ID and proof.compose must equal the binding.
 The binding fields in serialization order are command, action, composeAction,
 direction, deploymentId, releaseId, targetCommit, phase, checkpointReference,
 generation, recoveryReference, heartbeat, leaseExpiresAt, journalAnchor, image,
@@ -328,7 +334,7 @@ and independently and compares the stored bytes. Retain all three with the cut.
 Each .signed file contains canonical base64 payload and signature fields.
 The Ed25519 signed message is the UTF-8 domain sabalan-biometric-independent/v1
 followed by LF and the decoded payload bytes. The UTF-8 JSON payload contains
-format sabalan-biometric-independent/v1, kind carrier or deployment, approved
+format sabalan-biometric-independent/v1, kind carrier, deployment or compose, approved
 true, requestSha256 over the exact request bytes including the final LF, and
 proof. The proof follows the carrier contract above with the exact ordered
 image list, operation ID and expiry no later than the lease. A deployment proof
@@ -390,7 +396,7 @@ in these repository contracts. No change to those roles is part of this work.
 ### Validation only on the independent host
 
 [validateIndependentBiometricRequest](../../../deploy/scripts/biometric-registry-issuer-validation.mjs)
-takes only operationId and kind (carrier or deployment). It runs under the
+takes only operationId and kind (carrier, deployment or compose). It runs under the
 existing backup storage owner's exclusive FD 9. It has no CLI, signing function,
 approval output, writable state or dependency on the requesting client.
 On success it returns nothing. A failure raises BIOMETRIC_INDEPENDENT_EVIDENCE_UNPROVEN.
@@ -418,17 +424,25 @@ Prefix each filename with the kind and a dot.
   pins. Its format is sabalan-biometric-review-policy/v1. It binds production,
   kind, operationId, validFrom and validUntil in milliseconds, requestSha256,
   sourceSha256, deploymentJournalSha256, registryJournalSha256 and restoreSha256.
-  Deployment also binds carrierRequestSha256. The administrator must authenticate
+  Deployment also binds carrierRequestSha256. Compose requires policy.compose
+  with exactly command, action, composeAction, direction, phase, heartbeat,
+  image and checkpointReference from the independently approved transition.
+  The administrator must authenticate
   the policy and each source through independent custody before staging. File
   permissions alone cannot prove provenance.
 - source.json is a separately measured live source observation in
   sabalan-biometric-source-observation/v1. It includes the cut, database identity,
   advisory session and birth, heartbeat, journal anchor, current generation,
-  recovery reference and complete measured fleet. The source must retain live
+  recovery reference and complete measured fleet. For Compose, source.compose
+  must independently establish controlImage, previousImage and selectedImage,
+  plus controlCommit for a release target. The measured fleet plus the selected
+  image determines the exact approved image set. The source must retain live
   lock supervision. A copied client request or a stale database snapshot cannot
   establish ownership.
 - deployment.jsonl and registry.jsonl are independently pinned, complete
-  journal prefixes for that observation. Carrier uses the pre-operation anchor.
+  journal prefixes for that observation. Carrier and Compose use the pre-operation
+  registry anchor. When a protected checkpoint receipt exists, Compose requires
+  restore measurements for the initial reference, checkpoint and current reference.
   Deployment includes the matching completed registry operation.
 - restore.json is the recovery custodian's authenticated measurement in
   sabalan-biometric-restore-readiness/v1, bound to operationId and requestSha256.

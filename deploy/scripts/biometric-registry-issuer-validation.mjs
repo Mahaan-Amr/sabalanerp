@@ -105,12 +105,13 @@ function checkBoundary(r, rows) {
     (r.generation === initial.generation) === (r.recoveryReference === initial.recoveryReference));
   const receipts = rows.filter(row => row.event === 'protected-configuration-verified');
   if (r.command === 'unchanged') {
-    check(r.kind === 'carrier' && receipts.length <= 1 &&
+    check(['carrier','compose'].includes(r.kind) && receipts.length <= 1 &&
       ['LEASE_ACQUIRED','MAINTENANCE_REQUESTED','TRAFFIC_BLOCKED','SERVICES_DRAINED',
         'LOCAL_CHECKPOINT_VERIFIED','REMOTE_CHECKPOINT_VERIFIED'].includes(r.phase) &&
       !rows.some(row => ['MUTATION_STARTED','ROLLBACK_STARTED','TRAFFIC_OPENED'].includes(row.phase)));
   } else {
-    check(r.command === 'record' ? rollback || r.phase === 'SERVICES_DRAINED' :
+    if (r.kind === 'compose') check(r.command === 'verify' && (rollback || r.phase === 'RELEASE_STARTED'));
+    else check(r.command === 'record' ? rollback || r.phase === 'SERVICES_DRAINED' :
       r.command === 'verify' && (rollback || ['REMOTE_CHECKPOINT_VERIFIED','GATES_PASSED'].includes(r.phase)));
     check(rows.filter(row => row.event === 'phase-transition').at(-1)?.phase === r.phase &&
       receipts.length === Number(rollback) + Number(r.command === 'verify'));
@@ -124,6 +125,10 @@ function checkBoundary(r, rows) {
       d.recoveryReference === pin.recoveryReference && digest(d.checkpointReference) &&
       d.checkpointReference === receipts[0].details.checkpointReference &&
       [d.encryptedBackup, d.independentReadback, d.restore, d.independentAdmission].every(digest));
+  }
+  if (r.kind === 'compose') {
+    check(r.checkpointReference === (receipts[0]?.details.checkpointReference ?? null) &&
+      r.checkpointReference !== initial.recoveryReference && r.checkpointReference !== r.recoveryReference);
   }
   if (r.kind === 'deployment') {
     const {deploymentId, releaseId, targetCommit, phase, generation, recoveryReference} = r;
@@ -172,7 +177,7 @@ function checkRegistry(r, rows) {
   }
   check(!pending && current === r.recoveryReference && generation === r.generation);
   const suffix = rows.slice(end + 1);
-  if (r.kind === 'carrier') return check(!suffix.length);
+  if (r.kind === 'carrier' || r.kind === 'compose') return check(!suffix.length);
   check(same(suffix.map(row => row.event), r.action === 'checkpoint' ?
     ['started','stored','completed'] : ['started','completed']));
   check(suffix.every(row => row.deploymentId === r.deploymentId && row.phase === 'BIOMETRIC_REGISTRY' &&
@@ -183,6 +188,24 @@ function checkRegistry(r, rows) {
     check(!stored.has(ref) && suffix[1].details.phase === 'current' &&
       suffix[1].details.reference === ref && suffix[2].details.reference === ref);
   } else check(suffix.at(-1).details.reference === current);
+}
+
+function checkCompose(r, observed) {
+  const forward = r.phase === 'RELEASE_STARTED';
+  const initial = r.phase === 'LEASE_ACQUIRED';
+  const rollback = r.phase === 'ROLLBACK_STARTED';
+  check(r.action === 'verify' && ['config','hash','create','rollback'].includes(r.composeAction) &&
+    (r.composeAction !== 'hash' || forward || initial) &&
+    (r.composeAction !== 'create' || forward) && (r.composeAction !== 'rollback' || !forward));
+  // Use the independently pinned selection and both immutable session images.
+  const {controlImage, previousImage, selectedImage} = observed;
+  check([controlImage, previousImage, selectedImage].every(image =>
+    typeof image === 'string' && /^sha256:[a-f0-9]{64}$/.test(image)));
+  const restoring = rollback || (!forward && (!initial || r.composeAction === 'rollback' ||
+    selectedImage === previousImage));
+  check(selectedImage === (restoring ? previousImage : controlImage) && r.image === selectedImage &&
+    r.direction === (rollback ? 'rollback' : restoring ? 'unchanged' : 'release') &&
+    (restoring || observed.controlCommit === r.targetCommit));
 }
 
 function checkSource(r, source) {
@@ -199,14 +222,19 @@ function checkSource(r, source) {
     item.source === '/var/lib/sabalanerp/biometric-registry' && item.target === '/run/sabalan-biometric-registry' &&
     item.type === 'bind' && item.readOnly === true && item.propagation === 'rprivate'));
   const ids = fleet.map(item => item.container);
+  const images = new Set(fleet.map(item => item.image));
+  if (r.kind === 'compose') {
+    checkCompose(r, source.compose);
+    images.add(r.image);
+  }
   check(new Set(ids).size === ids.length && same(ids.sort(), r.containers) &&
-    same([...new Set(fleet.map(item => item.image))].sort(), r.images));
+    same([...images].sort(), r.images));
 }
 
 // No path, expected checksum, approval flag or decision object is accepted
 // from the caller. The two selectors locate a request and its separate custody.
 function inspect(operationId, kind) {
-  check(digest(operationId) && ['carrier','deployment'].includes(kind));
+  check(digest(operationId) && ['carrier','deployment','compose'].includes(kind));
   const held = storageLock();
   const uid = Number(execFileSync('/usr/bin/id', ['-u', 'sabalan-backup'], {
     env: {PATH: '/usr/bin:/bin', LC_ALL: 'C'}, timeout: 2000, stdio: ['ignore','pipe','ignore'],
@@ -222,6 +250,7 @@ function inspect(operationId, kind) {
     'phase','generation','recoveryReference','leaseExpiresAt','heartbeat','journalAnchor','images','containers',
     'databaseOid','systemIdentifier'];
   if (kind === 'deployment') fields.push('deployment');
+  if (kind === 'compose') fields.push('composeAction','direction','checkpointReference','image');
   check(same(Object.keys(r).sort(), fields.sort()) && r.format === 'sabalan-biometric-review/v1' &&
     r.kind === kind && r.operationId === operationId && id(r.deploymentId) && id(r.releaseId) &&
     /^[a-f0-9]{40}$/.test(r.targetCommit) && Number.isSafeInteger(r.generation) &&
@@ -239,6 +268,10 @@ function inspect(operationId, kind) {
   fresh();
   check(policy.format === 'sabalan-biometric-review-policy/v1' && policy.target === 'production' &&
     policy.operationId === operationId && policy.kind === kind && policy.requestSha256 === sha(raw));
+  if (kind === 'compose') {
+    const {command, action, composeAction, direction, phase, heartbeat, image, checkpointReference} = r;
+    check(same(policy.compose, {command, action, composeAction, direction, phase, heartbeat, image, checkpointReference}));
+  }
   function pinned(key, suffix, limit) {
     const bytes = read(root + '/' + kind + '.' + suffix, 0, 0o400, limit);
     check(digest(policy[key]) && sha(bytes) === policy[key]);
@@ -250,9 +283,10 @@ function inspect(operationId, kind) {
   checkRegistry(r, registry);
   const restore = json(pinned('restoreSha256', 'restore.json', 16384));
   const refs = new Set([r.recoveryReference]);
-  if (kind === 'deployment') {
+  const checkpoint = kind === 'compose' ? r.checkpointReference : r.deployment?.checkpointReference;
+  if (checkpoint) {
     refs.add(initial.recoveryReference);
-    refs.add(r.deployment.checkpointReference);
+    refs.add(checkpoint);
   }
   check(restore.format === 'sabalan-biometric-restore-readiness/v1' && restore.operationId === operationId &&
     restore.requestSha256 === policy.requestSha256 && same(Object.keys(restore.members).sort(), [...refs].sort()));
@@ -264,7 +298,7 @@ function inspect(operationId, kind) {
     const {reference, ...details} = stored[0].details;
     check(reference === ref && !Object.hasOwn(details, 'deploymentId') &&
       member.bindingSha256 === sha(JSON.stringify({deploymentId: stored[0].deploymentId, ...details})));
-    if (ref === r.deployment?.checkpointReference) {
+    if (ref === checkpoint) {
       check(stored[0].deploymentId === r.deploymentId && details.releaseId === r.releaseId &&
         details.action === 'checkpoint' && details.phase === 'current' && details.previous === initial.recoveryReference);
     }
@@ -272,9 +306,9 @@ function inspect(operationId, kind) {
       digest(member.registryMemberSha256));
     checkEnvelope(bytes);
   }
+  if (checkpoint) check(restore.members[initial.recoveryReference].registryMemberSha256 ===
+    restore.members[checkpoint].registryMemberSha256);
   if (kind === 'deployment') {
-    check(restore.members[initial.recoveryReference].registryMemberSha256 ===
-      restore.members[r.deployment.checkpointReference].registryMemberSha256);
     const carrier = json(read(incoming + '/' + operationId + '-carrier.json', uid, 0o600, 65536));
     const {deployment, ...common} = r;
     check(same(carrier, {...common, kind: 'carrier'}) && digest(policy.carrierRequestSha256) &&

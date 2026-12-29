@@ -1,0 +1,113 @@
+"""Private native checkpoint arguments only. No lease, admission or process."""
+import json
+import re
+
+import native_postgres_transport as transport
+
+
+def _require(ok):
+    if not ok:
+        raise ValueError('ERP_SMS_CHECKPOINT_CONTROL_UNPROVEN')
+
+
+def _sms_checkpoint_control(*, session, identity, graph, image_inspect, retention_sha256):
+    """Consume the owner's verified original native render and BEFORE_CHECKPOINT pin.
+
+    The owner must keep the same production project, overlays, mounts, image,
+    role pin, receipt and drained lease guarded across Compose resolution and
+    use. Never log the returned environment or merge it with ambient variables.
+    """
+    try:
+        operation = session['deploymentId']
+        release = session['releaseId']
+        target = session['targetCommit']
+        image = session['controlImage']
+        binding = session['maintenanceImages']
+        plan = binding['content']
+        previous = session['rollbackReleaseSet']
+        _require(session['phase'] == 'SERVICES_DRAINED' and session['bootstrap'] is False
+                 and session['previousApplicationTopology'] == session['targetApplicationTopology'] == 'erp-only'
+                 and operation == 'deploy-' + release and re.fullmatch(r'[0-9]{8}T[0-9]{6}Z-[a-f0-9]{16}-release', release)
+                 and type(session['owner']) is str and session['owner']
+                 and binding['format'] == 'sabalan-maintenance-image-binding/v2'
+                 and all(re.fullmatch('[a-f0-9]{64}', value)
+                         for value in (binding['planSha256'], session['leaseToken'], retention_sha256))
+                 and re.fullmatch('[a-f0-9]{40}', target) and plan['applicationCommit'] == target
+                 and plan['target'] == dict(composeFile='docker-compose.prod.yml', qaPlanSha256=None)
+                 and plan['inquirySourceCommit'] is None and not previous.get('inquiry')
+                 and image == plan['images']['backend']['image'] == image_inspect['Id']
+                 and image != previous['backend'] and re.fullmatch('sha256:[a-f0-9]{64}', image))
+        config = image_inspect['Config']
+        _require(config['WorkingDir'] == '/app' and not config.get('Volumes')
+                 and config['Labels']['io.sabalan.performance.source-commit'] == target
+                 and not any(line.startswith(('DEPLOYMENT_', 'SABALAN_', 'DATABASE_URL=', 'BACKEND_',
+                                              'RECOVERY_COORDINATION_DIR=', 'NODE_OPTIONS=', 'PGOPTIONS=',
+                                              'SYSTEM_RECOVERY_OPERATION_ID=', 'ERP_API_')) for line in config['Env']))
+
+        services = graph['services']
+        transport.verify_fleet_graph(services)
+        service = services['deployment']
+        environment = service['environment']
+        gid = identity['socketGid']
+        _require(graph['name'] == 'sabalanerp' and 'postgres' not in services
+                 and type(gid) is int and gid > 0 and service['group_add'] == [str(gid)]
+                 and identity['database'] == 'sabalanerp' and identity['auth'] == 'scram'
+                 and identity['peerRole'] == identity['operator'] != transport.RUNTIME
+                 and identity['socketDirectory'] == '/run/sabalan-postgres'
+                 and environment['SABALAN_DATABASE_TRANSPORT'] == transport.TRANSPORT
+                 and environment['BACKEND_RUNTIME_ROLE'] == 'control'
+                 and environment['DEPLOYMENT_CHECKPOINT_RUNTIME_USER'] == transport.RUNTIME
+                 and environment['RECOVERY_COORDINATION_DIR'] == '/app/recovery-coordination'
+                 and environment['DEPLOYMENT_LOCAL_ROLLBACK_KEY_FILE'] == '/run/deployment-secrets/local-rollback-key'
+                 and environment['DEPLOYMENT_REMOTE_RECOVERY_PUBLIC_KEY_FILE'] == '/run/deployment-secrets/remote-recovery-public.pem'
+                 and environment['DEPLOYMENT_REMOTE_MOUNT'] == '/app/deployment-remote'
+                 and environment['DEPLOYMENT_REPORT_DIR'] == '/app/deployment-reports'
+                 and not any(k.startswith(('DEPLOYMENT_SMS_', 'ERP_API_'))
+                             or k in ('NODE_OPTIONS', 'PGOPTIONS', 'SYSTEM_RECOVERY_OPERATION_ID')
+                             for k in environment))
+        uri, _, _ = transport.owner.database_transport(environment['DATABASE_URL'], transport.TRANSPORT)
+        _require(uri.username == identity['operator'])
+        for path, readonly in (('/run/sabalan-postgres', True), ('/run/deployment-secrets', True),
+                               ('/app/deployment-remote', False), ('/app/deployment-reports', False)):
+            mount, = [v for v in service['volumes'] if v['target'] == path]
+            _require(mount['type'] == 'bind' and mount.get('read_only', False) is readonly)
+            if path == '/app/deployment-remote':
+                _require(mount['source'] == '/mnt/sabalanerp-independent-recovery')
+            if path == '/app/deployment-reports':
+                _require(mount['source'] == '/opt/sabalanerp/reports/deploy')
+            if path == '/run/sabalan-postgres':
+                _require(mount['source'] == path and not mount.get('bind', {}).get('create_host_path'))
+
+        env = dict(BACKEND_RUNTIME_ROLE='control', APP_COMMIT=target, SABALAN_DIRECT_TARGET=target,
+                   DEPLOYMENT_MODE='release', DEPLOYMENT_ID=operation, DEPLOYMENT_RELEASE_ID=release,
+                   DEPLOYMENT_TARGET_COMMIT=target, DEPLOYMENT_PHASE='SERVICES_DRAINED',
+                   DEPLOYMENT_OWNER=session['owner'], DEPLOYMENT_LEASE_TOKEN=session['leaseToken'],
+                   DEPLOYMENT_LEASE_MS='1200000', DEPLOYMENT_CONTROL_IMAGE=image, DEPLOYMENT_BACKEND_IMAGE=image,
+                   DEPLOYMENT_INITIAL_SCHEMA_BOOTSTRAP='false', DEPLOYMENT_CLAMAV_REPAIR='false',
+                   DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY='erp-only', DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY='erp-only',
+                   INQUIRY_RECOVERY_MODE='erp-only', INQUIRY_ALREADY_DRAINED='true',
+                   DEPLOYMENT_MAINTENANCE_IMAGE_BINDING_HEX=json.dumps(
+                       binding, ensure_ascii=False, separators=(',', ':'), allow_nan=False).encode().hex(),
+                   DEPLOYMENT_REMOTE_RETENTION_RECEIPT=f'/app/deployment-reports/remote-retention-{operation}-BEFORE_CHECKPOINT.json',
+                   DEPLOYMENT_REMOTE_RETENTION_RECEIPT_SHA256=retention_sha256)
+        for role in ('backend', 'frontend', 'nginx', 'postgres', 'clamav'):
+            if role == 'clamav' and not previous.get(role):
+                continue
+            _require(re.fullmatch('sha256:[a-f0-9]{64}', previous[role]))
+            env['DEPLOYMENT_PREVIOUS_' + role.upper() + '_IMAGE'] = previous[role]
+        _require(not any(c in session['owner'] for c in '\0\r\n'))
+        argv = ['/usr/bin/docker', '--host=unix:///var/run/docker.sock', 'compose', '-p', 'sabalanerp',
+                '--env-file', '/opt/sabalanerp/deploy/.env.prod', '-f', '/opt/sabalanerp/docker-compose.prod.yml',
+                '-f', '/etc/sabalan-runtime/docker-compose.native-postgres.yml',
+                '-f', '/etc/sabalan-runtime/docker-compose.host-ingress.yml', '--profile', 'deployment',
+                'run', '-T', '--rm', '--name', 'sabalan-checkpoint-' + operation, '--no-deps', '--pull=never', '--entrypoint', 'sh',
+                '--label', 'io.sabalan.deployment.id=' + operation]
+        for key in env:
+            argv.extend(['-e', key])
+        argv.extend(['deployment', 'scripts/with-backend-control-ownership.sh', 'node',
+                     'dist/scripts/deployment-checkpoint.js'])
+        return argv, dict(PATH='/usr/bin:/bin', LC_ALL='C', SABALAN_POSTGRES_SOCKET_GID=str(gid),
+                          BACKEND_DB_CONNECTION_LIMIT='2', DATABASE_APPLICATION_NAME='sabalanerp-deployment',
+                          DEPLOYMENT_APPLICATION_TOPOLOGY='erp-only', **env)
+    except Exception:
+        raise ValueError('ERP_SMS_CHECKPOINT_CONTROL_UNPROVEN') from None

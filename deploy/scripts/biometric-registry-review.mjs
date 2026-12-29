@@ -39,9 +39,130 @@ function readDecision(file, trust) {
     required(n === stat.size && n < buf.length);
     envelope = JSON.parse(buf.subarray(0, n).toString('utf8'));
   } finally { fs.closeSync(fd); }
+  return verifyDecisionEnvelope(envelope, trust);
+}
+
+function verifyDecisionEnvelope(envelope, trust) {
   const payload = decode(envelope.payload, 45000);
-  required(verify(null, Buffer.concat([domain, payload]), trust.key, decode(envelope.signature, 64)));
+  const signature = decode(envelope.signature, 64);
+  required(signature.length === 64 && verify(null, Buffer.concat([domain, payload]), trust.key, signature));
   return JSON.parse(payload.toString('utf8'));
+}
+
+// Use one locally authorized public key for the entire archived chain.
+// Neither the archive nor the caller can select a verification key.
+export function admissionHistoryVerifier() {
+  const trust = admissionTrust();
+  return Object.freeze({
+    current: trust.current,
+    verify(envelope) {
+      trust.current();
+      const decision = verifyDecisionEnvelope(envelope, trust);
+      trust.current();
+      return decision;
+    },
+  });
+}
+
+// This controller receives no operation selector. Only a unique, already
+// published request for the exact heartbeat can identify the decision.
+// No store, scratch file, new operation ID, upload or wait path here.
+export function interruptedDrainObservation({remote, trust, challenge, guard, step = false}) {
+  required((challenge.command === 'installation-drain-recover' ||
+    (!step && challenge.command === 'installation-drain-recovery-check')) &&
+    challenge.phase === 'TRAFFIC_BLOCKED' && challenge.installation === null && digest(challenge.heartbeat));
+  const kind = step ? 'reader-recovery-step' : 'installation-gate';
+  const pattern = step ? /^([a-f0-9]{64})-reader-recovery-step\.json$/ : /^([a-f0-9]{64})-installation-gate\.json$/;
+  const mount = fs.lstatSync(remote, {bigint: true});
+  const identity = stat => [stat.dev, stat.ino, stat.uid, stat.mode, stat.nlink, stat.size, stat.ctimeNs, stat.mtimeNs];
+  const bytes = file => {
+    const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+    try {
+      const st = fs.fstatSync(fd, {bigint: true});
+      required(st.isFile() && st.dev === mount.dev && st.uid === mount.uid && st.nlink === 1n &&
+        !(st.mode & 0o077n) && st.size > 0n && st.size <= 65536n && fs.realpathSync(file) === file);
+      const data = Buffer.alloc(65537);
+      const size = fs.readSync(fd, data);
+      const pin = identity(st);
+      required(BigInt(size) === st.size && isDeepStrictEqual(identity(fs.fstatSync(fd, {bigint: true})), pin) &&
+        isDeepStrictEqual(identity(fs.lstatSync(file, {bigint: true})), pin));
+      return {raw: data.subarray(0, size), pin};
+    } finally { fs.closeSync(fd); }
+  };
+  let retained;
+  return Object.freeze({async read(selector) {
+    required(selector === kind);
+    await guard();
+    let match;
+    for (const name of fs.readdirSync(remote)) {
+      const operationId = pattern.exec(name)?.[1];
+      if (!operationId) continue;
+      const expected = Buffer.from(JSON.stringify({format: 'sabalan-biometric-review/v1', kind, operationId,
+        ...challenge}) + '\n');
+      const file = path.join(remote, name);
+      if (fs.lstatSync(file).size !== expected.length) continue;
+      const request = bytes(file);
+      if (!request.raw.equals(expected)) continue;
+      required(!match);
+      match = {operationId, request};
+    }
+    required(match);
+    const {operationId, request} = match;
+    const prefix = path.join(remote, operationId + '-' + kind);
+    const decision = bytes(prefix + '.signed');
+    const signed = verifyDecisionEnvelope(JSON.parse(decision.raw.toString('utf8')), trust);
+    const proof = signed.proof;
+    required(signed.format === 'sabalan-biometric-independent/v1' && signed.kind === kind && signed.approved === true &&
+      signed.requestSha256 === sha(request.raw) && proof?.operationId === operationId &&
+      proof.format === 'sabalan-biometric-' + kind + '/v1' && proof.target === 'production' &&
+      isDeepStrictEqual(proof.binding, challenge) && digest(proof.independentAdmission) && digest(proof.recoveryHandoff) &&
+      Number.isSafeInteger(proof.validFrom) && Number.isSafeInteger(proof.expiresAt) &&
+      proof.validFrom <= Date.now() && proof.expiresAt <= challenge.reviewExpiresAt);
+    // Only the host can select a rebind after validating the new Worker.
+    // A gate, an unchanged Worker or any other step must omit even a null grant.
+    if (Object.hasOwn(challenge, 'rebindWorkerSha256')) {
+      required(step && challenge.stage === 'before' && digest(challenge.rebindWorkerSha256) &&
+        proof.workerSha256 === challenge.rebindWorkerSha256 && digest(proof.rebindGrantSha256) &&
+        isDeepStrictEqual(proof.carrier, challenge.exited));
+    } else required(!Object.hasOwn(proof, 'rebindGrantSha256'));
+    await guard();
+    const current = {operationId, request, decision};
+    retained ??= current;
+    required(isDeepStrictEqual(current, retained) && isDeepStrictEqual(bytes(prefix + '.json'), request) &&
+      isDeepStrictEqual(bytes(prefix + '.signed'), decision) && proof.expiresAt > Date.now() + 30000);
+    return proof;
+  }});
+}
+
+// The archived execution decision authenticates the intent, never a retry.
+// The closing decision is separately signed under the next live heartbeat.
+export function drainHistory(remote, trust, binding, closing, intent) {
+  const operationId = closing.drainOperationId;
+  required(digest(operationId) && operationId !== closing.operationId &&
+    binding.command === 'installation-drain' && closing.heartbeat !== binding.heartbeat);
+  const prefix = path.join(remote, operationId + '-installation-gate');
+  const raw = Buffer.from(JSON.stringify({format: 'sabalan-biometric-review/v1', kind: 'installation-gate',
+    operationId, ...binding}) + '\n');
+  const file = prefix + '.json';
+  const stat = fs.lstatSync(file);
+  required(stat.isFile() && stat.nlink === 1 && stat.size === raw.length &&
+    fs.realpathSync(file) === file && fs.readFileSync(file).equals(raw));
+  const signed = readDecision(prefix + '.signed', trust);
+  const p = signed.proof;
+  required(signed.format === 'sabalan-biometric-independent/v1' && signed.kind === 'installation-gate' &&
+    signed.approved === true && signed.requestSha256 === sha(raw) &&
+    sha(JSON.stringify(signed)) === closing.drainDecisionSha256 &&
+    p.operationId === operationId && p.target === 'production' && p.format === closing.format &&
+    isDeepStrictEqual(p.binding, binding) && p.heartbeat === intent.heartbeat && p.unknownCount === 0 &&
+    p.independentReadback === intent.admission && p.independentReadback !== closing.independentReadback &&
+    p.recoveryReadySha256 === intent.recoveryReadySha256 && p.executorSha256 === intent.executorSha256 &&
+    ['inventorySha256','rollbackInventory','recoveryHandoff','executorSha256','recoveryReadySha256',
+      'drainIntentSha256','independentAdmission','rollbackReleaseSetSha256'].every(key => digest(p[key]) && p[key] === closing[key]) &&
+    isDeepStrictEqual(p.manifest, closing.manifest) &&
+    [p.validFrom,p.observedAt,p.readBackAt,p.expiresAt].every(Number.isSafeInteger) &&
+    p.validFrom <= p.observedAt && p.observedAt < p.readBackAt && p.readBackAt < p.expiresAt &&
+    p.expiresAt <= binding.reviewExpiresAt && p.readBackAt < closing.observedAt);
+  return p;
 }
 
 // Historical signatures establish provenance only. A fresh interruption
@@ -58,7 +179,7 @@ function historyFor(remote, trust, challenge, rows, preparation, cut, member, ki
   const {operationId} = preparation;
   required(digest(operationId));
   const history = {};
-  let original;
+  let original, recoveryReadySha256;
   for (const kind of kinds) {
     const prefix = path.join(remote, operationId + '-' + kind);
     const file = prefix + '.json';
@@ -76,10 +197,13 @@ function historyFor(remote, trust, challenge, rows, preparation, cut, member, ki
     required(raw.equals(Buffer.from(JSON.stringify(expected) + '\n')));
     const signed = readDecision(prefix + '.signed', trust);
     const p = signed.proof;
+    recoveryReadySha256 ??= p.recoveryReadySha256;
     required(signed.format === 'sabalan-biometric-independent/v1' && signed.kind === kind &&
       signed.approved === true && signed.requestSha256 === sha(raw) && p?.operationId === operationId &&
       p.format === 'sabalan-biometric-carriers/v1' && p.target === 'production' &&
       p.releaseId === challenge.releaseId && p.recoveryReference === null && p.installation === cut.hash &&
+      p.closureSha256 === challenge.closureSha256 && digest(p.recoveryReadySha256) &&
+      p.recoveryReadySha256 === recoveryReadySha256 &&
       p.initialMemberSha256 === member && isDeepStrictEqual(p.images, challenge.images) &&
       Number.isSafeInteger(p.expiresAt) && p.expiresAt > Date.parse(beat.at) && p.expiresAt <= original.leaseExpiresAt &&
       [p.encryptedBackup, p.independentReadback, p.restore, p.independentAdmission].every(digest) &&
@@ -122,7 +246,8 @@ export function pointerEvidence({local, remote, trust, challenge, rows, record, 
   const decision = readDecision(path.join(remote, name + '.signed'), trust);
   required(decision.approved === true && decision.kind === kind && decision.requestSha256 === sha(raw) &&
     decision.format === 'sabalan-biometric-independent/v1' && decision.proof.operationId === writer &&
-    decision.proof.installation === challenge.installation);
+    decision.proof.installation === challenge.installation && request.closureSha256 === challenge.closureSha256 &&
+    decision.proof.closureSha256 === challenge.closureSha256 && digest(decision.proof.recoveryReadySha256));
   if (recovered) {
     const p = request.pointerRecovery;
     const beat = rows.find(row => row.hash === request.heartbeat);
@@ -158,6 +283,7 @@ export function pointerEvidence({local, remote, trust, challenge, rows, record, 
 // Only bounded, signed answers from the independent mount are accepted.
 // The request contains no environment, key material, workstation data or lease token.
 export function independentRegistryReview({trust, store, local, remote, guard, challenge}) {
+  required(challenge.command !== 'installation-drain-recovery-check');
   const operationId = randomBytes(32).toString('hex');
   const gate = kind => ['installation-gate','installation-staged','installation-completion'].includes(kind);
   const transient = kind => gate(kind) || kind === 'compose' || kind === 'early-interruption';
@@ -221,6 +347,9 @@ export function independentRegistryReview({trust, store, local, remote, guard, c
       signed.requestSha256 === requests.get(kind) && signed.approved === true &&
       proof?.operationId === operationId && proof.target === 'production' && Number.isSafeInteger(proof.expiresAt) &&
       proof.expiresAt > Date.now() && proof.expiresAt <= expires);
+    if (challenge.closureSha256 !== undefined) required(digest(challenge.closureSha256) &&
+      proof.closureSha256 === challenge.closureSha256 && digest(proof.recoveryReadySha256) &&
+      [...decisions.values()].every(item => item.recoveryReadySha256 === proof.recoveryReadySha256));
     if (gate(kind)) {
       required(proof.format === 'sabalan-biometric-installation-gate/v1' &&
         isDeepStrictEqual(proof.binding, challenge) && digest(proof.recoveryHandoff) &&

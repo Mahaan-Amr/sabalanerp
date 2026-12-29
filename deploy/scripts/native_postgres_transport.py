@@ -21,6 +21,33 @@ def require(ok):
         raise RuntimeError('NATIVE_POSTGRES_TRANSPORT_UNPROVEN')
 
 
+_SMS_CONTROL_FILES = frozenset({
+    'sabalan-native-sms.json', 'sabalan-native-sms-drain.json',
+    'sabalan-buyer-sms-hold.json', 'sabalan-sms-installation.json',
+})
+
+
+def _check_serving_mount(source, target):
+    # Also reject a renamed control file and a parent mount exposing /run.
+    # Compare paths only, without opening any credential or receipt.
+    require(isinstance(target, str) and posixpath.isabs(target))
+    path = PurePosixPath(posixpath.normpath('/' + target.lstrip('/')))
+    require(str(path) not in ('/', '/run', '/var/run')
+            and _SMS_CONTROL_FILES.isdisjoint(path.parts))
+    if source:
+        require(isinstance(source, str) and _SMS_CONTROL_FILES.isdisjoint(PurePosixPath(source).parts))
+
+
+def verify_serving_sms_isolation(item):
+    # Inspect every occurrence before conversion to a dict, even empty pins.
+    values = item['Config']['Env']
+    require(isinstance(values, list) and all(isinstance(value, str)
+            and not value.startswith('DEPLOYMENT_SMS_') for value in values))
+    require(isinstance(item['Mounts'], list))
+    for mount in item['Mounts']:
+        _check_serving_mount(mount.get('Source'), mount['Destination'])
+
+
 FLEET = {
     'backend': {
         **{'/app/storage/' + folder: ('backend_storage_' + folder.replace('-', '_'), True)
@@ -88,6 +115,8 @@ def verify_live_volumes(services, docker, *, rotating_edge=False):
             (rotating_edge and not FLEET['frontend'] and services.keys() == {'backend', 'nginx'}))
     paths = verify_backing(fleet_names(), docker)
     for role, item in services.items():
+        if role == 'backend':
+            verify_serving_sms_isolation(item)
         targets = FLEET[role]
         seen = set()
         pid = item['State']['Pid']
@@ -128,9 +157,24 @@ def inspect_transport(graph, identity):
     credentials = set()
     for name, service in services.items():
         require(not service.get('volumes_from'))
+        if name == 'backend':
+            env = service['environment']
+            require(isinstance(env, dict) and not any(key.startswith('DEPLOYMENT_SMS_') for key in env))
+            # Compose can inject files independently of the volumes list.
+            for kind, prefix in (('configs', '/'), ('secrets', '/run/secrets/')):
+                for entry in service.get(kind, []):
+                    ref = {'source': entry} if isinstance(entry, str) else entry
+                    key = ref['source']
+                    definition = graph[kind][key]
+                    target = posixpath.join(prefix, ref.get('target', key))
+                    _check_serving_mount(key, target)
+                    _check_serving_mount(definition.get('file'), target)
+                    require(not definition.get('environment', '').startswith('DEPLOYMENT_SMS_'))
         mounts = []
         for volume in service.get('volumes', []):
             source = volume.get('source')
+            if name == 'backend':
+                _check_serving_mount(source, volume['target'])
             if socket in (volume.get('target'), source):
                 mounts.append(volume)
             require(volume['type'] in ('bind', 'volume'))
@@ -139,6 +183,8 @@ def inspect_transport(graph, identity):
             if volume['type'] == 'bind':
                 require(posixpath.isabs(source))
                 resolved = PurePosixPath(posixpath.realpath(source))
+                if name == 'backend':
+                    require(_SMS_CONTROL_FILES.isdisjoint(resolved.parts))
                 if source == socket:
                     require(resolved == PurePosixPath(socket))
                 else:
@@ -218,6 +264,7 @@ def verify_original_roles(identity, graph, operation, *, running=None):
         require(url.count(socket) == 1)
         urls.append(url.replace(socket, '@postgres:5432/sabalanerp?'))
         if service == 'backend' and running is not None:
+            verify_serving_sms_isolation(running)
             values = running['Config']['Env']
             for key, expected in [('DATABASE_URL', url), ('SABALAN_DATABASE_TRANSPORT', TRANSPORT)]:
                 require([v for v in values if v.startswith(key + '=')] == [key + '=' + expected])

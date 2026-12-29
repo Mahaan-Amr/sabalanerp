@@ -4,12 +4,166 @@ No query runner, admission, or fallback from the 558 checkpoint. Only the
 protected owner can authenticate the original transaction and activation
 readback, verify the live lease and retain the same qualified worker.
 """
+import hashlib
+import json
 import re
 
 
 def _require(condition):
     if not condition:
         raise ValueError('ERP_SMS_RETURN_CATALOG_UNPROVEN')
+
+
+def _matches(pattern, value):
+    return type(value) is str and re.fullmatch(pattern, value) is not None
+
+
+def sms_installation_bytes(identity, catalog_readback):
+    """Encode check_sms_catalog's result for the independent custodian.
+
+    The protected caller supplies the same verified identity used for that
+    readback under the installation lease. Serialization proves no provenance.
+    """
+    _require(type(identity) is dict and identity.get('database') == 'sabalanerp'
+             and identity.get('auth') == 'scram' and identity.get('operator') == identity.get('peerRole')
+             and _matches('[a-zA-Z_][a-zA-Z_0-9]{0,62}', identity.get('operator'))
+             and _matches('[1-9][0-9]{0,9}', identity.get('databaseOid'))
+             and _matches('[1-9][0-9]{0,19}', identity.get('systemIdentifier')))
+    _require(type(catalog_readback) is dict and set(catalog_readback) == {
+        'deploymentId', 'targetCommit', 'receiptSha256', 'activationMicros', 'productionAdmission',
+    } and catalog_readback['productionAdmission'] is False
+        and _matches('deploy-[a-zA-Z0-9_-]{1,43}', catalog_readback['deploymentId'])
+        and _matches('[a-f0-9]{40}', catalog_readback['targetCommit'])
+        and _matches('[a-f0-9]{64}', catalog_readback['receiptSha256'])
+        and _matches('[1-9][0-9]{0,15}000', catalog_readback['activationMicros']))
+    record = dict(database=identity['database'], databaseOid=identity['databaseOid'],
+                  systemIdentifier=identity['systemIdentifier'],
+                  deployment_id=catalog_readback['deploymentId'], target_commit=catalog_readback['targetCommit'],
+                  receipt_sha256=catalog_readback['receiptSha256'], activation_micros=catalog_readback['activationMicros'])
+    return (json.dumps(record, sort_keys=True, separators=(',', ':')) + '\n').encode('utf-8')
+
+
+def _unique_fields(pairs):
+    result = {}
+    for key, value in pairs:
+        _require(key not in result)
+        result[key] = value
+    return result
+
+
+def _compare_record(raw, expected_digest, fields):
+    # Compare exact bytes, including any final newline, before decoding.
+    _require(type(raw) is bytes and 0 < len(raw) <= 16384
+             and _matches('[a-f0-9]{64}', expected_digest)
+             and hashlib.sha256(raw).hexdigest() == expected_digest)
+    record = json.loads(raw.decode('utf-8'), object_pairs_hook=_unique_fields)
+    _require(type(record) is dict and set(record) == fields
+             and all(type(value) is str for value in record.values()))
+    return record
+
+
+def _compare_receipts(identity, *, installation_bytes, latest_bytes,
+                      installation_sha256, latest_sha256):
+    conflicts = []
+    common = {'database', 'databaseOid', 'systemIdentifier'}
+    records = {}
+    for name, raw, expected, fields in (
+        ('installation', installation_bytes, installation_sha256,
+         {'deployment_id', 'target_commit', 'receipt_sha256', 'activation_micros'}),
+        ('latest', latest_bytes, latest_sha256,
+         {'latest_deployment_id', 'latest_target_commit', 'checkpoint_sha256', 'installation_sha256'}),
+    ):
+        try:
+            row = _compare_record(raw, expected, common | fields)
+            _require(type(identity) is dict and row['database'] == 'sabalanerp'
+                     and _matches('[1-9][0-9]*', row['databaseOid'])
+                     and _matches('[1-9][0-9]*', row['systemIdentifier'])
+                     and all(row[key] == identity.get(key) for key in common))
+            prefix = '' if name == 'installation' else 'latest_'
+            _require(_matches('deploy-[a-zA-Z0-9_-]{1,43}', row[prefix + 'deployment_id'])
+                     and _matches('[a-f0-9]{40}', row[prefix + 'target_commit']))
+            if name == 'installation':
+                _require(_matches('[a-f0-9]{64}', row['receipt_sha256'])
+                         and _matches('[1-9][0-9]{0,15}000', row['activation_micros']))
+            else:
+                _require(_matches('[a-f0-9]{64}', row['checkpoint_sha256'])
+                         and row['installation_sha256'] == installation_sha256)
+            records[name] = row
+        except (ValueError, RecursionError):
+            conflicts.append(name + '-receipt-unproven')
+    if len(records) == 2:
+        original, latest = records['installation'], records['latest']
+        if (latest['latest_deployment_id'] == original['deployment_id']
+                and latest['latest_target_commit'] != original['target_commit']):
+            conflicts.append('same-deployment-commit-mismatch')
+    return conflicts, records
+
+
+def diagnose_sms_return_receipts(identity, *, installation_bytes, latest_bytes,
+                                 installation_sha256, latest_sha256):
+    """Offline consistency only. Cannot establish origin, freshness or prevent replay."""
+    conflicts, _ = _compare_receipts(identity, installation_bytes=installation_bytes,
+                                     latest_bytes=latest_bytes, installation_sha256=installation_sha256,
+                                     latest_sha256=latest_sha256)
+    return dict(status='blocked', conflicts=conflicts, independentVerificationRequired=True,
+                productionAdmission=False, rollbackAllowed=False, workerStartAllowed=False)
+
+
+def verified_sms_return_evidence(identity, operation, session):
+    """Consumer for read_sms_return_checkpoint, never an issuer or admission.
+
+    Only the protected observer may inject a custodian bound to the current
+    in-process owner. The resolver takes no request values and must return
+    the same live capability throughout the read. No fallback to caller
+    callbacks, local files, advisory names, or catalog-derived pins.
+    """
+    from erp_native_release import observer
+    from native_host_packages import _lock
+
+    resolve = getattr(observer(), 'current_sms_return_custodian', None)
+    _require(callable(resolve))
+    custodian = resolve()
+    _require(custodian is not None and callable(getattr(custodian, 'binding', None))
+             and callable(getattr(custodian, 'read_authenticated_receipts', None)))
+    _require(type(identity) is dict and identity.get('database') == 'sabalanerp'
+             and identity.get('auth') == 'scram' and identity.get('operator') == identity.get('peerRole')
+             and _matches('[a-zA-Z_][a-zA-Z_0-9]{0,62}', identity.get('operator'))
+             and _matches('[1-9][0-9]{0,19}', identity.get('systemIdentifier'))
+             and _matches('[1-9][0-9]{0,9}', identity.get('databaseOid'))
+             and _matches('edge-[0-9a-f]{32}', operation)
+             and type(session) is tuple and len(session) == 4
+             and type(session[0]) is int and session[0] > 0
+             and _matches(r'[0-9]+\.[0-9]{6}', session[1])
+             and session[2:] == ('postgres', identity['systemIdentifier']))
+    expected = identity.copy()
+    lock = _lock()
+
+    def check_binding():
+        # binding() must refuse a closed, replaced or stale advisory owner.
+        # The outer checkpoint owner also rechecks its actual NativeAdvisory.
+        binding = custodian.binding()
+        _require(type(binding) is tuple and len(binding) == 4
+                 and type(binding[0]) is str and type(binding[1]) is tuple
+                 and type(binding[2]) is tuple and type(binding[3]) is dict
+                 and binding == (operation, session, lock, expected)
+                 and type(binding[1][0]) is int and all(type(n) is int for n in binding[2])
+                 and resolve() is custodian and identity == expected and _lock() == lock)
+
+    check_binding()
+    # The custodian independently authenticates both lifetime installation
+    # bytes and the latest completed checkpoint on every read. It must not
+    # obtain expected digests from the records it is asked to authenticate.
+    pair = custodian.read_authenticated_receipts()
+    _require(type(pair) is dict and set(pair) == {
+        'installation_bytes', 'latest_bytes', 'installation_sha256', 'latest_sha256',
+    })
+    conflicts, records = _compare_receipts(expected, **pair)
+    _require(not conflicts)
+    check_binding()
+    return {key: records[record][key] for record, keys in (
+        ('installation', ('deployment_id', 'target_commit', 'receipt_sha256', 'activation_micros')),
+        ('latest', ('latest_deployment_id', 'latest_target_commit', 'checkpoint_sha256')),
+    ) for key in keys}
 
 
 def sms_return_catalog_sql(identity, *, deployment_id, target_commit, receipt_sha256,

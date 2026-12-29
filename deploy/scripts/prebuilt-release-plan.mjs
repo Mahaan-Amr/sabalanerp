@@ -20,6 +20,17 @@ export const registryModules = Object.freeze(scripts([
 export const registryServices = Object.freeze([
  'biometricRegistryRecovery','biometricWorkstationRegistry','deploymentHostJournal','deploymentCheckpointStorage',
 ]);
+// The routing owner invokes Python directly. The observer loads its peer
+// by filename, and the closure check streams the runtime owner over stdin.
+// Keep these inputs in the same source/output parity check as the JS files.
+export const nativeObserverFiles = Object.freeze(scripts([
+ 'erp_native_checkpoint.py','erp_sms_return.py','erp_native_release.py','same-release-host.py',
+ 'backend-runtime-owner.py','legacy-backend-signal.py','native_host_packages.py',
+ 'native_postgres.py','native_postgres_transport.py','native_advisory.py','native_lease.py',
+ 'docker_engine_controller.py','native_source.py','native_handoff.py','host_postgres.py',
+ 'erp_edge_refresh.py','erp_ingress_gate.py','native_provision.py','native_engine_masks.py',
+ 'native_engine_packages.py','native_host_install.py',
+]));
 const registryFiles = [...registryModules,'deploy/scripts/native_postgres.py',
  ...registryServices.map(name => 'backend/dist/services/' + name + '.js')];
 const readiness = 'deploy/scripts/erp-api-readiness.mjs';
@@ -33,7 +44,6 @@ const configurationFiles = [
   'erp-edge-epochs','erp-edge-fallback','erp-edge-native-business','erp-edge-native-qualification',
   'erp-edge-qa-runtime','erp-edge-qa-socket','erp-edge-refresh','erp-edge-retirement-channel',
   'erp-edge-transition','erp-frontend-slots','erp-layer-reserve','erp-preview-carriers',
-  'erp-sms-worker-compatibility',
   'legacy-scanner-retention','maintenance-image-selection','prebuilt-release-plan','preserved-clamav',
   'production-image-execution-binding','protected-erp-target','qa-remote-mount-guard','qualified-erp-artifacts',
   'qualified-erp-retention','release-endpoint-catalog','release-forwarding','serving-application-topology',
@@ -42,11 +52,15 @@ const configurationFiles = [
 ];
 
 const readinessFiles=[readiness,...scripts(['erp-fleet-review.mjs','erp-schema-compatibility.mjs','erp-data-qualification.mjs'])];
-const configurationModules=new Set([...configurationFiles,...registryModules,...readinessFiles]);
+// Older routing owners do not import the SMS policy. Keep it in the
+// reviewed import graph without requiring it of every operations receipt.
+const smsPolicy='deploy/scripts/erp-sms-worker-compatibility.mjs';
+const configurationModules=new Set([...configurationFiles,...registryModules,...readinessFiles,smsPolicy]);
 
 // Limit the dependency walker to reviewed identities, even if a future
 // relative import happens to resolve to another file in the checkout.
 export function configurationImports(file,bytes,includeRegistry){
+ if(nativeObserverFiles.includes(file))return new Set();
  if(!configurationModules.has(file))return undefined;
  const text=bytes.toString('utf8'),result=new Set();
  assert.doesNotMatch(text,/\b(?:import|require)\s*\((?!\s*['"][^'"]+['"]\s*\))/,
@@ -62,6 +76,10 @@ export function configurationImports(file,bytes,includeRegistry){
    result.add(name);
   }
  }
+ // This child process is outside the JS import graph. A routing owner
+ // that calls it must pin the whole observer even if the receipt omits it.
+ if(file===routingOwner && text.includes('hold-sms-return'))
+  for(const name of nativeObserverFiles)result.add(name);
  return result;
 }
 
@@ -84,6 +102,11 @@ export function validateConfigurationHostFiles(files, {registryRequired=false, r
   for(const name of names)assert.ok(Object.hasOwn(files,name),'Missing pinned host file: '+name);
  };
  requireFiles(configurationFiles);
+ if(Object.hasOwn(files,'deploy/scripts/erp_sms_return.py'))requireFiles([smsPolicy]);
+ // Both the legacy drain and registry-only packs predate the native observer.
+ if(nativeObserverFiles.some(name=>name!=='deploy/scripts/legacy-backend-signal.py' &&
+    name!=='deploy/scripts/native_postgres.py' && Object.hasOwn(files,name)))
+  requireFiles(nativeObserverFiles);
  if(registryRequired || registryFiles.some(name=>name!=='deploy/scripts/native_postgres.py' && Object.hasOwn(files,name)))
   requireFiles(registryFiles);
  if(readinessRequired || Object.hasOwn(files,readiness))

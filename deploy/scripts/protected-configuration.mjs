@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { readPinnedContent } from './prebuilt-release-plan.mjs';
 import { assertProtectedLock } from './erp-protected-routing-owner.mjs';
@@ -281,15 +281,7 @@ function checkEarlyObservation(result, cut) {
   } else assert.ok(!root);
 }
 
-async function installationUnderHold() {
-  const early = command === 'inspect-early-installation';
-  const repairing = command === 'reconcile-installation-pointer';
-  const approvalSha256 = process.argv[9];
-  assert.ok(process.argv.length === (repairing ? 10 : 9) && repository === '/opt/sabalanerp' &&
-    sessionPath === path.join(reports, 'active-deployment-session.json') &&
-    (phase === 'MUTATION_STARTED' || (early && phase === 'REMOTE_CHECKPOINT_VERIFIED')) &&
-    valid(deploymentId) && valid(releaseId) && /^[a-f0-9]{40}$/.test(targetCommit));
-  const { before, cut, expires, completion, rollbackReleaseSetSha256 } = installationCut(false, !early && !repairing);
+function maintenanceGuard(before, expires) {
   // Check both public origins without changing ingress. Recheck the same
   // heartbeat after network waits, including the final executable pin check.
   const envFile = path.join(repository, 'deploy/.env.prod');
@@ -311,6 +303,19 @@ async function installationUnderHold() {
     assert.deepEqual(observeSession(), before);
     assert.ok(expires > Date.now() + 30000);
   }
+  return verifyMaintenance;
+}
+
+async function installationUnderHold() {
+  const early = command === 'inspect-early-installation';
+  const repairing = command === 'reconcile-installation-pointer';
+  const approvalSha256 = process.argv[9];
+  assert.ok(process.argv.length === (repairing ? 10 : 9) && repository === '/opt/sabalanerp' &&
+    sessionPath === path.join(reports, 'active-deployment-session.json') &&
+    (phase === 'MUTATION_STARTED' || (early && phase === 'REMOTE_CHECKPOINT_VERIFIED')) &&
+    valid(deploymentId) && valid(releaseId) && /^[a-f0-9]{40}$/.test(targetCommit));
+  const { before, cut, expires, completion, rollbackReleaseSetSha256 } = installationCut(false, !early && !repairing);
+  const verifyMaintenance = maintenanceGuard(before, expires);
   verifyMaintenance();
   const controller = await import('./biometric-registry-controller.mjs');
   const identity = { repository, sessionPath, deploymentId, releaseId, targetCommit, phase, command };
@@ -390,7 +395,7 @@ export function releaseInstallationResult() {
 // this descriptor against the signed gate's recoveryHandoff and verify the
 // actual executables and independent custody before returning it. No CLI,
 // environment, session or locally generated manifest supplies that authority.
-async function recoveryHandoff(owner, request, rollbackReleaseSetSha256) {
+async function recoveryHandoff(owner, request, rollbackReleaseSetSha256, predecessor) {
   assert.equal(await owner.assertRecoveryReady(), true);
   assert.equal(typeof owner.readVerifiedRecoveryHandoff, 'function');
   const proof = await owner.readVerifiedRecoveryHandoff();
@@ -409,12 +414,64 @@ async function recoveryHandoff(owner, request, rollbackReleaseSetSha256) {
   assert.deepEqual(manifest, expected);
   assert.equal(hash(expected), recoveryHandoff);
   assert.equal(await owner.assertOwnership(), true);
-  return Object.freeze({ recoveryHandoff, expiresAt });
+  // The host derives these independently. Never send either digest as an
+  // extra request field, or substitute the manifest hash for live recovery.
+  const closureSha256 = predecessor?.closureSha256;
+  if (predecessor) {
+    assert.ok(digest(proof.recoveryReadySha256));
+    assert.equal(proof.closureSha256, closureSha256);
+  }
+  return Object.freeze({ recoveryHandoff, expiresAt, closureSha256,
+    recoveryReadySha256: proof.recoveryReadySha256 });
 }
 
 const inventoryEvent = 'biometric-reader-inventory';
 
-function beforeReaderDrain() {
+const drainEvent = 'biometric-readers-drained';
+const coordination = '/var/lib/docker/volumes/sabalanerp_recovery_coordination/_data';
+const bytesDigest = value => createHash('sha256').update(value).digest('hex');
+
+// backend-runtime-owner.py encode(): sorted object fields at every level,
+// compact ASCII JSON and exactly one LF. Native claims use integer numbers.
+// Compare the full wire bytes before projecting a terminal record to ACTIVE.
+function nativeClaimBytes(claim) {
+  const json = JSON.stringify(claim, (_, value) => {
+    if (typeof value === 'number') assert.ok(Number.isSafeInteger(value));
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+    return Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]]));
+  });
+  return Buffer.from(json.replace(/[\u007f-\uffff]/g,
+    unit => '\\u' + unit.charCodeAt(0).toString(16).padStart(4, '0')) + '\n');
+}
+
+function readerClaim(buildId, priorWorker, closed, retiredApi) {
+  const directory = buildId ? path.join(coordination, 'erp-api', bytesDigest(buildId)) : coordination;
+  const file = path.join(directory, 'deployment-runtime-native.json');
+  const bytes = readPinnedContent(file, undefined, { maximum: 16384 });
+  const claim = JSON.parse(bytes);
+  assert.ok(nativeClaimBytes(claim).equals(bytes));
+  assert.ok((stat(file).mode & 0o7777) === 0o600 && claim.format === 'sabalan-runtime-native/v1' &&
+    claim.role === (buildId ? 'erp-api' : 'standalone') &&
+    claim.phase === (closed ? 'QUIESCENT' : 'ACTIVE') && claim.initialDatabase.name === 'sabalanerp' &&
+    /^[a-f0-9]{48}$/.test(claim.instanceId) && claim.namespace === 'sabalan-rt-' + claim.instanceId);
+  if (buildId) assert.ok(claim.buildId === buildId && claim.workerSha256 === priorWorker);
+  let active = bytesDigest(bytes);
+  if (closed) {
+    assert.ok(claim.nativeReaped === true && claim.databaseQuiet === true && claim.nativeStatus === 0 &&
+      typeof claim.stoppedBySignal === 'boolean' && digest(claim.activeClaimSha256));
+    const predecessor = { ...claim, phase: 'ACTIVE' };
+    for (const key of ['nativeReaped', 'databaseQuiet', 'nativeStatus', 'stoppedBySignal', 'activeClaimSha256'])
+      delete predecessor[key];
+    if (retiredApi) retiredApi(claim);
+    active = bytesDigest(nativeClaimBytes(predecessor));
+    assert.equal(active, claim.activeClaimSha256);
+  }
+  if (!buildId) assert.equal(active, priorWorker);
+  // prepareInstallationReaders hashes the parsed QUIESCENT object without LF.
+  return { active, terminal: closed ? hash(claim) : null };
+}
+
+function beforeReaderDrain(capturing) {
   const before = observeSession();
   const { rows } = before;
   const first = rows[0].details;
@@ -423,16 +480,38 @@ function beforeReaderDrain() {
   assert.equal(transitions.at(-1).phase, 'TRAFFIC_BLOCKED');
   assert.equal(transitions.filter(row => row.phase === 'TRAFFIC_BLOCKED').length, 1);
   assert.ok(rows.every(row => ['PREFLIGHT', 'LEASE_ACQUIRED', 'MAINTENANCE_REQUESTED', 'TRAFFIC_BLOCKED'].includes(row.phase) &&
-    row.event !== inventoryEvent && row.event !== receipt && !row.event.startsWith('biometric-installation-')));
+    row.event !== drainEvent && row.event !== receipt && !row.event.startsWith('biometric-installation-')));
+  assert.equal(rows.filter(row => row.event === inventoryEvent).length, capturing ? 0 : 1);
   assert.equal(rows.at(-1).event, 'lease-heartbeat');
   const expires = Date.parse(rows.at(-1).details.leaseExpiresAt);
   assert.ok(expires > Date.now() + 30000);
   return { before, expires, rollbackReleaseSetSha256: rollbackBinding(first) };
 }
 
+function readerMountsSha256(mounts) {
+  return hash(mounts.map(m => {
+    assert.ok(typeof m.Type === 'string' && typeof m.Destination === 'string' && typeof m.RW === 'boolean');
+    return hash([m.Type, m.Name ?? null, m.Source ?? null, m.Destination, m.RW, m.Mode ?? null, m.Propagation ?? null]);
+  }).sort());
+}
+
+const inspectInterruptedDrain = Symbol('inspect-interrupted-drain');
+
 // Keep Docker inspect output in memory only. Persist no environment, command,
 // mount paths, credentials or runtime claim bytes, even on a failed census.
-async function readerInventory(request, rollbackReleaseSetSha256, guard) {
+async function readerInventory(request, rollbackReleaseSetSha256, guard, recorded = null, closed = false, originalWorker = null) {
+  const recovering = originalWorker !== null;
+  if (recovering) assert.ok(digest(originalWorker) && closed instanceof Set);
+  // Preserve the original inventory hash without replacing the live request
+  // heartbeat used by the guard and independent drain decision.
+  if (recorded) assert.ok(digest(recorded.heartbeat) && recorded.heartbeat !== request.heartbeat);
+  const inventoryHeartbeat = recorded ? recorded.heartbeat : request.heartbeat;
+  // During an ordered drain, only the exact prefix already stopped may
+  // have terminal claims. All remaining identities must still be live.
+  const stopped = closed === true ? new Set(recorded.carriers.map(row => row.id)) :
+    closed === false || closed === inspectInterruptedDrain ? new Set() : closed;
+  const isStopped = row => stopped.has(row.Id);
+  const { verifyRetiredApi } = await import('./erp-frontend-slots.mjs');
   const { BrowserRoutingStore } = await import('./browser-routing-store.mjs');
   const { compileBrowserApiBindings, erpApiService } = await import('./browser-release-routing.mjs');
   const { erpWorkerSha256, verifyErpApiCarrier } = await import('./erp-api-carrier.mjs');
@@ -467,15 +546,66 @@ async function readerInventory(request, rollbackReleaseSetSha256, guard) {
       continue;
     }
     assert.ok(!rows.has(service) && row.Name === '/sabalanerp-' + service + '-1' &&
-      row.State.Status === 'running' && row.State.Running && !row.State.Restarting && !row.State.Paused &&
-      row.State.Health?.Status === 'healthy' && !row.HostConfig.Privileged && row.State.Pid > 1);
+      !row.State.Restarting && !row.State.Paused && !row.State.OOMKilled && !row.HostConfig.Privileged);
+    if (closed === inspectInterruptedDrain) {
+      assert.ok(row.State.Restarting === false && row.State.Paused === false && row.State.OOMKilled === false &&
+        row.State.Dead === false && row.State.Error === '');
+      if (row.State.Status === 'exited') stopped.add(row.Id);
+    }
+    if (recovering) {
+      assert.ok(row.State.Dead === false && row.State.Error === '' && row.State.Restarting === false &&
+        row.State.Paused === false && row.State.OOMKilled === false && row.HostConfig.RestartPolicy.Name === 'unless-stopped');
+      if (isStopped(row)) {
+        const { assertServingContext } = await import('./erp-api-carrier.mjs');
+        assertServingContext(row);
+        const env = row.Config.Env;
+        const values = key => env.filter(line => line.startsWith(key + '=')).map(line => line.slice(key.length + 1));
+        assert.deepEqual(values('SABALAN_DATABASE_TRANSPORT'), ['native-postgres-v1']);
+        assert.deepEqual(row.Config.Cmd, ['sh', 'scripts/with-backend-control-ownership.sh', 'sh', 'scripts/start-backend.sh']);
+        if (row.Config.Entrypoint !== null) assert.deepEqual(row.Config.Entrypoint, ['docker-entrypoint.sh']);
+        const worker = service === 'backend';
+        const volume = row.Mounts.filter(m => m.Destination === '/app/recovery-coordination');
+        assert.ok(volume.length === 1 && volume[0].Type === 'volume' && volume[0].Source === coordination &&
+          volume[0].Name === 'sabalanerp_recovery_coordination' && volume[0].RW === worker);
+        const bind = (destination, source, writable) => {
+          const matches = row.Mounts.filter(m => m.Destination === destination);
+          assert.ok(matches.length === 1 && matches[0].Type === 'bind' && matches[0].Source === source &&
+            matches[0].RW === writable && matches[0].Propagation === 'rprivate' && fs.realpathSync(source) === source);
+        };
+        bind('/run/sabalan-postgres', '/run/sabalan-postgres', false);
+        if (worker) {
+          assert.ok(!values('BACKEND_RUNTIME_ROLE').length ||
+            (values('BACKEND_RUNTIME_ROLE').length === 1 && values('BACKEND_RUNTIME_ROLE')[0] === 'standalone'));
+          bind('/run/sabalan-runtime', path.join(repository, 'deploy/runtime-peer'), false);
+        } else {
+          const reader = recorded.readers.find(item => item.service === service);
+          const slot = bytesDigest(reader.buildId);
+          assert.deepEqual(values('BACKEND_RUNTIME_ROLE'), ['erp-api']);
+          assert.deepEqual(values('ERP_API_BUILD_ID'), [reader.buildId]);
+          assert.deepEqual(values('ERP_API_IMAGE'), [reader.image]);
+          // Starting an existing container does not rewrite its environment.
+          assert.deepEqual(values('ERP_API_WORKER_SHA256'), [originalWorker]);
+          if (recorded.priorWorker !== originalWorker) assert.equal(row.Config.Hostname, row.Id.slice(0, 12));
+          bind('/run/sabalan-api-grants', '/var/lib/sabalan-blue-green/api-grants/' + slot, false);
+          bind('/app/recovery-coordination/erp-api/' + slot, path.join(coordination, 'erp-api', slot), true);
+        }
+      }
+    }
+    if (recovering || command === 'installation-drain' || closed === inspectInterruptedDrain) {
+      assert.ok(['', 'SIGTERM', 'TERM', '15'].includes(row.Config.StopSignal ?? '') &&
+        row.HostConfig.AutoRemove === false && ['no', 'unless-stopped'].includes(row.HostConfig.RestartPolicy.Name));
+    }
+    if (isStopped(row)) assert.ok(row.State.Status === 'exited' && row.State.Running === false &&
+      row.State.Pid === 0 && row.State.ExitCode === 0 && !row.State.Error && Number.isFinite(Date.parse(row.State.FinishedAt)));
+    else assert.ok(row.State.Status === 'running' && row.State.Running && row.State.Health?.Status === 'healthy' && row.State.Pid > 1);
     rows.set(service, row);
   }
   const backend = rows.get('backend');
   const session = JSON.parse(readPinnedContent(sessionPath, undefined, { maximum: 1024 ** 2 }));
   assert.equal(session.maintenanceImages.planSha256, request.maintenanceSha256);
   assert.equal(backend.Image, session.rollbackReleaseSet.backend);
-  const priorWorker = erpWorkerSha256(backend);
+  const priorWorker = isStopped(backend) ? recorded.priorWorker : erpWorkerSha256(backend);
+  const claims = new Map([['backend', readerClaim(null, priorWorker, isStopped(backend))]]);
   assert.ok(digest(priorWorker) && /^sha256:[a-f0-9]{64}$/.test(session.controlImage));
   const expected = new Set(['backend']);
   const readers = Object.values(owners).map(binding => {
@@ -486,29 +616,54 @@ async function readerInventory(request, rollbackReleaseSetSha256, guard) {
       assert.ok(!expected.has(service));
       const addresses = row.Config.Env.filter(line => line.startsWith('ERP_API_EDGE_IPV4='));
       assert.equal(addresses.length, 1);
-      verifyErpApiCarrier({ row, binding, workerSha256: priorWorker, edgeAddress: addresses[0].split('=')[1] });
+      if (!isStopped(row)) verifyErpApiCarrier({ row, binding, workerSha256: priorWorker, edgeAddress: addresses[0].split('=')[1] });
+      // A stopped API's terminal claim still belongs to the drained Worker.
+      const claimWorker = recovering && isStopped(row) ? originalWorker : priorWorker;
+      claims.set(service, readerClaim(binding.buildId, claimWorker, isStopped(row),
+        claim => verifyRetiredApi(binding, recorded.carriers.find(c => c.service === service).id, row, claim)));
       expected.add(service);
     }
     return { service, buildId: binding.buildId, image: binding.image };
   });
   assert.deepEqual([...rows.keys()].sort(), [...expected].sort());
+  const slots = path.join(coordination, 'erp-api');
+  const expectedSlots = readers.filter(reader => reader.service !== 'backend').map(reader => bytesDigest(reader.buildId)).sort();
+  if (stat(slots)) {
+    assert.equal(fs.realpathSync(slots), slots);
+    assert.deepEqual(fs.readdirSync(slots).sort(), expectedSlots);
+  } else assert.equal(expectedSlots.length, 0);
   const carriers = [...expected].sort().map(service => {
     const row = rows.get(service);
-    const mounts = row.Mounts.map(m => {
-      assert.ok(typeof m.Type === 'string' && typeof m.Destination === 'string' && typeof m.RW === 'boolean');
-      return hash([m.Type, m.Name ?? null, m.Source ?? null, m.Destination, m.RW, m.Mode ?? null, m.Propagation ?? null]);
-    }).sort();
-    return { service, id: row.Id, image: row.Image, status: row.State.Status, health: row.State.Health.Status,
-      instanceSha256: hash([row.State.Pid, row.State.StartedAt, row.RestartCount]), mountsSha256: hash(mounts) };
+    return { service, id: row.Id, image: row.Image, status: row.State.Status, health: row.State.Health?.Status ?? null,
+      activeClaimSha256: claims.get(service).active,
+      instanceSha256: hash([row.State.Pid, row.State.StartedAt, row.RestartCount]),
+      lifetimeSha256: hash([row.State.StartedAt, row.RestartCount]), mountsSha256: readerMountsSha256(row.Mounts) };
   });
   assert.deepEqual(census(), ids);
   assert.deepEqual(await routing.readPublication(), head);
   assert.deepEqual(await routing.readErpFrontendHistory(), history);
   await guard();
-  return { format: 'sabalan-biometric-reader-inventory/v1', deploymentId, releaseId, targetCommit,
-    maintenanceSha256: request.maintenanceSha256, heartbeat: request.heartbeat, rollbackReleaseSetSha256,
+  const observed = { format: 'sabalan-biometric-reader-inventory/v1', deploymentId, releaseId, targetCommit,
+    maintenanceSha256: request.maintenanceSha256, heartbeat: inventoryHeartbeat, rollbackReleaseSetSha256,
     publicationSha256: head.publicationSha256, rollbackBuildId: head.rollbackBuildId, priorWorker,
     previousBackend: backend.Image, candidateBackend: session.controlImage, readers, carriers };
+  if (!closed) return observed;
+  assert.equal(carriers.filter(row => stopped.has(row.id)).length, stopped.size);
+  const identity = snapshot => ({ ...snapshot, carriers: snapshot.carriers.map(row => {
+    if (!stopped.has(row.id)) return row;
+    const { status, health, instanceSha256, ...rest } = row;
+    return rest;
+  }) });
+  assert.deepEqual(identity(observed), identity(recorded));
+  if (recovering || closed === inspectInterruptedDrain) {
+    // Keep service-to-claim association even when only some APIs have exited.
+    return carriers.filter(row => stopped.has(row.id)).map(row => ({
+      id: row.id, terminal: claims.get(row.service).terminal, finished: Date.parse(rows.get(row.service).State.FinishedAt),
+    }));
+  }
+  // Match prepareInstallationReaders' standalone-first order.
+  return [claims.get('backend').terminal, ...readers.filter(row => row.service !== 'backend')
+    .map(row => claims.get(row.service).terminal)];
 }
 
 function recordedReaderInventory(before, request, rollbackReleaseSetSha256) {
@@ -516,16 +671,594 @@ function recordedReaderInventory(before, request, rollbackReleaseSetSha256) {
   assert.equal(entries.length, 1);
   const entry = entries[0];
   const transitions = before.rows.filter(row => row.event === 'phase-transition');
-  const blocked = transitions.find(row => row.phase === 'TRAFFIC_BLOCKED');
-  const drained = transitions.find(row => row.phase === 'SERVICES_DRAINED');
+  const blocks = transitions.filter(row => row.phase === 'TRAFFIC_BLOCKED');
+  const drains = transitions.filter(row => row.phase === 'SERVICES_DRAINED');
+  assert.equal(blocks.length, 1);
+  assert.equal(drains.length, Number(phase !== 'TRAFFIC_BLOCKED'));
+  const [blocked] = blocks, [drained] = drains;
   assertInstallationAppend(before.rows, entry, blocked);
-  assert.ok(entry.sequence < drained.sequence);
+  if (phase === 'TRAFFIC_BLOCKED') assert.ok(!drained);
+  else assert.ok(entry.sequence < drained.sequence);
   const { inventory, inventorySha256, rollbackInventory, independentReadback } = entry.details;
   assert.ok(inventory.format === 'sabalan-biometric-reader-inventory/v1' && inventory.deploymentId === deploymentId &&
     inventory.releaseId === releaseId && inventory.targetCommit === targetCommit && inventory.heartbeat === entry.previousHash &&
     inventory.maintenanceSha256 === request.maintenanceSha256 && inventory.rollbackReleaseSetSha256 === rollbackReleaseSetSha256 &&
     hash(inventory) === inventorySha256 && digest(rollbackInventory) && digest(independentReadback));
-  return entry.details;
+  const closures = before.rows.filter(row => row.event === drainEvent);
+  assert.equal(closures.length, drains.length);
+  if (drained) {
+    const [closure] = closures;
+    assertInstallationAppend(before.rows, closure, entry);
+    // readerClosure() and the independent issuer hash precisely this ordered
+    // details object. No envelope, LF, intent fields or later heartbeat.
+    assert.deepEqual(Object.keys(closure.details), ['heartbeat', 'inventorySha256', 'rollbackInventory',
+      'terminalClaims', 'descendantClosureSha256', 'sqlQuietSha256', 'independentReadback']);
+    assert.ok(closure.sequence > entry.sequence && closure.sequence < drained.sequence &&
+      closure.details.heartbeat === closure.previousHash && closure.details.heartbeat !== inventory.heartbeat &&
+      closure.details.inventorySha256 === inventorySha256 && closure.details.rollbackInventory === rollbackInventory &&
+      closure.details.independentReadback !== independentReadback && inventory.carriers.length > 0 &&
+      Array.isArray(closure.details.terminalClaims) && closure.details.terminalClaims.length === inventory.carriers.length &&
+      new Set(closure.details.terminalClaims).size === inventory.carriers.length && closure.details.terminalClaims.every(digest) &&
+      digest(closure.details.descendantClosureSha256) && digest(closure.details.sqlQuietSha256) &&
+      digest(closure.details.independentReadback));
+  }
+  const closure = closures[0]?.details;
+  return { ...entry.details, closure, closureSha256: closure && hash(closure) };
+}
+
+const drainIntentPath = () => path.join(reports, 'biometric-reader-drain-' + deploymentId + '.json');
+
+// The intent predates closure. Its recovery pin is from the independently
+// verified readiness decision, never a forecast of the eventual closure.
+function drainIntentBytes(predecessor, handoff, heartbeat, executorSha256, admission) {
+  const { inventory, inventorySha256, rollbackInventory } = predecessor;
+  const { recoveryHandoff, recoveryReadySha256 } = handoff;
+  assert.ok([heartbeat, inventorySha256, rollbackInventory, recoveryHandoff, recoveryReadySha256,
+    executorSha256, admission].every(digest) && admission !== predecessor.independentReadback);
+  const order = inventory.carriers.filter(row => row.service !== 'backend').map(row => row.id);
+  order.push(inventory.carriers.find(row => row.service === 'backend').id);
+  assert.ok(order.every(digest) && new Set(order).size === inventory.carriers.length);
+  return Buffer.from(JSON.stringify({ format: 'sabalan-biometric-reader-drain/v1', deploymentId, releaseId,
+    targetCommit, heartbeat, inventorySha256, rollbackInventory, recoveryHandoff, recoveryReadySha256,
+    executorSha256, admission, order }) + '\n');
+}
+
+function admittedDrainIntent(predecessor, handoff, request, proof) {
+  const bytes = drainIntentBytes(predecessor, handoff, request.heartbeat, proof.executorSha256, proof.independentReadback);
+  assert.ok(digest(proof.drainIntentSha256));
+  assert.equal(bytesDigest(bytes), proof.drainIntentSha256);
+  return bytes;
+}
+
+function verifyDrainIntent(before, predecessor, handoff, request, proof) {
+  const raw = readPinnedContent(drainIntentPath(), undefined, { privatePlan: true, maximum: 65536 });
+  const intent = JSON.parse(raw);
+  const entry = before.rows.find(row => row.event === inventoryEvent);
+  const beat = before.rows.find(row => row.hash === intent.heartbeat);
+  const end = predecessor.closure?.heartbeat ?? request.heartbeat;
+  const closingBeat = before.rows.find(row => row.hash === end);
+  assert.ok(beat?.event === 'lease-heartbeat' && beat.phase === 'TRAFFIC_BLOCKED' &&
+    closingBeat?.event === 'lease-heartbeat' && closingBeat.phase === 'TRAFFIC_BLOCKED' &&
+    beat.sequence > entry.sequence && beat.sequence < closingBeat.sequence);
+  assert.ok(raw.equals(drainIntentBytes(predecessor, handoff, beat.hash, intent.executorSha256, intent.admission)));
+  const pin = bytesDigest(raw);
+  if (proof) {
+    // The closure authority must attest the original admission and its exact
+    // intent bytes, including the earlier heartbeat and terminating newline.
+    assert.ok(digest(proof.drainIntentSha256));
+    assert.equal(pin, proof.drainIntentSha256);
+    assert.equal(intent.admission, proof.admission);
+    assert.equal(intent.executorSha256, proof.executorSha256);
+    assert.equal(intent.recoveryReadySha256, proof.recoveryReadySha256);
+    assert.notEqual(intent.admission, proof.independentReadback);
+  }
+  return pin;
+}
+
+// Internal observation only. Never infer permission to start a container
+// from this plan, an expired drain approval or a failed closure check.
+const recoveryExecution = Symbol('exclusive-reader-recovery');
+
+async function interruptedReaderRecovery(owner, request, mode) {
+  assert.ok(phase === 'TRAFFIC_BLOCKED' && request.phase === phase &&
+    request.command === (mode === recoveryExecution ? 'installation-drain-recover' : 'installation-drain-recovery-check') &&
+    request.command === command &&
+    request.repository === repository && request.sessionPath === sessionPath && request.deploymentId === deploymentId &&
+    request.releaseId === releaseId && request.targetCommit === targetCommit && request.installation === null);
+  const { before, expires, rollbackReleaseSetSha256 } = beforeReaderDrain(false);
+  assert.equal(request.heartbeat, before.previousHash);
+  const predecessor = recordedReaderInventory(before, request, rollbackReleaseSetSha256);
+  const { inventory, inventorySha256, rollbackInventory } = predecessor;
+  const verifyMaintenance = maintenanceGuard(before, expires);
+  const guard = async () => {
+    assert.equal(await owner.assertOwnership(), true);
+    assertProtectedLock(repository);
+    assert.deepEqual(observeSession(), before);
+    assert.equal(rollbackBinding(before.rows[0].details), rollbackReleaseSetSha256);
+    assert.ok(expires > Date.now() + 30000 && !stat(pointer) && !stat(registryRoot) &&
+      !stat(path.join(reports, 'biometric-registry.prepared.json')));
+  };
+  await guard();
+  const handoff = await recoveryHandoff(owner, request, rollbackReleaseSetSha256, predecessor);
+  assert.ok(!predecessor.closure && !handoff.closureSha256);
+  const pin = verifyDrainIntent(before, predecessor, handoff, request);
+  const intentIdentity = () => {
+    const { dev, ino, ctimeNs } = fs.lstatSync(drainIntentPath(), { bigint: true });
+    return { dev, ino, ctimeNs };
+  };
+  const identity = intentIdentity();
+  const { order, heartbeat } = JSON.parse(readPinnedContent(drainIntentPath(), pin, { privatePlan: true, maximum: 65536 }));
+  const written = Number(identity.ctimeNs / 1000000n);
+  const observedAt = Date.parse(before.rows.at(-1).at);
+  assert.ok(written >= Date.parse(before.rows.find(row => row.hash === heartbeat).at) && written <= observedAt);
+  const snapshot = async () => {
+    await guard();
+    verifyMaintenance();
+    const exited = await readerInventory(request, rollbackReleaseSetSha256, guard, inventory, inspectInterruptedDrain);
+    const terminals = new Map(exited.map(row => [row.id, row.terminal]));
+    const stopped = order.slice(0, exited.length);
+    assert.ok(stopped.length > 0 && terminals.size === stopped.length &&
+      stopped.every(id => digest(terminals.get(id))) && new Set(terminals.values()).size === stopped.length);
+    const finished = stopped.map(id => exited.find(row => row.id === id).finished);
+    assert.ok(finished.every((at, index) => at > (index ? finished[index - 1] : written) && at <= observedAt));
+    assert.deepEqual(intentIdentity(), identity);
+    return { stopped, terminalClaims: stopped.map(id => terminals.get(id)), finished };
+  };
+  const measured = await snapshot();
+  // The host independently verifies the prior decision, stopped processes
+  // and SQL ownership for the exited prefix, excluding still-live readers.
+  const proof = await owner.readVerifiedInterruptedDrain();
+  assert.ok(proof.heartbeat === request.heartbeat && proof.inventorySha256 === inventorySha256 &&
+    proof.rollbackInventory === rollbackInventory && proof.recoveryHandoff === handoff.recoveryHandoff &&
+    digest(proof.independentReadback) && proof.independentReadback !== predecessor.independentReadback &&
+    digest(proof.descendantClosureSha256) && digest(proof.sqlQuietSha256) && proof.unknownCount === 0 &&
+    proof.remainingDescendants === 0 && proof.remainingSessions === 0 && proof.preparedTransactions === 0 &&
+    Number.isSafeInteger(proof.expiresAt) && proof.expiresAt <= expires);
+  assert.deepEqual(proof.stopped, measured.stopped);
+  assert.deepEqual(proof.finished, measured.finished);
+  assert.deepEqual(proof.terminalClaims, measured.terminalClaims);
+  assert.equal(verifyDrainIntent(before, predecessor, handoff, request, proof), pin);
+  assert.deepEqual(await recoveryHandoff(owner, request, rollbackReleaseSetSha256, predecessor), handoff);
+  assert.deepEqual(await snapshot(), measured);
+  await guard();
+  assert.equal(verifyDrainIntent(before, predecessor, handoff, request, proof), pin);
+  assert.deepEqual(intentIdentity(), identity);
+  const expiresAt = Math.min(proof.expiresAt, handoff.expiresAt, expires);
+  assert.ok(expiresAt > Date.now() + 30000);
+  // A live original worker is never a restart target. If it exited, it
+  // must be recovered and independently requalified before any API.
+  const worker = inventory.carriers.find(row => row.service === 'backend');
+  assert.equal(order.at(-1), worker.id);
+  if (mode === recoveryExecution) return { before, predecessor, handoff, measured, proof, guard, verifyMaintenance,
+    expiresAt, identity, intentIdentity, rollbackReleaseSetSha256 };
+  return Object.freeze({ heartbeat: request.heartbeat, inventorySha256, rollbackInventory,
+    drainIntentSha256: pin, independentReadback: proof.independentReadback, expiresAt,
+    worker: measured.stopped.includes(worker.id) ? worker.id : null,
+    apis: Object.freeze(measured.stopped.filter(id => id !== worker.id)) });
+}
+
+// Start watching only after the new Worker has passed independent review
+// and the live census. The issuer must publish after this absence check.
+function watchApiRebind(inventory, id, workerSha256) {
+  assert.ok(digest(workerSha256) && workerSha256 !== inventory.priorWorker && digest(id));
+  const { service, image } = inventory.carriers.find(row => row.id === id);
+  const reader = inventory.readers.find(row => row.service === service);
+  const slot = bytesDigest(reader.buildId);
+  assert.ok(service === 'backend-api-' + slot.slice(0, 48) && image === reader.image);
+  const directory = path.join('/var/lib/sabalan-blue-green/api-grants', slot);
+  const file = path.join(directory, workerSha256 + '.json');
+  const directoryIdentity = () => {
+    for (let parent = directory; ; parent = path.dirname(parent)) {
+      const current = fs.lstatSync(parent);
+      assert.ok(current.isDirectory() && current.uid === 0 && !(current.mode & 0o022));
+      if (parent === '/') break;
+    }
+    const current = fs.lstatSync(directory, { bigint: true });
+    assert.ok(current.isDirectory() && current.uid === 0n && !(current.mode & 0o077n));
+    return [current.dev, current.ino];
+  };
+  const root = directoryIdentity();
+  assert.ok(!stat(file));
+  // Match backend-runtime-owner.py encode(): sorted keys, compact JSON, LF.
+  const bytes = Buffer.from(JSON.stringify({ container: id, format: 'sabalan-api-rebind/v1',
+    image, service, workerSha256 }) + '\n');
+  const digestPin = bytesDigest(bytes);
+  let identity, attempted = false;
+  const verify = signedPin => {
+    assert.equal(signedPin, digestPin);
+    assert.deepEqual(directoryIdentity(), root);
+    const current = fs.lstatSync(file, { bigint: true });
+    assert.ok(current.isFile() && current.uid === 0n && current.nlink === 1n && !(current.mode & 0o077n));
+    assert.ok(identity);
+    assert.deepEqual([current.dev, current.ino, current.ctimeNs, current.mtimeNs], identity);
+    assert.ok(readPinnedContent(file, signedPin, { maximum: 16384 }).equals(bytes));
+    const after = fs.lstatSync(file, { bigint: true });
+    assert.deepEqual([after.dev, after.ino, after.ctimeNs, after.mtimeNs], identity);
+    assert.deepEqual(directoryIdentity(), root);
+  };
+  const publish = async (decision, check) => {
+    assert.ok(!attempted && !identity);
+    attempted = true;
+    const authorize = async () => {
+      await check();
+      assertProtectedLock(repository);
+      assert.ok(decision.stage === 'before' && decision.carrier.id === id && decision.carrier.status === 'exited' &&
+        decision.workerSha256 === workerSha256 && decision.rebindGrantSha256 === digestPin &&
+        decision.expiresAt > Date.now() + 30000);
+      assert.equal(readerClaim(null, workerSha256, false).active, workerSha256);
+      assert.deepEqual(directoryIdentity(), root);
+      assert.ok(!stat(file));
+    };
+    await authorize();
+    const dir = fs.openSync(directory, fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW | fs.constants.O_RDONLY);
+    try {
+      const parent = fs.fstatSync(dir, { bigint: true });
+      assert.deepEqual([parent.dev, parent.ino], root);
+      // Keep both names relative to the same pinned directory. An interrupted
+      // publication remains held by the exclusive recovery intent.
+      const base = '/proc/self/fd/' + dir;
+      const temporary = path.join(base, '.runtime-' + randomBytes(24).toString('hex'));
+      const fd = fs.openSync(temporary, 'wx', 0o600);
+      try {
+        fs.writeFileSync(fd, bytes);
+        fs.fsyncSync(fd);
+        await authorize();
+        const written = fs.fstatSync(fd, { bigint: true });
+        const named = fs.lstatSync(temporary, { bigint: true });
+        assert.ok(written.isFile() && written.uid === 0n && written.nlink === 1n &&
+          (written.mode & 0o7777n) === 0o600n && written.size === BigInt(bytes.length) &&
+          written.dev === named.dev && written.ino === named.ino);
+        // link is atomic and refuses even an identical pre-existing target.
+        fs.linkSync(temporary, path.join(base, path.basename(file)));
+        fs.unlinkSync(temporary);
+        fs.fsyncSync(dir);
+        const installed = fs.fstatSync(fd, { bigint: true });
+        identity = [installed.dev, installed.ino, installed.ctimeNs, installed.mtimeNs];
+        verify(decision.rebindGrantSha256);
+      } finally { fs.closeSync(fd); }
+    } finally { fs.closeSync(dir); }
+  };
+  return Object.freeze({ publish, verify });
+}
+
+// No dispatch from main(), install() or the observation callback. A separate
+// recovery owner must authenticate the exact intent and each transition.
+// A durable intent is never removed or interpreted as permission to resume.
+async function recoverInterruptedReaders(owner, request) {
+  assert.ok(command === 'installation-drain-recover' && typeof owner.readVerifiedReaderRecoveryStep === 'function' &&
+    repository === '/opt/sabalanerp' && sessionPath === path.join(reports, 'active-deployment-session.json') &&
+    /^deploy-[a-zA-Z0-9_-]{1,153}$/.test(deploymentId) && valid(releaseId) && /^[a-f0-9]{40}$/.test(targetCommit) &&
+    digest(request.approvalSha256) && digest(request.maintenanceSha256) && Object.isFrozen(request));
+  const { before, predecessor, handoff, measured, proof, guard, verifyMaintenance, expiresAt,
+    identity, intentIdentity, rollbackReleaseSetSha256 } = await interruptedReaderRecovery(owner, request, recoveryExecution);
+  const { inventory, inventorySha256, rollbackInventory } = predecessor;
+  const worker = inventory.carriers.find(row => row.service === 'backend');
+  const remaining = new Set(measured.stopped);
+  const apis = measured.stopped.filter(id => id !== worker.id);
+  const order = remaining.has(worker.id) ? [worker.id, ...apis] : apis;
+  // A new Worker claim invalidates the immutable API environment. The
+  // same-release grant writer cannot be used under this installation lease.
+  if (remaining.has(worker.id) && inventory.carriers.length !== 1)
+    throw new Error('BIOMETRIC_READER_REBIND_UNAVAILABLE');
+  assert.ok(order.length && order.length === remaining.size && order.every(digest));
+  const file = path.join(reports, 'biometric-reader-recovery-' + deploymentId + '.json');
+  const bytes = Buffer.from(JSON.stringify({ format: 'sabalan-biometric-reader-recovery-intent/v1',
+    deploymentId, releaseId, targetCommit, heartbeat: request.heartbeat, maintenanceSha256: request.maintenanceSha256,
+    inventorySha256, rollbackInventory, drainIntentSha256: proof.drainIntentSha256,
+    recoveryReadySha256: handoff.recoveryReadySha256, recoveryHandoff: handoff.recoveryHandoff,
+    independentReadback: proof.independentReadback, order }) + '\n');
+  const pin = bytesDigest(bytes);
+  const expected = structuredClone(inventory);
+  const rebindChecks = new Map();
+  const admittedGrants = new Map();
+  let fence;
+  const fenceIdentity = () => {
+    const { dev, ino, ctimeNs } = fs.lstatSync(file, { bigint: true });
+    return { dev, ino, ctimeNs };
+  };
+  const check = async () => {
+    await guard();
+    assert.ok(expiresAt > Date.now() + 30000);
+    assert.deepEqual(intentIdentity(), identity);
+    assert.equal(verifyDrainIntent(before, predecessor, handoff, request, proof), proof.drainIntentSha256);
+    if (!fence) assert.ok(!stat(file));
+    else {
+      assert.ok(readPinnedContent(file, pin, { privatePlan: true, maximum: 65536 }).equals(bytes));
+      assert.deepEqual(fenceIdentity(), fence);
+    }
+  };
+  const census = async () => {
+    verifyMaintenance();
+    await check();
+    const exited = await readerInventory(request, rollbackReleaseSetSha256, check, expected, remaining, inventory.priorWorker);
+    assert.equal(exited.length, remaining.size);
+    for (const { id, terminal, finished } of exited) {
+      const index = measured.stopped.indexOf(id);
+      assert.ok(index >= 0 && terminal === measured.terminalClaims[index] && finished === measured.finished[index]);
+    }
+    await check();
+  };
+  const seen = new Set([proof.independentReadback, proof.admission, predecessor.independentReadback]);
+  let previousReadback = proof.independentReadback;
+  const review = async (stage, index) => {
+    await check();
+    const decision = Object.freeze(structuredClone(await owner.readVerifiedReaderRecoveryStep()));
+    const { independentReadback, carrier } = decision;
+    assert.ok(decision.recoveryIntentSha256 === pin && decision.heartbeat === request.heartbeat &&
+      decision.stage === stage && decision.index === index && decision.previousReadback === previousReadback &&
+      digest(independentReadback) && !seen.has(independentReadback) && decision.unknownCount === 0 &&
+      Number.isSafeInteger(decision.expiresAt) && decision.expiresAt <= expiresAt);
+    seen.add(independentReadback);
+    previousReadback = independentReadback;
+    if (stage === 'after') {
+      const prior = expected.carriers.find(row => row.id === order[index]);
+      const { activeClaimSha256, instanceSha256, lifetimeSha256 } = carrier;
+      assert.ok([activeClaimSha256, instanceSha256, lifetimeSha256].every(digest) &&
+        activeClaimSha256 !== prior.activeClaimSha256 && instanceSha256 !== prior.instanceSha256 &&
+        lifetimeSha256 !== prior.lifetimeSha256 && remaining.delete(prior.id));
+      // Only runtime identity can change. IDs, images, mounts and all
+      // previously healthy siblings remain bound to the exact original cut.
+      Object.assign(prior, { activeClaimSha256, instanceSha256, lifetimeSha256 });
+      if (prior.service === 'backend') expected.priorWorker = activeClaimSha256;
+    }
+    assert.equal(decision.workerSha256, expected.priorWorker);
+    assert.deepEqual(decision.remaining, [...remaining]);
+    if (stage === 'intent') assert.equal(carrier, null);
+    else if (stage === 'before') {
+      const id = order[index], position = measured.stopped.indexOf(id);
+      assert.ok(position >= 0 && remaining.has(id));
+      assert.deepEqual(carrier, { id, status: 'exited', terminal: measured.terminalClaims[position],
+        finished: measured.finished[position] });
+    } else assert.deepEqual(carrier, expected.carriers.find(row => row.id === order[index]));
+    assert.deepEqual(await recoveryHandoff(owner, request, rollbackReleaseSetSha256, predecessor), handoff);
+    await census();
+    if (expected.priorWorker !== inventory.priorWorker) {
+      assert.equal(readerClaim(null, expected.priorWorker, false).active, expected.priorWorker);
+      const id = order[index];
+      if (stage === 'after' && id === worker.id) {
+        for (const api of apis) rebindChecks.set(api, watchApiRebind(inventory, api, expected.priorWorker));
+      } else if (stage === 'before') {
+        assert.ok(id !== worker.id && rebindChecks.has(id) && !admittedGrants.has(id) &&
+          digest(decision.rebindGrantSha256));
+        await rebindChecks.get(id).publish(decision, async () => {
+          await check();
+          assert.ok(fence && remaining.has(id) && !remaining.has(worker.id) &&
+            decision.index === index && decision.recoveryIntentSha256 === pin &&
+            decision.independentReadback === previousReadback && admissionUntil > Date.now() + 30000);
+          for (const [api, grant] of admittedGrants) rebindChecks.get(api).verify(grant);
+        });
+        admittedGrants.set(id, decision.rebindGrantSha256);
+        await census();
+      }
+      // Pin the exact grant through the API start and all later reviews.
+      for (const [api, grant] of admittedGrants) rebindChecks.get(api).verify(grant);
+    }
+    assert.ok(decision.expiresAt > Date.now() + 30000);
+    return decision.expiresAt;
+  };
+  await census();
+  const admissionUntil = await review('intent', -1);
+  const fd = fs.openSync(file, 'wx', 0o400);
+  try { fs.writeFileSync(fd, bytes); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+  const directory = fs.openSync(reports, fs.constants.O_DIRECTORY | fs.constants.O_RDONLY);
+  try { fs.fsyncSync(directory); } finally { fs.closeSync(directory); }
+  fence = fenceIdentity();
+  for (const [index, id] of order.entries()) {
+    assert.ok(remaining.has(id) && (id === worker.id ? index === 0 : !remaining.has(worker.id)));
+    const deadline = await review('before', index);
+    const timeout = Math.min(admissionUntil, deadline) - Date.now() - 30000;
+    assert.ok(Number.isSafeInteger(timeout) && timeout > 0 && timeout <= 2147483647);
+    // Start the verified exited ID once. Never restart, recreate or retry.
+    const reply = execFileSync('/usr/bin/docker', ['--host=unix:///var/run/docker.sock', 'start', id],
+      { encoding: 'utf8', env: { PATH: '/usr/bin:/bin' }, stdio: ['ignore', 'pipe', 'pipe'], timeout, maxBuffer: 4096 });
+    assert.equal(reply.trim(), id);
+    await review('after', index);
+  }
+  assert.ok(remaining.size === 0 && admissionUntil > Date.now() + 30000);
+  await check();
+}
+
+// Deliberately not a CLI entry. The check command is observation-only.
+// An independently admitted executor must enter this branch under a fresh
+// installation-drain decision. A separate heartbeat and owner verify closure.
+async function orderedReaderDrain({ owner, request, before, predecessor, proof, handoff, expires, guard }) {
+  assert.ok(command === 'installation-drain' && phase === 'TRAFFIC_BLOCKED' &&
+    request.heartbeat === before.previousHash && proof.heartbeat === request.heartbeat);
+  const { inventory } = predecessor;
+  const { carriers, rollbackReleaseSetSha256 } = inventory;
+  const worker = carriers.find(row => row.service === 'backend');
+  const apis = carriers.filter(row => row.service.startsWith('backend-api-'));
+  assert.ok(worker && apis.length + 1 === carriers.length && carriers.every(row => digest(row.id)) &&
+    new Set(carriers.map(row => row.id)).size === carriers.length && worker.activeClaimSha256 === inventory.priorWorker);
+  const order = [...apis, worker];
+  const stopped = new Set();
+  const verifyMaintenance = maintenanceGuard(before, expires);
+  const deadline = Math.min(expires, handoff.expiresAt, proof.expiresAt) - 30000;
+  const check = async () => {
+    await guard();
+    assert.ok(Date.now() < deadline && !stat(pointer) && !stat(registryRoot));
+  };
+  const recheckRecovery = async () => {
+    assert.ok(!predecessor.closure && !handoff.closureSha256 && digest(proof.recoveryReadySha256) &&
+      proof.inventorySha256 === predecessor.inventorySha256 && proof.rollbackInventory === predecessor.rollbackInventory &&
+      proof.recoveryHandoff === handoff.recoveryHandoff &&
+      proof.recoveryReadySha256 === handoff.recoveryReadySha256 && proof.unknownCount === 0);
+    assert.deepEqual(await recoveryHandoff(owner, request, rollbackReleaseSetSha256, predecessor), handoff);
+    await check();
+  };
+  const observe = async () => {
+    verifyMaintenance();
+    const claims = await readerInventory(request, rollbackReleaseSetSha256, check, inventory, stopped);
+    assert.equal(claims.filter(digest).length, stopped.size);
+    return claims;
+  };
+
+  // An exclusive, durable intent fences a second attempt even when Docker
+  // loses a reply. Never turn partial completion into an automatic retry.
+  await observe();
+  const file = drainIntentPath();
+  await recheckRecovery();
+  const intent = admittedDrainIntent(predecessor, handoff, request, proof);
+  const pin = proof.drainIntentSha256;
+  const fd = fs.openSync(file, 'wx', 0o400);
+  try { fs.writeFileSync(fd, intent); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+  const directory = fs.openSync(reports, fs.constants.O_DIRECTORY | fs.constants.O_RDONLY);
+  try { fs.fsyncSync(directory); } finally { fs.closeSync(directory); }
+  const assertIntent = () => {
+    const raw = readPinnedContent(file, pin, { privatePlan: true, maximum: 65536 });
+    assert.equal(bytesDigest(raw), proof.drainIntentSha256);
+    assert.ok(raw.equals(admittedDrainIntent(predecessor, handoff, request, proof)));
+    assert.deepEqual(JSON.parse(raw).order, order.map(row => row.id));
+  };
+  for (const row of order) {
+    await observe();
+    if (row === worker) assert.ok(apis.every(api => stopped.has(api.id)));
+    await recheckRecovery();
+    assertIntent();
+    const timeout = deadline - Date.now();
+    assert.ok(Number.isSafeInteger(timeout) && timeout > 0 && timeout <= 2147483647);
+    // As in protected API retirement, never escalate to a daemon-side kill.
+    // The client deadline only ends observation and leaves the intent held.
+    const reply = execFileSync('/usr/bin/docker', ['--host=unix:///var/run/docker.sock',
+      'stop', '--time', '-1', row.id], { encoding: 'utf8', env: { PATH: '/usr/bin:/bin' },
+      stdio: ['ignore', 'pipe', 'pipe'], timeout, maxBuffer: 4096 });
+    assert.equal(reply.trim(), row.id);
+    stopped.add(row.id);
+    await check();
+    assertIntent();
+    await observe();
+  }
+  assert.equal(stopped.size, carriers.length);
+  // No journal completion here. Only installation-drained can certify the
+  // independent readback, SQL quiet and descendant closure for this census.
+}
+
+// A staged standalone Worker must never be treated as an ACTIVE runtime.
+// Check the scoped view in place so the owner can verify the original row.
+function verifyCreatedWorker(row, inventory, registry, base, registryTarget, verifyBiometricFleet) {
+  const { Config: config, State: state, HostConfig: host, NetworkSettings: net, Mounts: mounts } = row;
+  const labels = config.Labels;
+  const prior = inventory.carriers.find(item => item.service === 'backend');
+  assert.ok(prior.status === 'running' && prior.health === 'healthy' && prior.id !== row.Id &&
+    prior.image === inventory.previousBackend && prior.activeClaimSha256 === inventory.priorWorker &&
+    row.Image === inventory.candidateBackend && row.Name === '/sabalanerp-backend-1' &&
+    labels['com.docker.compose.project'] === 'sabalanerp' && labels['com.docker.compose.service'] === 'backend' &&
+    labels['com.docker.compose.oneoff'] === 'False' && labels['io.sabalan.performance.source-commit'] === targetCommit &&
+    !Object.hasOwn(labels, 'io.sabalan.browser.build-id'));
+  assert.ok(state.Status === 'created' && state.Pid === 0 && state.Running === false && state.Paused === false &&
+    state.Restarting === false && state.Dead === false && state.OOMKilled === false && state.ExitCode === 0 &&
+    state.Error === '' && state.StartedAt === '0001-01-01T00:00:00Z' && state.FinishedAt === state.StartedAt &&
+    row.RestartCount === 0 && host.RestartPolicy.Name === 'no' && host.RestartPolicy.MaximumRetryCount === 0 &&
+    host.AutoRemove === false && host.Privileged === false && !host.PidMode && !host.Init &&
+    host.PublishAllPorts === false && ['none', 'sabalanerp_app_network'].includes(host.NetworkMode) &&
+    Object.keys(net.Networks).every(name => name === host.NetworkMode));
+  for (const ports of [host.PortBindings, net.Ports]) if (ports !== null) assert.deepEqual(ports, {});
+  assert.deepEqual(config.Cmd, ['sh', 'scripts/with-backend-control-ownership.sh', 'sh', 'scripts/start-backend.sh']);
+  if (config.Entrypoint !== null) assert.deepEqual(config.Entrypoint, ['docker-entrypoint.sh']);
+  const names = config.Env.map(line => line.split('=', 1)[0]);
+  assert.ok(new Set(names).size === names.length && !names.some(name =>
+    name.startsWith('DEPLOYMENT_SMS_') || name.startsWith('ERP_API_') ||
+    ['SABALAN_DIRECT_TARGET', 'DEPLOYMENT_ACCOUNTING_GRANT_SHA256', 'DEPLOYMENT_LEASE_TOKEN'].includes(name)) &&
+    (!names.includes('BACKEND_RUNTIME_ROLE') || config.Env.includes('BACKEND_RUNTIME_ROLE=standalone')) &&
+    config.Env.includes('APP_COMMIT=' + targetCommit) && config.Env.includes('SABALAN_DATABASE_TRANSPORT=native-postgres-v1'));
+  const protectedPaths = ['/run/sabalan-native-sms.json', '/run/sabalan-native-sms-drain.json',
+    '/run/sabalan-buyer-sms-hold.json', '/run/sabalan-sms-installation.json', '/run/sabalan-native-accounting.json'];
+  const safe = value => typeof value === 'string' && path.posix.isAbsolute(value) && value !== '/' &&
+    path.posix.resolve(value) === value && protectedPaths.every(file =>
+      value !== file && !file.startsWith(value + '/') && !value.startsWith(file + '/'));
+  assert.ok(Object.keys(config.Volumes ?? {}).every(safe) && mounts.every(m =>
+    safe(m.Destination) && (m.Type === 'bind' || m.Type === 'volume') && safe(m.Source)) &&
+    new Set(mounts.map(m => m.Destination)).size === mounts.length);
+  verifyBiometricFleet(registry, base, [row.Id], [row]);
+  const preserved = mounts.filter(m => m.Destination !== registryTarget);
+  assert.ok(preserved.length === mounts.length - 1 && preserved.every(m => typeof m.Mode === 'string') &&
+    readerMountsSha256(preserved) === prior.mountsSha256);
+  const volume = preserved.find(m => m.Destination === '/app/recovery-coordination');
+  const socket = preserved.find(m => m.Destination === '/run/sabalan-postgres');
+  assert.ok(volume?.Type === 'volume' && volume.Name === 'sabalanerp_recovery_coordination' &&
+    volume.Source === coordination && volume.RW === true && socket?.Type === 'bind' &&
+    socket.Source === socket.Destination && socket.RW === false && socket.Propagation === 'rprivate');
+}
+
+// The installation owner keeps the reviewed Docker census and parsed registry
+// base inside its live gate. Never accept these from the CLI or carrier env.
+async function verifyStagedReaders(owner, request, predecessor, handoff, cut, guard) {
+  const { inventory, closure } = predecessor;
+  const { priorWorker, carriers, readers, candidateBackend, previousBackend } = inventory;
+  const { BrowserRoutingStore } = await import('./browser-routing-store.mjs');
+  const { compileBrowserApiBindings, erpApiService } = await import('./browser-release-routing.mjs');
+  const { verifyCreatedErpApiCarrier } = await import('./erp-api-carrier.mjs');
+  const { registryTarget, verifyBiometricFleet } = await import('./biometric-registry-binding.mjs');
+  const routing = new BrowserRoutingStore({ directory: path.join(repository, '.deploy-state/erp-blue-green/publications') });
+  let entered = false, verified = false;
+  await owner.withVerifiedStagedFleet(async ({ proof, rows, registry, base }) => {
+    assert.ok(!entered && command === 'installation-stage' && phase === 'MUTATION_STARTED');
+    entered = true;
+    await guard();
+    const { stagedFleetSha256, expiresAt } = proof;
+    const requestSha256 = hash(Object.keys(request).sort().map(key => [key, request[key]]));
+    assert.ok(proof.binding.installationRequestSha256 === requestSha256 &&
+      proof.binding.installation === cut.hash && proof.binding.heartbeat === request.heartbeat &&
+      proof.recoveryReadySha256 === handoff.recoveryReadySha256 &&
+      digest(stagedFleetSha256) && proof.independentAdmission === request.approvalSha256 &&
+      proof.rollbackReleaseSetSha256 === inventory.rollbackReleaseSetSha256 &&
+      proof.recoveryHandoff === handoff.recoveryHandoff && proof.closureSha256 === hash(closure) &&
+      proof.legacyCheckpoint === cut.details.legacyCheckpoint && proof.rollbackInventory === predecessor.rollbackInventory &&
+      proof.independentReadback === cut.details.independentReadback && Number.isSafeInteger(expiresAt) &&
+      expiresAt <= handoff.expiresAt && expiresAt > Date.now() + 30000);
+    const head = await routing.readPublication();
+    const history = await routing.readErpFrontendHistory();
+    assert.ok(head.publicationSha256 === inventory.publicationSha256 && head.rollbackBuildId === inventory.rollbackBuildId);
+    const { builds, apiBindings } = head.registry;
+    const owners = compileBrowserApiBindings(Object.fromEntries(builds.map(build => [build.id, build])), apiBindings);
+    const apis = new Map();
+    assert.deepEqual(Object.values(owners).map(binding => {
+      const service = erpApiService(binding);
+      if (service === 'backend') assert.equal(binding.image, candidateBackend);
+      else {
+        assert.ok(!apis.has(service));
+        apis.set(service, binding);
+      }
+      return { service, buildId: binding.buildId, image: binding.image };
+    }), readers);
+    const remaining = new Set(carriers.map(row => row.service));
+    const ids = new Set(carriers.map(row => row.id));
+    assert.ok(Array.isArray(rows) && rows.length === carriers.length && rows.length === apis.size + 1);
+    const identities = rows.map(row => {
+      const service = row.Config.Labels['com.docker.compose.service'];
+      const binding = apis.get(service);
+      assert.ok(remaining.delete(service) && digest(row.Id) && !ids.has(row.Id) &&
+        row.Image === (service === 'backend' ? candidateBackend : binding.image));
+      ids.add(row.Id);
+      return [row.Id, service, row.Image, binding?.buildId ?? null];
+    });
+    assert.ok(!remaining.size && rows.some(row => row.Image === previousBackend));
+    assert.equal(hash([...identities].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)), stagedFleetSha256);
+    const workerIndex = identities.findIndex(item => item[1] === 'backend');
+    verifyCreatedWorker(rows[workerIndex], inventory, registry, base, registryTarget, verifyBiometricFleet);
+    const worker = readerClaim(null, priorWorker, true);
+    assert.equal(worker.terminal, closure.terminalClaims[0]);
+    assert.equal(closure.terminalClaims.length, apis.size + 1);
+    let index = 1;
+    for (const [service, binding] of apis) {
+      let edgeAddress;
+      const claim = readerClaim(binding.buildId, priorWorker, true, terminal => {
+        edgeAddress = terminal.edgeAddress;
+      });
+      assert.equal(claim.terminal, closure.terminalClaims[index++]);
+      assert.equal(claim.active, carriers.find(item => item.service === service).activeClaimSha256);
+      const position = identities.findIndex(item => item[1] === service);
+      assert.deepEqual(verifyCreatedErpApiCarrier({ row: rows[position], binding, priorWorker, edgeAddress,
+        registry, base, identities, stagedFleetSha256 }), identities[position]);
+    }
+    assert.deepEqual(await routing.readPublication(), head);
+    assert.deepEqual(await routing.readErpFrontendHistory(), history);
+    await guard();
+    assert.ok(!stat(pointer) && stat(registryRoot)?.isDirectory() && !fs.readdirSync(registryRoot).length &&
+      expiresAt > Date.now() + 30000);
+    verified = true;
+  });
+  assert.ok(entered && verified);
 }
 
 // This separate authority must verify the signed pre-staging decision, the
@@ -543,15 +1276,19 @@ async function install() {
   const binding = { repository, sessionPath, phase, command, approvalSha256, maintenanceSha256 };
   const preflight = command === 'installation-preflight';
   const capturing = command === 'installation-inventory';
+  const executing = command === 'installation-drain';
+  const checking = command === 'installation-drain-check' || executing;
+  const drained = command === 'installation-drained';
+  const trafficBlocked = capturing || checking || drained;
   const preparing = command === 'installation-prepare';
   const staging = command === 'installation-stage';
-  assert.ok(preflight || capturing || preparing || staging || command === 'installation-initialize');
-  assert.equal(phase, preflight ? 'PREFLIGHT' : capturing ? 'TRAFFIC_BLOCKED' : preparing ? 'REMOTE_CHECKPOINT_VERIFIED' : 'MUTATION_STARTED');
+  assert.ok(preflight || trafficBlocked || preparing || staging || command === 'installation-initialize');
+  assert.equal(phase, preflight ? 'PREFLIGHT' : trafficBlocked ? 'TRAFFIC_BLOCKED' : preparing ? 'REMOTE_CHECKPOINT_VERIFIED' : 'MUTATION_STARTED');
   assert.ok(!stat(pointer) && !stat(path.join(reports, 'biometric-registry.prepared.json')));
-  assert.equal(Boolean(stat(registryRoot)), !preflight && !capturing && !preparing && !staging);
+  assert.equal(Boolean(stat(registryRoot)), !preflight && !trafficBlocked && !preparing && !staging);
   if (preflight) assert.ok(!stat(sessionPath));
   else assert.ok(valid(deploymentId) && valid(releaseId) && /^[a-f0-9]{40}$/.test(targetCommit));
-  const { before, cut, expires, rollbackReleaseSetSha256 } = preflight ? {} : capturing ? beforeReaderDrain() : installationCut(preparing);
+  const { before, cut, expires, rollbackReleaseSetSha256 } = preflight ? {} : trafficBlocked ? beforeReaderDrain(capturing) : installationCut(preparing);
   const identity = { repository, sessionPath, deploymentId, releaseId, targetCommit, phase };
   const request = Object.freeze(preflight ? binding : { ...binding, ...identity,
     heartbeat: before.previousHash, installation: cut?.hash ?? null });
@@ -573,8 +1310,19 @@ async function install() {
       }
     };
     await guard();
-    handoff = await recoveryHandoff(owner, request, rollbackReleaseSetSha256);
+    handoff = await recoveryHandoff(owner, request, rollbackReleaseSetSha256, predecessor);
     await guard();
+    if (predecessor?.closure) {
+      assert.equal(handoff.closureSha256, hash(predecessor.closure));
+      verifyDrainIntent(before, predecessor, handoff, request);
+    }
+    if (preparing || staging) {
+      // Rebind the current Docker census and the native files to the same
+      // closure after checkpoint work and immediately before replacement.
+      const { inventory, closure } = predecessor;
+      assert.deepEqual(await readerInventory(request, rollbackReleaseSetSha256, guard, inventory, true),
+        closure.terminalClaims);
+    }
     if (preflight) {
       assert.ok(!stat(sessionPath) && !stat(pointer) && !stat(registryRoot));
     } else if (capturing) {
@@ -591,6 +1339,47 @@ async function install() {
       assert.ok(!stat(pointer) && !stat(registryRoot) && expiresAt > Date.now() + 30000);
       append(before, { inventory, inventorySha256, rollbackInventory, independentReadback },
         inventoryEvent, Math.min(expiresAt, handoff.expiresAt));
+    } else if (checking || drained) {
+      const { inventory, inventorySha256, rollbackInventory } = predecessor;
+      const snapshot = () => readerInventory(request, rollbackReleaseSetSha256, guard, inventory, drained);
+      const measured = await snapshot();
+      if (checking) {
+        assert.deepEqual(measured, inventory);
+        const plan = JSON.parse(readPinnedContent(path.join(repository, '.deploy-state',
+          'legacy-backend-drain-' + deploymentId + '.json'), undefined, { privatePlan: true, maximum: 1024 ** 2 }));
+        const backend = inventory.carriers.find(row => row.service === 'backend');
+        assert.ok(plan.format === 'sabalan-legacy-backend-signal/v2' && plan.deploymentId === deploymentId &&
+          plan.signalDelivered === false && plan.productionMutation === false &&
+          plan.releaseId === releaseId && plan.snapshot.container.kind === 'NATIVE_WRAPPER_NOT_REQUIRED' &&
+          plan.snapshot.container.containerId === backend.id && plan.snapshot.container.image === backend.image);
+      }
+      const intentPin = drained ? verifyDrainIntent(before, predecessor, handoff, request) : null;
+      if (checking) assert.ok(!stat(drainIntentPath()));
+      const proof = checking ? await owner.readVerifiedDrainAdmission() : await owner.readVerifiedReaderClosure();
+      assert.ok(proof.inventorySha256 === inventorySha256 && proof.rollbackInventory === rollbackInventory &&
+        proof.heartbeat === request.heartbeat && proof.recoveryHandoff === handoff.recoveryHandoff &&
+        proof.recoveryReadySha256 === handoff.recoveryReadySha256 && proof.independentReadback !== predecessor.independentReadback &&
+        digest(proof.independentReadback) && Number.isSafeInteger(proof.expiresAt) && proof.expiresAt <= expires);
+      assert.deepEqual(await snapshot(), measured);
+      await guard();
+      assert.ok(proof.expiresAt > Date.now() + 30000);
+      if (checking) {
+        assert.ok(proof.unknownCount === 0 && digest(proof.executorSha256) && digest(proof.recoveryReadySha256));
+        if (executing) {
+          admittedDrainIntent(predecessor, handoff, request, proof);
+          await orderedReaderDrain({ owner, request, before, predecessor, proof, handoff, expires, guard });
+        } else {
+          assert.ok(!Object.hasOwn(proof, 'drainIntentSha256'));
+        }
+      } else {
+        assert.equal(verifyDrainIntent(before, predecessor, handoff, request, proof), intentPin);
+        const { terminalClaims, descendantClosureSha256, sqlQuietSha256, independentReadback } = proof;
+        assert.deepEqual(terminalClaims, measured);
+        assert.ok(new Set(measured).size === inventory.carriers.length && digest(descendantClosureSha256) && digest(sqlQuietSha256) &&
+          proof.remainingDescendants === 0 && proof.remainingSessions === 0 && proof.preparedTransactions === 0);
+        append(before, { heartbeat: request.heartbeat, inventorySha256, rollbackInventory, terminalClaims, descendantClosureSha256,
+          sqlQuietSha256, independentReadback }, drainEvent, Math.min(proof.expiresAt, handoff.expiresAt));
+      }
     } else if (preparing) {
       const proof = await owner.readVerifiedInstallationPreparation();
       assert.equal(proof.rollbackInventory, predecessor.rollbackInventory);
@@ -604,7 +1393,9 @@ async function install() {
     } else if (staging) {
       // The authorized stager owns the entire fleet, including retained and
       // rollback readers. It must leave the registry and recovery roots empty.
+      assert.equal(typeof owner.withVerifiedStagedFleet, 'function');
       assert.equal(await owner.stageApprovedCarriers(), true);
+      await verifyStagedReaders(owner, request, predecessor, handoff, cut, guard);
       await guard();
       assert.ok(!stat(pointer) && stat(registryRoot)?.isDirectory() && !fs.readdirSync(registryRoot).length);
     } else {
@@ -619,6 +1410,8 @@ async function install() {
       assert.deepEqual(proof.completed, completed);
       assert.equal(proof.independentAdmission, approvalSha256);
       assert.equal(proof.recoveryHandoff, handoff.recoveryHandoff);
+      assert.equal(proof.closureSha256, handoff.closureSha256);
+      assert.equal(proof.recoveryReadySha256, handoff.recoveryReadySha256);
       assert.ok(digest(proof.independentReadback) && Number.isSafeInteger(proof.expiresAt));
       await guard();
       assert.deepEqual(enrollment(), { generation, recoveryReference });
@@ -631,12 +1424,49 @@ async function install() {
   assert.ok(done);
 }
 
+// The normal installation gate writes and uploads a review request. This
+// command can only consume an already authenticated, current observation.
+async function observeInterruptedDrain() {
+  const [approvalSha256, maintenanceSha256, ...extra] = process.argv.slice(9);
+  assert.ok(command === 'installation-drain-recovery-check' && phase === 'TRAFFIC_BLOCKED' &&
+    !extra.length && digest(approvalSha256) && digest(maintenanceSha256) &&
+    repository === '/opt/sabalanerp' && sessionPath === path.join(reports, 'active-deployment-session.json') &&
+    /^deploy-[a-zA-Z0-9_-]{1,153}$/.test(deploymentId) && valid(releaseId) && /^[a-f0-9]{40}$/.test(targetCommit));
+  assertProtectedLock(repository);
+  const { withVerifiedInterruptedDrainObservation } = await import('./biometric-registry-controller.mjs');
+  if (typeof withVerifiedInterruptedDrainObservation !== 'function')
+    throw new Error('BIOMETRIC_HOST_AUTHORITY_UNAVAILABLE');
+  const { before } = beforeReaderDrain(false);
+  const request = Object.freeze({ repository, sessionPath, command, phase, approvalSha256, maintenanceSha256,
+    deploymentId, releaseId, targetCommit, heartbeat: before.previousHash, installation: null });
+  const unchanged = () => {
+    assertProtectedLock(repository);
+    assert.deepEqual(observeSession(), before);
+    assert.ok(!stat(pointer) && !stat(registryRoot) && !stat(path.join(reports, 'biometric-registry.prepared.json')));
+  };
+  unchanged();
+  let entered = false, verifiedUntil;
+  await withVerifiedInterruptedDrainObservation(request, async owner => {
+    assert.ok(!entered);
+    entered = true;
+    unchanged();
+    const { expiresAt } = await interruptedReaderRecovery(owner, request);
+    assert.equal(await owner.assertOwnership(), true);
+    unchanged();
+    verifiedUntil = expiresAt;
+  });
+  unchanged();
+  // Exit status alone reports verification. Never export a restart plan.
+  assert.ok(entered && Number.isSafeInteger(verifiedUntil) && verifiedUntil > Date.now() + 30000);
+}
+
 async function main() {
+  if (command === 'installation-drain-recovery-check') return observeInterruptedDrain();
   if (['inspect-installation', 'inspect-early-installation', 'reconcile-installation-pointer'].includes(command))
     return installationUnderHold();
-  // Inventory is the only pre-drain command. The authenticated owner must
-  // admit this exact phase and seal the append. No drain or install follows.
-  if (command === 'installation-inventory') return install();
+  // No stop operation is exposed here. These commands require independent
+  // admission for inventory, the pre-stop comparison or terminal evidence.
+  if (['installation-inventory', 'installation-drain-check', 'installation-drained'].includes(command)) return install();
   // Also reject direct invocations of the authenticated runner. Enabling
   // staging alone cannot supply enrollment-aware publication and rollback.
   if (command.startsWith('installation-')) throw new Error('BIOMETRIC_INSTALLATION_HANDOFF_UNAVAILABLE');

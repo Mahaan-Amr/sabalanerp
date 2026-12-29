@@ -9,6 +9,21 @@ import {assertProtectedFileAdoptionState} from './protectedFileAdoptionState';
 const failure = () => new Error('RUNTIME_NATIVE_AUTHORITY_UNPROVEN');
 const authorityKeys = ['BACKEND_NATIVE_POSTGRES_APPLICATION_NAME', 'BACKEND_NATIVE_AUTHORITY_FILE', 'BACKEND_NATIVE_CLAIM_SHA256'];
 
+// Check again after application environment loading, including API rebinds.
+// Only Maintenance may consume these files. Never read or log their contents.
+function assertNoSmsMaintenanceContext(environment: NodeJS.ProcessEnv) {
+  if (Object.keys(environment).some(key => key.startsWith('DEPLOYMENT_SMS_'))) throw failure();
+  for (const file of ['/run/sabalan-native-sms.json', '/run/sabalan-native-sms-drain.json',
+    '/run/sabalan-buyer-sms-hold.json', '/run/sabalan-sms-installation.json']) {
+    try {
+      fs.lstatSync(file);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+    }
+    throw failure();
+  }
+}
+
 /** Called while the existing control lock is held. Missing records retain the
  * protected legacy installation path; an existing ACTIVE or unreadable record
  * never permits a migration/restore command to bypass runtime completion. */
@@ -82,6 +97,7 @@ export function applicationRuntimeDatabaseUrl(environment: NodeJS.ProcessEnv = p
   const configured = authorityKeys.some(key => environment[key] !== undefined);
   const online = loadOnlineRuntimeScope(environment);
   const role = environment.BACKEND_RUNTIME_ROLE || 'standalone';
+  if (role !== 'control' || online?.scope.worker) assertNoSmsMaintenanceContext(environment);
   const api = role === 'erp-api';
   const rehearsal = api && environment.ERP_API_QA_SHA256 !== undefined;
   if (api && (online || !configured || environment.NODE_ENV !== 'production'

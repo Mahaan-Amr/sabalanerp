@@ -35,8 +35,88 @@ function overlaps(a, b) {
   return a === '/' || a === b || a.startsWith(b + '/') || b.startsWith(a + '/');
 }
 
+// The staged API inspector needs identity and mount metadata, never the
+// workstation document or the rest of the container's environment. Resolve
+// opaque handles only for the exact immutable views in this callback.
+const stagedViews = new WeakMap();
+
+function immutable(value) {
+  if (value && typeof value === 'object') {
+    for (const member of Object.values(value)) immutable(member);
+    Object.freeze(value);
+  }
+  return value;
+}
+
+function readerView(row) {
+  const worker = row.Config.Labels['com.docker.compose.service'] === 'backend';
+  const rawEnv = row.Config.Env;
+  requireSafe(Array.isArray(rawEnv) && rawEnv.every(line =>
+    typeof line === 'string' && !line.startsWith('DEPLOYMENT_SMS_') && !(worker && line.startsWith('ERP_API_'))));
+  const pick = (source, names) => Object.fromEntries(names.filter(name => Object.hasOwn(source, name))
+    .map(name => [name, source[name]]));
+  const keys = new Set([setting,'BACKEND_RUNTIME_ROLE','APP_COMMIT','SABALAN_DATABASE_TRANSPORT']);
+  if (!worker) for (const key of ['ERP_API_IMAGE','ERP_API_BUILD_ID','ERP_API_EDGE_IPV4','ERP_API_WORKER_SHA256'])
+    keys.add(key);
+  const names = rawEnv.map(line => line.split('=', 1)[0]);
+  requireSafe(names.length === new Set(names).size && names.every(name => name &&
+    !['ERP_API_QA_SHA256','SABALAN_DIRECT_TARGET','DEPLOYMENT_ACCOUNTING_GRANT_SHA256','DEPLOYMENT_LEASE_TOKEN'].includes(name)));
+  requireSafe(worker ? !names.includes('BACKEND_RUNTIME_ROLE') || rawEnv.includes('BACKEND_RUNTIME_ROLE=standalone')
+    : rawEnv.includes('BACKEND_RUNTIME_ROLE=erp-api'));
+  const commit = row.Config.Labels['io.sabalan.performance.source-commit'];
+  requireSafe((!worker || !Object.hasOwn(row.Config.Labels, 'io.sabalan.browser.build-id')) &&
+    typeof commit === 'string' && /^[a-f0-9]{40}$/.test(commit) && rawEnv.includes('APP_COMMIT=' + commit) &&
+    rawEnv.includes('SABALAN_DATABASE_TRANSPORT=native-postgres-v1'));
+  const protectedPaths = ['/run/sabalan-native-sms.json','/run/sabalan-native-sms-drain.json',
+    '/run/sabalan-buyer-sms-hold.json','/run/sabalan-sms-installation.json','/run/sabalan-native-accounting.json'];
+  const safe = value => protectedPaths.every(file => !overlaps(value, file));
+  const volumes = Object.keys(row.Config.Volumes ?? {});
+  requireSafe(volumes.every(safe) && row.Mounts.every(m => safe(m.Destination) &&
+    (m.Type === 'bind' || m.Type === 'volume') && safe(m.Source) &&
+    (!worker || m.Destination === registryTarget || typeof m.Mode === 'string')) &&
+    new Set(row.Mounts.map(m => m.Destination)).size === row.Mounts.length);
+  requireSafe(isDeepStrictEqual(row.Config.Cmd, ['sh','scripts/with-backend-control-ownership.sh','sh','scripts/start-backend.sh']) &&
+    (row.Config.Entrypoint === null || isDeepStrictEqual(row.Config.Entrypoint, ['docker-entrypoint.sh'])));
+  const labels = pick(row.Config.Labels, ['com.docker.compose.service','com.docker.compose.oneoff',
+    'com.docker.compose.project','io.sabalan.browser.build-id','io.sabalan.performance.source-commit']);
+  return immutable(structuredClone({
+    ...pick(row, ['Id','Image','Name','RestartCount']),
+    Config: {...pick(row.Config, ['Cmd','Entrypoint']), Labels: labels,
+      Volumes: Object.fromEntries(volumes.map(target => [target, {}])),
+      Env: rawEnv.filter(line => keys.has(line.split('=', 1)[0]))},
+    State: pick(row.State, ['Status','Pid','Running','Paused','Restarting','Dead','OOMKilled','ExitCode','Error','StartedAt','FinishedAt']),
+    HostConfig: pick(row.HostConfig, ['RestartPolicy','AutoRemove','PidMode','Init','PublishAllPorts',
+      'NetworkMode','PortBindings','Privileged','CapAdd']),
+    NetworkSettings: {Ports: row.NetworkSettings.Ports,
+      Networks: Object.fromEntries(Object.keys(row.NetworkSettings.Networks).map(name => [name, {}]))},
+    Mounts: row.Mounts.map(m => pick(m, ['Type','Name','Source','Destination','RW','Mode','Propagation'])),
+  }));
+}
+
+export async function withStagedReaderViews({registry, base, rows}, assertCurrent, work) {
+  const views = Object.freeze(rows.map(readerView));
+  const scoped = Object.freeze({registry: Object.freeze({}), base: Object.freeze({}), rows: views});
+  const originals = new Map(views.map((view, index) => [view, rows[index]]));
+  assertCurrent();
+  stagedViews.set(scoped.registry, {registry, base, originals, handle: scoped.base, assertCurrent});
+  try {
+    requireSafe(await work(scoped) === undefined);
+  } finally {
+    stagedViews.delete(scoped.registry);
+    originals.clear();
+  }
+}
+
 // Pass the independently inventoried immutable container IDs, including stopped rollback APIs.
 export function verifyBiometricFleet(registry, base, expectedIds, rows) {
+  const staged = stagedViews.get(registry);
+  if (staged) {
+    staged.assertCurrent();
+    requireSafe(base === staged.handle && rows.every(row => staged.originals.has(row)));
+    rows = rows.map(row => staged.originals.get(row));
+    registry = staged.registry;
+    base = staged.base;
+  }
   const remaining = new Set(expectedIds);
   requireSafe(remaining.size > 0 && remaining.size === expectedIds.length);
   for (const row of rows) {

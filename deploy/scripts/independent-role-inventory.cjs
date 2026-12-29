@@ -60,7 +60,30 @@ function removePlaintext(directory) {
   fs.rmdirSync(directory);
 }
 
-async function extract(files, pin, { id, size, manifest, sourceDatabase }, tar, crypto) {
+function checkSmsInstallation(source, metadata) {
+  const installation = source.smsInstallation;
+  if (source.migrationName !== '20261228170000_sms_tracking') {
+    check(installation === undefined && metadata.smsInstallation === undefined);
+    return;
+  }
+  check(source.physicalColumns === null && source.accountingRowsSha256 === undefined
+    && installation && typeof installation === 'object' && !Array.isArray(installation)
+    && Object.keys(installation).sort().join(',') === 'activationMicros,deploymentId,receiptSha256,targetCommit'
+    && Object.values(installation).every(value => typeof value === 'string')
+    && /^deploy-[A-Za-z0-9_-]{1,43}$/.test(installation.deploymentId)
+    && /^[a-f0-9]{40}$/.test(installation.targetCommit)
+    && /^[1-9][0-9]{0,15}000$/.test(installation.activationMicros)
+    && installation.receiptSha256 === source.receiptSha256
+    && installation.receiptSha256 === metadata.directCatalogReceiptSha256
+    && isDeepStrictEqual(installation, metadata.smsInstallation));
+
+  // Neither matching copy authenticates the independent custodian's installation pin.
+  phase = 'SMS_INSTALLATION_PIN_REQUIRED';
+  throw new Error('INDEPENDENT_ROLE_INVENTORY_REJECTED');
+}
+
+async function extract(files, pin, metadata, tar, crypto) {
+  const { id, size, manifest, sourceDatabase } = metadata;
   phase = 'DECRYPT';
   await crypto.decryptRecoveryArchive(files.archive, tar, read(files.key, 65536).toString(), pin);
 
@@ -84,6 +107,7 @@ async function extract(files, pin, { id, size, manifest, sourceDatabase }, tar, 
     && (source.physicalColumns === null || (Array.isArray(source.physicalColumns)
       && source.physicalColumns.every(row => typeof row.name === 'string' && Array.isArray(row.columns)
         && row.columns.every(column => typeof column.name === 'string' && Number.isInteger(column.number))))));
+  checkSmsInstallation(source, metadata);
   const matches = manifest.components.filter(c => [component, dormantAcl].includes(c.path));
   check(matches.length === 1);
   const dormant = matches[0].path === dormantAcl;
@@ -217,7 +241,7 @@ async function main(args) {
 
 if (require.main === module) main(process.argv.slice(2)).catch(error => {
   if (phase === 'WORKER') {
-    const child = /^INDEPENDENT_ROLE_INVENTORY_REJECTED (METADATA|DIGEST|DECRYPT|MANIFEST|COMPONENT|ROLES|OUTPUT|CLEANUP)$/m.exec(error.stderr?.toString());
+    const child = /^INDEPENDENT_ROLE_INVENTORY_REJECTED (METADATA|DIGEST|DECRYPT|MANIFEST|COMPONENT|SMS_INSTALLATION_PIN_REQUIRED|ROLES|OUTPUT|CLEANUP)$/m.exec(error.stderr?.toString());
     if (child) phase = child[1];
   }
   console.error('INDEPENDENT_ROLE_INVENTORY_REJECTED ' + phase);

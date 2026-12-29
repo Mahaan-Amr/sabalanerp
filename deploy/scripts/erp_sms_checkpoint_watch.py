@@ -12,7 +12,7 @@ from native_advisory import InheritedHost
 from native_source import _docker
 
 
-def _watch_sms_checkpoint(*, child, lock, session, identity, graph, image_inspect, retention_sha256):
+def _watch_sms_checkpoint(*, child, lock, notify_running, session, identity, graph, image_inspect, retention_sha256):
     """Call immediately in the original heartbeat-owned process, with FD9 held.
 
     The owner launches once with DEVNULL streams, keeps its attempt fence and
@@ -73,9 +73,15 @@ def _watch_sms_checkpoint(*, child, lock, session, identity, graph, image_inspec
         line = _docker('inspect', '--type=container', '--format', fields, container)
         values = (container, '/' + name, image, 'sh', expected[-3:], 'sabalanerp', 'deployment', operation)
         prefix = ' '.join(json.dumps(value, separators=(',', ':')) for value in values)
-        require(line in ((prefix + ' "created"\n').encode(), (prefix + ' "running"\n').encode()))
+        while line == (prefix + ' "created"\n').encode():
+            guard()
+            require(listed(selector) == found and status() is None)
+            time.sleep(0.25)
+            line = _docker('inspect', '--type=container', '--format', fields, container)
+        require(line == (prefix + ' "running"\n').encode())
         require(listed(selector) == found and status() is None)
         guard()
+        notify_running(child=child)
     except BaseException:
         # Even a failed observation must not unwind past a living backup owner.
         failed = True

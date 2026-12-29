@@ -26,6 +26,7 @@ _SOURCES = (
     'erp_sms_checkpoint_marker.py',
     'erp_sms_checkpoint_owner.py',
     'erp_sms_checkpoint_retention.py',
+    'erp_sms_checkpoint_sync.py',
     'erp_sms_checkpoint_watch.py',
     'erp_sms_control.py',
     'erp_sms_custody.py',

@@ -47,7 +47,64 @@ def _render_checkpoint(argv, env, graph, identity):
     require(resolved == dict(original, image=env['DEPLOYMENT_BACKEND_IMAGE'], environment=expected))
 
 
-def _capture_checkpoint(*, lock, session, identity, pin, advisory_pid, plan_raw, operator_commit):
+def _owned_checkpoint(*, heartbeat, deadline, lock, session, identity, pin, advisory_pid, plan_raw, operator_commit):
+    """Single-threaded original owner only, after admission and retention.
+
+    The private control heartbeat must confirm success explicitly. No renewal
+    overlaps the quiet checks. Never kill or relaunch a checkpoint on failure.
+    """
+    import time
+    from erp_sms_checkpoint_sync import _checkpoint_sync
+
+    held = lock.check()
+    sources = _source_guard(plan_raw=plan_raw, operator_commit=operator_commit, lock=lock, session=session)
+    require(session['phase'] == 'SERVICES_DRAINED' and len(os.listdir('/proc/self/task')) == 1
+            and heartbeat() is True and lock.check() == held)
+    sources()
+    wait_started, child_side, cancel = _checkpoint_sync(session=session, deadline=deadline)
+    try:
+        pid = os.fork()
+    except BaseException:
+        cancel()
+        raise
+    if pid == 0:
+        try:
+            _capture_checkpoint(lock=lock, session=session, identity=identity, pin=pin,
+                                advisory_pid=advisory_pid, plan_raw=plan_raw, operator_commit=operator_commit,
+                                notify_running=child_side())
+        except BaseException:
+            os._exit(1)
+        os._exit(0)
+
+    failed = False
+    try:
+        wait_started(pid)
+    except BaseException:
+        failed = True
+    # A missing start message cannot authorize a concurrent renewal. Wait
+    # for the same child and leave the attempt fenced for reconciliation.
+    renew = None if failed else time.monotonic() + 60
+    while True:
+        try:
+            observed, status = os.waitpid(pid, os.WNOHANG)
+            if observed == pid:
+                break
+        except ChildProcessError:
+            raise RuntimeError('ERP_SMS_CHECKPOINT_OWNER_HOLD') from None
+        except BaseException:
+            failed = True
+            continue
+        try:
+            if renew is not None and time.monotonic() >= renew:
+                renew = time.monotonic() + 60
+                require(lock.check() == held and heartbeat() is True and lock.check() == held)
+            time.sleep(1)
+        except BaseException:
+            failed = True
+    require(not failed and os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0 and lock.check() == held)
+
+
+def _capture_checkpoint(*, lock, session, identity, pin, advisory_pid, plan_raw, operator_commit, notify_running):
     """The calling process must be the child of the original heartbeat owner."""
     env = {}
     try:
@@ -114,7 +171,7 @@ def _capture_checkpoint(*, lock, session, identity, pin, advisory_pid, plan_raw,
                                 plan=session['maintenanceImages']['planSha256']), sort_keys=True) + '\n').encode(), 0o400)
         child = subprocess.Popen(argv, cwd=ROOT, env=env, close_fds=True, stdin=subprocess.DEVNULL,
                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        _watch_sms_checkpoint(child=child, lock=lock, **bound)
+        _watch_sms_checkpoint(child=child, lock=lock, notify_running=notify_running, **bound)
         sources()
         require(lock.check() == held and os.getppid() == parent and _mount(backup, _REMOTE) == mount)
     except Exception:

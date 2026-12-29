@@ -17,7 +17,7 @@ const lockSettlementContracts = async (tx: Prisma.TransactionClient, openItemIds
   const ids = [...new Set(items.map(item => item.contractId).filter((id): id is string => Boolean(id)))].sort();
   if (ids.length) await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "sales_contracts" WHERE "id" IN (${Prisma.join(ids)}) ORDER BY "id" FOR UPDATE`);
 };
-import { statementInvoiceMovements, statementReturnItemIds } from './customerStatementSales';
+import { statementFrozenPrint, statementInvoiceMovements, statementReturnItemIds } from './customerStatementSales';
 import { statementPeriodEnd, statementInvoiceLinks, customerStatement, statementHtml, statementWorkbook } from './customerStatement';
 import {
   AccountingCustomerTreasuryError,
@@ -1841,7 +1841,7 @@ export async function readCustomerStatement(database: Database, input: Statement
       if (refund.reversalVoucherId) receiptByMovement.set(refund.id + ':offset', source);
     }
   }
-  const links = statementInvoiceLinks(invoices,projection.activityItems,projection.creditAllocations);
+  const links = statementInvoiceLinks(invoices,projection.activityItems,projection.creditAllocations,voucherById);
   const items = new Map(period.activityItems.map(item => [item.id,item]));
   const refunds = new Set(projection.refunds.flatMap(row=>[row.id,row.id+':offset']));
   const details = movements.map(row => {
@@ -1858,7 +1858,8 @@ export async function readCustomerStatement(database: Database, input: Statement
     const item = items.get(id);
     const link = links.get(id);
     const kind = link?.kind ?? (refunds.has(id) ? 'REFUND' : receipt?.id === id ? 'RECEIPT' : 'CORRECTION');
-    const label = kind === 'RETURN' ? 'برگشت فروش · ' + row.label : kind === 'SALE' ? 'فروش · ' + row.label
+    const label = link?.originalDiscount ? row.label + ' · بابت ' + link.originalDiscount
+      : kind === 'RETURN' ? 'برگشت فروش · ' + row.label : kind === 'SALE' ? 'فروش · ' + row.label
       : kind === 'RECEIPT' && (check || (receipt && 'componentKind' in receipt && receipt.componentKind === 'CHECK')) ? 'دریافت چک' : row.label;
     return { ...row, ...link, kind, label, invoiceId:link?.invoiceId ?? null, dispatchNumber:link?.dispatchNumber ?? '',
       unpaidRials:item?.kind === 'RECEIVABLE' ? String(item.remainingRials) : null,
@@ -1885,7 +1886,14 @@ export async function readCustomerStatement(database: Database, input: Statement
   const products = returnIds.length ? await database.projectReturnVersionItem.findMany({
     where:{id:{in:returnIds}}, select:{id:true,productName:true},
   }) : [];
-  const expanded = statementInvoiceMovements(details,invoices,vouchers,input.profileId,
+  const frozen = new Map<string,Awaited<ReturnType<typeof statementFrozenPrint>>>();
+  for (const {dispatchInvoice} of invoices) {
+    if (dispatchInvoice && !frozen.has(dispatchInvoice.id))
+      frozen.set(dispatchInvoice.id,await statementFrozenPrint(database,dispatchInvoice));
+  }
+  const expanded = statementInvoiceMovements(details,invoices.map(invoice=>({
+    ...invoice,frozenPrint:frozen.get(invoice.dispatchInvoice?.id ?? ''),
+  })),vouchers,input.profileId,
     new Map(products.map(product=>[product.id,product.productName])));
   const codes = resolved.book ? await database.accountingDimensionMember.findMany({
     where:{ dimensionType:{bookId:resolved.book.id, sourceKind:profile.partySourceKind},

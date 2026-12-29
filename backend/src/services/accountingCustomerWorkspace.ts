@@ -486,6 +486,10 @@ export type SepidarNativeOpeningExecution = {
 
 const sepidarOpeningExecutorId = 'system:sepidar-opening';
 
+function requireOrdinaryCounterpart(code:string|undefined) {
+  if (code === '411002') fail('DISCOUNT_RESTRICTED', 'از مسیر تخفیف مشتری استفاده کنید.');
+}
+
 export async function recordCustomerAccountOperation(database: PrismaClient, id: string, input: CustomerAccountOperation,
   nativeExecution?: SepidarNativeOpeningExecution) {
   const discount = input.kind === 'DISCOUNT' || input.kind === 'REVERSE_DISCOUNT';
@@ -570,6 +574,7 @@ export async function recordCustomerAccountOperation(database: PrismaClient, id:
       if (!input.counterAccountId || [rule.receivableAccountId, rule.customerAdvanceAccountId].includes(input.counterAccountId)) return fail('COUNTER_ACCOUNT_REQUIRED', 'حساب مقابل افتتاحیه معتبر و متفاوت انتخاب کنید.');
       const counterpart = await tx.accountingLedgerAccount.findUnique({ where: { id: input.counterAccountId }, include: { dimensionRules: true } });
       if (!counterpart || counterpart.bookId !== resolved.book!.id || counterpart.retiredAt) return fail('COUNTER_ACCOUNT_REQUIRED', 'حساب مقابل افتتاحیه متعلق به دفتر و فعال باشد.');
+      requireOrdinaryCounterpart(counterpart.code);
       if (counterpart.statementRole === 'ASSET' && counterpart.partyRequirement === 'REQUIRED') return fail('INSTRUMENT_SOURCE_REQUIRED', 'افتتاحیه ابزار دریافتنی باید با منشأ ابزار تطبیق شود؛ اعتبار مستقل جای دریافت چک نیست.');
       const sepidarAdmission = sepidar ? {
         ...sepidar, bookId: resolved.book!.id, profileId: profile.id, actorId: input.actor.id, occurredAt: input.occurredAt,
@@ -743,7 +748,7 @@ export async function recordCustomerAccountOperation(database: PrismaClient, id:
     if (!counterAccount || (!recipient && counterAccount === customerAccount)) return fail('COUNTER_ACCOUNT_REQUIRED', 'حساب مقابل معتبر و متفاوت انتخاب کنید.', 400);
     if (!recipient && input.kind !== 'REFUND' && [rule.receivableAccountId, rule.customerAdvanceAccountId].includes(counterAccount)) return fail('CUSTOMER_COUNTER_ACCOUNT_FORBIDDEN', 'حساب مقابل نباید حساب دریافتنی یا پیش‌دریافت همین مشتری باشد.', 400);
     const counterpart = await tx.accountingLedgerAccount.findUnique({ where: { id: counterAccount } });
-    if (!discount && counterpart?.code === '411002') return fail('DISCOUNT_RESTRICTED', 'از مسیر تخفیف مشتری استفاده کنید.');
+    if (!discount) requireOrdinaryCounterpart(counterpart?.code);
     if (!recipient && input.kind !== 'REFUND' && counterpart?.statementRole === 'ASSET' && counterpart.partyRequirement === 'REQUIRED') return fail('INSTRUMENT_SOURCE_REQUIRED', 'برای ابزار چکی از دریافت دارای منشأ ابزار استفاده کنید؛ بستانکاری مستقل مسیر جایگزین نیست.');
     const evidence = { type: 'CUSTOMER_ACCOUNT_OPERATION', id: input.idempotencyKey, version: 1, payload, hash };
     const line = (accountId: string, debit: bigint, credit: bigint, partyId?: string, financialAccountId?: string) => ({

@@ -1,3 +1,4 @@
+import { statementRate } from './customerStatementSales';
 import * as XLSX from 'xlsx';
 import { AccountingCustomerTreasuryError } from './accountingCustomerTreasury';
 
@@ -6,12 +7,17 @@ const categories: Record<string,string> = {
 };
 const normalize = (text: string) => text.trim().toLowerCase().replace(/[۰-۹٠-٩]/g, digit => String(digit.charCodeAt(0) % 16));
 
+function publicReference(value:string, dispatch?:string) {
+  return value.replace(/\bTRIP-([0-9]+)-[0-9]+\b/gi,(_,number)=>'فاکتور خروج '+(dispatch || number))
+    .replace(/\b(?:ACC-|TRIP-)?(?:\d{4}-)?[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}\b/gi,'').trim();
+}
+
 export type StatementFilters = {
   direction?:string; contracts?:string; project?:string; dispatch?:string; document?:string; detailed?:boolean;
 };
 type Movement = {
   component?:string;
-  details?: {label:string;note?:string;length?:string;width?:string;area?:string;rateRials?:string;unit?:string}[];
+  details?: {label:string;note?:string;length?:string;width?:string;area?:string;rateRials?:string;rateText?:string;unit?:string}[];
   kind?: string; invoiceId?: string|null; dispatchNumber?: string; unpaidRials?: string|null; invoiceNumber?:string;
   id: string; at: string; debit: string; credit: string; label: string;
   contract: string; project: string; cheque: string; receipt: string; voucher: string;
@@ -35,10 +41,17 @@ export function customerStatement(name: string, movements: Movement[], range: St
   const filters = [range.direction==='debit'?'بدهکار':range.direction==='credit'?'بستانکار':'',range.project,
     range.dispatch && 'فاکتور '+range.dispatch,range.document && 'سند '+range.document];
   const unpaid = new Set(movements.filter(row=>BigInt(row.unpaidRials ?? '0')>0n).map(row=>row.id.replace(/:sale:\d+$/,'')));
+  const saleId = (id:string) => id.replace(/:sale:\d+$/, '');
+  const componentQuery = ['سنگ','برش','ابزار','سایر خدمات','کالا و خدمات'].includes(search);
+  const matchingDetails = new Set(search ? movements.filter(row=>row.details?.some(line=>
+    [line.label,line.note].some(value=>value && normalize(value).includes(search)))).map(row=>saleId(row.id)) : []);
   let net = 0n;
   let opening = 0n, debit = 0n, credit = 0n;
   const rows: Array<Movement & { balance: string }> = [];
-  for (const movement of movements) {
+  for (const raw of movements) {
+    const movement = {...raw,label:publicReference(raw.label,raw.dispatchNumber),
+      voucher:publicReference(raw.voucher),receipt:publicReference(raw.receipt),
+      invoiceNumber:raw.invoiceNumber && publicReference(raw.invoiceNumber,raw.dispatchNumber)};
     if (movement.at > asOf || BigInt(movement.debit) === BigInt(movement.credit)) continue;
     if (from && movement.at < from) {
       opening += BigInt(movement.debit) - BigInt(movement.credit);
@@ -55,8 +68,9 @@ export function customerStatement(name: string, movements: Movement[], range: St
     if (range.document && normalize(movement.voucher) !== normalize(range.document)) continue;
     if (range.kind === 'UNPAID' ? !unpaid.has(movement.id.replace(/:sale:\d+$/,'')) :
         range.kind && range.kind !== movement.kind) continue;
-    if (search && ![movement.contract, movement.dispatchNumber, movement.invoiceNumber, movement.label, movement.voucher, movement.project, movement.cheque, movement.component,
-      ...(movement.details ?? []).flatMap(line=>[line.label,line.note])]
+    if (search && componentQuery && movement.component) {
+      if (movement.component !== search) continue;
+    } else if (search && !matchingDetails.has(saleId(movement.id)) && ![movement.contract, movement.dispatchNumber, movement.invoiceNumber, movement.label, movement.voucher, movement.project, movement.cheque, movement.component]
         .some(value => value && normalize(value).includes(search))) continue;
     debit += BigInt(movement.debit);
     credit += BigInt(movement.credit);
@@ -91,7 +105,7 @@ const summary = (report: Report) => ({
 });
 
 function detailValues(item:NonNullable<Movement['details']>[number]) {
-  return [item.note,item.length,item.width,item.area,item.rateRials && money(item.rateRials),item.unit].map(x=>x ?? '');
+  return [item.note,item.length,item.width,item.area,item.rateText ?? statementRate(item.rateRials ?? '').rateText,item.unit].map(x=>x ?? '');
 }
 
 export function statementWorkbook(report: Report) {
@@ -130,7 +144,7 @@ export function statementWorkbook(report: Report) {
     const {at,measures}=report.snapshot;
     append('شاخص‌ها',[['تاریخ گزارش','شاخص','ریال'],...measures.map(row=>[date(at),row.label,row.amountRials ?? 'نیازمند بررسی'])]);
     append('گردش شاخص‌ها',[['شاخص','تاریخ','شرح','ریال','شناسه','گروه رسید','جزء رسید','اعتبار','منشأ','قرارداد','فاکتور','چک','سند'],
-      ...measures.flatMap(metric=>metric.rows.map(row=>[metric.label,date(row.at),row.label,row.amountRials,row.id,
+      ...measures.flatMap(metric=>metric.rows.map(row=>[metric.label,date(row.at),publicReference(row.label),row.amountRials,row.id,
         row.groupId ?? '',row.receiptId ?? '',row.creditItemId ?? '',row.originId ?? '',row.contractId ?? '',
         row.invoiceId ?? '',row.checkInstrumentId ?? '',row.voucherId ?? '']))]);
   }
@@ -201,15 +215,16 @@ export function statementHtml(report: Report) {
 
 export function statementInvoiceLinks(
   invoices: Array<{id:string; number:string; referenceInvoiceId:string|null; dispatchInvoice:{number:bigint}|null}>,
-  items: Array<{id:string; invoiceId:string|null; sourceKind:string; discountInvoiceId?:string|null; correctionInvoiceId?:string|null}>,
+  items: Array<{id:string; invoiceId:string|null; sourceKind:string; ledgerVoucherId?:string|null; occurredAt?:Date; description?:string|null; discountInvoiceId?:string|null; correctionInvoiceId?:string|null}>,
   settlements: Array<{creditItemId:string; lines:Array<{openItemId:string}>}>,
+  voucherNumbers:ReadonlyMap<string,string> = new Map(),
 ) {
   const byInvoice = new Map(invoices.map(invoice => [invoice.id,invoice]));
   const byItem = new Map(items.map(item => [item.id,item]));
   const reversedCredits = new Map(settlements.flatMap(link =>
     link.lines.map(line => [line.openItemId,link.creditItemId] as const)));
   const related = new Map<string,string[]>();
-  const links = new Map<string,{relatedItemIds?:string[]; kind:string; invoiceId:string|null; invoiceNumber:string; dispatchNumber:string}>();
+  const links = new Map<string,{originalDiscount?:string; relatedItemIds?:string[]; kind:string; invoiceId:string|null; invoiceNumber:string; dispatchNumber:string}>();
   for (const item of items) {
     const reversal = item.sourceKind === 'PROJECT_RETURN_REVERSAL';
     const credit = reversal ? byItem.get(reversedCredits.get(item.id) ?? '') : item;
@@ -223,7 +238,11 @@ export function statementInvoiceLinks(
       ids.push(item.id);
       related.set(original.id,ids);
     }
-    links.set(item.id,{ kind, invoiceId:original?.id ?? null,
+    const grant = item.sourceKind === 'REVERSE_DISCOUNT' ? byItem.get(reversedCredits.get(item.id) ?? '') : undefined;
+    const number = voucherNumbers.get(grant?.ledgerVoucherId ?? '');
+    const originalDiscount = grant?.sourceKind === 'DISCOUNT' ? (number ? 'سند تخفیف '+number :
+      ['تخفیف اولیه',grant.occurredAt && date(grant.occurredAt.toISOString()),grant.description].filter(Boolean).join(' · ')) : undefined;
+    links.set(item.id,{ originalDiscount, kind, invoiceId:original?.id ?? null,
       invoiceNumber:original?.number ?? '', dispatchNumber:original?.dispatchInvoice?.number.toString() ?? '' });
   }
   for (const link of links.values()) {

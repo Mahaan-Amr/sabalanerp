@@ -2,16 +2,18 @@ import type { ReturnGroup } from './projectReturnSettlement';
 import { parsePrintNumber, shipmentUnitLabel } from '../documents/dispatch/dispatchPrintLayout';
 import { hashAccountingEvidence } from './accountingLedgerFoundation';
 import { salesInvoiceDisplayData, type IssuedInvoiceSnapshot } from './salesDispatchInvoice/render';
-import { invoiceSourceHash } from './salesDispatchInvoice/source';
+import type { Prisma } from '@prisma/client';
+import { invoiceSourceHash, readIssuedInvoicePrint } from './salesDispatchInvoice/source';
 
 type Movement = {
   id:string; kind:string; label:string; debit:string; credit:string; unpaidRials:string|null;
   invoiceId:string|null; contractId:string|null; voucherId:string|null;
 };
-type Detail = {label:string; note?:string; length?:string; width?:string; area?:string; rateRials?:string; unit?:string};
+type Detail = {label:string; note?:string; length?:string; width?:string; area?:string; rateRials?:string; rateText?:string; unit?:string};
 type Expanded<T> = T & {component?:string; details?:Detail[]};
 type Posting = {
   id:string; contractId:string; ledgerVoucherId:string;
+  frozenPrint?:unknown;
   dispatchInvoice:{id:string; snapshot:unknown; sourceHash:string}|null;
 };
 type Voucher = {id:string; sourceType:string; sourcePayload:unknown; sourceHash:string};
@@ -20,10 +22,29 @@ type SaleEvidence = {
   assessedLines:{id:string; productRowId:string; netRials:string; taxRials:string}[];
 };
 
+// The accounting hash deliberately omits print. Rebuild once per issued
+// dispatch from the frozen allocation/pricing bindings, never its cached rows.
+export async function statementFrozenPrint(tx: Prisma.TransactionClient, issued: Posting['dispatchInvoice']) {
+  if (!issued?.snapshot) return;
+  const {number, issuedAt, replacesNumber, pdfLayoutVersion, documentStatus, print, ...source} = issued.snapshot as IssuedInvoiceSnapshot;
+  if (invoiceSourceHash(source) !== issued.sourceHash) return;
+  return readIssuedInvoicePrint(tx, source);
+}
+
+export function statementRate(value:string) {
+  const percent = /[%٪]/.test(value);
+  const decimal = parsePrintNumber(value.replace(/[%٪]/g,''))?.toFixed();
+  if (!decimal) return {};
+  const [whole,fraction] = decimal.split('.');
+  const rateText = BigInt(whole).toLocaleString('fa-IR') +
+    (fraction ? '٫' + fraction.replace(/\d/g,d=>'۰۱۲۳۴۵۶۷۸۹'[+d]) : '') + (percent ? '٪' : '');
+  return {rateText,rateRials:percent ? undefined : decimal};
+}
+
 function sale<T extends Movement>(movement:T, posting:Posting, voucher:Voucher): Expanded<T>[] {
   const issued = posting.dispatchInvoice;
   const evidence = voucher.sourcePayload as SaleEvidence;
-  if (!issued || movement.credit !== '0' || movement.debit === '0' || (movement.contractId && movement.contractId !== posting.contractId) ||
+  if (!issued || !posting.frozenPrint || movement.credit !== '0' || movement.debit === '0' || (movement.contractId && movement.contractId !== posting.contractId) ||
       voucher.sourceType !== 'CONTROL_TRANSFER' || voucher.id !== posting.ledgerVoucherId ||
       posting.contractId !== evidence.contractId || evidence.dispatch?.invoiceId !== issued.id) return [movement];
   const snapshot = issued.snapshot as IssuedInvoiceSnapshot;
@@ -32,7 +53,7 @@ function sale<T extends Movement>(movement:T, posting:Posting, voucher:Voucher):
 
   // Invoice display amounts already reflect the shipment share, currency and
   // cumulative rounding. Keep the original order even on mixed-contract trips.
-  const {groups} = salesInvoiceDisplayData({...snapshot, drivers:[]});
+  const {groups} = salesInvoiceDisplayData({...snapshot, print:posting.frozenPrint as IssuedInvoiceSnapshot['print'], drivers:[]});
   const byKey = new Map(source.lines.map((line,index)=>[line.key,{line,rows:groups[index].rows}]));
   const details:Detail[] = [];
   const components = new Map<string,bigint>();
@@ -55,7 +76,7 @@ function sale<T extends Movement>(movement:T, posting:Posting, voucher:Voucher):
       const [rate,unit] = (row.rate ?? '').split(' / ');
       if (![row.description,row.category,row.length,row.width,row.squareMeasurement].every(value=>typeof value === 'string')) return [movement];
       details.push({ label:row.description, note:row.category, length:row.length, width:row.width,
-        area:row.squareMeasurement, rateRials:parsePrintNumber(rate)?.toFixed(0), unit });
+        area:row.squareMeasurement, ...statementRate(rate), unit });
       if (!amounts[index]) continue;
       cumulative += amounts[index];
       const current = (net*cumulative + total/2n)/total;
@@ -106,7 +127,7 @@ export function statementInvoiceMovements<T extends Movement>(
         const details = group.rows.map(item=>({
           label:returnProducts.get(item.itemId) ?? 'مرجوعی سنگ',
           note:item.quantity + ' ' + shipmentUnitLabel(item.unit),
-          rateRials:parsePrintNumber(item.netRateRials ?? '')?.toFixed(0), unit:'متر مربع',
+          ...statementRate(item.netRateRials ?? ''), unit:'متر مربع',
         }));
         return [{...row,details}];
       }

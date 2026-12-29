@@ -17,10 +17,18 @@ test('manager posts an independent non-cash discount without debt and reverses t
         currencyBehavior:'BASE_ONLY' as const,effectiveFrom:f.year.startsAt,actorId:actor.id};
       const parent = await db.accountingLedgerAccount.findUniqueOrThrow({where:{id:counter.parentId!}});
       const kol = await admin.createAccount({...base,code:'411',level:'KOL',normalSide:'CREDIT',parentId:parent.parentId!,titlePersian:'فروش'});
-      await admin.createAccount({...base,code:'411002',level:'MOIN',normalSide:'DEBIT',parentId:kol.id,
+      const discountAccount = await admin.createAccount({...base,code:'411002',level:'MOIN',normalSide:'DEBIT',parentId:kol.id,
         contraAccountId:counter.id,titlePersian:'تخفیفات تسویه فروش'});
       const id = await f.customer();
       const read = () => readCustomerWorkspace(db,{id,asOf:new Date(),userId:actor.id});
+      const before = await read();
+      const ordinary = {...common,counterAccountId:discountAccount.id,amountRials:137n};
+      await assert.rejects(recordCustomerAccountOperation(db,id,{...ordinary,kind:'CREDIT',idempotencyKey:randomUUID()}),
+        {code:'DISCOUNT_RESTRICTED'});
+      await assert.rejects(recordCustomerAccountOperation(db,id,{...ordinary,kind:'OPENING',amountRials:-137n,idempotencyKey:randomUUID(),
+        openingReview:{expectedSnapshotHash:before.openingSnapshotHash!,identityConfirmed:true,totalConfirmed:true,
+          lines:[{key:'credit',kind:'CREDIT',amountRials:137n,existingSourceIds:[],reference:'مستند مانده قبلی'}]}}),
+        {code:'DISCOUNT_RESTRICTED'});
       const grant = {...common,actor,kind:'DISCOUNT' as const,counterAccountId:undefined,managerApproved:true,
         amountRials:137n,idempotencyKey:randomUUID()};
       const posted = await recordCustomerAccountOperation(db,id,grant);

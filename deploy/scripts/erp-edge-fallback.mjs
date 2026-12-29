@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
+import {assertTerminalAcksIdle} from './erp-edge-retirement-channel.mjs';
 import {BrowserOperationJournal} from './browser-operation-journal.mjs';
 import {BrowserRoutingStore} from './browser-routing-store.mjs';
 import {readPinnedContent} from './prebuilt-release-plan.mjs';
@@ -212,6 +213,7 @@ async function main() {
     return;
   }
   assert.ok(['drained','restore','verify-detach','refresh-drained'].includes(mode));
+  assertTerminalAcksIdle(path.join(state.root,'journals'));
   assert.match(nginxId,/^[a-f0-9]{64}$/);
   const docker = args => execFileSync('docker',['--host','unix:///var/run/docker.sock','exec',nginxId,...args],
     {encoding:'utf8',timeout:30000,stdio:['ignore','pipe','pipe']});
@@ -242,6 +244,7 @@ async function main() {
     await journal.initialize();
     assert.equal((await journal.pending()).length,0,'ERP_EDGE_PROTECTED_FALLBACK_PENDING_WORK');
   }
+  assertTerminalAcksIdle(path.join(state.root,'journals'));
 }
 
 if (path.resolve(process.argv[1] ?? '') === fileURLToPath(import.meta.url)) {

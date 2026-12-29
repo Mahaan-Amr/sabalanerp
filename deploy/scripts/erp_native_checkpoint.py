@@ -47,7 +47,14 @@ def measured_sms_return_sql():
     return f"""(SELECT count(*)=1 FROM public._prisma_migrations WHERE migration_name='{MEASUREMENT}')
       AND EXISTS (SELECT FROM public._prisma_migrations p WHERE p.migration_name='{MEASUREMENT}'
         AND p.rolled_back_at IS NULL AND p.applied_steps_count=1 AND p.checksum='{MEASUREMENT_SHA256}'
-        AND p.finished_at<=m.started_at)
+        AND p.started_at<=p.finished_at AND p.finished_at<=m.started_at
+        AND encode(sha256(convert_to(p.logs,'UTF8')),'hex')=m.logs::jsonb->>'measurementReceiptSha256'
+        AND p.logs::jsonb->>'format'='sabalan-protected-current-release/v2'
+        AND p.logs::jsonb->>'sqlSha256'=p.checksum
+        AND p.logs::jsonb->>'deploymentId'=m.logs::jsonb->>'deploymentId'
+        AND p.logs::jsonb->>'releaseId'=m.logs::jsonb->>'releaseId'
+        AND p.logs::jsonb->'catalogDatabase'=m.logs::jsonb->'catalogDatabase'
+        AND p.logs::jsonb->>'order'='119' AND m.logs::jsonb->>'order'='120')
       AND (SELECT count(*)=1 AND bool_and(
         c.relkind='r' AND c.relpersistence='p' AND NOT c.relispartition
         AND k.conname='project_return_item_calculation_basis_check'
@@ -326,17 +333,22 @@ def check_sms_catalog(identity, deployment_id, target_commit, *, reference):
         FROM public.sms_tracking_activation
       )
       SELECT json_build_object('ready',
-        (SELECT count(*)=559 AND count(DISTINCT migration_name)=559
+        (SELECT count(DISTINCT migration_name)=count(*)
           AND bool_and(finished_at IS NOT NULL AND checksum IS NOT NULL)
           AND encode(sha256(convert_to(string_agg(entry,chr(10) ORDER BY migration_name COLLATE "C"),
-            'UTF8')),'hex')='{SMS_LEDGER_SHA256}'
+            'UTF8')),'hex')=CASE count(*) WHEN 559 THEN '{SMS_LEDGER_SHA256}'
+              WHEN 560 THEN '{MEASURED_SMS_LEDGER_SHA256}' END
           AND encode(sha256(convert_to(string_agg(entry,chr(10) ORDER BY migration_name COLLATE "C")
-            FILTER (WHERE migration_name<>'{SMS}'),'UTF8')),'hex')='{LEDGER_SHA256}' FROM history)
+            FILTER (WHERE migration_name NOT IN ('{SMS}','{MEASUREMENT}')),'UTF8')),'hex')='{LEDGER_SHA256}' FROM history)
         AND (SELECT count(*)=1 FROM sms)
         AND (SELECT count(*)=1 FROM activation)
         AND EXISTS (SELECT FROM sms m JOIN public.deployment_operations d ON d.id='{deployment_id}'
           CROSS JOIN activation a
           WHERE m.rolled_back_at IS NULL AND m.applied_steps_count=1 AND m.checksum='{SMS_SHA256}'
+            AND (((SELECT count(*) FROM history)=559
+                AND NOT EXISTS (SELECT FROM public._prisma_migrations WHERE migration_name='{MEASUREMENT}')
+                AND NOT (m.logs::jsonb ? 'measurementReceiptSha256'))
+              OR ((SELECT count(*) FROM history)=560 AND ({measured_sms_return_sql()})))
             AND d."releaseId"='{deployment_id[7:]}' AND d."targetCommit"='{target_commit}'
             AND d."checkpointJson"->>'deploymentId'=d.id AND d."checkpointJson"->>'releaseId'=d."releaseId"
             AND d."checkpointJson"->>'targetCommit'=d."targetCommit"
@@ -447,7 +459,7 @@ def read_checkpoint(authority):
 
 
 def read_sms_return_checkpoint(owner, operation):
-    """Completed 559 only. Private in-process observation, never a routing mode.
+    """Completed SMS histories only. Private in-process observation, never a routing mode.
 
     The native observer must authenticate the latest checkpoint and the
     original install receipt and activation readback independently of this

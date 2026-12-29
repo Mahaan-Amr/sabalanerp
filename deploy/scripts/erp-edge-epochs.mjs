@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { assertTerminalAcksIdle } from './erp-edge-retirement-channel.mjs';
 import { BrowserOperationJournal } from './browser-operation-journal.mjs';
 import { BROWSER_SUPPORT_MS } from './browser-release-routing.mjs';
 import { BrowserRoutingStore } from './browser-routing-store.mjs';
@@ -191,6 +192,7 @@ async function assertJournalsIdle(root) {
     await journal.initialize();
     assert.equal((await journal.pending()).length, 0, 'ERP_EDGE_EPOCH_PENDING_BROWSER_OPERATIONS');
   }
+  assertTerminalAcksIdle(path.join(root, 'journals'));
 }
 
 /** Retire only old private carriers. The detached publication and all of its
@@ -262,6 +264,7 @@ export async function archiveDetachedErpEpoch(repository, sessionFile, {
     assert.ok(pinned, 'ERP_EDGE_EPOCH_CARRIER_CHANGED');
     assert.deepEqual(identity(pinned), identity(row), 'ERP_EDGE_EPOCH_CARRIER_CHANGED');
     validate(service, pinned);
+    assertTerminalAcksIdle(path.join(root, 'journals'));
     if (pinned.State.Running) runDocker(['stop', '--time', '30', pinned.Id]);
     assert.equal(assertIdle(), nginxId, 'ERP_EDGE_EPOCH_DIRECT_INGRESS_CHANGED');
     await assertJournalsIdle(root);
@@ -276,6 +279,7 @@ export async function archiveDetachedErpEpoch(repository, sessionFile, {
   assert.ok(services.every(service => !inspectCarrier(service, runDocker)), 'ERP_EDGE_EPOCH_CARRIER_STILL_PRESENT');
   assert.equal((await readDetachedEpoch(root, [report])).journalSha256, epoch.journalSha256);
   assert.equal(assertIdle(), nginxId, 'ERP_EDGE_EPOCH_DIRECT_INGRESS_CHANGED');
+  assertTerminalAcksIdle(path.join(root, 'journals'));
   fs.renameSync(root, archived);
   syncDirectory(history);
   syncDirectory(path.dirname(root));

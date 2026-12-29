@@ -155,6 +155,45 @@ const inspectInstall = Symbol();
 const installationGate = new AsyncLocalStorage();
 const installers = new WeakSet();
 
+// Match protected-configuration.rollbackBinding, including its sorted role order.
+// The rollback image set is narrower than the independently measured inventory.
+function installationRollbackPin(request, session, first) {
+  if (request.command === 'installation-preflight') {
+    required(session === null && first === undefined);
+    return null;
+  }
+  const {maintenanceImages, controlImage, rollbackReleaseSet: images} = session;
+  required(isDeepStrictEqual(maintenanceImages, first.maintenanceImages) &&
+    maintenanceImages.planSha256 === request.maintenanceSha256 &&
+    maintenanceImages.content.applicationCommit === request.targetCommit &&
+    typeof controlImage === 'string' && /^sha256:[a-f0-9]{64}$/.test(controlImage) &&
+    maintenanceImages.content.images.backend.image === controlImage &&
+    isDeepStrictEqual(maintenanceImages.content.target, {composeFile: 'docker-compose.prod.yml', qaPlanSha256: null}) &&
+    session.previousApplicationTopology === 'erp-only' && session.targetApplicationTopology === 'erp-only');
+  const roles = ['backend','frontend','nginx','postgres'];
+  if (Object.hasOwn(images, 'clamav')) roles.push('clamav');
+  roles.sort();
+  required(isDeepStrictEqual(Object.keys(images).sort(), roles) &&
+    roles.every(role => typeof images[role] === 'string' && /^sha256:[a-f0-9]{64}$/.test(images[role])) &&
+    (!Object.hasOwn(first, 'rollbackRuntimeBackendImage') || first.rollbackRuntimeBackendImage === images.backend));
+  return sha(JSON.stringify(roles.map(role => [role, images[role]])));
+}
+
+function authenticatedHandoff(proof, request, rollbackReleaseSetSha256) {
+  const {manifest, recoveryHandoff, expiresAt} = proof;
+  const ordered = {format: 'sabalan-biometric-recovery-handoff/v1', maintenanceSha256: request.maintenanceSha256};
+  for (const role of ['custody','earlyRecovery','interruptionRecovery','carrierStaging',
+    'generationOneHandoff','enrolledRollback','publicationGates']) {
+    required(digest(manifest?.[role]));
+    ordered[role] = manifest[role];
+  }
+  required(isDeepStrictEqual(manifest, ordered) && sha(JSON.stringify(ordered)) === recoveryHandoff &&
+    proof.rollbackReleaseSetSha256 === rollbackReleaseSetSha256 &&
+    proof.independentAdmission === request.approvalSha256 && expiresAt > Date.now() + 30000);
+  return Object.freeze({request, rollbackReleaseSetSha256, recoveryHandoff, expiresAt,
+    manifest: Object.freeze(structuredClone(manifest))});
+}
+
 // Neither the legacy checkpoint reader nor Compose can recover an interrupted
 // first installation or stage every retained reader. Do not infer either
 // capability from an approval, filesystem marker or caller-supplied callback.
@@ -199,6 +238,7 @@ export async function withVerifiedBiometricInstallation(input, work) {
     const absent = file => !fs.lstatSync(file, {throwIfNoEntry: false});
     const session = preflight ? null : privateDocument(sessionPath, 0o600, 1024 ** 2);
     const rows = preflight ? [] : await validateDeploymentHostJournal(journal);
+    const rollbackReleaseSetSha256 = installationRollbackPin(request, session, rows[0]?.details);
     const cut = rows.filter(row => row.event === 'biometric-installation-prepared');
     const deadline = preflight ? Date.now() + 60000 : Date.parse(rows.at(-1)?.details?.leaseExpiresAt);
     const pin = preflight ? null : databaseIdentity();
@@ -263,7 +303,7 @@ export async function withVerifiedBiometricInstallation(input, work) {
       }
       return true;
     };
-    const binding = {command, phase, approvalSha256, maintenanceSha256,
+    const binding = {command, phase, approvalSha256, maintenanceSha256, rollbackReleaseSetSha256,
       installationRequestSha256: sha(JSON.stringify(fields.map(key => [key, request[key]]))),
       ...(preflight ? {} : {deploymentId, releaseId, targetCommit, heartbeat, installation,
         databaseOid: pin.databaseOid, systemIdentifier: pin.systemIdentifier}),
@@ -272,7 +312,7 @@ export async function withVerifiedBiometricInstallation(input, work) {
       store: new FilesystemRemoteCheckpointStore(inbox, {maxTransientUploadRetries: 0})});
     await review.request('installation-gate', {});
     const approval = await review.read('installation-gate');
-    required(approval.independentAdmission === approvalSha256);
+    const handoff = authenticatedHandoff(approval, request, rollbackReleaseSetSha256);
     if (!preflight) {
       required([approval.legacyCheckpoint, approval.rollbackInventory, approval.independentReadback].every(digest));
       if (!preparing) required(['legacyCheckpoint','rollbackInventory','independentReadback']
@@ -280,20 +320,30 @@ export async function withVerifiedBiometricInstallation(input, work) {
     }
     let completion, expected;
     gate.assertOwnership = async () => {
-      await review.read('installation-gate');
+      const current = await review.read('installation-gate');
+      required(isDeepStrictEqual(authenticatedHandoff(current, request, rollbackReleaseSetSha256), handoff));
       if (completion) await review.read('installation-completion');
+      required(handoff.expiresAt > Date.now() + 30000);
       return true;
+    };
+    const readVerifiedRecoveryHandoff = async () => {
+      await gate.assertOwnership();
+      // The signed document binds the expected roles. Only the installed,
+      // independently qualified recovery implementation can prove them live.
+      required(await requireInstallationRecovery(handoff) === true);
+      await gate.assertOwnership();
+      return handoff;
     };
     if (initializing) gate.initialize = {repository, sessionPath, deploymentId, releaseId, targetCommit, phase,
       action: 'initialize', command: 'initialize'};
     const owner = Object.freeze({
       assertOwnership: gate.assertOwnership,
       async assertRecoveryReady() {
-        await gate.assertOwnership();
-        required(await requireInstallationRecovery() === true);
+        await readVerifiedRecoveryHandoff();
         gate.ready = true;
         return true;
       },
+      readVerifiedRecoveryHandoff,
       async stageApprovedCarriers() {
         required(staging && gate.ready && !gate.started);
         await gate.assertOwnership();
@@ -320,6 +370,7 @@ export async function withVerifiedBiometricInstallation(input, work) {
         completion = await review.read('installation-completion');
         required(isDeepStrictEqual(completion.completed, completed) && digest(completion.independentReadback) &&
           completion.independentAdmission === approvalSha256 &&
+          completion.rollbackReleaseSetSha256 === rollbackReleaseSetSha256 &&
           completion.recoveryHandoff === approval.recoveryHandoff && completion.expiresAt <= approval.expiresAt);
         expected = {format: 'sabalan-biometric-installation-completed/v1', releaseId, targetCommit,
           ...completed, independentReadback: completion.independentReadback};

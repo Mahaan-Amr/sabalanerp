@@ -314,6 +314,33 @@ function interruptionBoundary(r, entries, rows, restore, policy, source, uid) {
   }
 }
 
+// The administrator supplies the descriptor through independent custody.
+// Compare its fixed serialization with both the policy and the measured host.
+// This does not certify executable availability or authorize a handoff.
+function gateHandoff(r, policy, source) {
+  const manifest = {format: 'sabalan-biometric-recovery-handoff/v1', maintenanceSha256: r.maintenanceSha256};
+  for (const role of ['custody','earlyRecovery','interruptionRecovery','carrierStaging',
+    'generationOneHandoff','enrolledRollback','publicationGates']) {
+    check(digest(policy.manifest?.[role]));
+    manifest[role] = policy.manifest[role];
+  }
+  check(same(policy.manifest, manifest) && sha(JSON.stringify(manifest)) === policy.recoveryHandoff &&
+    source.recoveryHandoff === policy.recoveryHandoff &&
+    policy.rollbackReleaseSetSha256 === r.rollbackReleaseSetSha256);
+  if (r.command === 'installation-preflight') {
+    check(r.rollbackReleaseSetSha256 === null && source.rollbackReleaseSet === null);
+    return;
+  }
+  const images = source.rollbackReleaseSet;
+  const roles = ['backend','frontend','nginx','postgres'];
+  if (Object.hasOwn(images, 'clamav')) roles.push('clamav');
+  roles.sort();
+  check(same(Object.keys(images).sort(), roles) &&
+    roles.every(role => typeof images[role] === 'string' && /^sha256:[a-f0-9]{64}$/.test(images[role])) &&
+    sha(JSON.stringify(roles.map(role => [role, images[role]]))) === r.rollbackReleaseSetSha256 &&
+    source.previousApplicationTopology === 'erp-only' && source.targetApplicationTopology === 'erp-only');
+}
+
 // The request omits both host paths. Rebuild the exact host digest from
 // independent custody, never from a transfer-owned file or a caller path.
 function gateRequest(r, policy, source) {
@@ -322,7 +349,7 @@ function gateRequest(r, policy, source) {
   const initializing = r.command === 'installation-initialize';
   const completing = r.kind === 'installation-completion';
   const fields = ['format','kind','operationId','command','phase','approvalSha256','maintenanceSha256',
-    'installationRequestSha256','reviewExpiresAt'];
+    'installationRequestSha256','rollbackReleaseSetSha256','reviewExpiresAt'];
   const identity = ['deploymentId','releaseId','targetCommit','heartbeat','installation'];
   if (!preflight) fields.push(...identity, 'databaseOid', 'systemIdentifier');
   if (completing) fields.push('completed');
@@ -332,11 +359,12 @@ function gateRequest(r, policy, source) {
     [r.approvalSha256, r.maintenanceSha256, policy.recoveryHandoff].every(digest) &&
     policy.command === r.command && policy.approvalSha256 === r.approvalSha256 &&
     policy.maintenanceSha256 === r.maintenanceSha256 && source.maintenanceSha256 === policy.maintenanceSha256 &&
-    source.recoveryHandoff === policy.recoveryHandoff && source.target === 'production' &&
+    source.target === 'production' &&
     source.format === 'sabalan-biometric-source-observation/v1' && source.repository === '/opt/sabalanerp' &&
     typeof source.sessionPath === 'string' && source.sessionPath.startsWith('/') &&
     source.sessionPath.endsWith('/active-deployment-session.json') && source.sessionPath === policy.sessionPath &&
     !source.sessionPath.slice(1).split('/').some(s => !s || s === '.' || s === '..'));
+  gateHandoff(r, policy, source);
   const keys = ['repository','sessionPath','phase','command','approvalSha256','maintenanceSha256'];
   if (!preflight) keys.push(...identity);
   const input = {...r, repository: source.repository, sessionPath: source.sessionPath};
@@ -376,6 +404,13 @@ function gateCut(r, rows, policy, source, restore) {
   if (!preparing) expected.push('MUTATION_STARTED');
   const tail = rows.at(-1), first = rows[0];
   const cuts = rows.filter(row => row.event === 'biometric-installation-prepared');
+  const images = first.details.maintenanceImages;
+  check(images.planSha256 === r.maintenanceSha256 && images.content.applicationCommit === r.targetCommit &&
+    typeof source.controlImage === 'string' && /^sha256:[a-f0-9]{64}$/.test(source.controlImage) &&
+    images.content.images.backend.image === source.controlImage &&
+    same(images.content.target, {composeFile: 'docker-compose.prod.yml', qaPlanSha256: null}) &&
+    (!Object.hasOwn(first.details, 'rollbackRuntimeBackendImage') ||
+      first.details.rollbackRuntimeBackendImage === source.rollbackReleaseSet.backend));
   check(first.event === 'deployment-prepared' && !Object.hasOwn(first.details, 'protectedConfigurationRequired') &&
     !Object.hasOwn(first.details, 'protectedConfiguration') && cuts.length === Number(!preparing) &&
     same(phases.slice(-expected.length).map(row => row.phase), expected) &&
@@ -414,7 +449,8 @@ function priorGate(r, policy, source, root, uid, capture) {
     sha(prior) === original.requestSha256 && sha(envelope) === policy.gateDecisionSha256 &&
     original.kind === 'installation-gate' && original.operationId === operationId &&
     original.target === 'production' && original.format === policy.format &&
-    original.recoveryHandoff === policy.recoveryHandoff && same(original.legacy, policy.legacy) &&
+    original.recoveryHandoff === policy.recoveryHandoff && same(original.manifest, policy.manifest) &&
+    original.rollbackReleaseSetSha256 === policy.rollbackReleaseSetSha256 && same(original.legacy, policy.legacy) &&
     original.deploymentJournalSha256 === policy.deploymentJournalSha256 &&
     Number.isSafeInteger(original.validFrom) && Number.isSafeInteger(original.validUntil) &&
     original.validFrom <= Date.now() && policy.validUntil <= original.validUntil &&
@@ -430,7 +466,8 @@ function priorGate(r, policy, source, root, uid, capture) {
     decision.approved === true && decision.requestSha256 === sha(prior) && p.operationId === operationId &&
     p.format === 'sabalan-biometric-installation-gate/v1' && p.target === 'production' &&
     same(p.binding, binding) && p.independentAdmission === r.approvalSha256 &&
-    p.recoveryHandoff === policy.recoveryHandoff && Number.isSafeInteger(p.expiresAt) &&
+    p.recoveryHandoff === policy.recoveryHandoff && same(p.manifest, policy.manifest) &&
+    p.rollbackReleaseSetSha256 === policy.rollbackReleaseSetSha256 && Number.isSafeInteger(p.expiresAt) &&
     Number.isSafeInteger(p.validFrom) && p.validFrom >= original.validFrom && p.validFrom <= Date.now() &&
     policy.validUntil <= p.expiresAt && p.expiresAt <= original.validUntil &&
     Object.keys(policy.legacy).every(key => p[key] === policy.legacy[key]));
@@ -438,7 +475,7 @@ function priorGate(r, policy, source, root, uid, capture) {
   check(sha(bytes) === original.sourceSha256);
   const before = json(bytes);
   gateRequest(json(prior), original, before);
-  check(['fleet','cut','pid','birth','initialMemberSha256','rollbackInventory','legacyCheckpoint']
+  check(['fleet','cut','pid','birth','initialMemberSha256','rollbackInventory','legacyCheckpoint','controlImage','rollbackReleaseSet']
     .every(key => same(before[key], source[key])));
 }
 

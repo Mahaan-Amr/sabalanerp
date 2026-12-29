@@ -86,12 +86,143 @@ async function edgeJournalEntries(root,kind) {
   return journal.socketAdmissionHolds();
 }
 
+// The COMPLETE package copies recovery-coordination recursively, excluding
+// deployment-* names. Publish only verified original bytes, never control tokens.
+function checkpointSession(sessionFile) {
+  try {
+    assert.ok(path.isAbsolute(sessionFile) && path.basename(sessionFile)==='active-deployment-session.json');
+    const session=JSON.parse(readPinnedContent(sessionFile,undefined,{maximum:1024**2}));
+    const {deploymentId,phase,targetCommit,releaseId}=session;
+    assert.equal(phase,'SERVICES_DRAINED');
+    assert.match(releaseId,/^[A-Za-z0-9_-]{1,160}$/);
+    assert.equal(deploymentId,'deploy-'+releaseId);
+    assert.match(targetCommit,/^[a-f0-9]{40}$/);
+    return {deploymentId,phase,targetCommit,releaseId};
+  } catch {throw Error('ERP_EDGE_CHECKPOINT_SESSION_UNPROVEN');}
+}
+
+function checkpointOwner(repository,sessionFile,nginxId) {
+  assertProtectedLock(repository);
+  const {deploymentId,targetCommit,releaseId}=checkpointSession(sessionFile);
+  const rows=execFileSync('/usr/bin/docker',['--host=unix:///var/run/docker.sock','inspect','--type=container',
+    '--format','{{.Id}} {{index .Config.Labels "com.docker.compose.project"}} {{index .Config.Labels "com.docker.compose.service"}} {{json .Mounts}}',
+    nginxId,'sabalanerp-backend-1'],{encoding:'utf8',timeout:12000,stdio:['ignore','pipe','pipe']}).trim().split('\n');
+  assert.equal(rows.length,2);
+  const volumes=rows.map((line,i)=>{
+    const [id,project,service,...raw]=line.split(' ');
+    assert.match(id,/^[a-f0-9]{64}$/);
+    if(!i)assert.equal(id,nginxId);
+    assert.ok(project==='sabalanerp' && service===(i?'backend':'nginx'));
+    const matches=JSON.parse(raw.join(' ')).filter(m=>m.Destination==='/app/recovery-coordination');
+    assert.equal(matches.length,1);
+    const [m]=matches;
+    assert.ok(m.Type==='volume' && m.Name==='sabalanerp_recovery_coordination' && m.RW===Boolean(i));
+    return {id,source:m.Source};
+  });
+  const directory=volumes[0].source;
+  assert.ok(path.isAbsolute(directory) && directory===volumes[1].source && fs.realpathSync(directory)===directory);
+  const stat=fs.lstatSync(directory);
+  assert.ok(stat.isDirectory() && stat.uid===0 && !(stat.mode&0o022));
+  const marker=JSON.parse(readPinnedContent(path.join(directory,'deployment-maintenance.json'),undefined,{maximum:1024**2}));
+  assert.equal(marker.deploymentId,deploymentId);
+  assert.equal(marker.releaseId,releaseId);
+  return {directory,dev:stat.dev,ino:stat.ino,volumes,deploymentId,targetCommit,releaseId};
+}
+
+function syncEdgeDirectory(dir) {
+  const fd=fs.openSync(dir,fs.constants.O_DIRECTORY|fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW);
+  try{fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
+}
+
+// Closed inventory. The retirement socket is process state; neither it nor
+// anything from the ACK outbox is opened as a file or included in the package.
+function edgeInventory(root,destination) {
+  const hash=createHash('sha256'),identity=createHash('sha256'),journals=path.join(root,'journals');
+  const pin=file=>{
+    const st=fs.lstatSync(file,{bigint:true});
+    identity.update([st.dev,st.ino,st.mtimeNs,st.ctimeNs].join(':')+'\n');
+  };
+  assertTerminalAcksIdle(journals);
+  const rules=new Map([['publications',/^published-\d{8}\.json$/],
+    ['journals',/^transport-hold-deploy-20261228T164831Z-259d24e4a028c1e3-release\.json$/],
+    ...['ui','api','socket'].map(kind=>['journals/'+kind,/^[0-9a-f]{32}\.(intent|complete)\.json$/]),
+    ['journals/socket-durable-v1',/^[0-9a-f]{32}$/],['journals/terminal-acks',null]]);
+  for(const [relative,pattern] of rules){
+    const dir=path.join(root,relative),stat=fs.lstatSync(dir,{throwIfNoEntry:false});
+    if(!stat && (relative==='journals/socket-durable-v1'||relative==='journals/terminal-acks'))continue;
+    assert.ok(stat?.isDirectory() && stat.uid===0 && !(stat.mode&0o077) && fs.realpathSync(dir)===dir);
+    pin(dir);
+    hash.update(relative+'\n');
+    if(destination)fs.mkdirSync(path.join(destination,relative),{mode:0o700});
+    for(const entry of fs.readdirSync(dir,{withFileTypes:true}).sort((a,b)=>a.name<b.name?-1:a.name>b.name?1:0)){
+      const name=relative+'/'+entry.name;
+      if(entry.isDirectory() && rules.has(name))continue;
+      if(name==='journals/retirement.sock' && entry.isSocket())continue;
+      assert.ok(entry.isFile() && pattern?.test(entry.name));
+      const source=path.join(root,name),mode=fs.lstatSync(source).mode&0o7777;
+      assert.ok(mode===0o400 || mode===0o600);
+      pin(source);
+      const bytes=readPinnedContent(source,undefined,{maximum:relative==='publications'?4*1024**2:4096});
+      hash.update(name+':'+mode+':'+createHash('sha256').update(bytes).digest('hex')+'\n');
+      if(destination){
+        const fd=fs.openSync(path.join(destination,name),'wx',mode);
+        try{fs.writeFileSync(fd,bytes);fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
+      }
+    }
+    if(destination)syncEdgeDirectory(path.join(destination,relative));
+  }
+  if(destination){
+    syncEdgeDirectory(path.join(destination,'journals'));
+    syncEdgeDirectory(destination);
+  }
+  assertTerminalAcksIdle(journals);
+  return {bytes:hash.digest('hex'),identity:identity.digest('hex')};
+}
+
+async function checkpointEdge(repository,state,sessionFile,nginxId,retained=false) {
+  try {
+    const owner=checkpointOwner(repository,sessionFile,nginxId);
+    const check=async root=>{
+      const head=await new BrowserRoutingStore({directory:path.join(root,'publications')}).readPublication();
+      assert.equal(head.publicationSha256,state.publication.publicationSha256);
+      assert.equal(head.generation,state.publication.generation);
+      for(const kind of ['ui','api','socket']){
+        const pending=await edgeJournalEntries(root,kind);
+        assert.equal(pending.length,kind==='socket' && retained ? 5 : 0);
+      }
+      assertTerminalAcksIdle(path.join(root,'journals'));
+    };
+    const recheck=()=>assert.deepEqual(checkpointOwner(repository,sessionFile,nginxId),owner);
+    const parent=path.join(owner.directory,'erp-edge-'+owner.deploymentId);
+    const stage=path.join(parent,'deployment-pending'),target=path.join(parent,'state');
+    const before=edgeInventory(state.root);
+    await check(state.root);
+    recheck();
+    // Exclusive parent under the deployment lock. No reuse after interruption.
+    fs.mkdirSync(parent,{mode:0o700});
+    syncEdgeDirectory(owner.directory);
+    fs.mkdirSync(stage,{mode:0o700});
+    assert.deepEqual(edgeInventory(state.root,stage),before);
+    await check(stage);
+    assert.equal(edgeInventory(stage).bytes,before.bytes);
+    await check(state.root);
+    assert.deepEqual(edgeInventory(state.root),before);
+    recheck();
+    assert.ok(!fs.lstatSync(target,{throwIfNoEntry:false}));
+    fs.renameSync(stage,target);
+    syncEdgeDirectory(parent);
+    assert.equal(edgeInventory(target).bytes,before.bytes);
+    assert.deepEqual(edgeInventory(state.root),before);
+    recheck();
+  } catch {throw Error('ERP_EDGE_CHECKPOINT_UNPROVEN');}
+}
+
 // A refresh retains the original publication and all supported carriers. It must
 // never retire, acknowledge or replay an ambiguous transport. Bind this incident
 // to the original instance and keep the original journal as a retirement hold.
 async function retainedTransportFence(state,nginxId,sessionFile) {
-  const operation=JSON.parse(fs.readFileSync(sessionFile));
   assert.equal(sessionFile,'/opt/sabalanerp/reports/deploy/active-deployment-session.json');
+  const operation=checkpointSession(sessionFile);
   assert.match(operation.deploymentId,/^deploy-[a-zA-Z0-9_-]{1,43}$/);
   assert.equal(operation.phase,'SERVICES_DRAINED');
   assert.equal(operation.targetCommit,'c7cc8358d2a742f1d1623508d14060eabdbc0585');
@@ -208,7 +339,8 @@ async function main() {
     return;
   }
   const state = await inspectProtectedErpFallback(repository);
-  if (mode==='refresh-drained')assert.ok(state);
+  const capturing=mode==='refresh-drained'||mode==='drained';
+  if(capturing)assert.ok(state,'ERP_EDGE_CHECKPOINT_SOURCE_REQUIRED');
   if (!state) return;
   if (mode === 'environment') {
     const ingress = JSON.parse(readPinnedContent(path.join(state.root,'configuration','ingress.json'),undefined,{privatePlan:true,maximum:4096}));
@@ -226,11 +358,17 @@ async function main() {
   assert.match(nginxId,/^[a-f0-9]{64}$/);
   const docker = args => execFileSync('docker',['--host','unix:///var/run/docker.sock','exec',nginxId,...args],
     {encoding:'utf8',timeout:30000,stdio:['ignore','pipe','pipe']});
-  assert.ok(JSON.parse(docker(['cat','/app/recovery-coordination/deployment-maintenance.json'])).deploymentId,'ERP_EDGE_CANONICAL_MAINTENANCE_REQUIRED');
+  const maintenance=JSON.parse(docker(['cat','/app/recovery-coordination/deployment-maintenance.json']));
+  assert.ok(maintenance.deploymentId,'ERP_EDGE_CANONICAL_MAINTENANCE_REQUIRED');
+  if(capturing){
+    const session=checkpointSession(sessionFile);
+    assert.ok(maintenance.deploymentId===session.deploymentId && maintenance.releaseId===session.releaseId,
+      'ERP_EDGE_CHECKPOINT_SESSION_UNPROVEN');
+  }
   const rendered = docker(['nginx','-T']);
   if(mode==='refresh-drained' && state.adoption.deploymentId==='deploy-20261228T153353Z-f7aa9e9013212de8-release'){
-    assert.equal(JSON.parse(docker(['cat','/app/recovery-coordination/deployment-maintenance.json'])).deploymentId,JSON.parse(fs.readFileSync(sessionFile)).deploymentId);
-    return retainedTransportFence(state,nginxId,sessionFile);
+    await retainedTransportFence(state,nginxId,sessionFile);
+    return checkpointEdge(repository,state,sessionFile,nginxId,true);
   }
   if (mode !== 'drained' && mode !== 'refresh-drained') {
     const edge = /proxy_pass\s+http:\/\/erp-routing-ingress:3199\/?;/;
@@ -254,6 +392,7 @@ async function main() {
     assert.equal((await edgeJournalEntries(state.root,kind)).length,0,'ERP_EDGE_PROTECTED_FALLBACK_PENDING_WORK');
   }
   assertTerminalAcksIdle(path.join(state.root,'journals'));
+  if(capturing)await checkpointEdge(repository,state,sessionFile,nginxId);
 }
 
 if (path.resolve(process.argv[1] ?? '') === fileURLToPath(import.meta.url)) {

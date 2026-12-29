@@ -50,10 +50,24 @@ async function main() {
     }
     applied.add(row.name);
   }
-  if (smsPlan) {
-    const { verifySmsPredecessor } = await import('../services/protectedSmsMigration');
-    const plan = await verifySmsPredecessor(files, applied);
-    console.log(JSON.stringify({ ...plan, pending: [plan.migration], maintenanceRequired: true }));
+  const sms = '20261228170000_sms_tracking';
+  if (smsPlan || ((verifyPlan || verifyCurrent) && files.has(sms))) {
+    if (!direct || process.env.SABALAN_SYNTHETIC_MAINTENANCE_SHA256 !== undefined) fail('SMS_PLAN_CONTEXT_INVALID');
+    const { reviewProtectedSmsSources, verifySmsPredecessor } = await import('../services/protectedSmsMigration');
+    if (!applied.has(sms)) {
+      if (verifyCurrent) fail('PROTECTED_MIGRATION_CURRENT_LEDGER_INCOMPLETE');
+      const plan = await verifySmsPredecessor(files, applied);
+      console.log(JSON.stringify({ ...plan, ...(verifyPlan && { protectedMigrationPlanVerified: true }),
+        pending: [plan.migration], maintenanceRequired: true }));
+      return;
+    }
+    // The dedicated predecessor command must never authorize a retry.
+    if (smsPlan || applied.size !== files.size) fail('SMS_MIGRATION_HISTORY_CHANGED');
+    reviewProtectedSmsSources(files);
+    const { verifyInstalledSmsCatalog } = await import('../services/protectedBridgeMigrations');
+    await verifyInstalledSmsCatalog(prisma);
+    console.log(JSON.stringify(verifyPlan ? { protectedMigrationPlanVerified: true, pending: [] }
+      : { protectedMigrationLedgerCurrent: true, appliedCount: applied.size }));
     return;
   }
   if (direct || applied.has('20261223080000_attendance_reader_diagnostics')) {

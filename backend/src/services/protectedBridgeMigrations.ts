@@ -1078,6 +1078,17 @@ async function checkpointCatalog(tx: Prisma.TransactionClient, options: CatalogV
   return { ...sms, scope, smsInstallation: original.installation };
 }
 
+// A current-ledger check must verify the installed epoch, not feed the
+// successor into the Paper-only planner. This path cannot execute DDL.
+export async function verifyInstalledSmsCatalog(database: PrismaClient) {
+  await database.$transaction(async tx => {
+    await tx.$executeRaw`SET TRANSACTION READ ONLY`;
+    const latest = await checkpointCatalog(tx);
+    if (!latest?.smsInstallation) failure('SMS_RECEIPT_REQUIRED');
+    await verifyCatalogReceipt(tx, latest.scope, latest.receipt, latest.migrationName, latest.logs);
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, maxWait: 1000, timeout: 30000 });
+}
+
 export async function captureProtectedCatalogSource(database: PrismaClient, deploymentId: string): Promise<ProtectedCatalogSource | undefined> {
   return database.$transaction(async tx => {
     const latest = await checkpointCatalog(tx);
@@ -2135,6 +2146,13 @@ export async function verifyPaperReceipt(database: PrismaClient, sources: Readon
   await database.$transaction(async tx => {
     await tx.$executeRaw`SET TRANSACTION READ ONLY`;
     await paperState(tx, files, pending.length === 0, null);
+    if (pending.length === 0) {
+      const { assertSmsBaseline } = await import('./protectedSmsMigration');
+      const [paper] = await tx.$queryRaw<Array<{ logs: string }>>`
+        SELECT logs FROM public._prisma_migrations WHERE migration_name=${paperName} AND rolled_back_at IS NULL`;
+      if (!paper?.logs) failure('SMS_PAPER_HISTORY_REQUIRED');
+      await assertSmsBaseline(tx, paper.logs);
+    }
   }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, maxWait: 1000, timeout: 60000 });
   return pending;
 }

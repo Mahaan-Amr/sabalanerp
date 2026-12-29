@@ -645,6 +645,7 @@ function priorDrain(r, rows, policy, source, root, uid, capture, verifier) {
     return bytes;
   };
   const before = json(pinned('source.json','sourceSha256'));
+  if (recovering(r)) check(same(before.readerRecovery, source.readerRecovery));
   const past = journal(pinned('deployment.jsonl','deploymentJournalSha256',16 * 1024 ** 2));
   check(same(past, rows.slice(0, beat.sequence)) && before.pid === source.pid && before.birth === source.birth);
   gateRequest(original, prior, before);
@@ -798,6 +799,9 @@ function readerObservations(r, rows, policy, source, second, step) {
     // Even a full prefix is only an observation under this command.
     const order = [...carriers.filter(item => item.service !== 'backend'), carriers.find(item => item.service === 'backend')];
     const prefix = order.slice(0, terminals.size);
+    // A restarted Worker would invalidate every dependent API claim.
+    // Observation may still report this cut, including on a full drain.
+    if (recovering(r)) check(!terminals.has('backend') || carriers.length === 1);
     servicesInOrder = prefix.map(item => item.service);
     const finished = prefix.map(item => Date.parse(fleet.find(row => row.container === item.id).finishedAt));
     check(terminals.size > 0 && servicesInOrder.every(service => terminals.has(service)) &&
@@ -1302,6 +1306,10 @@ function inspectInstallationGate(operationId, kind, root, uid, held) {
     const restore = capturing ? null : json(pinned('restoreSha256', 'restore.json', 16384));
     gateCut(early ? {...r, reviewExpiresAt: expires} : r, rows, policy, source, restore);
     if (capturing) {
+      // Qualify the current operation without imposing a new execution
+      // prerequisite on read-only replay of an archived drain decision.
+      if (recovering(r) || r.command === 'installation-drain')
+        check(policy.readerRecoveryExecutorSha256 === policy.manifest.earlyRecovery);
       const second = json(pinned('independentReadback', 'readback.json'));
       if (r.command === 'installation-drained' || interruptedDrain(r)) verifier = admissionHistoryVerifier();
       if (kind === 'reader-recovery-step') recoveryHistory(r, rows, policy, source, second, uid, capture, verifier);

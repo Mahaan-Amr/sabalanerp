@@ -127,6 +127,12 @@ def install(host, prior, policy, stage, archive):
         # This generation already has a v2-capable host. Rotate only the edge
         # policy, leaving the direct observer and its SQL reader in custody.
         files = {}
+    else:
+        # A rotation can replace an enrolled module, never enroll a new
+        # runtime file or manufacture its missing predecessor for rollback.
+        require('erp_sms_return.py' in prior['release']['host'])
+        files['erp_sms_return.py'] = (stage / 'erp_sms_return.py').read_bytes()
+        require(hashlib.sha256(files['erp_sms_return.py']).hexdigest() == host.file_digest(HERE / 'erp_sms_return.py'))
     files['erp-edge.json'] = host.owner.encode(policy)
     for name, digest in prior['release']['host'].items():
         target = RUNTIME / name
@@ -295,7 +301,7 @@ def checked_modules(host, operations, tree_sha256, *, readiness=False):
                  'erp-fleet-review.mjs', 'erp-schema-compatibility.mjs', 'erp-data-qualification.mjs', 'prebuilt-release-plan.mjs',
                  'browser-release-proxy.mjs', 'common-release-edge.mjs', 'socket-release-proxy.mjs',
                  'erp-edge-retirement-channel.mjs', 'erp-edge-native-qualification.mjs',
-                 'erp-edge-refresh.mjs', 'erp-frontend-slots.mjs', 'erp_native_checkpoint.py',
+                 'erp-edge-refresh.mjs', 'erp-frontend-slots.mjs', 'erp_native_checkpoint.py', 'erp_sms_return.py',
                  'erp_preview_capacity.py', 'erp-frontend-observation.cjs',
                  'erp-api-carrier.mjs', 'erp-preview-carriers.mjs'):
         require(host.file_digest(stage / name) == host.file_digest(HERE / name))
@@ -973,6 +979,7 @@ def supervise(action, digest, expected):
         require(source_route in ('paired-ui-qualification', 'same-runtime-first-pair'))
         stage = BASE / original['observer'] / 'deploy/scripts'
         require(host.private_observer_tree(stage.parents[1]) == plan['treeSha256'])
+        require(host.file_digest(stage / 'erp_sms_return.py') == host.file_digest(HERE / 'erp_sms_return.py'))
     policy = successor_policy(original, plan, mounted, active_commits(host, original, prior))
     if not followup and mounted != commit:
         require(history == [plan['head']] and action in ('release', 'rearm'))

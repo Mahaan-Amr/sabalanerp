@@ -11,9 +11,19 @@ import {collectHostPrismaArtifacts} from './lib/application-native-host-prisma-a
 import {stableBackendBaseFile} from './lib/production-backend-base-artifacts.mjs';
 import {collectNativeProcessOwnerElfArtifacts} from './lib/native-process-owner-elf-artifacts.mjs';
 
+import {configurationRunner, configurationImports, registryModules, registryServices, validateConfigurationHostFiles}
+ from '../deploy/scripts/prebuilt-release-plan.mjs';
+
 const repository=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const entry='backend/src/scripts/online-release-host-kernel.ts';
-const hostFiles=['deploy/scripts/preserved-clamav.mjs','backend/scripts/preserved-clamav-policy.mjs','scripts/clamav-release-readiness.mjs','scripts/clamav-source-migration.mjs','backend/scripts/clamav-checkpoint.mjs','backend/scripts/clamav-incident-policy.mjs','deploy/scripts/online-release-controller.mjs','deploy/scripts/online-release-controller-cli.mjs',
+// A checkout predating the registry can still produce a legacy pack. Once
+// any implementation file exists the entire capability must be built.
+const registrySources=[...registryModules,'backend/src/services/biometricRegistryRecovery.ts',
+ 'backend/src/services/biometricRegistryStorage.ts'];
+const hasRegistry=()=>registrySources.some(name=>fs.lstatSync(path.join(repository,name),{throwIfNoEntry:false}));
+const includeRegistry=hasRegistry();
+const hostFiles=[configurationRunner,...(includeRegistry?[...registryModules,'deploy/scripts/native_postgres.py']:[]),
+ 'deploy/scripts/preserved-clamav.mjs','backend/scripts/preserved-clamav-policy.mjs','scripts/clamav-release-readiness.mjs','scripts/clamav-source-migration.mjs','backend/scripts/clamav-checkpoint.mjs','backend/scripts/clamav-incident-policy.mjs','deploy/scripts/online-release-controller.mjs','deploy/scripts/online-release-controller-cli.mjs',
  'deploy/scripts/online-release-launcher.py','deploy/scripts/online-owner-service.py','deploy/systemd/sabalan-online-owner.service',
  'deploy/scripts/online-production-gates.mjs','deploy/scripts/online-client-terminal-observation.py','deploy/scripts/online-owner-install-guard.mjs',
  'deploy/scripts/browser-routing-store.mjs','deploy/scripts/browser-release-routing.mjs',
@@ -55,6 +65,7 @@ const args=process.argv.slice(2),build=args[0]==='--build';
 if(!build){
  assert.ok(args.length===0||(args.length===1&&args[0]==='--inspect'),'Unsupported inspect arguments');
  console.log(JSON.stringify({format:'sabalan-online-host-pack-plan/v1',entry,hostFiles,
+  registryServices:includeRegistry?registryServices.map(name=>'backend/dist/services/'+name+'.js'):[],
   kernel:'deploy/scripts/online-release-host-kernel.cjs',
   client:'deploy/scripts/online-release-host-dependencies/node_modules/@prisma/client',
   requires:'--build --output <fresh absolute external directory> --linux-generation-receipt <verified extraction receipt> --native-owner-elf-receipt <actual qualified ELF receipt>',
@@ -113,6 +124,11 @@ if(!build){
   const file=pending[index];if(originals.has(file))continue;
   const raw=captureSource(file);originals.set(file,raw);
   if(!/\.(?:mjs|cjs|js)$/.test(file))continue;
+  const dependencies=configurationImports(file,raw,includeRegistry);
+  if(dependencies){
+   for(const name of dependencies)if(!originals.has(name))pending.push(name);
+   continue;
+  }
   const text=raw.toString('utf8'),references=[];
   for(const expression of [/(?:\bimport|\bexport)\s[^;]*?\bfrom\s*['"]([^'"]+)['"]/g,
     /\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g,/\brequire\s*\(\s*['"]([^'"]+)['"]\s*\)/g])
@@ -134,6 +150,40 @@ if(!build){
  captureSource(entry);
  const require=createRequire(path.join(repository,'backend/package.json')),esbuild=require('esbuild');
  captureSource('backend/node_modules/esbuild/package.json');
+ // Build standalone CommonJS modules from pinned TypeScript. Never copy a
+ // developer's dist tree or follow arbitrary dependencies at deployment time.
+ const registryOutputs=new Map();
+ if(includeRegistry){
+  const host=originals.get('deploy/scripts/biometric-registry-host.mjs').toString('utf8');
+  assert.deepEqual([...host.matchAll(/\bbundle\(\s*['"]([A-Za-z0-9_]+)['"]\s*\)/g)].map(m=>m[1]).sort(),
+   [...registryServices].sort(),'Unreviewed biometric service entry points');
+  assert.equal((host.match(/\bbundle\s*\(/g)||[]).length,registryServices.length);
+  const approved=new Set([...registryServices,'biometricRegistryStorage','recoveryCrypto','deploymentCheckpointPolicy',
+   'qaNativeCheckpointReadback','onlineCheckpointDirectory'].map(name=>'backend/src/services/'+name+'.ts'));
+  const builtins=new Set(builtinModules.flatMap(name=>[name,'node:'+name]));
+  for(const name of registryServices){
+   const source='backend/src/services/'+name+'.ts';
+   const bundle=await esbuild.build({absWorkingDir:repository,entryPoints:[source],bundle:true,platform:'node',
+    target:'node22',format:'cjs',write:false,metafile:true,sourcemap:false,logLevel:'silent',tsconfigRaw:{},
+    plugins:[{name:'registry-pinned-services',setup(builder){
+     builder.onLoad({filter:/.*/},({path:file})=>{
+      const relative=path.relative(repository,file).replaceAll('\\','/');
+      assert.ok(approved.has(relative),'Unreviewed biometric dependency: '+relative);
+      return {contents:captureSource(relative).toString('utf8'),loader:'ts'};
+     });
+    }}]});
+   assert.equal(bundle.outputFiles.length,1);
+   const bytes=Buffer.from(bundle.outputFiles[0].contents);
+   assert.ok(bytes.length>0 && bytes.length<=2**20);
+   for(const input of Object.keys(bundle.metafile.inputs))assert.ok(approved.has(input));
+   for(const output of Object.values(bundle.metafile.outputs)){
+    assert.equal(output.entryPoint,source);
+    for(const imported of output.imports)assert.ok(imported.external && builtins.has(imported.path));
+   }
+   registryOutputs.set('backend/dist/services/'+name+'.js',bytes);
+  }
+  for(const source of approved)assert.ok(sources.has(path.resolve(repository,source)),'Missing biometric source: '+source);
+ }
  const result=await esbuild.build({absWorkingDir:repository,entryPoints:[entry],bundle:true,platform:'node',target:'node22',format:'cjs',
   write:false,metafile:true,sourcemap:false,external:['@prisma/client'],logLevel:'silent',
   plugins:[{name:'fixed-source-pins',setup(builder){builder.onLoad({filter:/\.(?:ts|js|mjs|json)$/},async({path:file})=>{
@@ -185,6 +235,7 @@ if(!build){
   if(file.endsWith('.sh'))shellSourceProjections[file]={sourceSha256:sha(bytes),outputSha256:sha(projected),sourceBytes:bytes.length,outputBytes:projected.length,transform:projected.equals(bytes)?'NONE':'SHELL_CRLF_TO_LF'};
   write(file,projected);
  }
+ for(const [name,bytes] of registryOutputs)write(name,bytes);
  write('deploy/scripts/online-release-host-kernel.cjs',Buffer.from(kernel));
  write('deploy/scripts/online-release-host-crypto.cjs',cryptoKernel);
  write('host-crypto-metafile.json',Buffer.from(JSON.stringify(cryptoBundle.metafile)+'\n'));
@@ -199,6 +250,11 @@ if(!build){
  }
  write('host-prisma-artifact.json',client['host-prisma-artifact.json']);
  write('host-kernel-metafile.json',Buffer.from(JSON.stringify(result.metafile)+'\n'));
+ assert.equal(hasRegistry(),includeRegistry,'Registry source inventory changed');
+ validateConfigurationHostFiles(Object.fromEntries(Object.entries(outputs).map(([name,pin])=>[name,pin.sha256])),{
+  registryRequired:includeRegistry,
+  readinessRequired:originals.get('deploy/scripts/erp-protected-routing-owner.mjs').includes('erp-api-readiness.mjs'),
+ });
  const receipt={format:'sabalan-online-controller-host-pack/v1',packagingComplete:true,hostControllerPackOnly:true,
   productionAdmission:false,databaseConnected:false,runtimeStarted:false,requiresReviewedOperationsCheckout:true,
   sourceSchemaSha256:clientProof.sourceSchemaSha256,models:modelNames.length,migrations:migrations.length,

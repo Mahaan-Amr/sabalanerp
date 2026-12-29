@@ -281,13 +281,15 @@ function checkEarlyObservation(result, cut) {
   } else assert.ok(!root);
 }
 
-async function inspectInstallation() {
+async function installationUnderHold() {
   const early = command === 'inspect-early-installation';
-  assert.ok(process.argv.length === 9 && repository === '/opt/sabalanerp' &&
+  const repairing = command === 'reconcile-installation-pointer';
+  const approvalSha256 = process.argv[9];
+  assert.ok(process.argv.length === (repairing ? 10 : 9) && repository === '/opt/sabalanerp' &&
     sessionPath === path.join(reports, 'active-deployment-session.json') &&
     (phase === 'MUTATION_STARTED' || (early && phase === 'REMOTE_CHECKPOINT_VERIFIED')) &&
     valid(deploymentId) && valid(releaseId) && /^[a-f0-9]{40}$/.test(targetCommit));
-  const { before, cut, expires, completion, rollbackReleaseSetSha256 } = installationCut(false, !early);
+  const { before, cut, expires, completion, rollbackReleaseSetSha256 } = installationCut(false, !early && !repairing);
   // Check both public origins without changing ingress. Recheck the same
   // heartbeat after network waits, including the final executable pin check.
   const envFile = path.join(repository, 'deploy/.env.prod');
@@ -311,10 +313,21 @@ async function inspectInstallation() {
   }
   verifyMaintenance();
   const controller = await import('./biometric-registry-controller.mjs');
-  // Select exactly one authenticated operation. A failed review is terminal.
-  const inspect = early ? controller.inspectEarlyBiometricInstallation : controller.inspectBiometricInstallation;
-  const result = await inspect(Object.freeze({ repository, sessionPath, deploymentId,
-    releaseId, targetCommit, phase, command, action: 'verify' }));
+  const identity = { repository, sessionPath, deploymentId, releaseId, targetCommit, phase, command };
+  let result;
+  if (repairing) {
+    // The pinned owner must re-establish pointer-pending from the sealed
+    // preparation, completed journal, published member and both backups.
+    // Only its fresh pointer-recovery decision may create the absent pointer.
+    assert.ok(digest(approvalSha256) && approvalSha256 !== before.rows[0].details.maintenanceImages.planSha256 &&
+      !stat(pointer) && stat(path.join(reports, 'biometric-registry.prepared.json'))?.isFile());
+    result = await controller.reconcileBiometricInstallationPointer(
+      Object.freeze({ ...identity, action: 'reconcile', approvalSha256 }));
+    assert.equal(result.status, 'committed');
+  } else {
+    const inspect = early ? controller.inspectEarlyBiometricInstallation : controller.inspectBiometricInstallation;
+    result = await inspect(Object.freeze({ ...identity, action: 'verify' }));
+  }
   const { status, installation, heartbeat, operationId, reviewOperationId, journalAnchor,
     generation, recoveryReference, preparedReference, expiresAt } = result;
   assert.ok(Object.isFrozen(result) && installation === cut.hash && heartbeat === before.previousHash &&
@@ -343,13 +356,13 @@ async function inspectInstallation() {
     if (early) checkEarlyObservation(result, cut);
     else if (committed) assert.deepEqual(enrollment(), { generation, recoveryReference });
     else assert.ok(!stat(pointer));
-    assert.ok(expires > Date.now() + 30000 && expiresAt > Date.now() + (early ? 30000 : 0));
+    assert.ok(expires > Date.now() + 30000 && expiresAt > Date.now() + (early || repairing ? 30000 : 0));
     return status;
   };
 }
 
-export function releaseInstallationInspection() {
-  assert.ok(['inspect-installation', 'inspect-early-installation'].includes(command) && !process.exitCode && inspection);
+export function releaseInstallationResult() {
+  assert.ok(['inspect-installation', 'inspect-early-installation', 'reconcile-installation-pointer'].includes(command) && !process.exitCode && inspection);
   const status = inspection();
   inspection = undefined;
   process.stdout.write(status);
@@ -467,7 +480,8 @@ async function install() {
 }
 
 async function main() {
-  if (command === 'inspect-installation' || command === 'inspect-early-installation') return inspectInstallation();
+  if (['inspect-installation', 'inspect-early-installation', 'reconcile-installation-pointer'].includes(command))
+    return installationUnderHold();
   // Also reject direct invocations of the authenticated runner. Enabling
   // staging alone cannot supply enrollment-aware publication and rollback.
   if (command.startsWith('installation-')) throw new Error('BIOMETRIC_INSTALLATION_HANDOFF_UNAVAILABLE');

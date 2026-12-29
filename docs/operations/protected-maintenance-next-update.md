@@ -90,6 +90,26 @@ apply operation on the basis of a plan result. The plan does not acquire
 the mutation lease, issue a grant, prove the return path or admit a release.
 The ordinary migration dispatcher must continue to reject this transition.
 
+### Native SMS checkpoint sequence
+
+Before draining, `_pin_sms_roles` binds the standing Worker identity to
+the original allocation and cheque queries. Pass its exact qualification
+to control prepare as `DEPLOYMENT_CUSTOMER_CHEQUE_QUALIFICATION`. Keep the
+returned recheck in the original process for `_capture_drained_checkpoint`.
+It compares the saved qualification, rollback identities, scopes and role
+pins before mutation. This does not replace the MIGRATIONS_APPLIED cheque
+admission and publication readback in deploy.sh.
+
+The private `_capture_drained_checkpoint` path requires the original
+SERVICES_DRAINED session and FD9. It checks the backup child and captured
+edge, then runs the controller's local and remote checkpoint transitions.
+Each transition must replace the active session, append its journal entry
+and renew the same lease. The owner compares both results with the live
+database and the original checkpoint metadata. It then runs independent
+and local AFTER_CHECKPOINT retention, verifies both archives and checks
+configuration again. Its return value is the REMOTE_CHECKPOINT_VERIFIED
+session. It does not issue a migration grant or start a switch.
+
 ### SMS transaction ownership
 
 Only the protected native owner can use the private boundary in
@@ -122,7 +142,10 @@ The private entry point is `_supervised_sms_boundary` in
 `sms-attempt-<deploymentId>.json` before launch. Preserve even a partial
 attempt file for recovery. After proving the client exited and the Engine
 no longer lists either the container ID or name, compare the original
-transaction result with the catalog and installation bytes again.
+transaction result with the catalog and installation bytes again. The supervisor returns the installation
+bytes and the original transaction result together to the private owner.
+Keep them separate through independent readback. Never reconstruct the
+transaction result from the installation record or from a catalog query.
 
 Before first installation, the independent backup owner checks the empty
 root-only custody directory under its existing storage locks with

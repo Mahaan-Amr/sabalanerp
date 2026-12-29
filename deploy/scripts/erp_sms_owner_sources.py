@@ -44,6 +44,7 @@ _SOURCES = (
     'erp_sms_phase_readback.py',
     'erp_sms_plan.py',
     'erp_sms_postcommit.py',
+    'erp_sms_promotion.py',
     'erp_sms_return.py',
     'erp_sms_saved_plan.py',
     'erp_sms_supervisor.py',
@@ -94,13 +95,14 @@ def _check_sms_owner_sources(*, operations, operator_commit):
     # its JS inputs bound to the same Maintenance checkout as the child.
     js = {Path(key).name for key in operations['files']
           if re.fullmatch(r'deploy/scripts/[^/]+\.(?:mjs|cjs|js)', key)}
-    require({'backup-retention-host.mjs', 'backup-retention-ssh-owner.mjs',
+    require({'customer-cheque-release.mjs', 'preserved-clamav.mjs', 'backup-retention-host.mjs', 'backup-retention-ssh-owner.mjs',
              'protected-configuration.mjs', 'erp-protected-routing-owner.mjs',
              'prebuilt-release-plan.mjs', 'erp-sms-live-fleet.mjs', 'erp-edge-fallback.mjs',
              'erp-edge-retirement-channel.mjs', 'browser-routing-store.mjs', 'browser-operation-journal.mjs',
              'erp-frontend-slots.mjs', 'browser-release-routing.mjs'} <= js)
     paths = ['deploy/scripts/' + name for name in (*_SOURCES, *sorted(js))]
-    for key in (*paths, 'scripts/deployment-capacity.mjs', 'deploy/scripts/deploy.sh'):
+    for key in (*paths, 'scripts/deployment-capacity.mjs', 'deploy/scripts/deploy.sh',
+                'deploy/scripts/lib/customer-allocation-go-manifest.mjs', 'backend/scripts/preserved-clamav-policy.mjs'):
         expected = operations['files'].get(key)
         require(type(expected) is str and re.fullmatch('[a-f0-9]{64}', expected))
         path = checkout / key
@@ -176,8 +178,8 @@ def _open_sms_owner(*, operator_commit, lock, session, identity, pin, advisory_p
 
     def run(*, grant_digest, drain_digest, hold_digest):
         sources()
-        record = execute(grant_digest=grant_digest, drain_digest=drain_digest, hold_digest=hold_digest)
+        record, reference = execute(grant_digest=grant_digest, drain_digest=drain_digest, hold_digest=hold_digest)
         sources()
-        return record
+        return record, reference
 
     return drain, grant, run

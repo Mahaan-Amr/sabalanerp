@@ -121,13 +121,18 @@ def _pin_sms_roles(*, lock, operation, maintenance, comparison, operator_commit,
         require(re.fullmatch(rb'[a-f0-9]{64}\n', roles) and lock.check() == held)
         return observation, identity, roles
 
+    from erp_sms_promotion import _promotion_guard
     before = inputs()
     observation, identity, roles = before
+    plan, _ = _reviewed_inputs(host, maintenance, comparison)
+    _check_sms_owner_sources(operations=plan['operations'], operator_commit=operator_commit)
+    qualification, recheck = _promotion_guard(lock=lock, identity=identity, pin=observation[0],
+                                               deployment=operation, plan=plan)
     transport.verify_runtime_login(identity, graph)
     require(inputs() == before and lock.check() == held)
     _write(STATE / ('database-roles-' + operation + '.sha256'), roles, 0o400)
     require(transport.verify_original_roles(identity, graph, operation) == roles and lock.check() == held)
-    return observation[0], identity
+    return observation[0], identity, qualification, recheck
 
 
 def prepare_hold(maintenance, comparison):

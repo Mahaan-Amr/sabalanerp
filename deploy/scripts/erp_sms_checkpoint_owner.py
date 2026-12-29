@@ -167,7 +167,7 @@ def _configuration_cut(*, lock, session, plan_raw, maintenance, mode, action):
 
 
 def _capture_drained_checkpoint(*, lock, session, identity, pin, advisory_pid, operator_commit,
-                               maintenance, configuration_mode):
+                               maintenance, configuration_mode, promotion_recheck):
     """Single original owner from the drained edge through the backup child.
 
     The native release supplies the pre-drain plan pin and configuration mode.
@@ -243,8 +243,11 @@ await _captureSmsEdge({nginxId,target,head});"""
         sources()
         require(previous == [host.file_digest(p) for p in files] and _edge_archive(session, name) == archive)
 
-    return _finish_checkpoint(config=config, identity=identity, pin=pin, advisory_pid=advisory_pid,
+    remote = _finish_checkpoint(config=config, identity=identity, pin=pin, advisory_pid=advisory_pid,
                               operator_commit=operator_commit, retained=retained, unchanged=unchanged)
+    promotion_recheck(remote)
+    unchanged()
+    return remote
 
 
 def _owned_checkpoint(*, deadline, lock, session, identity, pin, advisory_pid, operator_commit, edge_name):

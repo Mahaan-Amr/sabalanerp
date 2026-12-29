@@ -12,6 +12,7 @@ const image = (x: unknown): x is string => typeof x === 'string' && /^sha256:[a-
 const fail = (): never => { throw new Error('PROTECTED_NATIVE_SMS_AUTHORITY_UNPROVEN'); };
 const grantPath = '/run/sabalan-native-sms.json';
 const drainPath = '/run/sabalan-native-sms-drain.json';
+const installationPath = '/run/sabalan-sms-installation.json';
 const holdPath = '/run/sabalan-buyer-sms-hold.json';
 
 // Each input must already have been independently pinned and mounted by the
@@ -54,6 +55,8 @@ export function nativeSmsAuthority(owner: Owner, sources: ReadonlyMap<string, Bu
     const env = process.env;
     if (process.platform !== 'linux' || env.NODE_ENV !== 'production'
       || env.SABALAN_SYNTHETIC_MAINTENANCE_SHA256 !== undefined || syntheticIdentity()
+      || env.DEPLOYMENT_SMS_INSTALLATION_SHA256 !== undefined
+      || fs.lstatSync(installationPath, { throwIfNoEntry: false })
       || env.DEPLOYMENT_ACCOUNTING_GRANT_SHA256 !== undefined
       || fs.lstatSync('/run/sabalan-native-accounting.json', { throwIfNoEntry: false })
       || env.DEPLOYMENT_QA_REHEARSAL_PLAN_FILE !== undefined || env.DEPLOYMENT_QA_REHEARSAL_PLAN_SHA256 !== undefined
@@ -112,6 +115,7 @@ export function nativeSmsAuthority(owner: Owner, sources: ReadonlyMap<string, Bu
     if (checkpoint.deploymentId !== deploymentId || checkpoint.releaseId !== releaseId
       || checkpoint.targetCommit !== g.target || checkpoint.checksum !== g.checkpoint
       || checkpoint.directCatalogReceiptSha256 !== g.rows || checkpoint.accountingRowsSha256 !== undefined
+      || Object.prototype.hasOwnProperty.call(checkpoint, 'smsInstallation')
       || checkpoint.syntheticBinding !== undefined || rollback?.backend !== g.previous
       || source?.name !== 'sabalanerp' || source.oid !== g.oid || source.systemIdentifier !== g.system
       || checkpoint.captureMethod !== 'PROTECTED_MAINTENANCE_COMPLETE' || checkpoint.localVerified !== true
@@ -194,7 +198,9 @@ export function originalSmsInstallation() {
   if (process.platform !== 'linux' || env.NODE_ENV !== 'production' || syntheticIdentity()
     || env.SABALAN_SYNTHETIC_MAINTENANCE_SHA256 !== undefined || env.DEPLOYMENT_INITIAL_SCHEMA_BOOTSTRAP === 'true'
     || env.BACKEND_RUNTIME_ROLE !== 'control' || env.SABALAN_DATABASE_TRANSPORT !== 'native-postgres-v1') return fail();
-  const record = mounted('/run/sabalan-sms-installation.json', env.DEPLOYMENT_SMS_INSTALLATION_SHA256, true);
+  // A checkpoint reader cannot simultaneously hold the one-time migration grant.
+  if (env.DEPLOYMENT_SMS_GRANT_SHA256 !== undefined || fs.lstatSync(grantPath, { throwIfNoEntry: false })) return fail();
+  const record = mounted(installationPath, env.DEPLOYMENT_SMS_INSTALLATION_SHA256, true);
   exact(record, 'database databaseOid systemIdentifier deployment_id target_commit receipt_sha256 activation_micros');
   if (Object.values(record).some(v => typeof v !== 'string') || record.database !== 'sabalanerp'
     || !/^[1-9][0-9]{0,9}$/.test(record.databaseOid) || !/^[1-9][0-9]{0,19}$/.test(record.systemIdentifier)

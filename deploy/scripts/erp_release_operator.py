@@ -292,7 +292,7 @@ def checked_modules(host, operations, tree_sha256, *, readiness=False):
         require(host.file_digest(stage / 'erp-api-readiness.mjs') == host.file_digest(HERE / 'erp-api-readiness.mjs'))
     for name in ('same-release-host.py', 'native_postgres.py', 'native_postgres_transport.py', 'erp_native_release.py',
                  'erp-native-recovery.mjs', 'erp-blue-green-candidate.mjs', 'erp-blue-green-preview.mjs', 'erp-protected-routing-owner.mjs',
-                 'erp-fleet-review.mjs', 'erp-schema-compatibility.mjs', 'erp-data-qualification.mjs',
+                 'erp-fleet-review.mjs', 'erp-schema-compatibility.mjs', 'erp-data-qualification.mjs', 'prebuilt-release-plan.mjs',
                  'browser-release-proxy.mjs', 'common-release-edge.mjs', 'socket-release-proxy.mjs',
                  'erp-edge-retirement-channel.mjs', 'erp-edge-native-qualification.mjs',
                  'erp-edge-refresh.mjs', 'erp-frontend-slots.mjs', 'erp_native_checkpoint.py',

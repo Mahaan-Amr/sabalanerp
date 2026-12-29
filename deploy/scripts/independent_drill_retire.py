@@ -81,9 +81,9 @@ def verify_sms_seal(plan, original, checkpoint):
             and set(installation) == {"activationMicros", "deploymentId", "receiptSha256", "targetCommit"}
             and all(type(value) is str for value in installation.values())
             and installation["receiptSha256"] == original["directCatalogReceiptSha256"])
-    authenticated = erp_sms_custody.inventory_installation_sha256(
-        storage_owner=bootstrap.storage_owner(),
-        checkpoint_id=checkpoint, checksum=original["checksum"], source_database=source.copy())
+    require(plan["checkpointId"] == checkpoint and plan["ciphertextSha256"] == original["checksum"]
+            and plan["sourceDatabase"] == source and plan["ciphertextSize"] == original["size"])
+    authenticated = erp_sms_custody.inventory_installation_sha256(plan=plan, storage_owner=bootstrap.storage_owner())
     require(type(authenticated) is str and re.fullmatch("[a-f0-9]{64}", authenticated)
             and plan["smsInstallationSha256"] == authenticated)
     # Compare the original seven-field receipt to the independent pin, including its final LF.

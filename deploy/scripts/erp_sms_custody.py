@@ -4,6 +4,7 @@ The root is provisioned separately, outside the SFTP chroot and checkpoint
 retention inventory. No path, pin, archive, or receipt is accepted from a
 request. A generation is addressed by its authenticated deployment ID.
 """
+from contextvars import ContextVar
 import hashlib
 import json
 import os
@@ -23,11 +24,14 @@ def _require(ok):
         raise RuntimeError('SMS_RECEIPT_CUSTODY_UNPROVEN')
 
 
+_inventory = ContextVar('locked_sms_inventory', default=None)
+
+
 def _current_custodian(purpose):
-    # Only the independent backup owner can resolve a live session for this
-    # purpose, rechecking expiry and authenticated generation on every lookup.
-    # Neither the drill inventory nor the storage flock supplies that evidence.
-    # The existing owner does not yet deliver SMS receipts.
+    owner = _inventory.get()
+    if purpose == 'inventory' and type(owner) is _InventoryRead:
+        return owner
+    # Reading an existing historical point can never authorize issuance.
     raise RuntimeError('SMS_INDEPENDENT_CUSTODIAN_UNAVAILABLE')
 
 
@@ -128,47 +132,113 @@ def _validated_pair(pair, operation, identity, *, checkpoint_checksum=None):
     return 'checkpoint-' + records['latest']['latest_deployment_id'] + '.json', pair['latest_bytes']
 
 
-def inventory_installation_sha256(*, checkpoint_id, checksum, source_database, storage_owner):
-    """Compare inventory id/checksum/sourceDatabase against one owner-selected generation.
+class _InventoryRead:
+    # Scoped to one read of the independently pinned inventory under the
+    # bootstrap or retirement owner's storage descriptor. Never used for
+    # routing, admission, selection of the latest point, or persistence.
+    def __init__(self, held, operation, identity, directory, expected):
+        self.held = held
+        self.operation = operation
+        self.identity = identity.copy()
+        self.directory = directory
+        self.expected = expected.copy()
+        now = time.monotonic_ns()
+        self.session = (os.urandom(16).hex(), now, now + 5_000_000_000)
 
-    The three arguments are comparison keys only. The session must already
-    identify this checkpoint and authenticate both receipt digests. Never
-    select a path or a trust anchor from inventory or return receipt bytes.
+    def binding(self):
+        from independent_drill_bootstrap import storage_owner
+        _require(_inventory.get() is self and storage_owner() == self.held
+                 and time.monotonic_ns() < self.session[2])
+        _check_root(self.directory)
+        return self.operation, self.session, self.held, self.identity.copy()
+
+    def read_authenticated_receipts(self):
+        _owner_binding(self, 'inventory')
+        pair = self.expected.copy()
+        for key, name in [('installation', 'installation.json'), ('latest', 'checkpoint-' + self.operation + '.json')]:
+            pair[key + '_bytes'] = _read_back(self.directory, name, self.expected[key + '_bytes'], sync=False)
+        _owner_binding(self, 'inventory')
+        return pair
+
+
+def inventory_installation_sha256(*, plan, storage_owner):
+    """Read only the historical point selected by the verified inventory or
+    sealed retirement result. No installation or routing capability is issued.
+    The independent root owns the original two records. The signed-off
+    inventory and sidecar provide comparison bytes, never replacement records.
     """
-    custodian = _current_custodian('inventory')
-    binding = _owner_binding(custodian, 'inventory')
-    # The independently authenticated owner must be holding the exact lock
-    # acquired by this restore or retirement. A lock is never receipt evidence.
-    _require(type(storage_owner) is tuple and len(storage_owner) == 4
-             and all(type(value) is int for value in storage_owner) and binding[2] == storage_owner)
-    operation, _, _, identity = binding
-    _require(type(checkpoint_id) is str and checkpoint_id == operation
-             and type(checksum) is str and re.fullmatch('[a-f0-9]{64}', checksum)
-             and type(source_database) is dict and all(type(v) is str for v in source_database.values()))
-    expected_source = dict(name=identity['database'], oid=identity['databaseOid'],
-                           systemIdentifier=identity['systemIdentifier'])
-    _require(source_database == expected_source)
-    authenticated = custodian.read_authenticated_receipts()
-    _require(type(authenticated) is dict)
-    pair = authenticated.copy()
-    _validated_pair(pair, operation, identity, checkpoint_checksum=checksum)
-    _require(_owner_binding(custodian, 'inventory') == binding)
-    generation = 'checkpoint-' + operation + '.json'
+    from independent_drill_restore import STORE, REMOTE, UID, regular, read, parse
+    from independent_drill_bootstrap import storage_owner as current_owner
+
+    _require(_inventory.get() is None)
+    operation = plan['checkpointId']
+    checksum = plan['ciphertextSha256']
+    source = plan['sourceDatabase'].copy()
+    installation_pin = plan['smsInstallationSha256']
+    _require(type(operation) is str and re.fullmatch('deploy-[a-zA-Z0-9_-]{1,43}', operation)
+             and all(type(value) is str and re.fullmatch('[a-f0-9]{64}', value)
+                     for value in (checksum, installation_pin))
+             and set(source) == {'name', 'systemIdentifier', 'oid'} and source['name'] == 'sabalanerp'
+             and type(storage_owner) is tuple and len(storage_owner) == 4
+             and all(type(value) is int for value in storage_owner))
+    identity = dict(database=source['name'], databaseOid=source['oid'], systemIdentifier=source['systemIdentifier'])
+    release = operation[7:]
+    archive = STORE / release / (operation + '.sabrec')
+    side = archive.with_suffix('.sabrec.json')
+
+    # The supervised root restore worker publishes a new sidecar inode
+    # before verify_publication and restore_owner run. The ordinary source
+    # and retirement checks still require the backup UID on entry.
+    initial_uid = regular(side).st_uid
+    _require(initial_uid in (UID, 0))
+
+    def guard():
+        _require(current_owner() == storage_owner == _storage_lock(storage_owner[1])
+                 and plan['checkpointId'] == operation and plan['ciphertextSha256'] == checksum
+                 and plan['smsInstallationSha256'] == installation_pin and plan['sourceDatabase'] == source
+                 and regular(side).st_uid == initial_uid and regular(archive).st_size == plan['ciphertextSize']
+                 and set(archive.parent.iterdir()) == {side, archive})
+
+    guard()
+    original = regular(side)
+    raw = read(side)
+    meta = parse(raw)
+    if initial_uid == 0:
+        _require(meta['lastDrill']['checkpointId'] == operation and meta['lastDrill']['checksum'] == checksum)
+    _require(meta['id'] == meta['deploymentId'] == operation and meta['releaseId'] == release
+             and meta['sourceDatabase'] == source and meta['checksum'] == checksum
+             and meta['size'] == plan['ciphertextSize'] and meta['remoteVerified'] is True
+             and meta['remotePath'] == f'{REMOTE}/{release}/{archive.name}'
+             and meta['manifest']['formatVersion'] == 2 and meta['manifest']['applicationTopology'] == 'erp-only'
+             and meta['manifest']['packageType'] == 'COMPLETE')
+    sms = meta['smsInstallation']
+    _require(type(sms) is dict and set(sms) == {'deploymentId', 'targetCommit', 'receiptSha256', 'activationMicros'}
+             and sms['deploymentId'] != operation and sms['receiptSha256'] == meta['directCatalogReceiptSha256'])
+    def canonical(record):
+        return (json.dumps(record, sort_keys=True, separators=(',', ':')) + '\n').encode()
+    installation = canonical(dict(identity, deployment_id=sms['deploymentId'], target_commit=sms['targetCommit'],
+                                  receipt_sha256=sms['receiptSha256'], activation_micros=sms['activationMicros']))
+    latest = canonical(dict(identity, latest_deployment_id=operation, latest_target_commit=meta['targetCommit'],
+                            checkpoint_sha256=checksum, installation_sha256=installation_pin))
+    expected = dict(installation_bytes=installation, installation_sha256=installation_pin,
+                    latest_bytes=latest, latest_sha256=hashlib.sha256(latest).hexdigest())
+    _validated_pair(expected, operation, identity, checkpoint_checksum=checksum)
+    guard()
     directory = os.open(_ROOT, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
-        def recheck():
-            _require(_owner_binding(custodian, 'inventory') == binding and source_database == expected_source)
-            _check_root(directory)
-
-        recheck()
-        stored = dict(pair)
-        stored['installation_bytes'] = _read_back(directory, 'installation.json',
-                                                  pair['installation_bytes'], sync=False)
-        stored['latest_bytes'] = _read_back(directory, generation, pair['latest_bytes'], sync=False)
-        _validated_pair(stored, operation, identity, checkpoint_checksum=checksum)
-        _require(custodian.read_authenticated_receipts() == pair)
-        recheck()
-        return pair['installation_sha256']
+        _check_root(directory)
+        owner = _InventoryRead(storage_owner, operation, identity, directory, expected)
+        token = _inventory.set(owner)
+        try:
+            binding = _owner_binding(owner, 'inventory')
+            stored = owner.read_authenticated_receipts()
+            _validated_pair(stored, operation, identity, checkpoint_checksum=checksum)
+            _require(os.path.samestat(original, regular(side)) and read(side) == raw)
+            guard()
+            _require(owner.read_authenticated_receipts() == stored and _owner_binding(owner, 'inventory') == binding)
+            return installation_pin
+        finally:
+            _inventory.reset(token)
     finally:
         os.close(directory)
 

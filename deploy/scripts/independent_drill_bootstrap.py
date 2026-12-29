@@ -59,10 +59,7 @@ def parse_inventory(raw, pin):
         import erp_sms_custody
         require(Path(erp_sms_custody.__file__).resolve(strict=True)
                 == Path(__file__).resolve(strict=True).with_name("erp_sms_custody.py"))
-        authenticated = erp_sms_custody.inventory_installation_sha256(
-            storage_owner=storage_owner(),
-            checkpoint_id=plan["checkpointId"], checksum=plan["ciphertextSha256"],
-            source_database=source.copy())
+        authenticated = erp_sms_custody.inventory_installation_sha256(plan=plan, storage_owner=storage_owner())
         require(type(authenticated) is str and authenticated == claimed)
         plan["smsInstallationSha256"] = authenticated
     return plan
@@ -265,6 +262,8 @@ def bootstrap(image, inventory, pin, scratch):
 
 
 if __name__ == "__main__":
+    # Sibling readers must resolve the exact ContextVar that owns both locks.
+    sys.modules["independent_drill_bootstrap"] = sys.modules[__name__]
     try:
         _, image, inventory, pin, scratch = sys.argv
         with bootstrap(Path(image), Path(inventory), pin, Path(scratch)) as target:

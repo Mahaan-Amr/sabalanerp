@@ -44,14 +44,16 @@ function ledger(checksums) {
   return {count:lines.length,sha256:sha(lines.join('\n'))};
 }
 
-// Diagnostic only. Match the complete Prisma trees of 0607764c -> 0804b08c
+// Diagnostic only. Match the complete Prisma trees of 0607764c -> 0804b08c or f70593ac
 // (including schema and lock), even when a later commit only changes tooling.
 // These are source expectations, never observations of the live database.
 function smsMaintenanceBlocker(repository, api, candidate) {
   const git = candidateGit(repository);
   const tree = id => git('rev-parse','--verify',id+':backend/prisma').trim();
-  if (tree(api)!=='90e3f7c69d4cd7884ee15c9df0dbb974f18a803d' ||
-      tree(candidate)!=='a4284473b38bb927f66c49c1a2008a1354a8a858') return;
+  if (tree(api)!=='90e3f7c69d4cd7884ee15c9df0dbb974f18a803d') return;
+  const target = tree(candidate);
+  const combined = target==='4ca337c46dddc7cf2ea9dc96a346ae812563148f';
+  if (!combined && target!=='a4284473b38bb927f66c49c1a2008a1354a8a858') return;
   const migration = '20261228170000_sms_tracking';
   const before = ledger(catalog(repository,api).checksums);
   const {checksums} = catalog(repository,candidate,migration);
@@ -59,16 +61,36 @@ function smsMaintenanceBlocker(repository, api, candidate) {
   const sqlSha256 = checksums.get(migration);
   checksums.delete(migration);
   if (before.count!==558 || before.sha256!=='10c11e96e950fe14640bbadd075ac51dfb1c261cf2bc2d4c01d74766df9b69d6' ||
-      ledger(checksums).sha256!==before.sha256 ||
-      sqlSha256!=='67eb830d856e7bd55345c758eb631970d611086a93bbabe7d0663f47e5a49dfa' ||
-      after.count!==559 || after.sha256!=='07f8c1c934499b78dd4b0bcd44ffe340af46ad9a158ddea52b87fe77a9cc2218') return;
+      sqlSha256!=='67eb830d856e7bd55345c758eb631970d611086a93bbabe7d0663f47e5a49dfa') return;
+  let sourceTransition = {migration,sqlSha256,before,after};
+  if (combined) {
+    const measurement = '20261228131500_project_return_measurement_modes';
+    const measurementSha256 = checksums.get(measurement);
+    const intermediate = ledger(checksums);
+    if ([...checksums.keys()].at(-1)!==measurement ||
+        measurementSha256!=='0fff1b8c2b4ce3cfdf2fec88d90d49c93cef4687dae5031859be65f7cc75950a' ||
+        intermediate.count!==559 || intermediate.sha256!=='e527e8a317109fe677bac6fcaa13b6be69307fa0576296a00b50671bfb24fa68' ||
+        after.count!==560 || after.sha256!=='5535053d0dc2a441ef523e00abb8100cf9033eeec4ea56c193b1922af930a1a4') return;
+    checksums.delete(measurement);
+    sourceTransition = {before,steps:[
+      {migration:measurement,sqlSha256:measurementSha256,before,after:intermediate},
+      {migration,sqlSha256,before:intermediate,after},
+    ],after};
+  } else if (after.count!==559 || after.sha256!=='07f8c1c934499b78dd4b0bcd44ffe340af46ad9a158ddea52b87fe77a9cc2218') return;
+  if (checksums.size!==before.count || ledger(checksums).sha256!==before.sha256) return;
   return {
-    reason:'sms-tracking-requires-protected-maintenance-dedicated-executor-and-worker-replacement',
+    reason:combined ? 'measurement-constraint-then-sms-requires-protected-maintenance-dedicated-executor-and-worker-replacement'
+      : 'sms-tracking-requires-protected-maintenance-dedicated-executor-and-worker-replacement',
     stopBeforeMutation:true, maintenanceReviewRequired:true, publicMigrationAuthorized:false,
-    sourceTransition:{migration,sqlSha256,before,after},
-    blockers:['protected-plan-ends-at-paper-receipt','sms-tracking-executor-unavailable',
+    sourceTransition,
+    blockers:['protected-plan-ends-at-paper-receipt',
+      ...(combined ? ['measurement-constraint-replacement-requires-protected-review'] : []),
+      'sms-tracking-executor-unavailable',
       'native-refresh-requires-unchanged-worker-image','post-migration-catalog-verifier-required'],
-    requiredEvidence:['verified-baseline-and-only-sms-pending','public-writes-blocked',
+    requiredEvidence:[...(combined ? ['verified-baseline-and-only-measurement-then-sms-pending',
+      'existing-project-return-rows-and-rollback-writers-compatible-with-new-constraint',
+      'basis-check-validated-before-unit-check-removal','measurement-ledger-verified-before-sms']
+      : ['verified-baseline-and-only-sms-pending']),'public-writes-blocked',
       'worker-drained-and-database-quiet','existing-sms-holds-preserved',
       'fresh-checkpoint-and-independent-readback','leased-bounded-ddl-and-atomic-ledger-receipt',
       'post-migration-ledger-schema-runtime-grants-and-single-activation',

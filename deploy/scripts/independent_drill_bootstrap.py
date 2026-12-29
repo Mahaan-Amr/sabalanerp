@@ -1,5 +1,6 @@
 """Root-only, scoped PostgreSQL bootstrap on the independent backup host."""
 from contextlib import contextmanager, ExitStack
+from contextvars import ContextVar
 import hashlib
 import json
 import os
@@ -12,6 +13,7 @@ import sys
 
 BACKUP = "70becec97c288df695e8c48ab0bda8ee0b36e974debf0858de019e770cadb90a"
 IMAGE = "98c40bbcb9cceb65ebd9f6cb00e117f05e4ada0858ba3e78a8e98fdccb25ba4d"
+_storage_owner = ContextVar("independent_storage_owner", default=None)
 LOCKS = (Path("/root/sabalan-recovery-private/drill-ownership.lock"),
          Path("/run/lock/sabalan-backup-storage.lock"))
 ROLES = ("sabalan_allocation_controller", "sabalan_application_runtime", "sabalan_sepidar_opening_controller")
@@ -58,6 +60,7 @@ def parse_inventory(raw, pin):
         require(Path(erp_sms_custody.__file__).resolve(strict=True)
                 == Path(__file__).resolve(strict=True).with_name("erp_sms_custody.py"))
         authenticated = erp_sms_custody.inventory_installation_sha256(
+            storage_owner=storage_owner(),
             checkpoint_id=plan["checkpointId"], checksum=plan["ciphertextSha256"],
             source_database=source.copy())
         require(type(authenticated) is str and authenticated == claimed)
@@ -216,6 +219,13 @@ def private_file(path, modes):
     return info.st_size
 
 
+def storage_owner():
+    # Keep the descriptor out of serialized plans, child processes and targets.
+    owner = _storage_owner.get()
+    require(owner is not None and owner[0] == os.getpid())
+    return owner
+
+
 def hold_locks(stack):
     import fcntl
     for path in LOCKS:
@@ -226,6 +236,10 @@ def hold_locks(stack):
         require(stat.S_ISREG(info.st_mode) and info.st_uid == 0 and info.st_nlink == 1
                 and not info.st_mode & 0o022 and os.path.samestat(info, path.lstat()))
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if path == Path("/run/lock/sabalan-backup-storage.lock"):
+            # All inventory re-reads in this ExitStack use the original open file.
+            token = _storage_owner.set((os.getpid(), fd, info.st_dev, info.st_ino))
+            stack.callback(_storage_owner.reset, token)
 
 
 @contextmanager

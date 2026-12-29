@@ -82,6 +82,7 @@ def verify_sms_seal(plan, original, checkpoint):
             and all(type(value) is str for value in installation.values())
             and installation["receiptSha256"] == original["directCatalogReceiptSha256"])
     authenticated = erp_sms_custody.inventory_installation_sha256(
+        storage_owner=bootstrap.storage_owner(),
         checkpoint_id=checkpoint, checksum=original["checksum"], source_database=source.copy())
     require(type(authenticated) is str and re.fullmatch("[a-f0-9]{64}", authenticated)
             and plan["smsInstallationSha256"] == authenticated)

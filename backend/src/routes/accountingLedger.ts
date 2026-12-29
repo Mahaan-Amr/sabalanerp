@@ -220,7 +220,7 @@ router.get('/customer-balances', ...viewAccess, preventPrivateReadCaching, run(a
   const { customerId, search, page, pageSize, asOf } = req.query;
   const report = await readCustomerBalances(prisma, { actorId:req.user!.id,
     customerId:customerId===undefined ? undefined : String(customerId), search:String(search ?? ''),
-    page:Number(page ?? 1), pageSize:Number(pageSize ?? 25), asOf:customerBalanceCutoff(asOf),
+    all:req.query.all==='true', page:Number(page ?? 1), pageSize:Number(pageSize ?? 25), asOf:customerBalanceCutoff(asOf),
   });
   const access = await resolveNarrowFeatureAccess(prisma, { userId:req.user!.id, role:req.user!.role,
     workspace:WORKSPACES.ACCOUNTING, feature:FEATURES.ACCOUNTING_CUSTOMER_STATEMENTS_EXPORT,

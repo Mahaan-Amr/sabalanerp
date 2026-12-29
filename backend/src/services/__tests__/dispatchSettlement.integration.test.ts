@@ -8,7 +8,7 @@ import { recordCustomerWorkspaceTreasury, readCustomerWorkspace } from '../accou
 import { createSalesInvoiceService } from '../salesDispatchInvoice/service';
 
 const url = process.env.ACCOUNTING_LEDGER_TEST_DATABASE_URL;
-for (const configured of [false,true]) test('exit consumes only exact reservations with '+(configured?'inclusive':'deferred')+' tax', { skip: !url, timeout: 350000 }, async () => {
+for (const [configured,lateDesignation] of [[false,false],[true,false],[false,true]]) test((lateDesignation?'late designation after issue: ':'')+'exit consumes only exact reservations with '+(configured?'inclusive':'deferred')+' tax', { skip: !url, timeout: 350000 }, async () => {
   const f = await customerFinanceFixture(url!);
   try {
     const db = f.db;
@@ -23,6 +23,11 @@ for (const configured of [false,true]) test('exit consumes only exact reservatio
       ], amountRials: 450n, allocations: [], idempotencyKey: randomUUID() });
     const read = async () => readCustomerWorkspace(db, { id: party,
       openingBasisAt: new Date(), asOf: (await db.$queryRaw<{ at: Date }[]>`SELECT clock_timestamp() AS at`)[0].at, userId: actor.id });
+    const service = createSalesInvoiceService(db, async () => Buffer.from('synthetic pdf'));
+    const candidate = await db.accountingDispatchCandidate.findUniqueOrThrow({ where: { id: candidates[1] }, include: { allocationRevision: true } });
+    const ctx = { actorId: actor.id, workspace: 'accounting' as const, queueTurnId: candidate.allocationRevision.queueTurnId };
+    const issue = () => service.issue(ctx, loading.id, 'first-issue');
+    const earlyInvoice = lateDesignation ? await issue() : null;
     const before = await read();
     assert.equal(before.contracts.length, 3);
     const command = { ...common, kind: 'ALLOCATION' as const, allocations: [], amountRials: 0n, idempotencyKey: randomUUID(),
@@ -30,11 +35,8 @@ for (const configured of [false,true]) test('exit consumes only exact reservatio
         version: row.advance!.version, receiptId: receipt.id, amountRials: receipt.checkInstrumentId ? 100n : 50n }))) };
     await prepareCustomerAllocationIntent(db, party, command);
     await recordCustomerWorkspaceTreasury(db, party, command);
-    const service = createSalesInvoiceService(db, async () => Buffer.from('synthetic pdf'));
-    const candidate = await db.accountingDispatchCandidate.findUniqueOrThrow({ where: { id: candidates[1] }, include: { allocationRevision: true } });
-    const ctx = { actorId: actor.id, workspace: 'accounting' as const, queueTurnId: candidate.allocationRevision.queueTurnId };
-    const issue = () => service.issue(ctx, loading.id, 'first-issue');
-    const { id } = await issue();
+    if(lateDesignation) assert.equal((await read()).advanceMovements.some(row=>row.kind==='RESERVE'),false);
+    const { id } = earlyInvoice ?? await issue();
     const manager = { id: actor.id, profile:'ACCOUNTING_MANAGER' as const };
     const effectiveFrom = common.occurredAt;
     if (configured) await createAccountingTaxRulePrisma(db, { legalEntityId:f.book.legalEntityId, actor:manager, code:'dispatch',

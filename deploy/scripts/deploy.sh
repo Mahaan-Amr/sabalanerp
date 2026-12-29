@@ -2034,11 +2034,35 @@ async function run(){
   verify('deploy/scripts/native_postgres.py');
   for(const service of registryServices)assert.ok(verified.has('backend/dist/services/'+service+'.js'));
   checkLock();
+  // The externally pinned plan must also agree with the original session,
+  // the first deployment row and the saved record. Do not execute resume.
+  let checkCut;
+  if(inspecting || (installing && command!=='installation-preflight')){
+    const binding='backend/scripts/maintenance-image-binding.mjs';
+    verify(binding);
+    verify('backend/scripts/preserved-clamav-policy.mjs');
+    const {readMaintenanceRecord,validateMaintenanceResume,maintenanceImageBinding}=await import(url(binding));
+    const original=read(session,1024**2,0o600n);
+    const inherited=maintenanceImageBinding(plan,expected);
+    assert.deepEqual(inherited.content.target,{composeFile:'docker-compose.prod.yml',qaPlanSha256:null});
+    checkCut=()=>{
+      const current=read(session,1024**2,0o600n);
+      assert.ok(current.equals(original));
+      const saved=JSON.parse(current);
+      assert.equal(saved.deploymentId,args[3]);
+      const first=JSON.parse(read(path.join(reports,'active-deployment.jsonl'),16*1024**2).toString().split('\n',1)[0]);
+      const record=readMaintenanceRecord(path.join(reports,'maintenance-images-'+saved.deploymentId+'.json'),inherited);
+      assert.deepEqual(validateMaintenanceResume(saved,first,record,inherited),inherited);
+    };
+    checkCut();
+    checkLock();
+  }
   const runnerModule=await import(url(runner));
   assert.ok(!process.exitCode);
   checkLock();
   for(const name of verified)verify(name);
   if(command==='compose')runnerModule.releaseComposeResult();
+  if(checkCut){checkCut();checkLock();}
   if(inspecting)runnerModule.releaseInstallationInspection();
 }
 try{await run();}catch{

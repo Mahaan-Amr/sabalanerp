@@ -64,6 +64,7 @@ def _sms_control(*, session, identity, deployment_environment, image_inspect,
                    DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY='erp-only',
                    DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY='erp-only', DEPLOYMENT_SMS_GRANT_SHA256=grant_sha256)
         argv = ['/usr/bin/docker', '--host=unix:///var/run/docker.sock', 'run', '--rm',
+                '--name', 'sabalan-sms-' + operation,
                 '--pull=never', '--network=none', '--read-only', '--no-healthcheck',
                 '--cap-drop=ALL', '--security-opt=no-new-privileges', '--pids-limit=128',
                 '--group-add', str(gid), '--log-driver=none', '--entrypoint', 'sh',

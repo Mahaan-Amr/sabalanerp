@@ -170,7 +170,7 @@ function DiscountForm({posting,remaining,refresh,reverse}:{posting:Posting;remai
   </ErpDisclosure>;
 }
 
-function Discounts({posting,remaining,manage,refresh}:{posting:Posting;remaining:bigint;manage:boolean;refresh:()=>Promise<unknown>}) {
+export function Discounts({posting,remaining,manage,refresh}:{posting:Posting;remaining:bigint;manage:boolean;refresh:()=>Promise<unknown>}) {
   const rows=posting.discounts ?? [];
   const returnBlock=posting.returnBlock ?? rows.find(row=>row.returnBlock)?.returnBlock;
   const total=rows.reduce((sum,d)=>sum+(d.reverseId?-BigInt(d.amountRials):BigInt(d.amountRials)),ZERO);

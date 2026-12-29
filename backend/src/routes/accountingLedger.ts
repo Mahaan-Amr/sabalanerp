@@ -403,6 +403,19 @@ router.get('/customer-profiles/:id/statement', ...treasuryReadAccess, run(async 
   const profileId = resolved.profile.id;
   return prisma.$transaction(tx => readCustomerStatement(tx, { profileId, actorId:req.user!.id, ...statementDates(req) }), { isolationLevel: 'RepeatableRead' });
 }));
+router.post('/customer-balances/export.:format', ...exportAccess, preventPrivateReadCaching, async (req: WorkspaceRequest,res:Response) => {
+  try {
+    const { exportCustomerBalances } = await import('../services/exportCustomerBalances');
+    const artifact=await exportCustomerBalances(prisma,req.user!.id,req.params.format,req.body);
+    res.type(artifact.type).attachment('customer-balances.'+req.params.format).send(artifact.bytes);
+  } catch(error) {
+    if(error instanceof AccountingCustomerTreasuryError || error instanceof AccountingLedgerError){
+      res.status(error.status).json({success:false,code:error.code,error:error.message}); return;
+    }
+    res.status(500).json({success:false,error:'ساخت گزارش مانده‌ها انجام نشد.'});
+  }
+});
+
 router.get('/customer-profiles/:id/export.:format', ...exportAccess, async (req: WorkspaceRequest, res: Response) => {
   try {
     const format = req.params.format;

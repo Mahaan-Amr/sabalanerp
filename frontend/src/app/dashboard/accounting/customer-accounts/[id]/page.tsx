@@ -11,7 +11,8 @@ import scope from '@/features/accounting/customerFinanceScope.module.css';
 import { customerAccountHistory } from '@/features/accounting/customerAccountHistory';
 import { customerOverview, rialText, type OverviewCard } from '@/features/accounting/customerOverview';
 import { contractBalances, type ContractBalanceRow } from '@/features/accounting/customerAssigned';
-import { PendingDepartures, SaleActions, SaleDocuments } from '@/features/accounting/CustomerStatementTrips';
+import { CustomerBalances } from '@/features/accounting/CustomerBalances';
+import { Discounts, PendingDepartures, SaleActions, SaleDocuments } from '@/features/accounting/CustomerStatementTrips';
 import type { InvoiceRelease } from '@/features/accounting/customerAssigned';
 import { ErpCheckbox, ErpIconButton, ErpSelect, ErpPressable, ErpBadge, ErpButton, ErpCard, ErpDisclosure, ErpEmptyState, ErpField, ErpInlineState, ErpInput, ErpPersianDateField, ErpSection, ErpSegmentedControl, ErpSheet, ErpSummaryGrid, ErpPage, type ErpAction } from '@/components/erp';
 import { accountingAPI } from '@/lib/api';
@@ -32,7 +33,7 @@ import CustomerReceiptTrace from '@/features/accounting/CustomerReceiptTrace';
 import CustomerCollections, { collectionDay, collectionReminder } from '@/features/accounting/CustomerCollections';
 import CustomerAllocationWorkspace from '@/features/accounting/CustomerAllocationWorkspace';
 
-type Tab = 'collections' | 'overview' | 'allocation' | 'items' | 'contracts' | 'records' | 'receipts' | 'statement' | 'analytics';
+type Tab = 'balances' | 'collections' | 'overview' | 'allocation' | 'items' | 'contracts' | 'records' | 'receipts' | 'statement' | 'analytics';
 function ContractBalance({row,review}:{row:ContractBalanceRow|undefined;review:boolean}) {
   if (!row) return review ? <ErpBadge tone="warning">مانده مالی نیازمند بررسی است</ErpBadge> : null;
   return <div className="mt-4 space-y-2">
@@ -131,6 +132,7 @@ export default function CustomerAccountDetailPage() {
   const evidenceRequest = useRef(0);
   const [evidencePending, setEvidenceLoading] = useState(false);
   const evidenceLoading = evidencePending || !data?.capabilities.canViewEvidence;
+  const [settlementId,setSettlementId]=useState<string>();
   const [discountOpen, setDiscountOpen] = useState(false);
   const [operationsOpen, setOperationsOpen] = useState(false);
   const [itemId, setItemId] = useState<string>();
@@ -154,7 +156,7 @@ export default function CustomerAccountDetailPage() {
     catch (reason) { if (request === sequence.current) setError(afterSave ? 'بازخوانی مانده‌ها پس از ثبت انجام نشد.' : accountingFailureMessage(reason, 'پرونده مالی مشتری بارگیری نشد.')); }
     finally { if (request === sequence.current) setLoading(false); }
   }, [accountId, searchParams]);
-  useEffect(() => { intakeOpened.current = false; setData(undefined); setTab(searchParams.get('tab') === 'allocation' || searchParams.get('variant') === 'A' ? 'allocation' : 'overview'); setAllocationSource(undefined); setSuccess(undefined); setOperation(undefined); setItemId(undefined); setDiscountOpen(false); setOperationsOpen(false); evidenceRequest.current++; setEvidenceLoading(false); setEvidence(undefined); setSearch(''); setItemSearch(''); setItemFilter('all'); void load(); return () => { sequence.current++; }; }, [load, searchParams]);
+  useEffect(() => { intakeOpened.current = false; setData(undefined); setSettlementId(undefined); setTab(searchParams.get('view')==='balances' ? 'balances' : searchParams.get('tab') === 'allocation' || searchParams.get('variant') === 'A' ? 'allocation' : 'overview'); setAllocationSource(undefined); setSuccess(undefined); setOperation(undefined); setItemId(undefined); setDiscountOpen(false); setOperationsOpen(false); evidenceRequest.current++; setEvidenceLoading(false); setEvidence(undefined); setSearch(''); setItemSearch(''); setItemFilter('all'); void load(); return () => { sequence.current++; }; }, [load, searchParams]);
   // A guard may confirm a trip on another workstation. Re-read only visible
   // accounts and never let this background response supersede a user command.
   useEffect(() => {
@@ -263,6 +265,7 @@ export default function CustomerAccountDetailPage() {
   const chequeReceipts = data ? allocatableChequeReceipts(data) : [];
   const today = collectionDay();
   const balances = data && tab === 'contracts' ? contractBalances(data) : undefined;
+  const settlement = settlementId && data?.dispatchTrips?.flatMap(trip=>trip.postings).find(row=>row.id===settlementId);
   const reminder = data && collectionReminder(data, today);
   return <ErpPage appearance="glass" title={data?.displayName || 'پرونده مالی مشتری'} backHref="/dashboard/accounting/customer-accounts"
     headerDetails={data && <div className="flex flex-wrap items-center gap-2"><ErpBadge tone={data.customer?.trustCategory === 'SPECIAL' ? 'purple' : 'neutral'}>{data.sourceKind==='PARTNER' ? 'حساب داخلی همکار' : data.customer?.trustCategory === 'SPECIAL' ? 'مشتری خاص' : data.customer ? 'مشتری عادی' : 'هویت تاریخی'}</ErpBadge>
@@ -286,7 +289,7 @@ export default function CustomerAccountDetailPage() {
       <ErpSegmentedControl appearance="toolbar" mobileDensity="compact" value={tab} onChange={next => { if (detailKey) setItemFilter("all"); setDetailKey(undefined); setTab(next); }} options={[
         {value:'overview',label:'خلاصه'}, {value:'allocation',label:'تخصیص'}, {value:'items',label:'بدهی و اعتبار'}, {value:'receipts',label:'دریافت‌ها و چک‌ها'},
         {value:'contracts',label:'قراردادها',count:data.contracts.length,countTone:'neutral'}, {value:'records',label:'رکوردها و دریافتنی‌ها',count:data.financialRecords.length,countTone:'neutral'},
-        {value:'statement',label:'گردش حساب'}, {value:'analytics',label:'تحلیل'}, {value:'collections',label:'پیگیری وصول'},
+        {value:'statement',label:'گردش حساب'}, {value:'balances',label:'مانده‌ها'}, {value:'analytics',label:'تحلیل'}, {value:'collections',label:'پیگیری وصول'},
       ]} />
       </nav>
       {selectedCard && <div ref={detailAnchor} tabIndex={-1} className="scroll-mt-24">
@@ -317,6 +320,40 @@ export default function CustomerAccountDetailPage() {
       }} />}
       {(tab === 'overview' || tab === 'records' || (tab === 'statement' && !data.profile)) &&
         <CommercialReconciliation rows={data.reconciliation?.commercial} />}
+      {tab === 'balances' && <CustomerBalances key={accountId+':'+statementVersion}
+        customerId={accountId} initialKind={searchParams.get('kind')} onEvidence={data.capabilities.canViewEvidence ? openEvidence : undefined} canEdit={data.capabilities.canManageTreasury} canManage={!!data.capabilities.canReviewDispatch}
+        canRefund={data.capabilities.canRefund} canExport={data.capabilities.canExport}
+        onNavigate={(row,action)=>{
+          setError(null);
+          if(action==='contract'){
+            setSearch(data.contracts.find(c=>c.id===row.contractId)?.contractNumber || '');
+            setTab('contracts'); return;
+          }
+          if(action==='refund' && data.capabilities.canRefund){
+            setOperation({kind:'REFUND',initialReceiptId:row.id}); return;
+          }
+          if(action==='discount' && data.capabilities.canReviewDispatch){
+            if(row.invoiceId && data.dispatchTrips?.some(t=>t.postings.some(p=>p.id===row.invoiceId))) setSettlementId(row.invoiceId);
+            else setError('فاکتور در پرونده پیدا نشد. پرونده را به‌روز کنید.');
+            return;
+          }
+          if(!data.capabilities.canManageTreasury) return;
+          const targets=row.kind==='receipt'?undefined:row.kind==='contract'?['advance:'+row.contractId]:
+            data.openItems.filter(i=>i.kind==='RECEIVABLE' && BigInt(i.remainingRials)>BigInt(0) &&
+              (row.invoiceId ? i.invoiceId===row.invoiceId || i.correctionInvoiceId===row.invoiceId : i.id===row.id)).map(i=>i.id);
+          if(targets && !targets.length){setError('ماندهٔ باز در پرونده پیدا نشد. پرونده را به‌روز کنید.');return;}
+          if(action==='receive') setOperation({kind:'RECEIPT',targets});
+          if(action==='allocate'){
+            setAllocationSource(prev=>({keys:row.kind==='receipt'?['receipt:'+row.id]:[],targets,exclusive:true,revision:(prev?.revision??0)+1}));
+            setTab('allocation');
+          }
+        }}/>}
+      {settlement && data.capabilities.canReviewDispatch && <ErpSheet open presentation="modal" appearance="form"
+        title={'تخفیف تسویه · قرارداد '+accountText(contractName(settlement.contractId))} onClose={()=>setSettlementId(undefined)}>
+        <Discounts posting={settlement} manage remaining={data.openItems.reduce((sum,i)=>
+          (i.invoiceId===settlement.id || i.correctionInvoiceId===settlement.id) && i.kind==='RECEIVABLE'?sum+BigInt(i.remainingRials):sum,BigInt(0))}
+          refresh={async()=>{await refreshAllocation();setSettlementId(undefined);}}/>
+      </ErpSheet>}
       {tab === 'analytics' && <CustomerAccountAnalytics account={data} openEvidence={openEvidence} evidenceLoading={evidenceLoading} />}
       {tab === 'items' && <>
         <ErpField label="جستجوی بدهی و اعتبار"><ErpInput type="search" value={itemSearch} onChange={event => setItemSearch(event.target.value)} placeholder="فاکتور یا قرارداد" /></ErpField>

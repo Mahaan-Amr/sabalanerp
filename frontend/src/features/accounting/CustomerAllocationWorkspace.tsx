@@ -11,7 +11,7 @@ import { toPersianDigits } from '@/lib/numberFormat';
 import type { CustomerFinanceContext } from './CustomerReceiptPartsFields';
 import CustomerAllocationTable from './CustomerAllocationTable';
 import CustomerAccountOperationFlow from './CustomerAccountOperationFlow';
-import { contractBalances, allocationTotals, assignedShares, type InvoiceRelease } from './customerAssigned';
+import { freeReceiptOffer, contractBalances, allocationTotals, assignedShares, type InvoiceRelease } from './customerAssigned';
 import { allocationBalances, redirectPlan, type RedirectDraft, customerAllocationData, customerAllocationPlan, emptyAllocationDraft, fillCustomerAllocation, shareKey, rialMoney, parseRials, ZERO, type AllocationDraft } from './customerAllocationPlan';
 import { recoveredAllocationDraft, readPendingAllocation, reservePendingAllocation, retirePendingAllocation, type PendingAllocation } from './customerAllocationPending';
 import { allocationCommandTotal, pendingAllocationSummary } from './pendingAllocationSummary';
@@ -122,8 +122,10 @@ export default function CustomerAllocationWorkspace({ accountId, account, onRefr
   const timeWarning = 'زمان درخواست از آخرین گردش منبع قدیمی‌تر است. ابتدا وضعیت را بررسی کنید. اگر درخواست معلق است، آن را لغو کنید و با تاریخ امروز دوباره ثبت کنید.';
   const remoteOnly = recovered && draft.selected.length === 0 && !retainedCommand?.designations?.[0]?.originId;
   const locked = refreshFailed || pending || uncertain || posted || storageState !== 'ready';
-  useUnarchivedDraftGuard('customer-allocation', review || locked || draft.selected.length > 0 || draft.enabled.length > 0 || Object.keys(draft.amounts).length > 0 || Object.keys(draft.budgets).length > 0 || Boolean(reasonInput || referenceInput) || date !== todayTehran());
   const canAllocate = account.capabilities.canManageTreasury;
+  const offer = canAllocate && !locked && !draft.enabled.length && !redirect
+    ? freeReceiptOffer(account, data.sources) : undefined;
+  useUnarchivedDraftGuard('customer-allocation', review || locked || draft.selected.length > 0 || draft.enabled.length > 0 || Object.keys(draft.amounts).length > 0 || Object.keys(draft.budgets).length > 0 || Boolean(reasonInput || referenceInput) || date !== todayTehran());
   const { periods: matchingPeriods, rules: matchingRules } = accountingContextAt(context, date);
   const validContext = matchingPeriods.some(row => row.id === periodId) && matchingRules.some(row => row.id === ruleId) && date <= todayTehran();
   const validEvidence = reason.trim().length >= 8 && Boolean(reference.trim()) && reference.trim().length <= 4096 && validContext;
@@ -536,6 +538,9 @@ export default function CustomerAllocationWorkspace({ accountId, account, onRefr
     {staleTime && summary && <ErpInlineState kind="error" title={timeWarning} />}
     {pendingTitle && <ErpInlineState kind="stale" title={pendingTitle} action={{ label: 'ادامه بررسی درخواست قبلی', onClick: () => setReview(true) }} />}
     {posted && <ErpInlineState kind="stale" title="تخصیص ثبت شده است؛ مانده‌ها باید بازخوانی شوند." action={{ label: 'به‌روزرسانی مانده‌ها', onClick: () => void refreshPosted() }} />}
+    {offer && <ErpInlineState kind="empty" title={`برای فاکتورهای باز، ${rialMoney(offer.amount)} دریافت آزاد دارید.`}
+      guidance="دریافت آزاد خودکار مصرف نمی‌شود. پس از انتخاب منبع، فاکتور و مبلغ تخصیص را مشخص کنید."
+      action={{ label: 'انتخاب دریافت‌های آزاد', onClick: () => changeDraft({ ...draft, enabled: offer.keys }) }} />}
     <ErpDisclosure title={`منابع قابل تخصیص · ${draft.enabled.length.toLocaleString('fa-IR')} منبع انتخاب‌شده`} expanded>
       <div className={styles.sourceBudgets}>
         {!data.sources.length && <ErpEmptyState title="منبع قابل تخصیص وجود ندارد" />}

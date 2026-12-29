@@ -30,7 +30,8 @@ export default function CustomerAllocationTable({ balances, groups, draft, plan,
     </div>
     {!sections.length && <p className="p-4">موردی پیدا نشد</p>}
     {sections.map(({ advance, groups: rows }) => <div key={advance ? 'advances' : 'debts'} className={styles.tableWrap}><table className={styles.table}>
-      <caption className="sr-only">{advance ? 'پیش‌دریافت قراردادها' : 'بدهی‌ها'} (ریال)</caption>
+      {advance && <caption className={styles.hint}>هنگام ثبت خروج، پیش‌دریافت هر قرارداد به‌طور خودکار فقط برای سهم همان قرارداد در فاکتور و با رعایت رزرو دستی مصرف می‌شود.</caption>}
+      {!advance && <caption className="sr-only">بدهی‌ها (ریال)</caption>}
       <thead><tr>{['انتخاب', 'مقصد / مدرک', 'سررسید', ...(advance ? ['مبلغ کلی پیش‌دریافت‌ها'] : ['اصل بدهی', 'تخصیص قبلی']), 'مانده فعلی', 'تخصیص این‌بار (ریال)', 'مانده پس از تخصیص', 'عملیات'].map(label => <th key={label} scope="col">{label}</th>)}</tr></thead>
       <tbody>{rows.map(group => <Fragment key={group.id}>
         <tr className={styles.group}><th colSpan={advance ? 8 : 9} scope="rowgroup">{group.label}

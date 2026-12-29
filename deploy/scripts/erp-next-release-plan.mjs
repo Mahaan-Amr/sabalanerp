@@ -1,6 +1,11 @@
 // Offline only. Use the same inventory and optional pinned review as
-// erp-migration-review.mjs, including the serving browser commit.
+// erp-migration-review.mjs, adding browser and the reviewed operations commit.
+// node deploy/scripts/erp-next-release-plan.mjs . "$inventory" [review sha256]
 import path from 'node:path';
+import assert from 'node:assert/strict';
+import {lstatSync} from 'node:fs';
+import {spawnSync} from 'node:child_process';
+import {readPinnedContent} from './prebuilt-release-plan.mjs';
 import {fileURLToPath} from 'node:url';
 import {candidateGit} from './erp-blue-green-candidate.mjs';
 import {reviewErpFleet} from './erp-fleet-review.mjs';
@@ -33,17 +38,78 @@ export function nextReleasePlan(repository, inventory, ...review) {
   // Only identify the private preview check. The artifact owner must still
   // verify the pinned manifest, installed images and live serving topology.
   const preview = route === 'private-qualification-only' && fleet.source.reason === 'same-runtime-first-pair';
-  return {...diagnostic, route, sourceChanged, fleet, migration,
+  const {operations} = inventory;
+  const pairing = fleet.source.route === 'paired-ui-qualification' ? 'paired-ui-qualification'
+    : preview ? 'same-runtime-first-pair' : fleet.source.route;
+  let blocker = null;
+  if (route !== 'private-qualification-only') blocker = 'source-or-migration-review-required';
+  else if (typeof operations !== 'string' || !/^[a-f0-9]{40}$/.test(operations)) {
+    blocker = 'exact-operations-commit-required';
+  } else if (operations !== candidate && !preview) {
+    blocker = 'separate-controller-first-pair-only';
+  } else if (git('cat-file','-t',operations).trim() !== 'commit' ||
+      !/^100(?:644|755) blob /.test(git('ls-tree',operations,'--','deploy/scripts/erp_release_operator.py'))) {
+    blocker = 'operator-source-unavailable';
+  }
+  // The offline result is never an input to the supervised operator.
+  const operator = blocker ? null : {
+    prefix:['--operator',operations,candidate],
+    release:['release','<reviewed-request-digest>'],
+    observe:['observe','<reviewed-request-digest>','<current-head>'],
+    return:['return','<reviewed-request-digest>','<promoted-head>'],
+  };
+  return {...diagnostic, route:blocker ? diagnostic.route : route, sourceChanged, fleet, migration,
+    controller:{candidate,operations:operations ?? null,pairing,blocker,operator},
     backendImageReuseCheck:preview ? 'private-preview-only' : null};
 }
 
+// Explicit on-host forwarding only. A successful exit means the supervisor
+// accepted the launch. Its journal and observer own the actual outcome.
+function forward([operations,candidate,action,digest,...heads]) {
+  assert.ok(process.platform === 'linux' && process.getuid() === 0 && process.getgid() === 0);
+  for (const id of [operations,candidate]) assert.match(id,/^[a-f0-9]{40}$/);
+  assert.ok(['release','observe','return'].includes(action));
+  assert.equal(heads.length,action === 'release' ? 0 : 1);
+  for (const head of heads) assert.match(head,/^[a-f0-9]{64}$/);
+  const base = '/var/lib/sabalan-blue-green';
+  const script = base+'/operator-'+operations+'/deploy/scripts/erp_release_operator.py';
+  for (let dir = path.dirname(script); dir !== '/'; dir = path.dirname(dir)) {
+    const stat = lstatSync(dir);
+    assert.ok(stat.isDirectory() && stat.uid === 0 && !(stat.mode & 0o022));
+  }
+  const pinned = (name,pin) => {
+    assert.match(pin,/^[a-f0-9]{64}$/);
+    return JSON.parse(readPinnedContent(base+'/'+name+'-'+pin+'.json',pin,{privatePlan:true,maximum:65536}));
+  };
+  const request = pinned('release',digest);
+  const plan = pinned('refresh',request.refresh);
+  assert.equal(plan.operations,operations);
+  assert.equal(Object.hasOwn(plan,'candidate') ? plan.candidate : operations,candidate);
+  readPinnedContent(script,undefined,{maximum:1024*1024});
+  const child = spawnSync('/usr/bin/python3',['-IB',script,action,digest,...heads],{
+    cwd:'/opt/sabalanerp',stdio:['ignore','inherit','inherit'],
+    env:{PATH:'/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin',HOME:'/root',LC_ALL:'C'},
+  });
+  assert.ifError(child.error);
+  return child.status ?? 1;
+}
+
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  try {
-    const [repository,input,...review] = process.argv.slice(2);
-    if (![0,2].includes(review.length)) throw Error('ERP_RELEASE_PLAN_ARGUMENTS_INVALID');
-    console.log(JSON.stringify(nextReleasePlan(repository,JSON.parse(input),...review),null,2));
-  } catch {
-    console.log(JSON.stringify({...diagnostic, error:'ERP_NEXT_RELEASE_REVIEW_UNAVAILABLE'}));
-    process.exitCode = 1;
+  if (process.argv[2] === '--operator') {
+    try {
+      process.exitCode = forward(process.argv.slice(3));
+    } catch {
+      console.error('ERP_OPERATOR_FORWARDING_FAILED');
+      process.exitCode = 1;
+    }
+  } else {
+    try {
+      const [repository,input,...review] = process.argv.slice(2);
+      if (![0,2].includes(review.length)) throw Error('ERP_RELEASE_PLAN_ARGUMENTS_INVALID');
+      console.log(JSON.stringify(nextReleasePlan(repository,JSON.parse(input),...review),null,2));
+    } catch {
+      console.log(JSON.stringify({...diagnostic, error:'ERP_NEXT_RELEASE_REVIEW_UNAVAILABLE'}));
+      process.exitCode = 1;
+    }
   }
 }

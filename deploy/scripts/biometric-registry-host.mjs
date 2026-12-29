@@ -215,7 +215,7 @@ function installationRollbackPin(request, session, first) {
 // A digest identifies an entry point only, never its operational readiness.
 const installationExecutors = Object.freeze({
   custody: 'backend/dist/services/biometricRegistryRecovery.js',
-  earlyRecovery: null, // Pre-seal inspection cannot restore readers.
+  earlyRecovery: null, // The drain controller covers only unchanged carriers before mutation.
   interruptionRecovery: 'deploy/scripts/biometric-registry-host.mjs', // Pointer repair only.
   carrierStaging: null, // A created-carrier plan is not a fleet stager.
   generationOneHandoff: null, // Initialization stops at the enrollment boundary.
@@ -245,7 +245,16 @@ function requireInstallationRecovery(handoff, {session, reports, rows, closureSh
     if (handoff.request.command !== 'installation-inventory') required(digest(recoveryReadySha256));
     if (session.phase === 'TRAFFIC_BLOCKED') required(closureSha256 === undefined);
     else required(digest(closureSha256) && closureSha256 === readerClosure(rows, session));
-    const installed = verifiedInstallationFiles(session, reports, rows, handoff.request.command === 'installation-drain-recover');
+    const {command, installation} = handoff.request;
+    const drainRecovery = command === 'installation-drain' || command === 'installation-drain-recover';
+    const installed = verifiedInstallationFiles(session, reports, rows, drainRecovery);
+    if (drainRecovery) {
+      // Bind the original admission and its recovery to the same installed
+      // entry point. This cannot qualify later recovery after replacement.
+      required(session.phase === 'TRAFFIC_BLOCKED' && installation === null &&
+        process.argv[1] === fileURLToPath(new URL('./protected-configuration.mjs', import.meta.url)) &&
+        installed.get('deploy/scripts/protected-configuration.mjs') === handoff.manifest.earlyRecovery);
+    }
     for (const [role, name] of Object.entries(installationExecutors)) {
       if (name !== null) required(installed.get(name) === handoff.manifest[role]);
     }

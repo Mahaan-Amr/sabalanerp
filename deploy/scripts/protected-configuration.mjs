@@ -860,6 +860,84 @@ async function orderedReaderDrain({ owner, request, before, predecessor, proof, 
   // independent readback, SQL quiet and descendant closure for this census.
 }
 
+// The installation owner keeps the reviewed Docker census and parsed registry
+// base inside its live gate. Never accept these from the CLI or carrier env.
+async function verifyStagedReaders(owner, request, predecessor, handoff, cut, guard) {
+  const { inventory, closure } = predecessor;
+  const { priorWorker, carriers, readers, candidateBackend, previousBackend } = inventory;
+  const { BrowserRoutingStore } = await import('./browser-routing-store.mjs');
+  const { compileBrowserApiBindings, erpApiService } = await import('./browser-release-routing.mjs');
+  const { verifyCreatedErpApiCarrier } = await import('./erp-api-carrier.mjs');
+  const routing = new BrowserRoutingStore({ directory: path.join(repository, '.deploy-state/erp-blue-green/publications') });
+  let entered = false, verified = false;
+  await owner.withVerifiedStagedFleet(async ({ proof, rows, registry, base }) => {
+    assert.ok(!entered && command === 'installation-stage' && phase === 'MUTATION_STARTED');
+    entered = true;
+    await guard();
+    const { stagedFleetSha256, expiresAt } = proof;
+    const requestSha256 = hash(Object.keys(request).sort().map(key => [key, request[key]]));
+    assert.ok(proof.binding.installationRequestSha256 === requestSha256 &&
+      proof.binding.installation === cut.hash && proof.binding.heartbeat === request.heartbeat &&
+      proof.recoveryReadySha256 === handoff.recoveryReadySha256 &&
+      digest(stagedFleetSha256) && proof.independentAdmission === request.approvalSha256 &&
+      proof.rollbackReleaseSetSha256 === inventory.rollbackReleaseSetSha256 &&
+      proof.recoveryHandoff === handoff.recoveryHandoff && proof.closureSha256 === hash(closure) &&
+      proof.legacyCheckpoint === cut.details.legacyCheckpoint && proof.rollbackInventory === predecessor.rollbackInventory &&
+      proof.independentReadback === cut.details.independentReadback && Number.isSafeInteger(expiresAt) &&
+      expiresAt <= handoff.expiresAt && expiresAt > Date.now() + 30000);
+    const head = await routing.readPublication();
+    const history = await routing.readErpFrontendHistory();
+    assert.ok(head.publicationSha256 === inventory.publicationSha256 && head.rollbackBuildId === inventory.rollbackBuildId);
+    const { builds, apiBindings } = head.registry;
+    const owners = compileBrowserApiBindings(Object.fromEntries(builds.map(build => [build.id, build])), apiBindings);
+    const apis = new Map();
+    assert.deepEqual(Object.values(owners).map(binding => {
+      const service = erpApiService(binding);
+      if (service === 'backend') assert.equal(binding.image, candidateBackend);
+      else {
+        assert.ok(!apis.has(service));
+        apis.set(service, binding);
+      }
+      return { service, buildId: binding.buildId, image: binding.image };
+    }), readers);
+    const remaining = new Set(carriers.map(row => row.service));
+    const ids = new Set(carriers.map(row => row.id));
+    assert.ok(Array.isArray(rows) && rows.length === carriers.length && rows.length === apis.size + 1);
+    const identities = rows.map(row => {
+      const service = row.Config.Labels['com.docker.compose.service'];
+      const binding = apis.get(service);
+      assert.ok(remaining.delete(service) && digest(row.Id) && !ids.has(row.Id) &&
+        row.Image === (service === 'backend' ? candidateBackend : binding.image));
+      ids.add(row.Id);
+      return [row.Id, service, row.Image, binding?.buildId ?? null];
+    });
+    assert.ok(!remaining.size && rows.some(row => row.Image === previousBackend));
+    assert.equal(hash([...identities].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)), stagedFleetSha256);
+    const worker = readerClaim(null, priorWorker, true);
+    assert.equal(worker.terminal, closure.terminalClaims[0]);
+    assert.equal(closure.terminalClaims.length, apis.size + 1);
+    let index = 1;
+    for (const [service, binding] of apis) {
+      let edgeAddress;
+      const claim = readerClaim(binding.buildId, priorWorker, true, terminal => {
+        edgeAddress = terminal.edgeAddress;
+      });
+      assert.equal(claim.terminal, closure.terminalClaims[index++]);
+      assert.equal(claim.active, carriers.find(item => item.service === service).activeClaimSha256);
+      const position = identities.findIndex(item => item[1] === service);
+      assert.deepEqual(verifyCreatedErpApiCarrier({ row: rows[position], binding, priorWorker, edgeAddress,
+        registry, base, identities, stagedFleetSha256 }), identities[position]);
+    }
+    assert.deepEqual(await routing.readPublication(), head);
+    assert.deepEqual(await routing.readErpFrontendHistory(), history);
+    await guard();
+    assert.ok(!stat(pointer) && stat(registryRoot)?.isDirectory() && !fs.readdirSync(registryRoot).length &&
+      expiresAt > Date.now() + 30000);
+    verified = true;
+  });
+  assert.ok(entered && verified);
+}
+
 // This separate authority must verify the signed pre-staging decision, the
 // independently restored legacy cut and the recovery handoff. The host's
 // 'installation' review binds already staged container IDs and cannot do this.
@@ -992,7 +1070,9 @@ async function install() {
     } else if (staging) {
       // The authorized stager owns the entire fleet, including retained and
       // rollback readers. It must leave the registry and recovery roots empty.
+      assert.equal(typeof owner.withVerifiedStagedFleet, 'function');
       assert.equal(await owner.stageApprovedCarriers(), true);
+      await verifyStagedReaders(owner, request, predecessor, handoff, cut, guard);
       await guard();
       assert.ok(!stat(pointer) && stat(registryRoot)?.isDirectory() && !fs.readdirSync(registryRoot).length);
     } else {

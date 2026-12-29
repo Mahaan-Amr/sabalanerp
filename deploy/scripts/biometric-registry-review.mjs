@@ -39,9 +39,74 @@ function readDecision(file, trust) {
     required(n === stat.size && n < buf.length);
     envelope = JSON.parse(buf.subarray(0, n).toString('utf8'));
   } finally { fs.closeSync(fd); }
+  return verifyDecisionEnvelope(envelope, trust);
+}
+
+function verifyDecisionEnvelope(envelope, trust) {
   const payload = decode(envelope.payload, 45000);
   required(verify(null, Buffer.concat([domain, payload]), trust.key, decode(envelope.signature, 64)));
   return JSON.parse(payload.toString('utf8'));
+}
+
+// This controller receives no operation selector. Only a unique, already
+// published request for the exact heartbeat can identify the decision.
+// No store, scratch file, new operation ID, upload or wait path here.
+export function interruptedDrainObservation({remote, trust, challenge, guard}) {
+  required(challenge.command === 'installation-drain-recovery-check' &&
+    challenge.phase === 'TRAFFIC_BLOCKED' && challenge.installation === null && digest(challenge.heartbeat));
+  const kind = 'installation-gate';
+  const mount = fs.lstatSync(remote, {bigint: true});
+  const identity = stat => [stat.dev, stat.ino, stat.uid, stat.mode, stat.nlink, stat.size, stat.ctimeNs, stat.mtimeNs];
+  const bytes = file => {
+    const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+    try {
+      const st = fs.fstatSync(fd, {bigint: true});
+      required(st.isFile() && st.dev === mount.dev && st.uid === mount.uid && st.nlink === 1n &&
+        !(st.mode & 0o077n) && st.size > 0n && st.size <= 65536n && fs.realpathSync(file) === file);
+      const data = Buffer.alloc(65537);
+      const size = fs.readSync(fd, data);
+      const pin = identity(st);
+      required(BigInt(size) === st.size && isDeepStrictEqual(identity(fs.fstatSync(fd, {bigint: true})), pin) &&
+        isDeepStrictEqual(identity(fs.lstatSync(file, {bigint: true})), pin));
+      return {raw: data.subarray(0, size), pin};
+    } finally { fs.closeSync(fd); }
+  };
+  let retained;
+  return Object.freeze({async read(selector) {
+    required(selector === kind);
+    await guard();
+    let match;
+    for (const name of fs.readdirSync(remote)) {
+      const operationId = /^([a-f0-9]{64})-installation-gate\.json$/.exec(name)?.[1];
+      if (!operationId) continue;
+      const expected = Buffer.from(JSON.stringify({format: 'sabalan-biometric-review/v1', kind, operationId,
+        ...challenge}) + '\n');
+      const file = path.join(remote, name);
+      if (fs.lstatSync(file).size !== expected.length) continue;
+      const request = bytes(file);
+      if (!request.raw.equals(expected)) continue;
+      required(!match);
+      match = {operationId, request};
+    }
+    required(match);
+    const {operationId, request} = match;
+    const prefix = path.join(remote, operationId + '-' + kind);
+    const decision = bytes(prefix + '.signed');
+    const signed = verifyDecisionEnvelope(JSON.parse(decision.raw.toString('utf8')), trust);
+    const proof = signed.proof;
+    required(signed.format === 'sabalan-biometric-independent/v1' && signed.kind === kind && signed.approved === true &&
+      signed.requestSha256 === sha(request.raw) && proof?.operationId === operationId &&
+      proof.format === 'sabalan-biometric-installation-gate/v1' && proof.target === 'production' &&
+      isDeepStrictEqual(proof.binding, challenge) && digest(proof.independentAdmission) && digest(proof.recoveryHandoff) &&
+      Number.isSafeInteger(proof.validFrom) && Number.isSafeInteger(proof.expiresAt) &&
+      proof.validFrom <= Date.now() && proof.expiresAt <= challenge.reviewExpiresAt);
+    await guard();
+    const current = {operationId, request, decision};
+    retained ??= current;
+    required(isDeepStrictEqual(current, retained) && isDeepStrictEqual(bytes(prefix + '.json'), request) &&
+      isDeepStrictEqual(bytes(prefix + '.signed'), decision) && proof.expiresAt > Date.now() + 30000);
+    return proof;
+  }});
 }
 
 // The archived execution decision authenticates the intent, never a retry.
@@ -193,6 +258,7 @@ export function pointerEvidence({local, remote, trust, challenge, rows, record, 
 // Only bounded, signed answers from the independent mount are accepted.
 // The request contains no environment, key material, workstation data or lease token.
 export function independentRegistryReview({trust, store, local, remote, guard, challenge}) {
+  required(challenge.command !== 'installation-drain-recovery-check');
   const operationId = randomBytes(32).toString('hex');
   const gate = kind => ['installation-gate','installation-staged','installation-completion'].includes(kind);
   const transient = kind => gate(kind) || kind === 'compose' || kind === 'early-interruption';

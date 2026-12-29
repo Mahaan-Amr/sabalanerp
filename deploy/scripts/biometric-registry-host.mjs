@@ -10,7 +10,8 @@ import { readPinnedContent } from './prebuilt-release-plan.mjs';
 import { readMaintenanceRecord, validateMaintenanceResume } from '../../backend/scripts/maintenance-image-binding.mjs';
 import { assertProtectedErpRemoteMount, verifyProtectedErpTarget } from './protected-erp-target.mjs';
 import { configurationState, digest, privateDocument, required } from './biometric-registry-state.mjs';
-import { admissionTrust, drainHistory, independentRegistryReview, installationHistory, installationStartHistory, pointerEvidence } from './biometric-registry-review.mjs';
+import { admissionTrust, drainHistory, independentRegistryReview, installationHistory, installationStartHistory,
+  interruptedDrainObservation, pointerEvidence } from './biometric-registry-review.mjs';
 import { registrySource, registryTarget, verifyBiometricFleet, withStagedReaderViews } from './biometric-registry-binding.mjs';
 import { readBack, snapshot } from './biometric-registry-checkpoint.mjs';
 import { runProtectedBiometricOperation } from './biometric-registry-operations.mjs';
@@ -555,6 +556,14 @@ function drainIntentGuard({file, request, rows, approval, binding, remote, trust
 }
 
 export async function withVerifiedBiometricInstallation(input, work) {
+  return withInstallationOwner(input, work, false);
+}
+
+export async function withVerifiedInterruptedDrainObservation(input, work) {
+  await withInstallationOwner(input, work, true);
+}
+
+async function withInstallationOwner(input, work, observationOnly) {
   const gate = {live: true, ready: false, started: false};
   try {
     required(!installationGate.getStore() && typeof work === 'function' &&
@@ -568,6 +577,7 @@ export async function withVerifiedBiometricInstallation(input, work) {
     const executing = command === 'installation-drain';
     const closing = command === 'installation-drained';
     const interrupted = command === 'installation-drain-recovery-check';
+    required(interrupted === observationOnly);
     const historical = closing || interrupted;
     const blocked = capturing || checking || executing || historical;
     const preparing = command === 'installation-prepare';
@@ -590,7 +600,6 @@ export async function withVerifiedBiometricInstallation(input, work) {
     const recovery = bundle('biometricRegistryRecovery');
     const lock = recovery.biometricHostIdentity();
     const {validateDeploymentHostJournal} = bundle('deploymentHostJournal');
-    const {FilesystemRemoteCheckpointStore} = bundle('deploymentCheckpointStorage');
     const journal = path.join(reports, 'active-deployment.jsonl');
     const absent = file => !fs.lstatSync(file, {throwIfNoEntry: false});
     const session = preflight ? null : privateDocument(sessionPath, 0o600, 1024 ** 2);
@@ -644,7 +653,7 @@ export async function withVerifiedBiometricInstallation(input, work) {
         isDeepStrictEqual(process.argv.slice(2), argv));
       settings.check();
       trust.current();
-      for (const dir of [inbox, scratch]) {
+      for (const dir of observationOnly ? [inbox] : [inbox, scratch]) {
         const st = fs.lstatSync(dir);
         required(st.isDirectory() && fs.realpathSync(dir) === dir && (st.mode & 0o7777) === 0o700 &&
           (dir === inbox ? st.dev === mount.dev && st.uid === mount.uid : st.uid === 0 && fs.statfsSync(dir).type === 0x01021994));
@@ -676,10 +685,19 @@ export async function withVerifiedBiometricInstallation(input, work) {
       ...(preflight ? {} : {deploymentId, releaseId, targetCommit, heartbeat, installation,
         databaseOid: pin.databaseOid, systemIdentifier: pin.systemIdentifier}),
       reviewExpiresAt: deadline};
-    const review = independentRegistryReview({trust, guard, local: scratch, remote: inbox, challenge: binding,
-      store: new FilesystemRemoteCheckpointStore(inbox, {maxTransientUploadRetries: 0})});
-    const requestedAt = Date.now();
-    await review.request('installation-gate', {});
+    let review, requestedAt;
+    if (observationOnly) {
+      // The signed observations predate this invocation, but must both
+      // follow the current heartbeat. Never issue or refresh a decision.
+      requestedAt = Date.parse(rows.at(-1).at);
+      review = interruptedDrainObservation({trust, guard, remote: inbox, challenge: binding});
+    } else {
+      const {FilesystemRemoteCheckpointStore} = bundle('deploymentCheckpointStorage');
+      review = independentRegistryReview({trust, guard, local: scratch, remote: inbox, challenge: binding,
+        store: new FilesystemRemoteCheckpointStore(inbox, {maxTransientUploadRetries: 0})});
+      requestedAt = Date.now();
+      await review.request('installation-gate', {});
+    }
     const approval = await review.read('installation-gate');
     const handoff = authenticatedHandoff(approval, request, rollbackReleaseSetSha256);
     if (blocked) {
@@ -765,14 +783,14 @@ export async function withVerifiedBiometricInstallation(input, work) {
         await gate.assertOwnership();
         const {drainIntentSha256, admission} = inspectIntent(true);
         const {inventorySha256, rollbackInventory, recoveryHandoff, independentReadback, expiresAt,
-          executorSha256, recoveryReadySha256, stopped, terminalClaims, descendantClosureSha256,
+          executorSha256, recoveryReadySha256, stopped, terminalClaims, finished, descendantClosureSha256,
           sqlQuietSha256, unknownCount, remainingDescendants, remainingSessions, preparedTransactions} = approval;
         required(digest(admission) && admission !== independentReadback &&
           (!Object.hasOwn(approval, 'admission') || approval.admission === admission));
         await gate.assertOwnership();
         expected = {expiresAt};
         return structuredClone({heartbeat, inventorySha256, rollbackInventory, recoveryHandoff, independentReadback,
-          expiresAt, drainIntentSha256, admission, executorSha256, recoveryReadySha256, stopped, terminalClaims,
+          expiresAt, drainIntentSha256, admission, executorSha256, recoveryReadySha256, stopped, terminalClaims, finished,
           descendantClosureSha256, sqlQuietSha256, unknownCount, remainingDescendants, remainingSessions, preparedTransactions});
       },
       async readVerifiedReaderClosure() {
@@ -847,7 +865,12 @@ export async function withVerifiedBiometricInstallation(input, work) {
     });
     await gate.assertOwnership();
     const result = await installationGate.run(gate, async () => {
-      const value = await work(owner);
+      const value = await work(observationOnly ? Object.freeze({
+        assertOwnership: owner.assertOwnership, assertRecoveryReady: owner.assertRecoveryReady,
+        readVerifiedRecoveryHandoff: owner.readVerifiedRecoveryHandoff,
+        readVerifiedInterruptedDrain: owner.readVerifiedInterruptedDrain,
+      }) : owner);
+      if (observationOnly) required(value === undefined);
       required(gate.ready);
       if (staging) {
         required(gate.started && gate.inspectionComplete);

@@ -9,7 +9,8 @@ import { isLiveDeploymentOwner, withVerifiedDeploymentOwner, withComposeOwner } 
 
 export { withVerifiedDeploymentOwner };
 export { initializeBiometricMaintenance, inspectBiometricInstallation, inspectEarlyBiometricInstallation,
-  reconcileBiometricInstallationPointer, withVerifiedBiometricInstallation } from './biometric-registry-host.mjs';
+  reconcileBiometricInstallationPointer, withVerifiedBiometricInstallation,
+  withVerifiedInterruptedDrainObservation } from './biometric-registry-host.mjs';
 
 const owners = new AsyncLocalStorage();
 

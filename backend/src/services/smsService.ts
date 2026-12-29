@@ -10,6 +10,7 @@ import https from 'https';
 import type { LookupFunction } from 'net';
 import { captureLocalDispatchSms } from './localDispatchSmsInbox';
 import { resolveHiringInvitationTemplate } from './hiringSmsTemplate';
+import { trackSmsSubmission } from './smsTracking';
 
 interface SendVerificationCodeResponse {
   status: number;
@@ -47,7 +48,9 @@ export const buildHiringCorrectionTemplateParameters = (
   ];
 };
 
-type SmsSendResult = {
+const SMS_PARAMETER_LIMIT = 25;
+
+export type SmsSendResult = {
   success: boolean;
   submissionSkipped?: boolean;
   messageId?: number;
@@ -95,7 +98,7 @@ export const buildSalesInvoiceBuyerTemplateParameters = (
   token: string,
   code: string,
 ): SmsTemplateParameter[] => {
-  if (!invoiceNumber.trim() || invoiceNumber.length > 25) throw new Error('Invalid buyer invoice number.');
+  if (!invoiceNumber.trim() || invoiceNumber.length > SMS_PARAMETER_LIMIT) throw new Error('Invalid buyer invoice number.');
   if (!/^[A-Za-z0-9_-]{22}$/.test(token)) throw new Error('Invalid buyer invoice link token.');
   if (!/^\d{6}$/.test(code)) throw new Error('Invalid buyer invoice code.');
   return [
@@ -104,6 +107,15 @@ export const buildSalesInvoiceBuyerTemplateParameters = (
     { name: 'CODE', value: code },
   ];
 };
+
+function parameterLimitFailure(name: string): SmsSendResult {
+  return {
+    success: false,
+    submissionSkipped: true,
+    errorCode: 'SMS_PARAMETER_LIMIT',
+    error: `SMS_PARAMETER_LIMIT: مقدار ${name} در پیامک نباید بیشتر از ${SMS_PARAMETER_LIMIT} نویسه باشد.`,
+  };
+}
 
 function maskPhoneNumber(phoneNumber: string): string {
   if (phoneNumber.length <= 4) {
@@ -161,10 +173,9 @@ class SmsService {
       process.env.SMS_IR_DISPATCH_EXIT_TEMPLATE_ID || '153829',
       10
     );
-    this.dispatchExitManualRetryTemplateId = parseInt(
-      process.env.SMS_IR_DISPATCH_EXIT_MANUAL_RETRY_TEMPLATE_ID || '3429496',
-      10
-    );
+    // Older production environments pin the typo even when Compose defaults change.
+    const retryTemplate = process.env.SMS_IR_DISPATCH_EXIT_MANUAL_RETRY_TEMPLATE_ID?.trim();
+    this.dispatchExitManualRetryTemplateId = Number(!retryTemplate || retryTemplate === '3429496' ? '342946' : retryTemplate);
     this.salesInvoiceBuyerTemplateId = Number(process.env.SMS_IR_SALES_INVOICE_BUYER_TEMPLATE_ID || '0');
     this.dispatchDeliveryReceiptTemplateId = Number(process.env.SMS_IR_DISPATCH_DELIVERY_RECEIPT_TEMPLATE_ID || '0');
     this.environment = process.env.SMS_IR_ENVIRONMENT || 'sandbox';
@@ -346,20 +357,26 @@ class SmsService {
     code: string;
     customerName: string;
     contractNumber: string;
-  }): Promise<{ success: boolean; messageId?: number; error?: string; rawResponse?: unknown }> {
+  }): Promise<SmsSendResult> {
     if (this.environment === 'sandbox' && !this.apiKey) return { success: true };
     const formattedPhone = this.formatPhoneNumber(params.phoneNumber);
     return this.sendTemplate(formattedPhone, this.contractConfirmationTemplateId, [
-      { name: 'Name', value: params.customerName },
+      { name: 'Name', value: params.customerName.length > SMS_PARAMETER_LIMIT ? 'مشتری گرامی' : params.customerName },
       { name: 'ContractNumber', value: params.contractNumber },
       { name: 'Code', value: params.code }
     ]);
   }
 
+  private missingTemplate(phone: string, error: string) {
+    return trackSmsSubmission(0, this.formatPhoneNumber(phone), async () => ({
+      success: false, submissionSkipped: true, errorCode: 'SMS_TEMPLATE_MISSING', error,
+    }));
+  }
+
   async sendContractCancellationMessage(params: { phoneNumber: string; contractNumber: string }): Promise<SmsSendResult> {
     if (this.environment === 'sandbox' && !this.apiKey) return { success: true };
-    if (!Number.isInteger(this.contractCancellationTemplateId) || this.contractCancellationTemplateId <= 0) {
-      return { success: false, submissionSkipped: true, error: 'قالب پیامک لغو قرارداد تنظیم نشده است.' };
+    if (!Number.isSafeInteger(this.contractCancellationTemplateId) || this.contractCancellationTemplateId <= 0) {
+      return this.missingTemplate(params.phoneNumber, 'قالب پیامک لغو قرارداد تنظیم نشده است.');
     }
     return this.sendTemplate(this.formatPhoneNumber(params.phoneNumber), this.contractCancellationTemplateId,
       [{ name: 'ContractNumber', value: params.contractNumber }]);
@@ -415,6 +432,17 @@ class SmsService {
     templateId: number,
     parameters: SmsTemplateParameter[]
   ): Promise<SmsSendResult> {
+    return trackSmsSubmission(templateId, formattedPhone, () =>
+      this.submitTemplate(formattedPhone, templateId, parameters));
+  }
+
+  private async submitTemplate(
+    formattedPhone: string,
+    templateId: number,
+    parameters: SmsTemplateParameter[]
+  ): Promise<SmsSendResult> {
+    const invalid = parameters.find(parameter => parameter.value.length > SMS_PARAMETER_LIMIT);
+    if (invalid) return parameterLimitFailure(invalid.name);
     try {
       console.info('[sms.ir] sending template SMS', {
         templateId,
@@ -544,7 +572,7 @@ class SmsService {
     if (captureLocalDispatchSms({ ...params, kind: 'DELIVERY_RECEIPT' })) return { success: true };
     if (this.environment === 'sandbox' && !this.apiKey) return { success: true };
     if (!Number.isSafeInteger(this.dispatchDeliveryReceiptTemplateId) || this.dispatchDeliveryReceiptTemplateId <= 0) {
-      return { success: false, submissionSkipped: true, error: 'Dispatch delivery receipt SMS template is not configured.' };
+      return this.missingTemplate(params.phoneNumber, 'Dispatch delivery receipt SMS template is not configured.');
     }
     const field = (value: string | null) => value?.replace(/[\s\u202A-\u202E\u2066-\u2069]+/gu, ' ').trim() || 'ثبت نشده';
     return this.sendTemplate(this.formatPhoneNumber(params.phoneNumber), this.dispatchDeliveryReceiptTemplateId, [
@@ -563,7 +591,12 @@ class SmsService {
   async sendSalesInvoiceBuyerConfirmation(params: {
     phoneNumber: string; invoiceNumber: string; token: string; code: string; expiresAt?: Date;
   }): Promise<SmsSendResult> {
-    if (!this.hasSalesInvoiceBuyerTemplate()) return { success: false, submissionSkipped: true, error: 'Buyer invoice SMS template is not configured.' };
+    if (!this.hasSalesInvoiceBuyerTemplate()) return this.missingTemplate(params.phoneNumber, 'Buyer invoice SMS template is not configured.');
+    if (params.invoiceNumber.length > SMS_PARAMETER_LIMIT) {
+      // The buyer parameter builder rejects this before reaching sendTemplate.
+      return trackSmsSubmission(this.salesInvoiceBuyerTemplateId, this.formatPhoneNumber(params.phoneNumber),
+        async () => parameterLimitFailure('INVOICENO'));
+    }
     const parameters = buildSalesInvoiceBuyerTemplateParameters(params.invoiceNumber, params.token, params.code);
     if (captureLocalDispatchSms({ ...params, kind: 'BUYER', reference: params.invoiceNumber })) return { success: true };
     if (this.environment === 'sandbox' && !this.apiKey) return { success: true };
@@ -572,8 +605,8 @@ class SmsService {
 
   async sendDispatchExitManualRetryNotice(params: { phoneNumber: string; dispatchNumber: string; vehiclePlate: string }): Promise<SmsSendResult> {
     if (this.environment === 'sandbox' && !this.apiKey) return { success: true, messageId: undefined };
-    if (!Number.isInteger(this.dispatchExitManualRetryTemplateId) || this.dispatchExitManualRetryTemplateId <= 0) {
-      return { success: false, error: 'Dispatch exit manual-retry SMS template is not configured.' };
+    if (!Number.isSafeInteger(this.dispatchExitManualRetryTemplateId) || this.dispatchExitManualRetryTemplateId <= 0) {
+      return this.missingTemplate(params.phoneNumber, 'Dispatch exit manual-retry SMS template is not configured.');
     }
     return this.sendTemplate(
       this.formatPhoneNumber(params.phoneNumber),

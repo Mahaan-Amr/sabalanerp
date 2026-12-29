@@ -1,3 +1,4 @@
+import { smsActivation } from './smsTracking';
 import { companyManagementAuthority } from './companyManagementAuthority';
 import { appendQueueEvent } from './guardDriverQueue';
 import type { Prisma, PrismaClient } from '@prisma/client';
@@ -74,7 +75,15 @@ export function viewSentDeliveryCode(db: PrismaClient, receiptId: string, actorI
 async function resendCode(tx: Prisma.TransactionClient, input: { receiptId: string; actorId: string; phoneNumber?: string; expectedGeneration?: number; expectedOutcomeVersion?: number }) {
   // Capture the before value under the same row lock as generation issuance.
   await tx.$queryRaw`SELECT id FROM dispatch_delivery_receipts WHERE id = ${input.receiptId} FOR UPDATE`;
-  const receipt = await tx.dispatchDeliveryReceipt.findUniqueOrThrow({ where: { id: input.receiptId } });
+  const receipt = await tx.dispatchDeliveryReceipt.findUniqueOrThrow({
+    where: { id: input.receiptId },
+    include: { physicalExit: { select: { occurredAt: true } }, manualOutageExit: { select: { actualOccurredAt: true } } },
+  });
+  const activation = await smsActivation(tx);
+  const departedAt = receipt.physicalExit?.occurredAt ?? receipt.manualOutageExit?.actualOccurredAt;
+  if (!activation || receipt.createdAt <= activation || !departedAt || departedAt <= activation) {
+    throw new DispatchDeliveryRecoveryError(409, 'ارسال مجدد پیامک برای این خروج فعال نیست.');
+  }
   if (receipt.status !== 'PENDING') {
     throw new DispatchDeliveryRecoveryError(409, 'نتیجهٔ این خروج ثبت شده است.');
   }

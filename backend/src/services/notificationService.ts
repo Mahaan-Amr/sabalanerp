@@ -71,6 +71,7 @@ const jsonStringArray = (value: Prisma.JsonValue, fallback: string[]): string[] 
 
 const deliveryChannels = (notification: { type: string; policyVersion: { channels: Prisma.JsonValue } | null }): string[] =>
   isPartnerInquiryNotification(notification.type) ? ['IN_APP']
+    : notification.type === 'SMS_FAILURE' ? ['IN_APP', 'REALTIME']
     : notification.policyVersion ? jsonStringArray(notification.policyVersion.channels, ['IN_APP', 'REALTIME'])
       : ['IN_APP', 'REALTIME'];
 

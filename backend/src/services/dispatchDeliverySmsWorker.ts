@@ -3,12 +3,12 @@ import { projectAccountingDispatchCandidateSummary } from './accountingDispatchC
 import { startBackgroundJob } from './backgroundJobLifecycle';
 import { dispatchDeliveryReceiptsEffectiveAt, prepareDispatchDeliveryCode } from './dispatchDeliveryReceipts';
 import { assertSmsWorkerOwner, getRecoveryRuntimeState } from './recoveryRuntime';
-import { smsSubmissionIsUnknown } from './smsSubmission';
+import { MAX_SMS_ATTEMPTS, nextSmsRetryAt, smsSubmissionIsUnknown } from './smsSubmission';
+import { smsActivation } from './smsTracking';
 import smsService from './smsService';
 
 const POLL_INTERVAL_MS = 15_000;
 const STALE_SENDING_MS = 5 * 60_000;
-const MAX_ATTEMPTS = 3;
 const readyStatuses = { in: ['PENDING', 'RETRY'] as ('PENDING' | 'RETRY')[] };
 type Send = typeof smsService.sendDispatchDeliveryReceipt;
 
@@ -17,17 +17,20 @@ const exitSelect = {
   allocationRevision: { select: { loadingId: true, snapshot: true } },
 } as const;
 
-async function deliver(db: PrismaClient, row: DispatchDeliveryCodeDelivery, clock: () => Date, send: Send) {
+async function deliver(db: PrismaClient, row: DispatchDeliveryCodeDelivery, activation: Date, clock: () => Date, send: Send) {
+  if (row.attemptCount >= MAX_SMS_ATTEMPTS || !(row.createdAt > activation)) return;
   const identity = { receiptId: row.receiptId, generation: row.generation };
   const message = await db.$transaction(async tx => {
     await tx.$queryRaw`SELECT id FROM dispatch_delivery_receipts WHERE id = ${row.receiptId} FOR UPDATE`;
     const receipt = await tx.dispatchDeliveryReceipt.findUniqueOrThrow({
       where: { id: row.receiptId },
-      include: { physicalExit: { select: exitSelect }, manualOutageExit: { select: exitSelect } },
+      include: { physicalExit: { select: { ...exitSelect, occurredAt: true } },
+        manualOutageExit: { select: { ...exitSelect, actualOccurredAt: true } } },
     });
     // Pause queued messages while paper confirmation holds. A cancelled receipt
     // may already have rebound this generation since the worker fetched it.
-    if (receipt.paperConfirmed) return null;
+    const departedAt = receipt.physicalExit?.occurredAt ?? receipt.manualOutageExit?.actualOccurredAt;
+    if (receipt.paperConfirmed || !(receipt.createdAt > activation) || !departedAt || departedAt <= activation) return null;
     const now = clock();
     const stillCurrent = receipt.status === 'PENDING' && receipt.outcomeVersion === row.outcomeVersion &&
       receipt.deliveryGeneration === row.generation;
@@ -86,8 +89,8 @@ async function deliver(db: PrismaClient, row: DispatchDeliveryCodeDelivery, cloc
     const retryable = !ambiguous &&
       (reply.failureKind === 'NETWORK' || (reply.failureKind === 'HTTP' && reply.httpStatus === 429));
     const attempt = row.attemptCount + 1;
-    const retryAt = new Date(now.getTime() + attempt * 60_000);
-    const retry = retryable && attempt < MAX_ATTEMPTS && retryAt < row.expiresAt;
+    const retryAt = retryable ? nextSmsRetryAt(clock(), attempt) : null;
+    const retry = retryAt && retryAt < row.expiresAt;
     await db.dispatchDeliveryCodeDelivery.updateMany({
       where, data: {
         status: ambiguous ? 'UNKNOWN' : retry ? 'RETRY' : 'NEEDS_ATTENTION',
@@ -113,14 +116,20 @@ export async function deliverPendingDispatchDeliverySms(db: PrismaClient, at?: D
     data: { status: 'UNKNOWN', lastError: 'DELIVERY_OUTCOME_UNKNOWN' },
   });
   await db.dispatchDeliveryCodeAttemptLimit.deleteMany({ where: { bucketStart: { lt: new Date(now.getTime() - 24 * 60 * 60_000) } } });
+  const activation = await smsActivation(db);
+  if (!activation) return;
   const ready = await db.dispatchDeliveryCodeDelivery.findMany({
-    where: { status: readyStatuses, availableAt: { lte: now }, receipt: { paperConfirmed: false } },
+    where: { status: readyStatuses, availableAt: { lte: now }, attemptCount: { lt: MAX_SMS_ATTEMPTS },
+      createdAt: { gt: activation }, receipt: { paperConfirmed: false, createdAt: { gt: activation }, OR: [
+        { physicalExit: { occurredAt: { gt: activation } } },
+        { manualOutageExit: { actualOccurredAt: { gt: activation } } },
+      ] } },
     orderBy: [{ availableAt: 'asc' }, { receiptId: 'asc' }, { generation: 'asc' }], take: 50,
   });
   for (const delivery of ready) {
     assertSmsWorkerOwner();
     try {
-      await deliver(db, delivery, clock, send);
+      await deliver(db, delivery, activation, clock, send);
     } catch (error) {
       // Query exceptions can include receipt data in their text.
       console.error('Dispatch delivery SMS attempt failed', { errorName: error instanceof Error ? error.name : 'Unknown' });

@@ -1,8 +1,9 @@
+import { smsActivation } from './smsTracking';
 import { startBackgroundJob } from './backgroundJobLifecycle';
 import { DispatchBuyerSmsStatus, GuardDriverSource, PrismaClient } from '@prisma/client';
 import smsService from './smsService';
 import { PhysicalGateExitService } from './physicalGateExit';
-import { smsSubmissionIsUnknown } from './smsSubmission';
+import { MAX_SMS_ATTEMPTS, smsSubmissionIsUnknown } from './smsSubmission';
 import { assertSmsWorkerOwner, getRecoveryRuntimeState } from './recoveryRuntime';
 import { sendBuyerInvoiceConfirmation } from './salesDispatchInvoice/buyerConfirmation';
 import { dispatchDeliveryReceiptsAreActive } from './dispatchDeliveryReceipts';
@@ -32,13 +33,17 @@ export const deliverPendingDispatchBuyerSms = async (prisma: PrismaClient, now =
       return changed.count;
     });
   }
+  const activation = await smsActivation(prisma);
+  if (!activation) return { recoveredUnknown, attempted: 0, outcomes: [] };
   const buyerLinksRetired = await dispatchDeliveryReceiptsAreActive(prisma, now);
   const exemptTurn = { driverSource: { in: [GuardDriverSource.PERSONAL_PICKUP, GuardDriverSource.CUSTOMER_PICKUP] } };
   const ready = await prisma.dispatchBuyerSmsIntent.findMany({ where: { status: { in: [DispatchBuyerSmsStatus.PENDING, DispatchBuyerSmsStatus.RETRY] },
-    availableAt: { lte: now }, unknownAt: null,
-    ...(buyerLinksRetired ? { AND: { invoiceConfirmation: null, OR: [
-      { physicalExit: { queueTurn: exemptTurn } }, { manualOutageExit: { queueTurn: exemptTurn } },
-    ] } } : {}),
+    createdAt: { gt: activation }, availableAt: { lte: now }, unknownAt: null, attemptCount: { lt: MAX_SMS_ATTEMPTS },
+    ...(buyerLinksRetired ? { invoiceConfirmation: null } : {}),
+    AND: { OR: [
+      { physicalExit: { occurredAt: { gt: activation }, ...(buyerLinksRetired ? { queueTurn: exemptTurn } : {}) } },
+      { manualOutageExit: { actualOccurredAt: { gt: activation }, ...(buyerLinksRetired ? { queueTurn: exemptTurn } : {}) } },
+    ] },
     OR: [{ phoneNumber: { not: null } },
       { invoiceConfirmation: { is: { codeExpiresAt: { gt: now }, decidedAt: null, invoice: { voidedAt: null } } } }] }, orderBy: [{ availableAt: 'asc' }, { createdAt: 'asc' }], take: 50 });
   const service = new PhysicalGateExitService(prisma, { now: () => now, sendBuyerSms: async (message) => {

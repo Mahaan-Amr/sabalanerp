@@ -1,6 +1,7 @@
 import { Prisma, type PrismaClient } from '@prisma/client';
 import { smsSubmissionIsUnknown } from './smsSubmission';
 
+export const CANDIDATE_SMS_POLL_INTERVAL_MS = 5 * 60_000;
 export const CANDIDATE_SMS_REPORT_WINDOW_MS = 24 * 60 * 60_000;
 export const CANDIDATE_SMS_RETRY_COOLDOWN_MS = 2 * 60_000;
 

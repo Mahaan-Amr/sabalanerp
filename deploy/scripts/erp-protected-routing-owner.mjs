@@ -165,29 +165,73 @@ async function acquireNativeAdvisory(repository) {
     child.once('close',code=>resolve(code));
   });
   child.stdin.on('error',()=>child.kill());
-  let timer;
+  // One bounded response per request, including the initial hello. Never
+  // buffer unsolicited output for a later observation on this lock channel.
+  let pending, broken=false, releasing=false, inspection;
+  function invalidate() {
+    broken=true;
+    pending?.finish(null);
+  }
+  child.stdout.on('error',invalidate);
+  child.stdout.on('data',part=>{
+    if (!pending || pending.size+part.length>512) return invalidate();
+    pending.size+=part.length;
+    pending.parts.push(part);
+    const lf=part.indexOf(10);
+    if (lf<0) return;
+    if (lf!==part.length-1) return invalidate();
+    pending.finish(Buffer.concat(pending.parts).toString('utf8'));
+  });
+  closed.then(()=>{if (!releasing || pending) invalidate();});
+  function readLine() {
+    assert.ok(!broken && !pending && !releasing,'ERP_ROUTING_NATIVE_CHANNEL_UNAVAILABLE');
+    return new Promise(resolve=>{
+      const timer=setTimeout(invalidate,45000);
+      pending={size:0,parts:[],finish(value){
+        clearTimeout(timer);
+        pending=undefined;
+        resolve(value);
+      }};
+    });
+  }
   try {
-    const raw = await Promise.race([
-      new Promise(resolve=>{
-        let response = '';
-        child.stdout.setEncoding('utf8').on('data',part=>{
-          response+=part;
-          if (response.length>512) resolve(null);
-          else if (response.endsWith('\n')) resolve(response);
-        });
-      }),
-      closed.then(()=>null),
-      new Promise(resolve=>{timer=setTimeout(()=>resolve(null),45000);}),
-    ]);
-    assert.ok(raw,'ERP_ROUTING_NATIVE_LOCK_REQUIRED');
+    const raw = await readLine();
+    assert.ok(raw && !broken,'ERP_ROUTING_NATIVE_LOCK_REQUIRED');
     const proof = JSON.parse(raw);
     assert.match(proof.holder,/^sabalan-lock-edge-[0-9a-f]{32}$/);
     assert.ok(Number.isSafeInteger(proof.lockPid) && proof.lockPid>0);
     assert.match(proof.lockBirth,/^\d+\.\d{6}$/);
-    return {...proof,async release(){
+    // Private, one-shot observation only. No routing operation selects it
+    // and no result is merged into the publication proof or the 558 reader.
+    async function inspectSmsReturn() {
+      assert.ok(!inspection && !releasing && !broken,'ERP_ROUTING_SMS_OBSERVATION_UNAVAILABLE');
+      const line=readLine();
+      inspection=line;
+      const expected={observation:'sms-return',productionAdmission:false,rollbackAllowed:false,workerStartAllowed:false};
+      try {
+        child.stdin.write('inspect-sms-return\n');
+        const response=await line;
+        // All four values are scalars without commas. Reject duplicate keys
+        // as well as extra fields, even if JSON.parse would collapse them.
+        assert.ok(response && !broken && child.exitCode===null && child.signalCode===null
+          && !response.includes('\r') && response.split(',').length===4);
+        assert.deepEqual(JSON.parse(response),expected);
+      } catch {
+        invalidate();
+        throw new Error('ERP_ROUTING_SMS_OBSERVATION_UNPROVEN');
+      }
+      return Object.freeze(expected);
+    }
+    return {...proof,inspectSmsReturn,async release(){
+      assert.ok(!releasing,'ERP_ROUTING_NATIVE_RELEASE_REPEATED');
+      releasing=true;
+      if (inspection) await inspection;
       child.stdin.end('release\n');
       const deadline = setTimeout(()=>child.kill(),45000);
-      try {assert.equal(await closed,0,'ERP_ROUTING_NATIVE_LOCK_LOST');}
+      try {
+        assert.equal(await closed,0,'ERP_ROUTING_NATIVE_LOCK_LOST');
+        if (inspection) assert.ok(!broken,'ERP_ROUTING_SMS_OBSERVATION_UNPROVEN');
+      }
       finally {clearTimeout(deadline);}
     }};
   } catch(error) {
@@ -195,7 +239,7 @@ async function acquireNativeAdvisory(repository) {
     child.kill();
     await closed;
     throw error;
-  } finally {clearTimeout(timer);}
+  }
 }
 
 function nativeCheckpoint(repository,authority) {

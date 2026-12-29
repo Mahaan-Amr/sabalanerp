@@ -407,7 +407,16 @@ async function prepareInstallationReaders({session, rows, reports, request, pin,
     priorWorker: backend.activeClaimSha256, previousBackend: rollbackReleaseSet.backend,
     candidateBackend: binding.content.images.backend.image};
   required(Object.keys(observed).every(key => isDeepStrictEqual(observed[key], prior[key])));
-  return {...observed, terminalClaims, apiPlans: Object.freeze(apiPlans)};
+  return {...observed, terminalClaims, apiPlans: Object.freeze(apiPlans), predecessors: prior.carriers};
+}
+
+function preservedReaderMounts(row, predecessor, staged) {
+  const mounts = row.Mounts.filter(m => m.Destination !== registryTarget);
+  required(mounts.length === row.Mounts.length - Number(staged) &&
+    new Set(row.Mounts.map(m => m.Destination)).size === row.Mounts.length);
+  const pins = mounts.map(m => sha(JSON.stringify([m.Type, m.Name ?? null, m.Source ?? null,
+    m.Destination, m.RW, m.Mode ?? null, m.Propagation ?? null])));
+  required(sha(JSON.stringify(pins.sort())) === predecessor.mountsSha256);
 }
 
 // A created container has never served traffic. Only the installation boundary
@@ -422,6 +431,8 @@ function inspectCreatedReaders(context, plan) {
   registry.readRegistry(registrySource, base);
   required(fs.readdirSync(registrySource).length === 0);
   const rows = readerRows();
+  const priorIds = new Set(plan.predecessors.map(item => item.id));
+  required(rows.length === plan.predecessors.length && priorIds.size === rows.length);
   const expected = new Map([['backend', {image: plan.candidateBackend, buildId: null}]]);
   for (const reader of plan.readers) {
     if (reader.service === 'backend') {
@@ -436,15 +447,22 @@ function inspectCreatedReaders(context, plan) {
     const {State: s, HostConfig: host, Config: config} = row;
     const service = config.Labels['com.docker.compose.service'];
     const reader = expected.get(service);
-    required(reader && expected.delete(service) && row.Image === reader.image &&
+    const predecessor = plan.predecessors.find(item => item.service === service);
+    required(predecessor && !priorIds.has(row.Id) && digest(row.Id) &&
+      reader && expected.delete(service) && row.Image === reader.image &&
       config.Labels['com.docker.compose.project'] === 'sabalanerp' &&
       config.Labels['com.docker.compose.oneoff'] === 'False');
+    priorIds.add(row.Id);
+    preservedReaderMounts(row, predecessor, true);
     const values = key => config.Env.filter(line => line.startsWith(key + '=')).map(line => line.slice(key.length + 1));
     const roles = values('BACKEND_RUNTIME_ROLE');
-    if (service === 'backend') required(!roles.length || isDeepStrictEqual(roles, ['standalone']));
+    if (service === 'backend') required(row.Name === '/sabalanerp-backend-1' &&
+      config.Labels['io.sabalan.performance.source-commit'] === context.request.targetCommit &&
+      (!roles.length || isDeepStrictEqual(roles, ['standalone'])));
     else {
       const api = plan.apiPlans.find(item => item.service === service);
-      required(api && row.Id !== api.predecessor.id && host.NetworkMode === api.networkMode &&
+      required(api && row.Name === api.name && isDeepStrictEqual(config.Cmd, api.command) &&
+        row.Id !== api.predecessor.id && host.NetworkMode === api.networkMode &&
         Object.entries(api.requiredLabels).every(([key, value]) => config.Labels[key] === value) &&
         Object.entries(api.requiredEnvironment).every(([key, value]) => isDeepStrictEqual(values(key), [value])));
       for (const mount of api.requiredMounts) {
@@ -454,10 +472,6 @@ function inspectCreatedReaders(context, plan) {
           (mount.type === 'volume' ? actual.Name === mount.name :
             actual.Source === mount.source && actual.Propagation === mount.propagation));
       }
-      // The registry is the sole addition to this API's original mount set.
-      const preserved = row.Mounts.filter(m => m.Destination !== registryTarget).map(m =>
-        sha(JSON.stringify([m.Type, m.Name ?? null, m.Source ?? null, m.Destination, m.RW, m.Mode ?? null, m.Propagation ?? null])));
-      required(sha(JSON.stringify(preserved.sort())) === api.predecessor.mountsSha256);
     }
     required(s.Status === 'created' && s.Pid === 0 && s.Running === false && s.Paused === false &&
       s.Restarting === false && s.Dead === false && s.OOMKilled === false && s.ExitCode === 0 &&
@@ -474,9 +488,41 @@ function inspectCreatedReaders(context, plan) {
   return {stagedFleetSha256, rows, registry, base};
 }
 
-function createInstallationReaders() {
-  // launchErpApiCarrier requires an ACTIVE Worker and uses --no-recreate.
-  // It cannot replace existing binds or supply a fenced, whole-fleet cut.
+async function createInstallationReaders(context, plan) {
+  const gate = installationGate.getStore();
+  required(gate?.live && gate.ready && gate.started && !gate.inspectingCreated &&
+    gate.assertOwnership === context.assertOwnership && context.request.command === 'installation-stage' &&
+    context.request.phase === 'MUTATION_STARTED');
+  await context.assertOwnership();
+  const prior = recordedReaders(context.rows, context.request, context.session, context.approval);
+  required(isDeepStrictEqual(plan.predecessors, prior.carriers) &&
+    plan.apiPlans.length + 1 === prior.carriers.length &&
+    plan.readers.every(reader => reader.service !== 'backend' || reader.image === plan.candidateBackend) &&
+    (plan.candidateBackend === plan.previousBackend || plan.apiPlans.some(api => api.image === plan.previousBackend)));
+  const targets = new Set(['/sabalanerp-backend-1', ...plan.apiPlans.map(api => api.name)]);
+  const remaining = new Map(prior.carriers.map(item => [item.id, item]));
+  const rows = readerRows();
+  required(targets.size === remaining.size && rows.length === remaining.size);
+  for (const row of rows) {
+    const old = remaining.get(row.Id);
+    const {State: state, HostConfig: host, Config: config} = row;
+    required(old && remaining.delete(row.Id) && row.Image === old.image &&
+      config.Labels['com.docker.compose.service'] === old.service &&
+      config.Labels['com.docker.compose.project'] === 'sabalanerp' &&
+      config.Labels['com.docker.compose.oneoff'] === 'False' &&
+      state.Status === 'exited' && state.Pid === 0 && state.ExitCode === 0 && state.Error === '' &&
+      state.Running === false && state.Restarting === false && state.Paused === false &&
+      state.Dead === false && state.OOMKilled === false && host.AutoRemove === false && host.Privileged === false &&
+      sha(JSON.stringify([state.StartedAt, row.RestartCount])) === old.lifetimeSha256);
+    preservedReaderMounts(row, old, false);
+  }
+  required(!remaining.size);
+  await context.assertOwnership();
+  // Exited containers still own their Compose names. Never rename or remove
+  // them, and never treat missing predecessors as permission to create.
+  required(rows.every(row => !targets.has(row.Name)), 'BIOMETRIC_INSTALLATION_STAGER_UNAVAILABLE');
+  // A renamed predecessor would still be counted by the service-label census.
+  // There is no independently bound, non-colliding Worker definition here.
   throw new Error('BIOMETRIC_INSTALLATION_STAGER_UNAVAILABLE');
 }
 

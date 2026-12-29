@@ -105,7 +105,10 @@ export function assessSmsWorkerCompatibility(request, evidence) {
   // the manifest or qualification being compared. Only the reviewed backend
   // containing the combined transaction can supply a 560 handoff.
   const selected=request.source;
-  const combined=tracking.count===560 && selected?.backendTree==='73acf53a202011f8e3d60f2e59cb546d205ca321'
+  // The earlier reviewed Worker remains a rollback identity only.
+  const reviewed=selected?.backendTree==='96042a381524654adaa19fd05b3b4653a8952421'
+    || (rollback && selected?.backendTree==='73acf53a202011f8e3d60f2e59cb546d205ca321');
+  const combined=tracking.count===560 && reviewed
     && [selected.commit,selected.tree].every(id=>typeof id==='string' && /^[a-f0-9]{40}$/.test(id));
   const source=combined ? {commit:selected.commit,tree:selected.tree,backendTree:selected.backendTree} : history.source;
   if (selected!==undefined && !same(selected,source)) conflicts.push('worker-source-not-reviewed');

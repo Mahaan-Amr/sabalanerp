@@ -357,7 +357,7 @@ function recordedReaders(rows, request, session, approval, capturing = false) {
 
 // Read-only preparation at MUTATION_STARTED. The old Worker has already
 // drained. Its claim identifies the predecessor, never a new launch grant.
-async function prepareInstallationReaders({session, rows, reports, request, pin, settings, approval, stagingPlan}) {
+async function prepareInstallationReaders({session, rows, reports, request, pin, settings, approval, stagingPlan}, privateApis) {
   const {deploymentId, maintenanceImages, rollbackReleaseSet} = session;
   required(/^deploy-[a-zA-Z0-9_-]{1,153}$/.test(deploymentId) && request.command === 'installation-stage' &&
     request.phase === 'MUTATION_STARTED' && session.phase === request.phase);
@@ -444,6 +444,7 @@ async function prepareInstallationReaders({session, rows, reports, request, pin,
       const carrier = prior.carriers.find(item => item.service === service);
       const api = createdErpApiCarrierPlan({binding: owner, priorWorker: backend.activeClaimSha256, claim, carrier});
       required(api.service === service);
+      privateApis?.set(service, {binding:owner, claim});
       apiPlans.push(api);
       terminalClaims.push(api.predecessor.terminalClaimSha256);
     }
@@ -610,7 +611,31 @@ function inspectCreatedReaders(context, plan) {
   return {stagedFleetSha256, rows, registry, base};
 }
 
-async function createInstallationReaders(context, plan) {
+// Render only. Compose interpolation must preserve the entire effective
+// environment. Never return the private document or Docker diagnostics.
+function verifyStagingInput(bytes, service, image, lines) {
+  try {
+    const rendered = JSON.parse(execute('/usr/bin/docker', ['--host=unix:///var/run/docker.sock',
+      'compose','--env-file','/dev/null','-p','sabalanerp','-f','-','config','--format','json'], bytes));
+    const item = rendered.services[service];
+    const expected = Object.fromEntries(lines.map(line => {
+      const split = line.indexOf('=');
+      required(split > 0);
+      return [line.slice(0,split), line.slice(split+1)];
+    }));
+    required(Object.keys(expected).length === lines.length && expected.BIOMETRIC_WORKSTATION_REGISTRY_DIR === registryTarget &&
+      rendered.name === 'sabalanerp' && isDeepStrictEqual(Object.keys(rendered.services), [service]) &&
+      item.image === image && item.restart === 'no' && item.pull_policy === 'never' &&
+      isDeepStrictEqual(item.environment, expected) && item.volumes.every(m => m.type === 'volume' ||
+        m.type === 'bind' && m.bind?.create_host_path !== true) &&
+      item.volumes.filter(m => m.target === registryTarget && m.type === 'bind' &&
+        m.source === registrySource && m.read_only === true && m.bind?.propagation === 'rprivate').length === 1);
+  } catch {
+    throw new Error('ERP_STAGING_INPUT_UNPROVEN');
+  }
+}
+
+async function createInstallationReaders(context, plan, privateApis) {
   const gate = installationGate.getStore();
   required(gate?.live && gate.ready && gate.started && !gate.inspectingCreated &&
     gate.assertOwnership === context.assertOwnership && context.request.command === 'installation-stage' &&
@@ -649,6 +674,21 @@ async function createInstallationReaders(context, plan) {
       ({Type, Name, Source, Destination, RW, Mode, Propagation}));
     const byDestination = (a, b) => a.Destination < b.Destination ? -1 : a.Destination > b.Destination ? 1 : 0;
     required(isDeepStrictEqual(mounts.sort(byDestination), [...definition.prior.mounts].sort(byDestination)));
+    if (old.service !== 'backend' && plan.candidateBackend === plan.previousBackend) {
+      const {withRetainedApiStaging} = await import('./erp-retained-api-staging.mjs');
+      const assertOwnership = async () => {
+        required(installationGate.getStore() === gate && gate.live && gate.ready && gate.started);
+        await context.assertOwnership();
+        return true;
+      };
+      await assertOwnership();
+      const images = JSON.parse(execute('/usr/bin/docker', ['--host=unix:///var/run/docker.sock',
+        'image','inspect',old.image]));
+      required(images.length === 1 && images[0].Id === old.image && privateApis.has(old.service));
+      await withRetainedApiStaging({...privateApis.get(old.service), plan, row, immutableImageInspect:images[0],
+        assertOwnership}, bytes => verifyStagingInput(bytes, old.service, old.image,
+          [...config.Env, 'BIOMETRIC_WORKSTATION_REGISTRY_DIR=' + registryTarget]));
+    }
   }
   required(!remaining.size);
   await context.assertOwnership();
@@ -662,13 +702,15 @@ async function createInstallationReaders(context, plan) {
 
 async function stageInstallationFleet(context) {
   await context.assertOwnership();
-  const before = await prepareInstallationReaders(context);
+  const privateApis = new Map();
+  const before = await prepareInstallationReaders(context, privateApis);
   await context.assertOwnership();
   required(isDeepStrictEqual(await prepareInstallationReaders(context), before));
   await context.assertOwnership();
   const gate = installationGate.getStore();
   required(gate?.live && gate.ready && gate.started && gate.assertOwnership === context.assertOwnership);
-  await createInstallationReaders(context, before);
+  try { await createInstallationReaders(context, before, privateApis); }
+  finally { privateApis.clear(); }
   gate.inspectingCreated = true;
   await context.assertOwnership();
   const inspected = inspectCreatedReaders(context, before);
@@ -1310,6 +1352,13 @@ async function withInstallationOwner(input, work, observationOnly, recoverySteps
                 isDeepStrictEqual(staged.registry, {type:'bind', source:registrySource, target:registryTarget,
                   read_only:true, bind:{create_host_path:false, propagation:'rprivate'}}) &&
                 sha(JSON.stringify(staged.mounts.map(tuple => sha(JSON.stringify(tuple))).sort())) === old.mountsSha256);
+              if (inventory.candidateBackend === inventory.previousBackend) {
+                const {withWorkerStagingCompose} = await import('./erp-worker-staging-compose.mjs');
+                await guard();
+                await withWorkerStagingCompose(canonicalService, staged,
+                  input => verifyStagingInput(input, 'backend', old.image, config.Env));
+                await guard();
+              }
               recheck();
             });
           },

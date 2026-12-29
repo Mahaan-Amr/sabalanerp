@@ -1,13 +1,13 @@
-import { readBiometricWorkstationConfig } from '../services/biometricWorkstationGateway';
-import { addWorkstation, prepareAddition } from '../services/biometricWorkstationRegistry';
+import { addWorkstation, prepareAddition, parseRegistryBase } from '../services/biometricWorkstationRegistry';
 
 async function main() {
   const [action, expected, ...extra] = process.argv.slice(2);
   const directory = process.env.BIOMETRIC_WORKSTATION_REGISTRY_DIR;
-  if (!directory || !expected || extra.length || !['check', 'add'].includes(action) || process.stdin.isTTY) {
+  if (process.env.NODE_ENV !== 'development' || process.env.DEPLOYMENT_RELEASE_ID ||
+      process.env.ERP_API_BUILD_ID || !directory || !expected || extra.length || !['check', 'add'].includes(action) || process.stdin.isTTY) {
     throw new Error('Invalid invocation');
   }
-  const base = readBiometricWorkstationConfig();
+  const base = parseRegistryBase(process.env.BIOMETRIC_WORKSTATIONS_JSON || '');
   const chunks: Buffer[] = [];
   let length = 0;
   for await (const chunk of process.stdin) {

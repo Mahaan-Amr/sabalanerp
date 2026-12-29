@@ -1,0 +1,292 @@
+/**
+ * Independent backup owner only. A successful comparison grants no authority.
+ * No signing, response construction, key access, CLI or caller-supplied policy.
+ */
+import fs from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { isDeepStrictEqual as same } from 'node:util';
+
+const storage = '/srv/sabalanerp-recovery/checkpoints';
+const incoming = storage + '/biometric-registry';
+const custody = '/run/sabalan-biometric-review';
+const lock = '/run/lock/sabalan-backup-storage.lock';
+const sha = bytes => createHash('sha256').update(bytes).digest('hex');
+const digest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+const id = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(value);
+function check(ok) {
+  if (!ok) throw new Error('BIOMETRIC_INDEPENDENT_EVIDENCE_UNPROVEN');
+}
+
+function storageLock() {
+  check(process.platform === 'linux' && process.geteuid() === 0);
+  const a = fs.lstatSync(lock, {bigint: true});
+  const b = fs.fstatSync(9, {bigint: true});
+  check(fs.realpathSync(lock) === lock && a.isFile() && a.uid === 0n && a.nlink === 1n &&
+    !(a.mode & 0o022n) && a.dev === b.dev && a.ino === b.ino &&
+    fs.readFileSync('/proc/self/fdinfo/9', 'utf8').split('\n').some(line =>
+      /^lock:\s+\d+:\s+FLOCK\s+ADVISORY\s+WRITE\s+\S+\s+[a-f0-9]+:[a-f0-9]+:\d+\s+0\s+EOF$/.test(line) &&
+      line.endsWith(':' + a.ino + ' 0 EOF')));
+  return [a.dev, a.ino];
+}
+
+function directory(name, uid) {
+  const stat = fs.lstatSync(name);
+  check(stat.isDirectory() && fs.realpathSync(name) === name && stat.uid === uid && (stat.mode & 0o7777) === 0o700);
+  return stat;
+}
+
+// Requests and archives are writable by the transfer account. Never load code,
+// approval, policy or expected digests from that account's tree.
+function read(file, uid, mode, limit) {
+  const stat = fs.lstatSync(file, {bigint: true});
+  check(stat.isFile() && stat.uid === BigInt(uid) && stat.nlink === 1n &&
+    (stat.mode & 0o7777n) === BigInt(mode) && stat.size > 0n && stat.size <= BigInt(limit) &&
+    fs.realpathSync(file) === file);
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+  const stable = s => s.dev === stat.dev && s.ino === stat.ino && s.ctimeNs === stat.ctimeNs && s.size === stat.size;
+  try {
+    check(stable(fs.fstatSync(fd, {bigint: true})));
+    const bytes = Buffer.alloc(Number(stat.size));
+    let offset = 0;
+    while (offset < bytes.length) {
+      const count = fs.readSync(fd, bytes, offset, bytes.length - offset, offset);
+      check(count > 0);
+      offset += count;
+    }
+    check(stable(fs.fstatSync(fd, {bigint: true})) && stable(fs.lstatSync(file, {bigint: true})));
+    return bytes;
+  } finally { fs.closeSync(fd); }
+}
+
+function json(bytes) {
+  const value = JSON.parse(bytes.toString('utf8'));
+  check(value && typeof value === 'object' && !Array.isArray(value) &&
+    bytes.equals(Buffer.from(JSON.stringify(value) + '\n')));
+  return value;
+}
+
+function journal(bytes) {
+  check(bytes.at(-1) === 10);
+  let previousHash = null;
+  return bytes.toString('utf8').slice(0, -1).split('\n').map((line, index) => {
+    const row = json(Buffer.from(line + '\n'));
+    const {hash, ...unsigned} = row;
+    check(row.sequence === index + 1 && row.previousHash === previousHash && sha(JSON.stringify(unsigned)) === hash);
+    previousHash = hash;
+    return row;
+  });
+}
+
+function checkEnvelope(bytes) {
+  check(bytes.subarray(0, 8).equals(Buffer.from('SABREC01')));
+  const length = bytes.readUInt32BE(8);
+  check(length > 0 && length <= 16384 && 12 + length + 16 < bytes.length);
+  const header = JSON.parse(bytes.subarray(12, 12 + length).toString('utf8'));
+  check(header.format === 'sabalan-recovery' && header.version === 2 && header.cipher === 'aes-256-gcm' &&
+    header.keyWrapping === 'multi-recipient-v1' && Array.isArray(header.recipients) &&
+    same(header.recipients.map(r => [r.keyId, r.algorithm]), [
+      ['local-rollback', 'scrypt-aes-256-gcm'], ['remote-recovery', 'rsa-oaep-sha256'],
+    ]));
+}
+
+// The original pre-mutation reference remains authoritative for the historical
+// cut. A rollback may serve a newer generation but cannot rewind the registry.
+function checkBoundary(r, rows) {
+  const first = rows[0], tail = rows.at(-1);
+  const initial = first.details.protectedConfiguration;
+  check(rows.every(row => row.deploymentId === r.deploymentId) && first.event === 'deployment-prepared' &&
+    first.details.protectedConfigurationRequired === true && digest(initial.recoveryReference) &&
+    Number.isSafeInteger(initial.generation) && initial.generation > 0 &&
+    tail.event === 'lease-heartbeat' && tail.phase === r.phase && tail.hash === r.heartbeat &&
+    Date.parse(tail.details.leaseExpiresAt) === r.leaseExpiresAt);
+  const rollback = r.phase === 'ROLLBACK_STARTED';
+  check(r.generation >= initial.generation && (rollback || r.generation === initial.generation) &&
+    (r.generation === initial.generation) === (r.recoveryReference === initial.recoveryReference));
+  const receipts = rows.filter(row => row.event === 'protected-configuration-verified');
+  if (r.command === 'unchanged') {
+    check(r.kind === 'carrier' && receipts.length <= 1 &&
+      ['LEASE_ACQUIRED','MAINTENANCE_REQUESTED','TRAFFIC_BLOCKED','SERVICES_DRAINED',
+        'LOCAL_CHECKPOINT_VERIFIED','REMOTE_CHECKPOINT_VERIFIED'].includes(r.phase) &&
+      !rows.some(row => ['MUTATION_STARTED','ROLLBACK_STARTED','TRAFFIC_OPENED'].includes(row.phase)));
+  } else {
+    check(r.command === 'record' ? rollback || r.phase === 'SERVICES_DRAINED' :
+      r.command === 'verify' && (rollback || ['REMOTE_CHECKPOINT_VERIFIED','GATES_PASSED'].includes(r.phase)));
+    check(rows.filter(row => row.event === 'phase-transition').at(-1)?.phase === r.phase &&
+      receipts.length === Number(rollback) + Number(r.command === 'verify'));
+  }
+  check(r.action === (r.command === 'unchanged' || receipts.length ? 'verify' : 'checkpoint'));
+  for (const [index, row] of receipts.entries()) {
+    const pin = index ? r : initial, d = row.details;
+    check(row.phase === (index ? 'ROLLBACK_STARTED' : 'SERVICES_DRAINED') &&
+      d.format === 'sabalan-protected-configuration/v1' && d.releaseId === r.releaseId &&
+      d.targetCommit === r.targetCommit && d.generation === pin.generation &&
+      d.recoveryReference === pin.recoveryReference && digest(d.checkpointReference) &&
+      d.checkpointReference === receipts[0].details.checkpointReference &&
+      [d.encryptedBackup, d.independentReadback, d.restore, d.independentAdmission].every(digest));
+  }
+  if (r.kind === 'deployment') {
+    const {deploymentId, releaseId, targetCommit, phase, generation, recoveryReference} = r;
+    const checkpointReference = r.deployment.checkpointReference;
+    check(digest(checkpointReference) && checkpointReference !== initial.recoveryReference &&
+      checkpointReference !== recoveryReference && (!receipts.length ||
+        checkpointReference === receipts[0].details.checkpointReference) &&
+      same(r.deployment, {deploymentId, releaseId, targetCommit, phase, checkpointReference, generation, recoveryReference}));
+  }
+  return initial;
+}
+
+function checkRegistry(r, rows) {
+  const end = rows.findIndex(row => row.hash === r.journalAnchor);
+  check(end >= 0);
+  let current = null, generation = 0, pending;
+  const stored = new Map();
+  for (const row of rows.slice(0, end + 1)) {
+    const d = row.details;
+    check(row.phase === 'BIOMETRIC_REGISTRY' && id(d.operationId) && d.operationId !== r.operationId &&
+      ['started','stored','protected','prepared','completed','blocked','reconcile','resolved','unpublished'].includes(row.event));
+    if (row.event === 'stored') {
+      check(d.previous === current && digest(d.reference) && !stored.has(d.reference));
+      stored.set(d.reference, d);
+    }
+    if (row.event === 'prepared') {
+      const entry = stored.get(d.reference);
+      check(!pending && d.previous === current && entry && (d.action === 'restore' ? d.reference === current :
+        entry.operationId === d.operationId && (d.action === 'initialize' ?
+          current === null && entry.phase === 'initial' : d.action === 'add' && entry.phase === 'proposed')));
+      pending = d;
+    }
+    if (['completed','resolved','unpublished'].includes(row.event)) {
+      if (!pending) {
+        check(row.event === 'completed' && ['check','verify','checkpoint'].includes(d.action));
+        continue;
+      }
+      check(d.reference === pending.reference && (row.event === 'completed'
+        ? d.operationId === pending.operationId : d.interrupted === pending.operationId));
+      if (row.event !== 'unpublished' && current !== pending.reference) {
+        current = pending.reference;
+        generation++;
+      }
+      pending = undefined;
+    }
+  }
+  check(!pending && current === r.recoveryReference && generation === r.generation);
+  const suffix = rows.slice(end + 1);
+  if (r.kind === 'carrier') return check(!suffix.length);
+  check(same(suffix.map(row => row.event), r.action === 'checkpoint' ?
+    ['started','stored','completed'] : ['started','completed']));
+  check(suffix.every(row => row.deploymentId === r.deploymentId && row.phase === 'BIOMETRIC_REGISTRY' &&
+    row.details.releaseId === r.releaseId && row.details.operationId === r.operationId &&
+    row.details.previous === current && row.details.action === r.action));
+  if (r.action === 'checkpoint') {
+    const ref = r.deployment.checkpointReference;
+    check(!stored.has(ref) && suffix[1].details.phase === 'current' &&
+      suffix[1].details.reference === ref && suffix[2].details.reference === ref);
+  } else check(suffix.at(-1).details.reference === current);
+}
+
+function checkSource(r, source) {
+  const {deploymentId, releaseId, targetCommit, phase, databaseOid, systemIdentifier, leaseExpiresAt} = r;
+  check(source.format === 'sabalan-biometric-source-observation/v1' && source.target === 'production' &&
+    same(source.cut, {deploymentId, releaseId, targetCommit, phase, databaseOid, systemIdentifier, leaseExpiresAt}) &&
+    source.heartbeat === r.heartbeat && source.journalAnchor === r.journalAnchor &&
+    source.generation === r.generation && source.recoveryReference === r.recoveryReference &&
+    source.holder === 'sabalan-lock-' + deploymentId && source.advisoryId === 741936425 &&
+    Number.isSafeInteger(source.pid) && source.pid > 0 && /^\d+\.\d{6}$/.test(source.birth));
+  const fleet = source.fleet;
+  check(Array.isArray(fleet) && fleet.length && fleet.every(item =>
+    digest(item.container) && /^sha256:[a-f0-9]{64}$/.test(item.image) &&
+    item.source === '/var/lib/sabalanerp/biometric-registry' && item.target === '/run/sabalan-biometric-registry' &&
+    item.type === 'bind' && item.readOnly === true && item.propagation === 'rprivate'));
+  const ids = fleet.map(item => item.container);
+  check(new Set(ids).size === ids.length && same(ids.sort(), r.containers) &&
+    same([...new Set(fleet.map(item => item.image))].sort(), r.images));
+}
+
+// No path, expected checksum, approval flag or decision object is accepted
+// from the caller. The two selectors locate a request and its separate custody.
+function inspect(operationId, kind) {
+  check(digest(operationId) && ['carrier','deployment'].includes(kind));
+  const held = storageLock();
+  const uid = Number(execFileSync('/usr/bin/id', ['-u', 'sabalan-backup'], {
+    env: {PATH: '/usr/bin:/bin', LC_ALL: 'C'}, timeout: 2000, stdio: ['ignore','pipe','ignore'],
+  }).toString().trim());
+  check(uid !== 0 && directory(storage, uid).dev === directory(incoming, uid).dev);
+  directory(custody, 0);
+  const root = custody + '/' + operationId;
+  directory(root, 0);
+  const name = incoming + '/' + operationId + '-' + kind + '.json';
+  const raw = read(name, uid, 0o600, 65536);
+  const r = json(raw);
+  const fields = ['format','kind','operationId','command','action','deploymentId','releaseId','targetCommit',
+    'phase','generation','recoveryReference','leaseExpiresAt','heartbeat','journalAnchor','images','containers',
+    'databaseOid','systemIdentifier'];
+  if (kind === 'deployment') fields.push('deployment');
+  check(same(Object.keys(r).sort(), fields.sort()) && r.format === 'sabalan-biometric-review/v1' &&
+    r.kind === kind && r.operationId === operationId && id(r.deploymentId) && id(r.releaseId) &&
+    /^[a-f0-9]{40}$/.test(r.targetCommit) && Number.isSafeInteger(r.generation) &&
+    [r.heartbeat, r.journalAnchor, r.recoveryReference].every(digest) &&
+    /^[1-9][0-9]{0,9}$/.test(r.databaseOid) && /^[1-9][0-9]{0,19}$/.test(r.systemIdentifier));
+  const policyFile = root + '/' + kind + '.policy.json';
+  const original = read(policyFile, 0, 0o400, 16384);
+  const policy = json(original);
+  const fresh = () => {
+    const now = Date.now();
+    check([policy.validFrom, policy.validUntil, r.leaseExpiresAt].every(Number.isSafeInteger) &&
+      policy.validFrom <= now && now < policy.validUntil && policy.validUntil <= r.leaseExpiresAt &&
+      r.leaseExpiresAt > now + 30000);
+  };
+  fresh();
+  check(policy.format === 'sabalan-biometric-review-policy/v1' && policy.target === 'production' &&
+    policy.operationId === operationId && policy.kind === kind && policy.requestSha256 === sha(raw));
+  function pinned(key, suffix, limit) {
+    const bytes = read(root + '/' + kind + '.' + suffix, 0, 0o400, limit);
+    check(digest(policy[key]) && sha(bytes) === policy[key]);
+    return bytes;
+  }
+  checkSource(r, json(pinned('sourceSha256', 'source.json', 65536)));
+  const initial = checkBoundary(r, journal(pinned('deploymentJournalSha256', 'deployment.jsonl', 16 * 1024 ** 2)));
+  const registry = journal(pinned('registryJournalSha256', 'registry.jsonl', 16 * 1024 ** 2));
+  checkRegistry(r, registry);
+  const restore = json(pinned('restoreSha256', 'restore.json', 16384));
+  const refs = new Set([r.recoveryReference]);
+  if (kind === 'deployment') {
+    refs.add(initial.recoveryReference);
+    refs.add(r.deployment.checkpointReference);
+  }
+  check(restore.format === 'sabalan-biometric-restore-readiness/v1' && restore.operationId === operationId &&
+    restore.requestSha256 === policy.requestSha256 && same(Object.keys(restore.members).sort(), [...refs].sort()));
+  for (const ref of refs) {
+    const bytes = read(incoming + '/' + ref + '.sabrec', uid, 0o600, 600000);
+    const member = restore.members[ref];
+    const stored = registry.filter(row => row.event === 'stored' && row.details.reference === ref);
+    check(stored.length === 1);
+    const {reference, ...details} = stored[0].details;
+    check(reference === ref && !Object.hasOwn(details, 'deploymentId') &&
+      member.bindingSha256 === sha(JSON.stringify({deploymentId: stored[0].deploymentId, ...details})));
+    if (ref === r.deployment?.checkpointReference) {
+      check(stored[0].deploymentId === r.deploymentId && details.releaseId === r.releaseId &&
+        details.action === 'checkpoint' && details.phase === 'current' && details.previous === initial.recoveryReference);
+    }
+    check(sha(bytes) === ref && member.size === bytes.length && member.recipient === 'remote-recovery' &&
+      digest(member.registryMemberSha256));
+    checkEnvelope(bytes);
+  }
+  if (kind === 'deployment') {
+    check(restore.members[initial.recoveryReference].registryMemberSha256 ===
+      restore.members[r.deployment.checkpointReference].registryMemberSha256);
+    const carrier = json(read(incoming + '/' + operationId + '-carrier.json', uid, 0o600, 65536));
+    const {deployment, ...common} = r;
+    check(same(carrier, {...common, kind: 'carrier'}) && digest(policy.carrierRequestSha256) &&
+      policy.carrierRequestSha256 === sha(JSON.stringify(carrier) + '\n'));
+  }
+  check(!fs.lstatSync(incoming + '/' + operationId + '-' + kind + '.signed', {throwIfNoEntry: false}));
+  check(read(policyFile, 0, 0o400, 16384).equals(original) && read(name, uid, 0o600, 65536).equals(raw));
+  check(same(storageLock(), held));
+  fresh();
+}
+
+export function validateIndependentBiometricRequest(operationId, kind) {
+  try { inspect(operationId, kind); }
+  catch { throw new Error('BIOMETRIC_INDEPENDENT_EVIDENCE_UNPROVEN'); }
+}

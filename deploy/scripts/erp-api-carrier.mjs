@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {isIPv4} from 'node:net';
 import fs from 'node:fs';
+import {assertBiometricCarrier,biometricApiMount} from './biometric-registry-binding.mjs';
 import {erpApiSlot,erpApiService} from './browser-release-routing.mjs';
 
 const network = 'sabalanerp_app_network';
@@ -46,11 +47,12 @@ function envOf(row) {
   return env;
 }
 
-export function assertServingContext(row) {
+export function assertServingContext(row,qa=false) {
   const control=['SABALAN_DIRECT_TARGET','DEPLOYMENT_ACCOUNTING_GRANT_SHA256'];
   assert.ok(!row.Config.Env.some(line=>control.includes(line.split('=',1)[0]))
     && !row.Mounts.some(m=>m.Destination==='/run/sabalan-native-accounting.json'),
     'ERP_API_MAINTENANCE_CONTEXT');
+  assertBiometricCarrier(row,qa);
 }
 
 // Observe the activation already committed by Maintenance. Never initialize
@@ -115,7 +117,7 @@ export function verifyEphemeralApi({row,binding,workerSha256,edgeAddress,nonce})
 
 function verifyCarrier({row,binding,workerSha256,edgeAddress,interrupted=false,rebinding=false,returnSource,qaPlanSha256},restart) {
   const {Config:config,HostConfig:host,State:state}=row;
-  assertServingContext(row);
+  assertServingContext(row,qaPlanSha256!=null);
   const labels=config.Labels, env=envOf(row);
   const commit=labels['io.sabalan.performance.source-commit'];
   const buildId=binding.buildId;
@@ -162,7 +164,8 @@ export function erpApiCompose({plan,backend,environment,qaPlanSha256}) {
   assert.ok(Object.keys(environment).every(key=>/^(?:PERFORMANCE_(?:RELEASE|RUNTIME)_[A-Z_]+|DEPLOYMENT_(?:BACKEND_IMAGE|FRONTEND_IMAGE|RELEASE_ID)|APP_VERSION)$/.test(key))
     && environment.PERFORMANCE_RELEASE_COMMIT===plan.commit && environment.DEPLOYMENT_BACKEND_IMAGE===plan.image,
     'ERP_API_RELEASE_IDENTITY_REQUIRED');
-  assertServingContext(backend);
+  assertServingContext(backend,qaPlanSha256!=null);
+  const registryMount=biometricApiMount(plan.image,qaPlanSha256!=null);
   const source=envOf(backend);
   assert.ok(!source.DEPLOYMENT_LEASE_TOKEN && !Object.keys(source).some(key=>/^(?:BACKEND_(?:ONLINE|NATIVE|CONTROL)|ERP_API_|LOCAL_NATIVE_)/.test(key)));
   const env={...source,...environment,APP_COMMIT:plan.commit,ERP_API_IMAGE:plan.image,
@@ -171,6 +174,10 @@ export function erpApiCompose({plan,backend,environment,qaPlanSha256}) {
   const volumes={}, mounts=[];
   for (const mount of backend.Mounts) {
     const target=mount.Destination;
+    if (registryMount && target===registryMount.target) {
+      mounts.push(registryMount);
+      continue;
+    }
     if (target==='/run/sabalan-runtime' || target==='/app/storage/recovery') continue;
     if (mount.Type==='volume') {
       assert.ok(/^sabalanerp_(?:backend_(?:uploads|storage_[a-z_]+)|recovery_coordination)$/.test(mount.Name)
@@ -227,6 +234,8 @@ export async function launchErpApiCarrier({plan,backend,docker,environment,asser
       && fs.realpathSync(directory)===directory);
   }
   const args=['compose','--project-directory',repository,'--env-file','/dev/null','-p','sabalanerp','-f','-'];
+  await assertOwnership();
+  assertServingContext(backend,qaPlanSha256!=null);
   docker([...args,'up','--detach','--no-deps','--no-build','--no-recreate','--pull','never','--wait',
     '--wait-timeout','35',plan.service],JSON.stringify(compose));
   await assertOwnership();

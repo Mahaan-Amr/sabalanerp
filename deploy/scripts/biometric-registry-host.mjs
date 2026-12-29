@@ -1,0 +1,290 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
+import { isDeepStrictEqual } from 'node:util';
+import { readPinnedContent } from './prebuilt-release-plan.mjs';
+import { assertProtectedErpRemoteMount, verifyProtectedErpTarget } from './protected-erp-target.mjs';
+import { configurationState, digest, privateDocument, required } from './biometric-registry-state.mjs';
+import { admissionTrust, independentRegistryReview } from './biometric-registry-review.mjs';
+import { verifyBiometricFleet } from './biometric-registry-binding.mjs';
+
+const liveOwners = new WeakSet();
+export const isLiveDeploymentOwner = owner => liveOwners.has(owner);
+const repository = '/opt/sabalanerp';
+const envFile = repository + '/deploy/.env.prod';
+const sha = input => createHash('sha256').update(input).digest('hex');
+const env = {PATH: '/usr/bin:/bin', LC_ALL: 'C'};
+const load = createRequire(import.meta.url);
+const bundle = name => {
+  const file = fileURLToPath(new URL('../../backend/dist/services/' + name + '.js', import.meta.url));
+  readPinnedContent(file, undefined, {maximum: 2 ** 20});
+  return load(file);
+};
+
+function execute(program, args, input, environment = env) {
+  return execFileSync(program, args, {cwd: repository, encoding: 'utf8', env: environment, input,
+    stdio: [input ? 'pipe' : 'ignore', 'pipe', 'pipe'], timeout: 12000, maxBuffer: 16 * 1024 ** 2}).trim();
+}
+
+function databaseIdentity() {
+  const script = fileURLToPath(new URL('./native_postgres.py', import.meta.url));
+  const pin = JSON.parse(execute('/usr/bin/python3', ['-IB', script, 'verify']));
+  required(pin.database === 'sabalanerp' && pin.auth === 'scram' && pin.operator === pin.peerRole &&
+    pin.socketDirectory === '/run/sabalan-postgres' && pin.psqlPath === '/usr/lib/postgresql/16/bin/psql');
+  return pin;
+}
+
+// Host-only, read-only snapshot following erp_native_checkpoint.py. No new Prisma
+// pool or application database credentials. Never return the database token over stdout.
+function activeStore(pin, session) {
+  let holder;
+  const query = `SELECT json_build_object('deploymentId',d.id,'releaseId',d."releaseId",
+    'targetCommit',d."targetCommit",'owner',d.owner,'phase',d.phase,
+    'expires',floor(extract(epoch from d."leaseExpiresAt")*1000)::bigint,
+    'tokenHash',encode(sha256(convert_to(d."leaseToken",'UTF8')),'hex'),
+    'operator',current_user,'databaseOid',db.oid::text,
+    'systemIdentifier',(pg_control_system()).system_identifier::text,
+    'holder',json_build_array(a.pid,extract(epoch from a.backend_start)::text))
+    FROM public.deployment_operations d CROSS JOIN pg_database db
+    CROSS JOIN pg_locks l JOIN pg_stat_activity a ON l.pid=a.pid
+    WHERE d."activeKey"='production' AND d."completedAt" IS NULL
+      AND d."leaseExpiresAt" > (clock_timestamp() AT TIME ZONE 'UTC') + interval '30 seconds'
+      AND db.datname=current_database() AND db.datname='sabalanerp'
+      AND current_setting('transaction_read_only')='on' AND NOT pg_is_in_recovery()
+      AND inet_server_addr() IS NULL AND current_setting('listen_addresses')=''
+      AND l.locktype='advisory' AND l.granted AND l.mode='ExclusiveLock'
+      AND l.classid=0 AND l.objid=741936425 AND l.objsubid=1 AND l.database=a.datid
+      AND a.datname='postgres' AND a.application_name='sabalan-lock-'||d.id AND a.usename=current_user;`;
+  return {async findActive() {
+    const row = JSON.parse(execute(pin.psqlPath, ['-XwqAt', '-v', 'ON_ERROR_STOP=1', '-h', pin.socketDirectory,
+      '-p', '5432', '-U', pin.operator, '-d', 'dbname=sabalanerp require_auth=scram-sha-256 passfile=/etc/sabalan-postgres/pgpass'],
+    query, {...env, PGCONNECT_TIMEOUT: '4', PGCLIENTENCODING: 'UTF8',
+      PGOPTIONS: '-c default_transaction_read_only=on -c statement_timeout=5000 -c search_path=pg_catalog'}));
+    required(['operator','databaseOid','systemIdentifier'].every(k => row[k] === pin[k]) &&
+      ['deploymentId','releaseId','targetCommit','owner','phase'].every(k => row[k] === session[k]) &&
+      row.tokenHash === sha(session.leaseToken) && row.expires > Date.now() + 30000);
+    holder ??= row.holder;
+    required(isDeepStrictEqual(holder, row.holder));
+    return {...row, leaseExpiresAt: new Date(row.expires), leaseToken: session.leaseToken};
+  }};
+}
+
+function inventory() {
+  const docker = args => execute('/usr/bin/docker', ['--host=unix:///var/run/docker.sock', ...args]);
+  const ids = docker(['ps', '-aq', '--no-trunc', '--filter', 'label=com.docker.compose.project=sabalanerp',
+    '--filter', 'label=com.docker.compose.oneoff=False']).split(/\s+/);
+  required(ids.length && ids.every(digest));
+  const rows = JSON.parse(docker(['inspect', '--type=container', ...ids])).filter(row => {
+    const name = row.Config.Labels['com.docker.compose.service'];
+    return name === 'backend' || name.startsWith('backend-api-') ||
+      row.Config.Env.some(line => line.startsWith('BIOMETRIC_WORKSTATION_REGISTRY_DIR=') || line === 'BACKEND_RUNTIME_ROLE=erp-api');
+  }).sort((a,b) => a.Id.localeCompare(b.Id));
+  const backend = rows.filter(row => row.Config.Labels['com.docker.compose.service'] === 'backend');
+  required(backend.length === 1 && rows.every(row => ['running','exited'].includes(row.State.Status)));
+  const base = backend[0].Config.Env.filter(line => line.startsWith('BIOMETRIC_WORKSTATIONS_JSON='));
+  required(base.length === 1);
+  return {rows, expectedIds: rows.map(row => row.Id), baseJson: base[0].slice('BIOMETRIC_WORKSTATIONS_JSON='.length)};
+}
+
+function deploymentSettings() {
+  required(!process.env.DEPLOYMENT_QA_REHEARSAL_PLAN_FILE && !process.env.DEPLOYMENT_QA_REHEARSAL_PLAN_SHA256 &&
+    !process.env.DEPLOYMENT_QA_NATIVE_READBACK && verifyProtectedErpTarget(repository, envFile).qaPlanSha256 === null);
+  const bytes = readPinnedContent(envFile, undefined, {maximum: 1024 ** 2});
+  const lines = bytes.toString().split(/\r?\n/);
+  function setting(key) {
+    const matches = lines.filter(line => line.startsWith(key + '='));
+    required(matches.length === 1);
+    const value = matches[0].slice(key.length + 1);
+    required(/^[A-Za-z0-9._/-]+$/.test(value));
+    return value;
+  }
+  const root = key => path.resolve(repository, setting(key));
+  const secretRoot = root('DEPLOYMENT_SECRET_DIR');
+  const remote = root('DEPLOYMENT_REMOTE_MOUNT_HOST');
+  required(remote === '/mnt/sabalanerp-independent-recovery' && fs.realpathSync(remote) === remote);
+  function credential(name, privateKey) {
+    const file = path.join(secretRoot, name);
+    const raw = readPinnedContent(file, undefined, {maximum: 65536});
+    if (privateKey) required(!(fs.lstatSync(file).mode & 0o077));
+    const text = raw.toString().trim();
+    required(text.length >= 32 && !/REPLACE|CHANGE_ME|UNCONFIGURED/.test(text));
+    return text;
+  }
+  return {
+    reports: root('DEPLOYMENT_REPORT_DIR_HOST'), remote, backupHost: setting('DEPLOYMENT_BACKUP_HOST'),
+    check: () => required(readPinnedContent(envFile, sha(bytes), {maximum: 1024 ** 2}).equals(bytes)),
+    checkpointStorage: {
+      readSecret(name) {
+        required(name === 'DEPLOYMENT_LOCAL_ROLLBACK_KEY');
+        return credential('local-rollback-key', true);
+      },
+      readConfiguredFile(name) {
+        required(name === 'DEPLOYMENT_REMOTE_RECOVERY_PUBLIC_KEY');
+        return credential('remote-recovery-public.pem', false);
+      },
+    },
+  };
+}
+
+export async function withVerifiedDeploymentOwner(request, work) {
+  let live = true;
+  let runtime;
+  try {
+    required(process.platform === 'linux' && process.geteuid() === 0 && request.repository === repository);
+    const trust = admissionTrust();
+    const recovery = bundle('biometricRegistryRecovery');
+    const lock = recovery.biometricHostIdentity();
+    const registry = bundle('biometricWorkstationRegistry');
+    const { validateDeploymentHostJournal } = bundle('deploymentHostJournal');
+    const { FilesystemRemoteCheckpointStore } = bundle('deploymentCheckpointStorage');
+    const settings = deploymentSettings();
+    const { reports, remote, backupHost, checkpointStorage } = settings;
+    const {command, phase, deploymentId, releaseId, targetCommit, action, sessionPath} = request;
+    required(sessionPath === path.join(reports, 'active-deployment-session.json') &&
+      ['record','verify','unchanged'].includes(command) && ['checkpoint','verify'].includes(action));
+    const session = privateDocument(sessionPath, 0o600, 1024 ** 2);
+    required(session.bootstrap === false && digest(session.leaseToken) &&
+      ['deploymentId','releaseId','targetCommit','phase'].every(k => session[k] === request[k]));
+    const active = path.join(reports, 'active-deployment.jsonl');
+    const state = configurationState(reports);
+    const current = state.current();
+    required(current && ['SERVICES_DRAINED','ROLLBACK_STARTED','LEASE_ACQUIRED','MAINTENANCE_REQUESTED',
+      'TRAFFIC_BLOCKED','LOCAL_CHECKPOINT_VERIFIED','REMOTE_CHECKPOINT_VERIFIED','GATES_PASSED'].includes(phase));
+    readPinnedContent(active, undefined, {maximum: 16 * 1024 ** 2});
+    const rows = await validateDeploymentHostJournal(active);
+    const heartbeat = rows.at(-1);
+    const leaseExpiresAt = Date.parse(heartbeat?.details?.leaseExpiresAt);
+    required(rows[0]?.event === 'deployment-prepared' && rows[0].details?.protectedConfigurationRequired === true &&
+      rows.every(row => row.deploymentId === deploymentId) && heartbeat.event === 'lease-heartbeat' &&
+      heartbeat.phase === phase && leaseExpiresAt > Date.now() + 30000);
+    const pin = databaseIdentity();
+    const store = activeStore(pin, session);
+    required((await store.findActive()).leaseExpiresAt.getTime() === leaseExpiresAt);
+    const journalRoot = path.join(reports, 'biometric-registry');
+    const localRoot = '/var/lib/sabalanerp/biometric-checkpoints';
+    const memoryRoot = '/run/sabalan-biometric-recovery';
+    const remoteRoot = path.join(remote, 'biometric-registry');
+    const journalFile = path.join(journalRoot, 'biometric-registry.jsonl');
+    const mounted = () => assertProtectedErpRemoteMount(remote, backupHost, false);
+    await mounted();
+    const mount = fs.statSync(remote);
+    const mountDev = mount.dev;
+    required((mount.mode & 0o7777) === 0o700);
+    for (const dir of [journalRoot, localRoot, memoryRoot, remoteRoot]) {
+      const st = fs.lstatSync(dir);
+      required(st.uid === (dir === remoteRoot ? mount.uid : 0) && st.isDirectory() && (st.mode & 0o7777) === 0o700 && fs.realpathSync(dir) === dir);
+    }
+    required(fs.statSync(remoteRoot).dev === mountDev && fs.statSync(localRoot).dev !== mountDev &&
+      fs.statfsSync(memoryRoot).type === 0x01021994);
+    const journalStat = fs.lstatSync(journalFile);
+    required(journalStat.isFile() && journalStat.nlink === 1 && journalStat.uid === 0 &&
+      (journalStat.mode & 0o7777) === 0o600 && fs.realpathSync(journalFile) === journalFile);
+    const journalAnchor = (await validateDeploymentHostJournal(journalFile)).at(-1)?.hash;
+    required(digest(journalAnchor));
+    const initial = inventory();
+    const base = registry.parseRegistryBase(initial.baseJson);
+    required(initial.rows.every(row => /^sha256:[a-f0-9]{64}$/.test(row.Image)));
+    verifyBiometricFleet(registry, base, initial.expectedIds, initial.rows);
+    const images = [...new Set(initial.rows.map(row => row.Image))].sort();
+    const actor = session.owner;
+    required(typeof actor === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(actor));
+    const guard = async () => {
+      required(live && recovery.biometricHostIdentity() === lock && leaseExpiresAt > Date.now() + 30000 &&
+        fs.statSync(remoteRoot).dev === mountDev && isDeepStrictEqual(state.current(), current) &&
+        isDeepStrictEqual(privateDocument(sessionPath, 0o600, 1024 ** 2), session));
+      settings.check();
+      trust.current();
+      const observed = await store.findActive();
+      required(observed.leaseExpiresAt.getTime() === leaseExpiresAt);
+      return true;
+    };
+    await guard();
+    const review = independentRegistryReview({trust, store: new FilesystemRemoteCheckpointStore(remoteRoot),
+      local: localRoot, remote: remoteRoot, guard, challenge: {
+        command, action, deploymentId, releaseId, targetCommit, phase, ...current, leaseExpiresAt,
+        heartbeat: heartbeat.hash, journalAnchor, images, containers: initial.expectedIds,
+        databaseOid: pin.databaseOid, systemIdentifier: pin.systemIdentifier,
+      }});
+    await review.request('carrier', {});
+    const carrier = await review.read('carrier');
+    const inspectFleet = async () => {
+      await guard();
+      const observed = inventory();
+      required(isDeepStrictEqual(initial.expectedIds, observed.expectedIds) &&
+        observed.rows.every((row, i) => row.Image === initial.rows[i].Image));
+      verifyBiometricFleet(registry, base, initial.expectedIds, observed.rows);
+      return {expectedIds: [...initial.expectedIds], rows: observed.rows};
+    };
+    let requested, sealed;
+    async function readVerifiedDeploymentProof() {
+      required(requested);
+      const proof = await review.read('deployment');
+      required(isDeepStrictEqual(proof.deployment, requested));
+      return proof;
+    }
+    async function sealBiometricEvidence(evidence) {
+      await guard();
+      const entries = await validateDeploymentHostJournal(journalFile);
+      const last = entries.at(-1);
+      required(last?.event === 'completed' && last.deploymentId === deploymentId &&
+        last.details?.operationId === review.operationId && last.details.action === action &&
+        last.details.releaseId === releaseId && last.details.actor === actor &&
+        last.details.previous === current.recoveryReference &&
+        (action === 'verify' ? last.details.reference === current.recoveryReference :
+          digest(last.details.reference) && last.details.reference !== current.recoveryReference) &&
+        isDeepStrictEqual(evidence, {...current, journalAnchor: last.hash}));
+      if (sealed) required(isDeepStrictEqual(evidence, sealed));
+      else {
+        await mounted();
+        await review.seal(evidence);
+        sealed = structuredClone(evidence);
+      }
+      return true;
+    }
+    runtime = Object.freeze({
+      command, reports, actor, deploymentId, releaseId, operationId: review.operationId,
+      baseJson: initial.baseJson, registry, recovery, store, checkpointStorage, validateDeploymentHostJournal,
+      assertOwnership: guard, inspectFleet, sealBiometricEvidence,
+      async verifiedStorage() {
+        await guard();
+        await mounted();
+        return {journalRoot, localRoot, remoteRoot, memoryRoot, journalAnchor};
+      },
+      readVerifiedCarrierProof: () => review.read('carrier'),
+      async requestDeploymentReview(binding) {
+        required(command !== 'unchanged' && !requested && digest(binding.checkpointReference) &&
+          isDeepStrictEqual(binding, {deploymentId, releaseId, targetCommit, phase,
+            checkpointReference: binding.checkpointReference, ...current}));
+        requested = structuredClone(binding);
+        await review.request('deployment', {deployment: requested});
+      },
+      readVerifiedDeploymentProof,
+    });
+    liveOwners.add(runtime);
+    const result = await work(runtime);
+    await guard();
+    const final = await validateDeploymentHostJournal(active);
+    if (command === 'record') {
+      const row = final.at(-1);
+      const proof = await readVerifiedDeploymentProof();
+      required(isDeepStrictEqual(final.slice(0, -1), rows) && row.event === 'protected-configuration-verified' &&
+        row.deploymentId === deploymentId && row.phase === phase && row.details?.format === 'sabalan-protected-configuration/v1' &&
+        row.details.releaseId === releaseId && row.details.targetCommit === targetCommit &&
+        row.details.checkpointReference === requested.checkpointReference && row.details.generation === current.generation &&
+        row.details.recoveryReference === current.recoveryReference &&
+        ['encryptedBackup','independentReadback','restore','independentAdmission','expiresAt']
+          .every(key => row.details[key] === proof[key]));
+    } else required(isDeepStrictEqual(final, rows));
+    await sealBiometricEvidence(result);
+    await inspectFleet();
+    required(isDeepStrictEqual(databaseIdentity(), pin) && isDeepStrictEqual(await review.read('carrier'), carrier));
+    if (command !== 'unchanged') await readVerifiedDeploymentProof();
+    await guard();
+    return result;
+  } catch {
+    throw new Error('BIOMETRIC_HOST_AUTHORITY_UNAVAILABLE');
+  } finally { live = false; if (runtime) liveOwners.delete(runtime); }
+}

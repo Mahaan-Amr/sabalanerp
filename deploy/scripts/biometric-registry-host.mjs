@@ -503,6 +503,7 @@ function drainIntentGuard({file, request, rows, approval, binding, remote, trust
     const current = fs.lstatSync(file, {bigint: true});
     identity ??= [stat.dev, stat.ino, stat.ctimeNs];
     required(isDeepStrictEqual(identity, [current.dev, current.ino, current.ctimeNs]));
+    if (closing) return {drainIntentSha256: prior.drainIntentSha256, admission: prior.independentReadback};
   };
 }
 
@@ -703,7 +704,7 @@ export async function withVerifiedBiometricInstallation(input, work) {
         admitted = executing;
         expected = {heartbeat, inventorySha256, rollbackInventory, independentReadback, expiresAt, recoveryHandoff,
           unknownCount, executorSha256, recoveryReadySha256};
-        return {...expected};
+        return executing ? {...expected, drainIntentSha256: approval.drainIntentSha256} : {...expected};
       },
       async readVerifiedReaderClosure() {
         required(closing && installationGate.getStore() === gate && gate.ready && !expected);
@@ -713,10 +714,15 @@ export async function withVerifiedBiometricInstallation(input, work) {
         const {inventorySha256, rollbackInventory, terminalClaims, descendantClosureSha256, sqlQuietSha256,
           independentReadback, expiresAt, recoveryHandoff, executorSha256, recoveryReadySha256,
           remainingDescendants, remainingSessions, preparedTransactions} = approval;
+        // Only the archived execution authorized this intent. Keep both
+        // values out of the closure journal's canonical details.
+        const {drainIntentSha256, admission} = inspectIntent(true);
+        required(digest(admission) && admission !== independentReadback &&
+          (!Object.hasOwn(approval, 'admission') || approval.admission === admission));
         expected = {heartbeat, inventorySha256, rollbackInventory, terminalClaims, descendantClosureSha256,
           sqlQuietSha256, independentReadback};
         return {...structuredClone(expected), expiresAt, recoveryHandoff, executorSha256, recoveryReadySha256,
-          remainingDescendants, remainingSessions, preparedTransactions};
+          drainIntentSha256, admission, remainingDescendants, remainingSessions, preparedTransactions};
       },
       async readVerifiedReaderInventory() {
         required(capturing && installationGate.getStore() === gate && gate.ready && !expected);

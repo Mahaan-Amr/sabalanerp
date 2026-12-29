@@ -9,6 +9,17 @@ const sha = value => createHash('sha256').update(value).digest('hex');
 const digest = /^[a-f0-9]{64}$/;
 const grantMount = '/run/sabalan-api-grants';
 const coordination = '/app/recovery-coordination';
+const legacyApiHealthTest = ['CMD','node','-e',"fetch('http://127.0.0.1:5000/api/ready',{signal:AbortSignal.timeout(2000)}).then(async r=>process.exit(r.ok&&(await r.json()).runtimeRole==='erp-api'?0:1))"];
+// The same Compose graph can launch a retained image. A missing header alone
+// cannot identify it: an unavailable receipt store also omits that header.
+// The bundled modules can only require proof, never substitute for it.
+const apiHealthTest = ['CMD','node','-e',
+  "fetch('http://127.0.0.1:5000/api/ready',{redirect:'error',signal:AbortSignal.timeout(2000)})"
+  + ".then(async r=>{const body=await r.json(),cap=r.headers.get('x-sabalan-realtime-receipts');"
+  + "const files=require('node:fs').readdirSync('/app/dist/services');"
+  + "const terminal=files.includes('realtimeTerminal.js'),store=files.includes('realtimeReceiptStore.js');"
+  + "process.exit(r.ok&&body.ready===true&&body.runtimeRole==='erp-api'&&"
+  + "(terminal&&store?cap==='durable-v1':!terminal&&!store&&cap===null)?0:1)}).catch(()=>process.exit(1))"];
 
 export function erpApiCarrierPlan({buildId,image,commit,workerSha256,edgeAddress}) {
   assert.match(image,/^sha256:[a-f0-9]{64}$/);
@@ -150,6 +161,15 @@ function verifyCarrier({row,binding,workerSha256,edgeAddress,interrupted=false,r
   const claim=JSON.parse(readClaim(slot+'/deployment-runtime-native.json'));
   verifyErpApiClaim({claim,plan,interrupted,rebinding});
   verifyGuardian(row,claim,slot);
+  // --no-recreate and publication can both reuse a running container.
+  // Only a pre-receipt image may keep the exact historical role-only probe.
+  const test=config.Healthcheck?.Test;
+  if (Array.isArray(test) && test.length===legacyApiHealthTest.length && legacyApiHealthTest.every((v,i)=>test[i]===v)) {
+    const files=fs.readdirSync('/proc/'+state.Pid+'/root/app/dist/services');
+    verifyGuardian(row,claim,slot);
+    assert.ok(!files.includes('realtimeTerminal.js') && !files.includes('realtimeReceiptStore.js'),
+      'ERP_API_RECEIPT_PROBE_REQUIRED');
+  } else assert.deepEqual(test,apiHealthTest,'ERP_API_RECEIPT_PROBE_REQUIRED');
   if (claim.phase==='ACTIVE' && env.ERP_API_WORKER_SHA256!==claim.workerSha256) {
     assert.deepEqual(JSON.parse(readClaim(plan.grants+'/'+claim.workerSha256+'.json')),
       {format:'sabalan-api-rebind/v1',workerSha256:claim.workerSha256,service,container:row.Id,image});
@@ -192,7 +212,7 @@ export function erpApiCompose({plan,backend,environment,qaPlanSha256}) {
       group_add:backend.HostConfig.GroupAdd??[],networks:['app_network'],volumes:mounts,
       labels:{'io.sabalan.browser.build-id':plan.buildId},
       environment:Object.fromEntries(Object.entries(env).map(([k,v])=>[k,v.replaceAll('$',()=>'$$')])),
-      healthcheck:{test:['CMD','node','-e',"fetch('http://127.0.0.1:5000/api/ready',{signal:AbortSignal.timeout(2000)}).then(async r=>process.exit(r.ok&&(await r.json()).runtimeRole==='erp-api'?0:1))"],
+      healthcheck:{test:[...apiHealthTest],
         interval:'3s',timeout:'3s',retries:10}
     }
   }};

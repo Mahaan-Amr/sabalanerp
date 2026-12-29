@@ -4,12 +4,84 @@ No query runner, admission, or fallback from the 558 checkpoint. Only the
 protected owner can authenticate the original transaction and activation
 readback, verify the live lease and retain the same qualified worker.
 """
+import hashlib
+import json
 import re
 
 
 def _require(condition):
     if not condition:
         raise ValueError('ERP_SMS_RETURN_CATALOG_UNPROVEN')
+
+
+def _matches(pattern, value):
+    return type(value) is str and re.fullmatch(pattern, value) is not None
+
+
+def _unique_fields(pairs):
+    result = {}
+    for key, value in pairs:
+        _require(key not in result)
+        result[key] = value
+    return result
+
+
+def _compare_record(raw, expected_digest, fields):
+    # Compare exact bytes, including any final newline, before decoding.
+    _require(type(raw) is bytes and 0 < len(raw) <= 16384
+             and _matches('[a-f0-9]{64}', expected_digest)
+             and hashlib.sha256(raw).hexdigest() == expected_digest)
+    record = json.loads(raw.decode('utf-8'), object_pairs_hook=_unique_fields)
+    _require(type(record) is dict and set(record) == fields
+             and all(type(value) is str for value in record.values()))
+    return record
+
+
+def diagnose_sms_return_receipts(identity, *, installation_bytes, latest_bytes,
+                                 installation_sha256, latest_sha256):
+    """Offline consistency only. No path, issuer, SQL, or seven-field proof.
+
+    The independent custodian must pin the installation bytes for the whole
+    SMS lifetime and authenticate the latest completed checkpoint digest anew
+    under the edge session. Neither digest may come from the records, routing
+    request or catalog under review. This comparison cannot establish those
+    origins, detect replay of an entire pair, or establish archive freshness.
+    """
+    conflicts = []
+    common = {'database', 'databaseOid', 'systemIdentifier'}
+    records = {}
+    for name, raw, expected, fields in (
+        ('installation', installation_bytes, installation_sha256,
+         {'deployment_id', 'target_commit', 'receipt_sha256', 'activation_micros'}),
+        ('latest', latest_bytes, latest_sha256,
+         {'latest_deployment_id', 'latest_target_commit', 'checkpoint_sha256', 'installation_sha256'}),
+    ):
+        try:
+            row = _compare_record(raw, expected, common | fields)
+            _require(type(identity) is dict and row['database'] == 'sabalanerp'
+                     and _matches('[1-9][0-9]*', row['databaseOid'])
+                     and _matches('[1-9][0-9]*', row['systemIdentifier'])
+                     and all(row[key] == identity.get(key) for key in common))
+            prefix = '' if name == 'installation' else 'latest_'
+            _require(_matches('deploy-[a-zA-Z0-9_-]{1,43}', row[prefix + 'deployment_id'])
+                     and _matches('[a-f0-9]{40}', row[prefix + 'target_commit']))
+            if name == 'installation':
+                _require(_matches('[a-f0-9]{64}', row['receipt_sha256'])
+                         and _matches('[1-9][0-9]{0,15}000', row['activation_micros']))
+            else:
+                _require(_matches('[a-f0-9]{64}', row['checkpoint_sha256'])
+                         and row['installation_sha256'] == installation_sha256)
+            records[name] = row
+        except (ValueError, RecursionError):
+            conflicts.append(name + '-receipt-unproven')
+    if len(records) == 2:
+        original, latest = records['installation'], records['latest']
+        if (latest['latest_deployment_id'] == original['deployment_id']
+                and latest['latest_target_commit'] != original['target_commit']):
+            conflicts.append('same-deployment-commit-mismatch')
+    # Never return the pin values or a success flag usable by read_sms_return_checkpoint.
+    return dict(status='blocked', conflicts=conflicts, independentVerificationRequired=True,
+                productionAdmission=False, rollbackAllowed=False, workerStartAllowed=False)
 
 
 def sms_return_catalog_sql(identity, *, deployment_id, target_commit, receipt_sha256,

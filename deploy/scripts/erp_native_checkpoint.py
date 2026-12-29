@@ -423,7 +423,8 @@ def read_sms_return_checkpoint(owner, operation):
     from native_lease import holder_sql
     from erp_native_release import observer
 
-    pg.require(type(owner) is NativeAdvisory and re.fullmatch('edge-[0-9a-f]{32}', operation),
+    pg.require(type(owner) is NativeAdvisory and type(operation) is str
+               and re.fullmatch('edge-[0-9a-f]{32}', operation),
                'live SMS return owner required')
     lock, session, pin = owner.binding(operation)
     identity = pg.verify()
@@ -433,8 +434,7 @@ def read_sms_return_checkpoint(owner, operation):
                and callable(globals().get('catalog_origin')), 'SMS return lineage unavailable')
     from erp_sms_return import sms_return_catalog_sql, sms_return_observation
 
-    # No issuer in the legacy observer. Do not recover missing evidence
-    # from the ledger being checked, a worker claim, or the routing payload.
+    # Keep module provenance checks inside the protected observer.
     verify = getattr(observer(), 'verified_sms_return_evidence', None)
     pg.require(callable(verify), 'independent SMS return evidence unavailable')
 
@@ -448,9 +448,12 @@ def read_sms_return_checkpoint(owner, operation):
             and re.fullmatch('[a-f0-9]{40}', proof['latest_target_commit'])
             and re.fullmatch('[a-f0-9]{64}', proof['checkpoint_sha256']),
             'invalid SMS return evidence')
+        pg.require(lock == _lock() and owner.binding(operation) == (lock, session, pin),
+                   'SMS return binding changed')
         return proof.copy()
 
     proof = evidence()
+    pid, birth, _, _ = session
     latest = proof['latest_deployment_id']
     fragment = sms_return_catalog_sql(identity, deployment_id=proof['deployment_id'],
                                       target_commit=proof['target_commit'],
@@ -479,7 +482,7 @@ def read_sms_return_checkpoint(owner, operation):
     CROSS JOIN pg_database db CROSS JOIN pg_stat_activity a
     WHERE ({holder_sql(operation, pin, session)})
       AND db.datname=current_database() AND current_setting('listen_addresses')=''
-      AND a.pid={session[0]} AND a.client_addr IS NULL
+      AND a.pid={pid} AND extract(epoch FROM a.backend_start)={birth}::numeric AND a.client_addr IS NULL
       AND d.id='{latest}' AND d."releaseId"='{latest[7:]}' AND d."targetCommit"='{proof['latest_target_commit']}'
       AND d."reportJson"->>'deploymentId'=d.id AND d."reportJson"->>'releaseId'=d."releaseId"
       AND current_setting('max_connections')::integer - current_setting('superuser_reserved_connections')::integer
@@ -497,7 +500,11 @@ def read_sms_return_checkpoint(owner, operation):
                             f"dbname=sabalanerp require_auth=scram-sha-256 passfile={pg.BASE}/pgpass",
                             '-c', sql])
     observation = sms_return_observation(row, activation_micros=proof['activation_micros'])
-    pg.require(row['lockPid'] == session[0] and row['lockBirth'] == session[1]
+    pg.require(type(row['lockPid']) is int and row['lockPid'] == pid and row['lockBirth'] == birth
+               and row['id'] == latest and row['releaseId'] == latest[7:]
+               and row['checksum'] == proof['checkpoint_sha256']
+               and type(row['smsActivationMicros']) is str
+               and row['smsActivationMicros'] == observation['smsActivationMicros']
                and all(row.pop(k) == identity[k] for k in ('systemIdentifier', 'databaseOid', 'operator'))
                and evidence() == proof and identity == pg.verify() and lock == _lock()
                and owner.binding(operation) == (lock, session, pin), 'SMS return owner changed')

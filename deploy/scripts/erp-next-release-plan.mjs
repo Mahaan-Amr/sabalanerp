@@ -1,10 +1,11 @@
 // Offline planning is the default. Use the same inventory and optional pinned review as
 // erp-migration-review.mjs, adding browser and the reviewed operations commit.
 // node deploy/scripts/erp-next-release-plan.mjs . "$inventory" [review sha256]
+// Explicit on-host diagnostic only: --operator <operations> <candidate> api-readiness <request-sha256>
 import path from 'node:path';
 import assert from 'node:assert/strict';
 import {lstatSync} from 'node:fs';
-import {spawnSync} from 'node:child_process';
+import {execFileSync,spawnSync} from 'node:child_process';
 import {readPinnedContent} from './prebuilt-release-plan.mjs';
 import {fileURLToPath} from 'node:url';
 import {candidateGit} from './erp-blue-green-candidate.mjs';
@@ -77,13 +78,51 @@ export function nextReleasePlan(repository, inventory, ...review) {
     backendImageReuseCheck:!blocker && preview ? 'private-preview-only' : null};
 }
 
+// Reviewed diagnostic contract at 732647c0409239b7344544c0269a5a20496fcb0a.
+// The installed operations checkout may differ from both this planner and
+// the application. Do not infer support from a filename or run a help probe.
+const readinessFiles = {
+  'erp_release_operator.py':'b042f533a0f5f9759d13ad1a24b8057798b6e80a8cfb9196facb0fae22f3a47b',
+  'erp-blue-green-preview.mjs':'60468cd5568d08e14d129f1109d94da371be8fd32026d8580a8a4c030987955d',
+  'erp-api-readiness.mjs':'3b8785e75be761a0e291e2528cbebd98d50b0a4b59819fb3f62c483212532a11',
+};
+
+function verifyReadiness(base,operations,candidate,digest,pinned) {
+  const request = pinned('api-readiness',digest);
+  assert.deepEqual(Object.keys(request).sort(),['arm','candidate','format','manifest','operations','treeSha256']);
+  assert.equal(request.format,'sabalan-api-readiness-request/v1');
+  assert.equal(request.operations,operations);
+  assert.equal(request.candidate,candidate);
+  for (const hash of [request.arm,request.treeSha256,request.manifest]) assert.match(hash,/^[a-f0-9]{64}$/);
+  const artifact = pinned('api-artifact',request.manifest);
+  assert.equal(artifact.format,'sabalan-qualified-erp-artifacts/v1');
+  assert.equal(artifact.commit,candidate);
+
+  const checkout = base+'/operator-'+operations;
+  const git = (...args) => execFileSync('/usr/bin/git',['--no-replace-objects',...args],{
+    cwd:checkout,stdio:['ignore','pipe','pipe'],timeout:10000,
+    env:{PATH:'/usr/bin:/bin',GIT_ALLOW_PROTOCOL:'',GIT_NO_LAZY_FETCH:'1',GIT_TERMINAL_PROMPT:'0'},
+  });
+  assert.equal(git('rev-parse','--verify','HEAD').toString().trim(),operations);
+  for (const [file,hash] of Object.entries(readinessFiles)) {
+    const relative = 'deploy/scripts/'+file;
+    const installed = readPinnedContent(checkout+'/'+relative,hash,{maximum:1024*1024});
+    assert.ok(installed.equals(git('cat-file','blob',operations+':'+relative)));
+    if (file !== 'erp_release_operator.py') {
+      readPinnedContent(base+'/'+operations+'/'+relative,hash,{maximum:1024*1024});
+    }
+  }
+  // The supervised operator owns FD9, the complete observer tree, ARMED
+  // state and before/after observations. Its report remains in the private log.
+}
+
 // Explicit on-host forwarding only. A successful exit means the supervisor
 // accepted the launch. Its journal and observer own the actual outcome.
 function forward([operations,candidate,action,digest,...heads]) {
   assert.ok(process.platform === 'linux' && process.getuid() === 0 && process.getgid() === 0);
   for (const id of [operations,candidate]) assert.match(id,/^[a-f0-9]{40}$/);
-  assert.ok(['release','observe','return'].includes(action));
-  assert.equal(heads.length,action === 'release' ? 0 : 1);
+  assert.ok(['api-readiness','release','observe','return'].includes(action));
+  assert.equal(heads.length,action === 'observe' || action === 'return' ? 1 : 0);
   for (const head of heads) assert.match(head,/^[a-f0-9]{64}$/);
   const base = '/var/lib/sabalan-blue-green';
   const script = base+'/operator-'+operations+'/deploy/scripts/erp_release_operator.py';
@@ -95,11 +134,15 @@ function forward([operations,candidate,action,digest,...heads]) {
     assert.match(pin,/^[a-f0-9]{64}$/);
     return JSON.parse(readPinnedContent(base+'/'+name+'-'+pin+'.json',pin,{privatePlan:true,maximum:65536}));
   };
-  const request = pinned('release',digest);
-  const plan = pinned('refresh',request.refresh);
-  assert.equal(plan.operations,operations);
-  assert.equal(Object.hasOwn(plan,'candidate') ? plan.candidate : operations,candidate);
-  readPinnedContent(script,undefined,{maximum:1024*1024});
+  if (action === 'api-readiness') {
+    verifyReadiness(base,operations,candidate,digest,pinned);
+  } else {
+    const request = pinned('release',digest);
+    const plan = pinned('refresh',request.refresh);
+    assert.equal(plan.operations,operations);
+    assert.equal(Object.hasOwn(plan,'candidate') ? plan.candidate : operations,candidate);
+    readPinnedContent(script,undefined,{maximum:1024*1024});
+  }
   const child = spawnSync('/usr/bin/python3',['-IB',script,action,digest,...heads],{
     cwd:'/opt/sabalanerp',stdio:['ignore','inherit','inherit'],
     env:{PATH:'/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin',HOME:'/root',LC_ALL:'C'},
@@ -113,7 +156,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     try {
       process.exitCode = forward(process.argv.slice(3));
     } catch {
-      console.error('ERP_OPERATOR_FORWARDING_FAILED');
+      console.error(process.argv[5] === 'api-readiness' ? 'ERP_API_READINESS_UNAVAILABLE' : 'ERP_OPERATOR_FORWARDING_FAILED');
       process.exitCode = 1;
     }
   } else {

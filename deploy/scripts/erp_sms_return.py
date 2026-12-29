@@ -18,6 +18,31 @@ def _matches(pattern, value):
     return type(value) is str and re.fullmatch(pattern, value) is not None
 
 
+def sms_installation_bytes(identity, catalog_readback):
+    """Encode check_sms_catalog's result for the independent custodian.
+
+    The protected caller supplies the same verified identity used for that
+    readback under the installation lease. Serialization proves no provenance.
+    """
+    _require(type(identity) is dict and identity.get('database') == 'sabalanerp'
+             and identity.get('auth') == 'scram' and identity.get('operator') == identity.get('peerRole')
+             and _matches('[a-zA-Z_][a-zA-Z_0-9]{0,62}', identity.get('operator'))
+             and _matches('[1-9][0-9]{0,9}', identity.get('databaseOid'))
+             and _matches('[1-9][0-9]{0,19}', identity.get('systemIdentifier')))
+    _require(type(catalog_readback) is dict and set(catalog_readback) == {
+        'deploymentId', 'targetCommit', 'receiptSha256', 'activationMicros', 'productionAdmission',
+    } and catalog_readback['productionAdmission'] is False
+        and _matches('deploy-[a-zA-Z0-9_-]{1,43}', catalog_readback['deploymentId'])
+        and _matches('[a-f0-9]{40}', catalog_readback['targetCommit'])
+        and _matches('[a-f0-9]{64}', catalog_readback['receiptSha256'])
+        and _matches('[1-9][0-9]{0,15}000', catalog_readback['activationMicros']))
+    record = dict(database=identity['database'], databaseOid=identity['databaseOid'],
+                  systemIdentifier=identity['systemIdentifier'],
+                  deployment_id=catalog_readback['deploymentId'], target_commit=catalog_readback['targetCommit'],
+                  receipt_sha256=catalog_readback['receiptSha256'], activation_micros=catalog_readback['activationMicros'])
+    return (json.dumps(record, sort_keys=True, separators=(',', ':')) + '\n').encode('utf-8')
+
+
 def _unique_fields(pairs):
     result = {}
     for key, value in pairs:

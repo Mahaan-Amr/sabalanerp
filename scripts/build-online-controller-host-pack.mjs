@@ -33,7 +33,7 @@ const captureExternalSource=file=>read(file,external);
 const packPolicy=['deploy/scripts/prebuilt-release-plan.mjs','deploy/scripts/preserved-clamav.mjs',
  'backend/scripts/preserved-clamav-policy.mjs','deploy/scripts/production-image-execution-binding.mjs'];
 if(build)for(const name of packPolicy)captureSource(name);
-const {configurationRunner,configurationImports,registryModules,registryServices,
+const {configurationRunner,configurationImports,registryModules,registryServices,nativeObserverFiles,
  assertPrimaryHostFile,validateConfigurationHostFiles}=await import('../deploy/scripts/prebuilt-release-plan.mjs');
 if(build)for(const name of packPolicy)captureSource(name);
 
@@ -44,7 +44,7 @@ const registrySources=[...registryModules,'backend/src/services/biometricRegistr
  'backend/src/services/biometricRegistryStorage.ts'];
 const hasRegistry=()=>registrySources.some(name=>fs.lstatSync(path.join(repository,name),{throwIfNoEntry:false}));
 const includeRegistry=hasRegistry();
-const hostFiles=[configurationRunner,...(includeRegistry?[...registryModules,'deploy/scripts/native_postgres.py']:[]),
+const hostFiles=[configurationRunner,...nativeObserverFiles,...(includeRegistry?registryModules:[]),
  'deploy/scripts/preserved-clamav.mjs','backend/scripts/preserved-clamav-policy.mjs','scripts/clamav-release-readiness.mjs','scripts/clamav-source-migration.mjs','backend/scripts/clamav-checkpoint.mjs','backend/scripts/clamav-incident-policy.mjs','deploy/scripts/online-release-controller.mjs','deploy/scripts/online-release-controller-cli.mjs',
  'deploy/scripts/online-release-launcher.py','deploy/scripts/online-owner-service.py','deploy/systemd/sabalan-online-owner.service',
  'deploy/scripts/online-production-gates.mjs','deploy/scripts/online-client-terminal-observation.py','deploy/scripts/online-owner-install-guard.mjs',
@@ -53,7 +53,7 @@ const hostFiles=[configurationRunner,...(includeRegistry?[...registryModules,'de
  'deploy/scripts/online-bootstrap-boundary.mjs','deploy/scripts/install-online-controller-trust.mjs','deploy/scripts/deploy.sh',
  'deploy/scripts/system-recovery-backup-host.mjs','deploy/scripts/system-recovery-backup-host.sh','deploy/scripts/capture-only-release.mjs','deploy/scripts/prebuilt-release-plan.mjs',
  'scripts/deployment-existing-release.mjs','scripts/performance-deployment-environment.mjs',
- 'deploy/scripts/legacy-backend-signal.py','deploy/scripts/dispatch-volume-preflight.mjs','deploy/scripts/dispatch-volume-transition.py',
+ 'deploy/scripts/dispatch-volume-preflight.mjs','deploy/scripts/dispatch-volume-transition.py',
  'deploy/scripts/canonical-previous-release-configuration.mjs','deploy/scripts/verify-premutation-configuration-repair.mjs','deploy/scripts/reconcile-premutation-capture.mjs',
   'deploy/scripts/storage-preflight.sh','deploy/scripts/storage-preflight.mjs','scripts/deployment-capacity.mjs','deploy/scripts/protected-database-role-pin.mjs','deploy/scripts/first-role-cutover-host-guard.mjs',
   'deploy/scripts/first-role-cutover-host-environment.mjs','deploy/scripts/first-role-cutover-public-readback.mjs',

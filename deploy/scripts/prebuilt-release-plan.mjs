@@ -37,7 +37,8 @@ const readiness = 'deploy/scripts/erp-api-readiness.mjs';
 const routingOwner = 'deploy/scripts/erp-protected-routing-owner.mjs';
 const configurationFiles = [
  configurationRunner, routingOwner, 'backend/scripts/maintenance-image-binding.mjs',
- 'backend/scripts/preserved-clamav-policy.mjs','scripts/deployment-storage.mjs','scripts/performance-source-identity.mjs',
+ 'backend/scripts/preserved-clamav-policy.mjs','scripts/deployment-storage.mjs','scripts/deployment-capacity.mjs',
+ 'scripts/performance-source-identity.mjs',
  ...scripts([
   'api-release-routing','browser-operation-journal','browser-release-proxy','browser-release-routing',
   'browser-routing-store','common-release-edge','erp-api-carrier','erp-blue-green-candidate',

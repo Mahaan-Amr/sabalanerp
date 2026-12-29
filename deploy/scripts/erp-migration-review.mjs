@@ -84,6 +84,18 @@ function smsMaintenanceBlocker(repository, api, candidate) {
   const cli = 'backend/src/scripts/deployment-owned-migrations.ts';
   const paperOnly = git('ls-tree',candidate,'--',cli).trim() ===
     '100644 blob e250855ffe23c34bdd647f03a4da81430b57523a\t'+cli;
+  // The private transaction, command and mounted-grant verifier were
+  // reviewed together. Source identity cannot establish a live host grant.
+  const backendTree = git('rev-parse','--verify',candidate+':backend').trim();
+  const privateExecutor = combined && backendTree==='73acf53a202011f8e3d60f2e59cb546d205ca321';
+  if (privateExecutor) {
+    sourceTransition.privateExecutor = {
+      backendTree,
+      pending:sourceTransition.steps.map(step=>step.migration),
+      releaseSetSha256:sha(sourceTransition.steps.map(step=>step.sqlSha256).join('\n')),
+      hostAdmission:false,
+    };
+  }
   return {
     reason:combined ? 'measurement-constraint-then-sms-requires-protected-maintenance-dedicated-executor-and-worker-replacement'
       : 'sms-tracking-requires-protected-maintenance-dedicated-executor-and-worker-replacement',
@@ -91,7 +103,8 @@ function smsMaintenanceBlocker(repository, api, candidate) {
     sourceTransition,
     blockers:[...(paperOnly ? ['protected-plan-ends-at-paper-receipt'] : []),
       ...(combined ? ['measurement-constraint-replacement-requires-protected-review'] : []),
-      'sms-tracking-executor-unavailable',
+      ...(privateExecutor ? ['native-sms-host-grant-and-drain-required','private-sms-executor-host-binding-required']
+        : ['sms-tracking-executor-unavailable']),
       'native-refresh-requires-unchanged-worker-image','independent-sms-installation-readback-required','post-migration-catalog-verification-required'],
     requiredEvidence:[...(combined ? ['verified-baseline-and-only-measurement-then-sms-pending',
       'existing-project-return-rows-and-rollback-writers-compatible-with-new-constraint',

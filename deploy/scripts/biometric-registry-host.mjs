@@ -710,7 +710,7 @@ function readerRecoverySteps({reports, remote, trust, request, binding, approval
   const seen = new Set([independentReadback, admission, entry.independentReadback]);
   const operations = new Set([approval.operationId, approval.drainOperationId]);
   const identities = new Set(inventory.carriers.flatMap(c => [c.activeClaimSha256, c.instanceSha256, c.lifetimeSha256]));
-  const grants = new Set();
+  const grants = new Map();
   const pending = new Set(stopped);
   let index = -1, stage = 'intent', previousReadback = independentReadback, workerSha256 = inventory.priorWorker;
   let until = approval.expiresAt, last = approval.readBackAt, fence, intentReadAt, busy = false, failed = false;
@@ -728,6 +728,20 @@ function readerRecoverySteps({reports, remote, trust, request, binding, approval
     await guard();
     required(!failed && until > Date.now() + 30000);
     verifyFence();
+    if (workerSha256 !== inventory.priorWorker) {
+      const active = JSON.parse(readPinnedContent(
+        '/var/lib/docker/volumes/sabalanerp_recovery_coordination/_data/deployment-runtime-native.json',
+        workerSha256, {maximum: 16384}));
+      required(active.format === 'sabalan-runtime-native/v1' && active.role === 'standalone' &&
+        active.phase === 'ACTIVE' && active.clusterIdentifier === binding.systemIdentifier &&
+        active.initialDatabase.name === 'sabalanerp' && active.initialDatabase.oid === binding.databaseOid);
+    }
+    // The controller owns publication. Re-read its actual pinned bytes on
+    // entry to after and through every subsequent decision, including finish.
+    for (const {file, pin} of grants.values()) {
+      required((fs.lstatSync(file).mode & 0o7777) === 0o600);
+      readPinnedContent(file, pin, {maximum: 16384});
+    }
   };
   return Object.freeze({
     async read() {
@@ -741,6 +755,7 @@ function readerRecoverySteps({reports, remote, trust, request, binding, approval
         if (stage !== 'intent') required(position >= 0 && pending.has(id));
         if (api) required(recoveringWorker === (workerSha256 !== inventory.priorWorker));
         const rebind = api && recoveringWorker && stage === 'before';
+        let grant;
         const challenge = {...binding, gateOperationId: approval.operationId, inventorySha256, rollbackInventory,
           drainIntentSha256, recoveryReadySha256, recoveryHandoff, recoveryIntentSha256, stage, index, previousReadback,
           exited: stage === 'intent' ? null : {id, status: 'exited',
@@ -769,8 +784,9 @@ function readerRecoverySteps({reports, remote, trust, request, binding, approval
             // independently pin the actual file through all later reviews.
             const pin = sha(JSON.stringify({container: id, format: 'sabalan-api-rebind/v1',
               image, service, workerSha256}) + '\n');
-            required(!grants.has(id) && p.rebindGrantSha256 === pin);
-            grants.add(id);
+            const file = path.join('/var/lib/sabalan-blue-green/api-grants', sha(reader.buildId), workerSha256 + '.json');
+            required(!grants.has(id) && p.rebindGrantSha256 === pin && !fs.lstatSync(file, {throwIfNoEntry: false}));
+            grant = {file, pin};
           }
         } else {
           if (api && recoveringWorker) required(grants.has(id));
@@ -786,6 +802,10 @@ function readerRecoverySteps({reports, remote, trust, request, binding, approval
         const remaining = [...pending];
         required(p.workerSha256 === workerSha256 && isDeepStrictEqual(p.remaining, remaining));
         await check();
+        if (grant) {
+          required(!fs.lstatSync(grant.file, {throwIfNoEntry: false}));
+          grants.set(id, grant);
+        }
         until = expiresAt;
         required(until > Date.now() + 30000);
         const result = structuredClone({recoveryIntentSha256, heartbeat, stage, index, previousReadback,

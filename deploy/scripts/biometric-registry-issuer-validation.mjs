@@ -525,7 +525,8 @@ function stagedReaders(r, policy, source) {
 
 // The request omits both host paths. Rebuild the exact host digest from
 // independent custody, never from a transfer-owned file or a caller path.
-const beforeDrain = r => ['installation-inventory','installation-drain-check','installation-drain','installation-drained'].includes(r.command);
+const beforeDrain = r => ['installation-inventory','installation-drain-check','installation-drain',
+  'installation-drain-recovery-check','installation-drained'].includes(r.command);
 function gateRequest(r, policy, source) {
   const preflight = r.command === 'installation-preflight';
   const capturing = beforeDrain(r);
@@ -643,6 +644,10 @@ function priorDrain(r, rows, policy, source, root, uid, capture) {
   const decision = JSON.parse(payload);
   const {format, kind, operationId, ...binding} = original;
   const p = decision.proof;
+  if (r.command === 'installation-drain-recovery-check') {
+    check(source.intentWrittenAt >= p.readBackAt && source.intentWrittenAt < p.expiresAt - 30000 &&
+      source.intentWrittenAt >= Date.parse(beat.at) && source.intentWrittenAt <= Date.parse(rows.at(-1).at));
+  }
   check(payload.toString('base64') === envelope.payload && Buffer.from(envelope.signature, 'base64').length === 64 &&
     sha(JSON.stringify(decision)) === policy.drainDecisionSha256 && decision.approved === true &&
     decision.format === 'sabalan-biometric-independent/v1' && decision.kind === kind &&
@@ -655,6 +660,16 @@ function priorDrain(r, rows, policy, source, root, uid, capture) {
     ['inventorySha256','rollbackInventory','recoveryHandoff','executorSha256','recoveryReadySha256',
       'drainIntentSha256','independentReadback','sourceSha256','heartbeat','observedAt','readBackAt',
       'unknownCount','rollbackReleaseSetSha256'].every(key => p[key] === prior[key]));
+}
+
+// Match the native owner's sorted, compact ASCII JSON and final LF.
+function nativeReaderBytes(claim) {
+  const text = JSON.stringify(claim, (_, value) => {
+    if (typeof value === 'number') check(Number.isSafeInteger(value));
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+    return Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]]));
+  });
+  return text.replace(/[\u007f-\uffff]/g, unit => '\\u' + unit.charCodeAt(0).toString(16).padStart(4, '0')) + '\n';
 }
 
 // Reconstruct the controller's inventory from two independent-custody captures.
@@ -672,7 +687,8 @@ function readerObservations(r, rows, policy, source, second) {
     policy.sourceSha256 !== policy.independentReadback && digest(policy.independentReadback) &&
     digest(policy.rollbackInventory) && source.rollbackInventory === policy.rollbackInventory);
   const {deploymentId, releaseId, targetCommit, maintenanceSha256, rollbackReleaseSetSha256} = r;
-  const closed = r.command === 'installation-drained';
+  const complete = r.command === 'installation-drained';
+  const interrupted = r.command === 'installation-drain-recovery-check';
   const prior = rows.find(row => row.event === 'biometric-reader-inventory')?.details;
   const heartbeat = prior ? prior.inventory.heartbeat : r.heartbeat;
   const terminals = new Map();
@@ -701,8 +717,12 @@ function readerObservations(r, rows, policy, source, second) {
       Number.isFinite(Date.parse(item.startedAt)) &&
       Number.isSafeInteger(item.restartCount) && item.restartCount >= 0 &&
       Array.isArray(item.mountHashes) && item.mountHashes.length && item.mountHashes.every(digest));
+    const closed = complete || (interrupted && item.status === 'exited');
+    if (interrupted) check(item.dead === false && item.error === '' && item.autoRemove === false &&
+      ['', 'SIGTERM', 'TERM', '15'].includes(item.stopSignal ?? '') && ['no','unless-stopped'].includes(item.restartPolicy.name));
     const claim = item.claim;
-    check(item.claimSha256 === sha(JSON.stringify(claim) + '\n') &&
+    const bytes = nativeReaderBytes(claim);
+    check(item.claimSha256 === sha(bytes) &&
       claim.format === 'sabalan-runtime-native/v1' && claim.role === item.role &&
       claim.phase === (closed ? 'QUIESCENT' : 'ACTIVE') && claim.clusterIdentifier === r.systemIdentifier &&
       claim.initialDatabase.name === 'sabalanerp' && claim.initialDatabase.oid === r.databaseOid &&
@@ -716,10 +736,10 @@ function readerObservations(r, rows, policy, source, second) {
         claim.nativeReaped === true && claim.databaseQuiet === true && claim.nativeStatus === 0 &&
         typeof claim.stoppedBySignal === 'boolean');
       for (const key of ['nativeReaped','databaseQuiet','nativeStatus','stoppedBySignal','activeClaimSha256']) delete active[key];
-      terminals.set(service, sha(JSON.stringify(claim)));
+      terminals.set(service, sha(JSON.stringify(JSON.parse(bytes))));
     } else check(item.status === 'running' && item.health === 'healthy' && item.running === true &&
       Number.isSafeInteger(item.pid) && item.pid > 1);
-    const activeClaimSha256 = sha(JSON.stringify(active) + '\n');
+    const activeClaimSha256 = sha(nativeReaderBytes(active));
     const lifetimeSha256 = sha(JSON.stringify([item.startedAt, item.restartCount]));
     check((!closed || claim.activeClaimSha256 === activeClaimSha256) &&
       (service !== 'backend' || activeClaimSha256 === priorWorker));
@@ -735,14 +755,13 @@ function readerObservations(r, rows, policy, source, second) {
     previousBackend, candidateBackend, readers, carriers};
   check(sha(JSON.stringify(inventory)) === policy.inventorySha256);
   if (!prior) return;
-  if (!closed) check(source.drainIntentSha256 === null);
+  if (!complete && !interrupted) check(source.drainIntentSha256 === null);
   checkReaderRecovery(r, prior, policy, source, source.readerRecovery);
   check(same(prior.inventory, inventory) && policy.independentReadback !== prior.independentReadback &&
     digest(policy.executorSha256) && source.executorSha256 === policy.executorSha256 &&
     digest(policy.recoveryReadySha256) && source.recoveryReadySha256 === policy.recoveryReadySha256 &&
     policy.heartbeat === r.heartbeat && prior.rollbackInventory === policy.rollbackInventory);
-  const servicesInOrder = ['backend', ...readers.filter(row => row.service !== 'backend').map(row => row.service)];
-  if (!closed) {
+  if (!complete && !interrupted) {
     const plan = source.drainPlan;
     check(plan.format === 'sabalan-legacy-backend-signal/v2' && plan.deploymentId === deploymentId &&
       plan.releaseId === releaseId && plan.signalDelivered === false && plan.productionMutation === false &&
@@ -756,9 +775,27 @@ function readerObservations(r, rows, policy, source, second) {
     } else check(r.command === 'installation-drain-check' && !Object.hasOwn(policy, 'drainIntentSha256'));
     return;
   }
+  let servicesInOrder;
+  if (interrupted) {
+    // The intent stops API containers in inventory order, then the Worker.
+    // Even a full prefix is only an observation under this command.
+    const order = [...carriers.filter(item => item.service !== 'backend'), carriers.find(item => item.service === 'backend')];
+    const prefix = order.slice(0, terminals.size);
+    servicesInOrder = prefix.map(item => item.service);
+    const finished = prefix.map(item => Date.parse(fleet.find(row => row.container === item.id).finishedAt));
+    check(terminals.size > 0 && servicesInOrder.every(service => terminals.has(service)) &&
+      same(policy.stopped, prefix.map(item => item.id)) && same(policy.finished, finished) &&
+      Number.isSafeInteger(source.intentWrittenAt) &&
+      finished.every((at, i) => at > (i ? finished[i - 1] : source.intentWrittenAt) && at <= Date.parse(beat.at)) &&
+      new Set(fleet.map(item => item.claim.namespace)).size === fleet.length &&
+      same(source.unknownReaders, []) && policy.unknownCount === 0 && !Object.hasOwn(policy, 'closureSha256'));
+  } else {
+    servicesInOrder = ['backend', ...readers.filter(row => row.service !== 'backend').map(row => row.service)];
+    check(terminals.size === carriers.length);
+  }
   const terminalClaims = servicesInOrder.map(service => terminals.get(service));
   const {descendants, sqlQuiet} = source;
-  check(new Set(terminalClaims).size === carriers.length && same(terminalClaims, policy.terminalClaims) &&
+  check(new Set(terminalClaims).size === terminals.size && same(terminalClaims, policy.terminalClaims) &&
     same(descendants, servicesInOrder.map(service => ({service, container: fleet.find(row => row.service === service).container,
       namespace: fleet.find(row => row.service === service).claim.namespace, processes: []}))) &&
     same(sqlQuiet, {databaseOid: r.databaseOid, systemIdentifier: r.systemIdentifier,
@@ -1073,7 +1110,8 @@ function inspectInstallationGate(operationId, kind, root, uid, held) {
     gateCut(early ? {...r, reviewExpiresAt: expires} : r, rows, policy, source, restore);
     if (capturing) {
       readerObservations(r, rows, policy, source, json(pinned('independentReadback', 'readback.json')));
-      if (r.command === 'installation-drained') priorDrain(r, rows, policy, source, root, uid, capture);
+      if (r.command === 'installation-drained' || r.command === 'installation-drain-recovery-check')
+        priorDrain(r, rows, policy, source, root, uid, capture);
     } else if (early) {
       if (r.journalAnchor === null) check(!fs.lstatSync(root + '/' + kind + '.registry.jsonl', {throwIfNoEntry: false}));
       listing = checkEarly(r, rows, policy, source, restore, pinned, uid, capture);

@@ -472,38 +472,47 @@ function drainIntentGuard({file, request, rows, approval, binding, remote, trust
   const {inventory, inventorySha256, rollbackInventory} = entry.details;
   const order = inventory.carriers.filter(item => item.service !== 'backend').map(item => item.id);
   order.push(inventory.carriers.find(item => item.service === 'backend').id);
-  const closing = request.command === 'installation-drained';
+  const interrupted = request.command === 'installation-drain-recovery-check';
+  const historical = request.command === 'installation-drained' || interrupted;
   const expectedBytes = prior => Buffer.from(JSON.stringify({format: 'sabalan-biometric-reader-drain/v1',
     deploymentId, releaseId, targetCommit, heartbeat: prior.heartbeat, inventorySha256, rollbackInventory,
     recoveryHandoff: prior.recoveryHandoff, recoveryReadySha256: prior.recoveryReadySha256,
     executorSha256: prior.executorSha256,
     admission: prior.independentReadback, order}) + '\n');
-  if (!closing) required(request.command === 'installation-drain' &&
+  if (!historical) required(request.command === 'installation-drain' &&
     sha(expectedBytes(approval)) === approval.drainIntentSha256);
   let identity;
   return mustExist => {
     const stat = fs.lstatSync(file, {throwIfNoEntry: false, bigint: true});
     if (!stat) {
-      required(!closing && !mustExist && !identity);
+      required(!historical && !mustExist && !identity);
       return;
     }
     const observed = privateDocument(file, 0o400, 65536);
     const beat = rows.find(row => row.hash === observed.heartbeat);
     required(beat?.event === 'lease-heartbeat' && beat.phase === 'TRAFFIC_BLOCKED' && beat.sequence > entry.sequence &&
-      (closing ? beat.sequence < rows.at(-1).sequence : beat.hash === request.heartbeat));
+      (historical ? beat.sequence < rows.at(-1).sequence : beat.hash === request.heartbeat));
     const original = {...request, command: 'installation-drain', heartbeat: beat.hash};
-    const prior = closing ? drainHistory(remote, trust, {...binding, command: original.command, heartbeat: beat.hash,
+    const prior = historical ? drainHistory(remote, trust, {...binding, command: original.command, heartbeat: beat.hash,
       installationRequestSha256: sha(JSON.stringify(Object.keys(original).sort().map(key => [key, original[key]]))),
       reviewExpiresAt: Date.parse(beat.details.leaseExpiresAt)}, approval, observed) : approval;
     const bytes = expectedBytes(prior);
     const written = Number(stat.ctimeNs / 1000000n);
     required(prior.validFrom >= Date.parse(beat.at) && written >= prior.readBackAt && written < prior.expiresAt - 30000 &&
-      (!closing || written <= Date.parse(rows.at(-1).at)) && sha(bytes) === approval.drainIntentSha256 &&
+      (!historical || written <= Date.parse(rows.at(-1).at)) && sha(bytes) === approval.drainIntentSha256 &&
       readPinnedContent(file, approval.drainIntentSha256, {privatePlan: true, maximum: 65536}).equals(bytes));
     const current = fs.lstatSync(file, {bigint: true});
     identity ??= [stat.dev, stat.ino, stat.ctimeNs];
     required(isDeepStrictEqual(identity, [current.dev, current.ino, current.ctimeNs]));
-    if (closing) return {drainIntentSha256: prior.drainIntentSha256, admission: prior.independentReadback};
+    if (interrupted) {
+      const {stopped, finished, terminalClaims} = approval;
+      required(Array.isArray(stopped) && stopped.length > 0 && isDeepStrictEqual(stopped, order.slice(0, stopped.length)) &&
+        Array.isArray(terminalClaims) && terminalClaims.length === stopped.length &&
+        Array.isArray(finished) && finished.length === stopped.length &&
+        finished.every((at, i) => Number.isSafeInteger(at) && at > (i ? finished[i - 1] : written) &&
+          at <= Date.parse(rows.at(-1).at)));
+    }
+    if (historical) return {drainIntentSha256: prior.drainIntentSha256, admission: prior.independentReadback};
   };
 }
 
@@ -520,7 +529,9 @@ export async function withVerifiedBiometricInstallation(input, work) {
     const checking = command === 'installation-drain-check';
     const executing = command === 'installation-drain';
     const closing = command === 'installation-drained';
-    const blocked = capturing || checking || executing || closing;
+    const interrupted = command === 'installation-drain-recovery-check';
+    const historical = closing || interrupted;
+    const blocked = capturing || checking || executing || historical;
     const preparing = command === 'installation-prepare';
     const staging = command === 'installation-stage';
     const initializing = command === 'installation-initialize';
@@ -589,8 +600,8 @@ export async function withVerifiedBiometricInstallation(input, work) {
     const intentFile = blocked && path.join(reports, 'biometric-reader-drain-' + deploymentId + '.json');
     let inspectIntent, admitted = false, drainRequested = false;
     const guard = async () => {
-      if (blocked && !closing && !admitted) required(absent(intentFile));
-      if (inspectIntent && (closing || admitted)) inspectIntent(closing);
+      if (blocked && !historical && !admitted) required(absent(intentFile));
+      if (inspectIntent && (historical || admitted)) inspectIntent(historical);
       required(gate.live && recovery.biometricHostIdentity() === lock && deadline > Date.now() + 30000 &&
         isDeepStrictEqual(process.argv.slice(2), argv));
       settings.check();
@@ -644,17 +655,19 @@ export async function withVerifiedBiometricInstallation(input, work) {
         required(approval.heartbeat === heartbeat && approval.independentReadback !==
           rows.find(row => row.event === inventoryEvent).details.independentReadback);
         required(digest(approval.executorSha256) && digest(approval.recoveryReadySha256));
-        if (executing || closing) {
+        if (executing || historical) {
           required(digest(approval.drainIntentSha256));
           inspectIntent = drainIntentGuard({file: intentFile, request, rows, approval, binding, remote: inbox, trust});
-          if (closing) inspectIntent(true);
+          if (historical) inspectIntent(true);
         }
         if (checking) required(!Object.hasOwn(approval, 'drainIntentSha256'));
         if (checking || executing) required(approval.unknownCount === 0);
-        else required(Array.isArray(approval.terminalClaims) && approval.terminalClaims.length === prior.carriers.length &&
-          new Set(approval.terminalClaims).size === prior.carriers.length && approval.terminalClaims.every(digest) &&
+        else required(Array.isArray(approval.terminalClaims) &&
+          approval.terminalClaims.length === (interrupted ? approval.stopped.length : prior.carriers.length) &&
+          new Set(approval.terminalClaims).size === approval.terminalClaims.length && approval.terminalClaims.every(digest) &&
           digest(approval.descendantClosureSha256) && digest(approval.sqlQuietSha256) &&
           approval.remainingDescendants === 0 && approval.remainingSessions === 0 && approval.preparedTransactions === 0);
+        if (interrupted) required(approval.unknownCount === 0 && !Object.hasOwn(approval, 'closureSha256'));
       }
     } else if (!preflight) {
       recordedReaders(rows, request, session, approval);
@@ -705,6 +718,24 @@ export async function withVerifiedBiometricInstallation(input, work) {
         expected = {heartbeat, inventorySha256, rollbackInventory, independentReadback, expiresAt, recoveryHandoff,
           unknownCount, executorSha256, recoveryReadySha256};
         return executing ? {...expected, drainIntentSha256: approval.drainIntentSha256} : {...expected};
+      },
+      // Observation only, including when the prefix covers the whole fleet.
+      // No drain executor, journal append, or permission to restart a reader.
+      async readVerifiedInterruptedDrain() {
+        required(interrupted && installationGate.getStore() === gate && gate.ready && !drainRequested);
+        drainRequested = true;
+        await gate.assertOwnership();
+        const {drainIntentSha256, admission} = inspectIntent(true);
+        const {inventorySha256, rollbackInventory, recoveryHandoff, independentReadback, expiresAt,
+          executorSha256, recoveryReadySha256, stopped, terminalClaims, descendantClosureSha256,
+          sqlQuietSha256, unknownCount, remainingDescendants, remainingSessions, preparedTransactions} = approval;
+        required(digest(admission) && admission !== independentReadback &&
+          (!Object.hasOwn(approval, 'admission') || approval.admission === admission));
+        await gate.assertOwnership();
+        expected = {expiresAt};
+        return structuredClone({heartbeat, inventorySha256, rollbackInventory, recoveryHandoff, independentReadback,
+          expiresAt, drainIntentSha256, admission, executorSha256, recoveryReadySha256, stopped, terminalClaims,
+          descendantClosureSha256, sqlQuietSha256, unknownCount, remainingDescendants, remainingSessions, preparedTransactions});
       },
       async readVerifiedReaderClosure() {
         required(closing && installationGate.getStore() === gate && gate.ready && !expected);
@@ -775,7 +806,7 @@ export async function withVerifiedBiometricInstallation(input, work) {
       }
       return value;
     });
-    if (checking || executing) required(expected && expected.expiresAt > Date.now() + 30000);
+    if (checking || executing || interrupted) required(expected && expected.expiresAt > Date.now() + 30000);
     if (executing) inspectIntent(true);
     if (capturing || closing || preparing || initializing) {
       const observed = await validateDeploymentHostJournal(journal);

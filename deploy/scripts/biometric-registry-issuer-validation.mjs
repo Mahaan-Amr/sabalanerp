@@ -236,8 +236,10 @@ function installationBoundary(r, rows, policy, source, restore) {
   const phases = rows.filter(row => row.event === 'phase-transition');
   const cuts = rows.filter(row => row.event === 'biometric-installation-prepared');
   const cut = cuts[0], d = cut.details;
-  const inspecting = r.kind === 'interruption';
-  check((inspecting ? r.command === 'inspect-installation' && r.action === 'verify' && digest(r.journalAnchor) :
+  const recovering = r.kind === 'pointer-recovery';
+  const inspecting = r.kind === 'interruption' || recovering;
+  check((inspecting ? r.command === (recovering ? 'reconcile-installation-pointer' : 'inspect-installation') &&
+    r.action === (recovering ? 'reconcile' : 'verify') && digest(r.journalAnchor) :
     r.command === 'initialize' && r.action === 'initialize' &&
     r.generation === 0 && r.journalAnchor === null && r.recoveryReference === null) && r.phase === 'MUTATION_STARTED' &&
     first.event === 'deployment-prepared' && !Object.hasOwn(first.details, 'protectedConfigurationRequired') &&
@@ -291,7 +293,34 @@ function interruptionBoundary(r, entries, rows, restore, policy, source, uid) {
     last.phase === 'BIOMETRIC_REGISTRY' && last.details.actor === entries[0].details.actor &&
     last.details.operationId === operationId && last.details.action === 'initialize' &&
     last.details.previous === null && last.details.reference === reference && last.details.releaseId === r.releaseId);
-  const {interruption, ...common} = r;
+  const {interruption, pointerRecovery, ...common} = r;
+  if (r.kind === 'pointer-recovery') {
+    const cut = rows.find(row => row.hash === r.installation);
+    const before = rows[cut.sequence - 2];
+    const maintenance = rows[0].details.maintenanceImages;
+    check(status === 'pointer-pending' && before.event === 'lease-heartbeat' && before.phase === cut.phase &&
+      Date.parse(cut.at) >= Date.parse(before.at) && Date.parse(cut.at) < Date.parse(before.details.leaseExpiresAt) &&
+      !rows.some(row => row.event.startsWith('biometric-installation-') && row !== cut) &&
+      policy.command === r.command && policy.action === r.action &&
+      policy.validFrom >= Date.parse(rows.at(-1).at) && policy.validUntil > Date.now() + 30000 &&
+      [policy.approvalSha256, policy.maintenanceSha256, source.executorSha256].every(digest) &&
+      maintenance.planSha256 === policy.maintenanceSha256 && source.maintenanceSha256 === maintenance.planSha256 &&
+      maintenance.content.applicationCommit === r.targetCommit &&
+      same(maintenance.content.target, {composeFile: 'docker-compose.prod.yml', qaPlanSha256: null}) &&
+      /^sha256:[a-f0-9]{64}$/.test(source.controlImage) && maintenance.content.images.backend.image === source.controlImage &&
+      (!Object.hasOwn(rows[0].details, 'rollbackRuntimeBackendImage') ||
+        rows[0].details.rollbackRuntimeBackendImage === source.rollbackReleaseSet.backend) &&
+      same(pointerRecovery, policy.pointerRecovery) && same(pointerRecovery, source.pointerRecovery) &&
+      same(pointerRecovery, {approvalSha256: policy.approvalSha256, maintenanceSha256: maintenance.planSha256,
+        rollbackReleaseSetSha256: policy.rollbackReleaseSetSha256, executorSha256: source.executorSha256,
+        installation: cut.hash, heartbeat: r.heartbeat, operationId, preparedAnchor: preparation.journalAnchor,
+        journalAnchor: last.hash, generation: 1, recoveryReference: reference}) &&
+      policy.manifest.interruptionRecovery === source.executorSha256 && restore.recoveryHandoff === policy.recoveryHandoff);
+    gateHandoff(pointerRecovery, policy, source);
+    for (const suffix of ['-evidence.json','-evidence.json.uploading']) {
+      check(!fs.lstatSync(incoming + '/' + operationId + suffix, {throwIfNoEntry: false}));
+    }
+  }
   let original;
   for (const kind of ['installation','initial']) {
     const prefix = incoming + '/' + operationId + '-' + kind;
@@ -670,7 +699,8 @@ function inspectInstallationGate(operationId, kind, root, uid, held) {
 // from the caller. The two selectors locate a request and its separate custody.
 function inspect(operationId, kind) {
   const gate = kind === 'installation-gate' || kind === 'installation-completion' || kind === 'early-interruption';
-  const installing = kind === 'installation' || kind === 'initial' || kind === 'interruption';
+  const inspecting = kind === 'interruption' || kind === 'pointer-recovery';
+  const installing = kind === 'installation' || kind === 'initial' || inspecting;
   check(digest(operationId) && (gate || installing || ['carrier','deployment','compose'].includes(kind)));
   const held = storageLock();
   const uid = Number(execFileSync('/usr/bin/id', ['-u', 'sabalan-backup'], {
@@ -693,7 +723,8 @@ function inspect(operationId, kind) {
   if (kind === 'compose') fields.push('composeAction','direction','checkpointReference','image');
   if (installing) fields.push('installation');
   if (kind === 'initial') fields.push('preparation');
-  if (kind === 'interruption') fields.push('interruption');
+  if (inspecting) fields.push('interruption');
+  if (kind === 'pointer-recovery') fields.push('pointerRecovery');
   check(same(Object.keys(r).sort(), fields.sort()) && r.format === 'sabalan-biometric-review/v1' &&
     r.kind === kind && r.operationId === operationId && id(r.deploymentId) && id(r.releaseId) &&
     /^[a-f0-9]{40}$/.test(r.targetCommit) && Number.isSafeInteger(r.generation) &&
@@ -729,7 +760,7 @@ function inspect(operationId, kind) {
   let initial;
   if (installing) {
     installationBoundary(r, rows, policy, source, restore);
-    if (kind === 'interruption') {
+    if (inspecting) {
       interruptionBoundary(r, registry, rows, restore, policy, source, uid);
       refs.add(r.interruption.preparation.reference);
     } else if (kind === 'installation') {

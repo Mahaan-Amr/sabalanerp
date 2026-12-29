@@ -208,6 +208,15 @@ export async function readInstalledSmsReceipt(tx: Tx, sources: Sources, paperLog
     deploymentId: reference.deploymentId, releaseId: reference.deploymentId.slice(7) } } as const;
 }
 
+// Internal Maintenance command only. Resolve the packaged bytes here so no
+// caller can inject a client, source, authority, checkpoint or transaction.
+export async function installNativeSmsUnderLease() {
+  const { packagedSmsSources, directMaintenance } = await import('./directMaintenanceCatalog');
+  requireSms(process.argv.length === 3 && process.argv[2] === '--apply-native-sms-tracking'
+    && directMaintenance(process.env.DEPLOYMENT_TARGET_COMMIT), 'SMS_INSTALLATION_CONTEXT_INVALID');
+  return applyProtectedSmsMigration(packagedSmsSources());
+}
+
 // Private by design. Only immutable source bytes enter; no injected client,
 // lease, grant verifier, precomputed catalog, or preselected transaction.
 async function applyProtectedSmsMigration(input: Sources) {

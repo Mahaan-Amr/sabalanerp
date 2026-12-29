@@ -13,6 +13,26 @@ const required = (key: string) => {
 };
 
 async function main() {
+  // The ordinary migration dispatcher never selects this path. A private
+  // host must supply the mounted grant and collect the post-commit result.
+  if (process.argv.length === 3 && process.argv[2] === '--apply-native-sms-tracking') {
+    if (!directMaintenance(process.env.DEPLOYMENT_TARGET_COMMIT)
+      || process.env.SABALAN_SYNTHETIC_MAINTENANCE_SHA256 !== undefined
+      || !/^[a-f0-9]{64}$/.test(required('DEPLOYMENT_SMS_GRANT_SHA256'))
+      || process.env.DEPLOYMENT_SMS_INSTALLATION_SHA256 !== undefined
+      || !fs.fstatSync(1).isFIFO()) fail('SMS_INSTALLATION_CONTEXT_INVALID');
+    const owner = { deploymentId: required('DEPLOYMENT_ID'), releaseId: required('DEPLOYMENT_RELEASE_ID'),
+      leaseToken: required('DEPLOYMENT_LEASE_TOKEN') };
+    const { assertProtectedBridgeMigrationAuthority } = await import('../services/protectedBridgeMigrations');
+    const { installNativeSmsUnderLease } = await import('../services/protectedSmsMigration');
+    await assertProtectedBridgeMigrationAuthority(prisma, owner);
+    const result = await installNativeSmsUnderLease();
+    await assertProtectedBridgeMigrationAuthority(prisma, owner);
+    // Never return generic migration success. The host must independently
+    // verify the committed receipt before advancing the lease.
+    process.stdout.write(JSON.stringify(result) + '\n');
+    return;
+  }
   const smsPlan = process.argv.length === 3 && process.argv[2] === '--verify-native-sms-plan';
   const paper = process.argv.length === 3 && process.argv[2] === '--apply-native-paper-receipt';
   const reader = process.argv.length === 3 && process.argv[2] === '--apply-native-reader';

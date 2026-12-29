@@ -1536,17 +1536,19 @@ async function install() {
   assert.ok(done);
 }
 
-// The normal installation gate writes and uploads a review request. This
-// command can only consume an already authenticated, current observation.
-async function observeInterruptedDrain() {
+// Keep diagnostic and recovery ownership separate. A check can never
+// consume a step decision or start a reader.
+async function interruptedDrainCommand(mode) {
+  const recover = mode === recoveryExecution;
   const [approvalSha256, maintenanceSha256, ...extra] = process.argv.slice(9);
-  assert.ok(command === 'installation-drain-recovery-check' && phase === 'TRAFFIC_BLOCKED' &&
+  assert.ok(command === (recover ? 'installation-drain-recover' : 'installation-drain-recovery-check') && phase === 'TRAFFIC_BLOCKED' &&
     !extra.length && digest(approvalSha256) && digest(maintenanceSha256) &&
     repository === '/opt/sabalanerp' && sessionPath === path.join(reports, 'active-deployment-session.json') &&
     /^deploy-[a-zA-Z0-9_-]{1,153}$/.test(deploymentId) && valid(releaseId) && /^[a-f0-9]{40}$/.test(targetCommit));
   assertProtectedLock(repository);
-  const { withVerifiedInterruptedDrainObservation } = await import('./biometric-registry-controller.mjs');
-  if (typeof withVerifiedInterruptedDrainObservation !== 'function')
+  const controller = await import('./biometric-registry-controller.mjs');
+  const enter = recover ? controller.withVerifiedReaderRecoveryObservation : controller.withVerifiedInterruptedDrainObservation;
+  if (typeof enter !== 'function')
     throw new Error('BIOMETRIC_HOST_AUTHORITY_UNAVAILABLE');
   const { before } = beforeReaderDrain(false);
   const request = Object.freeze({ repository, sessionPath, command, phase, approvalSha256, maintenanceSha256,
@@ -1558,10 +1560,16 @@ async function observeInterruptedDrain() {
   };
   unchanged();
   let entered = false, verifiedUntil;
-  await withVerifiedInterruptedDrainObservation(request, async owner => {
+  await enter(request, async owner => {
     assert.ok(!entered);
     entered = true;
     unchanged();
+    if (recover) {
+      await recoverInterruptedReaders(owner, request);
+      assert.equal(await owner.assertOwnership(), true);
+      unchanged();
+      return;
+    }
     const { expiresAt } = await interruptedReaderRecovery(owner, request);
     assert.equal(await owner.assertOwnership(), true);
     unchanged();
@@ -1569,11 +1577,12 @@ async function observeInterruptedDrain() {
   });
   unchanged();
   // Exit status alone reports verification. Never export a restart plan.
-  assert.ok(entered && Number.isSafeInteger(verifiedUntil) && verifiedUntil > Date.now() + 30000);
+  assert.ok(entered && (recover || (Number.isSafeInteger(verifiedUntil) && verifiedUntil > Date.now() + 30000)));
 }
 
 async function main() {
-  if (command === 'installation-drain-recovery-check') return observeInterruptedDrain();
+  if (command === 'installation-drain-recovery-check') return interruptedDrainCommand();
+  if (command === 'installation-drain-recover') return interruptedDrainCommand(recoveryExecution);
   if (['inspect-installation', 'inspect-early-installation', 'reconcile-installation-pointer'].includes(command))
     return installationUnderHold();
   // No stop operation is exposed here. These commands require independent

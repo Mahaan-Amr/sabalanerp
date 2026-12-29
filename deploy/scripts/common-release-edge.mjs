@@ -53,14 +53,17 @@ export function createCommonReleaseEdge({loadSnapshot,uiEndpoints,backendEndpoin
     const snapshot=await loadPairedSnapshot();
     if(snapshot.publicationSha256!==publicationSha256)throw fail('COMMON_EDGE_PUBLICATION_CHANGED');
     const registry=compileBrowserRoutingRegistry(snapshot.browser);
+    // Bind rollback custody to the same history read as the routing graph.
+    // Caller-supplied fence fields cannot select a different predecessor.
+    const rollbackBuildId=registry.erpOnly ? snapshot.rollbackBuildId : undefined;
     const held=(await journals.socket.retainedSocketIntents?.()) ?? [];
     const now=Date.now();
     const deadlines=buildIds.map(id=>{
       const build=registry.builds[id];
       if(registry.erpOnly){
         // Refuse before fencing or initiating a 1012, not just at publication.
-        const rollback=snapshot.rollbackBuildId;
-        if(!rollback || rollback===id || !registry.builds[rollback] || rollback===registry.current.erp)
+        if(typeof rollbackBuildId!=='string' || rollbackBuildId===id || rollbackBuildId===registry.current.erp
+          || !Object.hasOwn(registry.builds,rollbackBuildId))
           throw fail('COMMON_EDGE_ROLLBACK_PROTECTED');
         const owner=registry.apiBindings.find(binding=>binding.buildId===id);
         if(!owner || held.some(row=>row.buildId===id || row.slotId===owner.slotId || row.image===owner.image))
@@ -74,7 +77,7 @@ export function createCommonReleaseEdge({loadSnapshot,uiEndpoints,backendEndpoin
         slotId:build.slotId,image:build.image,manifestSha256:build.manifestSha256});
     });
     const bindings=new Map(registry.apiBindings.map(binding=>[binding.buildId,binding]));
-    return {deadlines,owners:new Map(buildIds.map(id=>[id,bindings.get(id)]))};
+    return {deadlines,rollbackBuildId,owners:new Map(buildIds.map(id=>[id,bindings.get(id)]))};
   };
   const count=state=>({
     active:[...tickets].filter(ticket=>state.ids.has(ticket.buildId)).length,
@@ -82,8 +85,8 @@ export function createCommonReleaseEdge({loadSnapshot,uiEndpoints,backendEndpoin
     unknown:[...unknown].filter(ticket=>state.ids.has(ticket.buildId)).length,
   });
   const checkFence=async state=>{
-    const {deadlines,owners}=await expiry(state.facts.buildIds,state.facts.publicationSha256);
-    if(JSON.stringify(deadlines)!==JSON.stringify(state.facts.deadlines)
+    const {deadlines,owners,rollbackBuildId}=await expiry(state.facts.buildIds,state.facts.publicationSha256);
+    if(rollbackBuildId!==state.rollbackBuildId || JSON.stringify(deadlines)!==JSON.stringify(state.facts.deadlines)
       || JSON.stringify([...owners])!==JSON.stringify([...state.owners]))throw fail('COMMON_EDGE_BUILD_IDENTITY_CHANGED');
   };
   const census=async state=>{
@@ -120,14 +123,14 @@ export function createCommonReleaseEdge({loadSnapshot,uiEndpoints,backendEndpoin
         ||buildIds.some(id=>typeof id!=='string'||!/^[a-z][a-z0-9_-]{7,95}$/.test(id))
         ||!/^[a-f0-9]{64}$/.test(publicationSha256))throw fail('COMMON_EDGE_BUILD_FENCE_INVALID');
       const ids=Object.freeze([...buildIds].sort());
-      const {deadlines,owners}=await expiry(ids,publicationSha256);
+      const {deadlines,owners,rollbackBuildId}=await expiry(ids,publicationSha256);
       Object.freeze(deadlines);
       const facts=Object.freeze({edgeInstanceId,fenceId:randomBytes(32).toString('hex'),buildIds:ids,publicationSha256,deadlines});
       const token=Object.freeze({});
       // No await between blocking every selected build and capturing the older
       // unselected tickets. Later unrelated traffic cannot starve this fence.
       for(const id of ids)blockedBuilds.add(id);
-      fences.set(token,{facts,owners,ids:new Set(ids),preselection:new Set([...tickets].filter(ticket=>ticket.buildId===null)),edgeInstanceId});
+      fences.set(token,{facts,owners,rollbackBuildId,ids:new Set(ids),preselection:new Set([...tickets].filter(ticket=>ticket.buildId===null)),edgeInstanceId});
       return token;
     },
     async readBuildQuiescence(token){

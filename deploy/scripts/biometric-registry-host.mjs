@@ -8,7 +8,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { readPinnedContent } from './prebuilt-release-plan.mjs';
 import { assertProtectedErpRemoteMount, verifyProtectedErpTarget } from './protected-erp-target.mjs';
 import { configurationState, digest, privateDocument, required } from './biometric-registry-state.mjs';
-import { admissionTrust, independentRegistryReview, readComposeAdmission } from './biometric-registry-review.mjs';
+import { admissionTrust, independentRegistryReview } from './biometric-registry-review.mjs';
 import { registrySource, registryTarget, verifyBiometricFleet } from './biometric-registry-binding.mjs';
 
 const liveOwners = new WeakSet();
@@ -226,6 +226,7 @@ async function withHost(request, work, compose) {
       const effectiveBaseJson = settings.composeBase();
       required(isDeepStrictEqual(registry.parseRegistryBase(effectiveBaseJson), base));
       return await composeScope({effectiveBaseJson, request, session, rows, current, journalAnchor, journalRoot, localRoot,
+        reviewStore: new FilesystemRemoteCheckpointStore(remoteRoot, {maxTransientUploadRetries: 0}),
         remoteRoot, memoryRoot, checkpointStorage, trust, guard, mounted, registry, recovery, store, actor,
         initial, base, images, pin, leaseExpiresAt, validateDeploymentHostJournal, active, journalFile, work});
     }
@@ -376,9 +377,9 @@ function verifyRunningBind(row) {
   }
 }
 
-// Read-only path. Do not send an admission request, append to either journal,
-// or reuse an earlier checkpoint/verification decision as permission to recreate.
-async function composeScope({effectiveBaseJson, request, session, rows, current, journalAnchor, journalRoot, localRoot,
+// Request a fresh Compose decision for this heartbeat. Leave both journals
+// unchanged and never reuse a checkpoint decision as permission to recreate.
+async function composeScope({reviewStore, effectiveBaseJson, request, session, rows, current, journalAnchor, journalRoot, localRoot,
   remoteRoot, memoryRoot, checkpointStorage, trust, guard, mounted, registry, recovery, store, actor,
   initial, base, images, pin, leaseExpiresAt, validateDeploymentHostJournal, active, journalFile, work}) {
   const {command, action, composeAction, phase, deploymentId, releaseId, targetCommit} = request;
@@ -392,13 +393,19 @@ async function composeScope({effectiveBaseJson, request, session, rows, current,
     heartbeat: rows.at(-1).hash, leaseExpiresAt, journalAnchor, image,
     images: [...new Set([...images, image])].sort(), containers: initial.expectedIds,
     databaseOid: pin.databaseOid, systemIdentifier: pin.systemIdentifier};
-  const proof = readComposeAdmission(remoteRoot, trust, binding);
-  const assertOwnership = async () => {
+  const guardCut = async () => {
     await guard();
     required(process.env.DEPLOYMENT_BACKEND_IMAGE === image &&
-      isDeepStrictEqual(readComposeAdmission(remoteRoot, trust, binding), proof) &&
       isDeepStrictEqual(await validateDeploymentHostJournal(active), rows) &&
       (await validateDeploymentHostJournal(journalFile)).at(-1)?.hash === journalAnchor);
+    return true;
+  };
+  const review = independentRegistryReview({trust, store: reviewStore, local: memoryRoot,
+    remote: remoteRoot, guard: guardCut, challenge: binding});
+  await review.request('compose', {});
+  const proof = await review.read('compose');
+  const assertOwnership = async () => {
+    required(isDeepStrictEqual(await review.read('compose'), proof));
     return true;
   };
   await assertOwnership();

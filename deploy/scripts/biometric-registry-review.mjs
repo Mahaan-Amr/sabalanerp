@@ -44,23 +44,6 @@ function readDecision(file, trust) {
   return JSON.parse(payload.toString('utf8'));
 }
 
-// A Compose call never uploads a request. The independent owner must already
-// have authorized this exact transition under the live deployment heartbeat.
-export function readComposeAdmission(remote, trust, binding) {
-  const operationId = sha(Buffer.from(JSON.stringify(binding)));
-  const signed = readDecision(path.join(remote, operationId + '-compose.signed'), trust);
-  const proof = signed.proof;
-  required(signed.format === 'sabalan-biometric-independent/v1' && signed.kind === 'compose' &&
-    signed.approved === true && signed.requestSha256 === operationId && proof?.operationId === operationId &&
-    proof.format === 'sabalan-biometric-carriers/v1' && proof.target === 'production' &&
-    proof.releaseId === binding.releaseId && proof.recoveryReference === binding.recoveryReference &&
-    Number.isSafeInteger(proof.expiresAt) && proof.expiresAt > Date.now() &&
-    proof.expiresAt <= binding.leaseExpiresAt && isDeepStrictEqual(proof.compose, binding) &&
-    isDeepStrictEqual(proof.images, binding.images) &&
-    [proof.encryptedBackup, proof.independentReadback, proof.restore, proof.independentAdmission].every(digest));
-  return proof;
-}
-
 // Only bounded, signed answers from the independent mount are accepted.
 // The request contains no environment, key material, workstation data or lease token.
 export function independentRegistryReview({trust, store, local, remote, guard, challenge}) {
@@ -76,18 +59,25 @@ export function independentRegistryReview({trust, store, local, remote, guard, c
     const target = path.join(remote, name);
     required(!fs.lstatSync(target, {throwIfNoEntry: false}) &&
       !fs.lstatSync(target + '.uploading', {throwIfNoEntry: false}));
+    if (kind === 'compose') required(body.length <= 65536 &&
+      !fs.lstatSync(path.join(remote, operationId + '-compose.signed'), {throwIfNoEntry: false}));
     const fd = fs.openSync(file, 'wx', 0o600);
-    try { fs.writeFileSync(fd, body); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
-    const dir = fs.openSync(local, 'r');
-    try { fs.fsyncSync(dir); } finally { fs.closeSync(dir); }
-    await store.assertAvailable(body.length);
-    const receipt = await store.uploadVerified(file, name, sha(body));
-    required(receipt.objectPath === target && receipt.checksum === sha(body) && receipt.size === body.length);
-    const saved = fs.lstatSync(target);
-    required(saved.isFile() && saved.nlink === 1 && saved.size === body.length &&
-      fs.realpathSync(target) === target && fs.readFileSync(target).equals(body));
-    await guard();
-    return sha(body);
+    try {
+      try { fs.writeFileSync(fd, body); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+      const dir = fs.openSync(local, 'r');
+      try { fs.fsyncSync(dir); } finally { fs.closeSync(dir); }
+      await store.assertAvailable(body.length);
+      if (kind === 'compose') await guard();
+      const receipt = await store.uploadVerified(file, name, sha(body));
+      required(receipt.objectPath === target && receipt.checksum === sha(body) && receipt.size === body.length);
+      const saved = fs.lstatSync(target);
+      required(saved.isFile() && saved.nlink === 1 && saved.size === body.length &&
+        fs.realpathSync(target) === target && fs.readFileSync(target).equals(body));
+      await guard();
+      return sha(body);
+    } finally {
+      if (kind === 'compose') fs.unlinkSync(file);
+    }
   }
   async function request(kind, fields) {
     required(!requests.has(kind));
@@ -96,14 +86,22 @@ export function independentRegistryReview({trust, store, local, remote, guard, c
   async function read(kind) {
     required(requests.has(kind));
     const file = path.join(remote, operationId + '-' + kind + '.signed');
-    const deadline = Date.now() + 8000;
+    const deadline = performance.now() + 8000;
+    const timely = () => required(performance.now() < deadline && Date.now() + 30000 < challenge.leaseExpiresAt);
     while (!fs.lstatSync(file, {throwIfNoEntry: false})) {
-      required(!decisions.has(kind) && Date.now() < deadline);
+      required(!decisions.has(kind));
+      timely();
       await delay(200);
       await guard();
     }
     await guard();
+    timely();
     const signed = readDecision(file, trust);
+    if (kind === 'compose') {
+      required(isDeepStrictEqual(signed.proof?.compose, challenge));
+      await guard();
+      timely();
+    }
     const proof = signed.proof;
     required(signed.format === 'sabalan-biometric-independent/v1' && signed.kind === kind &&
       signed.requestSha256 === requests.get(kind) && signed.approved === true &&

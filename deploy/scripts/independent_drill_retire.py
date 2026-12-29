@@ -68,6 +68,31 @@ def check_holds(run, release_dir):
                 require_clear(state)
 
 
+def verify_sms_seal(plan, original, checkpoint):
+    require(("smsInstallationSha256" in plan) == ("smsInstallation" in original))
+    if "smsInstallation" not in original:
+        return
+    import erp_sms_custody
+    require(Path(erp_sms_custody.__file__).resolve(strict=True)
+            == Path(__file__).resolve(strict=True).with_name("erp_sms_custody.py"))
+    source = original["sourceDatabase"]
+    installation = original["smsInstallation"]
+    require(type(installation) is dict
+            and set(installation) == {"activationMicros", "deploymentId", "receiptSha256", "targetCommit"}
+            and all(type(value) is str for value in installation.values())
+            and installation["receiptSha256"] == original["directCatalogReceiptSha256"])
+    authenticated = erp_sms_custody.inventory_installation_sha256(
+        checkpoint_id=checkpoint, checksum=original["checksum"], source_database=source.copy())
+    require(type(authenticated) is str and re.fullmatch("[a-f0-9]{64}", authenticated)
+            and plan["smsInstallationSha256"] == authenticated)
+    # Compare the original seven-field receipt to the independent pin, including its final LF.
+    receipt = dict(database=source["name"], databaseOid=source["oid"], systemIdentifier=source["systemIdentifier"],
+                   deployment_id=installation["deploymentId"], target_commit=installation["targetCommit"],
+                   receipt_sha256=installation["receiptSha256"], activation_micros=installation["activationMicros"])
+    require(sha((json.dumps(receipt, sort_keys=True, separators=(",", ":")) + "\n").encode()) == authenticated)
+    return authenticated
+
+
 def evidence(run, scratch, pin, host, stack=None):
     work = run/"work"
     raw = read(run/"result")
@@ -104,11 +129,15 @@ def evidence(run, scratch, pin, host, stack=None):
             and record["size"] == original["size"] == restore.regular(side.with_suffix("")).st_size
             and roles["targetSealSha256"] == sha(seal)
             and record["recoveryMachineUuidSha256"] == host["machineUuidSha256"]
-            and record["recoveryKernelBootIdSha256"] == host["kernelBootIdSha256"]
-            and same_json(plan, dict(format="sabalan-independent-role-drill-target/v1", checkpointId=checkpoint,
-                recoveryHost=host, sourceDatabase=original["sourceDatabase"], targetDatabase=target,
-                ciphertextSha256=original["checksum"], ciphertextSize=original["size"],
-                snapshotSha256=roles["snapshotSha256"])))
+            and record["recoveryKernelBootIdSha256"] == host["kernelBootIdSha256"])
+    expected = dict(format="sabalan-independent-role-drill-target/v1", checkpointId=checkpoint,
+                    recoveryHost=host, sourceDatabase=original["sourceDatabase"], targetDatabase=target,
+                    ciphertextSha256=original["checksum"], ciphertextSize=original["size"],
+                    snapshotSha256=roles["snapshotSha256"])
+    installation_pin = verify_sms_seal(plan, original, checkpoint)
+    if installation_pin is not None:
+        expected["smsInstallationSha256"] = installation_pin
+    require(same_json(plan, expected))
     archive = side.with_suffix("")
     key = fingerprint(restore.regular(archive))
     require(type(original["size"]) is int and key[5] == original["size"] > 0)

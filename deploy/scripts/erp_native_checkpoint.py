@@ -491,6 +491,19 @@ def read_sms_return_checkpoint(owner, operation):
       AND meta.c->>'id'=d.id AND meta.c->>'deploymentId'=d.id
       AND meta.c->>'releaseId'=d."releaseId" AND meta.c->>'targetCommit'=d."targetCommit"
       AND meta.c->>'checksum'='{proof['checkpoint_sha256']}' AND meta.c->>'size' ~ '^[1-9][0-9]*$'
+      -- Only the installation operation captured Paper before applying SMS.
+      -- A later checkpoint must carry the exact independently attested installation.
+      AND CASE WHEN d.id='{proof['deployment_id']}' THEN
+            NOT (meta.c ? 'smsInstallation')
+            AND meta.c->>'directCatalogReceiptSha256'=(
+              SELECT encode(sha256(convert_to(logs,'UTF8')),'hex')
+              FROM public._prisma_migrations WHERE migration_name='{PAPER}' AND rolled_back_at IS NULL)
+          ELSE
+            meta.c->>'directCatalogReceiptSha256'='{proof['receipt_sha256']}'
+            AND meta.c->'smsInstallation'=jsonb_build_object(
+              'deploymentId','{proof['deployment_id']}','targetCommit','{proof['target_commit']}',
+              'receiptSha256','{proof['receipt_sha256']}','activationMicros','{proof['activation_micros']}')
+          END
       AND meta.c->'sourceDatabase'=jsonb_build_object('name',current_database(),'oid',db.oid::text,
           'systemIdentifier',(pg_control_system()).system_identifier::text)
       AND meta.c->'manifest'->>'formatVersion'='2' AND meta.c->'manifest'->>'applicationTopology'='erp-only';

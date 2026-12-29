@@ -28,6 +28,33 @@ DOCKER = ['/usr/bin/docker', '--host=unix:///var/run/docker.sock']
 ENV = {'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'}
 
 
+def _check_enrolled_observer():
+    """Run the deployed observer's own check under FD9, never the candidate's enrollment."""
+    require(Path.cwd() == ROOT and os.geteuid() == os.getegid() == 0)
+    lock = InheritedHost()
+    held = lock.check()
+    host = observer()
+    policy = host.edge_policy()
+    require(host.rotating(policy) and not host.restored_edge(policy))
+    require(re.fullmatch('[a-f0-9]{40}', policy['observer']))
+    stage = BASE / policy['observer']
+
+    def bound():
+        require(lock.check() == held and host.edge_policy() == policy)
+        for key, digest in (('operations', 'observerTreeSha256'), ('mounted', 'mountedSha256'),
+                            ('observer', 'observerSha256')):
+            require(re.fullmatch('[a-f0-9]{40}', policy[key]) and re.fullmatch(HASH, policy[digest])
+                    and host.private_observer_tree(BASE / policy[key]) == policy[digest])
+        require(lock.check() == held)
+
+    bound()
+    result = subprocess.run(['/usr/bin/python3', '-IB', stage / 'deploy/scripts/erp_native_release.py', 'check'],
+                            cwd=ROOT, pass_fds=(9,), capture_output=True, timeout=60, env=ENV)
+    require(result.returncode == 0 and not result.stdout
+            and result.stderr == b'RUNTIME_BUYER_SMS_HELD_FOR_RECONCILIATION 3\n')
+    bound()
+
+
 def _refresh_review(*, operator_commit, registry_digest, manifest_digest, prior_plan, prior_fleet):
     """Refresh content pins only, under the authenticated pre-drain owner."""
     lock = InheritedHost()
@@ -181,7 +208,10 @@ def inspect_plan(maintenance, comparison):
 if __name__ == '__main__':
     os.umask(0o077)
     try:
-        require(len(sys.argv) == 4 and sys.argv[1] == 'plan')
-        print(json.dumps(inspect_plan(*sys.argv[2:])))
+        if sys.argv[1:] == ['check-enrolled-observer']:
+            _check_enrolled_observer()
+        else:
+            require(len(sys.argv) == 4 and sys.argv[1] == 'plan')
+            print(json.dumps(inspect_plan(*sys.argv[2:])))
     except Exception:
         sys.exit('NATIVE_SMS_PLAN_UNPROVEN')

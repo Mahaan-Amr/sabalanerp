@@ -408,7 +408,18 @@ async function preview(mode, repository, envFile, manifestFile, pin, selectedSer
       assert.equal(fs.lstatSync('/etc/sabalan-runtime/private-green.json',{throwIfNoEntry:false}),undefined);
     }
     if (preflight || first) assert.equal(manifest.format,'sabalan-erp-private-frontend/v1');
-    else assertErpEdgeRecoveryHandoff(repository);
+    else if (readiness && smsFleet) {
+      // The pinned observer must verify its own enrollment from its installed
+      // stage. The candidate checkout is a separate, unmounted controller.
+      assertProtectedLock(repository);
+      const handoff = spawnSync('/usr/bin/python3',
+        ['-IB', path.join(here, 'erp_sms_plan.py'), 'check-enrolled-observer'],
+        {cwd: repository, timeout: 75000, env:{PATH:'/usr/bin:/bin', LC_ALL:'C'},
+          stdio:['ignore','pipe','pipe','ignore','ignore','ignore','ignore','ignore','ignore',9]});
+      assert.ok(!handoff.error && !handoff.signal && handoff.status === 0 &&
+        !handoff.stdout.length && !handoff.stderr.length, 'ERP_PREVIEW_SMS_HANDOFF_UNPROVEN');
+      assertProtectedLock(repository);
+    } else assertErpEdgeRecoveryHandoff(repository);
     const target = verifyProtectedErpTarget(repository, envFile);
     const native = Boolean(fs.lstatSync('/etc/sabalan-postgres/pin.json',{throwIfNoEntry:false}));
     if (native) {

@@ -17,6 +17,7 @@ const lockSettlementContracts = async (tx: Prisma.TransactionClient, openItemIds
   const ids = [...new Set(items.map(item => item.contractId).filter((id): id is string => Boolean(id)))].sort();
   if (ids.length) await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "sales_contracts" WHERE "id" IN (${Prisma.join(ids)}) ORDER BY "id" FOR UPDATE`);
 };
+import { statementInvoiceMovements, statementReturnItemIds } from './customerStatementSales';
 import { statementPeriodEnd, statementInvoiceLinks, customerStatement, statementHtml, statementWorkbook } from './customerStatement';
 import {
   AccountingCustomerTreasuryError,
@@ -1799,13 +1800,14 @@ export async function readCustomerStatement(database: Database, input: Statement
       id: { in: movements.flatMap(row => row.contractId ? [row.contractId] : []) } },
       select: { id: true, contractNumber: true, contractData: true } }),
     database.accountingLedgerVoucher.findMany({ where: { id: { in: movements.flatMap(row => row.voucherId ? [row.voucherId] : []) } },
-      select: { id: true, referenceNumber: true, statutoryNumber:true } }),
+      select: { id: true, referenceNumber: true, statutoryNumber: true, sourceType: true, sourceHash: true, sourcePayload: true } }),
     database.accountingCheckInstrument.findMany({ where: { profileId: input.profileId },
       select: { id: true, serialNumber: true, bankName: true, amountRials: true, dueAt: true,
         events: { where: { occurredAt: { lte: end } }, select: { sequence: true, eventType: true, occurredAt: true, evidence: true } } } }),
     database.accountingCommercialCustomerInvoice.findMany({
       where:{profileId:input.profileId,id:{in:projection.activityItems.flatMap(item=>item.invoiceId ? [item.invoiceId] : [])}},
-      select:{id:true,number:true,referenceInvoiceId:true,dispatchInvoice:{select:{number:true}}},
+      select:{id:true,number:true,contractId:true,ledgerVoucherId:true,referenceInvoiceId:true,
+        dispatchInvoice:{select:{id:true,number:true,snapshot:true,sourceHash:true}}},
     }),
   ]);
   const contractById = new Map(contracts.map(row => [row.id, row]));
@@ -1873,12 +1875,18 @@ export async function readCustomerStatement(database: Database, input: Statement
     position.checkBalances, resolved.customerId, resolved.book?.id, input.asOf, [], []);
   const measures = customerMeasures(projection,position.contracts,position.checkBalances,audit?.ledgerRows ?? null,input.asOf);
   const periodNet = periodAudit?.ledgerRials;
+  const returnIds = statementReturnItemIds(vouchers,input.profileId);
+  const products = returnIds.length ? await database.projectReturnVersionItem.findMany({
+    where:{id:{in:returnIds}}, select:{id:true,productName:true},
+  }) : [];
+  const expanded = statementInvoiceMovements(details,invoices,vouchers,input.profileId,
+    new Map(products.map(product=>[product.id,product.productName])));
   const codes = resolved.book ? await database.accountingDimensionMember.findMany({
     where:{ dimensionType:{bookId:resolved.book.id, sourceKind:profile.partySourceKind},
       sourceId:profile.partySourceId,code:{not:null}, effectiveFrom:{lte:end},
       OR:[{effectiveTo:null},{effectiveTo:{gt:end}}] },select:{code:true},take:2
   }) : [];
-  return customerStatement(projection.profile.displayName, details, { ...input, asOf: end },
+  return customerStatement(projection.profile.displayName, expanded, { ...input, asOf: end },
     { accountCode:codes.length===1 ? codes[0].code ?? '' : '', at:input.asOf.toISOString(), measures, commercial: periodAudit?.commercial, ledgerClosing:periodNet?.toString() ?? null });
 }
 

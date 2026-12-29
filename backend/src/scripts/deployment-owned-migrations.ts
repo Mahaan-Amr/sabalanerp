@@ -58,7 +58,7 @@ async function main() {
       if (verifyCurrent) fail('PROTECTED_MIGRATION_CURRENT_LEDGER_INCOMPLETE');
       const plan = await verifySmsPredecessor(files, applied);
       console.log(JSON.stringify({ ...plan, ...(verifyPlan && { protectedMigrationPlanVerified: true }),
-        pending: [plan.migration], maintenanceRequired: true }));
+        maintenanceRequired: true }));
       return;
     }
     // The dedicated predecessor command must never authorize a retry.

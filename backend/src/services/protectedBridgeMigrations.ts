@@ -2141,7 +2141,7 @@ export async function smsCheckpointUnderLease(tx: Prisma.TransactionClient, owne
 }
 
 export async function verifyPaperReceipt(database: PrismaClient, sources: ReadonlyMap<string, Buffer>,
-  applied: ReadonlySet<string>) {
+  applied: ReadonlySet<string>, checkMeasurement = false) {
   const { files, pending } = planPaperReceipt(sources, applied);
   await database.$transaction(async tx => {
     await tx.$executeRaw`SET TRANSACTION READ ONLY`;
@@ -2152,6 +2152,20 @@ export async function verifyPaperReceipt(database: PrismaClient, sources: Readon
         SELECT logs FROM public._prisma_migrations WHERE migration_name=${paperName} AND rolled_back_at IS NULL`;
       if (!paper?.logs) failure('SMS_PAPER_HISTORY_REQUIRED');
       await assertSmsBaseline(tx, paper.logs);
+      if (checkMeasurement) {
+        // The new check retains both old alternatives verbatim. Confirm a
+        // validated predecessor and reject any trace of a partial installation.
+        const [prior] = await tx.$queryRaw<Array<{ valid: boolean }>>`SELECT
+          count(*)=1 AND bool_and(conname='project_return_item_calculation_unit_check'
+            AND contype='c' AND convalidated AND conislocal AND coninhcount=0 AND NOT connoinherit
+            AND pg_get_expr(conbin,conrelid,false) COLLATE "C" =
+              $old$((unit = 'meter'::text) OR (("healthyCalculation" IS NULL) AND ("damagedCalculation" IS NULL)))$old$)
+          AND NOT EXISTS (SELECT FROM public._prisma_migrations WHERE migration_name IN
+            ('20261228131500_project_return_measurement_modes','20261228170000_sms_tracking')) AS valid
+          FROM pg_catalog.pg_constraint WHERE conrelid='public.project_return_version_items'::regclass
+            AND conname IN ('project_return_item_calculation_unit_check','project_return_item_calculation_basis_check')`;
+        if (prior?.valid !== true) failure('MEASUREMENT_MIGRATION_PREDECESSOR_CHANGED');
+      }
     }
   }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, maxWait: 1000, timeout: 60000 });
   return pending;

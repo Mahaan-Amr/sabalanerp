@@ -53,16 +53,31 @@ export function reviewProtectedSmsSources(sources: Sources) {
 
 // The host must request this specific plan. It never grants DDL permission.
 export async function verifySmsPredecessor(input: Sources, applied: ReadonlySet<string>) {
-  const { hashes } = pinnedSource(input);
+  // The merged application also replaces the return constraint before SMS.
+  // This is a read-only projection onto Paper. Never feed that projection to
+  // the single-step installation or the post-installation verifier.
+  const measurement = '20261228131500_project_return_measurement_modes';
+  const combined = input.has(measurement);
+  const predecessors = new Map(input);
+  const measuredAfter = '5535053d0dc2a441ef523e00abb8100cf9033eeec4ea56c193b1922af930a1a4';
+  if (combined) {
+    const bytes = predecessors.get(measurement);
+    requireSms(bytes && sha(bytes) === '0fff1b8c2b4ce3cfdf2fec88d90d49c93cef4687dae5031859be65f7cc75950a',
+      'MEASUREMENT_MIGRATION_SOURCE_CHANGED');
+    const ledger = [...predecessors.keys()].sort().map(name => name + ':' + sha(predecessors.get(name)!));
+    requireSms(ledger.length === 560 && sha(ledger.join('\n')) === measuredAfter, 'SMS_MIGRATION_HISTORY_CHANGED');
+    predecessors.delete(measurement);
+  }
+  const { hashes } = pinnedSource(predecessors);
   requireSms(applied.size === hashes.size && [...hashes.keys()].every(name => applied.has(name)),
     'SMS_PAPER_HISTORY_REQUIRED');
-  const predecessors = new Map(input);
   predecessors.delete(sms);
   const { verifyPaperReceipt } = await import('./protectedBridgeMigrations');
   const { prisma } = await import('../lib/prisma');
-  const pending = await verifyPaperReceipt(prisma, predecessors, applied);
+  const pending = await verifyPaperReceipt(prisma, predecessors, applied, combined);
   requireSms(pending.length === 0, 'SMS_PAPER_HISTORY_REQUIRED');
-  return { migration: sms, sqlSha256, before, after, productionAdmission: false } as const;
+  return { migration: sms, sqlSha256, before, after: combined ? measuredAfter : after,
+    pending: combined ? [measurement, sms] : [sms], productionAdmission: false } as const;
 }
 
 async function history(tx: Tx, receipt?: string) {

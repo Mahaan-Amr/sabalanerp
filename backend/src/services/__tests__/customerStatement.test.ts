@@ -34,17 +34,17 @@ test('print and workbook identify customer, contract, linked receipt and cheque 
   const html = statementHtml(report);
   for (const text of ['&lt;نام&gt;', 'C-8', 'R-9', 'CH-7', 'مانده پایان دوره', 'بستانکار']) assert.ok(html.includes(text));
   assert.ok(html.includes('رسید <bdi dir="auto">R-9</bdi>'));
-  assert.ok(html.includes('<td class="amount" dir="ltr">' + '۰٫۲' + '</td>'));
+  assert.ok(html.includes('<td class="amount" dir="ltr">' + '۲' + '</td>'));
   const book = XLSX.read(statementWorkbook(report));
   const rows = XLSX.utils.sheet_to_json<Record<string, string>>(book.Sheets[book.SheetNames[0]]);
-  assert.deepEqual(rows.map(row => row['مانده']), ['۰٫۲', '۰٫۱']);
-  assert.equal(rows[0]['پروژه'], "'=ABC");
-  assert.equal(rows[0]['رسید'], 'R-9');
-  assert.equal(rows[0]['چک'], 'CH-7');
-  assert.equal(XLSX.utils.sheet_to_json<Record<string, string>>(book.Sheets[book.SheetNames[1]])[0]['مانده پایان دوره'], '۰٫۱');
+  assert.deepEqual(rows.map(row => row['مانده']), ['۹٬۰۰۷٬۱۹۹٬۲۵۴٬۷۴۰٬۹۹۳','۲', '۱','۱']);
+  assert.equal(rows[1]['پروژه'], "'=ABC");
+  assert.equal(rows[1]['رسید'], 'R-9');
+  assert.equal(rows[1]['چک'], 'CH-7');
+  assert.equal(XLSX.utils.sheet_to_json<Record<string, string>>(book.Sheets[book.SheetNames[1]])[0]['مانده پایان دوره'], '۱');
 });
 
-test('workbook preserves exact rials alongside fractional Persian tomans beyond safe integer precision', () => {
+test('workbook preserves exact rials beyond safe integer precision', () => {
   const at = movements[1].at;
   const amountRials = '9007199254740995';
   const label = 'مجموع دریافت‌ها';
@@ -56,10 +56,10 @@ test('workbook preserves exact rials alongside fractional Persian tomans beyond 
   for (const sheet of ['شاخص‌ها', 'گردش شاخص‌ها']) {
     const [row] = XLSX.utils.sheet_to_json<Record<string, string>>(book.Sheets[sheet]);
     assert.equal(row['ریال'], '9007199254740995');
-    assert.equal(row['تومان'], '۹۰۰٬۷۱۹٬۹۲۵٬۴۷۴٬۰۹۹٫۵');
+    assert.equal(row['تومان'], undefined);
   }
-  const [entry] = XLSX.utils.sheet_to_json<Record<string, string>>(book.Sheets['صورتحساب مشتری']);
-  assert.equal(entry['بستانکار'], '۹۰۰٬۷۱۹٬۹۲۵٬۴۷۴٬۰۹۹٫۵');
+  const [,entry] = XLSX.utils.sheet_to_json<Record<string, string>>(book.Sheets['گردش حساب']);
+  assert.equal(entry['بستانکار'], '۹٬۰۰۷٬۱۹۹٬۲۵۴٬۷۴۰٬۹۹۵');
 });
 
 test('allocation and its reversal leave no statement rows or gross sums', () => {
@@ -81,9 +81,9 @@ test('filter and export the same unpaid invoice without rewriting historical bal
   assert.deepEqual(customerStatement('',data,{...range,kind:'RETURN',search:'a-۴۰'}).rows.map(row=>row.id), ['returned']);
   const book = XLSX.read(statementWorkbook(report));
   const rows = XLSX.utils.sheet_to_json<Record<string,string>>(book.Sheets[book.SheetNames[0]]);
-  assert.deepEqual(rows.map(row=>row['فاکتور خروج']),['123']);
-  assert.equal(rows[0]['تسویه‌نشده'],'۰٫۱');
-  assert.ok(statementHtml(report).includes('۰٫۱'));
+  assert.deepEqual(rows.map(row=>row['فاکتور خروج']),['','123','']);
+  assert.equal(rows[1]['تسویه‌نشده'],'۱');
+  assert.ok(statementHtml(report).includes('۱'));
 });
 
 import { statementInvoiceLinks } from '../customerStatement';
@@ -124,4 +124,15 @@ test('standalone discounts and their compensating vouchers are discounts without
     {id:'reverse',invoiceId:null,sourceKind:'REVERSE_DISCOUNT'},
   ], [{creditItemId:'grant',lines:[{openItemId:'reverse'}]}]);
   assert.deepEqual([...links.values()].map(row => [row.kind,row.invoiceId]), [['DISCOUNT',null],['DISCOUNT',null]]);
+});
+
+test('filtered component details do not change balances or sum twice and exports stay in rials',()=>{
+  const row={...movements[2],contractId:'contract',project:'قمشه',voucher:'4',component:'فروش سنگ',details:[{label:'مرمریت',area:'2',rateRials:'500'}],debit:'1000',credit:'0'};
+  const data=customerStatement('مشتری',[row,{...row,id:'other',contractId:'other'}],{...range,contracts:'contract',direction:'debit',search:'مرمریت',detailed:true});
+  assert.equal(data.debit,'1000');
+  assert.equal(data.closing,'2000');
+  assert.match(statementHtml(data),/مرمریت/);
+  const book=XLSX.read(statementWorkbook(data));
+  assert.equal(book.SheetNames[0],'ریزگردش حساب');
+  assert.match(XLSX.utils.sheet_to_csv(book.Sheets[book.SheetNames[0]]),/مرمریت/);
 });

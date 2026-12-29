@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { receiptAccountOptions, openingLinesPayload, newOpeningLine, treasuryTomanPayload, newReceiptPart, receiptPartsPayload, bankReceiptOptions, bankReceiptPayload } from './customerFinanceDraft';
-import { editableTomans, type CustomerAccount } from './customerAccountModel';
+import { editableRials, type CustomerAccount } from './customerAccountModel';
 import type { CustomerFinanceContext } from './CustomerReceiptPartsFields';
 
 test('each mixed receipt method selects only its own active rial accounts on the operation date', () => {
@@ -37,9 +37,9 @@ test('bank receipt records exact rials with the configured active bank accounts 
   assert.deepEqual(options.financialAccounts.map(row => row.id), ['bank', 'historical-bank']);
   assert.deepEqual(bankReceiptOptions(context, '2026-01-16', 'rule').financialAccounts.map(row => row.id), ['bank']);
   assert.deepEqual(options.ledgerAccounts.map(row => row.id), ['bank-ledger']);
-  assert.deepEqual(bankReceiptPayload(options, '۹۰۰٬۷۱۹٬۹۲۵٬۴۷۴٬۰۹۹٫۳', 'bank', 'bank-ledger'),
+  assert.deepEqual(bankReceiptPayload(options, '۹٬۰۰۷٬۱۹۹٬۲۵۴٬۷۴۰٬۹۹۳', 'bank', 'bank-ledger'),
     { amountRials: '9007199254740993', financialAccountId: 'bank', bankLedgerId: 'bank-ledger' });
-  assert.deepEqual(bankReceiptPayload(options, '۱۲۳٫۴', historicalBank.id, 'bank-ledger'),
+  assert.deepEqual(bankReceiptPayload(options, '۱٬۲۳۴', historicalBank.id, 'bank-ledger'),
     { amountRials: '1234', financialAccountId: historicalBank.id, bankLedgerId: 'bank-ledger' });
   assert.throws(() => bankReceiptPayload(options, '۱۰۰', 'cashbox', 'bank-ledger'), /حساب بانکی/);
   assert.throws(() => bankReceiptPayload(options, '۰', 'bank', 'bank-ledger'), /بیشتر از صفر/);
@@ -49,14 +49,14 @@ test('bank receipt records exact rials with the configured active bank accounts 
   assert.deepEqual(bankReceiptOptions(staleContext, '2026-01-15', 'rule').ledgerAccounts, []);
 });
 
-test('ثبت ترکیبی، نام پرداخت‌کننده و کسر تومان هر جزء را مستقل نگه می‌دارد', () => {
-  const part = { ...newReceiptPart('a'), payerName: '  علی  ', amount: '۹۰۰٬۷۱۹٬۹۲۵٬۴۷۴٬۰۹۹٫۳', fee: '۰٫۱' };
-  const draft = [part, { ...part, key: 'b', payerName: 'مریم', amount: '۱' }];
+test('ثبت ترکیبی، نام پرداخت‌کننده و مبلغ ریالی هر جزء را مستقل نگه می‌دارد', () => {
+  const part = { ...newReceiptPart('a'), payerName: '  علی  ', amount: '۹٬۰۰۷٬۱۹۹٬۲۵۴٬۷۴۰٬۹۹۳', fee: '۱' };
+  const draft = [part, { ...part, key: 'b', payerName: 'مریم', amount: '۱۰' }];
   const payload = receiptPartsPayload(draft);
   assert.deepEqual(payload.map(row => [row.payerName, row.amountRials, row.feeRials]),
     [['علی', '9007199254740993', '1'], ['مریم', '10', '1']]);
-  assert.throws(() => receiptPartsPayload([{ ...part, amount: '۱٫۲۵' }]), /تومان/);
-  assert.equal(receiptPartsPayload([{ ...part, amount: '۱', fee: '' }], true)[0].amountRials, '10');
+  assert.throws(() => receiptPartsPayload([{ ...part, amount: '۱٫۲۵' }]), /ریال/);
+  assert.equal(receiptPartsPayload([{ ...part, amount: '۱۰', fee: '' }], true)[0].amountRials, '10');
 });
 
 test('ثبت مستقیم خزانه مبلغ تومانی را فقط در مرز ثبت به ریال تبدیل می‌کند', () => {
@@ -69,18 +69,18 @@ test('ثبت مستقیم خزانه مبلغ تومانی را فقط در مر
 
 test('افتتاحیهٔ بستانکار از مدرک ریالی بازیابی می‌شود و خالص امضادار همان مبلغ است', () => {
   const account = { openingSources: [{ id: 'existing', kind: 'CREDIT', amountRials: '1234' }] } as unknown as CustomerAccount;
-  const line = { ...newOpeningLine('part'), kind: 'CREDIT' as const, amount: editableTomans('1234'),
+  const line = { ...newOpeningLine('part'), kind: 'CREDIT' as const, amount: editableRials('1234'),
     existingSourceIds: ['existing'], reference: 'صورت‌حساب' };
-  assert.equal(openingLinesPayload([line], account, '-۱۲۳٫۴')[0].amountRials, '1234');
-  assert.throws(() => openingLinesPayload([line], account, '-۱۲۳٫۳'), /جمع ریز/);
+  assert.equal(openingLinesPayload([line], account, '-۱٬۲۳۴')[0].amountRials, '1234');
+  assert.throws(() => openingLinesPayload([line], account, '-۱٬۲۳۳'), /جمع ریز/);
 });
 
 test('opening uses the verified residue only and preserves an unknown source for review', () => {
   const account = { openingSources: [{ id: 'receipt:r', kind: 'CREDIT', amountRials: '1234' }] } as unknown as CustomerAccount;
-  const line = { ...newOpeningLine('part'), kind: 'CREDIT' as const, amount: '۱۲۳٫۴', reference: 'صورت حساب',
+  const line = { ...newOpeningLine('part'), kind: 'CREDIT' as const, amount: '۱٬۲۳۴', reference: 'صورت حساب',
     contractId: 'c', existingSourceIds: ['receipt:r'], designate: true };
-  assert.throws(() => openingLinesPayload([line], account, '-۱۲۳٫۴'), /مصرف/);
-  const [verified] = openingLinesPayload([{ ...line, usageConfirmed: true }], account, '-۱۲۳٫۴');
+  assert.throws(() => openingLinesPayload([line], account, '-۱٬۲۳۴'), /مصرف/);
+  const [verified] = openingLinesPayload([{ ...line, usageConfirmed: true }], account, '-۱٬۲۳۴');
   assert.equal(verified.amountRials, '1234');
   assert.equal(verified.designate, true);
   assert.equal(verified.usageConfirmed, true);

@@ -1788,7 +1788,7 @@ export const readTaxInvoiceAttemptsPrisma = async (database: PrismaClient, id: s
   return invoice;
 };
 
-type StatementQuery = { kind?: string; search?: string; actorId?:string; profileId: string; asOf: Date; from?: Date; through?: Date };
+type StatementQuery = import('./customerStatement').StatementFilters & { kind?: string; search?: string; actorId?:string; profileId: string; asOf: Date; from?: Date; through?: Date };
 
 export async function readCustomerStatement(database: Database, input: StatementQuery) {
   const resolved = await resolveCustomerWorkspace(database, input.profileId,input.actorId ? {actorId:input.actorId} : undefined);
@@ -1805,7 +1805,7 @@ export async function readCustomerStatement(database: Database, input: Statement
       id: { in: movements.flatMap(row => row.contractId ? [row.contractId] : []) } },
       select: { id: true, contractNumber: true, contractData: true } }),
     database.accountingLedgerVoucher.findMany({ where: { id: { in: movements.flatMap(row => row.voucherId ? [row.voucherId] : []) } },
-      select: { id: true, referenceNumber: true } }),
+      select: { id: true, referenceNumber: true, statutoryNumber:true } }),
     database.accountingCheckInstrument.findMany({ where: { profileId: input.profileId },
       select: { id: true, serialNumber: true, bankName: true, amountRials: true, dueAt: true,
         events: { where: { occurredAt: { lte: end } }, select: { sequence: true, eventType: true, occurredAt: true, evidence: true } } } }),
@@ -1815,7 +1815,7 @@ export async function readCustomerStatement(database: Database, input: Statement
     }),
   ]);
   const contractById = new Map(contracts.map(row => [row.id, row]));
-  const voucherById = new Map(vouchers.map(row => [row.id, row.referenceNumber]));
+  const voucherById = new Map(vouchers.map(row => [row.id, row.statutoryNumber == null ? (/^ACC-/i.test(row.referenceNumber) ? '' : row.referenceNumber) : String(row.statutoryNumber)]));
   const checkById = new Map(checks.map(row => [row.id, row]));
   const status: Record<string, string> = { RECEIVED: 'دریافت‌شده', DEPOSITED: 'واگذار به بانک', BOUNCED: 'برگشتی',
     CLEARED: 'وصول‌شده', PARTIAL_SETTLED: 'بخشی وصول، بخشی پرداخت‌نشده', CANCELLED: 'باطل', REPLACED: 'جایگزین', RETURNED: 'عودت', ENDORSED: 'پشت‌نویسی', ASSIGNED: 'واگذار شده' };
@@ -1879,8 +1879,13 @@ export async function readCustomerStatement(database: Database, input: Statement
     position.checkBalances, resolved.customerId, resolved.book?.id, input.asOf, [], []);
   const measures = customerMeasures(projection,position.contracts,position.checkBalances,audit?.ledgerRows ?? null,input.asOf);
   const periodNet = periodAudit?.ledgerRials;
-  return customerStatement(projection.profile.displayName, details, { from: input.from, asOf: end, kind:input.kind, search:input.search },
-    { at:input.asOf.toISOString(), measures, commercial: periodAudit?.commercial, ledgerClosing:periodNet?.toString() ?? null });
+  const codes = resolved.book ? await database.accountingDimensionMember.findMany({
+    where:{ dimensionType:{bookId:resolved.book.id, sourceKind:profile.partySourceKind},
+      sourceId:profile.partySourceId,code:{not:null}, effectiveFrom:{lte:end},
+      OR:[{effectiveTo:null},{effectiveTo:{gt:end}}] },select:{code:true},take:2
+  }) : [];
+  return customerStatement(projection.profile.displayName, details, { ...input, asOf: end },
+    { accountCode:codes.length===1 ? codes[0].code ?? '' : '', at:input.asOf.toISOString(), measures, commercial: periodAudit?.commercial, ledgerClosing:periodNet?.toString() ?? null });
 }
 
 export const exportCustomerStatementPrisma = async (database: PrismaClient, input: StatementQuery & {
@@ -1893,7 +1898,7 @@ export const exportCustomerStatementPrisma = async (database: PrismaClient, inpu
   if (prior) return { bytes: Buffer.from(prior.content),
     mimeType: input.format === 'xlsx' ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' : 'application/pdf', extension: input.format };
   const bytes = input.format === 'xlsx' ? statementWorkbook(report)
-    : await generatePdfBufferFromHtml({ htmlContent: statementHtml(report) });
+    : await generatePdfBufferFromHtml({ htmlContent: statementHtml(report), landscape:report.detailed, margin:{top:"10mm",bottom:"15mm",left:"8mm",right:"8mm"}, displayHeaderFooter:true, headerTemplate:"<span></span>",footerTemplate:'<div style="width:100%;text-align:center;font-size:10px;font-family:Tahoma" dir="rtl">صفحه <span class="pageNumber"></span> از <span class="totalPages"></span></div>' });
   await database.accountingCustomerStatementExport.create({ data: { requestIdentity, profileId: input.profileId,
     asOf: input.asOf, format: input.format, dataset: json(report), sourceHash,
     contentHash: createHash('sha256').update(bytes).digest('hex'), content: bytes, createdBy: input.actorId } });

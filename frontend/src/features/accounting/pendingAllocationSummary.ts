@@ -1,4 +1,4 @@
-import { tomanMoney, ZERO } from './customerAllocationPlan';
+import { rialMoney, ZERO } from './customerAllocationPlan';
 
 type AllocationAmounts = {
   sourceAllocations: Array<{ allocations: Array<{ amountRials: string }> }>;
@@ -23,7 +23,7 @@ export function pendingAllocationSummary(
   const created = createdAt && new Date(createdAt);
   const dateFields = { timeZone: 'Asia/Tehran', year: 'numeric', month: '2-digit', day: '2-digit' } as const;
   return {
-    amount: tomanMoney(allocationCommandTotal(command)),
+    amount: rialMoney(allocationCommandTotal(command)),
     owner: [user?.firstName, user?.lastName].filter(Boolean).join(' ') || 'شما',
     operationDate: Number.isFinite(operation.getTime()) ? operation.toLocaleDateString('fa-IR', dateFields) : 'تاریخ نامشخص',
     requestTime: created && Number.isFinite(created.getTime()) ? created.toLocaleString('fa-IR', {

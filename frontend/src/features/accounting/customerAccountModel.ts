@@ -146,14 +146,32 @@ function moneyText(value: string, rials: boolean) {
   return sign + integer + (fraction ? '٫' + fraction.replace(/\d/g, digit => '۰۱۲۳۴۵۶۷۸۹'[Number(digit)]) : '');
 }
 
+export function editableRials(rials: string) {
+  return moneyText(rials, false) ?? '';
+}
+
 export function editableTomans(rials: string) {
   return moneyText(rials, true) ?? '';
 }
 
-export function accountMoney(value: string | null | undefined, currency = 'IRR') {
+export function tomanDisplay(value: string | null | undefined, currency = 'IRR') {
   if (value == null) return 'تعیین نشده';
   const rials = currency === 'IRR' || currency === 'ریال';
   const amount = moneyText(value, rials);
   if (amount === null) return 'مبلغ نامعتبر';
   return amount.replace('-', '−') + ' ' + (rials || currency === 'IRT' ? 'تومان' : currency);
+}
+
+export function accountMoney(value: string | null | undefined, ...sourceUnit: [] | [string | undefined]) {
+  if (value == null) return 'تعیین نشده';
+  // A ledger field is already in rials. A commercial amount needs a declared unit.
+  const unit = sourceUnit.length ? sourceUnit[0]?.trim().toUpperCase() : 'IRR';
+  if (!unit) return 'نیازمند بررسی';
+  const toman = ['IRT', 'TOMAN', 'تومان'].includes(unit);
+  if (!toman && !['IRR', 'RIAL', 'ریال'].includes(unit)) return 'نیازمند بررسی';
+  // Shift one decimal place in the source string, preserving sub-rial precision.
+  const source = toman ? value.replace(/^(-?\d+)(?:\.(\d+))?$/, (_, whole, fraction = '') =>
+    whole + (fraction[0] ?? '0') + (fraction.length > 1 ? '.' + fraction.slice(1) : '')) : value;
+  const amount = moneyText(source, false);
+  return amount === null ? 'مبلغ نامعتبر' : amount.replace('-', '−') + ' ریال';
 }

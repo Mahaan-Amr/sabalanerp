@@ -96,7 +96,7 @@ function CollectionEditor({ account, today, save }: Props) {
       <ErpCheckbox label="وعده پرداخت" checked={promise} disabled={pending} onChange={event => setPromise(event.target.checked)} />
       {promise && <div className="grid gap-3 md:grid-cols-2">
         <ErpPersianDateField persianDigits label="تاریخ وعده" valueFormat="iso-date" value={promiseDate} onChange={setPromiseDate} disabled={pending} required />
-        <ErpField label="مبلغ وعده (تومان)" required>
+        <ErpField label="مبلغ وعده (ریال)" required>
           <ErpInput numberFormat="persian-money" value={amount} onChange={event => setAmount(event.target.value)} disabled={pending} required />
         </ErpField>
       </div>}

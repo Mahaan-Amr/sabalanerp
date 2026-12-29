@@ -10,7 +10,7 @@ const command = {
 
 test('a recovered contract-only request shows its exact amount and operation date to its owner', () => {
   const summary = pendingAllocationSummary(command, 'owner', owner, true);
-  assert.equal(summary?.amount,'۹۰۰٬۷۱۹٬۹۲۵٬۴۷۴٬۰۹۹٫۳ تومان');
+  assert.equal(summary?.amount,'۹٬۰۰۷٬۱۹۹٬۲۵۴٬۷۴۰٬۹۹۳ ریال');
   assert.equal(summary?.owner,'مینا محمدی');
   assert.equal(summary!.operationDate, '۱۴۰۵/۰۱/۰۱');
 });
@@ -18,7 +18,7 @@ test('a recovered contract-only request shows its exact amount and operation dat
 test('mixed debt and advance requests count each source line and designation once', () => {
   const mixed = { ...command, sourceAllocations:[{ allocations:[{amountRials:'51'}, {amountRials:'10'}] }, {allocations:[{amountRials:'20'}]}],
     designations:[{amountRials:'19'}, {amountRials:'200'}] };
-  assert.equal(pendingAllocationSummary(mixed, 'owner', owner, true)?.amount,'۳۰ تومان');
+  assert.equal(pendingAllocationSummary(mixed, 'owner', owner, true)?.amount,'۳۰۰ ریال');
 });
 
 test('pending details are private after logout, account owner change or treasury permission loss', () => {

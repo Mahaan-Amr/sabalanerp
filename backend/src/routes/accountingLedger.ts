@@ -365,6 +365,9 @@ router.get('/customer-profiles/:id/projection', ...viewAccess, run(async (req) =
   };
 }));
 const statementDates = (req: WorkspaceRequest) => ({
+  detailed:req.query.detailed==='true',
+  ...Object.fromEntries(['direction','contracts','project','dispatch','document'].flatMap(key=>
+    typeof req.query[key]==='string'?[[key,req.query[key]]]:[])),
   kind: typeof req.query.kind === 'string' ? req.query.kind : undefined,
   search: typeof req.query.search === 'string' ? req.query.search : undefined,
   asOf: validDate(req.query.asOf || new Date().toISOString(), 'زمان گزارش'),

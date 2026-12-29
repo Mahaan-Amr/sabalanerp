@@ -9,7 +9,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { readPinnedContent } from './prebuilt-release-plan.mjs';
 import { assertProtectedErpRemoteMount, verifyProtectedErpTarget } from './protected-erp-target.mjs';
 import { configurationState, digest, privateDocument, required } from './biometric-registry-state.mjs';
-import { admissionTrust, independentRegistryReview, installationHistory } from './biometric-registry-review.mjs';
+import { admissionTrust, independentRegistryReview, installationHistory, installationStartHistory } from './biometric-registry-review.mjs';
 import { registrySource, registryTarget, verifyBiometricFleet } from './biometric-registry-binding.mjs';
 import { readBack, snapshot } from './biometric-registry-checkpoint.mjs';
 import { runProtectedBiometricOperation } from './biometric-registry-operations.mjs';
@@ -152,6 +152,7 @@ export function withComposeOwner(request, work) {
 
 const firstInstall = Symbol();
 const inspectInstall = Symbol();
+const inspectEarly = Symbol();
 const installationGate = new AsyncLocalStorage();
 const installers = new WeakSet();
 
@@ -420,6 +421,9 @@ export async function initializeBiometricMaintenance(request) {
 export function inspectBiometricInstallation(request) {
   return withHost(installationRequest(request), undefined, inspectInstall);
 }
+export function inspectEarlyBiometricInstallation(request) {
+  return withHost(installationRequest(request), undefined, inspectEarly);
+}
 async function firstInstallWork(owner, registry, recovery) {
   const controller = {withProtectedLease(operation, id, work) {
     required(operation === 'initialize' && id === undefined && installers.has(owner));
@@ -430,7 +434,8 @@ async function firstInstallWork(owner, registry, recovery) {
 
 async function withHost(request, work, mode) {
   const inspecting = mode === inspectInstall;
-  const installing = mode === firstInstall || inspecting;
+  const early = mode === inspectEarly;
+  const installing = mode === firstInstall || inspecting || early;
   const compose = mode === true;
   let live = true;
   let runtime;
@@ -446,7 +451,9 @@ async function withHost(request, work, mode) {
     const { reports, remote, backupHost, checkpointStorage } = settings;
     const {command, phase, deploymentId, releaseId, targetCommit, action, sessionPath} = request;
     required(sessionPath === path.join(reports, 'active-deployment-session.json') &&
-      (inspecting ? command === 'inspect-installation' && action === 'verify' && phase === 'MUTATION_STARTED' :
+      (early ? command === 'inspect-early-installation' && action === 'verify' &&
+          ['REMOTE_CHECKPOINT_VERIFIED','MUTATION_STARTED'].includes(phase) :
+        inspecting ? command === 'inspect-installation' && action === 'verify' && phase === 'MUTATION_STARTED' :
         installing ? command === 'initialize' && action === 'initialize' && phase === 'MUTATION_STARTED' :
         compose ? ['config','hash','create','rollback'].includes(request.composeAction) && action === 'verify' &&
         ['verify','unchanged'].includes(command) :
@@ -483,27 +490,29 @@ async function withHost(request, work, mode) {
     const mountDev = mount.dev;
     required((mount.mode & 0o7777) === 0o700);
     for (const dir of [journalRoot, localRoot, memoryRoot, remoteRoot]) {
-      const st = fs.lstatSync(dir);
+      const st = fs.lstatSync(dir, {throwIfNoEntry: false});
+      if (early && !st && dir !== memoryRoot) continue;
       required(st.uid === (dir === remoteRoot ? mount.uid : 0) && st.isDirectory() && (st.mode & 0o7777) === 0o700 && fs.realpathSync(dir) === dir);
     }
-    required(fs.statSync(remoteRoot).dev === mountDev && fs.statSync(localRoot).dev !== mountDev &&
+    required((early || (fs.statSync(remoteRoot).dev === mountDev && fs.statSync(localRoot).dev !== mountDev)) &&
       fs.statfsSync(memoryRoot).type === 0x01021994);
     const journalStat = fs.lstatSync(journalFile, {throwIfNoEntry: false});
-    required(mode === firstInstall ? !journalStat : journalStat.isFile() && journalStat.nlink === 1 && journalStat.uid === 0 &&
-      (journalStat.mode & 0o7777) === 0o600 && fs.realpathSync(journalFile) === journalFile);
-    const journalAnchor = mode === firstInstall ? null : (await validateDeploymentHostJournal(journalFile)).at(-1)?.hash;
-    required(mode === firstInstall || digest(journalAnchor));
+    if (journalStat) required(mode !== firstInstall && journalStat.isFile() && journalStat.nlink === 1 &&
+      journalStat.uid === 0 && (journalStat.mode & 0o7777) === 0o600 && fs.realpathSync(journalFile) === journalFile);
+    else required(mode === firstInstall || early);
+    const journalAnchor = !journalStat ? null : (await validateDeploymentHostJournal(journalFile)).at(-1)?.hash;
+    required(!journalStat || digest(journalAnchor));
     const initial = inventory();
     const base = registry.parseRegistryBase(initial.baseJson);
     required(initial.rows.every(row => /^sha256:[a-f0-9]{64}$/.test(row.Image)));
-    verifyBiometricFleet(registry, base, initial.expectedIds, initial.rows);
+    if (!early) verifyBiometricFleet(registry, base, initial.expectedIds, initial.rows);
     const images = [...new Set(initial.rows.map(row => row.Image))].sort();
     const actor = session.owner;
     required(typeof actor === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(actor));
     const guard = async () => {
       if (mode === firstInstall) await installationGate.getStore().assertOwnership();
       required(live && recovery.biometricHostIdentity() === lock && leaseExpiresAt > Date.now() + 30000 &&
-        fs.statSync(remoteRoot).dev === mountDev && (isDeepStrictEqual(state.current(), current) ||
+        fs.statSync(early ? remote : remoteRoot).dev === mountDev && (isDeepStrictEqual(state.current(), current) ||
           (installing && committed && isDeepStrictEqual(state.current(), committed))) &&
         isDeepStrictEqual(privateDocument(sessionPath, 0o600, 1024 ** 2), session));
       settings.check();
@@ -515,6 +524,10 @@ async function withHost(request, work, mode) {
     await guard();
     if (installing) {
       required(isDeepStrictEqual(registry.parseRegistryBase(settings.composeBase()), base));
+      if (early) return await earlyInterruption({session, rows, reports, active, validateDeploymentHostJournal,
+        journalRoot, journalFile, journalAnchor, localRoot, remoteRoot, memoryRoot, remote, mount, trust,
+        guard, mounted, registry, initial, base, images, pin, leaseExpiresAt,
+        reviewStore: new FilesystemRemoteCheckpointStore(remote, {maxTransientUploadRetries: 0})});
       return await installationScope({inspecting, journalAnchor, session, rows, reports, active, validateDeploymentHostJournal, state, journalFile,
         journalRoot, localRoot, remoteRoot, memoryRoot, checkpointStorage, trust, guard, mounted, registry, recovery,
         store, initial, base, images, pin, leaseExpiresAt, work, allowCommit: next => { committed = next; },
@@ -890,6 +903,156 @@ async function installationScope({inspecting, journalAnchor, session, rows, repo
       isDeepStrictEqual(registry.readRegistry(registrySource, base, true), {}));
     return result;
   } finally { installers.delete(owner); }
+}
+
+// Inventory only the dedicated roots. A changed inode, hard-linked pending
+// publication, unexpected file or incomplete journal stays on hold.
+function earlyFiles(root, uid, device, independent) {
+  const dir = fs.lstatSync(root, {throwIfNoEntry: false});
+  if (!dir) return null;
+  required(dir.isDirectory() && dir.uid === uid && (dir.mode & 0o7777) === 0o700 &&
+    fs.realpathSync(root) === root && (dir.dev === device) === independent);
+  const names = fs.readdirSync(root).sort();
+  required(names.length <= 8);
+  return names.map(name => {
+    const archive = /^[a-f0-9]{64}\.sabrec(?:\.uploading)?$/.test(name);
+    const pending = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\.pending$/.test(name);
+    required(archive || pending || /^[a-f0-9]{64}-(installation|initial)\.(json|signed)$/.test(name));
+    const file = path.join(root, name);
+    const fd = fs.openSync(file, fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK | fs.constants.O_RDONLY);
+    try {
+      const st = fs.fstatSync(fd, {bigint: true});
+      const limit = archive || pending ? 600000 : 65536;
+      required(st.isFile() && st.uid === BigInt(uid) && st.nlink === 1n && (st.mode & 0o7777n) === 0o600n &&
+        st.size <= BigInt(limit) && fs.realpathSync(file) === file);
+      const bytes = Buffer.alloc(limit + 1);
+      const size = fs.readSync(fd, bytes);
+      const after = fs.lstatSync(file, {bigint: true});
+      required(BigInt(size) === st.size && after.dev === st.dev && after.ino === st.ino && after.ctimeNs === st.ctimeNs);
+      const checksum = sha(bytes.subarray(0, size));
+      if (name.endsWith('.sabrec')) required(size > 0 && name === checksum + '.sabrec');
+      return {name, size, checksum};
+    } finally { fs.closeSync(fd); }
+  });
+}
+
+async function earlyInterruption({session, rows, reports, active, validateDeploymentHostJournal,
+  journalRoot, journalFile, journalAnchor, localRoot, remoteRoot, memoryRoot, remote, mount, trust,
+  guard, mounted, registry, initial, base, images, pin, leaseExpiresAt, reviewStore}) {
+  const {deploymentId, releaseId, targetCommit, phase} = session;
+  const beforeMutation = phase === 'REMOTE_CHECKPOINT_VERIFIED';
+  const phases = ['TRAFFIC_BLOCKED','SERVICES_DRAINED','LOCAL_CHECKPOINT_VERIFIED','REMOTE_CHECKPOINT_VERIFIED'];
+  if (!beforeMutation) phases.push('MUTATION_STARTED');
+  const transitions = rows.filter(row => row.event === 'phase-transition');
+  const cuts = rows.filter(row => row.event.startsWith('biometric-installation-'));
+  const cut = cuts[0], prior = rows[cut?.sequence - 2];
+  required(cuts.length === 1 && cut.event === 'biometric-installation-prepared' &&
+    cut.phase === 'REMOTE_CHECKPOINT_VERIFIED' && prior.event === 'lease-heartbeat' && prior.phase === cut.phase &&
+    prior.sequence > transitions.at(beforeMutation ? -1 : -2).sequence &&
+    (beforeMutation || cut.sequence < transitions.at(-1).sequence) &&
+    Date.parse(cut.at) >= Date.parse(prior.at) && Date.parse(cut.at) < Date.parse(prior.details.leaseExpiresAt) &&
+    cut.details.format === 'sabalan-biometric-installation/v1' && cut.details.releaseId === releaseId &&
+    cut.details.targetCommit === targetCommit && digest(cut.details.legacyCheckpoint) &&
+    digest(cut.details.independentReadback) && digest(cut.details.rollbackInventory) &&
+    isDeepStrictEqual(transitions.slice(-phases.length).map(row => row.phase), phases) &&
+    !rows.some(row => ['ROLLBACK_STARTED','RELEASE_STARTED','TRAFFIC_OPENED'].includes(row.phase) ||
+      row.event === 'protected-configuration-verified' || (beforeMutation && row.phase === 'MUTATION_STARTED')));
+  const maintenanceSha256 = session.maintenanceImages.planSha256;
+  required(digest(maintenanceSha256));
+  const rollbackReleaseSetSha256 = installationRollbackPin({targetCommit, maintenanceSha256}, session, rows[0].details);
+  const challenge = {command: 'initialize', action: 'initialize', deploymentId, releaseId, targetCommit, phase,
+    generation: 0, recoveryReference: null, leaseExpiresAt, heartbeat: rows.at(-1).hash, journalAnchor: null,
+    images, containers: initial.expectedIds, databaseOid: pin.databaseOid, systemIdentifier: pin.systemIdentifier,
+    installation: cut.hash};
+  const member = sha(snapshot(base, {}));
+  const observe = async () => {
+    await guard();
+    required(isDeepStrictEqual(await validateDeploymentHostJournal(active), rows) &&
+      !fs.readdirSync(reports).some(name => /^(protected-configuration\.current|biometric-registry\.prepared)\.json($|\.)/.test(name)));
+    const staged = Boolean(fs.lstatSync(registrySource, {throwIfNoEntry: false}));
+    const fleet = inventory();
+    required(isDeepStrictEqual(fleet.expectedIds, initial.expectedIds) &&
+      fleet.rows.every((row, i) => row.Image === initial.rows[i].Image));
+    if (staged) {
+      required(!beforeMutation && fs.readdirSync(registrySource).length === 0);
+      registry.readRegistry(registrySource, base);
+      verifyBiometricFleet(registry, base, initial.expectedIds, fleet.rows);
+      for (const row of fleet.rows) verifyRunningBind(row, true);
+    } else for (const row of fleet.rows) {
+      const values = row.Config.Env.filter(line => line.startsWith('BIOMETRIC_WORKSTATIONS_JSON='));
+      required(values.length === 1 && isDeepStrictEqual(registry.parseRegistryBase(values[0].slice(values[0].indexOf('=') + 1)), base) &&
+        !row.Config.Env.some(line => /^(BIOMETRIC_WORKSTATION_REGISTRY_DIR|ERP_API_QA_SHA256)=/.test(line)) &&
+        !row.Mounts.some(m => m.Source === registrySource || m.Destination === registryTarget));
+    }
+    const dir = fs.lstatSync(journalRoot, {throwIfNoEntry: false});
+    if (dir) required(dir.isDirectory() && dir.uid === 0 && (dir.mode & 0o7777) === 0o700 &&
+      fs.realpathSync(journalRoot) === journalRoot && isDeepStrictEqual(fs.readdirSync(journalRoot),
+        journalAnchor ? ['biometric-registry.jsonl'] : []));
+    const journal = await validateDeploymentHostJournal(journalFile);
+    required((journal.at(-1)?.hash ?? null) === journalAnchor);
+    if (journalAnchor) required(readPinnedContent(journalFile, undefined, {maximum: 65536})
+      .equals(Buffer.from(journal.map(row => JSON.stringify(row) + '\n').join(''))));
+    const local = earlyFiles(localRoot, 0, mount.dev, false);
+    const independent = earlyFiles(remoteRoot, mount.uid, mount.dev, true);
+    const events = journal.map(row => row.event);
+    if (events.at(-1) === 'blocked') events.pop();
+    required(isDeepStrictEqual(events, ['started','stored','prepared'].slice(0, events.length)) &&
+      (!journal.length || events.length > 0));
+    const operationId = journal[0]?.details.operationId ?? null;
+    const reference = events.length >= 2 ? journal[1].details.reference : null;
+    let history = null, status = 'no-registration';
+    if (staged) required(dir && local && independent);
+    if (!journal.length) {
+      required(!local?.length && !independent?.length);
+    } else {
+      required(staged && digest(operationId) && local && independent &&
+        journal.every(row => row.deploymentId === deploymentId && row.phase === 'BIOMETRIC_REGISTRY' &&
+          row.details.action === 'initialize' && row.details.actor === session.owner && row.details.previous === null &&
+          row.details.releaseId === releaseId && row.details.operationId === operationId &&
+          (row.details.reference === undefined || row.details.reference === reference)));
+      const start = operationId + '-installation.json';
+      const request = local.find(file => file.name === start);
+      required(request && isDeepStrictEqual(request, independent.find(file => file.name === start)));
+      history = installationStartHistory(remoteRoot, trust, challenge, rows, operationId, cut, member);
+      const archives = local.filter(file => file.name !== start);
+      const copies = independent.filter(file => ![start, operationId + '-installation.signed'].includes(file.name));
+      if (events.length === 1) {
+        required(archives.length <= 1 && copies.length <= 1);
+        const file = archives[0], copy = copies[0];
+        if (file) required(file.name.endsWith('.pending') || file.name.endsWith('.sabrec'));
+        if (copy) required(file?.name.endsWith('.sabrec') && (isDeepStrictEqual(copy, file) ||
+          (copy.name === file.name + '.uploading' && (copy.size < file.size ||
+            (copy.size === file.size && copy.checksum === file.checksum)))));
+        status = file ? 'storage-incomplete' : 'started-incomplete';
+      } else {
+        required(digest(reference) && reference !== cut.details.legacyCheckpoint && journal[1].details.phase === 'initial' &&
+          archives.length === 1 && archives[0].name === reference + '.sabrec' && isDeepStrictEqual(archives, copies) &&
+          (events.length !== 3 || journal[2].details.reference === reference));
+        status = 'stored-unsealed';
+      }
+    }
+    return {status, staged, operationId, reference, history, local, independent};
+  };
+  const early = await observe();
+  const guardCut = async () => {
+    required(isDeepStrictEqual(await observe(), early));
+    return true;
+  };
+  const review = independentRegistryReview({trust, store: reviewStore, local: memoryRoot, remote, guard: guardCut,
+    challenge: {...challenge, command: 'inspect-early-installation', action: 'verify', journalAnchor,
+      maintenanceSha256, rollbackReleaseSetSha256, early}});
+  await review.request('early-interruption', {});
+  const proof = await review.read('early-interruption');
+  required(proof.operationId !== early.operationId && proof.installation === cut.hash && proof.initialMemberSha256 === member &&
+    proof.encryptedBackup === (early.reference ?? cut.details.legacyCheckpoint) &&
+    (early.reference || proof.independentReadback === cut.details.independentReadback) &&
+    proof.rollbackReleaseSetSha256 === rollbackReleaseSetSha256 && isDeepStrictEqual(proof.early, early));
+  await mounted();
+  await review.read('early-interruption');
+  required(proof.expiresAt > Date.now() + 30000);
+  return Object.freeze({status: early.status, staged: early.staged, installation: cut.hash, heartbeat: challenge.heartbeat,
+    operationId: early.operationId, reviewOperationId: review.operationId, journalAnchor, generation: 0,
+    recoveryReference: null, storedReference: early.reference, expiresAt: proof.expiresAt});
 }
 
 // Inspect only. No journal append, reconciliation, registry publish or pointer write.

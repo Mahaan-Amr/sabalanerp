@@ -19,14 +19,86 @@ async function measureTree(file) {
   return size;
 }
 
+// Match deployment-capacity.mjs: charge at least 4 KiB per object and
+// preserve the filesystem's 1 GiB margin. This is only the on-volume copy;
+// the encrypted package and rollback allocations remain in storage preflight.
+export function edgeCheckpointCapacity(directory) {
+  const {bsize}=fsSync.statfsSync(directory,{bigint:true});
+  if(bsize<=0n)throw Error('STORAGE_CAPACITY_INVALID');
+  const reserveBytes=1024n**3n;
+  const round=(bytes,unit=bsize)=>((bytes+unit-1n)/unit)*unit;
+  // Exclusive operation directory and its temporary staging directory.
+  // Allow another destination block for the existing volume root's new entry.
+  let snapshotBytes=2n*round(4096n)+bsize, snapshotInodes=2n;
+  // Uncompressed GNU tar of both journal and publication roots. The closed inventory
+  // fits short names. Reserve an extra header and both end-of-archive blocks.
+  const record=512n;
+  let archiveSize=3n*record;
+  return {
+    count(stat) {
+      const allocated=stat.blocks*512n;
+      const bytes=stat.size>allocated?stat.size:allocated;
+      snapshotBytes+=round(bytes>4096n?bytes:4096n);
+      snapshotInodes++;
+      archiveSize+=record+(stat.isFile()?round(stat.size,record):0n);
+    },
+    estimate() {
+      const archive = round(round(archiveSize, 20n * record));
+      return {
+        root: directory,
+        retained: checkedBytes(Number(archive + round(4096n) + bsize)),
+        staging: checkedBytes(Number(archive + snapshotBytes)),
+      };
+    },
+    check(beforeCopy) {
+      const disk=fsSync.statfsSync(directory,{bigint:true});
+      // Default blocking factor is 20 records. Retain tar space even after
+      // state has been copied; packaging is owned by the checkpoint caller.
+      const tarBytes=round(round(archiveSize,20n*record));
+      const requiredBytes=reserveBytes+tarBytes+(beforeCopy?snapshotBytes:0n);
+      const requiredInodes=1n+(beforeCopy?snapshotInodes:0n);
+      if(disk.bsize!==bsize || disk.bavail<0n || disk.bavail>disk.blocks ||
+        disk.files<=0n || disk.ffree>disk.files || disk.ffree<=requiredInodes ||
+        disk.bavail*bsize<requiredBytes)throw Error('ERP_EDGE_CHECKPOINT_CAPACITY_UNPROVEN');
+    }
+  };
+}
+
+
+// Before drain only count objects. The protected capture revalidates the
+// closed inventory and free inodes immediately before making its copy.
+export function measureEdgeCheckpoint(repository, directory) {
+  const root = path.join(repository, '.deploy-state/erp-blue-green');
+  const marker = fsSync.lstatSync(path.join(root, 'adopted.json'), { throwIfNoEntry: false });
+  if (!marker) return undefined;
+  if (!directory || !marker.isFile() || marker.uid !== 0 || fsSync.realpathSync(root) !== root
+    || fsSync.realpathSync(directory) !== directory) throw Error('STORAGE_EDGE_ROOT_INVALID');
+  const capacity = edgeCheckpointCapacity(directory);
+  const visit = file => {
+    const stat = fsSync.lstatSync(file, { bigint: true });
+    if (stat.isSocket() && file === path.join(root, 'journals/retirement.sock')) return;
+    if (stat.isSymbolicLink() || !(stat.isFile() || stat.isDirectory())) throw Error('STORAGE_EDGE_SOURCE_INVALID');
+    capacity.count(stat);
+    if (stat.isDirectory()) {
+      for (const name of fsSync.readdirSync(file)) visit(path.join(file, name));
+    }
+  };
+  visit(path.join(root, 'publications'));
+  visit(path.join(root, 'journals'));
+  return capacity.estimate();
+}
+
 export function deploymentCapacityRequirements({
   sourceBytes, postgresBytes, retiringInquiryBytes = 0, recoveryRoot, postgresRoot, dockerRoot, imageRoot = dockerRoot,
   contentRoot = imageRoot, dockerTempRoot = dockerRoot, workRoot = recoveryRoot, packageRoot = recoveryRoot, safetyRoot = recoveryRoot, walRoot = postgresRoot,
-  reportRoot = dockerRoot, buildBytes = 0, transfer,
+  reportRoot = dockerRoot, buildBytes = 0, transfer, edgeCheckpoint,
 }) {
   checkedBytes(sourceBytes);
   checkedBytes(postgresBytes);
   checkedBytes(retiringInquiryBytes);
+  // The new archive does not yet exist in recovery_coordination. Count it
+  // both in checkpoint inputs and on its own volume while the package exists.
+  if (edgeCheckpoint) sourceBytes = sumBytes([sourceBytes, edgeCheckpoint.retained]);
   const businessFileBytes = checkedBytes(sourceBytes - postgresBytes);
   // The protected checkpoint also generates a column map (1 MiB) and dormant
   // role snapshot (4 MiB). Neither file exists in the source trees we measure.
@@ -67,9 +139,15 @@ export function deploymentCapacityRequirements({
       sumBytes([retiringInquiryBytes, encryptedSqlite, retiringInquiryBytes]));
   }
 
+  const dataPhases = ['capture', 'validate-extract', 'validate', 'rollback', ...retirementPhases];
+  if (edgeCheckpoint) {
+    allocation('edge-stage', edgeCheckpoint.root, 'edgeStagingAndArchive', edgeCheckpoint.staging);
+    for (const phase of dataPhases) allocation(phase, edgeCheckpoint.root, 'edgeArchive', edgeCheckpoint.retained);
+    dataPhases.push('edge-stage');
+  }
   if (transfer) {
     const { directory, archiveBytes, installArchiveBytes, uncompressedBytes } = transfer;
-    for (const phase of ['install', 'capture', 'validate-extract', 'validate', 'rollback', ...retirementPhases]) {
+    for (const phase of ['install', ...dataPhases]) {
       allocation(phase, directory, 'candidateArchivesAndSidecars', archiveBytes);
       allocation(phase, contentRoot, 'candidateContent', installArchiveBytes);
       allocation(phase, imageRoot, 'candidateUnpackedLayers', uncompressedBytes);
@@ -77,7 +155,7 @@ export function deploymentCapacityRequirements({
     allocation('install', dockerTempRoot, 'dockerLoadWorkspace', Math.max(installArchiveBytes,transfer.loadWorkspaceBytes ?? 0));
   } else if (buildBytes) {
     allocation('build', dockerRoot, 'imageBuildWorkspace', buildBytes);
-    for (const phase of ['capture', 'validate-extract', 'validate', 'rollback']) {
+    for (const phase of ['capture', 'validate-extract', 'validate', 'rollback', ...(edgeCheckpoint ? ['edge-stage'] : [])]) {
       allocation(phase, dockerRoot, 'installedBuildReserve', buildBytes);
     }
   }

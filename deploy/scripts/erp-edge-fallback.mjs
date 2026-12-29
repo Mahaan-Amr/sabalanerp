@@ -1,3 +1,4 @@
+import {edgeCheckpointCapacity} from '../../scripts/deployment-capacity.mjs';
 import {createHash} from 'node:crypto';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -132,43 +133,6 @@ function checkpointOwner(repository,sessionFile,nginxId) {
 function syncEdgeDirectory(dir) {
   const fd=fs.openSync(dir,fs.constants.O_DIRECTORY|fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW);
   try{fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
-}
-
-// Match deployment-capacity.mjs: charge at least 4 KiB per object and
-// preserve the filesystem's 1 GiB margin. This is only the on-volume copy;
-// the encrypted package and rollback allocations remain in storage preflight.
-function edgeCheckpointCapacity(directory) {
-  const {bsize}=fs.statfsSync(directory,{bigint:true});
-  assert.ok(bsize>0n);
-  const reserveBytes=1024n**3n;
-  const round=(bytes,unit=bsize)=>((bytes+unit-1n)/unit)*unit;
-  // Exclusive operation directory and staging directory (renamed in place).
-  // Allow another destination block for the existing volume root's new entry.
-  let snapshotBytes=2n*round(4096n)+bsize, snapshotInodes=2n;
-  // Uncompressed GNU tar of state/ on the same volume. The closed inventory
-  // fits short names. Include the state/ header and both end-of-archive blocks.
-  const record=512n;
-  let archiveSize=3n*record;
-  return {
-    count(stat) {
-      const allocated=stat.blocks*512n;
-      const bytes=stat.size>allocated?stat.size:allocated;
-      snapshotBytes+=round(bytes>4096n?bytes:4096n);
-      snapshotInodes++;
-      archiveSize+=record+(stat.isFile()?round(stat.size,record):0n);
-    },
-    check(beforeCopy) {
-      const disk=fs.statfsSync(directory,{bigint:true});
-      // Default blocking factor is 20 records. Retain tar space even after
-      // state has been copied; packaging is owned by the checkpoint caller.
-      const tarBytes=round(round(archiveSize,20n*record));
-      const requiredBytes=reserveBytes+tarBytes+(beforeCopy?snapshotBytes:0n);
-      const requiredInodes=1n+(beforeCopy?snapshotInodes:0n);
-      if(disk.bsize!==bsize || disk.bavail<0n || disk.bavail>disk.blocks ||
-        disk.files<=0n || disk.ffree>disk.files || disk.ffree<=requiredInodes ||
-        disk.bavail*bsize<requiredBytes)throw Error('ERP_EDGE_CHECKPOINT_CAPACITY_UNPROVEN');
-    }
-  };
 }
 
 // Closed inventory. The retirement socket is process state; neither it nor

@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { deploymentCapacityRequirements, filesystemCapacities, measureDeploymentSources, readTransferCapacityPlan } from '../../scripts/deployment-capacity.mjs';
+import { deploymentCapacityRequirements, filesystemCapacities, measureDeploymentSources, measureEdgeCheckpoint, readTransferCapacityPlan } from '../../scripts/deployment-capacity.mjs';
 import { assertRetainedCheckpointPairs, dockerStorageAdapter, executeStorageCleanup, planStorageCleanup } from '../../scripts/deployment-storage.mjs';
 
 export async function readBrowserServingImages({repository, project, containers, journalRoots = []}) {
@@ -153,6 +153,7 @@ export async function storagePreflight(args) {
       workRoot: path.join(recoveryRoot, 'work'), packageRoot: path.join(recoveryRoot, 'packages'),
       safetyRoot: path.join(recoveryRoot, 'safety'), walRoot: path.join(postgresRoot, 'pg_wal'),
       buildBytes: requiredBytes, transfer,
+      edgeCheckpoint: qualifiedRepository ? measureEdgeCheckpoint(qualifiedRepository, scannerCoordination) : undefined,
     });
   }
   const estimate = await requirements();

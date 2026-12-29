@@ -51,10 +51,12 @@ function verifyDecisionEnvelope(envelope, trust) {
 // This controller receives no operation selector. Only a unique, already
 // published request for the exact heartbeat can identify the decision.
 // No store, scratch file, new operation ID, upload or wait path here.
-export function interruptedDrainObservation({remote, trust, challenge, guard}) {
-  required(challenge.command === 'installation-drain-recovery-check' &&
+export function interruptedDrainObservation({remote, trust, challenge, guard, step = false}) {
+  required((challenge.command === 'installation-drain-recover' ||
+    (!step && challenge.command === 'installation-drain-recovery-check')) &&
     challenge.phase === 'TRAFFIC_BLOCKED' && challenge.installation === null && digest(challenge.heartbeat));
-  const kind = 'installation-gate';
+  const kind = step ? 'reader-recovery-step' : 'installation-gate';
+  const pattern = step ? /^([a-f0-9]{64})-reader-recovery-step\.json$/ : /^([a-f0-9]{64})-installation-gate\.json$/;
   const mount = fs.lstatSync(remote, {bigint: true});
   const identity = stat => [stat.dev, stat.ino, stat.uid, stat.mode, stat.nlink, stat.size, stat.ctimeNs, stat.mtimeNs];
   const bytes = file => {
@@ -77,7 +79,7 @@ export function interruptedDrainObservation({remote, trust, challenge, guard}) {
     await guard();
     let match;
     for (const name of fs.readdirSync(remote)) {
-      const operationId = /^([a-f0-9]{64})-installation-gate\.json$/.exec(name)?.[1];
+      const operationId = pattern.exec(name)?.[1];
       if (!operationId) continue;
       const expected = Buffer.from(JSON.stringify({format: 'sabalan-biometric-review/v1', kind, operationId,
         ...challenge}) + '\n');
@@ -96,7 +98,7 @@ export function interruptedDrainObservation({remote, trust, challenge, guard}) {
     const proof = signed.proof;
     required(signed.format === 'sabalan-biometric-independent/v1' && signed.kind === kind && signed.approved === true &&
       signed.requestSha256 === sha(request.raw) && proof?.operationId === operationId &&
-      proof.format === 'sabalan-biometric-installation-gate/v1' && proof.target === 'production' &&
+      proof.format === 'sabalan-biometric-' + kind + '/v1' && proof.target === 'production' &&
       isDeepStrictEqual(proof.binding, challenge) && digest(proof.independentAdmission) && digest(proof.recoveryHandoff) &&
       Number.isSafeInteger(proof.validFrom) && Number.isSafeInteger(proof.expiresAt) &&
       proof.validFrom <= Date.now() && proof.expiresAt <= challenge.reviewExpiresAt);

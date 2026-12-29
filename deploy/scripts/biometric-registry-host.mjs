@@ -535,7 +535,7 @@ function drainIntentGuard({file, request, rows, approval, binding, remote, trust
   const {inventory, inventorySha256, rollbackInventory} = entry.details;
   const order = inventory.carriers.filter(item => item.service !== 'backend').map(item => item.id);
   order.push(inventory.carriers.find(item => item.service === 'backend').id);
-  const interrupted = request.command === 'installation-drain-recovery-check';
+  const interrupted = ['installation-drain-recovery-check','installation-drain-recover'].includes(request.command);
   const historical = request.command === 'installation-drained' || interrupted;
   const expectedBytes = prior => Buffer.from(JSON.stringify({format: 'sabalan-biometric-reader-drain/v1',
     deploymentId, releaseId, targetCommit, heartbeat: prior.heartbeat, inventorySha256, rollbackInventory,
@@ -579,6 +579,105 @@ function drainIntentGuard({file, request, rows, approval, binding, remote, trust
   };
 }
 
+// Consume only signed observations. The controller owns the intent file and
+// the census. Neither the order nor a step selector is supplied by its caller.
+function readerRecoverySteps({reports, remote, trust, request, binding, approval, entry, admission, guard}) {
+  const {deploymentId, releaseId, targetCommit, heartbeat, maintenanceSha256} = request;
+  const {inventory, inventorySha256, rollbackInventory} = entry;
+  const {stopped, terminalClaims, finished, drainIntentSha256, recoveryReadySha256,
+    recoveryHandoff, independentReadback} = approval;
+  const worker = inventory.carriers.find(c => c.service === 'backend');
+  const order = [...stopped];
+  required(worker && (!order.includes(worker.id) || inventory.carriers.length === 1));
+  const bytes = Buffer.from(JSON.stringify({format: 'sabalan-biometric-reader-recovery-intent/v1',
+    deploymentId, releaseId, targetCommit, heartbeat, maintenanceSha256, inventorySha256, rollbackInventory,
+    drainIntentSha256, recoveryReadySha256, recoveryHandoff, independentReadback, order}) + '\n');
+  const recoveryIntentSha256 = sha(bytes);
+  const file = path.join(reports, 'biometric-reader-recovery-' + deploymentId + '.json');
+  const seen = new Set([independentReadback, admission, entry.independentReadback]);
+  const operations = new Set([approval.operationId, approval.drainOperationId]);
+  const identities = new Set(inventory.carriers.flatMap(c => [c.activeClaimSha256, c.instanceSha256, c.lifetimeSha256]));
+  let index = -1, stage = 'intent', previousReadback = independentReadback, workerSha256 = inventory.priorWorker;
+  let until = approval.expiresAt, last = approval.readBackAt, fence, intentReadAt, busy = false, failed = false;
+  const verifyFence = () => {
+    const stat = fs.lstatSync(file, {bigint: true, throwIfNoEntry: false});
+    if (stage === 'intent') return required(!stat);
+    required(stat && readPinnedContent(file, recoveryIntentSha256, {privatePlan: true, maximum: 65536}).equals(bytes));
+    const current = fs.lstatSync(file, {bigint: true});
+    const identity = st => [st.dev, st.ino, st.ctimeNs];
+    fence ??= identity(stat);
+    required(isDeepStrictEqual(fence, identity(stat)) && isDeepStrictEqual(fence, identity(current)) &&
+      Number(stat.ctimeNs / 1000000n) >= intentReadAt);
+  };
+  const check = async () => {
+    await guard();
+    required(!failed && until > Date.now() + 30000);
+    verifyFence();
+  };
+  return Object.freeze({
+    async read() {
+      if (busy || stage === 'done') failed = true;
+      required(!failed);
+      busy = true;
+      try {
+        await check();
+        const challenge = {...binding, gateOperationId: approval.operationId, inventorySha256, rollbackInventory,
+          drainIntentSha256, recoveryReadySha256, recoveryHandoff, recoveryIntentSha256, stage, index, previousReadback,
+          exited: stage === 'intent' ? null : {id: order[index], status: 'exited',
+            terminal: terminalClaims[index], finished: finished[index]}};
+        const review = interruptedDrainObservation({remote, trust, challenge, guard: check, step: true});
+        const p = await review.read('reader-recovery-step');
+        const {carrier, observedAt, readBackAt, expiresAt} = p;
+        required(p.independentAdmission === request.approvalSha256 && p.recoveryHandoff === recoveryHandoff &&
+          ['heartbeat','recoveryIntentSha256','stage','index','previousReadback'].every(key =>
+            !Object.hasOwn(p, key) || p[key] === challenge[key]) &&
+          !operations.has(p.operationId) && p.unknownCount === 0 && digest(p.sourceSha256) &&
+          digest(p.independentReadback) && p.sourceSha256 !== p.independentReadback && !seen.has(p.independentReadback) &&
+          Number.isSafeInteger(observedAt) && Number.isSafeInteger(readBackAt) &&
+          p.validFrom >= last && observedAt >= p.validFrom && observedAt > last &&
+          (!fence || observedAt >= Number(fence[2] / 1000000n)) && observedAt < readBackAt &&
+          readBackAt <= Date.now() && expiresAt <= until);
+        const id = order[index];
+        if (stage === 'intent') required(carrier === null);
+        else if (stage === 'before') {
+          required(isDeepStrictEqual(carrier, challenge.exited));
+        } else {
+          const prior = inventory.carriers.find(c => c.id === id);
+          const {activeClaimSha256, instanceSha256, lifetimeSha256} = carrier;
+          const fresh = [activeClaimSha256, instanceSha256, lifetimeSha256];
+          required(fresh.every(value => digest(value) && !identities.has(value)) &&
+            isDeepStrictEqual(carrier, {...prior, activeClaimSha256, instanceSha256, lifetimeSha256}));
+          for (const value of fresh) identities.add(value);
+          if (id === worker.id) workerSha256 = activeClaimSha256;
+        }
+        const remaining = order.slice(stage === 'intent' ? 0 : index + Number(stage === 'after'));
+        required(p.workerSha256 === workerSha256 && isDeepStrictEqual(p.remaining, remaining));
+        await check();
+        until = expiresAt;
+        required(until > Date.now() + 30000);
+        const result = structuredClone({recoveryIntentSha256, heartbeat, stage, index, previousReadback,
+          independentReadback: p.independentReadback, unknownCount: p.unknownCount, expiresAt,
+          workerSha256, remaining, carrier});
+        operations.add(p.operationId);
+        seen.add(p.independentReadback);
+        previousReadback = p.independentReadback;
+        last = readBackAt;
+        if (stage === 'intent') intentReadAt = last;
+        if (stage === 'before') stage = 'after';
+        else stage = ++index === order.length ? 'done' : 'before';
+        return result;
+      } catch (error) {
+        failed = true;
+        throw error;
+      } finally { busy = false; }
+    },
+    async finish() {
+      required(!busy && stage === 'done' && index === order.length);
+      await check();
+    },
+  });
+}
+
 export async function withVerifiedBiometricInstallation(input, work) {
   return withInstallationOwner(input, work, false);
 }
@@ -587,7 +686,12 @@ export async function withVerifiedInterruptedDrainObservation(input, work) {
   await withInstallationOwner(input, work, true);
 }
 
-async function withInstallationOwner(input, work, observationOnly) {
+// Separate from the check owner. No CLI dispatch, issuer or execution grant.
+export async function withVerifiedReaderRecoveryObservation(input, work) {
+  await withInstallationOwner(input, work, true, true);
+}
+
+async function withInstallationOwner(input, work, observationOnly, recoverySteps = false) {
   const gate = {live: true, ready: false, started: false};
   try {
     required(!installationGate.getStore() && typeof work === 'function' &&
@@ -600,8 +704,9 @@ async function withInstallationOwner(input, work, observationOnly) {
     const checking = command === 'installation-drain-check';
     const executing = command === 'installation-drain';
     const closing = command === 'installation-drained';
-    const interrupted = command === 'installation-drain-recovery-check';
-    required(interrupted === observationOnly);
+    const recovering = command === 'installation-drain-recover';
+    const interrupted = recovering || command === 'installation-drain-recovery-check';
+    required(interrupted === observationOnly && recovering === recoverySteps);
     const historical = closing || interrupted;
     const blocked = capturing || checking || executing || historical;
     const preparing = command === 'installation-prepare';
@@ -755,7 +860,7 @@ async function withInstallationOwner(input, work, observationOnly) {
       if (!preparing) required(['legacyCheckpoint','rollbackInventory','independentReadback']
         .every(key => approval[key] === cut[0].details[key]));
     }
-    let completion, expected;
+    let completion, expected, steps;
     gate.assertOwnership = async () => {
       const current = await review.read('installation-gate');
       required(isDeepStrictEqual(authenticatedHandoff(current, request, rollbackReleaseSetSha256), handoff));
@@ -814,6 +919,8 @@ async function withInstallationOwner(input, work, observationOnly) {
           (!Object.hasOwn(approval, 'admission') || approval.admission === admission));
         await gate.assertOwnership();
         expected = {expiresAt};
+        if (recovering) steps = readerRecoverySteps({reports, remote: inbox, trust, request, binding, approval,
+          entry: rows.find(row => row.event === inventoryEvent).details, admission, guard: gate.assertOwnership});
         return structuredClone({heartbeat, inventorySha256, rollbackInventory, recoveryHandoff, independentReadback,
           expiresAt, drainIntentSha256, admission, executorSha256, recoveryReadySha256, stopped, terminalClaims, finished,
           descendantClosureSha256, sqlQuietSha256, unknownCount, remainingDescendants, remainingSessions, preparedTransactions});
@@ -894,8 +1001,16 @@ async function withInstallationOwner(input, work, observationOnly) {
         assertOwnership: owner.assertOwnership, assertRecoveryReady: owner.assertRecoveryReady,
         readVerifiedRecoveryHandoff: owner.readVerifiedRecoveryHandoff,
         readVerifiedInterruptedDrain: owner.readVerifiedInterruptedDrain,
+        ...(recovering ? {async readVerifiedReaderRecoveryStep() {
+          required(installationGate.getStore() === gate && gate.ready && steps);
+          return steps.read();
+        }} : {}),
       }) : owner);
       if (observationOnly) required(value === undefined);
+      if (recovering) {
+        required(steps);
+        await steps.finish();
+      }
       required(gate.ready);
       if (staging) {
         required(gate.started && gate.inspectionComplete);

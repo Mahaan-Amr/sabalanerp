@@ -1,3 +1,4 @@
+import type { SmsInstallation } from './protectedCatalogPortability';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
@@ -17,6 +18,7 @@ export type RoleDrillTarget = {
   ciphertextSha256: string;
   ciphertextSize: number;
   snapshotSha256: string;
+  smsInstallationSha256?: string;
   sourceDatabase: DatabaseIdentity;
   recoveryHost: RecoveryHost;
   targetDatabase: DatabaseIdentity & { owner: string };
@@ -98,4 +100,24 @@ export async function replaceRoleDrillSidecar(file: string, expected: string, ne
   } finally {
     await fs.promises.rm(staged, { force: true });
   }
+}
+
+// The independent custodian pins the original seven-field receipt in the
+// checkpoint-specific target seal. Neither the archive nor its sidecar is a pin.
+export function assertDrillSmsInstallation(plan: RoleDrillTarget, installation?: SmsInstallation) {
+  if (installation === undefined && plan.smsInstallationSha256 === undefined) return;
+  if (!installation || !sha(plan.smsInstallationSha256) || process.env.NODE_ENV !== 'test'
+    || process.env.BACKEND_RUNTIME_ROLE !== 'control' || process.env.DEPLOYMENT_DRILL_ISOLATED !== 'true'
+    || process.env.DEPLOYMENT_SMS_INSTALLATION_SHA256 !== undefined
+    || plan.sourceDatabase.name !== 'sabalanerp' || plan.sourceDatabase.systemIdentifier === plan.targetDatabase.systemIdentifier
+    || Object.keys(installation).sort().join(',') !== 'activationMicros,deploymentId,receiptSha256,targetCommit'
+    || Object.values(installation).some(v => typeof v !== 'string')
+    || !/^[1-9][0-9]{0,15}000$/.test(installation.activationMicros) || !sha(installation.receiptSha256)
+    || !/^deploy-[A-Za-z0-9_-]{1,43}$/.test(installation.deploymentId)
+    || !/^[a-f0-9]{40}$/.test(installation.targetCommit)) return unproven();
+  const bytes = JSON.stringify({ activation_micros: installation.activationMicros, database: plan.sourceDatabase.name,
+    databaseOid: plan.sourceDatabase.oid, deployment_id: installation.deploymentId,
+    receipt_sha256: installation.receiptSha256, systemIdentifier: plan.sourceDatabase.systemIdentifier,
+    target_commit: installation.targetCommit }) + '\n';
+  if (createHash('sha256').update(bytes).digest('hex') !== plan.smsInstallationSha256) return unproven();
 }

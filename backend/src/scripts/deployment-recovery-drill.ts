@@ -17,9 +17,11 @@ import { verifyIndependentInquiryArchive, type InquiryRetirementReceipt } from '
 import { readRecoveryHostIdentity } from '../services/deploymentRecoveryHostIdentity';
 import { hasHealthyIndependentCheckpointDrill, PROTECTED_DATABASE_ROLE_COMPONENT, PROTECTED_DORMANT_ACL_COMPONENT,
   protectedCheckpointComponents, type RemoteCheckpointArtifact } from '../services/deploymentCheckpointPolicy';
-import { assertRoleDrillDatabase, loadRoleDrillTarget, replaceRoleDrillSidecar, type RoleDrillTarget } from '../services/deploymentDrillRoleTarget';
+import { assertDrillSmsInstallation, assertRoleDrillDatabase, loadRoleDrillTarget, replaceRoleDrillSidecar, type RoleDrillTarget } from '../services/deploymentDrillRoleTarget';
 
 type RemoteMetadata = {
+  smsInstallation?: import('../services/protectedCatalogPortability').SmsInstallation;
+  directCatalogReceiptSha256?: string;
   id: string;
   deploymentId: string;
   releaseId: string;
@@ -93,6 +95,9 @@ const main = async () => {
     }
   }
   const roleTarget = roleComponent ? await loadRoleDrillTarget(metadata, roleComponent.sha256, recoveryHost) : undefined;
+  if (metadata.smsInstallation !== undefined && (!roleTarget || !catalogComponent ||
+    metadata.smsInstallation?.receiptSha256 !== metadata.directCatalogReceiptSha256)) throw new Error('DRILL_SMS_SOURCE_UNPROVEN');
+  if (roleTarget) assertDrillSmsInstallation(roleTarget.plan, metadata.smsInstallation);
   const protectedDatabaseRoles = roleTarget && roleComponent?.path === PROTECTED_DATABASE_ROLE_COMPONENT ? {
     source: roleTarget.plan.sourceDatabase.name,
     roles: { runtime: 'sabalan_application_runtime', controller: 'sabalan_allocation_controller' },
@@ -100,6 +105,11 @@ const main = async () => {
   const assertRoleTarget = async (promoted = false) => {
     if (!roleTarget) return;
     await assertMarker();
+    if (metadata.smsInstallation) {
+      const current = await loadRoleDrillTarget(metadata, roleTarget.plan.snapshotSha256, recoveryHost);
+      if (current.sha256 !== roleTarget.sha256) throw new Error('DRILL_SMS_SOURCE_CHANGED');
+      assertDrillSmsInstallation(current.plan, metadata.smsInstallation);
+    }
     if (JSON.stringify(readRecoveryHostIdentity()) !== JSON.stringify(recoveryHost)
       || await fs.promises.readFile(metadataPath, 'utf8') !== metadataBytes) throw new Error('DEPLOYMENT_DRILL_EVIDENCE_CHANGED');
     const target = nativePostgresCliConnection(String(process.env.DATABASE_URL));

@@ -5,10 +5,11 @@ import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
-import {validateImmutableApplicationGraph,validateInstalledApplicationGraph,prebuiltReleaseExports,readPinnedContent,contentCommand} from './prebuilt-release-plan.mjs';
+import * as hostPolicy from './prebuilt-release-plan.mjs';
 import {maintenanceImageBinding,maintenanceImageRoles,readMaintenanceRecord,validateMaintenanceResume,validateMaintenanceBinding} from '../../backend/scripts/maintenance-image-binding.mjs';
 import {validatePreservationJournal} from './preserved-clamav.mjs';
 import {productionImageStore} from './production-image-execution-binding.mjs';
+const {validateImmutableApplicationGraph,validateInstalledApplicationGraph,prebuiltReleaseExports,readPinnedContent,contentCommand}=hostPolicy;
 const hash=/^[a-f0-9]{64}$/,commit=/^[a-f0-9]{40}$/,image=/^sha256:[a-f0-9]{64}$/;
 const sha=raw=>createHash('sha256').update(raw).digest('hex');
 const keys=(v,k)=>assert.deepEqual(Object.keys(v).sort(),k.slice().sort());
@@ -21,7 +22,16 @@ export function validateMaintenanceSelection(plan,actual){
  keys(plan.target,['composeFile','qaPlanSha256']);assert.ok(['docker-compose.prod.yml','docker-compose.rehearsal.yml'].includes(plan.target.composeFile));
  if(plan.target.composeFile==='docker-compose.rehearsal.yml')assert.match(plan.target.qaPlanSha256,hash);else assert.equal(plan.target.qaPlanSha256,null);
  assert.deepEqual(actual.target,plan.target,'MAINTENANCE_TARGET_CHANGED');
- keys(plan.operations,['commit','tree','files']);assert.match(plan.operations.commit,commit);assert.match(plan.operations.tree,commit);assert.match(plan.operations.files['deploy/scripts/deploy.sh'],hash);assert.deepEqual(actual.operations,plan.operations,'MAINTENANCE_OPERATIONS_CHANGED');
+ const hasReceipt=Object.hasOwn(plan.operations,'registryReceipt');
+ keys(plan.operations,['commit','tree','files',...(hasReceipt?['registryReceipt']:[])]);
+ const bundles=Object.keys(plan.operations.files).filter(name=>name.startsWith('backend/dist/'));
+ if(hasReceipt || bundles.length){
+  assert.ok(hasReceipt,'MAINTENANCE_REGISTRY_RECEIPT_REQUIRED');
+  checkRegistryReference(plan.operations.registryReceipt);
+  assert.deepEqual(bundles.sort(),hostPolicy.registryServices.map(name=>'backend/dist/services/'+name+'.js').sort());
+  for(const name of bundles)assert.match(plan.operations.files[name],hash);
+ }
+ assert.match(plan.operations.commit,commit);assert.match(plan.operations.tree,commit);assert.match(plan.operations.files['deploy/scripts/deploy.sh'],hash);assert.deepEqual(actual.operations,plan.operations,'MAINTENANCE_OPERATIONS_CHANGED');
  assert.ok(['no-malware-scan','legacy-scanner'].includes(plan.uploadPolicy));assert.equal(actual.uploadPolicy,plan.uploadPolicy);assert.equal(actual.scannerRetained,plan.uploadPolicy==='legacy-scanner','MAINTENANCE_SOURCE_SCANNER_GRAPH_CHANGED');
  assert.equal(actual.operationsScannerRetained,actual.scannerRetained,'MAINTENANCE_OPERATIONS_SCANNER_GRAPH_INCOMPATIBLE');
  keys(plan.images,roles);
@@ -61,13 +71,67 @@ export function source(repository){
  assert.notEqual(inquiryGitlink,undefined,'MAINTENANCE_INQUIRY_GITLINK_INVALID');
  return {head:git('rev-parse','HEAD'),tree:git('rev-parse','HEAD^{tree}'),status:git('status','--porcelain','--untracked-files=all'),inquiryGitlink,inquiryHead:inquiryGitlink?git('-C','apps/sabalan-inquiry','rev-parse','HEAD'):null,inquiryStatus:inquiryGitlink?git('-C','apps/sabalan-inquiry','status','--porcelain','--untracked-files=all'):''};
 }
-export function operations(root){
+// The independently pinned, private observation request supplies the builder's
+// receipt reference. Never discover a digest from an installed dist directory.
+function checkRegistryReference(reference){
+ assert.ok(typeof hostPolicy.validateConfigurationHostFiles==='function' &&
+  hostPolicy.registryServices?.length===4,'MAINTENANCE_REGISTRY_PACK_POLICY_REQUIRED');
+ keys(reference,['file','sha256']);
+ assert.match(reference.sha256,hash);
+ assert.ok(path.isAbsolute(reference.file) && path.basename(reference.file)==='host-pack-receipt.json');
+}
+function requireRegistryReceipt(reference,reports){
+ if(reference!==undefined)return;
+ const exists=file=>fs.lstatSync(file,{throwIfNoEntry:false});
+ assert.ok(!exists('/var/lib/sabalanerp/biometric-registry') &&
+  !(reports && exists(path.join(reports,'protected-configuration.current.json'))),
+  'MAINTENANCE_REGISTRY_RECEIPT_REQUIRED');
+}
+function bindRegistryBundles(root,files,reference){
+ checkRegistryReference(reference);
+ const receipt=JSON.parse(readPinnedContent(reference.file,reference.sha256,{maximum:8*1024**2}));
+ assert.ok(receipt.format==='sabalan-online-controller-host-pack/v1' && receipt.packagingComplete===true &&
+  receipt.hostControllerPackOnly===true && receipt.requiresReviewedOperationsCheckout===true &&
+  receipt.productionAdmission===false && receipt.databaseConnected===false && receipt.runtimeStarted===false,
+  'MAINTENANCE_REGISTRY_PACK_REQUIRED');
+ const {registryServices,registryModules,configurationRunner,validateConfigurationHostFiles}=hostPolicy;
+ const outputs=Object.fromEntries(Object.entries(receipt.outputs).map(([name,pin])=>[name,pin.sha256]));
+ validateConfigurationHostFiles(outputs,{registryRequired:true});
+ const builder='scripts/build-online-controller-host-pack.mjs';
+ assert.match(files[builder],hash);
+ assert.equal(receipt.sources[builder].sha256,files[builder],'MAINTENANCE_REGISTRY_BUILDER_CHANGED');
+ for(const name of [configurationRunner,...registryModules,'deploy/scripts/native_postgres.py',
+  'deploy/scripts/prebuilt-release-plan.mjs','deploy/scripts/maintenance-image-selection.mjs','deploy/scripts/deploy.sh']){
+  assert.equal(outputs[name],files[name],'MAINTENANCE_REGISTRY_OPERATIONS_CHANGED');
+ }
+ // Match the standalone packer's source closure to this operations checkout.
+ for(const service of [...registryServices,'biometricRegistryStorage','recoveryCrypto',
+  'deploymentCheckpointPolicy','qaNativeCheckpointReadback','onlineCheckpointDirectory']){
+  const name='backend/src/services/'+service+'.ts';
+  const pin=receipt.sources[name];
+  assert.match(pin.sha256,hash);
+  assert.equal(readPinnedContent(path.join(root,name),pin.sha256).length,pin.bytes);
+ }
+ for(const service of registryServices){
+  const name='backend/dist/services/'+service+'.js';
+  const pin=receipt.outputs[name];
+  assert.equal(readPinnedContent(path.join(root,name),pin.sha256,{maximum:2**20}).length,pin.bytes);
+  files[name]=pin.sha256;
+ }
+}
+export function operations(root,registryReceipt){
  const git=(...args)=>contentCommand('git',args,root).trim();assert.equal(git('status','--porcelain','--untracked-files=all'),'','MAINTENANCE_OPERATIONS_DIRTY');
- // Ordinary Git source pin: no online generated host pack or online authority.
+ // Keep the Git inventory intact. The optional receipt adds only the four
+ // generated content pins and carries no online authority.
  const files={};for(const relative of git('ls-files','--','deploy','scripts','backend/scripts','docker-compose*.yml','package.json','package-lock.json').split('\n')){
   assert.ok(relative&&!relative.split('/').includes('..')&&!path.isAbsolute(relative));files[relative]=sha(readPinnedContent(path.join(root,relative)));
  }
- return {commit:git('rev-parse','HEAD'),tree:git('rev-parse','HEAD^{tree}'),files};
+ const result={commit:git('rev-parse','HEAD'),tree:git('rev-parse','HEAD^{tree}'),files};
+ if(registryReceipt!==undefined){
+  bindRegistryBundles(root,files,registryReceipt);
+  result.registryReceipt=registryReceipt;
+ }
+ return result;
 }
 function archive(repository,operationsRoot,file,selectedImage,role){
  assert.equal(fs.realpathSync(file),file);const stat=fs.lstatSync(file);assert.ok(stat.isFile()&&stat.uid===0&&stat.nlink===1&&!(stat.mode&0o022));
@@ -96,8 +160,9 @@ async function main(){
   }
   if(binding){
    const savedPlan=JSON.parse(Buffer.from(record.planRawBase64,'base64'));
+   requireRegistryReceipt(savedPlan.operations.registryReceipt,directory);
    const current=source(process.cwd());assert.equal(current.head,savedPlan.applicationCommit);assert.equal(current.tree,savedPlan.applicationTree);assert.equal(current.status,'');assert.equal(current.inquiryStatus,'');assert.equal(current.inquiryHead,savedPlan.inquirySourceCommit);assert.equal(current.inquiryGitlink,savedPlan.inquirySourceCommit);
-   assert.deepEqual(operations(path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../..')),savedPlan.operations,'MAINTENANCE_RECOVERY_OPERATIONS_CHANGED');
+   assert.deepEqual(operations(path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../..'),savedPlan.operations.registryReceipt),savedPlan.operations,'MAINTENANCE_RECOVERY_OPERATIONS_CHANGED');
    if(binding.content.target.composeFile==='docker-compose.rehearsal.yml')assert.equal(process.env.DEPLOYMENT_QA_REHEARSAL_PLAN_SHA256,binding.content.target.qaPlanSha256);else assert.ok(!process.env.DEPLOYMENT_QA_REHEARSAL_PLAN_FILE&&!process.env.DEPLOYMENT_QA_REHEARSAL_PLAN_SHA256);
    const store=productionImageStore(JSON.parse(contentCommand('docker',['info','--format','{{json .}}'],process.cwd())));assert.equal(store,binding.content.imageStore);
    for(const role of maintenanceImageRoles(savedPlan)){const selected=binding.content.images[role],rows=JSON.parse(contentCommand('docker',['image','inspect',selected.image],process.cwd()));assert.equal(rows.length,1);validateInstalledApplicationGraph(selected,rows[0],store);}
@@ -121,11 +186,14 @@ async function main(){
   const selector=spawnSync(process.execPath,[path.join(operationsRoot,'deploy/scripts/qa-rehearsal-target.mjs'),process.env.DEPLOYMENT_QA_REHEARSAL_PLAN_FILE,qaPin,repository,process.env.DEPLOYMENT_PREBUILT_ENV_FILE],{cwd:repository,env:selectorEnvironment,encoding:'utf8',stdio:['ignore','pipe','pipe']});
   assert.ifError(selector.error);assert.equal(selector.status,0,'MAINTENANCE_QA_SELECTOR_REFUSED');assert.equal(selector.signal,null);assert.equal(selector.stdout.trim(),composeFile);
  }else{assert.equal(composeFile,'docker-compose.prod.yml');assert.equal(qaPin,'production');assert.ok(!process.env.DEPLOYMENT_QA_REHEARSAL_PLAN_FILE&&!process.env.DEPLOYMENT_QA_REHEARSAL_PLAN_SHA256);}
- const actual={...source(repository),operations:operations(operationsRoot),target,imageStore:productionImageStore(JSON.parse(contentCommand('docker',['info','--format','{{json .}}'],repository))),images:{},archiveReceipts:{},browsers:{}};
+ const registryReceipt=mode==='attest'?input.registryReceipt:input.operations.registryReceipt;
+ if(mode==='attest' && registryReceipt!==undefined)assertLock(repository);
+ requireRegistryReceipt(registryReceipt,process.env.DEPLOYMENT_MAINTENANCE_REPORT_DIR);
+ const actual={...source(repository),operations:operations(operationsRoot,registryReceipt),target,imageStore:productionImageStore(JSON.parse(contentCommand('docker',['info','--format','{{json .}}'],repository))),images:{},archiveReceipts:{},browsers:{}};
  const format=actual.inquiryGitlink===null?'v2':'v1';
  const roles=maintenanceImageRoles({format:'sabalan-maintenance-image-selection/'+format,inquirySourceCommit:actual.inquiryGitlink});
  if(mode==='attest'){
-  assertLock(repository);keys(input,['format','images']);assert.equal(input.format,'sabalan-maintenance-image-observation-request/'+format);
+  assertLock(repository);keys(input,['format','images',...(registryReceipt!==undefined?['registryReceipt']:[])]);assert.equal(input.format,'sabalan-maintenance-image-observation-request/'+format);
  }else{
   assert.deepEqual(maintenanceImageRoles(input),roles,'MAINTENANCE_SOURCE_TOPOLOGY_CHANGED');
  }
@@ -154,7 +222,7 @@ async function main(){
  }
  const selected=validateMaintenanceSelection(plan,actual);
  // A changed checkout/operations map during a long archive read is a refusal.
- assert.deepEqual(source(repository),Object.fromEntries(['head','tree','status','inquiryGitlink','inquiryHead','inquiryStatus'].map(k=>[k,actual[k]]))); assert.deepEqual(operations(operationsRoot),actual.operations);
+ assert.deepEqual(source(repository),Object.fromEntries(['head','tree','status','inquiryGitlink','inquiryHead','inquiryStatus'].map(k=>[k,actual[k]]))); assert.deepEqual(operations(operationsRoot,registryReceipt),actual.operations);
  if(mode==='bind'){
   assertLock(repository);assert.match(process.env.DEPLOYMENT_ID??'',/^deploy-[A-Za-z0-9_-]{1,160}$/);
   const directory=process.env.DEPLOYMENT_MAINTENANCE_REPORT_DIR;assert.ok(path.isAbsolute(directory)&&fs.realpathSync(directory)===directory);

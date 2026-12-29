@@ -525,6 +525,30 @@ def read_sms_return_checkpoint(owner, operation):
                 rollbackAllowed=observation['rollbackAllowed'], workerStartAllowed=observation['workerStartAllowed'])
 
 
+def hold_sms_return():
+    """Private one-shot observation under the same advisory owner as the hello."""
+    import os
+    from native_advisory import InheritedHost, NativeAdvisory
+
+    parent = os.getppid()
+    host = InheritedHost()
+    host.guard_parent(lambda: pg.require(parent > 1 and os.getppid() == parent, "routing parent lost"))
+    operation = "edge-" + os.urandom(16).hex()
+    with NativeAdvisory(host, operation) as owner:
+        binding = owner.binding(operation)
+        pid, birth, _, _ = binding[1]
+        print(json.dumps(dict(holder="sabalan-lock-" + operation, lockPid=pid, lockBirth=birth)), flush=True)
+        pg.require(sys.stdin.buffer.readline(32) == b"inspect-sms-return\n", "expected SMS return inspection")
+        pg.require(owner.binding(operation) == binding, "SMS return owner changed")
+        result = read_sms_return_checkpoint(owner, operation)
+        flags = ("productionAdmission", "rollbackAllowed", "workerStartAllowed")
+        pg.require(all(result.get(key) is False for key in flags)
+                   and owner.binding(operation) == binding, "SMS return observation unproven")
+        print(json.dumps({"observation": "sms-return", **{key: False for key in flags}}), flush=True)
+        pg.require(sys.stdin.buffer.readline(16) == b"release\n", "expected SMS return release")
+        pg.require(owner.binding(operation) == binding, "SMS return owner changed")
+
+
 def hold_online():
     import os
     from native_advisory import InheritedHost, NativeAdvisory

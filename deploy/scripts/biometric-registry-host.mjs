@@ -8,9 +8,9 @@ import { isDeepStrictEqual } from 'node:util';
 import { readPinnedContent } from './prebuilt-release-plan.mjs';
 import { assertProtectedErpRemoteMount, verifyProtectedErpTarget } from './protected-erp-target.mjs';
 import { configurationState, digest, privateDocument, required } from './biometric-registry-state.mjs';
-import { admissionTrust, independentRegistryReview } from './biometric-registry-review.mjs';
+import { admissionTrust, independentRegistryReview, installationHistory } from './biometric-registry-review.mjs';
 import { registrySource, registryTarget, verifyBiometricFleet } from './biometric-registry-binding.mjs';
-import { snapshot } from './biometric-registry-checkpoint.mjs';
+import { readBack, snapshot } from './biometric-registry-checkpoint.mjs';
 import { runProtectedBiometricOperation } from './biometric-registry-operations.mjs';
 
 const liveOwners = new WeakSet();
@@ -150,13 +150,20 @@ export function withComposeOwner(request, work) {
 }
 
 const firstInstall = Symbol();
+const inspectInstall = Symbol();
 const installers = new WeakSet();
 export const isInstallationOwner = owner => installers.has(owner);
-export function initializeBiometricMaintenance(request) {
+function installationRequest(request) {
   required(isDeepStrictEqual(Object.keys(request ?? {}).sort(),
     ['action','command','deploymentId','phase','releaseId','repository','sessionPath','targetCommit']),
     'BIOMETRIC_INSTALLATION_REQUEST_INVALID');
-  return withHost(Object.freeze({...request}), firstInstallWork, firstInstall);
+  return Object.freeze({...request});
+}
+export function initializeBiometricMaintenance(request) {
+  return withHost(installationRequest(request), firstInstallWork, firstInstall);
+}
+export function inspectBiometricInstallation(request) {
+  return withHost(installationRequest(request), undefined, inspectInstall);
 }
 async function firstInstallWork(owner, registry, recovery) {
   const controller = {withProtectedLease(operation, id, work) {
@@ -167,7 +174,8 @@ async function firstInstallWork(owner, registry, recovery) {
 }
 
 async function withHost(request, work, mode) {
-  const installing = mode === firstInstall;
+  const inspecting = mode === inspectInstall;
+  const installing = mode === firstInstall || inspecting;
   const compose = mode === true;
   let live = true;
   let runtime;
@@ -183,7 +191,8 @@ async function withHost(request, work, mode) {
     const { reports, remote, backupHost, checkpointStorage } = settings;
     const {command, phase, deploymentId, releaseId, targetCommit, action, sessionPath} = request;
     required(sessionPath === path.join(reports, 'active-deployment-session.json') &&
-      (installing ? command === 'initialize' && action === 'initialize' && phase === 'MUTATION_STARTED' :
+      (inspecting ? command === 'inspect-installation' && action === 'verify' && phase === 'MUTATION_STARTED' :
+        installing ? command === 'initialize' && action === 'initialize' && phase === 'MUTATION_STARTED' :
         compose ? ['config','hash','create','rollback'].includes(request.composeAction) && action === 'verify' &&
         ['verify','unchanged'].includes(command) :
         ['record','verify','unchanged'].includes(command) && ['checkpoint','verify'].includes(action)));
@@ -194,7 +203,7 @@ async function withHost(request, work, mode) {
     const state = configurationState(reports);
     const current = state.current();
     let committed;
-    required(installing ? current === null : current && ((compose && phase === 'RELEASE_STARTED') || ['SERVICES_DRAINED','ROLLBACK_STARTED','LEASE_ACQUIRED','MAINTENANCE_REQUESTED',
+    required(inspecting ? current === null || current.generation === 1 : installing ? current === null : current && ((compose && phase === 'RELEASE_STARTED') || ['SERVICES_DRAINED','ROLLBACK_STARTED','LEASE_ACQUIRED','MAINTENANCE_REQUESTED',
       'TRAFFIC_BLOCKED','LOCAL_CHECKPOINT_VERIFIED','REMOTE_CHECKPOINT_VERIFIED','GATES_PASSED'].includes(phase)));
     readPinnedContent(active, undefined, {maximum: 16 * 1024 ** 2});
     const rows = await validateDeploymentHostJournal(active);
@@ -225,10 +234,10 @@ async function withHost(request, work, mode) {
     required(fs.statSync(remoteRoot).dev === mountDev && fs.statSync(localRoot).dev !== mountDev &&
       fs.statfsSync(memoryRoot).type === 0x01021994);
     const journalStat = fs.lstatSync(journalFile, {throwIfNoEntry: false});
-    required(installing ? !journalStat : journalStat.isFile() && journalStat.nlink === 1 && journalStat.uid === 0 &&
+    required(mode === firstInstall ? !journalStat : journalStat.isFile() && journalStat.nlink === 1 && journalStat.uid === 0 &&
       (journalStat.mode & 0o7777) === 0o600 && fs.realpathSync(journalFile) === journalFile);
-    const journalAnchor = installing ? null : (await validateDeploymentHostJournal(journalFile)).at(-1)?.hash;
-    required(installing || digest(journalAnchor));
+    const journalAnchor = mode === firstInstall ? null : (await validateDeploymentHostJournal(journalFile)).at(-1)?.hash;
+    required(mode === firstInstall || digest(journalAnchor));
     const initial = inventory();
     const base = registry.parseRegistryBase(initial.baseJson);
     required(initial.rows.every(row => /^sha256:[a-f0-9]{64}$/.test(row.Image)));
@@ -250,7 +259,7 @@ async function withHost(request, work, mode) {
     await guard();
     if (installing) {
       required(isDeepStrictEqual(registry.parseRegistryBase(settings.composeBase()), base));
-      return await installationScope({session, rows, reports, active, validateDeploymentHostJournal, state, journalFile,
+      return await installationScope({inspecting, journalAnchor, session, rows, reports, active, validateDeploymentHostJournal, state, journalFile,
         journalRoot, localRoot, remoteRoot, memoryRoot, checkpointStorage, trust, guard, mounted, registry, recovery,
         store, initial, base, images, pin, leaseExpiresAt, work, allowCommit: next => { committed = next; },
         reviewStore: new FilesystemRemoteCheckpointStore(remoteRoot, {maxTransientUploadRetries: 0})});
@@ -485,7 +494,7 @@ async function composeScope({reviewStore, effectiveBaseJson, request, session, r
 }
 
 // Only a dedicated, fenced maintenance cut may have an empty, already staged fleet.
-async function installationScope({session, rows, reports, active, validateDeploymentHostJournal, state, journalFile,
+async function installationScope({inspecting, journalAnchor, session, rows, reports, active, validateDeploymentHostJournal, state, journalFile,
   journalRoot, localRoot, remoteRoot, memoryRoot, checkpointStorage, trust, guard, mounted, registry, recovery,
   store, initial, base, images, pin, leaseExpiresAt, work, allowCommit, reviewStore}) {
   const {deploymentId, releaseId, targetCommit, phase, leaseToken, owner: actor} = session;
@@ -531,13 +540,18 @@ async function installationScope({session, rows, reports, active, validateDeploy
     for (const row of observed.rows) verifyRunningBind(row, missing);
     return observed;
   };
-  pristine();
-  required([localRoot, remoteRoot].every(root => fs.readdirSync(root).length === 0));
+  if (!inspecting) {
+    pristine();
+    required([localRoot, remoteRoot].every(root => fs.readdirSync(root).length === 0));
+  }
   await inspectFleet();
   const challenge = {command: 'initialize', action: 'initialize', deploymentId, releaseId, targetCommit, phase,
     generation: 0, recoveryReference: null, leaseExpiresAt, heartbeat: rows.at(-1).hash, journalAnchor: null,
     images, containers: initial.expectedIds, databaseOid: pin.databaseOid, systemIdentifier: pin.systemIdentifier,
     installation: cut.hash};
+  if (inspecting) return inspectInterruption({challenge, cut, rows, guardCut, inspectFleet, preparation,
+    journalAnchor, journalFile, validateDeploymentHostJournal, state, registry, recovery, store, actor, leaseToken,
+    base, initial, reports, checkpointStorage, journalRoot, localRoot, remoteRoot, memoryRoot, trust, reviewStore});
   const review = independentRegistryReview({trust, store: reviewStore, local: localRoot, remote: remoteRoot,
     guard: guardCut, challenge});
   await review.request('installation', {});
@@ -620,4 +634,83 @@ async function installationScope({session, rows, reports, active, validateDeploy
       isDeepStrictEqual(registry.readRegistry(registrySource, base, true), {}));
     return result;
   } finally { installers.delete(owner); }
+}
+
+// Inspect only. No journal append, reconciliation, registry publish or pointer write.
+async function inspectInterruption({challenge, cut, rows, guardCut, inspectFleet, preparation,
+  journalAnchor, journalFile, validateDeploymentHostJournal, state, registry, recovery, store, actor, leaseToken,
+  base, initial, reports, checkpointStorage, journalRoot, localRoot, remoteRoot, memoryRoot, trust, reviewStore}) {
+  const {deploymentId, releaseId} = challenge;
+  const record = privateDocument(preparation, 0o400, 1024);
+  const {operationId, reference} = record;
+  required(digest(operationId) && digest(reference) && reference !== cut.details.legacyCheckpoint);
+  const journalBytes = readPinnedContent(journalFile, undefined, {maximum: 65536});
+  const journal = await validateDeploymentHostJournal(journalFile);
+  required(journalBytes.equals(Buffer.from(journal.map(row => JSON.stringify(row) + '\n').join(''))));
+  const events = journal.map(row => row.event).join('/');
+  const completed = events === 'started/stored/prepared/completed';
+  required((completed || events === 'started/stored/prepared' || events === 'started/stored/prepared/reconcile') &&
+    journal.at(-1).hash === journalAnchor && journal[1].details.phase === 'initial' &&
+    journal.every((row, i) => row.deploymentId === deploymentId && row.phase === 'BIOMETRIC_REGISTRY' &&
+      row.details.action === 'initialize' && row.details.actor === actor && row.details.operationId === operationId &&
+      row.details.releaseId === releaseId && row.details.previous === null && (!i || row.details.reference === reference)) &&
+    isDeepStrictEqual(record, {generation: 1, previous: null, reference, journalAnchor: journal[2].hash, operationId}));
+  const pointer = state.current();
+  const expected = snapshot(base, {});
+  const member = sha(expected);
+  const observe = async () => {
+    await guardCut();
+    required(isDeepStrictEqual(state.current(), pointer) &&
+      isDeepStrictEqual(privateDocument(preparation, 0o400, 1024), record) &&
+      !fs.readdirSync(reports).some(name => /^(protected-configuration\.current|biometric-registry\.prepared)\.json\./.test(name)) &&
+      readPinnedContent(journalFile, sha(journalBytes), {maximum: 65536}).equals(journalBytes));
+    if (!pointer) {
+      for (const root of [localRoot, remoteRoot]) {
+        const evidence = path.join(root, operationId + '-evidence.json');
+        required(!fs.lstatSync(evidence, {throwIfNoEntry: false}) &&
+          !fs.lstatSync(evidence + '.uploading', {throwIfNoEntry: false}));
+      }
+    }
+    const files = fs.readdirSync(registrySource);
+    const published = isDeepStrictEqual(files, ['workstations.json']);
+    required((published || !files.length) && (!completed || published) &&
+      (!pointer || (completed && isDeepStrictEqual(pointer, {generation: 1, recoveryReference: reference}))) &&
+      isDeepStrictEqual(registry.readRegistry(registrySource, base, published), {}));
+    const status = pointer ? 'committed' : completed ? 'pointer-pending' : published ? 'published-pending' : 'sealed-absent';
+    const history = installationHistory(remoteRoot, trust, challenge, rows, record, cut, member);
+    return {status, preparation: record, history};
+  };
+  const interruption = await observe();
+  const guard = async () => {
+    required(isDeepStrictEqual(await observe(), interruption));
+    return true;
+  };
+  const binding = {...challenge, command: 'inspect-installation', action: 'verify', journalAnchor,
+    generation: pointer?.generation ?? 0, recoveryReference: pointer?.recoveryReference ?? null, interruption};
+  const review = independentRegistryReview({trust, store: reviewStore, local: localRoot, remote: remoteRoot,
+    guard, challenge: binding});
+  await review.request('interruption', {});
+  const proof = await review.read('interruption');
+  required(proof.installation === cut.hash && proof.encryptedBackup === reference &&
+    proof.initialMemberSha256 === member && isDeepStrictEqual(proof.interruption, interruption));
+  const assertOwnership = async () => {
+    await review.read('interruption');
+    return true;
+  };
+  const adapter = await recovery.createBiometricRecoveryAdapter({
+    actor, operationId: review.operationId, releaseId, action: completed ? 'verify' : 'reconcile',
+    baseJson: initial.baseJson, store, deploymentId, deploymentReleaseId: releaseId, leaseToken,
+    journalRoot, localRoot, remoteRoot, memoryRoot, journalAnchor,
+    localKey: checkpointStorage.readSecret('DEPLOYMENT_LOCAL_ROLLBACK_KEY'),
+    remotePublicKey: checkpointStorage.readConfiguredFile('DEPLOYMENT_REMOTE_RECOVERY_PUBLIC_KEY'),
+    assertControllerOwnership: assertOwnership, assertFirstInstallation: async () => false,
+    sealPreparation: async () => false,
+  });
+  required(adapter.generation === Number(completed) && adapter.recoveryReference === (completed ? reference : null));
+  await readBack(adapter, reference, expected);
+  await inspectFleet();
+  await assertOwnership();
+  return Object.freeze({status: interruption.status, installation: cut.hash, heartbeat: challenge.heartbeat,
+    operationId, reviewOperationId: review.operationId, journalAnchor, generation: binding.generation,
+    recoveryReference: binding.recoveryReference, preparedReference: reference, expiresAt: proof.expiresAt});
 }

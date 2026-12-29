@@ -236,8 +236,10 @@ function installationBoundary(r, rows, policy, source, restore) {
   const phases = rows.filter(row => row.event === 'phase-transition');
   const cuts = rows.filter(row => row.event === 'biometric-installation-prepared');
   const cut = cuts[0], d = cut.details;
-  check(r.command === 'initialize' && r.action === 'initialize' && r.phase === 'MUTATION_STARTED' &&
-    r.generation === 0 && r.journalAnchor === null && r.recoveryReference === null &&
+  const inspecting = r.kind === 'interruption';
+  check((inspecting ? r.command === 'inspect-installation' && r.action === 'verify' && digest(r.journalAnchor) :
+    r.command === 'initialize' && r.action === 'initialize' &&
+    r.generation === 0 && r.journalAnchor === null && r.recoveryReference === null) && r.phase === 'MUTATION_STARTED' &&
     first.event === 'deployment-prepared' && !Object.hasOwn(first.details, 'protectedConfigurationRequired') &&
     !Object.hasOwn(first.details, 'protectedConfiguration') && rows.every(row => row.deploymentId === r.deploymentId &&
       !['ROLLBACK_STARTED','TRAFFIC_OPENED','RELEASE_STARTED'].includes(row.phase) &&
@@ -253,7 +255,8 @@ function installationBoundary(r, rows, policy, source, restore) {
   const legacy = {legacyCheckpoint: d.legacyCheckpoint, rollbackInventory: d.rollbackInventory,
     independentReadback: d.independentReadback};
   check(same(policy.installation, {cut: cut.hash, ...legacy, heartbeat: tail.hash}) &&
-    same(source.installation, {cut: cut.hash, maintenance: 'closed', registry: 'empty',
+    same(source.installation, {cut: cut.hash, maintenance: 'closed',
+      registry: inspecting && r.interruption.status !== 'sealed-absent' ? 'published-empty' : 'empty',
       priorEnrollment: 'absent', rollbackInventory: d.rollbackInventory}) &&
     same(restore.legacy, legacy) && digest(restore.initialMemberSha256) &&
     restore.initialMemberSha256 === source.initialMemberSha256);
@@ -271,10 +274,50 @@ function initialJournal(r, entries, restore) {
       journalAnchor: entries[2].hash}) && restore.members[p.reference].registryMemberSha256 === restore.initialMemberSha256);
 }
 
+function interruptionBoundary(r, entries, rows, restore, policy, source, uid) {
+  const {status, preparation, history} = r.interruption;
+  const {operationId, reference} = preparation;
+  const completed = status === 'committed' || status === 'pointer-pending';
+  check(digest(operationId) && operationId !== r.operationId &&
+    (completed || status === 'sealed-absent' || status === 'published-pending') &&
+    same(r.interruption, {status, preparation, history}) && same(source.interruption, r.interruption) &&
+    same(policy.interruption, r.interruption) && entries.at(-1).hash === r.journalAnchor &&
+    r.generation === Number(status === 'committed') &&
+    r.recoveryReference === (status === 'committed' ? reference : null));
+  initialJournal({...r, operationId, preparation}, entries.slice(0, 3), restore);
+  const last = entries[3];
+  check(entries.length === 3 ? !completed : entries.length === 4 &&
+    last.event === (completed ? 'completed' : 'reconcile') && last.deploymentId === r.deploymentId &&
+    last.phase === 'BIOMETRIC_REGISTRY' && last.details.actor === entries[0].details.actor &&
+    last.details.operationId === operationId && last.details.action === 'initialize' &&
+    last.details.previous === null && last.details.reference === reference && last.details.releaseId === r.releaseId);
+  const {interruption, ...common} = r;
+  let original;
+  for (const kind of ['installation','initial']) {
+    const prefix = incoming + '/' + operationId + '-' + kind;
+    const bytes = read(prefix + '.json', uid, 0o600, 65536);
+    const prior = json(bytes);
+    const beat = rows.find(row => row.hash === prior.heartbeat);
+    original ??= {heartbeat: prior.heartbeat, leaseExpiresAt: prior.leaseExpiresAt};
+    check(beat?.event === 'lease-heartbeat' && beat.phase === r.phase &&
+      beat.sequence > rows.find(row => row.hash === r.installation).sequence && beat.sequence < rows.at(-1).sequence &&
+      Date.parse(beat.details.leaseExpiresAt) === prior.leaseExpiresAt &&
+      same(prior, {...common, kind, operationId, command: 'initialize', action: 'initialize', generation: 0,
+        recoveryReference: null, journalAnchor: null, ...original, ...(kind === 'initial' ? {preparation} : {})}));
+    // Independent custody pins the two archived decisions. They grant no live admission.
+    const envelope = JSON.parse(read(prefix + '.signed', uid, 0o600, 65536).toString('utf8'));
+    const decision = JSON.parse(Buffer.from(envelope.payload, 'base64').toString('utf8'));
+    check(decision.kind === kind && decision.approved === true && decision.requestSha256 === sha(bytes) &&
+      decision.proof.operationId === operationId && decision.proof.installation === r.installation &&
+      decision.proof.initialMemberSha256 === restore.initialMemberSha256 &&
+      same(history[kind], {requestSha256: sha(bytes), decisionSha256: sha(JSON.stringify(decision))}));
+  }
+}
+
 // No path, expected checksum, approval flag or decision object is accepted
 // from the caller. The two selectors locate a request and its separate custody.
 function inspect(operationId, kind) {
-  const installing = kind === 'installation' || kind === 'initial';
+  const installing = kind === 'installation' || kind === 'initial' || kind === 'interruption';
   check(digest(operationId) && (installing || ['carrier','deployment','compose'].includes(kind)));
   const held = storageLock();
   const uid = Number(execFileSync('/usr/bin/id', ['-u', 'sabalan-backup'], {
@@ -294,6 +337,7 @@ function inspect(operationId, kind) {
   if (kind === 'compose') fields.push('composeAction','direction','checkpointReference','image');
   if (installing) fields.push('installation');
   if (kind === 'initial') fields.push('preparation');
+  if (kind === 'interruption') fields.push('interruption');
   check(same(Object.keys(r).sort(), fields.sort()) && r.format === 'sabalan-biometric-review/v1' &&
     r.kind === kind && r.operationId === operationId && id(r.deploymentId) && id(r.releaseId) &&
     /^[a-f0-9]{40}$/.test(r.targetCommit) && Number.isSafeInteger(r.generation) &&
@@ -329,7 +373,10 @@ function inspect(operationId, kind) {
   let initial;
   if (installing) {
     installationBoundary(r, rows, policy, source, restore);
-    if (kind === 'installation') {
+    if (kind === 'interruption') {
+      interruptionBoundary(r, registry, rows, restore, policy, source, uid);
+      refs.add(r.interruption.preparation.reference);
+    } else if (kind === 'installation') {
       check(policy.registryJournalSha256 === null && !fs.lstatSync(root + '/installation.registry.jsonl', {throwIfNoEntry: false}));
     } else {
       const {preparation, ...common} = r;

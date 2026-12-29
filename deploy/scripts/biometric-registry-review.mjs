@@ -44,6 +44,44 @@ function readDecision(file, trust) {
   return JSON.parse(payload.toString('utf8'));
 }
 
+// Historical signatures establish provenance only. A fresh interruption
+// decision is mandatory even if both old decisions have yet to expire.
+export function installationHistory(remote, trust, challenge, rows, preparation, cut, member) {
+  const {operationId} = preparation;
+  required(digest(operationId));
+  const history = {};
+  let original;
+  for (const kind of ['installation','initial']) {
+    const prefix = path.join(remote, operationId + '-' + kind);
+    const file = prefix + '.json';
+    const stat = fs.lstatSync(file);
+    required(stat.isFile() && stat.nlink === 1 && stat.size <= 65536 && fs.realpathSync(file) === file);
+    const raw = fs.readFileSync(file);
+    const request = JSON.parse(raw.toString('utf8'));
+    const beat = rows.find(row => row.hash === request.heartbeat);
+    required(beat?.event === 'lease-heartbeat' && beat.phase === challenge.phase &&
+      beat.sequence > cut.sequence && beat.sequence < rows.at(-1).sequence &&
+      Date.parse(beat.details.leaseExpiresAt) === request.leaseExpiresAt);
+    original ??= {heartbeat: request.heartbeat, leaseExpiresAt: request.leaseExpiresAt};
+    const expected = {format: 'sabalan-biometric-review/v1', kind, operationId, ...challenge, ...original,
+      ...(kind === 'initial' ? {preparation} : {})};
+    required(raw.equals(Buffer.from(JSON.stringify(expected) + '\n')));
+    const signed = readDecision(prefix + '.signed', trust);
+    const p = signed.proof;
+    required(signed.format === 'sabalan-biometric-independent/v1' && signed.kind === kind &&
+      signed.approved === true && signed.requestSha256 === sha(raw) && p?.operationId === operationId &&
+      p.format === 'sabalan-biometric-carriers/v1' && p.target === 'production' &&
+      p.releaseId === challenge.releaseId && p.recoveryReference === null && p.installation === cut.hash &&
+      p.initialMemberSha256 === member && isDeepStrictEqual(p.images, challenge.images) &&
+      Number.isSafeInteger(p.expiresAt) && p.expiresAt > Date.parse(beat.at) && p.expiresAt <= original.leaseExpiresAt &&
+      [p.encryptedBackup, p.independentReadback, p.restore, p.independentAdmission].every(digest) &&
+      (kind === 'initial' ? p.encryptedBackup === preparation.reference && isDeepStrictEqual(p.preparation, preparation) :
+        p.encryptedBackup === cut.details.legacyCheckpoint && p.independentReadback === cut.details.independentReadback));
+    history[kind] = {requestSha256: sha(raw), decisionSha256: sha(JSON.stringify(signed))};
+  }
+  return history;
+}
+
 // Only bounded, signed answers from the independent mount are accepted.
 // The request contains no environment, key material, workstation data or lease token.
 export function independentRegistryReview({trust, store, local, remote, guard, challenge}) {
@@ -59,7 +97,7 @@ export function independentRegistryReview({trust, store, local, remote, guard, c
     const target = path.join(remote, name);
     required(!fs.lstatSync(target, {throwIfNoEntry: false}) &&
       !fs.lstatSync(target + '.uploading', {throwIfNoEntry: false}));
-    if (['compose','installation','initial'].includes(kind)) required(body.length <= 65536 &&
+    if (['compose','installation','initial','interruption'].includes(kind)) required(body.length <= 65536 &&
       !fs.lstatSync(path.join(remote, operationId + '-' + kind + '.signed'), {throwIfNoEntry: false}));
     const fd = fs.openSync(file, 'wx', 0o600);
     try {
@@ -67,7 +105,7 @@ export function independentRegistryReview({trust, store, local, remote, guard, c
       const dir = fs.openSync(local, 'r');
       try { fs.fsyncSync(dir); } finally { fs.closeSync(dir); }
       await store.assertAvailable(body.length);
-      if (['compose','installation','initial'].includes(kind)) await guard();
+      if (['compose','installation','initial','interruption'].includes(kind)) await guard();
       const receipt = await store.uploadVerified(file, name, sha(body));
       required(receipt.objectPath === target && receipt.checksum === sha(body) && receipt.size === body.length);
       const saved = fs.lstatSync(target);
@@ -97,7 +135,7 @@ export function independentRegistryReview({trust, store, local, remote, guard, c
     await guard();
     timely();
     const signed = readDecision(file, trust);
-    if (['compose','installation','initial'].includes(kind)) {
+    if (['compose','installation','initial','interruption'].includes(kind)) {
       if (kind === 'compose') required(isDeepStrictEqual(signed.proof?.compose, challenge));
       await guard();
       timely();

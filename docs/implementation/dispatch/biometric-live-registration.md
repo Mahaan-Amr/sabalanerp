@@ -230,6 +230,49 @@ pins installationRequestSha256, the registry journal ends at prepared and
 restore.members contains exactly the new encrypted member. Both decisions
 require explicit external policy and independent approval.
 
+### Interrupted installation at the first generation
+
+Before any retry, generic legacy fallback, rollback, or traffic reopening,
+keep maintenance closed and renew the heartbeat under the original deployment
+and both leases. In the authenticated process call the controller export
+inspectBiometricInstallation with exactly repository, sessionPath, deploymentId,
+releaseId, targetCommit, phase MUTATION_STARTED, command inspect-installation
+and action verify. Keep the installation cut and original session intact.
+This operation only appends a fresh review request to custody. It never invokes
+initialize, reconcile, audit, registry publication or pointer replacement.
+
+| status | Verified observation | Required handling |
+| --- | --- | --- |
+| sealed-absent | Sealed preparation and both snapshots exist, with no live member or pointer | Hold. Absence cannot distinguish a lost member from an interrupted publication. |
+| published-pending | The empty member is visible and matches the snapshot, with no completed row or pointer | Protect the published member. Require separately admitted journal reconciliation. |
+| pointer-pending | Completed journal and matching member, with no pointer | Protect the completed generation. Require separately admitted pointer recovery. |
+| committed | The matching member, completed journal and generation 1 pointer agree | Preserve the generation and verify shared completion evidence before continuing the protected gates. |
+
+The frozen result includes status, installation (cut hash), heartbeat,
+operationId (original installation), reviewOperationId, journalAnchor,
+generation and recoveryReference of the actual pointer (0 and null if
+absent), preparedReference and expiresAt. Use only under that live heartbeat.
+No status authorizes rollback, retry, a write or opening traffic. Reject any
+exception or expired observation. A missing seal, changed fleet, incomplete
+write, unexpected journal history, pending writer lock or conflicting
+evidence requires a protected hold. Earlier interruptions without a sealed
+preparation cannot be classified here.
+
+The new review kind interruption binds the exact cut, live heartbeat and
+journal tail. Its interruption object contains status, preparation and
+history. Each history entry (installation and initial) carries requestSha256
+over the original request bytes and decisionSha256 over compact JSON of
+the decoded signed decision. Retain the original request and signed files
+under independent custody as private 0600 files. The host verifies historical
+signatures for provenance, then requires a fresh decision. The independent
+owner must authenticate both archived decisions separately, pin the same
+interruption object in policy and independent source measurements, and
+check the original snapshot against restored legacy configuration. Use
+source.installation.registry empty for sealed-absent and published-empty
+for a visible empty member. The interruption proof binds installation,
+interruption, initialMemberSha256 and encryptedBackup equal to the prepared
+reference. A missing pointer never substitutes for the encrypted member.
+
 ## Private operation interface
 
 Call runProtectedBiometricOperation(controller, registry, recovery, action, request) from
@@ -408,7 +451,7 @@ Each .signed file contains canonical base64 payload and signature fields.
 The Ed25519 signed message is the UTF-8 domain sabalan-biometric-independent/v1
 followed by LF and the decoded payload bytes. The UTF-8 JSON payload contains
 format sabalan-biometric-independent/v1, kind carrier, deployment, compose,
-installation or initial, approved
+installation, initial or interruption, approved
 true, requestSha256 over the exact request bytes including the final LF, and
 proof. The proof follows the carrier contract above with the exact ordered
 image list, operation ID and expiry no later than the lease. A deployment proof
@@ -471,7 +514,7 @@ in these repository contracts. No change to those roles is part of this work.
 
 [validateIndependentBiometricRequest](../../../deploy/scripts/biometric-registry-issuer-validation.mjs)
 takes only operationId and kind (carrier, deployment, compose, installation
-or initial). It runs under the
+initial or interruption). It runs under the
 existing backup storage owner's exclusive FD 9. It has no CLI, signing function,
 approval output, writable state or dependency on the requesting client.
 On success it returns nothing. A failure raises BIOMETRIC_INDEPENDENT_EVIDENCE_UNPROVEN.

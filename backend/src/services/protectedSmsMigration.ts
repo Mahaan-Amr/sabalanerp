@@ -185,8 +185,10 @@ async function applyProtectedSmsMigration(input: Sources) {
     for (const [start, end] of [[0, 5], [5, 18], [18, 19], [19, 20], [20, 21], [21, 29], [29, 30]]) {
       await tx.$executeRawUnsafe(lines.slice(start, end).join('\n'));
     }
-    const [state] = await tx.$queryRaw<Array<{ valid: boolean }>>`
-      SELECT (SELECT count(*)=1 AND max(id)=1 AND isfinite(max("effectiveAt"))
+    const [state] = await tx.$queryRaw<Array<{ valid: boolean; activationMicros: string }>>`
+      SELECT (SELECT (extract(epoch FROM "effectiveAt") * 1000000)::bigint::text
+              FROM public.sms_tracking_activation WHERE id=1) AS "activationMicros",
+        (SELECT count(*)=1 AND max(id)=1 AND isfinite(max("effectiveAt"))
         AND max("effectiveAt")<=clock_timestamp()::timestamptz(3) FROM public.sms_tracking_activation)
         AND NOT EXISTS (SELECT FROM public.sms_delivery_records)
         AND (SELECT count(*)=2 AND bool_and(
@@ -205,7 +207,8 @@ async function applyProtectedSmsMigration(input: Sources) {
             'SELECT WITH GRANT OPTION,INSERT WITH GRANT OPTION,UPDATE WITH GRANT OPTION'))
           FROM pg_class c CROSS JOIN pg_roles r WHERE r.rolname=${runtime}
             AND c.oid IN ('public.sms_tracking_activation'::regclass,'public.sms_delivery_records'::regclass)) AS valid`;
-    requireSms(state?.valid, 'SMS_RUNTIME_ACCESS_UNPROVEN');
+    requireSms(state?.valid && typeof state.activationMicros === 'string'
+      && /^[1-9][0-9]{0,15}000$/.test(state.activationMicros), 'SMS_RUNTIME_ACCESS_UNPROVEN');
     const scope = { ...paperScope, appliedNames: new Set([...(paperScope.appliedNames ?? []), sms]),
       tables: [...new Set([...paperScope.tables, 'sms_tracking_activation', 'sms_delivery_records'])].sort() };
     const receipt = JSON.stringify({ format: LOGICAL_CATALOG_RECEIPT, sqlSha256, order,
@@ -218,7 +221,10 @@ async function applyProtectedSmsMigration(input: Sources) {
       VALUES (${randomUUID()},${sqlSha256},clock_timestamp(),${sms},${receipt},clock_timestamp(),1)`;
     requireSms(await history(tx, receipt) === logs, 'SMS_PAPER_RECEIPT_CHANGED');
     requireSms(isDeepStrictEqual(await checkOwner(true), checkpoint), 'SMS_CHECKPOINT_CHANGED');
-    return receipt;
+    return { receiptSha256: catalogHash(receipt), activationMicros: state.activationMicros,
+      deploymentId: owner.deploymentId, targetCommit: checkpoint.targetCommit };
   }, { maxWait: 1000, timeout: 180000 });
-  return { receiptSha256: catalogHash(committed) };
+  // The independent owner must verify the observation before any release decision.
+  boundary();
+  return { ...committed, productionAdmission: false } as const;
 }

@@ -836,15 +836,30 @@ function verifyRecoveryCensus(r, policy, source, inventory, terminals, state) {
     new Set(source.fleet.map(item => item.claim.namespace)).size === source.fleet.length);
   const prior = expected.carriers.find(c => c.id === container);
   const changedWorker = expected.priorWorker !== worker.activeClaimSha256;
-  if (before && container !== worker.id && changedWorker) {
+  if ((before || after) && container !== worker.id && changedWorker) {
     const workerSha256 = expected.priorWorker;
     const {image, service} = prior;
+    const active = source.fleet.find(item => item.container === worker.id);
+    check(!pending.has(worker.id) && active.service === 'backend' && active.running === true &&
+      active.health === 'healthy' && active.claim.phase === 'ACTIVE' && active.claim.role === 'standalone' &&
+      active.claimSha256 === workerSha256 && inventory.priorWorker === workerSha256 &&
+      inventory.carriers.find(item => item.id === worker.id)?.activeClaimSha256 === workerSha256);
     const bytes = Buffer.from(JSON.stringify({container, format: 'sabalan-api-rebind/v1', image, service, workerSha256}) + '\n');
     const pin = sha(bytes);
-    check(r.rebindWorkerSha256 === workerSha256 && source.rebindGrantSha256 === pin &&
-      policy.rebindGrantSha256 === pin && !state.grants.has(container) &&
-      state.capture(custody + '/' + r.operationId + '/reader-recovery-step.grant.json', 0, 0o400, 16384).equals(bytes));
-    state.grants.add(container);
+    if (before) {
+      // watchApiRebind publishes only after this decision. The policy
+      // commits to exact bytes, never to an already published grant.
+      check(r.rebindWorkerSha256 === workerSha256 && policy.rebindGrantSha256 === pin &&
+        !Object.hasOwn(source, 'rebindGrantSha256') && !state.grants.has(container));
+      state.grants.set(container, pin);
+    } else {
+      // Both independently pinned observations must now report the grant
+      // committed by the archived, signed before step. No second grant.
+      const api = source.fleet.find(item => item.container === container);
+      check(!Object.hasOwn(r, 'rebindWorkerSha256') && !Object.hasOwn(policy, 'rebindGrantSha256') &&
+        state.grants.get(container) === pin && source.rebindGrantSha256 === pin &&
+        api.claim.phase === 'ACTIVE' && api.claim.workerSha256 === workerSha256);
+    }
   } else check(!Object.hasOwn(r, 'rebindWorkerSha256') && !Object.hasOwn(policy, 'rebindGrantSha256') &&
     !Object.hasOwn(source, 'rebindGrantSha256'));
   if (after) {
@@ -911,8 +926,8 @@ function recoveryHistory(r, rows, policy, source, second, uid, capture, verifier
       const intent = Buffer.from(JSON.stringify({format: 'sabalan-biometric-reader-recovery-intent/v1',
         deploymentId, releaseId, targetCommit, heartbeat, maintenanceSha256, inventorySha256, rollbackInventory,
         drainIntentSha256, recoveryReadySha256, recoveryHandoff, independentReadback, order}) + '\n');
-      state = {gate: p, worker, order, intent, binding, capture, expected: structuredClone(inventory),
-        pending: new Set(p.stopped), grants: new Set(), identities: new Set(inventory.carriers.flatMap(c =>
+      state = {gate: p, worker, order, intent, binding, expected: structuredClone(inventory),
+        pending: new Set(p.stopped), grants: new Map(), identities: new Set(inventory.carriers.flatMap(c =>
           [c.activeClaimSha256,c.instanceSha256,c.lifetimeSha256]))};
     } else {
       const stage = index === 1 ? 'intent' : index % 2 ? 'after' : 'before';
@@ -953,6 +968,7 @@ function recoveryHistory(r, rows, policy, source, second, uid, capture, verifier
       return json(bytes);
     };
     const p = pinned('policy', policySha256);
+    if (index) check(same(p.history, history.slice(0, index)));
     const prefix = storage + '/' + operationId + '-' + kind;
     const raw = capture(prefix + '.json', uid, 0o600, 65536);
     const q = json(raw);
@@ -968,6 +984,9 @@ function recoveryHistory(r, rows, policy, source, second, uid, capture, verifier
       decision.format === 'sabalan-biometric-independent/v1' && decision.kind === kind &&
       decision.requestSha256 === sha(raw) && proof.operationId === operationId && proof.target === 'production' &&
       proof.format === 'sabalan-biometric-' + kind + '/v1' && same(proof.binding, binding) &&
+      Object.hasOwn(proof, 'rebindGrantSha256') === Object.hasOwn(q, 'rebindWorkerSha256') &&
+      ['heartbeat','recoveryIntentSha256','stage','index','previousReadback'].every(key =>
+        !Object.hasOwn(proof, key) || proof[key] === q[key]) &&
       proof.independentAdmission === q.approvalSha256 && proof.expiresAt === p.validUntil &&
       proof.validFrom === p.validFrom && ['sourceSha256','independentReadback','observedAt','readBackAt',
         'recoveryHandoff','unknownCount', ...(index ? ['workerSha256','remaining','carrier','rebindGrantSha256'] :

@@ -151,11 +151,84 @@ selected immutable image and the exact existing fleet. Carrier and deployment
 approvals alone cannot authorize Compose. This branch neither produces a
 Compose decision nor grants the independent validator signing authority.
 
-First installation is closed. The existing session requires an enrolled
+First installation is closed in Compose. The existing session requires an enrolled
 pointer, journal and mounted fleet before it can grant ownership. A directory
 alone is insufficient. A disabled legacy session must stay legacy. A distinct
 approved initial cut with compatible rollback readers and recovery evidence
 is required before this callback can run.
+
+### Optional Maintenance installation
+
+The private export initializeBiometricMaintenance(request) in
+biometric-registry-controller.mjs is a separate, single-purpose operation.
+It accepts repository, sessionPath, deploymentId, releaseId, targetCommit,
+phase MUTATION_STARTED and command and action both initialize. No installer
+payload, credential, policy path, callback or enrollment flag supplies authority.
+The host uses the pinned operations bundle, FD 9, active database lease and
+advisory holder. Neither legacy nor Compose calls this export.
+
+The shared controller in a622f43f has no safe first-installation handoff.
+It treats a directory without a pointer as incomplete and pins legacy status
+at deployment preparation. Do not bypass that check or rewrite the first row.
+The following work belongs to a separately approved Maintenance controller.
+
+1. Establish an unenrolled legacy cut with no registry or pointer, prove
+   absence of enrollment history independently, close traffic, drain services
+   and verify both full checkpoints. Protect the original environment, all
+   identities including PC02, the missing registry state, previous carriers
+   and rollback inventory. Require independent restore and reader compatibility
+   before staging any change.
+2. Under the same leases append exactly one biometric-installation-prepared
+   event after the REMOTE_CHECKPOINT_VERIFIED transition and before
+   MUTATION_STARTED. Its details contain format sabalan-biometric-installation/v1,
+   releaseId, targetCommit and lowercase SHA-256 references legacyCheckpoint,
+   rollbackInventory and independentReadback. The journal event alone grants
+   no permission.
+3. Keep public maintenance verified throughout. Under the dedicated admission
+   stage the empty private directory and compatible read-only carriers,
+   including retained and rollback APIs. Leave the dedicated local and remote
+   biometric storage and journal directories empty. Obtain a fresh heartbeat
+   at MUTATION_STARTED and invoke the export in the owning Node process.
+4. On success bind generation 1, recoveryReference and journalAnchor to an
+   independently verified installation completion in the shared controller.
+   Preserve the legacy cut and the new protected reference separately.
+   Provide explicit resume, rollback and enrollment-aware gates before
+   reopening traffic. Never continue the original legacy release implicitly.
+   These shared transitions and staging are absent in a622f43f. Until they
+   exist, leave this optional path disconnected.
+
+The host requires two independent decisions for one fresh operationId and
+heartbeat. Both use generation 0, null recoveryReference and journalAnchor,
+and installation equal to the preparation event hash. The first kind is
+installation. Its proof binds installation, encryptedBackup to legacyCheckpoint,
+independentReadback to the legacy receipt, and initialMemberSha256 to the
+independently restored base serialized by snapshot(base, {}). The host checks
+this measurement against the unchanged base on all carriers. It writes no
+workstation identities to the new registry.
+
+After encrypted backup and both readbacks, kind initial additionally carries
+the exact preparation record. Its proof binds installation, preparation,
+initialMemberSha256 and encryptedBackup equal to preparation.reference.
+Only after verifying the second decision, the three-event journal prefix,
+the sealed preparation, both member copies and the still empty directory
+may the owner publish an empty object. The completed journal, live mounts
+and sealed reference precede the atomic generation 1 pointer. Retain all
+evidence. Any partial result requires closed maintenance and protected
+recovery. Never clear a directory, retry initialize or infer a legacy state
+from an absent pointer after interruption.
+
+The independent validator uses policy.installation containing cut,
+legacyCheckpoint, rollbackInventory, independentReadback and heartbeat.
+source.installation contains cut, maintenance closed, registry empty,
+priorEnrollment absent and rollbackInventory. restore.legacy contains the
+three checkpoint, inventory and readback references. source.initialMemberSha256
+and restore.initialMemberSha256 must agree. These measurements require
+independent custody of the actual prior state and authenticated recovery.
+For installation the policy registryJournalSha256 is null, the registry
+journal is absent and restore.members is empty. For initial the policy also
+pins installationRequestSha256, the registry journal ends at prepared and
+restore.members contains exactly the new encrypted member. Both decisions
+require explicit external policy and independent approval.
 
 ## Private operation interface
 
@@ -334,7 +407,8 @@ and independently and compares the stored bytes. Retain all three with the cut.
 Each .signed file contains canonical base64 payload and signature fields.
 The Ed25519 signed message is the UTF-8 domain sabalan-biometric-independent/v1
 followed by LF and the decoded payload bytes. The UTF-8 JSON payload contains
-format sabalan-biometric-independent/v1, kind carrier, deployment or compose, approved
+format sabalan-biometric-independent/v1, kind carrier, deployment, compose,
+installation or initial, approved
 true, requestSha256 over the exact request bytes including the final LF, and
 proof. The proof follows the carrier contract above with the exact ordered
 image list, operation ID and expiry no later than the lease. A deployment proof
@@ -396,7 +470,8 @@ in these repository contracts. No change to those roles is part of this work.
 ### Validation only on the independent host
 
 [validateIndependentBiometricRequest](../../../deploy/scripts/biometric-registry-issuer-validation.mjs)
-takes only operationId and kind (carrier, deployment or compose). It runs under the
+takes only operationId and kind (carrier, deployment, compose, installation
+or initial). It runs under the
 existing backup storage owner's exclusive FD 9. It has no CLI, signing function,
 approval output, writable state or dependency on the requesting client.
 On success it returns nothing. A failure raises BIOMETRIC_INDEPENDENT_EVIDENCE_UNPROVEN.

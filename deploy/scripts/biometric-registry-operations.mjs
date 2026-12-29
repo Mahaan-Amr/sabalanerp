@@ -2,9 +2,11 @@ import { lstatSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 import { registrySource, verifyBiometricFleet } from './biometric-registry-binding.mjs';
 import { biometricOwner } from './biometric-registry-controller.mjs';
+import { isInstallationOwner } from './biometric-registry-host.mjs';
 import { readBack, snapshot } from './biometric-registry-checkpoint.mjs';
 
 const safeId = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(value);
+const installations = new WeakSet();
 function requireSafe(value) {
   if (!value) throw new Error('Protected biometric operation refused');
 }
@@ -27,6 +29,7 @@ export async function runBiometricOperation(controller, registry, action, reques
     const transportId = registration ? request.transportKeyId : undefined;
     requireSafe(!registration || (safeId(id) && safeId(transportId)));
     return await controller.withProtectedLease(action, id, async lease => {
+      if (action === 'initialize') requireSafe(installations.has(lease));
       const { actor, releaseId, operationId } = lease;
       requireSafe([actor, releaseId, operationId].every(safeId));
       const audit = async (result, reference) => requireSafe(await lease.audit({
@@ -90,6 +93,10 @@ export async function runBiometricOperation(controller, registry, action, reques
         if (initializing || action === 'add' || action === 'restore') {
           await audit('prepared', reference);
           await guard();
+          if (initializing) {
+            await readBack(lease, reference, snapshot(base, {}));
+            requireSafe(await lease.assertFirstInstallation() === true);
+          }
           publishing = true;
           registry.publishRegistry(registrySource, base, before, JSON.stringify(after));
         }
@@ -116,6 +123,7 @@ export async function runProtectedBiometricOperation(controller, registry, recov
     const bound = {
       async withProtectedLease(operation, workstationId, work) {
         return controller.withProtectedLease(operation, workstationId, async authority => {
+          requireSafe(operation === action && (operation !== 'initialize' || isInstallationOwner(authority)));
           const owner = biometricOwner(authority);
           const adapter = await recovery.createBiometricRecoveryAdapter({
             ...await owner.biometricCustody(),
@@ -136,7 +144,10 @@ export async function runProtectedBiometricOperation(controller, registry, recov
             inspectFleet: () => owner.inspectFleet(),
             assertFirstInstallation: () => owner.assertFirstInstallation(),
           };
-          const result = await work(lease);
+          if (operation === 'initialize') installations.add(lease);
+          let result;
+          try { result = await work(lease); }
+          finally { installations.delete(lease); }
           const evidence = await adapter.evidence();
           await adapter.assertOwnership();
           await owner.commitBiometricEvidence(evidence);

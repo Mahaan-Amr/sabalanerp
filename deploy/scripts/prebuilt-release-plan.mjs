@@ -20,6 +20,17 @@ export const registryModules = Object.freeze(scripts([
 export const registryServices = Object.freeze([
  'biometricRegistryRecovery','biometricWorkstationRegistry','deploymentHostJournal','deploymentCheckpointStorage',
 ]);
+// The routing owner invokes Python directly. The observer loads its peer
+// by filename, and the closure check streams the runtime owner over stdin.
+// Keep these inputs in the same source/output parity check as the JS files.
+export const nativeObserverFiles = Object.freeze(scripts([
+ 'erp_native_checkpoint.py','erp_sms_return.py','erp_native_release.py','same-release-host.py',
+ 'backend-runtime-owner.py','legacy-backend-signal.py','native_host_packages.py',
+ 'native_postgres.py','native_postgres_transport.py','native_advisory.py','native_lease.py',
+ 'docker_engine_controller.py','native_source.py','native_handoff.py','host_postgres.py',
+ 'erp_edge_refresh.py','erp_ingress_gate.py','native_provision.py','native_engine_masks.py',
+ 'native_engine_packages.py','native_host_install.py',
+]));
 const registryFiles = [...registryModules,'deploy/scripts/native_postgres.py',
  ...registryServices.map(name => 'backend/dist/services/' + name + '.js')];
 const readiness = 'deploy/scripts/erp-api-readiness.mjs';
@@ -84,6 +95,7 @@ export function validateConfigurationHostFiles(files, {registryRequired=false, r
   for(const name of names)assert.ok(Object.hasOwn(files,name),'Missing pinned host file: '+name);
  };
  requireFiles(configurationFiles);
+ requireFiles(nativeObserverFiles);
  if(registryRequired || registryFiles.some(name=>name!=='deploy/scripts/native_postgres.py' && Object.hasOwn(files,name)))
   requireFiles(registryFiles);
  if(readinessRequired || Object.hasOwn(files,readiness))

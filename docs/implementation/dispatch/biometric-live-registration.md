@@ -167,10 +167,56 @@ payload, credential, policy path, callback or enrollment flag supplies authority
 The host uses the pinned operations bundle, FD 9, active database lease and
 advisory holder. Neither legacy nor Compose calls this export.
 
-The shared controller in a622f43f has no safe first-installation handoff.
-It treats a directory without a pointer as incomplete and pins legacy status
-at deployment preparation. Do not bypass that check or rewrite the first row.
-The following work belongs to a separately approved Maintenance controller.
+The install function in protected-configuration.mjs at 9be5059c calls
+withVerifiedBiometricInstallation(request, work). Only its live, single-use
+installation-initialize scope can enter initializeBiometricMaintenance.
+Do not bypass legacy checks or rewrite the first row.
+
+| command | phase | Required binding |
+| --- | --- | --- |
+| installation-preflight | PREFLIGHT | Host lock, no session or registry, approvalSha256 and maintenanceSha256 |
+| installation-prepare | REMOTE_CHECKPOINT_VERIFIED | Same pins, session, heartbeat and null installation |
+| installation-stage | MUTATION_STARTED | Same pins, session, fresh heartbeat and preparation event hash |
+| installation-initialize | MUTATION_STARTED | Same pins, session, fresh heartbeat, preparation hash and staged directory |
+
+The host verifies the exact launcher arguments against the request in the
+same Node process. Session-bound calls also verify the live database lease,
+advisory holder and journal. The approval digest selects independent admission.
+The maintenance digest identifies the launcher-verified plan. Neither grants
+permission. A fresh installation-gate decision is required for every command.
+Only the independent issuer with the existing pinned Ed25519 trust anchor
+can authorize that exact request. It must authenticate both pins independently.
+
+Use the verified checkpoint mount root for these non-secret reviews so the
+biometric-registry subdirectory remains pristine. The same operation ID
+binds the gate and any installation-completion request. Use the existing
+signed envelope and exact request checksum, including LF. The proof format
+is sabalan-biometric-installation-gate/v1. Require production, operationId,
+validFrom and expiresAt in milliseconds, independentAdmission equal to
+approvalSha256, recoveryHandoff digest and binding equal to the full challenge.
+The challenge includes command, phase, both pins, reviewExpiresAt and
+installationRequestSha256 over compact JSON of sorted [field, value] pairs
+of the exact public request. Session-bound challenges also carry deploymentId,
+releaseId, targetCommit, heartbeat, installation, databaseOid and systemIdentifier.
+Preflight has a 60-second review ceiling without a database lease. The other
+calls use the current lease expiry. Keep the 30-second execution reserve.
+
+Session-bound gate proofs include legacyCheckpoint, rollbackInventory and
+independentReadback. Completion requires an independent readback for the
+actual completed object, the same admission and recovery handoff, and an
+expiry within the gate. The host checks the completed registry journal and
+pointer before accepting the exact shared append. The existing issuer-side
+registry validator cannot certify staging or recovery readiness. It grants
+no decision for either new review kind.
+
+The host deliberately refuses assertRecoveryReady and stageApprovedCarriers.
+No approved executable currently recovers every interrupted installation
+under maintenance, preserves the legacy checkpoint and generation one, and
+hands off to enrollment-aware rollback and traffic gates. No approved
+whole-fleet stager currently verifies the previous inventory, stages compatible
+standalone and retained readers and preserves rollback carriers before a
+pointer exists. A signed digest or an inspection alone cannot provide these
+capabilities. Keep installation blocked, including direct initialization.
 
 1. Establish an unenrolled legacy cut with no registry or pointer, prove
    absence of enrollment history independently, close traffic, drain services
@@ -194,8 +240,7 @@ The following work belongs to a separately approved Maintenance controller.
    Preserve the legacy cut and the new protected reference separately.
    Provide explicit resume, rollback and enrollment-aware gates before
    reopening traffic. Never continue the original legacy release implicitly.
-   These shared transitions and staging are absent in a622f43f. Until they
-   exist, leave this optional path disconnected.
+   The shared launcher intentionally stops under maintenance for this handoff.
 
 The host requires two independent decisions for one fresh operationId and
 heartbeat. Both use generation 0, null recoveryReference and journalAnchor,

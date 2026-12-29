@@ -6,17 +6,22 @@ NATIVE_CONTROL=0
 configuration_owner_mode=pending
 installation_pin=
 installation_hold=0
-# Explicit intent is a selector only. Keep the full native refresh admission
-# and require an independently authenticated installation decision as well.
+# No generation-one handoff or dedicated rollback exists yet. The presence
+# of a stager or independent approval must never enable this operation.
 if [ "${1:-}" = --initialize-biometric-maintenance ]; then
-  [ "$#" -eq 9 ] && [ "$3" = --refresh-erp-edge ] && [ "${#2}" -eq 64 ] || exit 1
-  case "$2" in *[!0-9a-f]*) exit 1 ;; esac
-  installation_pin="$2"
-  shift 2
+  echo 'BIOMETRIC_INSTALLATION_HANDOFF_UNAVAILABLE' >&2
+  exit 1
 fi
 readonly installation_pin
+installation_inspection=0
 configuration_render=base
-if [ "${1:-}" != --verify-native-postgres ] && { [ -n "${SABALAN_DATABASE_TRANSPORT:-}" ] || [ -e /run/sabalan-postgres ] || [ -e /etc/sabalan-postgres ]; }; then
+if [ "${1:-}" = --inspect-biometric-installation ]; then
+  # Only the existing owner may inspect. No acquisition or generic resume.
+  [ "$#" -eq 4 ] && [ "$2" = /opt/sabalanerp/deploy/.env.prod ] &&
+    [ -z "${SABALAN_DATABASE_TRANSPORT:-}" ] && [ -f /etc/sabalan-postgres/pin.json ] &&
+    [ -S /run/sabalan-ingress/upstream.sock ] || exit 1
+  installation_inspection=1
+elif [ "${1:-}" != --verify-native-postgres ] && { [ -n "${SABALAN_DATABASE_TRANSPORT:-}" ] || [ -e /run/sabalan-postgres ] || [ -e /etc/sabalan-postgres ]; }; then
   if [ "$#" -eq 7 ] && { [ "$1" = --adopt-erp-edge ] || [ "$1" = --refresh-erp-edge ]; } && [ "$4" = --maintenance-images ] &&
     [ "$5" = /opt/sabalanerp/deploy/.env.prod ] && [ -z "${SABALAN_DATABASE_TRANSPORT:-}" ] &&
     [ -f /etc/sabalan-postgres/pin.json ] && [ -S /run/sabalan-ingress/upstream.sock ]; then
@@ -27,6 +32,7 @@ if [ "${1:-}" != --verify-native-postgres ] && { [ -n "${SABALAN_DATABASE_TRANSP
   fi
 fi
 
+readonly installation_inspection
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 REPO_ROOT="${DEPLOYMENT_REPO_ROOT:-$(CDPATH= cd -- "${SCRIPT_DIR}/../.." && pwd)}"
 OPERATIONS_ROOT="$(CDPATH= cd -- "${SCRIPT_DIR}/../.." && pwd)"
@@ -163,7 +169,7 @@ PREBUILT_RELEASE_PLAN=""
 PREBUILT_RELEASE_SHA256=""
 MAINTENANCE_RECOVERY_ID=""
 MAINTENANCE_RECOVERY_PLAN_SHA256=""
-if [ "${1:-}" = "--resume-maintenance-images" ]; then
+if [ "$installation_inspection" = 1 ] || [ "${1:-}" = "--resume-maintenance-images" ]; then
   [ "$#" -eq 4 ] || { echo 'Usage: deploy.sh --resume-maintenance-images <env> <deployment-id> <plan-sha256>' >&2; exit 1; }
   MAINTENANCE_IMAGE_SELECTION=1
   MAINTENANCE_RECOVERY_ID="$3"
@@ -1921,6 +1927,11 @@ function checkLock(){
 async function run(){
   const enrolled=exists('/var/lib/sabalanerp/biometric-registry') ||
     exists(path.join(reports,'protected-configuration.current.json'));
+  const inspecting=command==='inspect-installation';
+  if(inspecting){
+    assert.ok(maintenance==='1' && recoveryId && recoveryHash && args.length===7 && exists(session));
+    checkLock();
+  }
   const installing=['installation-preflight','installation-prepare','installation-stage','installation-initialize'].includes(command);
   if(installing){
     assert.ok(maintenance==='1' && !recoveryId && !recoveryHash && args.length===8 && digest.test(args[7]));
@@ -1939,7 +1950,7 @@ async function run(){
       }
     }
   }
-  if(!enrolled && !installing){
+  if(!enrolled && !installing && !inspecting){
     assert.ok(command==='legacy' || command==='status');
     if(command==='legacy')checkLock();
     if(exists(session)){
@@ -1985,6 +1996,10 @@ async function run(){
       const saved=JSON.parse(read(session,1024**2,0o600n));
       if(recoveryId)assert.equal(saved.deploymentId,recoveryId);
       assert.equal(saved.maintenanceImages?.planSha256,expected);
+      if(inspecting){
+        assert.ok(saved.phase==='MUTATION_STARTED' && saved.bootstrap===false);
+        args.splice(3,4,recoveryId,saved.releaseId,saved.targetCommit,saved.phase);
+      }
     }
   }else{
     assert.match(plan.format,/^sabalan-prebuilt-protected-release-plan\/v[12]$/);
@@ -2024,6 +2039,7 @@ async function run(){
   checkLock();
   for(const name of verified)verify(name);
   if(command==='compose')runnerModule.releaseComposeResult();
+  if(inspecting)runnerModule.releaseInstallationInspection();
 }
 try{await run();}catch{
   console.error('Protected configuration requires the original verified operations files and deployment lock.');
@@ -2543,6 +2559,23 @@ recover_failure() {
   echo "Automatic rollback could not be proven. Maintenance remains active; controlled recovery is required." >&2
   exit "${exit_code}"
 }
+
+# Terminal inspection branch before the recovery trap, chmod, lock creation,
+# storage housekeeping or any generic resume. The live owner renews its own
+# heartbeat first. This child must never take over, finish or release it.
+inspect_installation_hold() {
+  [ "$REPO_ROOT" = /opt/sabalanerp ] && [ "$DEPLOYMENT_MODE" = release ] &&
+    [ "$MAINTENANCE_IMAGE_SELECTION" = 1 ] && [ -n "$MAINTENANCE_RECOVERY_ID" ] &&
+    [ "$(id -u)" = 0 ] && [ -z "${DEPLOYMENT_QA_REHEARSAL_PLAN_FILE:-}${DEPLOYMENT_QA_REHEARSAL_PLAN_SHA256:-}" ] || return 1
+  SESSION_HOST_PATH="$REPO_ROOT/reports/deploy/active-deployment-session.json"
+  observation="$(configuration_owner inspect-installation)" || return 1
+  case "$observation" in sealed-absent|published-pending|pointer-pending|committed) ;; *) return 1 ;; esac
+  printf 'Biometric installation observation: %s. Maintenance hold retained.\n' "$observation"
+}
+if [ "$installation_inspection" = 1 ]; then
+  inspect_installation_hold || { echo 'Biometric installation unclassified. Preserve maintenance and custody.' >&2; exit 1; }
+  exit 0
+fi
 
 trap 'recover_failure $?' EXIT
 trap 'exit 130' INT TERM

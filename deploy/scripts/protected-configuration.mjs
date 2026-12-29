@@ -72,6 +72,74 @@ function append(before, details) {
   } finally { fs.closeSync(fd); }
 }
 
+// The controller's cut entry point is single-use. Subsequent checks must not
+// replay the cut, publish a pointer, or claim a different database phase.
+async function recheck(runtime, biometricOwner, before, unchanged, work) {
+  const { registry, recovery, store } = runtime;
+  const session = JSON.parse(readPinnedContent(sessionPath, undefined, { maximum: 1024 ** 2 }));
+  const lock = recovery.biometricHostIdentity();
+  const cut = { deploymentId, releaseId, targetCommit, phase };
+  const guard = async () => {
+    assert.ok(await runtime.assertOwnership() === true && recovery.biometricHostIdentity() === lock);
+    const active = await store.findActive();
+    assert.ok(active && Object.entries(cut).every(([key, value]) => active[key] === value) &&
+      active.owner === session.owner && active.leaseToken === session.leaseToken &&
+      active.leaseExpiresAt.getTime() > Date.now() + 30000);
+    assert.deepEqual(JSON.parse(readPinnedContent(sessionPath, undefined, { maximum: 1024 ** 2 })), session);
+    assert.deepEqual(await runtime.validateDeploymentHostJournal(journal), before.rows);
+    assert.deepEqual(observe(), before);
+    return true;
+  };
+  assert.ok((stat(sessionPath).mode & 0o7777) === 0o600 &&
+    typeof session.leaseToken === 'string' && /^[a-f0-9]{64}$/.test(session.leaseToken));
+  await guard();
+  const admitted = structuredClone(await runtime.readVerifiedCarrierProof());
+  assert.ok(admitted?.format === 'sabalan-biometric-carriers/v1' && admitted.target === 'production' &&
+    admitted.operationId === runtime.operationId && admitted.releaseId === releaseId &&
+    admitted.recoveryReference === before.current.recoveryReference &&
+    Number.isSafeInteger(admitted.expiresAt) && admitted.expiresAt > Date.now() &&
+    [admitted.encryptedBackup, admitted.independentReadback, admitted.restore, admitted.independentAdmission]
+      .every(value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)) &&
+    Array.isArray(admitted.images) && admitted.images.length &&
+    admitted.images.every(image => typeof image === 'string' && /^sha256:[a-f0-9]{64}$/.test(image)));
+  const owner = biometricOwner({
+    reports, deploymentId, releaseId, leaseToken: session.leaseToken, store,
+    actor: runtime.actor, operationId: runtime.operationId, baseJson: runtime.baseJson,
+    assertOwnership: guard, verifiedStorage: () => runtime.verifiedStorage(),
+    checkpointStorage: runtime.checkpointStorage, inspectFleet: () => runtime.inspectFleet(),
+  });
+  const adapter = await recovery.createBiometricRecoveryAdapter({
+    ...await owner.biometricCustody(), actor: owner.actor, operationId: owner.operationId,
+    releaseId, action: 'verify', baseJson: owner.baseJson, assertControllerOwnership: guard,
+    assertFirstInstallation: async () => false, sealPreparation: async () => false,
+  });
+  assert.equal(adapter.generation, before.current.generation);
+  assert.equal(adapter.recoveryReference, before.current.recoveryReference);
+  let decision;
+  const lease = {
+    ...adapter, baseJson: owner.baseJson, inspectFleet: owner.inspectFleet,
+    async verifyBiometricAdmission(binding) {
+      await guard();
+      if (binding === undefined) return structuredClone(admitted);
+      assert.ok(!unchanged && !decision);
+      if (runtime.requestDeploymentReview) await runtime.requestDeploymentReview(structuredClone(binding));
+      decision = structuredClone(await runtime.readVerifiedDeploymentProof());
+      assert.deepEqual(decision.images, admitted.images);
+      assert.deepEqual(decision.deployment, binding);
+      return structuredClone(decision);
+    },
+  };
+  const evidence = await work({ lease, registry });
+  if (!unchanged) {
+    assert.ok(decision);
+    assert.deepEqual(await runtime.readVerifiedDeploymentProof(), decision);
+  }
+  assert.deepEqual(await runtime.readVerifiedCarrierProof(), admitted);
+  await guard();
+  assert.ok(admitted.expiresAt > Date.now() && (unchanged || decision.expiresAt > Date.now()));
+  return evidence;
+}
+
 async function main() {
   const current = enrollment();
   if (command === 'legacy' || (command === 'status' && !current)) {
@@ -86,11 +154,19 @@ async function main() {
     return;
   }
   assert.ok(current);
-  const { withDeploymentRegistry } = await import('./biometric-registry-controller.mjs');
+  // Only the reviewed operations bundle may provide the live host bootstrap.
+  // Never import a path from the deployment session or reconstruct an authority
+  // from serialized claims. Missing provisioning blocks before maintenance.
+  const { withDeploymentRegistry, withBiometricDeploymentAuthority, biometricOwner,
+    withVerifiedDeploymentOwner } = await import('./biometric-registry-controller.mjs');
+  if (typeof withVerifiedDeploymentOwner !== 'function') {
+    throw new Error('BIOMETRIC_HOST_AUTHORITY_UNAVAILABLE');
+  }
+  assert.ok([withDeploymentRegistry, withBiometricDeploymentAuthority, biometricOwner]
+    .every(fn => typeof fn === 'function'));
   const { withBiometricCarriers } = await import('./biometric-registry-binding.mjs');
   const { runBiometricOperation } = await import('./biometric-registry-operations.mjs');
   const { readBack } = await import('./biometric-registry-checkpoint.mjs');
-  assert.equal(typeof withDeploymentRegistry, 'function');
   if (command === 'status') return void process.stdout.write('protected');
   const before = observe();
   if (command === 'prepared') return;
@@ -121,9 +197,10 @@ async function main() {
   const context = Object.freeze({ repository, sessionPath, deploymentId, releaseId, targetCommit, phase, action });
   // The registry owner binds the pinned recovery adapter to this action,
   // authenticates admission and seals the returned evidence before releasing custody.
-  let entered = false, completed = false;
+  let entered = false, completed = false, bound = false, finalized = false;
+  let details;
   let admittedUntil = Infinity;
-  await withDeploymentRegistry(context, async ({ lease, registry }) => {
+  const work = async ({ lease, registry }) => {
     assert.ok(!entered && lease.releaseId === releaseId && lease.recoveryReference === current.recoveryReference);
     entered = true;
     const controller = { withProtectedLease: async (requested, id, work) => {
@@ -135,7 +212,7 @@ async function main() {
     assert.equal(result.operationId, lease.operationId);
     if (action === 'verify') assert.equal(result.reference, current.recoveryReference);
     const evidence = await lease.evidence();
-    assert.ok(evidence.recoveryReference === current.recoveryReference &&
+    assert.ok(evidence.generation === current.generation && evidence.recoveryReference === current.recoveryReference &&
       typeof evidence.journalAnchor === 'string' && /^[a-f0-9]{64}$/.test(evidence.journalAnchor));
     if (unchanged) {
       // No new cut is authorized while aborting an unchanged release.
@@ -162,17 +239,40 @@ async function main() {
     assert.ok(await lease.currentBiometricReference() === current.recoveryReference &&
       await lease.assertOwnership() === true && Number.isSafeInteger(expiresAt) && expiresAt > Date.now());
     admittedUntil = expiresAt;
-    if (record) append(before, { format: 'sabalan-protected-configuration/v1', releaseId, targetCommit,
-      checkpointReference, ...current, encryptedBackup, independentReadback, restore, independentAdmission, expiresAt });
+    if (record) details = { format: 'sabalan-protected-configuration/v1', releaseId, targetCommit,
+      checkpointReference, ...current, encryptedBackup, independentReadback, restore, independentAdmission, expiresAt };
     else assert.deepEqual(observe(), before);
     completed = true;
     return evidence;
+  };
+
+  // Each CLI invocation acquires its own in-process authority under inherited
+  // FD 9. The host resolves identity, storage and verifier independently of
+  // this request. Return the audit evidence to that owner for durable sealing.
+  assert.ok(repository === '/opt/sabalanerp' && /^[a-f0-9]{40}$/.test(targetCommit) &&
+    sessionPath === path.join(reports, 'active-deployment-session.json'));
+  await withVerifiedDeploymentOwner(Object.freeze({ ...context, command }), async runtime => {
+    assert.ok(!bound && runtime.reports === reports && runtime.deploymentId === deploymentId &&
+      runtime.releaseId === releaseId && await runtime.assertOwnership() === true);
+    bound = true;
+    const evidence = await withBiometricDeploymentAuthority(runtime, () => record
+      ? withDeploymentRegistry(context, work)
+      : recheck(runtime, biometricOwner, before, unchanged, work));
+    // withDeploymentRegistry re-reads the independent decision and verifies
+    // the fleet AFTER work returns. Do not journal an interim acceptance.
+    assert.ok(completed && await runtime.assertOwnership() === true && Date.now() < admittedUntil);
+    if (record) append(before, details);
+    else assert.deepEqual(observe(), before);
+    finalized = true;
+    return evidence;
   });
-  assert.ok(completed && Date.now() < admittedUntil);
+  assert.ok(finalized && Date.now() < admittedUntil);
   assert.deepEqual(enrollment(), current);
 }
 
-try { await main(); } catch {
-  console.error('Protected configuration ownership or independent verification failed.');
+try { await main(); } catch (error) {
+  console.error(error?.message === 'BIOMETRIC_HOST_AUTHORITY_UNAVAILABLE'
+    ? 'BIOMETRIC_HOST_AUTHORITY_UNAVAILABLE'
+    : 'Protected configuration ownership or independent verification failed.');
   process.exitCode = 1;
 }

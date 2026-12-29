@@ -1809,7 +1809,8 @@ cleanup_locks() {
 }
 
 configuration_owner() {
-  node "${OPERATIONS_ROOT}/deploy/scripts/protected-configuration.mjs" "$1" "${REPO_ROOT}" "${SESSION_HOST_PATH}" \
+  # The host bootstrap runs inside this Node process under inherited FD 9.
+  NODE_OPTIONS= NODE_PATH= node "${OPERATIONS_ROOT}/deploy/scripts/protected-configuration.mjs" "$1" "${REPO_ROOT}" "${SESSION_HOST_PATH}" \
     "${DEPLOYMENT_ID:-}" "${DEPLOYMENT_RELEASE_ID:-}" "${DEPLOYMENT_TARGET_COMMIT:-}" "${DEPLOYMENT_PHASE:-PREFLIGHT}"
 }
 

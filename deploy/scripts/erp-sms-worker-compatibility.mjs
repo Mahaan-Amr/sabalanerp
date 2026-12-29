@@ -4,15 +4,23 @@
 // under its leases, and repeat those checks at the actual transition.
 import {isDeepStrictEqual} from 'node:util';
 
-// C-ordered name:checksum lines as in erp-migration-review.mjs. The only
-// addition to the paper receipt baseline is 20261228170000_sms_tracking.
+// C-ordered name:checksum lines as in erp-migration-review.mjs. The measured
+// history also includes 20261228131500_project_return_measurement_modes.
 const paper = {count:558,sha256:'10c11e96e950fe14640bbadd075ac51dfb1c261cf2bc2d4c01d74766df9b69d6'};
-const tracking = {count:559,sha256:'07f8c1c934499b78dd4b0bcd44ffe340af46ad9a158ddea52b87fe77a9cc2218'};
-const source = {
-  commit:'0804b08c4763beba9dac374fa007fe1d69412d3e',
-  tree:'9375577124ca01901001257d8936aee80e1f2dd5',
-  backendTree:'1e1a556738af89eef04e913d502eb18170d2a0fb',
-};
+const histories = [
+  {ledger:{count:559,sha256:'07f8c1c934499b78dd4b0bcd44ffe340af46ad9a158ddea52b87fe77a9cc2218'},
+    source:{
+      commit:'0804b08c4763beba9dac374fa007fe1d69412d3e',
+      tree:'9375577124ca01901001257d8936aee80e1f2dd5',
+      backendTree:'1e1a556738af89eef04e913d502eb18170d2a0fb',
+    }},
+  {ledger:{count:560,sha256:'5535053d0dc2a441ef523e00abb8100cf9033eeec4ea56c193b1922af930a1a4'},
+    source:{
+      commit:'f70593accb4a2bb61a7033bdc69f53f7faab7da9',
+      tree:'89641decfff3b0c7f1928efe87a24a7adc07319f',
+      backendTree:'333963eae7574ae24b21ed3e1fcd9543786c5c90',
+    }},
+];
 const digest = value => typeof value==='string' && /^[a-f0-9]{64}$/.test(value);
 const image = value => typeof value==='string' && /^sha256:[a-f0-9]{64}$/.test(value);
 const count = value => Number.isSafeInteger(value) && value>=0;
@@ -64,7 +72,7 @@ function compareQueues(before, after, holds, conflicts) {
  * Independently bind supervisor identity to the running image and guardian.
  * Both DB receipts include database:{system,sourceOid} as decimal strings.
  * before/after are adjacent observations, not the original deployment backup.
- * Rollback means code return with current rows, never reversal of migration 559.
+ * Rollback retains the live worker, current rows and exact installed ledger.
  */
 export function assessSmsWorkerCompatibility(request, evidence) {
   const conflicts=[];
@@ -86,7 +94,16 @@ export function assessSmsWorkerCompatibility(request, evidence) {
     return result();
   }
   const rollback=action==='rollback';
-  if (!same(before.ledger,rollback?tracking:paper) || !same(after.ledger,tracking)) {
+  const history=histories.find(entry=>same(after.ledger,entry.ledger));
+  if (!history) {
+    conflicts.push('migration-history-or-downgrade');
+    return result();
+  }
+  const {ledger:tracking,source}=history;
+  // f70593ac still pins the 558 -> 559 installer. Only compare an already
+  // active 560 owner across a code return. No handoff inherits that proof.
+  if (!rollback && tracking.count!==559) conflicts.push('worker-handoff-history-unproven');
+  if (!same(before.ledger,rollback?tracking:paper)) {
     conflicts.push('migration-history-or-downgrade');
   }
   // Use the immutable SQL timestamp, not a local clock or a replayed migration.

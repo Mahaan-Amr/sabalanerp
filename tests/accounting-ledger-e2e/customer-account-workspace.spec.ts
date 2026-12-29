@@ -37,7 +37,7 @@ test('workspace preserves every operation, historical view and permission while 
   await page.goto('/dashboard/accounting/customer-accounts/profile-1');
   await page.getByRole('button',{name:'سایر عملیات',exact:true}).click();
   const operations=page.getByRole('dialog',{name:'عملیات حساب',exact:true});
-  for(const label of ['تخصیص اعتبار','اصلاح دریافت','لغو دریافت','تطبیق ابزار یا اصلاح بانک دریافت','واگذاری چک به بانک','وصول / عدم پرداخت چک','خرج‌کردن چک مشتری','بازگشت چک از گیرنده','ثبت بدهکاری','ثبت بستانکاری','مانده افتتاحیه','تنظیم مانده','استرداد وجه','خروجی PDF','خروجی Excel']) {
+  for(const label of ['تخصیص اعتبار','اصلاح دریافت','لغو دریافت','تطبیق ابزار یا اصلاح بانک دریافت','واگذاری چک به بانک','وصول / عدم پرداخت چک','خرج‌کردن چک مشتری','بازگشت چک از گیرنده','ثبت بدهکاری','ثبت بستانکاری','مانده افتتاحیه','تنظیم مانده','استرداد وجه','خروجی پی‌دی‌اف','خروجی اکسل']) {
     await expect(operations.getByRole('button',{name:label,exact:true})).toBeVisible();
   }
   await page.keyboard.press('Escape');
@@ -53,8 +53,8 @@ test('workspace preserves every operation, historical view and permission while 
   await expect(page.getByRole('link',{name:'پیگیری دریافت / چک'})).toBeVisible();
   await page.getByRole('button',{name:'تحلیل',exact:true}).click();
   await expect(page.getByRole('img',{name:/درصد تسویه/})).toBeVisible();
-  await page.getByRole('button',{name:'ریزگردش',exact:true}).click();
-  await expect(page.getByRole('button',{name:'مشاهده سند و مستندات',exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'گردش حساب',exact:true}).click();
+  await expect(page.getByRole('button',{name:'مشاهده سند',exact:true})).toBeVisible();
   const start = page.getByRole('button', { name: /از تاریخ/ });
   const end = page.getByRole('button', { name: /تا تاریخ/ });
   for (const [field, index] of [[start, 1], [end, 0]] as const) {
@@ -98,7 +98,7 @@ test('eye action opens readable customer workspace and carries the selected cust
   await expect(page.getByRole('heading', { name: fixture.displayName, exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'قراردادها ۱', exact: true }).click();
   await expect(page.getByText('یادداشت', { exact: true })).toBeVisible();
-  await expect(page.getByRole('link', {name:'مشاهده قرارداد و امور مالی'}).locator('..').getByRole('strong').filter({ hasText: '۱۰۰ تومان' })).toBeVisible();
+  await expect(page.getByRole('link', {name:'مشاهده قرارداد و امور مالی'}).locator('..').getByRole('strong').filter({ hasText: '۱٬۰۰۰ ریال' })).toBeVisible();
   await page.getByRole('button', { name: 'دریافت‌ها و چک‌ها', exact: true }).click();
   await expect(page.getByText('برگشت‌خورده', { exact: true })).toBeVisible();
   await expect(page.getByRole('link', { name: 'پیگیری در خزانه' })).toHaveAttribute('href', '/dashboard/accounting/treasury?checkId=treasury-check-1');
@@ -106,7 +106,7 @@ test('eye action opens readable customer workspace and carries the selected cust
   await expect(page.getByText('انتقال بین مشتری‌ها', { exact: true })).toHaveCount(0);
   await page.getByRole('button', { name: 'ثبت بدهکاری', exact: true }).click();
   await expect(page.getByRole('dialog', { name: 'ثبت بدهکاری', exact: true })).toBeVisible();
-  await page.getByRole('textbox', { name: 'مبلغ (تومان)', exact: true }).fill('۵۰');
+  await page.getByRole('textbox', { name: 'مبلغ (ریال)', exact: true }).fill('۵۰۰');
   await page.getByRole('combobox', { name: 'حساب مقابل' }).click();
   await page.getByRole('option', { name: '401 · درآمد' }).click();
   await page.getByRole('textbox', { name: 'دلیل / شرح عملیات', exact: true }).fill('هزینه حمل خارج از قرارداد');

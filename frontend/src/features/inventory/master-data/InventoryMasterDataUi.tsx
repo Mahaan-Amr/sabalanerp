@@ -158,7 +158,7 @@ function InventoryMasterDataDraftControls({kind,values,onChange,scope,pending,su
   const empty=emptyInventoryMasterDataDraft(kind,values);
   const recovery=useModelDraftRecovery({workflow:'inventory-'+kind.toLowerCase(),...scope,model:values,empty,active:true,busy:pending,
     submissionUncertain,parse:value=>parseInventoryMasterDataDraft(kind,value),restore:onChange});
-  return <>{submissionUncertain&&<ErpInlineState kind="stale" title="نتیجهٔ ثبت مشخص نیست؛ پیش از تکرار، وضعیت ثبت را بررسی کنید. این فرم را نبندید."/>}
+  return <>{submissionUncertain&&<ErpInlineState kind="stale" title="نتیجهٔ ثبت مشخص نیست." guidance="این فرم را باز نگه دارید. کد و نام مورد را در فهرست خدمات بررسی کنید و ثبت را تکرار نکنید." action={{label:"بررسی خدمات در برگهٔ جدید",onClick:()=>{window.open("/dashboard/inventory/services","_blank","noopener,noreferrer");}}}/>}
     {values.images.length>0&&<ErpInlineState kind="stale" title="حفظ و تازه‌سازی این فرم همراه تصویر هنوز تأیید نشده است؛ این صفحه را نبندید."/>}
     <ModelDraftRecovery recovery={recovery} empty={empty}/></>;
 }

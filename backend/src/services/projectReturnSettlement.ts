@@ -1,3 +1,4 @@
+import { assertUnlinkedReturn, invoiceReturnDiscount, type ReturnDiscount } from './projectReturnDiscount';
 import type { Prisma } from '@prisma/client';
 import type { CustomerTreasuryActor } from './accountingCustomerTreasury';
 import { requireAllocationReservationWithin } from './accountingCustomerAllocationFence';
@@ -26,6 +27,7 @@ export type ReturnShare = Row & {
 };
 export type ReturnGroup = {
   draftId: string; caseId: string; profileId: string; contractId: string; referenceInvoiceId: string | null;
+  returnDiscount?: ReturnDiscount;
   rows: ReturnShare[]; amountRials: string; offsetRials: string; freeRials: string; designatedRials: string;
   allocations: { openItemId: string; amountRials: string }[];
 };
@@ -58,8 +60,11 @@ export async function planProjectReturnWithin(tx: Tx, review: Review, preview = 
       if (!contractId || !!partner !== (party.kind === 'PARTNER')) return conflict();
       const profiles = await tx.accountingCustomerProfile.findMany({ where: {
         partySourceKind: party.kind, partySourceId: party.id, activeTo: null }, select: { id: true } });
-      if (profiles.length !== 1) return conflict();
+      if (profiles.length !== 1) throw new StoneReturnAllocationError(409, 'برای طرف فروش باید یک حساب فعال و یکتا وجود داشته باشد.');
       const profileId = profiles[0].id;
+      if (preview && await tx.accountingCustomerAllocationIntent.findFirst({ where: { profileId, state: 'PENDING' } })) {
+        throw new StoneReturnAllocationError(409, 'ابتدا درخواست تخصیص معلق این مشتری را تعیین تکلیف کنید.');
+      }
       if (!preview) {
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'customer-account:' + party.id}))`;
         await requireAllocationReservationWithin(tx, profileId);
@@ -76,6 +81,10 @@ export async function planProjectReturnWithin(tx: Tx, review: Review, preview = 
       groups.set(key, group);
     }
   }
+  const previous = preview ? await tx.projectReturnPosting.findFirst({
+    where: { caseId: review.receipt.id }, orderBy: { number: 'desc' }, select: { plan: true },
+  }) : null;
+  const prior = (previous?.plan ?? []) as unknown as ReturnGroup[];
   for (const group of groups.values()) {
     const { activityItems } = await projectCustomerAccountPrisma(tx, { profileId: group.profileId, asOf: new Date() });
     const first = group.rows[0];
@@ -83,14 +92,34 @@ export async function planProjectReturnWithin(tx: Tx, review: Review, preview = 
       (group.referenceInvoiceId ? (item.invoiceId ?? item.correctionInvoiceId) === group.referenceInvoiceId :
         item.sourceKind === 'OPENING' && 'financialRecordId' in first && item.financialRecordId === first.financialRecordId));
     if ((group.referenceInvoiceId && debts.filter(item => item.invoiceId === group.referenceInvoiceId).length !== 1) || !BigInt(group.amountRials)) return conflict();
+    const again = group.rows.reduce((sum, row) => sum + BigInt(row.redeliveryRials), 0n);
+    if (!group.referenceInvoiceId) {
+      const byInvoice = new Map<string,bigint>();
+      for (const item of activityItems) {
+        if (item.contractId !== group.contractId || !item.discountInvoiceId) continue;
+        const id = item.discountInvoiceId;
+        byInvoice.set(id, (byInvoice.get(id) ?? 0n) + (item.kind === 'CREDIT' ? item.originalRials : -item.originalRials));
+      }
+      await assertUnlinkedReturn(tx, [...byInvoice].filter(([,amount]) => amount > 0n).map(([id]) => id),
+        group.rows.filter(row => BigInt(row.amountRials) > BigInt(row.redeliveryRials)).map(row => row.productRowId));
+    } else {
+      const discount = await invoiceReturnDiscount(tx, group.referenceInvoiceId, BigInt(group.amountRials), again,
+        group.caseId, review.prior?.receipt.id);
+      if (discount) {
+        group.returnDiscount = discount;
+        group.amountRials = String(BigInt(group.amountRials) - BigInt(discount.shareRials));
+      }
+    }
     let remaining = BigInt(group.amountRials);
     for (const debt of debts) {
-      const used = debt.remainingRials < remaining ? debt.remainingRials : remaining;
+      const restored = prior.flatMap(entry => entry.allocations).filter(line => line.openItemId === debt.id)
+        .reduce((sum,line) => sum + BigInt(line.amountRials), 0n);
+      const available = debt.remainingRials + restored;
+      const used = available < remaining ? available : remaining;
       if (used > 0n) group.allocations.push({ openItemId: debt.id, amountRials: used.toString() });
       remaining -= used;
     }
     const total = BigInt(group.amountRials);
-    const again = group.rows.reduce((sum, row) => sum + BigInt(row.redeliveryRials), 0n);
     const split = splitReturnCredit(total - again, again, total - remaining);
     group.offsetRials = split.offset.toString();
     group.designatedRials = split.designated.toString();
@@ -141,13 +170,15 @@ export async function settleProjectReturnWithin(tx: Tx, group: ReturnGroup, cred
   });
 }
 
-export async function applyProjectReturnWithin(tx: Tx, plan: ReturnGroup[], credits: { creditItemId: string; delivery?: Awaited<ReturnType<typeof deliverReturnWithin>> }[], context: Context) {
-  if (!plan.length || plan.length !== credits.length || new Set(credits.map(row => row.creditItemId)).size !== plan.length) return conflict();
-  const effects: Array<{ creditItemId: string; draftId: string;
-    command: Awaited<ReturnType<typeof settleProjectReturnWithin>>; delivery: Awaited<ReturnType<typeof deliverReturnWithin>> }> = [];
+export async function applyProjectReturnWithin(tx: Tx, plan: ReturnGroup[], credits: { creditItemId: string | null; delivery?: Awaited<ReturnType<typeof deliverReturnWithin>> }[], context: Context) {
+  const ids = credits.flatMap(row => row.creditItemId ? [row.creditItemId] : []);
+  if (!plan.length || plan.length !== credits.length || new Set(ids).size !== ids.length) return conflict();
+  const effects: Array<{ creditItemId: string | null; draftId: string;
+    command: Awaited<ReturnType<typeof settleProjectReturnWithin>> | null; delivery: Awaited<ReturnType<typeof deliverReturnWithin>> }> = [];
   for (const [index, group] of plan.entries()) {
     const { creditItemId } = credits[index];
-    const command = await settleProjectReturnWithin(tx, group, creditItemId, context);
+    if (!creditItemId && (group.amountRials !== '0' || !group.returnDiscount)) return conflict();
+    const command = creditItemId ? await settleProjectReturnWithin(tx, group, creditItemId, context) : null;
     const delivery = credits[index].delivery ?? await deliverReturnWithin(tx, group, context.actor.id);
     effects.push({ creditItemId, draftId: group.draftId, command, delivery });
   }
@@ -160,6 +191,11 @@ export async function reverseProjectReturnWithin(tx: Tx, effects: Awaited<Return
   if (!effects.length || reason.trim().length < 8) return conflict();
   const reversals: string[] = [];
   for (const { creditItemId, draftId, command, delivery } of effects) {
+    if (!creditItemId && !command) {
+      await undoDeliveryWithin(tx, delivery.flatMap(row => row.evidenceIds), draftId, context.actor.id);
+      continue;
+    }
+    if (!creditItemId || !command) return conflict();
     const credit = await tx.accountingCustomerOpenItem.findUniqueOrThrow({ where: { id: creditItemId },
       include: { sourceSettlements: true, allocationLines: true, advanceMovements: true, profile: true } });
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'customer-account:' + credit.profile.partySourceId}))`;
@@ -200,11 +236,24 @@ export async function previewProjectReturnWithin(tx: Tx, review: Review) {
   try {
     const plan = await planProjectReturnWithin(tx, review, true);
     const used = new Map<string,bigint>();
-    const groups: Array<{ contractNumber: string; freeRials: string; designatedRials: string; offsetRials: string;
+    const groups: Array<{ discountRials: string; amountRials: string; contractNumber: string; freeRials: string; designatedRials: string; offsetRials: string;
       rows: Array<Record<string, string>> }> = [];
     for (const group of plan) {
+      if (group.referenceInvoiceId) {
+        const original = await tx.accountingCommercialCustomerInvoice.findUnique({ where: { id: group.referenceInvoiceId } });
+        const tax = original?.taxInvoiceId && await tx.accountingTaxInvoice.findUnique({
+          where: { id: original.taxInvoiceId }, include: { lines: true },
+        });
+        if (!tax || tax.commercialInvoiceId !== original?.id || group.rows.some(row =>
+          !('originalLineId' in row) || !tax.lines.some(line => line.sourceLineId === row.originalLineId &&
+            line.productRowId === row.productRowId && line.costRials.gt(0) &&
+            typeof (line.allocationEvidence as Prisma.JsonObject)?.rateBasisPoints === 'number'))) {
+          throw new StoneReturnAllocationError(409, 'ابتدا مرجع مالیاتی و بهای تمام‌شدهٔ ردیف‌های فاکتور خروج را تطبیق دهید.');
+        }
+      }
       const delivery = await deliverReturnWithin(tx, group, '', used);
-      groups.push({ contractNumber: group.rows[0].contractNumber, freeRials: group.freeRials,
+      groups.push({ amountRials: group.amountRials, discountRials: group.returnDiscount?.shareRials ?? '0',
+        contractNumber: group.rows[0].contractNumber, freeRials: group.freeRials,
         designatedRials: group.designatedRials, offsetRials: group.offsetRials,
         rows: group.rows.map((row,index) => ({ unit: row.unit, product: review.items.find(item => item.id === row.itemId)!.productName,
           finalQuantity: row.finalQuantity, redeliveryRials: row.redeliveryRials,

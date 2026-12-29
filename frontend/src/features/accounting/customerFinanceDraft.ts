@@ -1,4 +1,4 @@
-import { tomanRials } from './customerAllocationPlan';
+import { parseRials, tomanRials } from './customerAllocationPlan';
 import { normalizeAccountAmount, type CustomerAccount } from './customerAccountModel';
 import type { CustomerFinanceContext } from './CustomerReceiptPartsFields';
 
@@ -19,7 +19,7 @@ export function previewRials(value: string, signed = false) {
   const negative = signed && normalized.startsWith('-');
   const magnitude = negative ? normalized.slice(1) : normalized;
   if (!magnitude) return null;
-  const amount = tomanRials(magnitude);
+  const amount = parseRials(magnitude);
   return amount !== null && negative ? -amount : amount;
 }
 
@@ -43,9 +43,22 @@ export function replacementPlan(check: { status: string; amountRials: string; re
 
 export function rialsInput(value: string, signed = false) {
   const amount = previewRials(value, signed);
-  if (amount === null) throw new Error('مبلغ تومان را حداکثر با یک رقم اعشار وارد کنید.');
+  if (amount === null) throw new Error('مبلغ را به ریال و بدون اعشار وارد کنید.');
   return amount.toString();
 }
+export function receiptAccountOptions(accounts: CustomerFinanceContext['financialAccounts'], kind: ReceiptPartDraft['kind'], date: string) {
+  const at = new Date(date).getTime();
+  return accounts.filter(row => row.currency === 'IRR'
+    && (kind === 'CHECK' || row.kind === (kind === 'CASH' ? 'CASH' : 'BANK'))
+    && (!date || (new Date(row.activeFrom).getTime() <= at && (!row.activeTo || at <= new Date(row.activeTo).getTime()))));
+}
+
+export function receiptPartAccounts(context: CustomerFinanceContext | undefined, part: ReceiptPartDraft, date: string) {
+  const collected = part.kind === 'CHECK' && (part.existingCheckStatus === 'CLEARED' || BigInt(part.existingClearedRials || '0') > BigInt(0));
+  // The custody list contains every rial account overlapping an open posting period.
+  return receiptAccountOptions(context?.chequeFinancialAccounts ?? context?.financialAccounts ?? [], collected ? 'BANK' : part.kind, date);
+}
+
 export function bankReceiptOptions(context: CustomerFinanceContext | undefined, date: string, postingRuleId: string) {
   const operationAt = new Date(date).getTime();
   const effective = (from: string, to: string | null) =>
@@ -137,6 +150,11 @@ export function chequeOutcomePayload(collected: string, unpaid: string, fee: str
   };
 }
 
+export function treasuryPreviewRials(text: string) {
+  return normalizeAccountAmount(text) ? tomanRials(text) : null;
+}
 export function treasuryTomanPayload<T extends { amountTomans: string }>({ amountTomans, ...details }: T) {
-  return { ...details, amountRials: rialsInput(amountTomans) };
+  const amount = treasuryPreviewRials(amountTomans);
+  if (amount === null) throw new Error('مبلغ تومان را حداکثر با یک رقم اعشار وارد کنید.');
+  return { ...details, amountRials: amount.toString() };
 }

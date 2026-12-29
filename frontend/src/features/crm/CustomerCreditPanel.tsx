@@ -40,7 +40,7 @@ export default function CustomerCreditPanel({ customerId, onChanged }: { custome
     {view && <><ErpBadge tone={view.trustCategory === 'SPECIAL' ? 'purple' : 'neutral'}>{view.trustCategory === 'SPECIAL' ? 'مشتری خاص' : 'مشتری عادی'}</ErpBadge>
       <ErpSummaryGrid columns={3} items={[{ label: 'سقف اعتبار', value: amount(view.limitRials) },
         { label: 'اعتبار مصرف‌شده', value: amount(view.usedRials) }, { label: 'اعتبار آزاد', value: amount(view.availableRials) }]} />
-      {/[1-9]/.test(view.deficitRials) && <ErpInlineState kind="stale" title={`مصرف بالاتر از سقف: ${amount(view.deficitRials)}؛ اعتبار جدید در دسترس نیست.`} />}</>}
+      {/[1-9]/.test(view.deficitRials) && <ErpInlineState kind="stale" title={`مصرف بالاتر از سقف: ${amount(view.deficitRials)}؛ اعتبار جدید در دسترس نیست.`} guidance="اعتبار مصرف‌شده را با سقف مصوب مقایسه کنید. تغییر سقف را با مسئول اعتبار هماهنگ کنید." action={view.canManage ? {label:"بررسی تنظیمات اعتبار",onClick:edit} : undefined} />}</>}
     {error && !open && <ErpInlineState kind="error" title={error} action={{ label: 'تازه‌سازی', onClick: () => void load() }} />}
     <ErpSheet open={open} onClose={() => setOpen(false)} pending={pending} presentation="modal" title="تنظیم اعتبار مشتری"
       footer={<ErpButton label="ثبت" disabled={pending || reason.trim().length < 3 || (!unlimited && !/^\d{1,18}$/.test(limit))} onClick={() => void save()} />}>

@@ -1,3 +1,4 @@
+import { accountText } from './customerDisplay';
 import type { CustomerAccount, AccountItem } from './customerAccountModel';
 import { dateFa } from './accountingUi';
 import { accountStatusLabels } from './customerAccountModel';
@@ -5,6 +6,40 @@ import { allocatableRials, allocationBalances, ZERO, type customerAllocationData
 
 const invoice = (item: AccountItem) => item.kind === 'RECEIVABLE' &&
   Boolean(item.invoiceId || item.correctionInvoiceId || ['SALE','DISPATCH_CORRECTION','DISPATCH_INVOICE'].includes(item.sourceKind));
+
+export type ContractBalanceRow = {
+  goods:bigint; invoices:bigint; designated:bigint; balance:bigint; surplus:bigint; pending:boolean;
+};
+
+// Use the net open debt after posted settlements and return offsets. A residual
+// credit is either free or already part of designatedRials, never deducted twice.
+export function contractBalances(account: CustomerAccount) {
+  const unpaid = new Map<string,bigint>();
+  for (const item of account.openItems) {
+    if (!item.contractId || !invoice(item) || BigInt(item.remainingRials) <= ZERO) continue;
+    unpaid.set(item.contractId,(unpaid.get(item.contractId) ?? ZERO)+BigInt(item.remainingRials));
+  }
+  const pending = new Set((account.dispatchTrips ?? []).flatMap(trip =>
+    (trip.contractIds ?? []).filter(id=>!trip.postings.some(posting=>posting.contractId===id))));
+  const rows = new Map<string,ContractBalanceRow>();
+  let total = ZERO, surplus = ZERO, incomplete = false;
+  for (const contract of account.contracts) {
+    const {id,advance} = contract;
+    if (contract.isInactive || ['EXPIRED','CANCELLED'].includes(contract.status) ||
+        !(contract.currentFinal ?? Boolean(advance))) continue;
+    if (!advance || advance.needsReview) { incomplete=true; continue; }
+    const goods=BigInt(advance.awaitingExitRials);
+    const invoices=unpaid.get(id) ?? ZERO;
+    const designated=BigInt(advance.designatedRials);
+    const net=goods+invoices-designated;
+    const balance=net>ZERO ? net : ZERO;
+    const extra=net<ZERO ? -net : ZERO;
+    rows.set(id,{goods,invoices,designated,balance,surplus:extra,pending:pending.has(id)});
+    total+=balance;
+    surplus+=extra;
+  }
+  return {rows, total:incomplete ? null : total, surplus, pending:Array.from(rows.values()).some(row=>row.pending)};
+}
 
 export function allocationTotals(account: CustomerAccount, data: ReturnType<typeof customerAllocationData>) {
   const active = new Set(account.contracts.filter(row => !row.isInactive && !['EXPIRED','CANCELLED'].includes(row.status)
@@ -45,7 +80,7 @@ export function assignedShares(account: CustomerAccount) {
     for (const line of allocation.lines) {
       const item = items.get(line.openItemId);
       if (!item || !invoice(item)) continue;
-      const label = [item.invoiceNumber, contracts.get(item.contractId ?? '')].filter(Boolean).join(' · ');
+      const label = [accountText(item.invoiceNumber), contracts.get(item.contractId ?? '')].filter(Boolean).join(' · ');
       const amount = BigInt(line.amountRials);
       rows.push({ key:allocation.id + ':' + item.id, at:allocation.createdAt, label, source, amount,
         available:credit && (!reversible || allocation.lines.length !== 1) ? ZERO : amount,

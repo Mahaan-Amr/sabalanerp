@@ -153,7 +153,7 @@ export default function SellerLoadingAnalysis({ workspace }: { workspace: 'logis
         <ErpSegmentedControl value={draft.mode} onChange={mode => apply({ ...filters, from: report?.filters.from ?? filters.from,
           to: report?.filters.to ?? filters.to, mode, state: 'valid', ...(mode === 'finalized' && filters.sort === 'returns' ? { sort: 'count' } : {}) })}
           options={[{ value: 'exit', label: 'خروج ثبت‌شده' }, { value: 'finalized', label: 'بارگیری نهایی‌شده' }]} />
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <div id="seller-loading-dates" className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           {(['from', 'to'] as const).map(field => <ErpField key={field} label={field === 'from' ? 'از تاریخ' : 'تا تاریخ'}>
             <PersianCalendar value={draft[field]} valueFormat="gregorian"
               onChange={value => setDraft(current => ({ ...current, [field]: value }))} />
@@ -186,7 +186,7 @@ export default function SellerLoadingAnalysis({ workspace }: { workspace: 'logis
             </ErpSearchableSelect>
           </ErpField>}
         </div>
-        {invalidDateRange && <ErpInlineState kind="error" title="تاریخ شروع باید قبل از تاریخ پایان یا برابر آن باشد." />}
+        {invalidDateRange && <ErpInlineState kind="error" title="تاریخ شروع باید قبل از تاریخ پایان یا برابر آن باشد." guidance="بازه را اصلاح کنید و دوباره «اعمال فیلتر» را بزنید." destination={{id:"seller-loading-dates",label:"اصلاح بازهٔ تاریخ"}} />}
         <div className="flex flex-wrap gap-2">
           <ErpButton label="اعمال فیلتر" type="submit" disabled={invalidDateRange || pending} />
           <ErpButton label="پاک کردن فیلترها" type="button" variant="ghost" onClick={() => apply({ mode: draft.mode })} />
@@ -198,14 +198,16 @@ export default function SellerLoadingAnalysis({ workspace }: { workspace: 'logis
     {pending && <ErpLoading />}
     {report && <>
       {report.totals.reviewCount > 0 && <ErpInlineState kind="stale"
-        title={`جمع بر اساس مقادیر قطعی است. ${number(report.totals.reviewCount)} قلم نیازمند بررسی سابقه‌اند.`} />}
+        title={`جمع بر اساس مقادیر قطعی است. ${number(report.totals.reviewCount)} قلم نیازمند بررسی سابقه‌اند.`}
+        guidance="در ستون «نیازمند بررسی» فروشنده را پیدا کنید و از نام او سوابق بارگیری را باز کنید."
+        destination={{id:"seller-review-list",label:"بررسی فروشنده‌ها"}} />}
       <ErpSection title="فروشنده‌ها" description={`${date(report.filters.from!)} تا ${date(report.filters.to!)}`}>
-        <ErpListContent rows={[...report.sellers, { ...report.totals, id: 'total', name: 'جمع یکتای کل', partner: false, stones: [] }]} rowKey={row => row.id}
+        <div id="seller-review-list"><ErpListContent rows={[...report.sellers, { ...report.totals, id: 'total', name: 'جمع یکتای کل', partner: false, stones: [] }]} rowKey={row => row.id}
           columns={[{ id: 'seller', header: 'فروشنده', cell: (row: Seller) => row.id === 'total' ? row.name :
             <ErpButton label={row.partner ? row.name + ' · همکار' : row.name} variant={sellerId === row.id ? 'soft' : 'ghost'} opensDialog onClick={() => {
               setSellerId(row.id);
               selectDetailView('stone');
-            }} /> }, ...metricsColumns<Seller>(exit)]} density="compact" />
+            }} /> }, ...metricsColumns<Seller>(exit)]} density="compact" /></div>
       </ErpSection>
       <ErpSheet open={Boolean(seller)} onClose={() => setSellerId(undefined)} title={seller?.name}
         presentation="bottom" size="wide">

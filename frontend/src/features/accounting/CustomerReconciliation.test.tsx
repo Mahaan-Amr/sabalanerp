@@ -2,15 +2,16 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import CustomerReconciliation from './CustomerReconciliation';
+import CustomerReconciliation, { CommercialReconciliation } from './CustomerReconciliation';
 
 test('a bank mismatch names the receipt, the expected amount and the action, even without debt', () => {
   const html = renderToStaticMarkup(<CustomerReconciliation report={{ ledgerRials: '-20', allocatableRials: '20',
     appliedRials: '0', refundedRials: '0', issues: [{ code: 'BANK', recordId: 'receipt-24', expectedRials: '20', actualRials: '12' }] }} />);
-  assert.match(html, /receipt-24/);
+  assert.match(html, /کپی شناسه رکورد/);
+  assert.doesNotMatch(html, /receipt-24/);
   assert.match(html, /حساب مالی/);
-  assert.match(html, /۲ تومان/);
-  assert.match(html, /۱٫۲ تومان/);
+  assert.match(html, /۲۰ ریال/);
+  assert.match(html, /۱۲ ریال/);
   assert.doesNotMatch(html, /مغایرتی پیدا نشد/);
 });
 
@@ -22,7 +23,18 @@ test('invoice matching separates ledger conflicts and uncertain usage even when 
       { ...row, status: 'EXACT' }, { ...row, itemId: 'item-2', status: 'CONFLICT', ledgerRials: '100' },
       { ...row, itemId: 'item-3', status: 'UNPROVEN', invoiceNumber: null },
     ] }} />);
-  for (const label of ['تطبیق قطعی', 'مغایرت سند', 'نیازمند بررسی منشأ و مصرف', 'sale-1', 'voucher-1', '۱۰٫۱ تومان', '۰٫۱ تومان'])
+  for (const label of ['تطبیق قطعی', 'مغایرت سند', 'نیازمند بررسی منشأ و مصرف', 'کپی شناسه‌ها', '۱۰۱ ریال', '۱ ریال'])
     assert.ok(html.includes(label), label);
   assert.doesNotMatch(html, /مغایرتی پیدا نشد/);
+});
+
+test('customer overview and empty statement separate commercial evidence from verified ledger credit', () => {
+  const html = renderToStaticMarkup(<CommercialReconciliation rows={[{
+    itemId: 'legacy', invoiceNumber: 'I-1', status: 'CONFLICT', flags: ['NO_POSTING', 'OVERPAID', 'SEPIDAR_MISMATCH'],
+    linkedItemId: null, voucherId: null, originalRials: '101', paidRials: '105', remainingRials: '0',
+    invoiceRials: '101', sepidarRials: '102', overpaidRials: '4', ledgerRials: null, verifiedRemainingRials: null,
+  }]} />);
+  for (const text of ['مانده تجاری', 'مانده قطعی', 'پرداخت تجاری', '۱۰۵ ریال', 'سپیدار', '۱۰۲ ریال',
+    'اضافه‌پرداخت', '۴ ریال', 'مغایرت مبلغ سپیدار', 'سند قطعی مرتبط پیدا نشد', 'نامشخص'])
+    assert.ok(html.includes(text), text);
 });

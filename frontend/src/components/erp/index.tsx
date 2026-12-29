@@ -2,6 +2,7 @@
 export { default as ErpSearchableSelect } from './ErpSearchableSelect';
 
 import React from 'react';
+import { issueGuidance, visibleInvalidField, focusIssue } from './issueGuidance';
 import { restoreErpSheetWorkflowFocus } from './sheetWorkflowFocus';
 import ErpFloatingActionMenu from './ErpFloatingActionMenu';
 import type { ErpAnchoredActionTrigger } from './ErpFloatingActionMenu';
@@ -1915,6 +1916,7 @@ export function ErpSkeleton({ lines = 3, className, label = 'در حال بار�
 }
 
 export function ErpInlineState({
+  guidance, destination,
   kind,
   title,
   action,
@@ -1922,6 +1924,8 @@ export function ErpInlineState({
   className,
   appearance,
 }: {
+  guidance?: string | false;
+  destination?: { id: string; label: string };
   kind: 'empty' | 'success' | 'error' | 'stale' | 'permission';
   title: React.ReactNode;
   action?: ErpAction;
@@ -1929,6 +1933,31 @@ export function ErpInlineState({
   className?: string;
   appearance?: 'complement';
 }) {
+  const notice = React.useRef<HTMLDivElement>(null);
+  const [field, setField] = React.useState(false);
+  const [help, setHelp] = React.useState(false);
+  const [dashboard, setDashboard] = React.useState(false);
+  const direct = action || actions[0];
+  const text = typeof title === 'string' ? title : '';
+  const guide = guidance !== false && (text || guidance || kind === 'error')
+    ? issueGuidance(kind, text, direct?.label) : undefined;
+  const auto = !direct && !destination && !!guide;
+  React.useEffect(() => {
+    if (!auto || !notice.current) return;
+    setField(kind === 'error' && !!visibleInvalidField(notice.current));
+    setDashboard(location.pathname.startsWith('/dashboard/') && !location.pathname.startsWith('/dashboard/support/'));
+  });
+  React.useEffect(() => { setHelp(false); }, [kind,text]);
+  const hint = guidance || (auto && field ? 'مقدار مشخص‌شده را اصلاح کنید و دوباره بررسی کنید.' : guide?.hint);
+  const jump = destination || (auto && field);
+  const assistance: ErpAction | undefined = jump ? {
+    label: destination?.label || 'رفتن به اولین خطا',
+    onClick: () => {
+      const target = destination ? document.getElementById(destination.id) : notice.current && visibleInvalidField(notice.current);
+      if (target && !target.closest('[hidden],[inert]') && target.getClientRects().length) focusIssue(target);
+      else setHelp(true);
+    },
+  } : auto ? {label:help ? 'بستن راهنما' : 'راهنمای پیگیری', onClick:()=>setHelp(value=>!value)} : undefined;
   const config = {
     empty: { Icon: FaInfoCircle, classes: 'sds-tone-neutral' },
     success: { Icon: FaCheck, classes: 'sds-tone-success' },
@@ -1938,11 +1967,12 @@ export function ErpInlineState({
   }[kind];
   const Icon = config.Icon;
   return (
-    <div className={cx('sds-tone-surface flex min-h-12 flex-wrap items-center justify-between gap-3 border-y px-3 py-3 text-sm', config.classes,
+    <div ref={notice} className={cx('sds-tone-surface flex min-h-12 flex-wrap items-center justify-between gap-3 border-y px-3 py-3 text-sm', config.classes,
       appearance === 'complement' && 'sds-complement-notice', className)} role={kind === 'error' ? 'alert' : 'status'}>
-      <span className="inline-flex min-w-0 flex-[1_1_16rem] items-center gap-2 break-words font-semibold"><Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />{title}</span>
-      {(action || actions.length > 0) && (
+      <span className="inline-flex min-w-0 flex-[1_1_16rem] items-center gap-2 break-words font-semibold"><Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />{hint && hint !== text ? <span>{title}<span className="block text-xs font-normal leading-6">{hint}</span></span> : title}</span>
+      {(assistance || action || actions.length > 0) && (
         <div className="flex min-w-0 max-w-full flex-wrap items-center justify-end gap-2">
+          {assistance && <ErpButton {...assistance} size="compact" variant="ghost" />}
           {action && <ErpButton {...action} variant={action.variant || 'ghost'} className={cx('min-h-11 max-w-full', action.className)} />}
           {actions.map(item => (
             <ErpButton
@@ -1954,6 +1984,12 @@ export function ErpInlineState({
           ))}
         </div>
       )}
+      {help && assistance && <div className="basis-full space-y-2 border-t border-[var(--sds-border-subtle)] pt-2">
+        <p>{guide?.steps || 'مورد پیدا نشد. وضعیت فعلی را از مسئول این بخش پیگیری کنید.'}</p>
+        {dashboard && <ErpButton label="باز کردن پشتیبانی در برگهٔ جدید" size="compact" variant="outline"
+          onClick={()=>{ window.open('/dashboard/support/new','_blank','noopener,noreferrer'); }} />}
+        {jump && <ErpButton label="بستن راهنما" size="compact" variant="ghost" onClick={()=>setHelp(false)} />}
+      </div>}
     </div>
   );
 }

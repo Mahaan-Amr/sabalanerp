@@ -21,7 +21,7 @@ const trackingDate = (value: unknown) => {
   return day && !Number.isNaN(Date.parse(day)) ? new Date(day).toLocaleDateString('fa-IR', { timeZone: 'UTC' }) : undefined;
 };
 
-export default function AccountingLedgerEvidence({ evidence }: { evidence: any }) {
+export default function AccountingLedgerEvidence({ evidence, displayText = text => text }: { evidence: any; displayText?: (text:string) => string }) {
   const [verification, setVerification] = useState(false);
   const source = evidence.sourcePayload?.voucher || evidence.sourcePayload?.header || {};
   return <div className="space-y-4 text-sm">
@@ -30,7 +30,7 @@ export default function AccountingLedgerEvidence({ evidence }: { evidence: any }
       <ErpFieldView label="شماره سند در دفتر" value={evidence.statutoryNumber == null ? 'پیش‌نویس' : Number(evidence.statutoryNumber).toLocaleString('fa-IR')} />
       <ErpFieldView label="شماره سند در منبع" value={source.Number == null ? 'ثبت نشده' : Number(source.Number).toLocaleString('fa-IR')} />
       <ErpFieldView label="تاریخ سند" value={date(evidence.documentDate || source.Date || source.documentDate)} />
-      {evidence.description && <ErpFieldView label="شرح سند" value={evidence.description} />}
+      {evidence.description && <ErpFieldView label="شرح سند" value={displayText(evidence.description)} />}
       <ErpFieldView label="نسخه مدرک" value={Number(evidence.sourceVersion).toLocaleString('fa-IR')} />
       {evidence.sourcePayload?.authority === 'SEPIDAR_UNTIL_CUTOVER' && <ErpFieldView label="مرجع ثبت" value="سپیدار تا انتقال مرجعیت تأییدشده" />}
     </div></ErpCard>
@@ -42,10 +42,10 @@ export default function AccountingLedgerEvidence({ evidence }: { evidence: any }
       return <ErpCard key={line.id} className="p-4"><h3 className="font-semibold">آرتیکل {Number(line.sequence).toLocaleString('fa-IR')}</h3>
         <div className="mt-3 grid gap-3 sm:grid-cols-2"><ErpFieldView label="مدرک" value={evidenceTypeTitle(line.evidenceType)} />
           <ErpFieldView label="نسخه مدرک" value={Number(line.evidenceVersion).toLocaleString('fa-IR')} />
-          {line.account && <ErpFieldView label="حساب" value={`${line.account.code} · ${line.account.titlePersian}`} />}
+          {line.account && <ErpFieldView label="حساب" value={`${displayText(String(line.account.code))} · ${line.account.titlePersian}`} />}
           {(line.debitRials != null || row.Debit != null || row.debitRials != null) && <ErpFieldView label="بدهکار" value={amount(line.debitRials ?? row.Debit ?? row.debitRials)} />}
           {(line.creditRials != null || row.Credit != null || row.creditRials != null) && <ErpFieldView label="بستانکار" value={amount(line.creditRials ?? row.Credit ?? row.creditRials)} />}
-          {(line.description || row.Description || row.description) && <ErpFieldView label="شرح" value={line.description || row.Description || row.description} />}
+          {(line.description || row.Description || row.description) && <ErpFieldView label="شرح" value={displayText(line.description || row.Description || row.description)} />}
           {line.party && <ErpFieldView label="طرف حساب" value={line.party.displayName} />}
           {line.financialAccount && <ErpFieldView label="حساب مالی" value={line.financialAccount.titlePersian} />}
           {trackingNumber && <ErpFieldView label="شماره پیگیری سپیدار" value={<bdi>{trackingNumber}</bdi>} />}

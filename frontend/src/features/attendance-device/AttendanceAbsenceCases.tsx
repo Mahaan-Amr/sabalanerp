@@ -56,32 +56,35 @@ export default function AttendanceAbsenceCases({ assignees, onChange, onDay }: {
   };
   return <div className="space-y-2">
     {error && !selected && <ErpInlineState kind="error" title={error} />}
-    {([true, false] as const).map(guard => {
-      const group = rows.filter(row => (row.handoverRequired !== false) === guard);
-      if (!group.length) return null;
-      return <div key={String(guard)} className="space-y-2">
-        <strong>{guard ? 'رسیدگی نگهبانی' : 'پیگیری بدون الزام تحویل شیفت'} · {group.length.toLocaleString('fa-IR')} روز</strong>
-        {group.some(row => row.issues.includes('MISSING_PRESENCE')) && <p>نبود اسکن به‌تنهایی غیبت را ثابت نمی‌کند.</p>}
-        {group.map(row => {
-          const hr = row.issues.some(issue => ['SCHEDULE_UNCONFIGURED', 'REST_UNASSIGNED'].includes(issue));
-          const movement = row.issues.some(issue => ['UNKNOWN_TIME', 'MISSING_PRESENCE', 'OVERLAPPING_ATTENDANCE', 'AMBIGUOUS_DEVICE', 'LEAVE_PRESENCE_CONFLICT'].includes(issue));
-          const date = PersianCalendar.toPersian(row.date);
-          return <ErpCard className="space-y-2 p-3" key={row.evidenceHash}>
-            <strong>{row.name} · {date}</strong>
-            <p className="text-sm sds-text-secondary">{row.issueLabels.join(' · ')}</p>
-            {row.issues.some(issue => ['PENDING_AUTHORITY', 'OVERLAPPING_LEAVE', 'LEAVE_PRESENCE_CONFLICT'].includes(issue)) &&
-              <ErpButton label="بررسی مجوزها و مأموریت‌ها" href="/dashboard/security/exceptions" variant="ghost" />}
-            {hr && <p className="text-sm">تکمیل برنامه یا استراحت بر عهده منابع انسانی است.</p>}
-            <div className="flex flex-wrap gap-2">
-              {hr && canManageDays && <ErpButton label="تکمیل تنظیمات این روز" href={`/dashboard/hr/personnel/attendance-rest?${new URLSearchParams({ personnelId: row.personnelId, date: row.date })}`} />}
-              {movement && (onDay ? <ErpButton label="بررسی تردد این روز" onClick={() => onDay(row.personnelId, date)} />
-                : <ErpButton label="بررسی تردد این روز" href={`/dashboard/security/attendance?${new URLSearchParams({ date, person: row.personnelId })}`} />)}
-              {row.canConfirm && <ErpButton label="ثبت واقعیت عدم حضور" tone="warning" onClick={() => { setSelected(row); setReason(''); setAbsent(false); setNoAuthorization(false); setError(''); }} />}
-            </div>
-          </ErpCard>;
-        })}
-      </div>;
-    })}
+    {rows.length > 0 && <ErpInlineState kind="stale" title={`${rows.length.toLocaleString('fa-IR')} روز حضور نیازمند تعیین تکلیف است.`} guidance="تاریخ و شواهد هر نفر را بررسی کنید." destination={{id:"attendance-absence-list",label:"بررسی روزها"}} />}
+    <div id="attendance-absence-list" className="space-y-2">
+      {([true, false] as const).map(guard => {
+        const group = rows.filter(row => (row.handoverRequired !== false) === guard);
+        if (!group.length) return null;
+        return <div key={String(guard)} className="space-y-2">
+          <strong>{guard ? 'رسیدگی نگهبانی' : 'پیگیری بدون الزام تحویل شیفت'} · {group.length.toLocaleString('fa-IR')} روز</strong>
+          {group.some(row => row.issues.includes('MISSING_PRESENCE')) && <p>نبود اسکن به‌تنهایی غیبت را ثابت نمی‌کند.</p>}
+          {group.map(row => {
+            const hr = row.issues.some(issue => ['SCHEDULE_UNCONFIGURED', 'REST_UNASSIGNED'].includes(issue));
+            const movement = row.issues.some(issue => ['UNKNOWN_TIME', 'MISSING_PRESENCE', 'OVERLAPPING_ATTENDANCE', 'AMBIGUOUS_DEVICE', 'LEAVE_PRESENCE_CONFLICT'].includes(issue));
+            const date = PersianCalendar.toPersian(row.date);
+            return <ErpCard className="space-y-2 p-3" key={row.evidenceHash}>
+              <strong>{row.name} · {date}</strong>
+              <p className="text-sm sds-text-secondary">{row.issueLabels.join(' · ')}</p>
+              {row.issues.some(issue => ['PENDING_AUTHORITY', 'OVERLAPPING_LEAVE', 'LEAVE_PRESENCE_CONFLICT'].includes(issue)) &&
+                <ErpButton label="بررسی مجوزها و مأموریت‌ها" href="/dashboard/security/exceptions" variant="ghost" />}
+              {hr && <p className="text-sm">تکمیل برنامه یا استراحت بر عهده منابع انسانی است.</p>}
+              <div className="flex flex-wrap gap-2">
+                {hr && canManageDays && <ErpButton label="تکمیل تنظیمات این روز" href={`/dashboard/hr/personnel/attendance-rest?${new URLSearchParams({ personnelId: row.personnelId, date: row.date })}`} />}
+                {movement && (onDay ? <ErpButton label="بررسی تردد این روز" onClick={() => onDay(row.personnelId, date)} />
+                  : <ErpButton label="بررسی تردد این روز" href={`/dashboard/security/attendance?${new URLSearchParams({ date, person: row.personnelId })}`} />)}
+                {row.canConfirm && <ErpButton label="ثبت واقعیت عدم حضور" tone="warning" onClick={() => { setSelected(row); setReason(''); setAbsent(false); setNoAuthorization(false); setError(''); }} />}
+              </div>
+            </ErpCard>;
+          })}
+        </div>;
+      })}
+    </div>
     {handoverRequired && <ErpButton label="تحویل موارد به شیفت بعد" onClick={() => {
       setAssigneeId('');
       setHandoverReason('');

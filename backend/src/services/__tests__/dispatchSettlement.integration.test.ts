@@ -8,7 +8,7 @@ import { recordCustomerWorkspaceTreasury, readCustomerWorkspace } from '../accou
 import { createSalesInvoiceService } from '../salesDispatchInvoice/service';
 
 const url = process.env.ACCOUNTING_LEDGER_TEST_DATABASE_URL;
-test('exit consumes only the exact invoice reservations across two contracts', { skip: !url, timeout: 350000 }, async () => {
+for (const configured of [false,true]) test('exit consumes only exact reservations with '+(configured?'inclusive':'deferred')+' tax', { skip: !url, timeout: 350000 }, async () => {
   const f = await customerFinanceFixture(url!);
   try {
     const db = f.db;
@@ -37,7 +37,7 @@ test('exit consumes only the exact invoice reservations across two contracts', {
     const { id } = await issue();
     const manager = { id: actor.id, profile:'ACCOUNTING_MANAGER' as const };
     const effectiveFrom = common.occurredAt;
-    await createAccountingTaxRulePrisma(db, { legalEntityId:f.book.legalEntityId, actor:manager, code:'dispatch',
+    if (configured) await createAccountingTaxRulePrisma(db, { legalEntityId:f.book.legalEntityId, actor:manager, code:'dispatch',
       version:1, effectiveFrom, exempt:false, rateBasisPoints:2500, citation:'synthetic',
       invoiceType:'SALE', invoicePattern:'ORIGINAL', allocationRule:'INCLUSIVE', roundingRule:'HALF_UP_IRR' });
     const tripLines=await db.logisticsAllocationRevisionLine.findMany({where:{revisionId:candidate.allocationRevision.id}});
@@ -65,14 +65,23 @@ test('exit consumes only the exact invoice reservations across two contracts', {
     }
     const projection=await readShipmentQuantityProjection(db,{contractId:closing.sourceContractId!});
     assert.equal(projection.rows[0]?.health,'CURRENT',JSON.stringify(projection.rows));
-    await db.$transaction(tx=>settleExitWithin(tx,exit.id,id),{timeout:30000});
+    const automatic = (invoiceId:string|null) => db.$transaction(tx=>settleExitWithin(tx,exit.id,invoiceId),{timeout:30000});
+    const review = () => db.accountingExceptionCase.findFirstOrThrow({where:{sourceType:'DISPATCH_EXIT',sourceId:exit.id,code:'DISPATCH_REVIEW'}});
+    await automatic(null);
+    assert.equal((await review()).status,'OPEN');
+    await automatic(id);
+    assert.equal((await review()).status,'RESOLVED');
+    const beforeReplay=await db.accountingCommercialCustomerInvoice.count({where:{dispatchInvoiceId:id}});
+    assert.equal(beforeReplay,2);
+    await automatic(id);
+    assert.equal(await db.accountingCommercialCustomerInvoice.count({where:{dispatchInvoiceId:id}}),beforeReplay);
     assert.equal((await read()).netBalanceRials,-250n);
     const reconcile = () => reconcileDispatchExit(db,{ exitId:exit.id, invoiceId:id, actor:manager, reason:'تطبیق بارنامه و فاکتور' });
     await assert.rejects(reconcileDispatchExit(db,{ exitId:exit.id, invoiceId:id, actor:f.actor, reason:'بدون اختیار مدیر' }),{status:403});
     const result = await reconcile();
     assert.equal(result.kind,'POSTED');
     const invoices=await db.accountingCommercialCustomerInvoice.findMany({where:{dispatchInvoiceId:id}});
-    assert.deepEqual(invoices.map(row=>[row.netRials.toFixed(),row.taxRials.toFixed(),row.grossRials.toFixed()]),[['80','20','100'],['80','20','100']]);
+    assert.deepEqual(invoices.map(row=>[row.netRials.toFixed(),row.taxRials.toFixed(),row.grossRials.toFixed()]),configured ? [['80','20','100'],['80','20','100']] : [['100','0','100'],['100','0','100']]);
     assert.deepEqual(await reconcile(),result);
     const after = await read();
     assert.deepEqual(after.exitedSales.map(row => row.amountRials), ['100','100']);
@@ -100,6 +109,36 @@ test('exit consumes only the exact invoice reservations across two contracts', {
     assert.equal(cost.costRials,'5');
     assert.deepEqual(await complete(),cost);
     assert.equal((await read()).netBalanceRials,-250n);
+    if (!configured) {
+      const {correctCommercialInvoice}=await import('../salesDispatchInvoice/financialCorrection');
+      const portion=invoices.find(row=>row.contractId!==closing.sourceContractId)!;
+      const correction={reason:'بازبینی سهم فاکتور',commandId:randomUUID(),expectedVoucherId:portion.ledgerVoucherId,totalRials:'60'};
+      const submit=(body=correction)=>correctCommercialInvoice(db,portion.id,actor.id,body);
+      const reduction=await submit();
+      assert.equal(reduction.replayed,false);
+      assert.deepEqual(await submit(),{voucherId:reduction.voucherId,replayed:true});
+      await assert.rejects(submit({...correction,totalRials:'90'}),{code:'IDEMPOTENCY_KEY_REUSED'});
+      await assert.rejects(submit({...correction,commandId:randomUUID()}),{code:'DISPATCH_CORRECTION_STALE'});
+      const reducedAccount=await read();
+      assert.equal(reducedAccount.netBalanceRials,-290n);
+      assert.equal(reducedAccount.debitOpenRials,0n);
+      const released=reducedAccount.advanceMovements.filter(row=>row.kind==='RESTORE');
+      assert.ok(released.every(row=>row.contractId===portion.contractId && row.invoiceId===id));
+      assert.equal(released.reduce((sum,row)=>sum+row.deltaRials,0n),40n);
+      await submit({...correction,expectedVoucherId:reduction.voucherId,commandId:randomUUID(),totalRials:'80'});
+      const raised=await read();
+      assert.equal(raised.netBalanceRials,-270n);
+      assert.equal(raised.debitOpenRials,20n);
+      assert.deepEqual(await submit(),{voucherId:reduction.voucherId,replayed:true});
+      assert.deepEqual(await db.accountingCommercialCustomerInvoice.findUnique({where:{id:portion.id}}),portion);
+      assert.equal(cost.taxInvoiceId,null);
+      await assert.rejects(completeDispatchCost(db,{actor:manager,invoiceId:result.postingIds[0],reconcileDocument:true}),{status:409});
+      assert.ok(invoices.every(row=>row.taxInvoiceId!==null)); // reserved immutable link only
+      assert.equal(await db.accountingExceptionCase.count({where:{sourceId:{in:result.postingIds},code:'DISPATCH_DOCUMENT_PENDING',status:'OPEN'}}),1);
+      assert.equal(await db.accountingTaxInvoice.count({where:{commercialInvoiceId:{in:result.postingIds}}}),0);
+      return;
+    }
+    assert.ok(cost.taxInvoiceId);
     const first = await db.accountingDispatchCandidate.findUniqueOrThrow({where:{id:candidates[0]},include:{allocationRevision:true}});
     const firstBill=await db.accountingDispatchWaybill.findFirstOrThrow({where:{candidateId:first.id}});
     const pastScope={queueTurnId:first.allocationRevision.queueTurnId,allocationRevisionId:first.allocationRevision.id,waybillId:firstBill.id};
@@ -197,7 +236,7 @@ test('exit consumes only the exact invoice reservations across two contracts', {
     await recordCustomerWorkspaceTreasury(db,otherParty,{...follow,kind:'RECEIPT',amountRials:152n,idempotencyKey:randomUUID(),
       parts:[{key:'old',kind:'CHECK',amountRials:76n,financialAccountId:f.financial.id,ledgerAccountId:f.checks.id,
         check:{serialNumber:'original-76',bankName:'بانک',dueAt:new Date('2026-12-30')}},
-        {key:'new',kind:'CASH',amountRials:76n,financialAccountId:f.financial.id,ledgerAccountId:f.bank.id}]});
+        {key:'new',kind:'CASH',amountRials:76n,financialAccountId:f.cashbox.id,ledgerAccountId:f.cashLedger.id}]});
     const components=(await otherRead()).receipts;
     const instrument=components.find(row=>row.componentKind==='CHECK')!;
     const substitute=components.find(row=>row.componentKind==='CASH')!;
@@ -274,7 +313,7 @@ test('exit consumes only the exact invoice reservations across two contracts', {
     await onAccount({ ...at, kind: 'RECEIPT', amountRials: 732n, idempotencyKey: randomUUID(), parts: [
       { key: 'partner-check', kind: 'CHECK', amountRials: 366n, financialAccountId: f.financial.id, ledgerAccountId: f.checks.id,
         check: { serialNumber: 'partner-366', bankName: 'بانک', dueAt: new Date('2026-12-30') } },
-      { key: 'partner-cash', kind: 'CASH', amountRials: 366n, financialAccountId: f.financial.id, ledgerAccountId: f.bank.id },
+      { key: 'partner-cash', kind: 'CASH', amountRials: 366n, financialAccountId: f.cashbox.id, ledgerAccountId: f.cashLedger.id },
     ] });
     const paid = await partnerRead(seeded.actorId);
     const cheque = paid.receipts.find(row => row.componentKind === 'CHECK')!;

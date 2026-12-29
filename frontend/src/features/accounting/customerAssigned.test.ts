@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { allocationTotals, assignedShares } from './customerAssigned';
+import { contractBalances, allocationTotals, assignedShares } from './customerAssigned';
 import { customerAllocationData } from './customerAllocationPlan';
 import type { CustomerAccount } from './customerAccountModel';
 
@@ -29,4 +29,38 @@ test('release list retains reservations, skips released shares and reversals, so
   } as unknown as CustomerAccount;
   assert.deepEqual(assignedShares(account).map(row=>[row.key,String(row.amount),String(row.available)]),
     [['p:i','300','300'],['a','300','100']]);
+});
+
+test('contract balances follow each trip, corrections, partial releases and return settlements once', () => {
+  const snapshot=(remaining:string,goods='4024800000',designated='0')=>contractBalances({
+    contracts:[{id:'a',currentFinal:true,advance:{awaitingExitRials:goods,designatedRials:designated}},
+      {id:'b',currentFinal:true,advance:{awaitingExitRials:'100',designatedRials:'400'}}],
+    openItems:[
+      {contractId:'a',kind:'RECEIVABLE',sourceKind:'SALE',remainingRials:remaining},
+      {contractId:'a',kind:'CREDIT',sourceKind:'PROJECT_RETURN',remainingRials:'30000'},
+      {contractId:'a',kind:'RECEIVABLE',sourceKind:'BOUNCED_CHECK',remainingRials:'40000'},
+      {contractId:'b',kind:'RECEIVABLE',sourceKind:'DISPATCH_CORRECTION',remainingRials:'10'},
+    ],
+    dispatchTrips:[{contractIds:['b'],postings:[]}],
+  } as unknown as CustomerAccount);
+  const initial=snapshot('1008000000');
+  assert.equal(String(initial.total),'5032800000');
+  assert.equal(String(initial.surplus),'290');
+  assert.equal(initial.rows.get('a')?.pending,false);
+  assert.equal(initial.rows.get('b')?.pending,true);
+  assert.equal(String(snapshot('508000000').total),'4532800000');
+  assert.equal(String(snapshot('0').total),'4024800000');
+  assert.equal(String(snapshot('12501').total),'4024812501');
+  // A return offset already reduced the invoice by 200. Redelivery reopens goods.
+  assert.equal(String(snapshot('800','400').total),'1200');
+  assert.equal(String(snapshot('800','600').total),'1400');
+  assert.equal(String(snapshot('0','600','200').total),'400');
+  assert.equal(String(snapshot('0','400','0').total),'400');
+});
+
+test('missing or stale logistics evidence never becomes a zero financial balance', () => {
+  for (const advance of [undefined,{needsReview:true}]) {
+    const data={contracts:[{id:'x',currentFinal:true,advance}],openItems:[]} as unknown as CustomerAccount;
+    assert.equal(contractBalances(data).total,null);
+  }
 });

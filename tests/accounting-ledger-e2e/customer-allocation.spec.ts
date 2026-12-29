@@ -44,7 +44,7 @@ async function openWorkspace(page: Page, transform = (data: typeof fixture) => d
     if (path.endsWith('/treasury/allocation-intent')) {
       const data = route.request().method() === 'GET'
         ? serverCommand?.status === 'BLOCKED' || serverCommand?.status === 'CLOSED' ? serverCommand
-          : serverCommand ? { status: 'PENDING', accountId: 'profile', idempotencyKey: serverCommand.idempotencyKey, command: serverCommand } : { status: discovery ?? 'UNKNOWN' }
+          : serverCommand ? { status: 'PENDING', accountId: 'profile', createdAt: '2026-03-21T09:58:00Z', idempotencyKey: serverCommand.idempotencyKey, command: serverCommand } : { status: discovery ?? 'UNKNOWN' }
         : { status: 'PENDING', idempotencyKey: route.request().postDataJSON().idempotencyKey };
       return route.fulfill({ json: { success: true, data } });
     }
@@ -170,7 +170,7 @@ test('a fresh browser discovers and cancels the authoritative pending request wi
   const { workspace, commands } = await openWorkspace(page, data => data, command, 'customer:customer');
   await workspace.getByRole('button', { name: 'ادامه بررسی درخواست قبلی', exact: true }).click();
   const review = page.getByRole('dialog', { name: 'بررسی و تأیید تخصیص', exact: true });
-  await expect(review.getByText('۰٫۱ تومان', { exact: true })).toBeVisible();
+  await expect(review.getByText('۱ ریال', { exact: true })).toBeVisible();
   await expect(review.getByRole('button', { name: 'تلاش دوباره همان درخواست', exact: true })).toHaveCount(0);
   await review.getByRole('button', { name: 'لغو درخواست تخصیص', exact: true }).click();
   await expect(workspace.getByText('درخواست تخصیص لغو شد.', { exact: true })).toBeVisible();
@@ -193,8 +193,8 @@ test('accountant reviews several debts and sources in the approved editable tabl
   await workspace.getByRole('checkbox', { name: 'انتخاب فاکتور ۹۸۷', exact: true }).check();
   await workspace.getByRole('checkbox', { name: 'انتخاب فاکتور ۱۰۱۲', exact: true }).check();
   await workspace.getByRole('button', { name: 'تکمیل مانده انتخاب‌شده', exact: true }).click();
-  await expect(workspace.getByRole('textbox', { name: 'تخصیص فاکتور ۹۸۷', exact: true })).toHaveValue('۷۰٬۰۰۰٬۰۰۰');
-  await expect(workspace.getByRole('textbox', { name: 'تخصیص فاکتور ۱۰۱۲', exact: true })).toHaveValue('۲۰٬۰۰۰٬۰۰۰');
+  await expect(workspace.getByRole('textbox', { name: 'تخصیص فاکتور ۹۸۷', exact: true })).toHaveValue('۷۰۰٬۰۰۰٬۰۰۰');
+  await expect(workspace.getByRole('textbox', { name: 'تخصیص فاکتور ۱۰۱۲', exact: true })).toHaveValue('۲۰۰٬۰۰۰٬۰۰۰');
   expect(commands).toHaveLength(0);
   const review = await prepareDirectAllocation(page);
   await workspace.getByRole('button', { name: /^مشخصات ثبت/ }).click();
@@ -241,9 +241,9 @@ test('one rial precision, pending protection and an unknown result retry keep ex
   const amount = workspace.getByRole('textbox', { name: 'تخصیص هزینه حمل مستقل', exact: true });
   await amount.fill('۱٫۱۲');
   await expect(workspace.getByRole('button', { name: 'ثبت تخصیص', exact: true })).toBeDisabled();
-  await amount.fill('۱٫۲');
+  await amount.fill('۱۲');
   await expect(workspace.getByRole('button', { name: 'ثبت تخصیص', exact: true })).toBeDisabled();
-  await amount.fill('۱٫۱');
+  await amount.fill('۱۱');
   let release!: () => void;
   const held = new Promise<void>(resolve => { release = resolve; });
   await page.route('**/api/accounting/ledger/customer-accounts/profile/treasury', async route => {
@@ -569,11 +569,11 @@ test('overview reconciles free and assigned receipts and links each card to its 
   await button('خلاصه').click();
   const history = page.getByRole('region',{name:'تاریخچه حساب'});
   await expect(history.getByRole('article')).toHaveCount(5);
-  await expect(history.getByRole('article').first()).toContainText('رویداد 15');
+  await expect(history.getByRole('article').first()).toContainText('رویداد ۱۵');
   await button('مشاهده همه').click();
   await expect(history.getByRole('article')).toHaveCount(15);
   await button('بعدی').click();
-  await expect(history).toContainText('رویداد 0');
+  await expect(history).toContainText('رویداد ۰');
   await button('نمایش پنج مورد اخیر').click();
   await expect(history.getByRole('article')).toHaveCount(5);
   await expect(page.getByText(/آخرین گردش‌ها|آخرین موارد بدهی و اعتبار/)).toHaveCount(0);
@@ -615,24 +615,25 @@ test('assigned receipts show the three independent balances and release only the
     advanceMovements:[{id:'advance',createdAt:'2026-10-03',occurredAt:'2026-10-02',receiptId:'bank',contractId:'c1',
       kind:'DESIGNATE',deltaRials:'5000',availableRials:'3000',reservedDeltaRials:'0'}],
   }));
-  for (const [label,amount] of [['قراردادهای باز','۲۷٬۹۹۹٬۵۰۰'],['فاکتورهای باز','۶٬۰۰۰'],['منابع قابل تخصیص','۱۰٬۹۹۵٬۵۰۰']]) {
+  for (const [label,amount] of [['قراردادهای باز','۲۷۹٬۹۹۵٬۰۰۰'],['فاکتورهای باز','۶۰٬۰۰۰'],['منابع قابل تخصیص','۱۰۹٬۹۵۵٬۰۰۰']]) {
     await expect(workspace.getByText(label,{exact:true}).locator('..')).toContainText(amount);
   }
-  await expect(workspace.getByText('مبلغ کل',{exact:true}).first().locator('..')).toContainText('۱۱٬۰۰۰٬۰۰۰');
-  await expect(workspace.getByText('مبلغ قابل استفاده',{exact:true}).first().locator('..')).toContainText('۱۰٬۹۹۵٬۵۰۰');
+  await expect(workspace.getByText('مانده مالی قراردادهای فعال',{exact:true}).locator('..')).toContainText('۲۸۰٬۰۵۵٬۰۰۰');
+  await expect(workspace.getByText('مبلغ کل',{exact:true}).first().locator('..')).toContainText('۱۱۰٬۰۰۰٬۰۰۰');
+  await expect(workspace.getByText('مبلغ قابل استفاده',{exact:true}).first().locator('..')).toContainText('۱۰۹٬۹۵۵٬۰۰۰');
   await workspace.getByRole('button',{name:/قراردادها و فاکتورهای تخصیص‌یافته/}).click();
   await workspace.getByRole('button',{name:'آزادسازی یا انتقال'}).click();
   const dialog = page.getByRole('dialog');
-  await expect(dialog.getByText(/قابل استفاده ۳۰۰ تومان/).first()).toBeVisible();
+  await expect(dialog.getByText(/قابل استفاده ۳٬۰۰۰ ریال/).first()).toBeVisible();
   await page.keyboard.press('Escape');
   await workspace.getByRole('button',{name:'آزادسازی دریافت',exact:true}).click();
   await expect(dialog).toHaveAccessibleName('آزادسازی دریافت فاکتور');
   const field = dialog.getByRole('textbox',{name:/مبلغ آزادسازی/});
-  await field.fill('4001');
+  await field.fill('40010');
   await dialog.getByRole('textbox',{name:/دلیل/}).fill('اصلاح سهم فاکتور آزمایشی');
   await dialog.getByRole('checkbox').check();
   await expect(dialog.getByRole('button',{name:'ثبت قطعی'})).toBeDisabled();
-  await field.fill('1250');
+  await field.fill('12500');
   await dialog.getByRole('checkbox').check();
   await dialog.getByRole('button',{name:'ثبت قطعی'}).click();
   await expect(workspace.getByText(/آزادسازی ثبت شد/)).toBeVisible();
@@ -662,12 +663,13 @@ test('contract release refreshes available receipts and open balance, invoice re
   await expect(workspace.getByRole('button',{name:'آزادسازی دریافت',exact:true})).toHaveCount(0);
   await workspace.getByRole('button',{name:'آزادسازی یا انتقال'}).click();
   const dialog=page.getByRole('dialog');
-  await dialog.getByRole('textbox',{name:/مبلغ آزادسازی/}).fill('200');
+  await dialog.getByRole('textbox',{name:/مبلغ آزادسازی/}).fill('2000');
   await dialog.getByRole('textbox',{name:/دلیل/}).fill('آزادسازی بخشی از پیش دریافت');
   await dialog.getByRole('checkbox').check();
   await dialog.getByRole('button',{name:'ثبت آزادسازی'}).click();
-  await expect(workspace.getByText('منابع قابل تخصیص',{exact:true}).locator('..')).toContainText('۷۰۰ تومان');
-  await expect(workspace.getByText('قراردادهای باز',{exact:true}).locator('..')).toContainText('۷۰۰ تومان');
+  await expect(workspace.getByText('منابع قابل تخصیص',{exact:true}).locator('..')).toContainText('۷٬۰۰۰ ریال');
+  await expect(workspace.getByText('قراردادهای باز',{exact:true}).locator('..')).toContainText('۷٬۰۰۰ ریال');
+  await expect(workspace.getByText('مانده مالی قراردادهای فعال',{exact:true}).locator('..')).toContainText('۷٬۰۰۰ ریال');
 });
 
 test('destinations follow checked receipts and reallocation after a release uses the current instant', async ({page}) => {
@@ -693,7 +695,7 @@ test('destinations follow checked receipts and reallocation after a release uses
   await expect(submit).toHaveCount(0);
   await bank.check();
   await destination.check();
-  await amount.fill('500');
+  await amount.fill('5000');
   await bank.uncheck();
   await expect(destination).toHaveCount(0);
   await expect(submit).toHaveCount(0);
@@ -701,13 +703,30 @@ test('destinations follow checked receipts and reallocation after a release uses
   await expect(destination).not.toBeChecked();
   await expect(amount).toHaveValue('');
   await destination.check();
-  await amount.fill('500');
+  await amount.fill('5000');
   await submit.click();
-  await expect(workspace.getByText(/تخصیص ۵۰۰ تومان ثبت شد/)).toBeVisible();
+  await expect(workspace.getByText(/تخصیص ۵٬۰۰۰ ریال ثبت شد/)).toBeVisible();
   await expect(submit).toHaveCount(0);
   expect(posted).toHaveLength(1);
   expect(Date.parse(posted[0].occurredAt)).toBeGreaterThanOrEqual(started);
   expect(posted[0].designations).toMatchObject([{receiptId:'bank',amountRials:'5000',contractId:'c1'}]);
+});
+
+test('a contract-only pending intent can be reviewed from the overview without a posting', async ({page}) => {
+  const {workspace,commands} = await openWorkspace(page, data => data, {
+    kind:'ALLOCATION', amountRials:'0', allocations:[], sourceAllocations:[],
+    designations:[{receiptId:'cash',contractId:'c1',version:'a'.repeat(64),amountRials:'7531'}],
+    occurredAt:'2026-03-21T00:15:00.000Z', periodId:'period', postingRuleId:'rule',
+    reason:'تخصیص با مدرک مشتری', reference:'نامه تخصیص', confirmed:true, idempotencyKey:'11c890ec-4697-418e-8bd7-08d502cb1100',
+  });
+  const details = /۷٬۵۳۱ ریال.*۱۴۰۵\/۰۱\/۰۱.*۱۳:۲۸.*تاریخ عملیات ۱۴۰۵\/۰۱\/۰۱.*حسابدار آزمون/;
+  await expect(workspace.getByText(details)).toBeVisible();
+  await page.getByRole('button',{name:'خلاصه',exact:true}).click();
+  await expect(page.getByText(details)).toBeVisible();
+  await page.getByRole('button',{name:'بررسی در تخصیص'}).click();
+  await workspace.getByRole('button',{name:'ادامه بررسی درخواست قبلی'}).click();
+  await expect(page.getByRole('dialog').getByText('۷٬۵۳۱ ریال',{exact:true})).toBeVisible();
+  expect(commands).toHaveLength(0);
 });
 
 test('a pending request older than the release is explained and canceled without posting',async ({page})=>{
@@ -744,7 +763,7 @@ test('sales payment terms stay grouped by contract and separate from receipts', 
   const region=page.getByRole('region',{name:'روش پرداخت قراردادها'});
   const contracts=region.getByRole('article');
   await expect(contracts).toHaveCount(2);
-  for(const detail of ['۱۰۰۱۸۵','۲۵۳٬۲۸۰٬۰۰۰ تومان','تحویل چک ۱۴۰۵/۱۰/۰۱','شماره چک ۰۰۱۲۳','صاحب نمونه','نقدی (شبا)','۱۵۰٬۰۰۰٬۰۰۰ تومان','واریز نمونه','نقدی (کارتخوان)'])
+  for(const detail of ['۱۰۰۱۸۵','۲٬۵۳۲٬۸۰۰٬۰۰۰ ریال','تحویل چک ۱۴۰۵/۱۰/۰۱','شماره چک ۰۰۱۲۳','صاحب نمونه','نقدی (شبا)','۱٬۵۰۰٬۰۰۰٬۰۰۰ ریال','واریز نمونه','نقدی (کارتخوان)'])
     await expect(contracts.first()).toContainText(detail);
   await expect(contracts.last()).toContainText('نسخه بایگانی');
   await expect(contracts.last()).toContainText('قسط ۱');
@@ -752,4 +771,208 @@ test('sales payment terms stay grouped by contract and separate from receipts', 
   await setViewportAndZoom(page,{width:390,height:844});
   await assertNoHorizontalOverflow(page);
   expect(commands).toHaveLength(0);
+});
+
+test('statement shows pending departures only in records and posts only the selected trip once', async ({page})=>{
+  const trips=['2','3'].map(number=>({number,exitId:'exit'+number,invoiceId:'doc'+number,at:'2026-12-22T10:00:00Z',
+    loadingId:'loading',loadingNumber:'L-0'+number,waybill:'B-'+number,amount:'100800000',currency:'تومان',drivers:[],contracts:['100904'],lines:[],postings:[]}));
+  const {commands}=await openWorkspace(page,data=>({...data,dispatchTrips:trips,capabilities:{...data.capabilities,canReviewDispatch:true}}));
+  await page.route('**/customer-sales/dispatch-reviews/*/reconcile',route=>{
+    commands.push(route.request().postDataJSON());
+    trips.shift();
+    return route.fulfill({json:{success:true,data:{kind:'POSTED',invoiceId:'doc2',postingIds:['posting']}}});
+  });
+  await page.route('**/customer-profiles/*/statement**',route=>route.fulfill({json:{success:true,data:{opening:'0',closing:'0',debit:'0',credit:'0',rows:[]}}}));
+  await page.getByRole('button',{name:'گردش حساب',exact:true}).click();
+  const panel=page.getByRole('region',{name:'خروج‌های در انتظار ثبت'});
+  await expect(page.getByRole('heading',{name:'خلاصه گردش',exact:true})).toBeVisible();
+  await expect(page.getByRole('heading',{name:'گردش حساب عادی',exact:true})).toBeVisible();
+  const summary = page.getByRole('group',{name:'شاخص‌های گردش حساب'});
+  for (const label of ['مانده اول دوره','جمع بدهکار','جمع بستانکار','مانده پایان دوره'])
+    await expect(summary.getByText(label,{exact:true})).toBeVisible();
+  await expect(panel).toHaveCount(0);
+  await expect(page.getByRole('button',{name:/ثبت در حساب مشتری|ثبت انتخاب‌شده‌ها|ثبت دریافت|تخصیص به بدهی|سایر عملیات/})).toHaveCount(0);
+  await page.getByRole('button',{name:/رکوردها و دریافتنی‌ها/}).click();
+  await expect(panel).toContainText('۱٬۰۰۸٬۰۰۰٬۰۰۰ ریال');
+  const post=panel.getByRole('button',{name:'ثبت در حساب مشتری',exact:true});
+  await expect(post).toHaveCount(2);
+  await post.first().click();
+  await expect(post).toHaveCount(1);
+  expect(commands).toHaveLength(1);
+  expect(commands[0].invoiceId).toBe('doc2');
+});
+
+test('statement shows pending balance, linked return and directs settlement to the invoice', async ({page})=>{
+  const sale={...debts[0],sourceKind:'SALE',invoiceId:'posting'};
+  const {workspace}=await openWorkspace(page,data=>({...data, dispatchTrips:[{
+    number:'2',exitId:'exit',invoiceId:'doc',at:'2026-12-22T10:00:00Z',loadingId:'load',loadingNumber:'L-1',
+    waybill:'B-1',contracts:['100904'],amount:'100800000',currency:'تومان',drivers:[],lines:[],
+    postings:[{id:'posting',contractId:'c1',expectedVoucherId:'voucher',grossRials:'1008000000'}],
+  }],openItems:[sale], activityItems:[sale,{...credit,id:'return1',sourceKind:'PROJECT_RETURN',invoiceId:'credit',originalRials:'5000'}],
+    capabilities:{...data.capabilities,canReviewDispatch:true,canViewEvidence:true}}));
+  await page.route('**/vouchers/v-credit/evidence**',route=>route.fulfill({json:{success:true,data:{
+    sourceType:'CUSTOMER_SALE',description:'سند آزمایشی برگشت فروش',sourceVersion:1,lines:[],
+  }}}));
+  await page.route('**/customer-profiles/*/statement**',route=>route.fulfill({json:{success:true,data:{
+    opening:'-1008005000',closing:'-5000',debit:'1008000000',credit:'0',rows:[{
+      id:'d1',at:'2026-12-22',label:'فروش · TRIP-2-1',voucher:'ACC-2026-e0022698-4b39-4895-bd5f-e4971b95ad38',voucherId:'voucher',invoiceId:'posting',debit:'1008000000',credit:'0',balance:'-5000',
+      kind:'SALE',dispatchNumber:'2',details:[{label:'مرمریت',area:'15',rateRials:'3800000'}],unpaidRials:'700000000',relatedItemIds:['return1'],
+    }]}}}));
+  await page.getByRole('button',{name:'گردش حساب',exact:true}).click();
+  await expect(page.getByRole('region',{name:'جدول ریزگردش'})).toContainText('۵٬۰۰۰ ریال · بستانکار');
+  const table=page.getByRole('region',{name:'جدول ریزگردش'});
+  await expect(table).not.toContainText('مرمریت');
+  await page.getByRole('button',{name:'ریزگردش حساب',exact:true}).click();
+  await expect(table).toContainText('مرمریت');
+  await expect(table).toContainText('۳٬۸۰۰٬۰۰۰ ریال');
+  await page.getByRole('button',{name:'بستن همه جزئیات'}).click();
+  await expect(table).not.toContainText('مرمریت');
+  await page.getByRole('button',{name:'گردش حساب عادی',exact:true}).click();
+  await expect(table).toContainText('فاکتور خروج ۲');
+  await expect(table).toContainText('بارنامه ۱');
+  await expect(table).not.toContainText(/TRIP-|ACC-/);
+  const cells = table.locator('tbody tr').filter({hasText:'فاکتور خروج ۲'}).first().getByRole('cell');
+  await expect(cells).toHaveCount(9);
+  await expect(cells.nth(1).getByRole('button')).toHaveCount(0);
+  await expect(cells.last().getByRole('button')).toHaveCount(2);
+  for(const cell of await cells.all()){
+    await expect(cell).toHaveCSS('vertical-align','middle');
+    await expect(cell).toHaveCSS('text-align','right');
+  }
+  const buttons = cells.last().getByRole('button');
+  await expect(buttons).toHaveCount(2);
+  for (const action of await buttons.all()) {
+    const metrics = await action.evaluate(el=>[el.getBoundingClientRect().height,parseFloat(getComputedStyle(el).borderTopLeftRadius)]);
+    expect(metrics[0]).toBeLessThanOrEqual(36);
+    expect(metrics[1]).toBeLessThanOrEqual(12);
+  }
+  await page.getByRole('button',{name:/جزئیات بار و فاکتور/}).click();
+  await expect(page.getByRole('button',{name:/برگشت فروش ۵٬۰۰۰ ریال/})).toBeVisible();
+  await page.getByRole('button',{name:/برگشت فروش ۵٬۰۰۰ ریال/}).click();
+  await expect(page.getByText('سند آزمایشی برگشت فروش',{exact:true})).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('button',{name:/مشاهده و چاپ فاکتور/})).toBeVisible();
+  await expect(page.getByRole('button',{name:/ثبت دریافت|اصلاح مبلغ فروش|تسویه از اعتبار موجود|آزادسازی دریافت|برگشت اعتبار|سایر عملیات/})).toHaveCount(0);
+  await page.getByRole('button',{name:/رکوردها و دریافتنی‌ها/}).click();
+  await page.getByRole('button',{name:/بار و تسویه فاکتور/}).click();
+  await page.getByRole('button',{name:/اصلاح مبلغ فروش/}).click();
+  await expect(page.getByRole('button',{name:'ثبت سند اختلاف'})).toBeDisabled();
+  await page.getByRole('button',{name:'تسویه از اعتبار موجود'}).click();
+  await workspace.getByRole('checkbox',{name:/^نقدی/}).check();
+  await expect(workspace.getByRole('checkbox',{name:'انتخاب فاکتور ۹۸۷',exact:true})).toBeChecked();
+});
+
+test('contract financial balance refreshes on invoice allocation and shows the trip once',async ({page})=>{
+  let paid=false;
+  const {workspace}=await openWorkspace(page,data=>{
+    const sale={...debts[0],sourceKind:'SALE',invoiceId:'posted',originalRials:'1008000000',remainingRials:paid?'508000000':'1008000000'};
+    return {...data,allocationVersion:'a'.repeat(64),
+      contracts:[{...data.contracts[0],contractNumber:'۱۰۰۹۰۴',totalAmount:'503280000',
+        advance:{awaitingExitRials:'4024800000',designatedRials:'0',version:'b'.repeat(64)}}],
+      activityItems:[sale],openItems:[sale],receipts:paid?[]:[receipt('bank','500000000','BANK')]};
+  });
+  await page.route('**/api/accounting/ledger/customer-accounts/*/treasury',route=>{
+    const command=route.request().postDataJSON();
+    expect(command.sourceAllocations[0].allocations).toMatchObject([{openItemId:'d1',amountRials:'500000000'}]);
+    paid=true;
+    return route.fulfill({json:{success:true,data:groupedResult(command)}});
+  });
+  const total=workspace.getByText('مانده مالی قراردادهای فعال',{exact:true}).locator('..');
+  await expect(total).toContainText('۵٬۰۳۲٬۸۰۰٬۰۰۰');
+  await workspace.getByRole('checkbox',{name:/^بانکی/}).check();
+  await workspace.getByRole('checkbox',{name:'انتخاب فاکتور ۹۸۷',exact:true}).check();
+  await workspace.getByRole('textbox',{name:'تخصیص فاکتور ۹۸۷',exact:true}).fill('500000000');
+  await workspace.getByRole('button',{name:'ثبت تخصیص',exact:true}).click();
+  await expect(total).toContainText('۴٬۵۳۲٬۸۰۰٬۰۰۰');
+  await page.getByRole('button',{name:/^قراردادها/}).first().click();
+  for (const [label,amount] of [['مانده مالی قرارداد','۴٬۵۳۲٬۸۰۰٬۰۰۰'],['ارزش در انتظار خروج','۴٬۰۲۴٬۸۰۰٬۰۰۰'],['مانده فاکتورهای باز','۵۰۸٬۰۰۰٬۰۰۰']]) {
+    await expect(page.getByText(label,{exact:true}).locator('..')).toContainText(amount);
+  }
+});
+
+test('guard posting refreshes visible customer balances without posting an old departure',async ({page})=>{
+  let posted=false;
+  const {workspace,commands}=await openWorkspace(page,data=>{
+    const sale={...debts[0],sourceKind:'SALE',invoiceId:'posted',originalRials:'3210000000',remainingRials:'3210000000'};
+    return {...data,contracts:[{...data.contracts[0],contractNumber:'100906',
+        advance:{awaitingExitRials:'11050000000',designatedRials:'0',version:'b'.repeat(64)}}],
+      dispatchTrips:[{number:'3',exitId:'exit3',invoiceId:'doc3',at:'2026-12-27T09:55:00Z',
+        loadingId:'loading',loadingNumber:'L-03',waybill:'B-3',amount:'321000000.0000',currency:'تومان',
+        drivers:[],contracts:['100906'],contractIds:['c1'],lines:[],postings:posted?[{id:'posted',contractId:'c1',expectedVoucherId:'voucher',grossRials:'3210000000'}]:[]}],
+      activityItems:posted?[sale]:[],openItems:posted?[sale]:[]};
+  });
+  const total=workspace.getByText('مانده مالی قراردادهای فعال',{exact:true}).locator('..');
+  await expect(total).toContainText('۱۱٬۰۵۰٬۰۰۰٬۰۰۰');
+  await expect(workspace.getByText(/فاکتور ۳ · قرارداد ۱۰۰۹۰۶ · ۳٬۲۱۰٬۰۰۰٬۰۰۰ ریال/)).toBeVisible();
+  await workspace.getByRole('button',{name:'مشاهده در رکوردها و دریافتنی‌ها'}).click();
+  await expect(page.getByRole('region',{name:'خروج‌های در انتظار ثبت'})).toBeVisible();
+  await page.getByRole('button',{name:'تخصیص',exact:true}).click();
+  await page.getByRole('button',{name:'خلاصه',exact:true}).click();
+  await expect(page.getByText('۱ خروج در انتظار ثبت در حساب مشتری')).toBeVisible();
+  await page.getByRole('button',{name:'مشاهده در رکوردها و دریافتنی‌ها'}).click();
+  await expect(page.getByRole('region',{name:'خروج‌های در انتظار ثبت'})).toBeFocused();
+  await expect(page.getByRole('region',{name:'خروج‌های در انتظار ثبت'})).toBeVisible();
+  await page.getByRole('button',{name:'تخصیص',exact:true}).click();
+  posted=true;
+  await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+  await expect(total).toContainText('۱۴٬۲۶۰٬۰۰۰٬۰۰۰');
+  await expect(workspace.getByText(/بار خارج شده و هنوز/)).toHaveCount(0);
+  expect(commands).toHaveLength(0);
+});
+
+test('settlement discount uses exact unpaid amount and requires a reason',async ({page})=>{
+  const sale={...debts[0],sourceKind:'SALE',invoiceId:'posting',remainingRials:'8000000',originalRials:'1008000000'};
+  await openWorkspace(page,data=>({...data,dispatchTrips:[{
+    number:'2',exitId:'exit',invoiceId:'doc',at:'2026-12-22T10:00:00Z',loadingId:'load',loadingNumber:'L-1',
+    waybill:'B-1',contracts:['100904'],amount:'100800000',currency:'تومان',drivers:[],lines:[],
+    postings:[{id:'posting',contractId:'c1',expectedVoucherId:'voucher',grossRials:'1008000000'}],
+  }],openItems:[sale],activityItems:[sale],capabilities:{...data.capabilities,canReviewDispatch:true}}));
+  const requests:unknown[]=[];
+  await page.route('**/dispatch-invoices/posting/discounts',route=>{
+    requests.push(route.request().postDataJSON());
+    return route.fulfill({json:{success:true,data:{voucherId:'discount'}}});
+  });
+  await page.getByRole('button',{name:/رکوردها و دریافتنی‌ها/}).click();
+  await page.getByRole('button',{name:/بار و تسویه فاکتور/}).click();
+  await page.getByRole('button',{name:/ثبت تخفیف تسویه/}).click();
+  await page.getByRole('button',{name:'کل مانده',exact:true}).click();
+  const submit=page.getByRole('button',{name:'ثبت سند تخفیف'});
+  await expect(submit).toBeDisabled();
+  await page.locator('textarea:visible').first().fill('تخفیف تسویه فاکتور');
+  await submit.click();
+  await expect.poll(()=>requests.length).toBe(1);
+  expect(requests[0]).toMatchObject({amountRials:'8000000',expectedRemainingRials:'8000000',reverseId:null});
+});
+
+test('settlement discount reversal is available on settled invoices only to a manager',async ({page})=>{
+  const sale={...debts[0],sourceKind:'SALE',invoiceId:'posting',remainingRials:'0'};
+  let manager=false;
+  await openWorkspace(page,data=>({...data,dispatchTrips:[{
+    number:'2',exitId:'exit',invoiceId:'doc',at:'2026-12-22T10:00:00Z',loadingId:'load',loadingNumber:'L-1',
+    waybill:'B-1',contracts:['100904'],amount:'100800000',currency:'تومان',drivers:[],lines:[],
+    postings:[{id:'posting',contractId:'c1',expectedVoucherId:'voucher',grossRials:'1008000000',
+      discounts:[{id:'discount',reason:'تخفیف پرداخت نقدی',postedAt:'2026-12-22T11:00:00Z',amountRials:'8000000',reverseId:null}]}],
+  }],openItems:[],activityItems:[sale],capabilities:{...data.capabilities,canReviewDispatch:manager}}));
+  const open=async()=>{
+    await page.getByRole('button',{name:/رکوردها و دریافتنی‌ها/}).click();
+    await page.getByRole('button',{name:/بار و تسویه فاکتور/}).click();
+    await expect(page.getByText(/تخفیف پرداخت نقدی/)).toBeVisible();
+    await expect(page.getByRole('button',{name:/ثبت تخفیف تسویه/})).toHaveCount(0);
+  };
+  await open();
+  const reverse=page.getByRole('button',{name:/برگشت تخفیف تسویه/});
+  await expect(reverse).toHaveCount(0);
+  manager=true;
+  await page.reload();
+  await open();
+  await reverse.click();
+  const requests:unknown[]=[];
+  await page.route('**/dispatch-invoices/posting/discounts',route=>{
+    requests.push(route.request().postDataJSON());
+    return route.fulfill({json:{success:true,data:{voucherId:'undo'}}});
+  });
+  await page.locator('textarea:visible').first().fill('برگشت تخفیف پرداخت نقدی');
+  await page.getByRole('button',{name:'ثبت سند برگشت تخفیف'}).click();
+  await expect.poll(()=>requests.length).toBe(1);
+  expect(requests[0]).toMatchObject({amountRials:'8000000',expectedRemainingRials:'0',reverseId:'discount'});
 });

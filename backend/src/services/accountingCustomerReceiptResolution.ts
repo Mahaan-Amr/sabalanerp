@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import { assertCustomerFinanceTransaction } from './customerFinanceTransaction';
 import { AccountingCustomerTreasuryError, requireCustomerReversalManager, type CustomerTreasuryActor } from './accountingCustomerTreasury';
-import { lockCustomerReceiptWithin, createReceivableCheckPrisma, allocateCustomerReceiptPrisma, reverseCustomerAllocationPrisma, requireCustomerConsumptionDate, requireSettlementSource } from './accountingCustomerTreasuryPrisma';
+import { requireReceiptAccountKind, lockCustomerReceiptWithin, createReceivableCheckPrisma, allocateCustomerReceiptPrisma, reverseCustomerAllocationPrisma, requireCustomerConsumptionDate, requireSettlementSource } from './accountingCustomerTreasuryPrisma';
 import { effectiveCustomerReceiptRials, collectedCustomerCheckRials } from './accountingCustomerReceiptBalance';
 import { createAccountingLedgerApplication, hashAccountingEvidence, IRR_ROUNDING_RULE_V1 } from './accountingLedgerFoundation';
 import { createAccountingLedgerPrismaRepository } from './accountingLedgerPrismaRepository';
@@ -75,6 +75,7 @@ export async function resolveCustomerReceiptWithin(tx: Prisma.TransactionClient,
     const [financial, account] = await Promise.all([tx.accountingFinancialAccount.findUnique({ where: { id: part.financialAccountId } }), tx.accountingLedgerAccount.findUnique({ where: { id: part.ledgerAccountId } })]);
     const existing = part.existingCheckId ? await tx.accountingCheckInstrument.findUnique({ where: { id: part.existingCheckId }, include: { receipt: true, events: { orderBy: { sequence: 'asc' } } } }) : null;
     const collected = part.kind === 'CHECK' && existing?.status === 'CLEARED';
+    requireReceiptAccountKind(collected ? 'BANK' : part.kind, financial?.kind);
     const evidencedCollection = existing ? collectedCustomerCheckRials(existing, input.occurredAt) : 0n;
     if (!part.key.trim() || part.amountRials <= 0n || !['BANK', 'CASH', 'CARD', 'CHECK'].includes(part.kind) || part.feeRials || part.feeLedgerAccountId
       || !financial || financial.legalEntityId !== original!.profile!.legalEntityId || financial.currency !== 'IRR' || financial.activeFrom > input.occurredAt || (financial.activeTo && financial.activeTo < input.occurredAt)

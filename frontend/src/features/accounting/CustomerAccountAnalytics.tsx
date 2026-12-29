@@ -1,4 +1,6 @@
 'use client';
+import { CustomerReferences } from './CustomerReferences';
+import { accountText } from './customerDisplay';
 import { useState } from 'react';
 import { dateFa } from './accountingUi';
 import { ErpButton, ErpCard, ErpEmptyState, ErpSection } from '@/components/erp';
@@ -38,9 +40,9 @@ export function AccountMeasures({measures,openEvidence,evidenceLoading}:{
           const references = { 'رسید':row.groupId, 'جزء دریافت':row.receiptId, 'اعتبار':row.creditItemId,
             'قرارداد':row.contractId, 'فاکتور':row.invoiceId, 'منشأ تخصیص':row.originId, 'چک':row.checkInstrumentId };
           return <ErpCard key={row.id} className="space-y-2 p-4 text-sm">
-            <div className="flex flex-wrap justify-between gap-2"><strong className="break-all">{row.label}</strong><strong>{accountMoney(row.amountRials)}</strong></div>
+            <div className="flex flex-wrap justify-between gap-2"><strong className="break-all">{accountText(row.label, "گردش مالی")}</strong><strong>{accountMoney(row.amountRials)}</strong></div>
             <p>{dateFa(row.at)}</p>
-            {Object.entries(references).map(([label,id])=>id && <p className="break-all sds-text-secondary" key={label}>{label} · <bdi>{id}</bdi></p>)}
+            <CustomerReferences values={references} />
             {voucher &&
               <ErpButton label="مشاهده سند" tone="neutral" disabled={evidenceLoading} onClick={()=>openEvidence(voucher)} />}
           </ErpCard>;

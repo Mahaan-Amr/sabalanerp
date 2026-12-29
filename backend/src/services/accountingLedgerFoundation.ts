@@ -507,7 +507,7 @@ export const createAccountingLedgerApplication = (
     if (original.source.type === 'SEPIDAR_CHEQUE_OPENING' || original.source.type === 'SEPIDAR_CHEQUE_EVENT') {
       throw new AccountingLedgerError('SEPIDAR_CHEQUE_CORRECTION_REQUIRED', 'اصلاح این سند باید همراه با تطبیق افتتاحیه و گردش چک‌های سپیدار انجام شود.', 409);
     }
-    if (['CUSTOMER_ACCOUNT_OPERATION', 'CUSTOMER_ACCOUNT_RECEIPT', 'CUSTOMER_RECEIPT_CORRECTION', 'CUSTOMER_RECEIPT_RESOLUTION', 'TREASURY_CUSTOMER_CHECK_ENDORSEMENT', 'TREASURY_CHECK_STATUS', 'CHECK_INSTRUMENT', 'SETTLEMENT_ALLOCATION', 'SETTLEMENT_ALLOCATION_REVERSAL'].includes(original.source.type)
+    if (['SETTLEMENT_DISCOUNT','SETTLEMENT_DISCOUNT_REVERSAL','CUSTOMER_ACCOUNT_OPERATION', 'CUSTOMER_ACCOUNT_RECEIPT', 'CUSTOMER_RECEIPT_CORRECTION', 'CUSTOMER_RECEIPT_RESOLUTION', 'TREASURY_CUSTOMER_CHECK_ENDORSEMENT', 'TREASURY_CHECK_STATUS', 'CHECK_INSTRUMENT', 'SETTLEMENT_ALLOCATION', 'SETTLEMENT_ALLOCATION_REVERSAL'].includes(original.source.type)
       || await tx.requiresCustomerAccountCorrection?.(original.id)) {
       throw new AccountingLedgerError('CUSTOMER_ACCOUNT_CORRECTION_REQUIRED', 'این سند متعلق به پرونده مالی مشتری است؛ اصلاح را از همان پرونده انجام دهید تا مانده و سوابق تسویه هماهنگ بمانند.', 409);
     }

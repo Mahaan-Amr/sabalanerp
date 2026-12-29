@@ -1,4 +1,5 @@
 'use client';
+import { accountText } from './customerDisplay';
 import { ErpBadge, ErpButton, ErpCard, ErpDisclosure, ErpEmptyState, ErpSection, ErpSummaryGrid } from '@/components/erp';
 import { dateFa } from './accountingUi';
 import { accountMoney, accountStatusLabels, type AccountItem, type CustomerAccount } from './customerAccountModel';
@@ -15,7 +16,7 @@ export default function CustomerPostedItems({ account, items, title, onEvidence,
       const shares = postedReceiptShares(account, item.id);
       const creditShares = (account.creditAllocations || []).filter(row => !row.reversedAt).flatMap(row => row.lines.filter(line => line.openItemId === item.id).map(line => ({ ...line, allocation: row })));
       return <ErpCard key={item.id} className="mb-3 space-y-3 p-4">
-        <div className="flex flex-wrap items-start justify-between gap-3"><strong className="min-w-0 break-words">{item.description || item.invoiceNumber}</strong><div className="flex flex-wrap gap-2"><ErpBadge tone={item.kind === 'CREDIT' ? 'success' : 'info'}>{item.kind === 'CREDIT' ? 'بستانکاری قطعی' : 'دریافتنی قطعی'}</ErpBadge><ErpBadge tone="neutral">{item.sourceKind === 'OPENING' ? 'افتتاحیه' : item.sourceKind === 'SALE' ? 'فروش قطعی' : 'ثبت مستقل'}</ErpBadge><ErpBadge tone={BigInt(item.remainingRials) === BigInt(0) ? 'success' : 'warning'}>{BigInt(item.remainingRials) === BigInt(0) ? 'تسویه‌شده' : 'دارای مانده'}</ErpBadge></div></div>
+        <div className="flex flex-wrap items-start justify-between gap-3"><strong className="min-w-0 break-words">{accountText(item.description || item.invoiceNumber,'قلم مالی')}</strong><div className="flex flex-wrap gap-2"><ErpBadge tone={item.kind === 'CREDIT' ? 'success' : 'info'}>{item.kind === 'CREDIT' ? 'بستانکاری قطعی' : 'دریافتنی قطعی'}</ErpBadge><ErpBadge tone="neutral">{item.sourceKind === 'SETTLEMENT_DISCOUNT' ? 'تخفیف تسویه' : item.sourceKind === 'SETTLEMENT_DISCOUNT_REVERSAL' ? 'برگشت تخفیف تسویه' : item.sourceKind === 'OPENING' ? 'افتتاحیه' : item.sourceKind === 'SALE' ? 'فروش قطعی' : 'ثبت مستقل'}</ErpBadge><ErpBadge tone={BigInt(item.remainingRials) === BigInt(0) ? 'success' : 'warning'}>{BigInt(item.remainingRials) === BigInt(0) ? 'تسویه‌شده' : 'دارای مانده'}</ErpBadge></div></div>
         <p className="text-sm sds-text-secondary">{contract ? `قرارداد ${contract.contractNumber}` : 'مستقل از قرارداد'} · {record ? `فاکتور ${record.systemInvoiceNumber || 'بدون شماره'}` : 'بدون انتساب دقیق به فاکتور'} · سررسید {dateFa(item.dueAt)}</p>
         <ErpSummaryGrid columns={3} items={[{ label: 'مبلغ اصلی قلم قطعی', value: accountMoney(item.originalRials) }, { label: 'تسویه / مصرف فعال', value: accountMoney((BigInt(item.originalRials) - BigInt(item.remainingRials)).toString()) }, { label: 'مانده قلم قطعی', value: accountMoney(item.remainingRials) }]} />
         {(shares.length > 0 || creditShares.length > 0) && <ErpDisclosure title="منابع تخصیص فعال"><div className="space-y-3">

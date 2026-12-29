@@ -157,7 +157,7 @@ export default function ManagerPastExit({ actorId, loadingId, finalized, onRecor
             {canNotify && <ErpCheckbox label={sendDeliveryCode ? "ارسال کد تحویل به خریدار"
               : buyerLinksRetired ? "ارسال پیامک خروج به خریدار" : "ارسال پیامک تأیید دریافت به خریدار"}
               checked={notifyBuyer} onChange={event => setNotifyBuyer(event.target.checked)} />}
-          </> : !error && <ErpInlineState kind="stale" title="بارنامه‌ای برای ثبت خروج انجام‌شده پیدا نشد." />}
+          </> : !error && <ErpInlineState kind="stale" title="بارنامه‌ای برای ثبت خروج انجام‌شده پیدا نشد." guidance="صدور بارنامه برای همین بارگیری را بررسی کنید و فهرست را دوباره بخوانید." action={{label:"به‌روزرسانی بارنامه‌ها",onClick:()=>void begin()}} />}
         </div>
       </ErpGlassDropdowns>
     </ErpSheet>

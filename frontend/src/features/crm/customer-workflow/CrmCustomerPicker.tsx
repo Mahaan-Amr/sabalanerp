@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useId, useEffect, useState } from 'react';
 import { ErpField, ErpInlineState, ErpSearchableSelect } from '@/components/erp';
 import { crmAPI, type CrmCustomerLookup } from '@/lib/api';
 import { crmPersonName } from '@/lib/crmPipeline';
@@ -13,6 +13,7 @@ export function CrmCustomerPicker({ value, onChange, label = 'مخاطب CRM', p
   label?: string;
   purpose?: 'follow-up';
 }) {
+  const pickerId = useId();
   const [search, setSearch] = useState('');
   const [result, setResult] = useState<SearchResult>();
   const [retry, setRetry] = useState(0);
@@ -66,7 +67,7 @@ export function CrmCustomerPicker({ value, onChange, label = 'مخاطب CRM', p
 
   const restoreOption = Boolean(value && !selectedMatch);
   return (
-    <div className="min-w-0 space-y-2">
+    <div id={pickerId} className="min-w-0 space-y-2">
       <ErpField label={label} required>
         <ErpSearchableSelect aria-label={label} value={value} required onSearchChange={setSearch}
           filterLocally={false} loading={!latest}
@@ -85,7 +86,7 @@ export function CrmCustomerPicker({ value, onChange, label = 'مخاطب CRM', p
         </ErpSearchableSelect>
       </ErpField>
       {selection?.id === value && !selection.row && !selectedMatch &&
-        <ErpInlineState kind="stale" title="مخاطب انتخاب‌شده در دسترس نیست." />}
+        <ErpInlineState kind="stale" title="مخاطب انتخاب‌شده در دسترس نیست." guidance="نام یا شمارهٔ تماس را جست‌وجو و مخاطب معتبر را انتخاب کنید." destination={{id:pickerId,label:"انتخاب مخاطب"}} />}
       {latest?.failed && <ErpInlineState kind="error" title="جست‌وجوی مخاطب انجام نشد." action={{
         label: 'تلاش دوباره',
         onClick: () => { setResult(undefined); setRetry(previous => previous + 1); },

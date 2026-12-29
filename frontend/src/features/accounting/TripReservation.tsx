@@ -5,7 +5,7 @@ import { ErpButton, ErpCard, ErpField, ErpInlineState, ErpInput, ErpSheet, ErpTe
 import { userFacingError } from '@/features/dispatch/userFacingError';
 import api from '@/lib/api';
 import { toPersianDigits } from '@/lib/numberFormat';
-import { accountMoney, editableTomans } from './customerAccountModel';
+import { tomanDisplay as accountMoney, editableTomans } from './customerAccountModel';
 import { tomanRials, tomanMoney } from './customerAllocationPlan';
 import { dateFa } from './accountingUi';
 

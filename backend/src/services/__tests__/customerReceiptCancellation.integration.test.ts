@@ -73,9 +73,9 @@ test('local receipt rehearsal preserves debts, rejects stale shares and posts on
     const excel = await fetch(profile + '/export.xlsx', { headers });
     assert.equal(excel.status, 200);
     const book = XLSX.read(Buffer.from(await excel.arrayBuffer()), { type: 'buffer' });
-    const statement = XLSX.utils.sheet_to_json<Record<string, string>>(book.Sheets[book.SheetNames[0]]);
-    assert.equal(statement.find(row => row['شرح'] === 'لغو دریافت')?.['بدهکار'], '500000000');
-    assert.equal(statement[statement.length - 1]['مانده'], '280000');
+    const statement = XLSX.utils.sheet_to_json<Record<string, string>>(book.Sheets['صورتحساب مشتری']);
+    assert.equal(statement.find(row => row['شرح'] === 'لغو دریافت')?.['بدهکار'], '۵۰٬۰۰۰٬۰۰۰');
+    assert.equal(statement[statement.length - 1]['مانده'], '۲۸٬۰۰۰');
     assert.equal(statement.find(row => row['شرح'] === 'لغو دریافت')?.['رسید'], cancelled.receipt);
     const pdf = await fetch(profile + '/export.pdf', { headers });
     assert.equal(pdf.status, 200);

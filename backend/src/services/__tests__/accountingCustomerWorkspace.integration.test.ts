@@ -13,6 +13,33 @@ import { customerFinanceFixture } from './customerFinanceFixture';
 import { createTemporaryConcurrencyDatabase } from './shipmentStatementConcurrency/database';
 const sourceDatabaseUrl = process.env.ACCOUNTING_LEDGER_TEST_DATABASE_URL;
 
+test('workspace keeps historical warnings without exposing later invoice and receivable edits', { skip: !sourceDatabaseUrl, timeout: 240_000 }, async () => {
+  const fixture = await customerFinanceFixture(sourceDatabaseUrl!);
+  const { db, actor, common } = fixture;
+  try {
+    const id = await fixture.customer();
+    const customerId = id.slice(9);
+    const asOf = new Date(Date.now() - 2000);
+    const createdAt = new Date(asOf.getTime() - 1000);
+    const updatedAt = new Date(asOf.getTime() + 1000);
+    const invoice = await db.accountingFinancialRecord.create({ data: {
+      kind: 'INVOICE_CANDIDATE', sourceKind: 'SALES_CONTRACT', status: 'ISSUED', customerId,
+      systemInvoiceNumber: 'test-101', systemInvoiceDate: createdAt, amount: '101', createdBy: actor.id, createdAt, updatedAt,
+    } });
+    const debt = await db.accountingReceivable.create({ data: { customerId, invoiceRecordId: invoice.id,
+      originalAmount: '101', paidAmount: '1', remainingAmount: '100', dueDate: common.occurredAt, createdBy: actor.id, createdAt, updatedAt } });
+    const read = (at: Date) => readCustomerWorkspace(db, { id, asOf: at, userId: actor.id });
+    const prior = await read(asOf);
+    assert.deepEqual(prior.financialRecords, []);
+    assert.deepEqual(prior.receivables, []);
+    assert.deepEqual(prior.reconciliation?.commercial.filter(row => row.flags.includes('HISTORY_UNAVAILABLE'))
+      .map(row => row.itemId).sort(), [invoice.id, debt.id].sort());
+    const current = await read(updatedAt);
+    assert.equal(current.financialRecords[0]?.id, invoice.id);
+    assert.equal(current.receivables[0]?.id, debt.id);
+  } finally { await fixture.close(); }
+});
+
 test('a documented manual opening posts 280,000 rials once with direct customer finance access', { skip: !sourceDatabaseUrl, timeout: 240_000 }, async () => {
   const fixture = await customerFinanceFixture(sourceDatabaseUrl!);
   const { db, book, year, common, actor, receivable } = fixture;
@@ -140,7 +167,7 @@ test('customer workspace: exact balances, immutable history, refund limits and C
     assert.equal(measures.find(row=>row['شاخص']==='مجموع دریافت‌ها')?.['ریال'],'600');
     assert.equal(measures.find(row=>row['شاخص']==='مانده خالص دفتر')?.['ریال'],'400');
     const rows = XLSX.utils.sheet_to_json<Record<string, string>>(workbook.Sheets[workbook.SheetNames[0]]);
-    assert.deepEqual(rows.map(row => row['مانده']), ['1000', '400']);
+    assert.deepEqual(rows.map(row => row['مانده']), ['۱۰۰', '۴۰']);
     const period = await exportCustomerStatementPrisma(db, { profileId, asOf: new Date(), from: new Date('2026-10-02'),
       through: new Date('2026-10-02T23:59:59.999Z'), format: 'xlsx', actorId: actor.id });
     const statement = XLSX.read(period.bytes);
@@ -148,9 +175,9 @@ test('customer workspace: exact balances, immutable history, refund limits and C
     const [totals] = XLSX.utils.sheet_to_json<Record<string, string>>(statement.Sheets[statement.SheetNames[1]]);
     assert.equal(details.length, 1);
     assert.ok(details[0]['رسید']);
-    assert.equal(totals['مانده اول دوره'], '1000');
-    assert.equal(totals['مانده پایان دوره'], '400');
-    assert.equal(totals['مانده دفتر پایان دوره'],'400');
+    assert.equal(totals['مانده اول دوره'], '۱۰۰');
+    assert.equal(totals['مانده پایان دوره'], '۴۰');
+    assert.equal(totals['مانده دفتر پایان دوره'],'۴۰');
     if (process.env.CUSTOMER_WORKSPACE_QA_OUTPUT) {
       const output = process.env.CUSTOMER_WORKSPACE_QA_OUTPUT;
       await mkdir(output, { recursive: true });

@@ -1,3 +1,4 @@
+import { assessDispatchTax } from './dispatchTax';
 import { Prisma, type PrismaClient } from '@prisma/client';
 import { AccountingCustomerTreasuryError, hashCustomerTreasuryEvidence, type CustomerTreasuryActor } from '../accountingCustomerTreasury';
 import { AccountingLedgerError, hashAccountingEvidence } from '../accountingLedgerFoundation';
@@ -38,12 +39,12 @@ const exceptionKey = (sourceId:string) => ({sourceId, sourceType:'DISPATCH_EXIT'
 export async function dispatchReviews(db:PrismaClient,actor:CustomerTreasuryActor) {
   manager(actor);
   return db.$transaction(async tx=>{
-    const pending=await tx.accountingExceptionCase.findMany({where:{status:'OPEN',code:{in:['DISPATCH_REVIEW','DISPATCH_COST_PENDING']}},
+    const pending=await tx.accountingExceptionCase.findMany({where:{status:'OPEN',code:{in:['DISPATCH_REVIEW','DISPATCH_COST_PENDING','DISPATCH_DOCUMENT_PENDING']}},
       orderBy:[{createdAt:'asc'},{id:'asc'}]});
     const rows:Array<{id:string;code:string;message:string;loadingId:string;queueTurnId:string;exitId:string;waybillId:string;
       loadingNumber:string;waybillNumber:string;occurredAt:Date;portionNumber?:string;invoice:{id:string;number:bigint}|null;postingId?:string;amountRials?:string;createdAt:Date}>=[];
     for (const item of pending) {
-      const posting=item.code==='DISPATCH_COST_PENDING' ? await tx.accountingCommercialCustomerInvoice.findUniqueOrThrow({where:{id:item.sourceId}}) : null;
+      const posting=item.code!=='DISPATCH_REVIEW' ? await tx.accountingCommercialCustomerInvoice.findUniqueOrThrow({where:{id:item.sourceId}}) : null;
       const exitId=posting?.controlEvidenceId ?? item.sourceId;
       const exit=await tx.guardPhysicalExit.findUnique({where:{id:exitId},include:{allocationRevision:{include:{loading:true}}}}) ??
         await tx.manualOutageExit.findUniqueOrThrow({where:{id:exitId},include:{allocationRevision:{include:{loading:true}}}});
@@ -86,7 +87,14 @@ export async function settleExitWithin(tx:Tx, exitId:string, invoiceId:string|nu
   await tx.$executeRawUnsafe('SAVEPOINT dispatch_finance');
   try {
     if (!invoiceId) return conflict('برای این خروج فاکتور معتبر پیدا نشد. فاکتور همین نوبت را تطبیق دهید.');
-    await settle(tx,exit,invoiceId,'شناسایی فروش با شاهد خروج قطعی');
+    const reason='شناسایی فروش با شاهد خروج قطعی';
+    const result=await settle(tx,exit,invoiceId,reason);
+    // Replaying the same verified departure can finish a previously blocked sale.
+    // Close only its review, never a cost or document follow-up.
+    await tx.accountingExceptionCase.updateMany({
+      where:{...exceptionKey(exit.id),status:'OPEN',evidenceHash:exit.integrityHash},
+      data:{status:'RESOLVED',resolvedAt:new Date(),resolutionEvidence:{...result,automatic:true,reason}},
+    });
     await tx.$executeRawUnsafe('RELEASE SAVEPOINT dispatch_finance');
   } catch (error) {
     if (!(error instanceof AccountingCustomerTreasuryError || error instanceof AccountingLedgerError || error instanceof SalesInvoiceError)) throw error;
@@ -150,11 +158,6 @@ async function settle(tx:Tx,exit:Exit,invoiceId:string,reason:string,reviewer?:C
   const [rule,...others] = await tx.accountingCustomerPostingRule.findMany({where:effective});
   if (!period || periods.length || !rule || others.length) return conflict('دوره باز و قاعده مؤثر و یکتای ثبت مشتری لازم است.');
   const taxes = await tx.accountingTaxRule.findMany({where:{...effective,invoiceType:'SALE',invoicePattern:{in:['DISPATCH','ORIGINAL']}}});
-  const direct = taxes.filter(row=>row.invoicePattern==='DISPATCH');
-  const [tax,...rest] = direct.length ? direct : taxes;
-  const rateBasisPoints = Number((tax?.components as {rateBasisPoints?:number})?.rateBasisPoints);
-  if (!tax || rest.length || !Number.isInteger(rateBasisPoints) || rateBasisPoints<0 || rateBasisPoints>10000)
-    return conflict('قاعده مالیاتی مؤثر فروش خروج را در دفتر تعریف یا رفع ابهام کنید.');
   const actor = reviewer ?? {id:rule.createdBy,profile:'ACCOUNTANT' as const};
   if (partner) {
     await tx.$queryRaw`SELECT id FROM partner_sale_cases WHERE id = ${partner.caseId} FOR UPDATE`;
@@ -199,17 +202,15 @@ async function settle(tx:Tx,exit:Exit,invoiceId:string,reason:string,reviewer?:C
     await requireNewCustomerSaleAfterOpening(tx,{profileId:profile.id,customerId,contractId,recognizedAt:at,invoiceNumber:commercialInvoiceNumber});
     if (await tx.accountingCommercialCustomerInvoice.findFirst({where:{contractId,referenceInvoiceId:null,dispatchInvoiceId:null}}))
       return conflict('فروش پیشین قرارداد باید تطبیق شود.');
-    const lines = snapshot.lines.flatMap(line=>{
+    const commercial = snapshot.lines.flatMap(line=>{
       const row = revision.lines.find(row=>row.id===line.key)!;
       if ((partner?.id ?? row.sourceContractId)!==contractId) return [];
-      const value=amounts.get(line.key)!, rate=BigInt(rateBasisPoints);
-      const netRials = tax.allocationRule==='INCLUSIVE' ? (value*10000n+(10000n+rate)/2n)/(10000n+rate) : value;
-      const taxRials = tax.exempt?0n:(netRials*rate+5000n)/10000n;
-      if (tax.allocationRule==='INCLUSIVE' && netRials+taxRials!==value) return conflict('گرد کردن مالیات با مبلغ فاکتور منطبق نیست.');
       return [{id:line.key,productRowId:row.productRowId,quantity:row.quantity.toFixed(),description:'فروش خروج',
-        netRials,taxRials,costRials:0n,taxRule:{id:tax.code,version:tax.version,citation:tax.citation,exempt:tax.exempt,rateBasisPoints}}];
+        netRials:amounts.get(line.key)!,taxRials:0n,costRials:0n,taxRule:null}];
     });
-    if (amountRials<=0n || lines.reduce((s,l)=>s+l.netRials+(tax.allocationRule==='INCLUSIVE'?l.taxRials:0n),0n)!==amountRials)
+    const assessment=assessDispatchTax(commercial.map(row=>row.netRials),taxes);
+    const lines=commercial.map((row,index)=>assessment ? {...row,...assessment[index]} : row);
+    if (amountRials<=0n || lines.reduce((s,l)=>s+l.netRials+l.taxRials,0n)!==amountRials)
       return conflict('جمع ردیف‌های فروش با سهم قرارداد سازگار نیست.');
     const witness = {id:exit.id,version:1,type:'GUARD_EXIT',occurredAt:at,contractId,contractVersion,
       productRows:lines.map(row=>({id:row.productRowId,quantity:row.quantity}))};
@@ -219,7 +220,7 @@ async function settle(tx:Tx,exit:Exit,invoiceId:string,reason:string,reviewer?:C
       accounts:{receivable:rule.receivableAccountId,revenue:rule.revenueAccountId,outputTax:rule.outputTaxAccountId,
         inventory:rule.inventoryAccountId,cost:rule.costAccountId},correlationId:exit.id,idempotencyKey:'dispatch:' +hashAccountingEvidence([exit.id,contractId])};
     const result=await postCustomerSaleWithin(tx,command,profile,rule,command.evidence,hashCustomerTreasuryEvidence(command),
-      {invoiceId,exitHash:exit.integrityHash,recordedBy:exit.recordedBy,reason,ruleId:rule.id});
+      {invoiceId,exitHash:exit.integrityHash,recordedBy:exit.recordedBy,reason,ruleId:rule.id,...(!assessment && {taxDeferred:true})});
     targets.set(contractId,result.openItem.id);
     postingIds.push(result.invoice.id);
   }

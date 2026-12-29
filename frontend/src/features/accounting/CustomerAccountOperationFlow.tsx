@@ -1,18 +1,19 @@
 'use client';
 
+import { accountText } from './customerDisplay';
 import { useEffect, useRef, useState } from 'react';
 import {useUnarchivedDraftGuard} from '@/lib/useUnarchivedDraftGuard';
 import { ErpButton, ErpCheckbox, ErpDisclosure, ErpField, ErpInlineState, ErpInput, ErpPersianDateField, ErpSearchableSelect, ErpSegmentedControl, ErpSheet, ErpSummaryGrid, ErpTextarea } from '@/components/erp';
 import { accountingAPI } from '@/lib/api';
 import { accountingFailureMessage, dateFa } from './accountingUi';
-import { accountMoney, accountOperationLabels, accountStatusLabels, allocatableChequeReceipts, editableTomans, receiptIsCheck, isChequeOperation, scopedChequeOperation, singleChequeReceipt, replaceableReceiptRials, freeReceiptRials, refundableReceiptRials, type AccountOperationKind, type CustomerAccount } from './customerAccountModel';
-import { replacementPlan, chequeOutcomePayload, previewRials, bankReceiptOptions, bankReceiptPayload, chequeReceiptAccountOptions, chequeReceiptPayload, emptyChequeReceipt, newOpeningLine, newReceiptPart, openingLinesPayload, receiptPartsPayload, rialsInput, type OpeningLineDraft, type ReceiptPartDraft } from './customerFinanceDraft';
+import { accountMoney, accountOperationLabels, accountStatusLabels, allocatableChequeReceipts, editableRials, receiptIsCheck, isChequeOperation, scopedChequeOperation, singleChequeReceipt, replaceableReceiptRials, freeReceiptRials, refundableReceiptRials, type AccountOperationKind, type CustomerAccount } from './customerAccountModel';
+import { receiptPartAccounts, replacementPlan, chequeOutcomePayload, previewRials, bankReceiptOptions, bankReceiptPayload, chequeReceiptAccountOptions, chequeReceiptPayload, emptyChequeReceipt, newOpeningLine, newReceiptPart, openingLinesPayload, receiptPartsPayload, rialsInput, type OpeningLineDraft, type ReceiptPartDraft } from './customerFinanceDraft';
 import CustomerReceiptPartsFields, { CustomerFeeFields, type CustomerFinanceContext } from './CustomerReceiptPartsFields';
 import CustomerOpeningFields from './CustomerOpeningFields';
 import CustomerChequeReceiptFields from './CustomerChequeReceiptFields';
 
 import { chequeNonpaymentPreview, reversalPermissionBlocker, requiredConsumptionReversal, eligibleCheckReceipt, cancellationBlocker, cancellationPreview, operationBlocker } from './customerReceiptCancellation';
-import { transferPreview } from './customerTransfer';
+import { transferPreview, outgoingTransfers } from './customerTransfer';
 import type { CustomerAccountRow } from './customerAccountModel';
 import { accountBalanceLabel } from './customerAccountModel';
 
@@ -31,7 +32,7 @@ export default function CustomerAccountOperationFlow({ accountId, account, kind,
   const [error, setError] = useState<string>();
   const [pending, setPending] = useState(false);
   const [retry, setRetry] = useState(0);
-  const [value, setValue] = useState(invoiceRelease ? editableTomans(invoiceRelease.amount) : kind === 'SET_BALANCE' ? editableTomans(account.netBalanceRials) : '');
+  const [value, setValue] = useState(invoiceRelease ? editableRials(invoiceRelease.amount) : kind === 'SET_BALANCE' ? editableRials(account.netBalanceRials) : '');
   const [date, setDate] = useState(new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tehran' }).format(new Date()));
   const [periodId, setPeriodId] = useState('');
   const [ruleId, setRuleId] = useState('');
@@ -97,6 +98,9 @@ export default function CustomerAccountOperationFlow({ accountId, account, kind,
     }, 300);
     return () => { active = false; clearTimeout(timer); };
   }, [transfer, search, account.customerId]);
+  const reverseTransfer = kind === 'REVERSE_TRANSFER';
+  const transfers = reverseTransfer ? outgoingTransfers(account.activityItems) : [];
+  const selectedTransfer = transfers.find(row => row.ledgerVoucherId === source);
   const reverseRefund = kind === 'REVERSE_REFUND';
   const refunds = account.refunds.filter(row => !row.legacyRefundId && !row.reversalVoucherId);
   const selectedRefund = reverseRefund ? refunds.find(row => row.id === source) : undefined;
@@ -120,7 +124,9 @@ export default function CustomerAccountOperationFlow({ accountId, account, kind,
   const bankOptions = bankReceiptOptions(context, date, ruleId);
   const validBankSelection = bankOptions.financialAccounts.some(row => row.id === financialId)
     && bankOptions.ledgerAccounts.some(row => row.id === bankId);
-  const hasAmount = !!invoiceRelease || !isReplacement && !reverseRefund && !isMixedReceipt && !['ALLOCATE_CHEQUE', 'REVERSE_ALLOCATION', 'CANCEL_RECEIPT', 'CHECK_DEPOSIT', 'ATTRIBUTION', 'RESOLVE_RECEIPT', 'CHECK_ENDORSE', 'CHECK_RECIPIENT_RETURN'].includes(kind);
+  const invalidPartAccount = (isResolution || isMixedReceipt)
+    && parts.some(part => !receiptPartAccounts(context, part, date).some(row => row.id === part.financialId));
+  const hasAmount = !!invoiceRelease || !isReplacement && !reverseTransfer && !reverseRefund && !isMixedReceipt && !['ALLOCATE_CHEQUE', 'REVERSE_ALLOCATION', 'CANCEL_RECEIPT', 'CHECK_DEPOSIT', 'ATTRIBUTION', 'RESOLVE_RECEIPT', 'CHECK_ENDORSE', 'CHECK_RECIPIENT_RETURN'].includes(kind);
   const isBalance = kind === 'OPENING' || kind === 'SET_BALANCE';
   const debts = account.openItems.filter(row => row.kind === 'RECEIVABLE');
   const receiptSources = isChequeAllocation ? allocatableChequeReceipts(account) : account.receipts.filter(row => {
@@ -137,7 +143,7 @@ export default function CustomerAccountOperationFlow({ accountId, account, kind,
   const transferCredit = creditSources.find(row => source === `credit:${row.id}`);
   const transferSummary = transfer && transferPreview(value, receipt ? refundableReceiptRials(receipt)
     : transferCredit?.freeRials ?? transferCredit?.remainingRials);
-  const transferBlocked = transfer && (!transferSummary || !destination || !customerRequest.trim());
+  const transferBlocked = (reverseTransfer && !selectedTransfer) || transfer && (!transferSummary || !destination || !customerRequest.trim());
   const preview = kind === 'CANCEL_RECEIPT' && receipt ? cancellationPreview(receipt, account.netBalanceRials) : undefined;
   const check = account.treasuryChecks.find(row => row.id === (receipt?.checkInstrumentId ?? receipt?.source?.id));
   const replacementSources = isReplacement ? account.receipts.filter(row => row.id !== receipt?.id
@@ -196,14 +202,14 @@ export default function CustomerAccountOperationFlow({ accountId, account, kind,
       if (!current) return;
       const snapshot: CustomerAccount = response.data.data;
       setOpening(snapshot);
-      setOpeningLines(snapshot.openingSources?.length ? snapshot.openingSources.map(row => ({ ...newOpeningLine(row.id), kind: row.kind, amount: editableTomans(row.amountRials), existingSourceIds: [row.id] })) : [newOpeningLine('unattributed')]);
+      setOpeningLines(snapshot.openingSources?.length ? snapshot.openingSources.map(row => ({ ...newOpeningLine(row.id), kind: row.kind, amount: editableRials(row.amountRials), existingSourceIds: [row.id] })) : [newOpeningLine('unattributed')]);
     }).catch(reason => { if (current) setError(accountingFailureMessage(reason, 'تطبیق افتتاحیه بارگیری نشد.')); });
     return () => { current = false; };
   }, [accountId, kind, date, retry]);
   useEffect(() => { setConfirmed(false); }, [account, destinationId, customerRequest, receiptMethod, chequeDraft, debtAmounts, value, date, periodId, ruleId, counterId, bankId, financialId, source, reason, reference, replacementId, parts, openingLines, shares, reversals, unpaid, fee, feeLedgerId, collectionId, identityConfirmed, totalConfirmed, usageConfirmed, lineKey, contractId, recordId, supplierId, refundShares]);
   async function save(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (invalidRelease || replacementBlocked || transferBlocked || (reverseRefund && !selectedRefund) || (isMixedReceipt && context?.sourceShareWrites?.status !== 'AVAILABLE') || supplierItemsPending || chequeUnavailable || inFlight.current || sourceSharesUnavailable || !!reversalDenied || (kind === 'CANCEL_RECEIPT' && !preview)) return;
+    if (invalidPartAccount || invalidRelease || replacementBlocked || transferBlocked || (reverseRefund && !selectedRefund) || (isMixedReceipt && context?.sourceShareWrites?.status !== 'AVAILABLE') || supplierItemsPending || chequeUnavailable || inFlight.current || sourceSharesUnavailable || !!reversalDenied || (kind === 'CANCEL_RECEIPT' && !preview)) return;
     setError(undefined);
     let payload;
     try {
@@ -221,8 +227,9 @@ export default function CustomerAccountOperationFlow({ accountId, account, kind,
       throw new Error('مبلغ تخصیص برای بدهی‌ها و مانده دریافت معتبر باشد.');
     }
     payload = { ...(replacement ? { replacements: replacement.replacements, disposition: replacement.disposition } : {}),
+      ...(selectedTransfer ? { transferVoucherId: selectedTransfer.ledgerVoucherId, managerApproved: confirmed } : {}),
       ...(transfer ? { customerRequest, destinationId, managerApproved: confirmed } : {}),
-      kind: invoiceRelease ? 'RELEASE_INVOICE' : isChequeAllocation ? 'ALLOCATION' : kind, refundId: selectedRefund?.id, amountRials: selectedRefund?.amountRials ?? normalized, periodId, postingRuleId: ruleId, counterAccountId: counterId || undefined,
+      kind: invoiceRelease ? 'RELEASE_INVOICE' : isChequeAllocation ? 'ALLOCATION' : kind, refundId: selectedRefund?.id, amountRials: selectedTransfer?.originalRials ?? selectedRefund?.amountRials ?? normalized, periodId, postingRuleId: ruleId, counterAccountId: counterId || undefined,
       ...(isBankReceipt && replacementId.trim() ? { replacesCancellationVoucherId: replacementId.trim() } : {}),
       bankLedgerId: isChequeReceipt || isMixedReceipt ? undefined : bankReceipt?.bankLedgerId ?? (bankId || undefined), financialAccountId: bankReceipt?.financialAccountId ?? (financialId || undefined),
       receiptId: source.startsWith('receipt:') ? source.slice(8) : undefined, creditItemId: source.startsWith('credit:') ? source.slice(7) : undefined,
@@ -279,24 +286,24 @@ export default function CustomerAccountOperationFlow({ accountId, account, kind,
     {contextError ? <ErpInlineState kind="error" title={contextError} action={{ label: 'تلاش دوباره', onClick: () => setRetry(value => value + 1) }} /> : !context ? <ErpInlineState kind="empty" title="در حال آماده‌سازی فرم…" /> : sourceSharesUnavailable ?
       <ErpInlineState kind="stale" title={sourceSharesUnavailable} /> : (!context.periods.length || !context.rules.length) && kind !== 'ATTRIBUTION' ?
       <div className="space-y-3">
-        {!context.periods.length && <ErpInlineState kind="permission" title="دوره مالی بازی تعریف نشده است." action={{ label: 'بررسی دوره‌های مالی', href: '/dashboard/accounting/ledger?tab=settings' }} />}
-        {!context.rules.length && <ErpInlineState kind="permission" title="قاعده ثبت حسابداری مشتری تعریف نشده است." action={{ label: 'تعریف قاعده مشتری', href: '/dashboard/accounting/ledger/customer-rules' }} />}
+        {!context.periods.length && <ErpInlineState kind="permission" title="دوره مالی بازی تعریف نشده است." guidance="تاریخ عملیات را با دوره‌های باز دفتر تطبیق دهید." action={{ label: 'بررسی دوره‌های مالی', href: '/dashboard/accounting/ledger?tab=settings' }} />}
+        {!context.rules.length && <ErpInlineState kind="permission" title="قاعده ثبت حسابداری مشتری تعریف نشده است." guidance="برای همان دفتر، قاعدهٔ معتبر در تاریخ عملیات را بررسی کنید." action={{ label: 'تعریف قاعده مشتری', href: '/dashboard/accounting/ledger/customer-rules' }} />}
       </div> :
-      <form onSubmit={save} className="space-y-5"><fieldset disabled={pending} className="space-y-5">
+      <form data-erp-actions="dense" onSubmit={save} className="space-y-5"><fieldset disabled={pending} className="space-y-5">
         {reversalDenied && <ErpInlineState kind="permission" title={reversalDenied} />}
         {kind === 'CORRECT_RECEIPT' && <ErpInlineState kind="empty" title="برای تغییر بانک از تطبیق ابزار دریافت و برای چک جایگزین یا مشتری اشتباه از لغو و ثبت مجدد با مرجع سند قبلی استفاده کنید." />}
         {kind === 'RECEIPT' && <ErpSegmentedControl appearance="toolbar" mobileDensity="compact" value={receiptMethod}
           options={[{ value: 'BANK', label: 'واریز بانکی' }, { value: 'CHEQUE', label: 'چک' },
             ...(groupedSharesOpen ? [{ value: 'MIXED' as const, label: 'دریافت ترکیبی' }] : [])]}
           onChange={method => { setReceiptMethod(method); setFinancialId(''); setError(undefined); }} />}
-        {chequeUnavailable && <ErpInlineState kind="stale" title="ثبت قطعی چک در حال حاضر در دسترس نیست." />}
+        {chequeUnavailable && <ErpInlineState kind="stale" title="ثبت قطعی چک در حال حاضر در دسترس نیست." guidance="وضعیت ثبت چک را دوباره بررسی کنید. اگر همچنان بسته بود، از مسئول خزانه پیگیری کنید." action={{label:"بررسی وضعیت ثبت چک",onClick:()=>setRetry(value=>value+1),disabled:pending}} />}
         {!chequeUnavailable && <>
         {isChequeReceipt && chequeOptions && <CustomerChequeReceiptFields draft={chequeDraft} onChange={setChequeDraft}
           candidates={chequeCandidates} financialId={financialId} onFinancialChange={setFinancialId} options={chequeOptions} />}
-        {isBankReceipt && Boolean(ruleId) && (!bankOptions.financialAccounts.length || !bankOptions.ledgerAccounts.length) && <ErpInlineState kind="stale" title="برای تاریخ دریافت، حساب بانکی ریالی و معین بانکی قابل ثبت لازم است." />}
+        {isBankReceipt && Boolean(ruleId) && (!bankOptions.financialAccounts.length || !bankOptions.ledgerAccounts.length) && <ErpInlineState kind="stale" title="برای تاریخ دریافت، حساب بانکی ریالی و معین بانکی قابل ثبت لازم است." guidance="فعال بودن حساب و ارتباط معین آن با دفتر را بررسی کنید. سپس فهرست حساب‌ها را به‌روز کنید." action={{label:"بازخوانی حساب‌ها",onClick:()=>setRetry(value=>value+1),disabled:pending}} />}
         <div className="grid gap-4 md:grid-cols-2">
           {invoiceRelease && <strong>{invoiceRelease.label} · سهم دریافت {accountMoney(invoiceRelease.amount)}</strong>}
-          {hasAmount && !existingCheque && <ErpField label={invoiceRelease ? 'مبلغ آزادسازی (تومان)' : kind === 'OPENING' ? 'مانده کل تأییدشده (تومان)' : kind === 'SET_BALANCE' ? 'مانده مطلوب (تومان)' : kind === 'CORRECT_RECEIPT' ? 'مبلغ صحیح دریافت (تومان)' : kind === 'CHECK_SETTLE' ? 'مبلغ وصول‌شده (تومان)' : isBankReceipt ? 'مبلغ واریز (تومان)' : isChequeReceipt ? 'مبلغ چک (تومان)' : 'مبلغ (تومان)'} required
+          {hasAmount && !existingCheque && <ErpField label={invoiceRelease ? 'مبلغ آزادسازی (ریال)' : kind === 'OPENING' ? 'مانده کل تأییدشده (ریال)' : kind === 'SET_BALANCE' ? 'مانده مطلوب (ریال)' : kind === 'CORRECT_RECEIPT' ? 'مبلغ صحیح دریافت (ریال)' : kind === 'CHECK_SETTLE' ? 'مبلغ وصول‌شده (ریال)' : isBankReceipt ? 'مبلغ واریز (ریال)' : isChequeReceipt ? 'مبلغ چک (ریال)' : 'مبلغ (ریال)'} required
             error={invalidRelease ? 'مبلغ باید مثبت و در حد سهم این دریافت باشد.' : transfer && source && value && !transferSummary && 'مبلغ باید مثبت و در حد اعتبار آزاد قابل انتقال باشد.'}
             hint={isBalance ? 'بدهکار مثبت، بستانکار منفی' : undefined}>
             <ErpInput numberFormat="persian-money" required value={value} onChange={event => { setValue(event.target.value); setConfirmed(false); }} /></ErpField>}
@@ -304,14 +311,20 @@ export default function CustomerAccountOperationFlow({ accountId, account, kind,
           {(isCash || isBankReceipt) && <ErpField label={kind === 'REFUND' ? 'حساب پرداخت وجه' : isBankReceipt ? 'حساب بانکی دریافت' : 'حساب دریافت وجه'} required><ErpSearchableSelect value={financialId} onChange={event => setFinancialId(event.target.value)} required aria-label={isBankReceipt ? 'حساب بانکی دریافت' : 'حساب مالی'}>
             <option value="">انتخاب حساب</option>{(isBankReceipt || isCheckBank ? bankOptions.financialAccounts : context.financialAccounts.filter(row => row.currency === 'IRR')).map(row => <option key={row.id} value={row.id}>{row.titlePersian}</option>)}
           </ErpSearchableSelect></ErpField>}
+          {reverseTransfer && <ErpField label="انتقال خروجی" required hint="کل مبلغ به منبع اولیه برمی‌گردد. اگر مقصد اعتبار را مصرف یا رزرو کرده باشد، برگشت انجام نمی‌شود.">
+            <ErpSearchableSelect required aria-label="انتقال خروجی" value={source} onChange={event => setSource(event.target.value)}>
+              <option value="">انتخاب انتقال</option>
+              {transfers.map((row,index) => <option key={row.id} value={row.ledgerVoucherId}>ردیف {accountText(String(index+1))} · {accountText(row.description,'انتقال اعتبار')} · {dateFa(row.occurredAt ?? row.postedAt)} · {accountMoney(row.originalRials)}</option>)}
+            </ErpSearchableSelect>
+          </ErpField>}
           {reverseRefund && <ErpField label="استرداد ثبت‌شده" required hint="فقط برای پرداخت اشتباه یا وجه برگشتی با مدرک معتبر. کل استرداد انتخابی به همان منبع برمی‌گردد.">
             <ErpSearchableSelect required aria-label="استرداد ثبت‌شده" value={source} onChange={event => setSource(event.target.value)}>
-              <option value="">انتخاب استرداد</option>{refunds.map(row => <option key={row.id} value={row.id}>{dateFa(row.occurredAt)} · {accountMoney(row.amountRials)} · {row.postedVoucherId.slice(-8)}</option>)}
+              <option value="">انتخاب استرداد</option>{refunds.map((row,index) => <option key={row.id} value={row.id}>ردیف {accountText(String(index+1))} · {dateFa(row.occurredAt)} · {accountMoney(row.amountRials)}</option>)}
             </ErpSearchableSelect>
           </ErpField>}
           {(transfer || kind === 'REFUND' || isCorrection || chequeOperation || isResolution || isChequeAllocation) && <ErpField label={transfer ? 'منبع اعتبار آزاد' : kind === 'REFUND' ? 'منبع قابل استرداد' : 'دریافت مرتبط'} required><ErpSearchableSelect value={source} onChange={event => { setSource(event.target.value); setDebtAmounts({}); setReversals({}); setShares({}); setRefundShares({}); }} required aria-label="منبع وجه">
             <option value="">انتخاب منبع</option>{receiptSources.map(row => <option key={row.id} value={`receipt:${row.id}`}>{accountStatusLabels[row.componentKind ?? 'BANK'] || 'دریافت'} {account.treasuryChecks.find(item => item.id === row.checkInstrumentId)?.serialNumber} {dateFa(row.occurredAt)} · {accountMoney(transfer || kind === 'REFUND' ? refundableReceiptRials(row) : isChequeAllocation ? freeReceiptRials(row) : row.effectiveAmountRials ?? row.amountRials)}</option>)}
-            {(transfer || kind === 'REFUND') && creditSources.map(row => <option key={row.id} value={`credit:${row.id}`}>{row.invoiceNumber} · {accountMoney(row.refundableRials ?? row.freeRials ?? row.remainingRials)}</option>)}
+            {(transfer || kind === 'REFUND') && creditSources.map(row => <option key={row.id} value={`credit:${row.id}`}>{accountText(row.invoiceNumber,'بستانکاری')} · {accountMoney(row.refundableRials ?? row.freeRials ?? row.remainingRials)}</option>)}
           </ErpSearchableSelect></ErpField>}
           {transfer && <>
             <ErpInlineState kind="empty" title="فقط اعتبار آزاد و بدون محدودیت قابل انتقال است. مبلغ اختصاص‌یافته، رزرو یا مصرف‌شده و سهم وصول‌نشدهٔ چک در فهرست نیست." />
@@ -328,31 +341,31 @@ export default function CustomerAccountOperationFlow({ accountId, account, kind,
               <ErpTextarea required value={customerRequest} onChange={event => setCustomerRequest(event.target.value)} />
             </ErpField>
           </>}
-          {!transfer && !isTreasury && !['REFUND', 'REVERSE_REFUND', 'ATTRIBUTION'].includes(kind) && <ErpField label="حساب مقابل" required><ErpSearchableSelect value={counterId} onChange={event => setCounterId(event.target.value)} required aria-label="حساب مقابل">
-            <option value="">انتخاب حساب</option>{context.accounts.filter(row => row.financialAccountRequirement !== 'REQUIRED').map(row => <option key={row.id} value={row.id}>{row.code} · {row.titlePersian}</option>)}
+          {!transfer && !reverseTransfer && !isTreasury && !['REFUND', 'REVERSE_REFUND', 'ATTRIBUTION'].includes(kind) && <ErpField label="حساب مقابل" required><ErpSearchableSelect value={counterId} onChange={event => setCounterId(event.target.value)} required aria-label="حساب مقابل">
+            <option value="">انتخاب حساب</option>{context.accounts.filter(row => row.financialAccountRequirement !== 'REQUIRED').map(row => <option key={row.id} value={row.id}>{accountText(row.code)} · {row.titlePersian}</option>)}
           </ErpSearchableSelect></ErpField>}
         </div>
         {isChequeAllocation && receipt && <div className="space-y-4">
           <ErpSummaryGrid items={[{ label: 'مانده قابل تخصیص', value: accountMoney(freeReceiptRials(receipt)) }]} />
           {debts.length === 0 && <ErpInlineState kind="empty" title="بدهی بازی برای تخصیص وجود ندارد." />}
           <div className="grid gap-3 md:grid-cols-2">{debts.map(debt => <ErpField key={debt.id}
-            label={debt.invoiceNumber || debt.description || 'قلم بدهی'} hint={'مانده بدهی ' + accountMoney(debt.remainingRials)}>
+            label={accountText(debt.invoiceNumber || debt.description,'قلم بدهی')} hint={'مانده بدهی ' + accountMoney(debt.remainingRials)}>
             <ErpInput numberFormat="persian-money" value={debtAmounts[debt.id] ?? ''}
-              onChange={event => { const amount = event.target.value; setDebtAmounts(current => ({ ...current, [debt.id]: amount })); }} placeholder="مبلغ تخصیص به تومان" />
+              onChange={event => { const amount = event.target.value; setDebtAmounts(current => ({ ...current, [debt.id]: amount })); }} placeholder="مبلغ تخصیص به ریال" />
           </ErpField>)}</div>
         </div>}
-        {(isResolution || isMixedReceipt) && <CustomerReceiptPartsFields resolution={isResolution} context={context} parts={parts} onChange={setParts} />}
+        {(isResolution || isMixedReceipt) && <CustomerReceiptPartsFields date={date} resolution={isResolution} context={context} parts={parts} onChange={setParts} />}
         {isResolution && receipt && <>
           <ErpInlineState kind="stale" title="ابزارها و سهم تمام مصرف‌ها و استردادهای قبلی را با مدرک تطبیق دهید؛ جمع حساب مشتری ثابت می‌ماند." />
           <ErpSummaryGrid items={[{ label: 'مبلغ مؤثر قدیمی', value: accountMoney(receipt.effectiveAmountRials ?? receipt.amountRials) }, { label: 'مصرف قبلی', value: accountMoney(receipt.allocatedRials) }, { label: 'استرداد قبلی', value: accountMoney(receipt.refundedRials) }]} />
           {parts.map((part, index) => <ErpDisclosure key={part.key} title={`سهم ابزار ${(index + 1).toLocaleString('fa-IR')}`}><div className="grid gap-3 md:grid-cols-2">
             {part.kind === 'CHECK' && <ErpField label="چک موجود بدون دریافت مرتبط"><ErpSearchableSelect aria-label={`چک موجود ابزار ${index + 1}`} value={part.existingCheckId || ''} onChange={event => {
               const existing = account.treasuryChecks.find(row => row.id === event.target.value);
-              setParts(current => current.map(row => row.key === part.key ? { ...row, existingCheckId: event.target.value, existingCheckStatus: existing?.status, existingClearedRials: existing?.clearedRials, collectedLedgerId: '', ledgerId: '',
-                ...(existing ? { serial: existing.serialNumber, sayad: existing.sayadId || '', bank: existing.bankName, due: existing.dueAt.slice(0, 10), amount: editableTomans(existing.amountRials) } : {}) } : row));
+              setParts(current => current.map(row => row.key === part.key ? { ...row, existingCheckId: event.target.value, existingCheckStatus: existing?.status, existingClearedRials: existing?.clearedRials, financialId: '', collectedLedgerId: '', ledgerId: '',
+                ...(existing ? { serial: existing.serialNumber, sayad: existing.sayadId || '', bank: existing.bankName, due: existing.dueAt.slice(0, 10), amount: editableRials(existing.amountRials) } : {}) } : row));
             }}><option value="">ثبت ابزار از مدرک</option>{account.treasuryChecks.filter(row => !row.receipt && ['RECEIVED', 'DEPOSITED', 'CLEARED'].includes(row.status)).map(row => <option key={row.id} value={row.id}>{row.serialNumber} · {row.bankName} · {accountStatusLabels[row.status]}</option>)}</ErpSearchableSelect></ErpField>}
-            {Array.from(new Set(receipt.allocations.filter(row => !row.reversedAt).flatMap(row => row.lines.map(line => line.openItemId)))).map(itemId => <ErpField key={itemId} label={account.activityItems.find(row => row.id === itemId)?.invoiceNumber || 'بدهی قبلی'}><ErpInput numberFormat="persian-money" value={shares[part.key]?.[itemId] || ''} onChange={event => { const next = event.target.value; setShares(current => updateShare(current, part.key, itemId, next)); }} placeholder="سهم مصرف قبلی به تومان" /></ErpField>)}
-            {account.refunds.filter(row => row.refundOfId === receipt.id && !row.reversalVoucherId).map(refund => <ErpField key={refund.id} label={`استرداد ${dateFa(refund.occurredAt)}`} hint={accountMoney(refund.amountRials)}><ErpInput numberFormat="persian-money" value={refundShares[part.key]?.[refund.id] || ''} onChange={event => { const next = event.target.value; setRefundShares(current => updateShare(current, part.key, refund.id, next)); }} placeholder="سهم استرداد قبلی به تومان" /></ErpField>)}
+            {Array.from(new Set(receipt.allocations.filter(row => !row.reversedAt).flatMap(row => row.lines.map(line => line.openItemId)))).map(itemId => <ErpField key={itemId} label={account.activityItems.find(row => row.id === itemId)?.invoiceNumber || 'بدهی قبلی'}><ErpInput numberFormat="persian-money" value={shares[part.key]?.[itemId] || ''} onChange={event => { const next = event.target.value; setShares(current => updateShare(current, part.key, itemId, next)); }} placeholder="سهم مصرف قبلی به ریال" /></ErpField>)}
+            {account.refunds.filter(row => row.refundOfId === receipt.id && !row.reversalVoucherId).map(refund => <ErpField key={refund.id} label={`استرداد ${dateFa(refund.occurredAt)}`} hint={accountMoney(refund.amountRials)}><ErpInput numberFormat="persian-money" value={refundShares[part.key]?.[refund.id] || ''} onChange={event => { const next = event.target.value; setRefundShares(current => updateShare(current, part.key, refund.id, next)); }} placeholder="سهم استرداد قبلی به ریال" /></ErpField>)}
           </div></ErpDisclosure>)}
         </>}
         {isReplacement && check && <>
@@ -367,9 +380,9 @@ export default function CustomerAccountOperationFlow({ accountId, account, kind,
           {replacementSources.map(row => {
             const instrument = account.treasuryChecks.find(item => item.id === row.checkInstrumentId);
             const title = instrument ? 'چک ' + instrument.serialNumber : accountStatusLabels[row.componentKind ?? 'BANK'] ?? 'دریافت';
-            return <ErpField key={row.id} label={title + ' · ' + dateFa(row.occurredAt) + ' (تومان)'}
+            return <ErpField key={row.id} label={title + ' · ' + dateFa(row.occurredAt) + ' (ریال)'}
               error={invalidSources.has(row.id) && 'مبلغ این منبع باید مثبت و در حد مانده قابل جایگزینی باشد.'}
-              hint={'قابل جایگزینی ' + accountMoney(replaceableReceiptRials(row).toString()) + ' · ' + row.postedVoucherId.slice(-8)}>
+              hint={'قابل جایگزینی ' + accountMoney(replaceableReceiptRials(row).toString())}>
               <ErpInput numberFormat="persian-money" value={debtAmounts[row.id] ?? ''} onChange={event => {
                 const amount = event.target.value;
                 setDebtAmounts(current => ({ ...current, [row.id]: amount }));
@@ -392,7 +405,7 @@ export default function CustomerAccountOperationFlow({ accountId, account, kind,
           }}><option value="">انتخاب تأمین‌کننده</option>{context.suppliers?.map(row => <option key={row.id} value={row.id}>{row.displayName}</option>)}</ErpSearchableSelect></ErpField>
           {supplierError ? <ErpInlineState kind="error" title={supplierError} action={{ label: 'تلاش دوباره', onClick: () => setSupplierRetry(value => value + 1) }} />
             : supplierItemsPending && <ErpInlineState kind="empty" title="در حال بارگیری بدهی‌های تأمین‌کننده…" />}
-          {supplierItems?.filter(row => row.supplierPartyId === supplierId).map(row => <ErpField key={row.id} label={`تخصیص به فاکتور ${row.invoiceNumber} (تومان)`} hint={`مانده ${accountMoney(row.remainingRials)}`}><ErpInput numberFormat="persian-money" value={shares.supplier?.[row.id] || ''} onChange={event => { const next = event.target.value; setShares(current => updateShare(current, 'supplier', row.id, next)); }} /></ErpField>)}
+          {supplierItems?.filter(row => row.supplierPartyId === supplierId).map(row => <ErpField key={row.id} label={`تخصیص به فاکتور ${accountText(row.invoiceNumber)} (ریال)`} hint={`مانده ${accountMoney(row.remainingRials)}`}><ErpInput numberFormat="persian-money" value={shares.supplier?.[row.id] || ''} onChange={event => { const next = event.target.value; setShares(current => updateShare(current, 'supplier', row.id, next)); }} /></ErpField>)}
           <ErpInlineState kind="empty" title="تمام مبلغ چک به گیرنده واگذار می‌شود؛ بخش تخصیص‌نیافته پیش‌پرداخت همان تأمین‌کننده است. تخصیص‌های مشتری حفظ می‌شوند." />
         </>}
         {kind === 'CHECK_RECIPIENT_RETURN' && <ErpInlineState kind="stale" title="بازگشت از گیرنده، حضانت چک و بدهی به گیرنده را برمی‌گرداند؛ عدم پرداخت بانک باید با مدرک مستقل ثبت شود." />}
@@ -421,16 +434,16 @@ export default function CustomerAccountOperationFlow({ accountId, account, kind,
             {preview.reversals.flatMap(row => row.lines.map(line =>
               <p key={row.allocationId + ':' + line.openItemId}>بازگشت بدهی · {account.activityItems.find(item => item.id === line.openItemId)?.invoiceNumber || 'بدهی مستقل'} · {accountMoney(line.amountRials)}</p>))}
             <ErpInlineState kind="stale" title="سند اصلی باقی می‌ماند و سند برگشت صادر می‌شود. هیچ وجهی به مشتری پرداخت نمی‌شود." />
-          </> : isCorrection && account.capabilities.canReverseSettlement && receipt.allocations.filter(row => !row.reversedAt && !row.lines.some(line => account.activityItems.some(item => item.id === line.openItemId && item.sourceKind === 'TRANSFER_OUT'))).map(allocation => <ErpDisclosure key={allocation.id} title={`برگشت مصرف · ${dateFa(allocation.createdAt)}`}><div className="grid gap-3 md:grid-cols-2">{allocation.lines.map(line => <ErpField key={line.openItemId} label={account.activityItems.find(item => item.id === line.openItemId)?.invoiceNumber || 'بدهی'} hint={`تخصیص فعلی: ${accountMoney(line.amountRials)}`}><ErpInput numberFormat="persian-money" value={reversals[allocation.id]?.[line.openItemId] || ''} onChange={event => { const next = event.target.value; setReversals(current => ({ ...current, [allocation.id]: { ...current[allocation.id], [line.openItemId]: next } })); }} placeholder="مبلغ مصرف نامعتبر برای برگشت (تومان)" /></ErpField>)}</div></ErpDisclosure>)}
+          </> : isCorrection && account.capabilities.canReverseSettlement && receipt.allocations.filter(row => !row.reversedAt && !row.lines.some(line => account.activityItems.some(item => item.id === line.openItemId && item.sourceKind === 'TRANSFER_OUT'))).map(allocation => <ErpDisclosure key={allocation.id} title={`برگشت مصرف · ${dateFa(allocation.createdAt)}`}><div className="grid gap-3 md:grid-cols-2">{allocation.lines.map(line => <ErpField key={line.openItemId} label={account.activityItems.find(item => item.id === line.openItemId)?.invoiceNumber || 'بدهی'} hint={`تخصیص فعلی: ${accountMoney(line.amountRials)}`}><ErpInput numberFormat="persian-money" value={reversals[allocation.id]?.[line.openItemId] || ''} onChange={event => { const next = event.target.value; setReversals(current => ({ ...current, [allocation.id]: { ...current[allocation.id], [line.openItemId]: next } })); }} placeholder="مبلغ مصرف نامعتبر برای برگشت (ریال)" /></ErpField>)}</div></ErpDisclosure>)}
         </>}
-        {isCheckBank && check && <ErpInlineState kind="stale" title={`${check.bankName} · ${check.serialNumber} · ${accountStatusLabels[check.status] || check.status}؛ نتیجه فقط با مدرک بانک ثبت شود.`} />}
-        {kind === 'CHECK_SETTLE' && <ErpField label="مبلغ پرداخت‌نشده (تومان)" required><ErpInput numberFormat="persian-money" required value={unpaid} onChange={event => { setUnpaid(event.target.value); }} /></ErpField>}
+        {isCheckBank && check && <ErpInlineState kind="stale" title={`${check.bankName} · ${check.serialNumber} · ${accountStatusLabels[check.status] || 'وضعیت نامشخص'}؛ نتیجه فقط با مدرک بانک ثبت شود.`} />}
+        {kind === 'CHECK_SETTLE' && <ErpField label="مبلغ پرداخت‌نشده (ریال)" required><ErpInput numberFormat="persian-money" required value={unpaid} onChange={event => { setUnpaid(event.target.value); }} /></ErpField>}
         {kind === 'CHECK_SETTLE' && <CustomerFeeFields context={context} fee={fee} feeLedgerId={feeLedgerId} label="معین هزینه وصول" onFee={setFee} onLedger={setFeeLedgerId} />}
-        {kind === 'CHECK_DEPOSIT' && <ErpField label="معین اسناد در جریان وصول" required><ErpSearchableSelect required aria-label="معین اسناد در جریان وصول" value={collectionId} onChange={event => setCollectionId(event.target.value)}><option value="">انتخاب معین</option>{context.accounts.filter(row => row.statementRole === 'ASSET' && row.partyRequirement === 'REQUIRED' && row.financialAccountRequirement === 'FORBIDDEN').map(row => <option key={row.id} value={row.id}>{row.code} · {row.titlePersian}</option>)}</ErpSearchableSelect></ErpField>}
+        {kind === 'CHECK_DEPOSIT' && <ErpField label="معین اسناد در جریان وصول" required><ErpSearchableSelect required aria-label="معین اسناد در جریان وصول" value={collectionId} onChange={event => setCollectionId(event.target.value)}><option value="">انتخاب معین</option>{context.accounts.filter(row => row.statementRole === 'ASSET' && row.partyRequirement === 'REQUIRED' && row.financialAccountRequirement === 'FORBIDDEN').map(row => <option key={row.id} value={row.id}>{accountText(row.code)} · {row.titlePersian}</option>)}</ErpSearchableSelect></ErpField>}
         {kind === 'ATTRIBUTION' && <div className="grid gap-3 md:grid-cols-2">
           <ErpField label="قلم افتتاحیه" required><ErpSearchableSelect required aria-label="قلم افتتاحیه" value={lineKey} onChange={event => { setUsageConfirmed(false); setLineKey(event.target.value); }}><option value="">انتخاب قلم</option>{account.openingReview?.evidence.review.lines.map(line => <option key={line.key} value={line.key}>{line.reference}{account.pendingOpeningLines?.includes(line.key) ? ' · در انتظار بررسی مصرف' : ''}</option>)}</ErpSearchableSelect></ErpField>
           {account.pendingOpeningLines?.includes(lineKey) && <ErpCheckbox label="مصرف قبلی را با مدرک تطبیق دادم و مانده این قلم قابل استفاده است" checked={usageConfirmed} onChange={event => setUsageConfirmed(event.target.checked)} />}
-          <ErpField label="قرارداد منطبق"><ErpSearchableSelect aria-label="قرارداد منطبق" value={contractId} onChange={event => { setContractId(event.target.value); setRecordId(''); }}><option value="">فاقد انتساب</option>{account.contracts.map(row => <option key={row.id} value={row.id}>{row.contractNumber}</option>)}</ErpSearchableSelect></ErpField>
+          <ErpField label="قرارداد منطبق"><ErpSearchableSelect aria-label="قرارداد منطبق" value={contractId} onChange={event => { setContractId(event.target.value); setRecordId(''); }}><option value="">فاقد انتساب</option>{account.contracts.map(row => <option key={row.id} value={row.id}>{accountText(row.contractNumber)}</option>)}</ErpSearchableSelect></ErpField>
           <ErpField label="فاکتور منطبق"><ErpSearchableSelect aria-label="فاکتور منطبق" value={recordId} onChange={event => { setRecordId(event.target.value); setContractId(account.financialRecords.find(row => row.id === event.target.value)?.contractId || ''); }}><option value="">فاقد انتساب</option>{account.financialRecords.filter(row => !contractId || row.contractId === contractId).map(row => <option key={row.id} value={row.id}>{row.systemInvoiceNumber || 'بدون شماره'} · {accountMoney(row.amount, row.currency)}</option>)}</ErpSearchableSelect></ErpField>
           <ErpInlineState kind="empty" title="این ثبت فقط انتساب را اصلاح می‌کند؛ مانده و سند مالی ثابت می‌مانند." />
         </div>}
@@ -444,7 +457,7 @@ export default function CustomerAccountOperationFlow({ accountId, account, kind,
         {kind !== 'ATTRIBUTION' && <ErpDisclosure title="دوره و حساب‌های ثبت" expanded={!periodId || !ruleId || (isBankReceipt && !bankOptions.ledgerAccounts.some(row => row.id === bankId))}>
           <div className="grid gap-4 md:grid-cols-2"><ErpField label="دوره مالی" required><ErpSearchableSelect required value={periodId} onChange={event => setPeriodId(event.target.value)} aria-label="دوره مالی"><option value="">انتخاب دوره</option>{context.periods.map(row => <option key={row.id} value={row.id}>{row.fiscalYear.titlePersian} · {row.titlePersian}</option>)}</ErpSearchableSelect></ErpField>
             <ErpField label="قاعده ثبت مشتری" required><ErpSearchableSelect required value={ruleId} onChange={event => { setRuleId(event.target.value); setBankId(context.rules.find(row => row.id === event.target.value)?.bankClearingAccountId || ''); }} aria-label="قاعده ثبت مشتری"><option value="">انتخاب قاعده</option>{context.rules.map(row => <option key={row.id} value={row.id}>{row.code} · نسخه {row.version.toLocaleString('fa-IR')}</option>)}</ErpSearchableSelect></ErpField>
-            {(isCash || isBankReceipt) && <ErpField label={isBankReceipt ? 'معین بانک' : 'حساب دفترکل بانک / صندوق'} required><ErpSearchableSelect value={bankId} onChange={event => setBankId(event.target.value)} required aria-label="حساب دفترکل بانک"><option value="">انتخاب حساب</option>{(isBankReceipt ? bankOptions.ledgerAccounts : context.accounts.filter(row => row.financialAccountRequirement !== 'FORBIDDEN')).map(row => <option key={row.id} value={row.id}>{row.code} · {row.titlePersian}</option>)}</ErpSearchableSelect></ErpField>}
+            {(isCash || isBankReceipt) && <ErpField label={isBankReceipt ? 'معین بانک' : 'حساب دفترکل بانک / صندوق'} required><ErpSearchableSelect value={bankId} onChange={event => setBankId(event.target.value)} required aria-label="حساب دفترکل بانک"><option value="">انتخاب حساب</option>{(isBankReceipt ? bankOptions.ledgerAccounts : context.accounts.filter(row => row.financialAccountRequirement !== 'FORBIDDEN')).map(row => <option key={row.id} value={row.id}>{accountText(row.code)} · {row.titlePersian}</option>)}</ErpSearchableSelect></ErpField>}
           </div>
         </ErpDisclosure>}
         {kind === 'RECEIPT' && <ErpCheckbox label="پس از ثبت به تخصیص همین دریافت بروم" checked={allocateAfterSave}
@@ -463,15 +476,20 @@ export default function CustomerAccountOperationFlow({ accountId, account, kind,
           { label: 'کاهش رزرو فاکتورها', value: accountMoney(nonpayment.reserved) },
           { label: 'تعهد معوق جدید با حفظ تسویه‌های قبلی', value: accountMoney(nonpayment.overdue) },
         ]} /> : null}
+        {selectedTransfer && <ErpSummaryGrid items={[
+          { label: 'انتقال اصلی', value: accountText(selectedTransfer.description,'انتقال اعتبار') },
+          { label: 'مبلغ برگشت به منبع اولیه', value: accountMoney(selectedTransfer.originalRials) },
+          { label: 'مانده خالص مبدأ پس از برگشت', value: accountMoney((BigInt(account.netBalanceRials) - BigInt(selectedTransfer.originalRials)).toString()) },
+        ]} />}
         {transferSummary && destination && <ErpSummaryGrid items={[
           { label: 'مبدأ', value: account.displayName }, { label: 'مقصد', value: destination.displayName },
           { label: 'مانده قابل انتقال منبع', value: accountMoney(transferSummary.remaining) },
           { label: 'مانده خالص مقصد پس از انتقال', value: accountMoney((BigInt(destination.netBalanceRials) - BigInt(transferSummary.amount)).toString()) },
         ]} />}
-        <ErpCheckbox checked={confirmed} onChange={event => setConfirmed(event.target.checked)} label={transfer ? "درخواست مشتری و مدرک را بررسی کردم و به‌عنوان مدیر حسابداری انتقال را تأیید می‌کنم." : "اطلاعات و اثر مالی را بررسی کردم؛ ثبت قطعی انجام شود."} />
+        <ErpCheckbox checked={confirmed} onChange={event => setConfirmed(event.target.checked)} label={reverseTransfer ? "به‌عنوان مدیر حسابداری برگشت کامل این انتقال را تأیید می‌کنم." : transfer ? "درخواست مشتری و مدرک را بررسی کردم و به‌عنوان مدیر حسابداری انتقال را تأیید می‌کنم." : "اطلاعات و اثر مالی را بررسی کردم؛ ثبت قطعی انجام شود."} />
         {error && <ErpInlineState kind="error" title={error} />}
         <div className="flex flex-wrap justify-end gap-3"><ErpButton label="انصراف" tone="neutral" onClick={onClose} disabled={pending} />
-          <ErpButton type="submit" label={pending ? 'در حال ثبت…' : 'ثبت قطعی'} tone={kind === 'CANCEL_RECEIPT' || reverseRefund ? 'danger' : ['REFUND', 'REVERSE_ALLOCATION', 'CHECK_SETTLE'].includes(kind) ? 'warning' : 'primary'} disabled={invalidRelease || replacementBlocked || transferBlocked || pending || supplierItemsPending || !confirmed || (reverseRefund && !selectedRefund) || !!reversalDenied || (kind === 'CANCEL_RECEIPT' && !preview) || (isBankReceipt && !validBankSelection) || (isChequeReceipt && !validChequeSelection) || (isChequeAllocation && (!receipt || !Object.values(debtAmounts).some(amount => amount.trim()))) || (kind !== 'ATTRIBUTION' && (!periodId || !selectedRule)) || (kind === 'OPENING' && (!opening || !identityConfirmed || !totalConfirmed))} /></div>
+          <ErpButton type="submit" label={pending ? 'در حال ثبت…' : 'ثبت قطعی'} tone={kind === 'CANCEL_RECEIPT' || reverseTransfer || reverseRefund ? 'danger' : ['REFUND', 'REVERSE_ALLOCATION', 'CHECK_SETTLE'].includes(kind) ? 'warning' : 'primary'} disabled={invalidPartAccount || invalidRelease || replacementBlocked || transferBlocked || pending || supplierItemsPending || !confirmed || (reverseRefund && !selectedRefund) || !!reversalDenied || (kind === 'CANCEL_RECEIPT' && !preview) || (isBankReceipt && !validBankSelection) || (isChequeReceipt && !validChequeSelection) || (isChequeAllocation && (!receipt || !Object.values(debtAmounts).some(amount => amount.trim()))) || (kind !== 'ATTRIBUTION' && (!periodId || !selectedRule)) || (kind === 'OPENING' && (!opening || !identityConfirmed || !totalConfirmed))} /></div>
         </>}
       </fieldset></form>}
   </ErpSheet>;

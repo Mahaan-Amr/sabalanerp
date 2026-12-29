@@ -126,14 +126,10 @@ export function ProjectReturnReceiptPage({ receiptId }: { receiptId: string }) {
         {!historical && receipt.canManage && operational && <>
           {operational.stockBlock && <ErpInlineState kind="stale" title={operational.stockBlock} />}
           {operational.canRequestRework && <ErpInlineState kind="stale"
-            title="پرونده تخصیص یا رزرو فعال دارد. ابتدا آن را برای بررسی به حسابداری ارجاع دهید." />}
-          {(operational.canEdit || operational.canRequestRework) && <div className="flex flex-wrap gap-2 border-t border-[var(--sds-border-subtle)] pt-2">
-            {operational.canEdit && <>
+            title="پرونده تخصیص یا رزرو فعال دارد." guidance="پیش از اصلاح رسید، دلیل بازبینی را برای حسابداری بنویسید." action={{label:"درخواست بررسی حسابداری",onClick:()=>setConfirm('request-rework')}} />}
+          {operational.canEdit && <div className="flex flex-wrap gap-2 border-t border-[var(--sds-border-subtle)] pt-2">
               <ErpButton label="ویرایش رسید" tone="primary" onClick={() => setEditing(true)} />
               <ErpButton label="لغو پرونده" tone="danger" variant="outline" onClick={() => setConfirm('cancel')} />
-            </>}
-            {operational.canRequestRework && <ErpButton label="درخواست بررسی حسابداری" tone="primary"
-              onClick={() => setConfirm('request-rework')} />}
           </div>}
         </>}
         </ErpSection>

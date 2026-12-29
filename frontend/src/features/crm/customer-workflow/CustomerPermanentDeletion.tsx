@@ -59,8 +59,8 @@ export function CustomerPermanentDeletion({ customerId, onClose, onDeleted }: {
           </div>)}
         <ErpField label="دلیل حذف" required><ErpTextarea value={reason} onChange={event => setReason(event.target.value)} maxLength={1000} /></ErpField>
       </> : <>
-        <ErpInlineState kind="stale" title="این مشتری سابقه دارد و قابل حذف دائمی نیست." />
-        <ul className="list-inside list-disc">{preview.blockers.map(blocker => <li key={blocker.label}>{blocker.label}: {blocker.count.toLocaleString('fa-IR')}</li>)}</ul>
+        <ErpInlineState kind="stale" title="این مشتری سابقه دارد و قابل حذف دائمی نیست." guidance="نوع و تعداد سوابق مرتبط را بررسی کنید. سوابق مالی باید حفظ شوند." destination={{id:"customer-history-blockers",label:"مشاهدهٔ سوابق مرتبط"}} />
+        <ul id="customer-history-blockers" className="list-inside list-disc">{preview.blockers.map(blocker => <li key={blocker.label}>{blocker.label}: {blocker.count.toLocaleString('fa-IR')}</li>)}</ul>
       </>}
     </div>}
     {error && <ErpInlineState kind="error" title={error} action={{ label: 'دریافت دوباره پیش‌نمایش', onClick: () => setRevision(value => value + 1) }} />}

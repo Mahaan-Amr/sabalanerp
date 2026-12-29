@@ -1,4 +1,5 @@
 'use client';
+import { accountText } from './customerDisplay';
 import React, { useState } from 'react';
 import { rialsInput } from './customerFinanceDraft';
 import { ErpInput, ErpField, ErpTextarea, ErpButton, ErpPersianDateField, ErpCheckbox, ErpBadge, ErpCard, ErpInlineState, ErpSection } from '@/components/erp';
@@ -44,7 +45,7 @@ export default function CustomerCollections({ account, today, save }: Props) {
           <ErpBadge tone={due < today ? 'danger' : due === today ? 'warning' : 'neutral'}>
             {due < today ? 'معوق' : due === today ? 'سررسید امروز' : 'سررسید آینده'}
           </ErpBadge>
-          {row.description || row.invoiceNumber} · {dateFa(row.dueAt)} · {accountMoney(row.remainingRials)}
+          {accountText(row.description || row.invoiceNumber,'قلم مالی')} · {dateFa(row.dueAt)} · {accountMoney(row.remainingRials)}
         </div>;
       })}
     </ErpSection>
@@ -95,7 +96,7 @@ function CollectionEditor({ account, today, save }: Props) {
       <ErpCheckbox label="وعده پرداخت" checked={promise} disabled={pending} onChange={event => setPromise(event.target.checked)} />
       {promise && <div className="grid gap-3 md:grid-cols-2">
         <ErpPersianDateField persianDigits label="تاریخ وعده" valueFormat="iso-date" value={promiseDate} onChange={setPromiseDate} disabled={pending} required />
-        <ErpField label="مبلغ وعده (تومان)" required>
+        <ErpField label="مبلغ وعده (ریال)" required>
           <ErpInput numberFormat="persian-money" value={amount} onChange={event => setAmount(event.target.value)} disabled={pending} required />
         </ErpField>
       </div>}

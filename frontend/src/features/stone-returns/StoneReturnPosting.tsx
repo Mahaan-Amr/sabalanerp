@@ -69,7 +69,7 @@ export function StoneReturnPosting({ receiptId, draft, posting, onPostingChange,
     setError('');
     try {
       const result = await stoneReturnApi.finalize(receiptId, {
-        expectedVersion: draft.version, requestId: draft.id, date, periodId, postingRuleId, confirmed: true,
+        expectedDiscountRials: context?.discountRials ?? '0', expectedVersion: draft.version, requestId: draft.id, date, periodId, postingRuleId, confirmed: true,
       });
       onPosted(result.data);
     } catch (error) {
@@ -92,10 +92,13 @@ export function StoneReturnPosting({ receiptId, draft, posting, onPostingChange,
         <ErpSummaryGrid columns={3} items={[
           { label: 'مبلغ خالص فروش اولیه', value: displayReturnToman(context.originalAmounts.originalNetRials) },
           { label: 'مالیات مرجع', value: displayReturnToman(context.originalAmounts.originalTaxRials) },
-          { label: 'بستانکاری خالص', value: displayReturnToman(context.originalAmounts.originalNetRials), tone: 'info' },
+          ...(context.discountRials && context.discountRials !== '0' ? [
+            { label: 'سهم تخفیف تسویه', value: displayReturnToman(context.discountRials) },
+          ] : []),
+          { label: 'بستانکاری خالص', value: displayReturnToman(String(BigInt(context.originalAmounts.originalNetRials) - BigInt(context.discountRials ?? '0'))), tone: 'info' },
         ]} />
         {(!context.periods.length || !context.rules.length) &&
-          <ErpInlineState kind="stale" title="برای این تاریخ، دوره باز و قاعده مؤثر ثبت مشتری در دفتر مرجع پیدا نشد." />}
+          <ErpInlineState kind="stale" title="برای این تاریخ، دوره باز و قاعده مؤثر ثبت مشتری در دفتر مرجع پیدا نشد." guidance="تاریخ واقعی سند را با دورهٔ باز و تاریخ اعتبار قاعده در همان دفتر تطبیق دهید." action={{label:"بررسی قواعد ثبت مشتری",onClick:()=>{ window.open("/dashboard/accounting/ledger/customer-rules","_blank","noopener,noreferrer"); }}} />}
         {context.periods.length > 1 && <ErpField label="دوره ثبت" required>
           <ErpSelect value={periodId} onChange={event => setPeriodId(event.target.value)} disabled={posting}>
             <option value="">انتخاب دوره</option>

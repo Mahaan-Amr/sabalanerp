@@ -50,6 +50,7 @@ export async function previewAdvances(tx: Prisma.TransactionClient, contracts: C
       const row = quantities.get(item.id);
       if (!row?.quantities || row.health !== 'CURRENT') needsReview = true;
       return { id: item.id, gross: item.totalPrice.toFixed(), contracted: row?.quantities?.contracted ?? '1',
+        approvedGrossContracted: row?.quantities?.approvedGrossContracted,
         dispatched: row?.quantities?.physicallyDispatched ?? '0' };
     });
     const awaitingExitRials = contract.internal?.awaitingExitRials ?? awaitingExitValue(gross, lines);
@@ -148,7 +149,7 @@ export async function designateWithin(tx: Prisma.TransactionClient, input: Plan)
       free = receipt.freeRials;
     } else {
       const credit = account.openItems.find(item => item.id === row.creditItemId && item.kind === 'CREDIT');
-      if (!credit) return stale();
+      if (!credit || credit.sourceKind === 'DISCOUNT') return stale();
       await requireSettlementSource(tx, credit.ledgerVoucherId, input.bookId, input.occurredAt);
       free = credit.freeRials;
     }

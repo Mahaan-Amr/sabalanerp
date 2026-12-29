@@ -143,6 +143,8 @@ router.patch('/customer-relationships/:id/cancel', ...managerAccess, run((req) =
 })));
 
 import { reconcileDispatchExit, dispatchReviews } from '../services/salesDispatchInvoice/settlement';
+import { settleDiscount } from '../services/salesDispatchInvoice/settlementDiscount';
+import { correctCommercialInvoice } from '../services/salesDispatchInvoice/financialCorrection';
 import { completeDispatchCost } from '../services/salesDispatchInvoice/dispatchCost';
 
 const dispatchManagerAccess = [...managerAccess,
@@ -153,8 +155,15 @@ router.get('/customer-sales/dispatch-reviews', ...dispatchManagerAccess, prevent
 router.post('/customer-sales/dispatch-reviews/:id/reconcile', ...dispatchManagerAccess,
   run(req=>reconcileDispatchExit(prisma,{exitId:req.params.id,invoiceId:String(req.body.invoiceId||''),
     reason:String(req.body.reason||''),actor:actorOf(req)})));
+router.post('/customer-sales/dispatch-invoices/:id/discounts', ...dispatchManagerAccess,
+  run(req=>settleDiscount(prisma,req.params.id,actorOf(req).id,req.body)));
+router.post('/customer-sales/dispatch-invoices/:id/corrections', ...dispatchManagerAccess,
+  run(req=>correctCommercialInvoice(prisma,req.params.id,actorOf(req).id,req.body)));
 router.post('/customer-sales/dispatch-postings/:id/cost', ...dispatchManagerAccess,
   run(req=>completeDispatchCost(prisma,{invoiceId:req.params.id,actor:actorOf(req)})));
+router.post('/customer-sales/dispatch-postings/:id/document', ...dispatchManagerAccess,
+  requireNarrowFeatureAccess(FEATURES.ACCOUNTING_TAX_SUBMISSIONS_MANAGE, FEATURE_PERMISSIONS.EDIT),
+  run(req=>completeDispatchCost(prisma,{invoiceId:req.params.id,actor:actorOf(req),reconcileDocument:true})));
 
 router.post('/customer-sales/recognize', ...customerPostingAccess, run((req) => {
   const evidence = { ...req.body.evidence, occurredAt: validDate(req.body.evidence?.occurredAt, 'زمان شاهد انتقال کنترل') };
@@ -231,6 +240,7 @@ router.get('/customer-accounts/:id', ...viewAccess, preventPrivateReadCaching, r
   const collections = data.profile ? await customerCollectionHistory(prisma, data.profile.id, asOf) : [];
   return { ...data, collections, capabilities: { canViewEvidence: req.workspacePermission === WORKSPACE_PERMISSIONS.ADMIN, canExport: Boolean(data.profile && exportCapability.allowed),
     canReverseSettlement: editable && profileOf(req) === 'ACCOUNTING_MANAGER' && treasuryCapability.allowed,
+    canReviewDispatch: editable && profileOf(req)==='ACCOUNTING_MANAGER' && postingCapability.allowed && treasuryCapability.allowed,
     canManageTreasury: editable && treasuryCapability.allowed, canManageAccount: editable && postingCapability.allowed, canRefund: editable && postingCapability.allowed && treasuryCapability.allowed } };
 }));
 router.get('/customer-accounts/:id/context', ...editAccess, run(req => readCustomerWorkspaceContext(prisma, req.params.id,
@@ -238,7 +248,16 @@ router.get('/customer-accounts/:id/context', ...editAccess, run(req => readCusto
     operation: String(req.query.operation ?? ''),
     supplierPartyId: typeof req.query.supplierPartyId === 'string' ? req.query.supplierPartyId : undefined,
   }, req.user!.id)));
-router.post('/customer-accounts/:id/operations', ...customerPostingAccess, (req, res, next) => ['REFUND', 'REVERSE_REFUND', 'TRANSFER'].includes(req.body.kind) ? requireFeatureAccess(FEATURES.ACCOUNTING_TREASURY_MANAGE, FEATURE_PERMISSIONS.EDIT)(req, res, next) : next(), run(req => recordCustomerAccountOperation(prisma, req.params.id, parseCustomerAccountOperation(req.body, req.body.kind === 'TRANSFER' ? { ...actorOf(req), profile: profileOf(req) } : actorOf(req)))));
+const managerOperations = new Set(['TRANSFER', 'REVERSE_TRANSFER', 'DISCOUNT', 'REVERSE_DISCOUNT']);
+const treasuryOperations = new Set([...managerOperations, 'REFUND', 'REVERSE_REFUND']);
+router.post('/customer-accounts/:id/operations', ...customerPostingAccess,
+  (req, res, next) => treasuryOperations.has(req.body.kind)
+    ? requireFeatureAccess(FEATURES.ACCOUNTING_TREASURY_MANAGE, FEATURE_PERMISSIONS.EDIT)(req, res, next) : next(),
+  run(req => {
+    const actor = actorOf(req);
+    return recordCustomerAccountOperation(prisma, req.params.id, parseCustomerAccountOperation(req.body,
+      managerOperations.has(req.body.kind) ? { ...actor, profile: profileOf(req) } : actor));
+  }));
 function parseCustomerChequeReceipt(value: unknown): NonNullable<Parameters<typeof recordCustomerWorkspaceTreasury>[2]['cheque']> {
   if (!value || Array.isArray(value) || typeof value !== 'object') {
     throw new AccountingCustomerTreasuryError('INVALID_CHECK_RECEIPT', 'در این فرمان فقط یک چک ثبت می‌شود.', 400);
@@ -355,6 +374,11 @@ router.get('/customer-profiles/:id/projection', ...viewAccess, run(async (req) =
   };
 }));
 const statementDates = (req: WorkspaceRequest) => ({
+  detailed:req.query.detailed==='true',
+  ...Object.fromEntries(['direction','contracts','project','dispatch','document'].flatMap(key=>
+    typeof req.query[key]==='string'?[[key,req.query[key]]]:[])),
+  kind: typeof req.query.kind === 'string' ? req.query.kind : undefined,
+  search: typeof req.query.search === 'string' ? req.query.search : undefined,
   asOf: validDate(req.query.asOf || new Date().toISOString(), 'زمان گزارش'),
   from: req.query.from == null ? undefined : validDate(req.query.from, 'شروع دوره'),
   through: req.query.through == null ? undefined : validDate(req.query.through, 'پایان دوره'),

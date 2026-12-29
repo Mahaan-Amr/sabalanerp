@@ -239,14 +239,14 @@ export const Step2CustomerSelection: React.FC<Step2CustomerSelectionProps> = ({
       action={{ label: 'تلاش دوباره', onClick: () => retrySearch(previous => previous + 1) }} />}
     {restoreError && <ErpInlineState kind={restoreError.kind} title={restoreError.message}
       action={{ label: 'تلاش دوباره', onClick: retryRestoration }} />}
-    {inaccessible && <ErpInlineState kind="stale" title="مشتری پیش‌نویس در دسترس نیست." />}
+    {inaccessible && <ErpInlineState kind="stale" title="مشتری پیش‌نویس در دسترس نیست." guidance="نام یا شمارهٔ تماس مشتری را در فهرست مجاز جست‌وجو کنید و مشخصات را با پیش‌نویس تطبیق دهید." destination={{id:"contract-customer-lookup",label:"بررسی مشتری"}} />}
     {selectionError && <ErpInlineState kind={selectionError.kind} title={selectionError.message}
       action={selectedOption && !storedCustomer ? { label: 'تلاش دوباره', onClick: retryRestoration } : undefined} />}
     {pendingSelection && <ErpInlineState kind="empty" title="در حال دریافت اطلاعات مشتری…" />}
-    <ContractCustomerStepView customers={list.map(toRow)} selectedCustomer={selectedRow} selectedCustomerId={customerId}
+    <div id="contract-customer-lookup"><ContractCustomerStepView customers={list.map(toRow)} selectedCustomer={selectedRow} selectedCustomerId={customerId}
       searchTerm={customerSearchTerm} error={errors.customerId}
       loading={canLoadCustomers && !result} showResults={canLoadCustomers && !listError}
       onSearchChange={setCustomerSearchTerm} onCreate={persistAndCreateCustomer}
-      onSelect={id => { const customer = list.find(item => item.id === id); if (customer) void handleSelectCustomer(customer); }} />
+      onSelect={id => { const customer = list.find(item => item.id === id); if (customer) void handleSelectCustomer(customer); }} /></div>
   </div>;
 };

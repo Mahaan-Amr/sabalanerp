@@ -92,8 +92,7 @@ export function ManagementView({ view, now, disabled, onChoose }: {
         {transfer.requestReason && <ErpFieldView label="دلیل درخواست" value={transfer.requestReason} />}
         {transfer.decisionReason && <ErpFieldView label="دلیل تصمیم" value={transfer.decisionReason} />}
         {transfer.approvalBlockers?.map((blocker, index) => <div key={index} className="space-y-2">
-          <ErpInlineState kind="stale" title={`${blocker.label} مسئول پیگیری: ${blocker.owner}`} />
-          {blocker.href && <ErpButton label="رسیدگی به پرونده" href={blocker.href} variant="outline" />}
+          <ErpInlineState kind="stale" title={`${blocker.label} مسئول پیگیری: ${blocker.owner}`} guidance="پیش از تصمیم دربارهٔ انتقال، مورد باز را با مسئول پرونده بررسی کنید." action={blocker.href ? {label:"رسیدگی به پرونده",href:blocker.href} : undefined} />
         </div>)}
 
         <div className="flex flex-wrap gap-3">{(['APPROVE', 'REJECT'] as const).map(outcome => <ProjectedAction key={outcome} action="CUSTOMER_TRANSFER_DECIDE"

@@ -686,8 +686,61 @@ async function readerInventory(request, rollbackReleaseSetSha256, guard, recorde
     }));
   }
   // Match prepareInstallationReaders' standalone-first order.
-  return [claims.get('backend').terminal, ...readers.filter(row => row.service !== 'backend')
+  const terminalClaims = [claims.get('backend').terminal, ...readers.filter(row => row.service !== 'backend')
     .map(row => claims.get(row.service).terminal)];
+  if (request.command !== 'installation-stage') return terminalClaims;
+  assert.ok(command === request.command && closed === true && phase === 'MUTATION_STARTED');
+  const { registryTarget } = await import('./biometric-registry-binding.mjs');
+  await guard();
+  const definitions = stoppedReaderDefinitions(rows, recorded, claims, registryTarget);
+  await guard();
+  return { terminalClaims, definitions };
+}
+
+// Only project fields needed to compare the drained and dormant fleets.
+// Never hand the stager raw inspect rows, environment values or arbitrary
+// labels. The private configuration and recovery owner remain indispensable.
+function stoppedReaderDefinitions(rows, inventory, claims, registryTarget) {
+  const cmd = Object.freeze(['sh', 'scripts/with-backend-control-ownership.sh', 'sh', 'scripts/start-backend.sh']);
+  const registry = Object.freeze({ type: 'bind', source: registryRoot, target: registryTarget,
+    read_only: true, bind: Object.freeze({ create_host_path: false, propagation: 'rprivate' }) });
+  const overlaps = (a, b) => a === b || a.startsWith(b + '/') || b.startsWith(a + '/');
+  const definitions = inventory.carriers.map(old => {
+    const row = rows.get(old.service);
+    const { Config: config, HostConfig: host } = row;
+    const worker = old.service === 'backend';
+    const reader = inventory.readers.find(item => item.service === old.service);
+    assert.ok(row.Id === old.id && row.Image === old.image && row.State.Status === 'exited' &&
+      row.State.Dead === false && host.AutoRemove === false && !host.PidMode && !host.Init &&
+      ['no', 'unless-stopped'].includes(host.RestartPolicy.Name) && host.RestartPolicy.MaximumRetryCount === 0 &&
+      (host.NetworkMode === 'sabalanerp_app_network' || (worker && host.NetworkMode === 'none')) &&
+      host.PublishAllPorts === false &&
+      !Object.keys(host.PortBindings ?? {}).length && hash(config.Cmd) === hash(cmd) &&
+      (config.Entrypoint === null || hash(config.Entrypoint) === hash(['docker-entrypoint.sh'])) &&
+      (worker ? old.image === inventory.previousBackend : reader?.image === old.image));
+    const mounts = row.Mounts.map(({ Type, Name, Source, Destination, RW, Mode, Propagation }) => {
+      assert.ok(['volume', 'bind'].includes(Type) && typeof Mode === 'string' &&
+        [Source, Destination].every(value => typeof value === 'string' && value !== '/' &&
+          path.posix.isAbsolute(value) && path.posix.resolve(value) === value) &&
+        !overlaps(Source, registryRoot) && !overlaps(Destination, registryTarget));
+      return Object.freeze({ Type, Name, Source, Destination, RW, Mode, Propagation });
+    });
+    assert.ok(new Set(mounts.map(m => m.Destination)).size === mounts.length &&
+      readerMountsSha256(mounts) === old.mountsSha256);
+    const prior = Object.freeze({ id: old.id, image: old.image, mounts: Object.freeze(mounts),
+      mountsSha256: old.mountsSha256, lifetimeSha256: old.lifetimeSha256,
+      restart: host.RestartPolicy.Name, activeClaimSha256: old.activeClaimSha256,
+      terminalClaimSha256: claims.get(old.service).terminal });
+    const staged = Object.freeze({ image: worker ? inventory.candidateBackend : reader.image,
+      restart: 'no', status: 'created', registry });
+    return Object.freeze({ service: old.service, name: row.Name, buildId: worker ? null : reader.buildId,
+      network: host.NetworkMode, cmd, entrypoint: config.Entrypoint === null ? null : Object.freeze(['docker-entrypoint.sh']),
+      prior, staged });
+  });
+  assert.ok(definitions.length === rows.size && definitions.some(item => item.staged.image === inventory.previousBackend) &&
+    inventory.readers.every(reader => definitions.some(item =>
+      reader.service === item.service && reader.image === item.staged.image)));
+  return Object.freeze(definitions);
 }
 
 function recordedReaderInventory(before, request, rollbackReleaseSetSha256) {
@@ -1210,7 +1263,7 @@ function verifyCreatedWorker(row, inventory, registry, base, registryTarget, ver
 
 // The installation owner keeps the reviewed Docker census and parsed registry
 // base inside its live gate. Never accept these from the CLI or carrier env.
-async function verifyStagedReaders(owner, request, predecessor, handoff, cut, guard) {
+async function verifyStagedReaders(owner, request, predecessor, handoff, cut, guard, plan) {
   const { inventory, closure } = predecessor;
   const { priorWorker, carriers, readers, candidateBackend, previousBackend } = inventory;
   const { BrowserRoutingStore } = await import('./browser-routing-store.mjs');
@@ -1225,6 +1278,13 @@ async function verifyStagedReaders(owner, request, predecessor, handoff, cut, gu
     await guard();
     const { stagedFleetSha256, expiresAt } = proof;
     const requestSha256 = hash(Object.keys(request).sort().map(key => [key, request[key]]));
+    assert.ok(plan.installationRequestSha256 === requestSha256 && plan.installation === cut.hash &&
+      plan.inventorySha256 === hash(inventory) && plan.rollbackReleaseSetSha256 === inventory.rollbackReleaseSetSha256 &&
+      plan.maintenanceSha256 === request.maintenanceSha256 && plan.recoveryHandoff === proof.recoveryHandoff &&
+      plan.legacyCheckpoint === proof.legacyCheckpoint && plan.independentReadback === proof.independentReadback &&
+      plan.rollbackInventory === proof.rollbackInventory &&
+      plan.closureSha256 === hash(closure) && plan.recoveryReadySha256 === handoff.recoveryReadySha256 &&
+      plan.readers.length === rows.length);
     assert.ok(proof.binding.installationRequestSha256 === requestSha256 &&
       proof.binding.installation === cut.hash && proof.binding.heartbeat === request.heartbeat &&
       proof.recoveryReadySha256 === handoff.recoveryReadySha256 &&
@@ -1255,6 +1315,17 @@ async function verifyStagedReaders(owner, request, predecessor, handoff, cut, gu
     const identities = rows.map(row => {
       const service = row.Config.Labels['com.docker.compose.service'];
       const binding = apis.get(service);
+      const definition = plan.readers.find(item => item.service === service);
+      const { prior, staged } = definition;
+      const preserved = row.Mounts.filter(m => m.Destination !== staged.registry.target);
+      const added = row.Mounts.filter(m => m.Destination === staged.registry.target);
+      assert.ok(definition.name === row.Name && definition.buildId === (binding?.buildId ?? null) &&
+        row.Id !== prior.id && row.Image === staged.image && row.State.Status === staged.status &&
+        row.HostConfig.NetworkMode === definition.network && row.HostConfig.RestartPolicy.Name === staged.restart &&
+        hash(row.Config.Cmd) === hash(definition.cmd) && hash(row.Config.Entrypoint) === hash(definition.entrypoint) &&
+        readerMountsSha256(preserved) === prior.mountsSha256 && readerMountsSha256(prior.mounts) === prior.mountsSha256 &&
+        added.length === 1 && added[0].Type === staged.registry.type && added[0].Source === staged.registry.source &&
+        added[0].RW === false && added[0].Propagation === staged.registry.bind.propagation);
       assert.ok(remaining.delete(service) && digest(row.Id) && !ids.has(row.Id) &&
         row.Image === (service === 'backend' ? candidateBackend : binding.image));
       ids.add(row.Id);
@@ -1266,6 +1337,7 @@ async function verifyStagedReaders(owner, request, predecessor, handoff, cut, gu
     verifyCreatedWorker(rows[workerIndex], inventory, registry, base, registryTarget, verifyBiometricFleet);
     const worker = readerClaim(null, priorWorker, true);
     assert.equal(worker.terminal, closure.terminalClaims[0]);
+    assert.equal(worker.terminal, plan.readers.find(item => item.service === 'backend').prior.terminalClaimSha256);
     assert.equal(closure.terminalClaims.length, apis.size + 1);
     let index = 1;
     for (const [service, binding] of apis) {
@@ -1274,6 +1346,7 @@ async function verifyStagedReaders(owner, request, predecessor, handoff, cut, gu
         edgeAddress = terminal.edgeAddress;
       });
       assert.equal(claim.terminal, closure.terminalClaims[index++]);
+      assert.equal(claim.terminal, plan.readers.find(item => item.service === service).prior.terminalClaimSha256);
       assert.equal(claim.active, carriers.find(item => item.service === service).activeClaimSha256);
       const position = identities.findIndex(item => item[1] === service);
       assert.deepEqual(verifyCreatedErpApiCarrier({ row: rows[position], binding, priorWorker, edgeAddress,
@@ -1344,12 +1417,21 @@ async function install() {
       assert.equal(handoff.closureSha256, hash(predecessor.closure));
       verifyDrainIntent(before, predecessor, handoff, request);
     }
+    let stagingPlan;
     if (preparing || staging) {
       // Rebind the current Docker census and the native files to the same
       // closure after checkpoint work and immediately before replacement.
       const { inventory, closure } = predecessor;
-      assert.deepEqual(await readerInventory(request, rollbackReleaseSetSha256, guard, inventory, true),
-        closure.terminalClaims);
+      const observed = await readerInventory(request, rollbackReleaseSetSha256, guard, inventory, true);
+      assert.deepEqual(staging ? observed.terminalClaims : observed, closure.terminalClaims);
+      if (staging) stagingPlan = Object.freeze({
+        installationRequestSha256: hash(Object.keys(request).sort().map(key => [key, request[key]])),
+        installation: cut.hash, inventorySha256: predecessor.inventorySha256, closureSha256: hash(closure),
+        maintenanceSha256: request.maintenanceSha256, rollbackReleaseSetSha256, recoveryHandoff: handoff.recoveryHandoff,
+        legacyCheckpoint: cut.details.legacyCheckpoint, rollbackInventory: predecessor.rollbackInventory,
+        independentReadback: cut.details.independentReadback, recoveryReadySha256: handoff.recoveryReadySha256,
+        readers: observed.definitions,
+      });
     }
     if (preflight) {
       assert.ok(!stat(sessionPath) && !stat(pointer) && !stat(registryRoot));
@@ -1422,8 +1504,10 @@ async function install() {
       // The authorized stager owns the entire fleet, including retained and
       // rollback readers. It must leave the registry and recovery roots empty.
       assert.equal(typeof owner.withVerifiedStagedFleet, 'function');
-      assert.equal(await owner.stageApprovedCarriers(), true);
-      await verifyStagedReaders(owner, request, predecessor, handoff, cut, guard);
+      await guard();
+      assert.equal(await owner.stageApprovedCarriers(stagingPlan), true);
+      await guard();
+      await verifyStagedReaders(owner, request, predecessor, handoff, cut, guard, stagingPlan);
       await guard();
       assert.ok(!stat(pointer) && stat(registryRoot)?.isDirectory() && !fs.readdirSync(registryRoot).length);
     } else {

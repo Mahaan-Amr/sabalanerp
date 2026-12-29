@@ -231,10 +231,51 @@ function checkSource(r, source) {
     same([...images].sort(), r.images));
 }
 
+function installationBoundary(r, rows, policy, source, restore) {
+  const first = rows[0], tail = rows.at(-1);
+  const phases = rows.filter(row => row.event === 'phase-transition');
+  const cuts = rows.filter(row => row.event === 'biometric-installation-prepared');
+  const cut = cuts[0], d = cut.details;
+  check(r.command === 'initialize' && r.action === 'initialize' && r.phase === 'MUTATION_STARTED' &&
+    r.generation === 0 && r.journalAnchor === null && r.recoveryReference === null &&
+    first.event === 'deployment-prepared' && !Object.hasOwn(first.details, 'protectedConfigurationRequired') &&
+    !Object.hasOwn(first.details, 'protectedConfiguration') && rows.every(row => row.deploymentId === r.deploymentId &&
+      !['ROLLBACK_STARTED','TRAFFIC_OPENED','RELEASE_STARTED'].includes(row.phase) &&
+      row.event !== 'protected-configuration-verified') &&
+    tail.event === 'lease-heartbeat' && tail.phase === r.phase && tail.hash === r.heartbeat &&
+    Date.parse(tail.details.leaseExpiresAt) === r.leaseExpiresAt &&
+    same(phases.slice(-5).map(row => row.phase), ['TRAFFIC_BLOCKED','SERVICES_DRAINED',
+      'LOCAL_CHECKPOINT_VERIFIED','REMOTE_CHECKPOINT_VERIFIED','MUTATION_STARTED']) &&
+    cuts.length === 1 && cut.hash === r.installation && cut.phase === 'REMOTE_CHECKPOINT_VERIFIED' &&
+    cut.sequence > phases.at(-2).sequence && cut.sequence < phases.at(-1).sequence &&
+    d.format === 'sabalan-biometric-installation/v1' && d.releaseId === r.releaseId && d.targetCommit === r.targetCommit &&
+    [d.legacyCheckpoint, d.rollbackInventory, d.independentReadback].every(digest));
+  const legacy = {legacyCheckpoint: d.legacyCheckpoint, rollbackInventory: d.rollbackInventory,
+    independentReadback: d.independentReadback};
+  check(same(policy.installation, {cut: cut.hash, ...legacy, heartbeat: tail.hash}) &&
+    same(source.installation, {cut: cut.hash, maintenance: 'closed', registry: 'empty',
+      priorEnrollment: 'absent', rollbackInventory: d.rollbackInventory}) &&
+    same(restore.legacy, legacy) && digest(restore.initialMemberSha256) &&
+    restore.initialMemberSha256 === source.initialMemberSha256);
+}
+
+function initialJournal(r, entries, restore) {
+  const p = r.preparation;
+  check(same(entries.map(row => row.event), ['started','stored','prepared']) &&
+    entries.every((row, i) => row.deploymentId === r.deploymentId && row.phase === 'BIOMETRIC_REGISTRY' &&
+      row.details.action === 'initialize' && row.details.previous === null && row.details.releaseId === r.releaseId &&
+      row.details.operationId === r.operationId && id(row.details.actor) && row.details.actor === entries[0].details.actor &&
+      (!i || row.details.reference === p.reference)) && entries[1].details.phase === 'initial' &&
+    digest(p.reference) && p.reference !== restore.legacy.legacyCheckpoint &&
+    same(p, {generation: 1, previous: null, operationId: r.operationId, reference: p.reference,
+      journalAnchor: entries[2].hash}) && restore.members[p.reference].registryMemberSha256 === restore.initialMemberSha256);
+}
+
 // No path, expected checksum, approval flag or decision object is accepted
 // from the caller. The two selectors locate a request and its separate custody.
 function inspect(operationId, kind) {
-  check(digest(operationId) && ['carrier','deployment','compose'].includes(kind));
+  const installing = kind === 'installation' || kind === 'initial';
+  check(digest(operationId) && (installing || ['carrier','deployment','compose'].includes(kind)));
   const held = storageLock();
   const uid = Number(execFileSync('/usr/bin/id', ['-u', 'sabalan-backup'], {
     env: {PATH: '/usr/bin:/bin', LC_ALL: 'C'}, timeout: 2000, stdio: ['ignore','pipe','ignore'],
@@ -251,10 +292,12 @@ function inspect(operationId, kind) {
     'databaseOid','systemIdentifier'];
   if (kind === 'deployment') fields.push('deployment');
   if (kind === 'compose') fields.push('composeAction','direction','checkpointReference','image');
+  if (installing) fields.push('installation');
+  if (kind === 'initial') fields.push('preparation');
   check(same(Object.keys(r).sort(), fields.sort()) && r.format === 'sabalan-biometric-review/v1' &&
     r.kind === kind && r.operationId === operationId && id(r.deploymentId) && id(r.releaseId) &&
     /^[a-f0-9]{40}$/.test(r.targetCommit) && Number.isSafeInteger(r.generation) &&
-    [r.heartbeat, r.journalAnchor, r.recoveryReference].every(digest) &&
+    digest(r.heartbeat) && (installing ? digest(r.installation) : [r.journalAnchor, r.recoveryReference].every(digest)) &&
     /^[1-9][0-9]{0,9}$/.test(r.databaseOid) && /^[1-9][0-9]{0,19}$/.test(r.systemIdentifier));
   const policyFile = root + '/' + kind + '.policy.json';
   const original = read(policyFile, 0, 0o400, 16384);
@@ -277,12 +320,29 @@ function inspect(operationId, kind) {
     check(digest(policy[key]) && sha(bytes) === policy[key]);
     return bytes;
   }
-  checkSource(r, json(pinned('sourceSha256', 'source.json', 65536)));
-  const initial = checkBoundary(r, journal(pinned('deploymentJournalSha256', 'deployment.jsonl', 16 * 1024 ** 2)));
-  const registry = journal(pinned('registryJournalSha256', 'registry.jsonl', 16 * 1024 ** 2));
-  checkRegistry(r, registry);
+  const source = json(pinned('sourceSha256', 'source.json', 65536));
+  checkSource(r, source);
+  const rows = journal(pinned('deploymentJournalSha256', 'deployment.jsonl', 16 * 1024 ** 2));
   const restore = json(pinned('restoreSha256', 'restore.json', 16384));
-  const refs = new Set([r.recoveryReference]);
+  const registry = kind === 'installation' ? [] : journal(pinned('registryJournalSha256', 'registry.jsonl', 16 * 1024 ** 2));
+  const refs = new Set();
+  let initial;
+  if (installing) {
+    installationBoundary(r, rows, policy, source, restore);
+    if (kind === 'installation') {
+      check(policy.registryJournalSha256 === null && !fs.lstatSync(root + '/installation.registry.jsonl', {throwIfNoEntry: false}));
+    } else {
+      const {preparation, ...common} = r;
+      const prior = read(incoming + '/' + operationId + '-installation.json', uid, 0o600, 65536);
+      check(same(json(prior), {...common, kind: 'installation'}) && sha(prior) === policy.installationRequestSha256);
+      initialJournal(r, registry, restore);
+      refs.add(preparation.reference);
+    }
+  } else {
+    initial = checkBoundary(r, rows);
+    checkRegistry(r, registry);
+    refs.add(r.recoveryReference);
+  }
   const checkpoint = kind === 'compose' ? r.checkpointReference : r.deployment?.checkpointReference;
   if (checkpoint) {
     refs.add(initial.recoveryReference);

@@ -62,12 +62,19 @@ function smsMaintenanceBlocker(repository, api, candidate) {
       ledger(checksums).sha256!==before.sha256 ||
       sqlSha256!=='67eb830d856e7bd55345c758eb631970d611086a93bbabe7d0663f47e5a49dfa' ||
       after.count!==559 || after.sha256!=='07f8c1c934499b78dd4b0bcd44ffe340af46ad9a158ddea52b87fe77a9cc2218') return;
+  // The Prisma tree identifies the transition, not the capabilities of the
+  // application CLI. Only the original Paper-only CLI warrants that diagnosis.
+  // No source comparison proves that the host can execute a migration.
+  const cli = 'backend/src/scripts/deployment-owned-migrations.ts';
+  const paperOnly = git('ls-tree',candidate,'--',cli).trim() ===
+    '100644 blob e250855ffe23c34bdd647f03a4da81430b57523a\t'+cli;
   return {
     reason:'sms-tracking-requires-protected-maintenance-dedicated-executor-and-worker-replacement',
     stopBeforeMutation:true, maintenanceReviewRequired:true, publicMigrationAuthorized:false,
     sourceTransition:{migration,sqlSha256,before,after},
-    blockers:['protected-plan-ends-at-paper-receipt','sms-tracking-executor-unavailable',
-      'native-refresh-requires-unchanged-worker-image','post-migration-catalog-verifier-required'],
+    blockers:[...(paperOnly ? ['protected-plan-ends-at-paper-receipt'] : []),
+      'sms-tracking-executor-unavailable','native-refresh-requires-unchanged-worker-image',
+      'independent-sms-installation-readback-required','post-migration-catalog-verification-required'],
     requiredEvidence:['verified-baseline-and-only-sms-pending','public-writes-blocked',
       'worker-drained-and-database-quiet','existing-sms-holds-preserved',
       'fresh-checkpoint-and-independent-readback','leased-bounded-ddl-and-atomic-ledger-receipt',

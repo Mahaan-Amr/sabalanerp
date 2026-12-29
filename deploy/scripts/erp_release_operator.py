@@ -284,6 +284,170 @@ def run(lock, *command, **kwargs):
     return result
 
 
+def checked_modules(host, operations, tree_sha256, *, readiness=False):
+    require(re.fullmatch('[a-f0-9]{40}', operations) and re.fullmatch(HASH, tree_sha256))
+    stage = BASE / operations / 'deploy/scripts'
+    require(host.private_observer_tree(BASE / operations) == tree_sha256)
+    if readiness:
+        require(host.file_digest(stage / 'erp-api-readiness.mjs') == host.file_digest(HERE / 'erp-api-readiness.mjs'))
+    for name in ('same-release-host.py', 'native_postgres.py', 'native_postgres_transport.py', 'erp_native_release.py',
+                 'erp-native-recovery.mjs', 'erp-blue-green-candidate.mjs', 'erp-blue-green-preview.mjs', 'erp-protected-routing-owner.mjs',
+                 'erp-fleet-review.mjs', 'erp-schema-compatibility.mjs', 'erp-data-qualification.mjs', 'prebuilt-release-plan.mjs',
+                 'browser-release-proxy.mjs', 'common-release-edge.mjs', 'socket-release-proxy.mjs',
+                 'erp-edge-retirement-channel.mjs', 'erp-edge-native-qualification.mjs',
+                 'erp-edge-refresh.mjs', 'erp-frontend-slots.mjs', 'erp_native_checkpoint.py',
+                 'erp_preview_capacity.py', 'erp-frontend-observation.cjs',
+                 'erp-api-carrier.mjs', 'erp-preview-carriers.mjs'):
+        require(host.file_digest(stage / name) == host.file_digest(HERE / name))
+    return stage
+
+
+def observe_api_storage(host, lock, request, report, digest, manifest):
+    """Consume only the live forecast stream inside this locked observation."""
+    commit = request['operations']
+    require(CHECKOUT == BASE / ('operator-' + commit))
+    host.trusted(CHECKOUT, True)
+    images = report['images']
+    selected = [images['api'], images['green']]
+    for role, image in zip(('backend', 'frontend'), selected):
+        graph = manifest['images'][role]['archiveGraph']
+        require(re.fullmatch('sha256:' + HASH, image) and image in (graph['config'], graph['index']))
+
+    def identity():
+        def git(*args):
+            return subprocess.check_output(['/usr/bin/git', '--no-optional-locks', '--no-replace-objects', *args],
+                                           cwd=CHECKOUT, env=dict(ENV, GIT_ALLOW_PROTOCOL='', GIT_NO_LAZY_FETCH='1'),
+                                           timeout=30).decode().strip()
+        require(git('rev-parse', 'HEAD') == commit and not git('status', '--porcelain', '--ignored'))
+        require(host.docker('image', 'inspect', '--format', '{{.Id}}', *selected).decode().splitlines() == selected)
+        env_pin = host.file_digest(ENV_FILE)
+        settings = ENV_FILE.read_text().splitlines()
+
+        def setting(key):
+            value, = [line.split('=', 1)[1] for line in settings if line.startswith(key + '=')]
+            require(value and value == value.strip())
+            return value
+        known = Path(setting('DEPLOYMENT_BACKUP_KNOWN_HOSTS_FILE'))
+        require(known.is_absolute())
+        # Host keys and the SSHFS target are checked by the forecast itself.
+        # Compare identity inputs on both sides without logging private settings.
+        return (host.file_digest(Path('/etc/machine-id')), env_pin, setting('DEPLOYMENT_BACKUP_HOST'),
+                setting('DEPLOYMENT_REMOTE_MOUNT_HOST'), host.file_digest(known))
+
+    before = identity()
+    started = time.time_ns()
+    # native-backup uses mode=plan, which appends a local audit record. Use
+    # the storage watcher's forecast path only, never --manage or --apply.
+    sample = run(lock, '/bin/sh', HERE / 'storage-preflight.sh', ENV_FILE, ROOT, CHECKOUT,
+                 '0', '0', 'docker-compose.prod.yml', images['api'], images['green'], '',
+                 env=dict(ENV, DEPLOYMENT_APPLICATION_TOPOLOGY='erp-only',
+                          DEPLOYMENT_STORAGE_STAGE='forecast', SABALAN_STORAGE_WATCH='1'),
+                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=180)
+    ended = time.time_ns()
+    require(ended >= started and identity() == before)
+    if sample.returncode != 0:
+        # Leave capacity unknown. Failed or partial output is never evidence.
+        return
+    checked = run(lock, '/usr/bin/node', HERE / 'storage-preflight.mjs', '--watch',
+                  input=sample.stdout, env=ENV, stdout=subprocess.PIPE, timeout=30)
+    if checked.returncode not in (0, 2):
+        return
+    budget = json.loads(checked.stdout)
+    event = budget['event']
+    require(event in ('STORAGE_FORECAST_OK', 'STORAGE_NEXT_RELEASE_CAPACITY', 'STORAGE_BELOW_FREE_SPACE_FLOOR')
+            and (checked.returncode == 0) == (event == 'STORAGE_FORECAST_OK'))
+    # The forecast sizes transfers from the serving images. Candidate image
+    # IDs protect the observed inventory but do not change that calculation.
+    report['storageObservation'] = dict(
+        scope='serving-checkpoint-and-serving-image-forecast', requestSha256=digest, arm=request['arm'],
+        startedAtMs=started // 1000000, endedAtMs=ended // 1000000,
+        candidate=request['candidate'], manifest=request['manifest'], publicationSha256=report['publicationSha256'],
+        workerSha256=report['workerSha256'], apiImage=images['api'], frontendImage=images['green'],
+        event=event, production=budget['production'], backup=budget['backup'], headroom=budget['headroom'])
+    for key in ('unknown', 'blockers'):
+        report[key].remove('backup-host-capacity-unobserved')
+    report['observations'].append('two-host-serving-storage-forecast')
+    failed = []
+    if budget['backup']['shortfallBytes']:
+        failed.append('backup-checkpoint-forecast-shortfall')
+    if any(row['shortfallBytes'] for row in budget['production']):
+        failed.append('production-serving-forecast-shortfall')
+    if budget['headroom']['toFloorBytes']:
+        failed.append('production-root-below-storage-floor')
+    report['rejected'].extend(failed)
+    report['blockers'].extend(failed)
+
+
+def private_api_review(host, lock, digest, *, readiness=False):
+    """Compare the installed artifact and armed fleet without staging or routing."""
+    prefix = 'api-readiness-' if readiness else 'api-review-'
+    request_file = BASE / (prefix + digest + '.json')
+    request = reviewed(host, request_file, digest)
+    fields = {'format', 'operations', 'treeSha256', 'candidate', 'manifest', 'arm'}
+    if readiness:
+        require(set(request) == fields and request['format'] == 'sabalan-api-readiness-request/v1')
+    else:
+        require(set(request) == fields | {'approvalSha256'} and re.fullmatch(HASH, request['approvalSha256'])
+                and request['format'] == 'sabalan-private-api-review-request/v1')
+    candidate = request['candidate']
+    require(re.fullmatch('[a-f0-9]{40}', candidate)
+            and all(re.fullmatch(HASH, request[k]) for k in ('manifest', 'arm')))
+    stage = checked_modules(host, request['operations'], request['treeSha256'], readiness=readiness)
+    artifact = BASE / ('api-artifact-' + request['manifest'] + '.json')
+    manifest = reviewed(host, artifact, request['manifest'])
+    require(manifest['format'] == 'sabalan-qualified-erp-artifacts/v1' and manifest['commit'] == candidate)
+    if readiness:
+        prior = observe(host, lock)
+        pin, _, _, status = prior
+        require(status == 'ARMED' and host.pin_digest(pin) == request['arm'])
+        result = run(lock, '/usr/bin/node', stage / 'erp-blue-green-preview.mjs', 'api-readiness',
+                     ROOT, ENV_FILE, artifact, request['manifest'], env=ENV, check=True,
+                     stdout=subprocess.PIPE, timeout=180)
+        report = json.loads(result.stdout)
+        require(report['format'] == 'sabalan-api-readiness/v1' and report['candidate'] == candidate
+                and report['artifactManifestSha256'] == request['manifest']
+                and report['publicationSha256'] == pin['release']['erpEdge']['head']
+                and report['workerSha256'] == pin['activeSha256']
+                and report['route'] in ('blocked', 'protected-maintenance')
+                and report['blockers'] and all(report[key] is False for key in
+                    ('releaseAdmission', 'productionAdmission', 'onlineMutation')))
+        if report['route'] == 'blocked':
+            require(observe(host, lock) == prior)
+            observe_api_storage(host, lock, request, report, digest, manifest)
+        require(reviewed(host, request_file, digest) == request and reviewed(host, artifact, request['manifest']) == manifest
+                and checked_modules(host, request['operations'], request['treeSha256'], readiness=True) == stage
+                and observe(host, lock) == prior)
+        lock.check()
+        print('PUBLIC_API_BLOCKED', json.dumps(report, sort_keys=True), flush=True)
+        return
+    directory = RUNTIME / 'erp-api-reviews'
+    host.trusted(directory, True)
+    approval_file = directory / (candidate + '.json')
+    approval = reviewed(host, approval_file, request['approvalSha256'], maximum=4096)
+    require(re.fullmatch(HASH, approval['reviewSha256']) and approval == dict(
+        format='sabalan-independent-api-approval/v1', candidate=candidate, qaPlanSha256=None,
+        artifactManifestSha256=request['manifest'], reviewSha256=approval['reviewSha256'],
+        decision='approve-private-qualification'))
+    prior = observe(host, lock)
+    pin, _, _, status = prior
+    require(status == 'ARMED' and host.pin_digest(pin) == request['arm'])
+    result = run(lock, '/usr/bin/node', stage / 'erp-blue-green-preview.mjs', 'review-api',
+                 ROOT, ENV_FILE, artifact, request['manifest'], env=ENV, check=True,
+                 stdout=subprocess.PIPE, timeout=180)
+    report = json.loads(result.stdout)
+    require(report == dict(format='sabalan-private-api-source-review/v1', candidate=candidate,
+                           releaseAdmission=False, productionAdmission=False, onlineMutation=False,
+                           publicationSha256=pin['release']['erpEdge']['head'], workerSha256=pin['activeSha256'],
+                           approvalSha256=request['approvalSha256'], reviewSha256=approval['reviewSha256']))
+    require(reviewed(host, request_file, digest) == request
+            and reviewed(host, approval_file, request['approvalSha256'], maximum=4096) == approval
+            and reviewed(host, artifact, request['manifest']) == manifest
+            and checked_modules(host, request['operations'], request['treeSha256']) == stage
+            and observe(host, lock) == prior)
+    lock.check()
+    print('PRIVATE_API_REVIEW_ONLY', json.dumps(report, sort_keys=True), flush=True)
+
+
 def publish(lock, operation, qualification, plan, expected):
     request = dict(operation=operation, repository=str(ROOT), envFile=str(ENV_FILE),
                    expectedPublicationSha256=expected, qualificationFile=str(qualification),
@@ -723,6 +887,8 @@ def supervise(action, digest, expected):
         os.dup2(fd, 9)
         os.close(fd)
     lock = InheritedHost()
+    if action in ('review-api', 'api-readiness'):
+        return private_api_review(host, lock, digest, readiness=action == 'api-readiness')
     if action in ('private-pair', 'private-close'):
         return first_private(host, lock, action, digest)
     if action == 'adopt':
@@ -738,17 +904,7 @@ def supervise(action, digest, expected):
     review = request['refresh']
     plan = reviewed(host, BASE / ('refresh-' + review + '.json'), review)
     commit = plan['operations']
-    require(re.fullmatch('[a-f0-9]{40}', commit))
-    stage = BASE / commit / 'deploy/scripts'
-    require(host.private_observer_tree(BASE / commit) == plan['treeSha256'])
-    for name in ('same-release-host.py', 'native_postgres.py', 'native_postgres_transport.py', 'erp_native_release.py',
-                 'erp-native-recovery.mjs', 'erp-blue-green-candidate.mjs', 'erp-blue-green-preview.mjs', 'erp-protected-routing-owner.mjs',
-                 'browser-release-proxy.mjs', 'common-release-edge.mjs', 'socket-release-proxy.mjs',
-                 'erp-edge-retirement-channel.mjs', 'erp-edge-native-qualification.mjs',
-                 'erp-edge-refresh.mjs', 'erp-frontend-slots.mjs', 'erp_native_checkpoint.py',
-                 'erp_preview_capacity.py', 'erp-frontend-observation.cjs',
-                 'erp-api-carrier.mjs', 'erp-preview-carriers.mjs'):
-        require(host.file_digest(stage / name) == host.file_digest(HERE / name))
+    stage = checked_modules(host, commit, plan['treeSha256'])
     candidate = plan.get('candidate', commit)
     require(re.fullmatch('[a-f0-9]{40}',candidate))
     require(('candidate' in plan)==(plan['format']=='sabalan-erp-edge-refresh-review/v2'))
@@ -852,7 +1008,7 @@ def main():
     os.umask(0o077)
     worker = sys.argv[1:2] == ['check']
     action, digest, *args = sys.argv[2 if worker else 1:]
-    require(re.fullmatch(HASH, digest) and action in ('private-pair', 'private-close', 'adopt', 'release', 'observe', 'return', 'rearm', 'retire'))
+    require(re.fullmatch(HASH, digest) and action in ('api-readiness', 'review-api', 'private-pair', 'private-close', 'adopt', 'release', 'observe', 'return', 'rearm', 'retire'))
     require(len(args) == (1 if action in ('return', 'observe', 'retire') else 0))
     expected = args[0] if args else None
     require(not args or re.fullmatch(HASH, expected))

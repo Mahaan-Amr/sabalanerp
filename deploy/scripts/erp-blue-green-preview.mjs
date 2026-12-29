@@ -13,7 +13,7 @@ import {inspectBlueGreenCandidate,inspectVersionedCandidate,inspectPairedUiCandi
 import {readPinnedContent, validateInstalledApplicationGraph} from './prebuilt-release-plan.mjs';
 import {verifyProtectedErpTarget} from './protected-erp-target.mjs';
 import {productionImageStore} from './production-image-execution-binding.mjs';
-import {assertErpEdgeRecoveryHandoff,assertProtectedLock} from './erp-protected-routing-owner.mjs';
+import {assertErpEdgeRecoveryHandoff,assertProtectedLock,reviewedApiSource} from './erp-protected-routing-owner.mjs';
 import {BrowserRoutingStore} from './browser-routing-store.mjs';
 import {archiveDetachedErpEpoch} from './erp-edge-epochs.mjs';
 import {erpFrontendRotationPlan,erpFrontendService,erpFrontendServices,erpFrontendSlotId} from './erp-frontend-slots.mjs';
@@ -385,7 +385,9 @@ async function preview(mode, repository, envFile, manifestFile, pin, selectedSer
   return withHostReleaseLock(repository, async assertLock => {
     const preflight = mode === 'native-preflight';
     const prepareApi = mode==='prepare-api';
-    if (prepareApi) assertProtectedLock(repository);
+    const readiness = mode==='api-readiness';
+    const reviewOnly = readiness || mode==='review-api';
+    if (prepareApi || reviewOnly) assertProtectedLock(repository);
     const first = mode==='private-first'
       ? firstOwner('open',repository,envFile,manifestFile,pin,firstDigest) : null;
     if (first) {
@@ -481,13 +483,96 @@ async function preview(mode, repository, envFile, manifestFile, pin, selectedSer
     const route = inspectBlueGreenCandidate(repository, servingCommit, manifest.commit);
     const previousApi = publication?.registry.apiBindings.find(row=>row.buildId===serving?.id);
     const followup = previousApi && previousApi.slotId!=='backend_single';
-    const versioned = followup ? inspectPairedUiCandidate(repository,servingCommit,manifest.commit)
+    const inventory = rows => {
+      const carriers = new Map(), services = [];
+      for (const binding of publication?.registry.apiBindings ?? []) {
+        assert.ok(!carriers.has(binding.buildId));
+        const owner=publication.registry.builds.find(build=>build.id===binding.buildId);
+        const frontend=rows[erpFrontendService(owner.slotId,owner.id)];
+        assert.equal(frontend.Image,owner.image);
+        assert.equal(frontend.Config.Labels['io.sabalan.browser.build-id'],owner.id);
+        if (binding.slotId==='backend_single') {
+          assert.equal(binding.image,rows.backend.Image,'ERP_PREVIEW_BACKEND_CHANGED');
+          assert.equal(binding.manifestSha256,createHash('sha256').update(binding.image+':'+baselineCommit).digest('hex'));
+          carriers.set(binding.buildId,{commit:baselineCommit,paired:false});
+          continue;
+        }
+        const service=routing.erpApiService(binding);
+        const api=verifyErpApiCarrier({row:rows[service],binding,workerSha256:erpWorkerSha256(rows.backend),
+          edgeAddress:rows['erp-release-edge'].NetworkSettings.Networks[projectNetwork].IPAddress,
+          qaPlanSha256:target.qaPlanSha256 ?? undefined});
+        assert.equal(api.commit,frontend.Config.Labels['io.sabalan.performance.source-commit']);
+        carriers.set(binding.buildId,{commit:api.commit,paired:true});
+        services.push(service);
+      }
+      return {carriers,services};
+    };
+    const {carriers,services:retainedApis}=inventory(current);
+    let versioned = followup ? inspectPairedUiCandidate(repository,servingCommit,manifest.commit)
       : prepareApi || (mode==='observe' && current[candidateApi]) || route.route!=='blue-green-qualification'
         ? inspectVersionedCandidate(repository,servingCommit,manifest.commit,baselineCommit) : null;
-    if (versioned) {
-      assert.ok(publication && candidateApi && versioned.route===(followup?'paired-ui-qualification':'versioned-api-qualification'),
+    let reviewed, reviewedWorker;
+    if (readiness) {
+      assert.ok(native && candidateApi && followup,'ERP_PREVIEW_PAIRED_BASELINE_REQUIRED');
+      reviewedWorker=erpWorkerSha256(current.backend);
+    } else if (followup && versioned.reason==='runtime-or-shared-input-changed') {
+      assert.ok(candidateApi && (reviewOnly || prepareApi || mode==='observe'));
+      assert.ok(reviewOnly || target.qaPlanSha256,'ERP_PREVIEW_PRIVATE_API_REHEARSAL_ONLY');
+      reviewedWorker=erpWorkerSha256(current.backend);
+      reviewed=await reviewedApiSource({repository,publicationSha256:publication.publicationSha256,
+        workerSha256:reviewedWorker,candidate:manifest.commit,worker:baselineCommit,
+        browser:servingCommit,blueId:serving.id,carriers,artifactManifestSha256:pin,qaPlanSha256:target.qaPlanSha256});
+      versioned=reviewed.source;
+    }
+    if (versioned && !readiness) {
+      const expectedRoute=reviewed?'paired-api-qualification':followup?'paired-ui-qualification':'versioned-api-qualification';
+      assert.ok(publication && candidateApi && versioned.route===expectedRoute,
         'ERP_PREVIEW_PROTECTED_MAINTENANCE:' + versioned.reason);
     } else assert.ok(!current[candidateApi],'ERP_PREVIEW_API_UNEXPECTED');
+    assert.equal(git('rev-parse', 'HEAD'), baselineCommit, 'ERP_PREVIEW_SERVING_CHECKOUT_CHANGED');
+    assert.equal(git('status','--porcelain','--untracked-files=normal'), '', 'ERP_PREVIEW_SERVING_CHECKOUT_DIRTY');
+    assert.equal(git('rev-parse', manifest.commit + '^{tree}'), manifest.tree, 'ERP_PREVIEW_CANDIDATE_TREE_CHANGED');
+    if (!publication) assert.equal(baselineCommit, servingCommit);
+    const recheckReview = async rows => {
+      if (!reviewed && !readiness) return;
+      reviewed?.recheck();
+      assert.equal(erpWorkerSha256(rows.backend),reviewedWorker);
+      assert.deepEqual(inventory(rows).carriers,carriers);
+      assert.equal((await new BrowserRoutingStore({directory:publications}).readPublication()).publicationSha256,
+        publication.publicationSha256,'ERP_PREVIEW_PUBLICATION_CHANGED');
+    };
+    assert.ok([...apiServices].every(role=>!current[role] || role===candidateApi || retainedApis.includes(role)),
+      'ERP_PREVIEW_API_CENSUS_CHANGED');
+    if (reviewOnly) {
+      // This action can compare an installed artifact with the running fleet.
+      // It cannot stage either carrier, enroll a qualification or publish.
+      assert.ok(native && (readiness || reviewed) && !current[candidateApi] && !current[slotService]);
+      assert.ok(!publication.registry.builds.some(build=>build.id===manifest.browserId));
+      const backend=manifest.images.backend;
+      const apiImage=backend.archiveGraph[store==='containerd'?'index':'config'];
+      const [apiInspection]=parse(['image','inspect',apiImage]);
+      validateInstalledApplicationGraph({...backend,image:apiImage},apiInspection,store);
+      assert.equal(apiInspection.Config.Labels['io.sabalan.performance.source-commit'],manifest.commit);
+      assert.equal(apiInspection.Config.Labels['io.sabalan.performance.source-hash'],manifest.sourceHash);
+      let report;
+      if (readiness) {
+        const {assessApiReadiness}=await import('./erp-api-readiness.mjs');
+        report=assessApiReadiness({repository,publication,carriers,workerSha256:reviewedWorker,
+          candidate:manifest.commit,worker:baselineCommit,browser:servingCommit,artifactManifestSha256:pin,
+          images:{api:apiImage,worker:current.backend.Image,blue:running.Image,green:image,edge:current['erp-release-edge'].Image},
+          measureCapacity:()=>nativeCapacity(info.DockerRootDir,false)});
+      }
+      const fresh=inspectProject().active;
+      assert.ok(!fresh[candidateApi] && !fresh[slotService]);
+      for (const role of Object.keys(current)) assert.deepEqual(inspectIncarnation(fresh[role]),inspectIncarnation(current[role]));
+      await recheckReview(fresh);
+      assertLock();
+      if (readiness) return report;
+      return {format:'sabalan-private-api-source-review/v1',releaseAdmission:false,
+        productionAdmission:false,onlineMutation:false,candidate:manifest.commit,
+        publicationSha256:publication.publicationSha256,workerSha256:reviewedWorker,
+        approvalSha256:reviewed.approvalSha256,reviewSha256:versioned.reviewSha256};
+    }
     if (prepareApi || versioned) {
       assert.ok(versioned && (prepareApi || mode==='observe'),'ERP_PREVIEW_PAIRED_COMMAND_REQUIRED');
       if (native) {
@@ -505,27 +590,6 @@ async function preview(mode, repository, envFile, manifestFile, pin, selectedSer
           && proof.slotService===slotService,'ERP_PREVIEW_API_QUALIFICATION_REQUIRED');
       }
     }
-    assert.equal(git('rev-parse', 'HEAD'), baselineCommit, 'ERP_PREVIEW_SERVING_CHECKOUT_CHANGED');
-    assert.equal(git('status','--porcelain','--untracked-files=normal'), '', 'ERP_PREVIEW_SERVING_CHECKOUT_DIRTY');
-    assert.equal(git('rev-parse', manifest.commit + '^{tree}'), manifest.tree, 'ERP_PREVIEW_CANDIDATE_TREE_CHANGED');
-    const retainedApis=[];
-    if (publication) {
-      for (const binding of publication.registry.apiBindings) {
-        if (binding.slotId==='backend_single') {
-          assert.equal(binding.image,current.backend.Image,'ERP_PREVIEW_BACKEND_CHANGED');
-          continue;
-        }
-        const service=routing.erpApiService(binding);
-        const api=verifyErpApiCarrier({row:current[service],binding,workerSha256:erpWorkerSha256(current.backend),
-          edgeAddress:current['erp-release-edge'].NetworkSettings.Networks[projectNetwork].IPAddress,
-          qaPlanSha256:target.qaPlanSha256 ?? undefined});
-        const owner=publication.registry.builds.find(build=>build.id===binding.buildId);
-        assert.equal(api.commit,current[erpFrontendService(owner.slotId,owner.id)].Config.Labels['io.sabalan.performance.source-commit']);
-        retainedApis.push(service);
-      }
-    } else assert.equal(baselineCommit, servingCommit);
-    assert.ok([...apiServices].every(role=>!current[role] || role===candidateApi || retainedApis.includes(role)),
-      'ERP_PREVIEW_API_CENSUS_CHANGED');
     if (!native) assert.equal(current.postgres.Image, manifest.recoveryPostgres);
     const database = native ? nativeCapacity(info.DockerRootDir,Boolean(current[slotService])).identity : null;
     const measure = withCandidate => {
@@ -580,6 +644,7 @@ async function preview(mode, repository, envFile, manifestFile, pin, selectedSer
       const artifact = readPinnedContent(manifestFile,pin,{privatePlan:true,maximum:64*1024});
       const desired = previewCarrierSpec(manifest,pin,image,slotService,network.Id,publication?.publicationSha256 ?? null);
       const assertIdle = () => {
+        reviewed?.recheck();
         first?.check();
         assertLock();
         ensureNoRecovery(repository,envFile);
@@ -589,6 +654,7 @@ async function preview(mode, repository, envFile, manifestFile, pin, selectedSer
         assert.equal(image,manifest.images.frontend.archiveGraph.index);
         await assertPrivateReturnable({repository,envFile,sessionFile,docker,assertIdle},desired);
       }
+      if (reviewed) await recheckReview(inspectProject().active);
       await reconcilePreviewCarrier({repository,envFile,sessionFile,docker,assertIdle},slotService,{
         desired,artifact,create:nonce => {
           before = measure(false);
@@ -645,6 +711,7 @@ async function preview(mode, repository, envFile, manifestFile, pin, selectedSer
         ensureNoRecovery(repository,envFile);
         assertPrivatePreviewIngress(docker,current.nginx.Id,'edge');
         const fresh=inspectProject().active;
+        await recheckReview(fresh);
         assert.deepEqual(inspectIncarnation(fresh[slotService]),incarnation);
         for (const role of preserved) assert.deepEqual(inspectIncarnation(fresh[role]),preservedIdentities[role]);
         assert.deepEqual(inspectIncarnation(fresh['erp-release-edge']),inspectIncarnation(edge));
@@ -660,6 +727,7 @@ async function preview(mode, repository, envFile, manifestFile, pin, selectedSer
     const after = measure(true);
     const observedFinal = inspectProject();
     const final = observedFinal.active;
+    await recheckReview(final);
     assert.equal(observedFinal.network.Id, network.Id, 'ERP_PREVIEW_PROJECT_NETWORK_CHANGED');
     assert.deepEqual(observedFinal.retained, retained, 'ERP_PREVIEW_COMPOSE_GRAPH_CHANGED');
     for (const role of preserved) assert.deepEqual(inspectIncarnation(final[role]), preservedIdentities[role], 'ERP_PREVIEW_EXISTING_INCARNATION_CHANGED:' + role);
@@ -679,6 +747,7 @@ async function preview(mode, repository, envFile, manifestFile, pin, selectedSer
       verifyErpApiCarrier({row,binding:{...binding,buildId:observed.id},workerSha256:erpWorkerSha256(final.backend),
         edgeAddress:final['erp-release-edge'].NetworkSettings.Networks[projectNetwork].IPAddress,
         qaPlanSha256:target.qaPlanSha256});
+      reviewed?.recheck();
     }
     return {...(api ? {api} : {}),...(recovery ? {recovery} : {}),format:native ? 'sabalan-erp-native-private-preview/v1' : 'sabalan-erp-private-preview-observation/v1', servingCommit, candidateCommit:manifest.commit,
       manifestSha256:pin, backendCommit:baselineCommit,edgeImage:current['erp-release-edge']?.Image ?? running.Image,
@@ -707,8 +776,8 @@ if (path.resolve(process.argv[1] ?? '') === fileURLToPath(import.meta.url)) {
       console.log(JSON.stringify({format,capacity,releaseAdmission}));
       return;
     }
-    assert.ok(['native-preflight','prepare','prepare-api','observe'].includes(mode) && [4,5].includes(args.length),
-      'Usage: erp-blue-green-preview.mjs native-capacity | native-preflight|prepare|prepare-api|observe <repository> <absolute-env> <absolute-artifact-manifest> <sha256>');
+    assert.ok(['native-preflight','prepare','prepare-api','review-api','api-readiness','observe'].includes(mode) && [4,5].includes(args.length),
+      'Usage: erp-blue-green-preview.mjs native-capacity | native-preflight|prepare|prepare-api|review-api|api-readiness|observe <repository> <absolute-env> <absolute-artifact-manifest> <sha256>');
     const result = await preview(mode, ...args);
     console.log(JSON.stringify(result));
   }).catch(error => {

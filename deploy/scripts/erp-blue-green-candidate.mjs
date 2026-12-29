@@ -51,15 +51,20 @@ export function inspectBlueGreenCandidate(repository, servingCommit, candidateCo
     servingCommit, candidateCommit, '--').split('\0');
   if (entries.pop() !== '' || entries.length % 2 !== 0) throw new Error('ERP_RELEASE_DIFF_INVALID');
   if (!entries.length) return maintenance('same-tree');
+  const reason = browserBlocker(git, servingCommit, candidateCommit, entries);
+  return reason ? maintenance(reason) : result('blue-green-qualification', 'frontend-only-source-change');
+}
+
+function browserBlocker(git, servingCommit, candidateCommit, entries) {
   let sourceChanged = false;
   for (let i = 0; i < entries.length; i += 2) {
     const header = /^:(000000|100644) (000000|100644) [0-9a-f]+ [0-9a-f]+ [AMD]$/.exec(entries[i]);
     const file = entries[i+1];
-    if (!header || !/^frontend\/(src\/|public\/)/.test(file)) return maintenance('runtime-or-shared-input-changed');
+    if (!header || !/^frontend\/(src\/|public\/)/.test(file)) return 'runtime-or-shared-input-changed';
     const metadata = file.startsWith('frontend/src/app/')
       && /\/(?:sitemap|robots|manifest|(?:icon|apple-icon|opengraph-image|twitter-image)\d*)\.[cm]?[jt]sx?$/.test(file);
     if (metadata || /^frontend\/src\/(?:app\/api\/|pages\/api(?:\/|\.)|instrumentation\.)|\/(?:route|middleware|proxy)\.[cm]?[jt]sx?$/.test(file)) {
-      return maintenance('server-handler-changed');
+      return 'server-handler-changed';
     }
     if (file.startsWith('frontend/src/') && /\.[cm]?[jt]sx?$/.test(file)) sourceChanged = true;
   }
@@ -69,12 +74,40 @@ export function inspectBlueGreenCandidate(repository, servingCommit, candidateCo
     try {
       git('grep', '-q', '-F', '-e', '"use server"', '-e', "'use server'",
         servingCommit, candidateCommit, '--', ':(literal)frontend/src');
-      return maintenance('server-handler-changed');
+      return 'server-handler-changed';
     } catch (error) {
       if (error.status !== 1) throw error;
     }
   }
-  return result('blue-green-qualification', 'frontend-only-source-change');
+  return null;
+}
+
+// Produce review material only. A route or service can write, start jobs or
+// change permissions. Its location never establishes read compatibility.
+export function apiReviewDiff(git, from, to) {
+  const entries = git('diff','--raw','--no-abbrev','-z','--no-renames','--no-ext-diff',
+    '--ignore-submodules=none',from,to,'--').split('\0');
+  if (entries.pop() !== '' || entries.length % 2) throw Error('ERP_RELEASE_DIFF_INVALID');
+  const ui = [], changes = [];
+  for (let i=0; i<entries.length; i+=2) {
+    const file = entries[i+1];
+    if (file.startsWith('frontend/')) {
+      ui.push(entries[i], file);
+      continue;
+    }
+    const match = /^:(000000|100644) 100644 ([a-f0-9]{40}) ([a-f0-9]{40}) [AM]$/.exec(entries[i]);
+    if (!match || !/^backend\/src\/(routes|services)\/(?:[\w-]+\/)*[\w-]+\.ts$/.test(file)) {
+      return {blocker:'unsupported-api-source-change'};
+    }
+    // Keep ownership, admission and background execution outside this lane
+    // even if a reviewer mistakenly pins a change to one of these modules.
+    if (/\/(?:runtime|privateRuntime|onlineRuntime|recovery|systemRecovery|deployment|erpApiAdmission|httpRequestLifecycle|realtimeDeliveryLifecycle|backgroundJobLifecycle|__tests__|[\w-]*(?:Worker|Sms|Outbox))/i.test(file)) {
+      return {blocker:'protected-runtime-change'};
+    }
+    changes.push({file, before:match[2], after:match[3]});
+  }
+  const blocker = browserBlocker(git, from, to, ui);
+  return blocker ? {blocker} : {from, changes};
 }
 
 // Only for an already qualified, physically observed versioned predecessor.

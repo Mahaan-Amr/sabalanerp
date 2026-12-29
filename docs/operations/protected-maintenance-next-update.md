@@ -110,6 +110,17 @@ catalog under the same lease. Preserve the installation record independently
 before advancing. An ambiguous child exit requires inspection under the
 existing incident hold. Never re-run DDL on an absent receipt.
 
-The private boundary has no command-line entry point. Production execution
-still requires the dedicated supervisor, independent admission and custody,
-verified recovery and the protected Worker handoff.
+The private entry point is `_supervised_sms_boundary` in
+`erp_sms_supervisor.py`. It binds a single named container and persists
+`sms-attempt-<deploymentId>.json` before launch. Preserve even a partial
+attempt file for recovery. After proving the client exited and the Engine
+no longer lists either the container ID or name, compare the original
+transaction result with the catalog and installation bytes again.
+
+Before first installation, the independent backup owner checks the empty
+root-only custody directory under its existing storage locks with
+`check_initial_sms_custody()`. An empty directory proves neither admission
+nor receipt retention. Never use the archive upload account to issue
+receipts. Production still requires the dedicated Maintenance owner,
+independent admission and authenticated retention, verified recovery
+and the protected Worker handoff. The supervisor has no CLI.

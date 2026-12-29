@@ -9,6 +9,7 @@ import subprocess
 import threading
 import time
 
+from erp_sms_postcommit import _verify_sms_postcommit
 from erp_sms_attempt import _record_sms_attempt
 from erp_sms_boundary import _transaction_boundary
 from native_host_packages import _lock
@@ -124,8 +125,10 @@ def _supervised_sms_boundary(*, lock, session, identity, pin, advisory_pid, dead
             def launch(argv, env, consume):
                 return supervise(argv, env, consume, pins)
 
-            result = execute(grant_digest=grant_digest, drain_digest=drain_digest,
-                             hold_digest=hold_digest, supervise=launch)
+            result, reference = execute(**pins, supervise=launch)
+            remaining()
+            _verify_sms_postcommit(lock=lock, session=session, identity=identity, advisory_pid=advisory_pid,
+                                   deadline=deadline, installation_bytes=result, reference=reference, **pins)
             remaining()
             return result
         except Exception:

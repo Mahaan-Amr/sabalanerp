@@ -131,7 +131,7 @@ def _sms_transaction_reader(*, lock, session, identity, advisory_pid, deadline):
             _check(observed == reference and binding() == pinned)
             installation = sms_installation_bytes(database, observed)
             _check(binding() == pinned)
-            return installation
+            return installation, reference
         except Exception:
             raise ValueError('ERP_SMS_TRANSACTION_UNPROVEN') from None
 

@@ -140,11 +140,11 @@ def _transaction_boundary(*, lock, session, identity, pin, advisory_pid, deadlin
             used = True
             # The reader waits for successful exit before opening its own
             # read-only catalog connection. No SQL guard before that point.
-            installation = receipt(child)
+            installation, reference = receipt(child)
             current()
             require(_stopped(expected['worker'], expected['previous'], started_ns) == stopped
                     and time.monotonic() < deadline)
-            return installation
+            return installation, reference
 
         quiet()
         attempted = False
@@ -179,7 +179,8 @@ def _transaction_boundary(*, lock, session, identity, pin, advisory_pid, deadlin
                 try:
                     quiet()
                     require(supervise(tuple(argv), env, consume) is None)
-                    require(used and type(result) is bytes and 0 < len(result) <= 65536)
+                    require(used and type(result[0]) is bytes and 0 < len(result[0]) <= 16384
+                            and type(result[1]) is dict)
                 finally:
                     env.clear()
                 current()

@@ -190,7 +190,9 @@ async function assertJournalsIdle(root) {
   for (const kind of ['ui', 'api', 'socket']) {
     const journal = new BrowserOperationJournal({ directory: path.join(root, 'journals', kind), instanceId: '0'.repeat(64) });
     await journal.initialize();
-    assert.equal((await journal.pending()).length, 0, 'ERP_EDGE_EPOCH_PENDING_BROWSER_OPERATIONS');
+    if (kind === 'socket') await journal.bindRetainedSockets(path.join(root, 'publications'));
+    const entries = kind === 'socket' ? await journal.socketAdmissionHolds() : await journal.pending();
+    assert.equal(entries.length, 0, 'ERP_EDGE_EPOCH_PENDING_BROWSER_OPERATIONS');
   }
   assertTerminalAcksIdle(path.join(root, 'journals'));
 }
@@ -278,6 +280,8 @@ export async function archiveDetachedErpEpoch(repository, sessionFile, {
   assert.equal(assertIdle(), nginxId, 'ERP_EDGE_EPOCH_DIRECT_INGRESS_CHANGED');
   assert.ok(services.every(service => !inspectCarrier(service, runDocker)), 'ERP_EDGE_EPOCH_CARRIER_STILL_PRESENT');
   assert.equal((await readDetachedEpoch(root, [report])).journalSha256, epoch.journalSha256);
+  assert.equal(assertIdle(), nginxId, 'ERP_EDGE_EPOCH_DIRECT_INGRESS_CHANGED');
+  await assertJournalsIdle(root);
   assert.equal(assertIdle(), nginxId, 'ERP_EDGE_EPOCH_DIRECT_INGRESS_CHANGED');
   assertTerminalAcksIdle(path.join(root, 'journals'));
   fs.renameSync(root, archived);

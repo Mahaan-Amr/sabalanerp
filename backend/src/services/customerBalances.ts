@@ -20,7 +20,7 @@ export function customerBalanceCutoff(value:unknown) {
   throw new AccountingCustomerTreasuryError('INVALID_DATE','زمان گزارش معتبر نیست.',400);
 }
 
-type Query = {customerId?:string;actorId:string;asOf:Date;page?:number;pageSize?:number;search?:string};
+type Query = {all?:boolean;selectedIds?:Set<string>;customerId?:string;actorId:string;asOf:Date;page?:number;pageSize?:number;search?:string};
 async function loadPage(tx:Prisma.TransactionClient,input:Query) {
   if (input.customerId!==undefined) {
     const resolved = await resolveCustomerWorkspace(tx,input.customerId,{actorId:input.actorId});
@@ -38,8 +38,29 @@ async function loadPage(tx:Prisma.TransactionClient,input:Query) {
 export async function readCustomerBalances(database:PrismaClient,input:Query) {
   if ([input.page,input.pageSize].some(n=>n!==undefined && (!Number.isSafeInteger(n) || n<1 || n>21474836)))
     throw new AccountingCustomerTreasuryError('INVALID_PAGINATION','شماره صفحه معتبر نیست.',400);
-  const {asOf}=input;
   return database.$transaction(async tx=>{
+    if(!input.all || input.customerId) return reportPage(tx,input);
+    const rows:BalanceRow[]=[];
+    const issues:string[]=[];
+    const append=(data:{rows:BalanceRow[];issues:string[]})=>{
+      rows.push(...data.rows);
+      issues.push(...data.issues);
+    };
+    if(input.selectedIds && input.selectedIds.size<=8){
+      for(const customerId of input.selectedIds) append(await reportPage(tx,{...input,customerId}));
+    } else {
+      for(let page=1;;page++){
+        const data=await reportPage(tx,{...input,page,pageSize:50});
+        append(data);
+        if(page>=data.totalPages) break;
+      }
+    }
+    return {rows,issues,page:1,totalPages:1};
+  },{isolationLevel:Prisma.TransactionIsolationLevel.RepeatableRead,timeout:30_000});
+}
+
+async function reportPage(tx:Prisma.TransactionClient,input:Query){
+    const {asOf}=input;
     const {owners,projections,page,totalPages} = await loadPage(tx,input);
     const customerIds = owners.filter(row=>row.sourceKind==='CUSTOMER').map(row=>row.customerId);
     const ordinary = await tx.salesContract.findMany({
@@ -87,5 +108,4 @@ export async function readCustomerBalances(database:PrismaClient,input:Query) {
       issues.push(...result.issues);
     }
     return {rows,issues,page,totalPages};
-  },{isolationLevel:Prisma.TransactionIsolationLevel.RepeatableRead,timeout:30_000});
 }

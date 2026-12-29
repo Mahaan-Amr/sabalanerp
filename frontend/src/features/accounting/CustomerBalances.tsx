@@ -184,7 +184,7 @@ function BalanceQuery({ search, asOf, kind, ...props }: Props & { search: string
         const { default: api } = await import('@/lib/api');
         const result = await readBalances(async page => {
           const response = await api.get('/accounting/ledger/customer-balances', {
-            params: { customerId, asOf: asOf || undefined, page, pageSize: 50, search: search || undefined },
+            params: { all:true, customerId, asOf: asOf || undefined, page, pageSize: 50, search: search || undefined },
             signal,
           });
           return response.data.data;

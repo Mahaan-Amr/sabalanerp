@@ -60,7 +60,7 @@ test('designating across receipt and credit preserves liabilities and fences dir
     assert.equal(after.advanceMovements.length, 2);
     const snapshot={actorId:f.actor.id,asOf:new Date()};
     const balances=await readCustomerBalances(db,{...snapshot,customerId:customer});
-    const global=await readCustomerBalances(db,snapshot);
+    const global=await readCustomerBalances(db,{...snapshot,all:true});
     assert.deepEqual(global.rows.filter(row=>row.customerId===after.profile!.id),balances.rows);
     assert.equal(balances.rows.some(row=>row.kind==='receipt'),false);
     assert.equal(balances.rows.filter(row=>row.kind==='advance').reduce((n,r)=>n+BigInt(r.remaining),0n),5000n);

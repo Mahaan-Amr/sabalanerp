@@ -2,7 +2,7 @@ import type { PrismaClient } from '@prisma/client';
 import { generatePdfBufferFromHtml } from '../utils/pdf';
 import { AccountingCustomerTreasuryError } from './accountingCustomerTreasury';
 import { balanceHtml, balanceWorkbook, selectBalanceRows } from './customerBalanceExport';
-import { customerBalanceCutoff, readCustomerBalances, type BalanceRow } from './customerBalances';
+import { customerBalanceCutoff, readCustomerBalances } from './customerBalances';
 
 export async function exportCustomerBalances(database:PrismaClient,actorId:string,format:string,body:unknown){
   const invalid=()=>new AccountingCustomerTreasuryError('INVALID_BALANCE_EXPORT','تاریخ، ردیف‌ها و قالب گزارش را بررسی کنید.',400);
@@ -14,15 +14,7 @@ export async function exportCustomerBalances(database:PrismaClient,actorId:strin
   });
   const asOf=customerBalanceCutoff('asOf' in body ? body.asOf || undefined : undefined);
   const ids=new Set(selected.map(r=>r.customerId));
-  const available:BalanceRow[]=[];
-  let page=1;
-  do {
-    const data=await readCustomerBalances(database,{actorId,customerId:ids.size===1?selected[0].customerId:undefined,
-      page,pageSize:50,asOf});
-    available.push(...data.rows.filter(r=>ids.has(r.customerId)));
-    if(page>=data.totalPages) break;
-    page++;
-  } while(true);
+  const {rows:available}=await readCustomerBalances(database,{actorId,asOf,all:true,selectedIds:ids});
   const rows=selectBalanceRows(selected,available);
   if(format==='xlsx') return {type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',bytes:balanceWorkbook(rows,asOf)};
   const bytes=await generatePdfBufferFromHtml({htmlContent:balanceHtml(rows,asOf),landscape:true,

@@ -11,10 +11,15 @@ from pathlib import Path
 import re
 import stat
 import sys
+import time
 
 
 _ROOT = Path('/var/lib/sabalanerp-sms-custody')
 _LOCK = Path('/run/lock/sabalan-backup-storage.lock')
+_SMS_PUBLIC_KEY = Path('/etc/sabalan/sms-custody/receipt-ed25519.pub')
+# SHA-256 of exactly 32 raw Ed25519 public bytes. Only an independently
+# approved SMS enrollment may supply this constant in a reviewed build.
+_SMS_PUBLIC_KEY_SHA256 = None
 
 
 def _require(ok):
@@ -42,6 +47,75 @@ def _storage_lock():
                        rf'[0-9a-f]+:[0-9a-f]+:{held.st_ino}\s+0\s+EOF$',
                        Path('/proc/self/fdinfo/9').read_text(), re.MULTILINE))
     return held.st_dev, held.st_ino
+
+
+def _verification_key():
+    pin = _SMS_PUBLIC_KEY_SHA256
+    _require(type(pin) is str and re.fullmatch('[a-f0-9]{64}', pin))
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+    for parent in _SMS_PUBLIC_KEY.parents:
+        info = parent.lstat()
+        _require(stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o022)
+    fd = os.open(_SMS_PUBLIC_KEY, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        before = os.fstat(fd)
+        _require(stat.S_ISREG(before.st_mode) and before.st_nlink == 1 and before.st_size == 32
+                 and before.st_uid == before.st_gid == 0 and not before.st_mode & 0o222)
+        raw = os.read(fd, 33)
+        _require(len(raw) == 32 and hashlib.sha256(raw).hexdigest() == pin)
+        for info in (os.fstat(fd), _SMS_PUBLIC_KEY.lstat()):
+            _require(os.path.samestat(before, info) and before.st_ctime_ns == info.st_ctime_ns
+                     and before.st_mtime_ns == info.st_mtime_ns)
+        return Ed25519PublicKey.from_public_bytes(raw)
+    finally:
+        os.close(fd)
+
+
+def _verify_attestations(custodian, pair, operation, session, identity, lock, purpose):
+    """Verify fresh detached attestations over the already checked receipt hashes.
+
+    Receipt bytes survive session expiry. The independent issuer binds both
+    attestations to this generation, purpose and session; no stored signature
+    can select an operation or change the verification key.
+    """
+    from independent_drill_bootstrap import BACKUP
+
+    _require(_current_custodian() is custodian and _storage_lock() == lock
+             and custodian.binding() == (operation, session, lock, identity))
+    key = _verification_key()
+    from cryptography.exceptions import InvalidSignature
+
+    domains = {'installation': 'sabalan-sms-installation/v1'}
+    if 'latest_bytes' in pair:
+        domains['checkpoint'] = 'sabalan-sms-checkpoint/v1'
+    proofs = custodian.read_sms_attestations()
+    _require(type(proofs) is dict and set(proofs) == set(domains))
+    scope = dict(backupHostSha256=BACKUP, operation=operation, purpose=purpose,
+                 sessionSha256=hashlib.sha256(session.encode('utf-8')).hexdigest(),
+                 sourceDatabase=dict(name=identity['database'], oid=identity['databaseOid'],
+                                     systemIdentifier=identity['systemIdentifier']),
+                 installationSha256=pair['installation_sha256'],
+                 checkpointReceiptSha256=pair.get('latest_sha256'))
+    windows = []
+    for name, domain in domains.items():
+        proof = proofs[name]
+        _require(type(proof) is dict and set(proof) == {'issuedAt', 'expiresAt', 'signature'})
+        issued, expires, signature = proof['issuedAt'], proof['expiresAt'], proof['signature']
+        _require(type(issued) is int and type(expires) is int and 0 < issued < expires <= 2**53 - 1
+                 and type(signature) is bytes and len(signature) == 64)
+        body = dict(scope, issuedAt=issued, expiresAt=expires)
+        message = domain + '\n' + json.dumps(body, sort_keys=True, separators=(',', ':')) + '\n'
+        try:
+            key.verify(signature, message.encode('ascii'))
+        except InvalidSignature:
+            raise RuntimeError('SMS_RECEIPT_SIGNATURE_UNPROVEN') from None
+        windows.append((issued, expires))
+    _require(_current_custodian() is custodian and _storage_lock() == lock
+             and custodian.binding() == (operation, session, lock, identity))
+    now = time.time_ns() // 1_000_000_000
+    _require(all(start <= now < end for start, end in windows))
+    return tuple(windows)
 
 
 def _check_root(directory):
@@ -126,6 +200,7 @@ def inventory_installation_sha256(*, checkpoint_id, checksum, source_database):
     _require(type(authenticated) is dict)
     pair = authenticated.copy()
     _validated_pair(pair, operation, identity, checkpoint_checksum=checksum)
+    window = _verify_attestations(custodian, pair, operation, session, identity, lock, 'inventory')
     generation = 'checkpoint-' + operation + '.json'
     directory = os.open(_ROOT, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
@@ -142,6 +217,7 @@ def inventory_installation_sha256(*, checkpoint_id, checksum, source_database):
         stored['latest_bytes'] = _read_back(directory, generation, pair['latest_bytes'], sync=False)
         _validated_pair(stored, operation, identity, checkpoint_checksum=checksum)
         _require(custodian.read_authenticated_receipts() == pair)
+        _require(_verify_attestations(custodian, stored, operation, session, identity, lock, 'inventory') == window)
         recheck()
         return pair['installation_sha256']
     finally:
@@ -169,6 +245,7 @@ def retain_authenticated_receipt():
     _require(type(pair) is dict)
     pair = pair.copy()
     name, raw = _validated_pair(pair, operation, identity)
+    window = _verify_attestations(custodian, pair, operation, session, identity, lock, 'retain')
     directory = os.open(_ROOT, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         def recheck():
@@ -181,6 +258,7 @@ def retain_authenticated_receipt():
         if 'latest_bytes' in pair:
             _read_back(directory, 'installation.json', pair['installation_bytes'])
         recheck()
+        _require(_verify_attestations(custodian, pair, operation, session, identity, lock, 'retain') == window)
         try:
             fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
                          0o400, dir_fd=directory)
@@ -203,6 +281,7 @@ def retain_authenticated_receipt():
         if 'latest_bytes' in pair:
             _read_back(directory, 'installation.json', pair['installation_bytes'])
         _require(custodian.read_authenticated_receipts() == pair)
+        _require(_verify_attestations(custodian, pair, operation, session, identity, lock, 'retain') == window)
         recheck()
     finally:
         os.close(directory)

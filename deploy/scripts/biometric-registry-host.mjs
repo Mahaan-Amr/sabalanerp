@@ -587,8 +587,13 @@ function readerRecoverySteps({reports, remote, trust, request, binding, approval
   const {stopped, terminalClaims, finished, drainIntentSha256, recoveryReadySha256,
     recoveryHandoff, independentReadback} = approval;
   const worker = inventory.carriers.find(c => c.service === 'backend');
-  const order = [...stopped];
-  required(worker && (!order.includes(worker.id) || inventory.carriers.length === 1));
+  required(worker && worker.activeClaimSha256 === inventory.priorWorker);
+  const recoveringWorker = stopped.includes(worker.id);
+  const apis = stopped.filter(id => id !== worker.id);
+  const order = recoveringWorker ? [worker.id, ...apis] : apis;
+  // Keep the controller's mixed-fleet veto until a qualified installation
+  // grant issuer and an independent active Worker check are both available.
+  required(!recoveringWorker || inventory.carriers.length === 1, 'BIOMETRIC_READER_REBIND_UNAVAILABLE');
   const bytes = Buffer.from(JSON.stringify({format: 'sabalan-biometric-reader-recovery-intent/v1',
     deploymentId, releaseId, targetCommit, heartbeat, maintenanceSha256, inventorySha256, rollbackInventory,
     drainIntentSha256, recoveryReadySha256, recoveryHandoff, independentReadback, order}) + '\n');
@@ -597,6 +602,8 @@ function readerRecoverySteps({reports, remote, trust, request, binding, approval
   const seen = new Set([independentReadback, admission, entry.independentReadback]);
   const operations = new Set([approval.operationId, approval.drainOperationId]);
   const identities = new Set(inventory.carriers.flatMap(c => [c.activeClaimSha256, c.instanceSha256, c.lifetimeSha256]));
+  const grants = new Set();
+  const pending = new Set(stopped);
   let index = -1, stage = 'intent', previousReadback = independentReadback, workerSha256 = inventory.priorWorker;
   let until = approval.expiresAt, last = approval.readBackAt, fence, intentReadAt, busy = false, failed = false;
   const verifyFence = () => {
@@ -621,10 +628,16 @@ function readerRecoverySteps({reports, remote, trust, request, binding, approval
       busy = true;
       try {
         await check();
+        const id = order[index], position = stopped.indexOf(id);
+        const api = stage !== 'intent' && id !== worker.id;
+        if (stage !== 'intent') required(position >= 0 && pending.has(id));
+        if (api) required(recoveringWorker === (workerSha256 !== inventory.priorWorker));
+        const rebind = api && recoveringWorker && stage === 'before';
         const challenge = {...binding, gateOperationId: approval.operationId, inventorySha256, rollbackInventory,
           drainIntentSha256, recoveryReadySha256, recoveryHandoff, recoveryIntentSha256, stage, index, previousReadback,
-          exited: stage === 'intent' ? null : {id: order[index], status: 'exited',
-            terminal: terminalClaims[index], finished: finished[index]}};
+          exited: stage === 'intent' ? null : {id, status: 'exited',
+            terminal: terminalClaims[position], finished: finished[position]},
+          ...(rebind ? {rebindWorkerSha256: workerSha256} : {})};
         const review = interruptedDrainObservation({remote, trust, challenge, guard: check, step: true});
         const p = await review.read('reader-recovery-step');
         const {carrier, observedAt, readBackAt, expiresAt} = p;
@@ -637,11 +650,22 @@ function readerRecoverySteps({reports, remote, trust, request, binding, approval
           p.validFrom >= last && observedAt >= p.validFrom && observedAt > last &&
           (!fence || observedAt >= Number(fence[2] / 1000000n)) && observedAt < readBackAt &&
           readBackAt <= Date.now() && expiresAt <= until);
-        const id = order[index];
         if (stage === 'intent') required(carrier === null);
         else if (stage === 'before') {
           required(isDeepStrictEqual(carrier, challenge.exited));
+          if (rebind) {
+            const {service, image} = inventory.carriers.find(c => c.id === id);
+            const reader = inventory.readers.find(row => row.service === service);
+            required(reader && service === 'backend-api-' + sha(reader.buildId).slice(0, 48) && image === reader.image);
+            // Match watchApiRebind's exact sorted bytes. The controller must
+            // independently pin the actual file through all later reviews.
+            const pin = sha(JSON.stringify({container: id, format: 'sabalan-api-rebind/v1',
+              image, service, workerSha256}) + '\n');
+            required(!grants.has(id) && p.rebindGrantSha256 === pin);
+            grants.add(id);
+          }
         } else {
+          if (api && recoveringWorker) required(grants.has(id));
           const prior = inventory.carriers.find(c => c.id === id);
           const {activeClaimSha256, instanceSha256, lifetimeSha256} = carrier;
           const fresh = [activeClaimSha256, instanceSha256, lifetimeSha256];
@@ -650,14 +674,15 @@ function readerRecoverySteps({reports, remote, trust, request, binding, approval
           for (const value of fresh) identities.add(value);
           if (id === worker.id) workerSha256 = activeClaimSha256;
         }
-        const remaining = order.slice(stage === 'intent' ? 0 : index + Number(stage === 'after'));
+        if (stage === 'after') required(pending.delete(id));
+        const remaining = [...pending];
         required(p.workerSha256 === workerSha256 && isDeepStrictEqual(p.remaining, remaining));
         await check();
         until = expiresAt;
         required(until > Date.now() + 30000);
         const result = structuredClone({recoveryIntentSha256, heartbeat, stage, index, previousReadback,
           independentReadback: p.independentReadback, unknownCount: p.unknownCount, expiresAt,
-          workerSha256, remaining, carrier});
+          workerSha256, remaining, carrier, ...(rebind ? {rebindGrantSha256: p.rebindGrantSha256} : {})});
         operations.add(p.operationId);
         seen.add(p.independentReadback);
         previousReadback = p.independentReadback;
@@ -672,7 +697,7 @@ function readerRecoverySteps({reports, remote, trust, request, binding, approval
       } finally { busy = false; }
     },
     async finish() {
-      required(!busy && stage === 'done' && index === order.length);
+      required(!busy && stage === 'done' && index === order.length && pending.size === 0);
       await check();
     },
   });

@@ -245,7 +245,7 @@ function requireInstallationRecovery(handoff, {session, reports, rows, closureSh
     if (handoff.request.command !== 'installation-inventory') required(digest(recoveryReadySha256));
     if (session.phase === 'TRAFFIC_BLOCKED') required(closureSha256 === undefined);
     else required(digest(closureSha256) && closureSha256 === readerClosure(rows, session));
-    const installed = verifiedInstallationFiles(session, reports, rows);
+    const installed = verifiedInstallationFiles(session, reports, rows, handoff.request.command === 'installation-drain-recover');
     for (const [role, name] of Object.entries(installationExecutors)) {
       if (name !== null) required(installed.get(name) === handoff.manifest[role]);
     }
@@ -759,13 +759,17 @@ function drainIntentGuard({file, request, rows, approval, binding, remote, trust
 
 // Consume only signed observations. The controller owns the intent file and
 // the census. Neither the order nor a step selector is supplied by its caller.
-function readerRecoverySteps({reports, remote, trust, request, binding, approval, entry, admission, guard}) {
+function readerRecoverySteps({reports, remote, trust, request, binding, approval, entry, admission, guard, erpWorkerSha256}) {
   const {deploymentId, releaseId, targetCommit, heartbeat, maintenanceSha256} = request;
   const {inventory, inventorySha256, rollbackInventory} = entry;
   const {stopped, terminalClaims, finished, drainIntentSha256, recoveryReadySha256,
     recoveryHandoff, independentReadback} = approval;
-  const worker = inventory.carriers.find(c => c.service === 'backend');
-  required(worker && worker.activeClaimSha256 === inventory.priorWorker);
+  const workers = inventory.carriers.filter(c => c.service === 'backend');
+  const [worker] = workers;
+  const expected = new Map(inventory.carriers.map(c => [c.id, c]));
+  required(workers.length === 1 && worker.activeClaimSha256 === inventory.priorWorker &&
+    expected.size === inventory.carriers.length && stopped.length > 0 &&
+    new Set(stopped).size === stopped.length && stopped.every(id => expected.has(id)));
   const recoveringWorker = stopped.includes(worker.id);
   const apis = stopped.filter(id => id !== worker.id);
   const order = recoveringWorker ? [worker.id, ...apis] : apis;
@@ -815,7 +819,58 @@ function readerRecoverySteps({reports, remote, trust, request, binding, approval
   const identities = new Set(inventory.carriers.flatMap(c => [c.activeClaimSha256, c.instanceSha256, c.lifetimeSha256]));
   const grants = new Map();
   const pending = new Set(stopped);
+  const restored = new Set();
   let index = -1, stage = 'intent', previousReadback = independentReadback, workerSha256 = inventory.priorWorker;
+  // Keep the entire signed cut, including siblings which never stopped.
+  // Only an authenticated after decision can advance one runtime identity.
+  const verifyReaders = () => {
+    const rows = readerRows();
+    const unseen = new Set(expected.keys());
+    const namespaces = new Set();
+    required(rows.length === expected.size &&
+      isDeepStrictEqual([...pending], stopped.filter(id => !restored.has(id))) &&
+      isDeepStrictEqual([...restored], order.slice(0, restored.size)));
+    for (const row of rows) {
+      const current = expected.get(row.Id);
+      const {State: state, HostConfig: host, Config: config} = row;
+      required(current && unseen.delete(row.Id) && row.Image === current.image &&
+        config.Labels['com.docker.compose.service'] === current.service &&
+        row.Name === '/sabalanerp-' + current.service + '-1' &&
+        host.AutoRemove === false && host.Privileged === false && state.Dead === false && state.Paused === false &&
+        state.Restarting === false && state.OOMKilled === false && state.Error === '' &&
+        sha(JSON.stringify([state.StartedAt, row.RestartCount])) === current.lifetimeSha256);
+      preservedReaderMounts(row, current, false);
+      const standalone = row.Id === worker.id;
+      const reader = inventory.readers.find(item => item.service === current.service);
+      const file = standalone ? claimFile : path.join(path.dirname(claimFile), 'erp-api',
+        sha(reader.buildId), 'deployment-runtime-native.json');
+      const exited = pending.has(row.Id);
+      const claim = JSON.parse(readPinnedContent(file, exited ? undefined : current.activeClaimSha256, {maximum: 16384}));
+      required((fs.lstatSync(file).mode & 0o7777) === 0o600 &&
+        claim.format === 'sabalan-runtime-native/v1' && claim.role === (standalone ? 'standalone' : 'erp-api') &&
+        claim.clusterIdentifier === binding.systemIdentifier && claim.initialDatabase.name === 'sabalanerp' &&
+        claim.initialDatabase.oid === binding.databaseOid && typeof claim.instanceId === 'string' &&
+        /^[a-f0-9]{48}$/.test(claim.instanceId) && claim.namespace === 'sabalan-rt-' + claim.instanceId &&
+        !namespaces.has(claim.namespace));
+      namespaces.add(claim.namespace);
+      if (!standalone) required(claim.buildId === reader.buildId &&
+        claim.workerSha256 === (exited ? inventory.priorWorker : workerSha256));
+      if (exited) {
+        const position = stopped.indexOf(row.Id);
+        required(state.Status === 'exited' && state.Running === false && state.Pid === 0 && state.ExitCode === 0 &&
+          Date.parse(state.FinishedAt) === finished[position] && claim.phase === 'QUIESCENT' &&
+          claim.activeClaimSha256 === current.activeClaimSha256 && claim.nativeReaped === true &&
+          claim.databaseQuiet === true && claim.nativeStatus === 0 &&
+          sha(JSON.stringify(claim)) === terminalClaims[position]);
+      } else {
+        required(state.Status === 'running' && state.Running === true && state.Health?.Status === 'healthy' &&
+          state.Pid > 1 && claim.phase === 'ACTIVE' &&
+          sha(JSON.stringify([state.Pid, state.StartedAt, row.RestartCount])) === current.instanceSha256);
+        if (standalone) required(current.activeClaimSha256 === workerSha256 && erpWorkerSha256(row) === workerSha256);
+      }
+    }
+    required(!unseen.size);
+  };
   let until = approval.expiresAt, last = approval.readBackAt, fence, intentReadAt, busy = false, failed = false;
   const verifyFence = () => {
     const stat = fs.lstatSync(file, {bigint: true, throwIfNoEntry: false});
@@ -912,11 +967,16 @@ function readerRecoverySteps({reports, remote, trust, request, binding, approval
           for (const value of fresh) identities.add(value);
           if (id === worker.id) workerSha256 = activeClaimSha256;
         }
-        if (stage === 'after') required(pending.delete(id));
+        if (stage === 'after') {
+          required(pending.delete(id) && id === order[restored.size]);
+          restored.add(id);
+          expected.set(id, carrier);
+        }
         const remaining = [...pending];
         required(p.workerSha256 === workerSha256 && isDeepStrictEqual(p.remaining, remaining));
         // Pin the ACTIVE claim on both sides of this final lease observation.
         // Worker startup and ordinary API recovery may legitimately have no pool.
+        verifyReaders();
         if (grant) rebindNamespace = activeWorkerNamespace();
         try { await check(); } finally { rebindNamespace = undefined; }
         if (grant) {
@@ -942,7 +1002,9 @@ function readerRecoverySteps({reports, remote, trust, request, binding, approval
       } finally { busy = false; }
     },
     async finish() {
-      required(!busy && stage === 'done' && index === order.length && pending.size === 0);
+      required(!busy && stage === 'done' && index === order.length && pending.size === 0 && restored.size === order.length);
+      await check();
+      verifyReaders();
       await check();
     },
   });
@@ -1195,8 +1257,11 @@ async function withInstallationOwner(input, work, observationOnly, recoverySteps
         await gate.assertOwnership();
         expected = {expiresAt};
         if (recovering) {
+          const {erpWorkerSha256} = await import('./erp-api-carrier.mjs');
+          await gate.assertOwnership();
           steps = readerRecoverySteps({reports, remote: inbox, trust, request, binding, approval,
-            entry: rows.find(row => row.event === inventoryEvent).details, admission, guard: gate.assertOwnership});
+            entry: rows.find(row => row.event === inventoryEvent).details, admission, guard: gate.assertOwnership,
+            erpWorkerSha256});
           await gate.assertOwnership();
         }
         return structuredClone({heartbeat, inventorySha256, rollbackInventory, recoveryHandoff, independentReadback,
@@ -2061,7 +2126,7 @@ function pointerExecutor(session, reports, rows, cut, approvalSha256) {
     session, rows[0].details), executorSha256};
 }
 
-function verifiedInstallationFiles(session, reports, rows) {
+function verifiedInstallationFiles(session, reports, rows, recoveringReaders = false) {
   const {deploymentId, maintenanceImages} = session;
   required(/^deploy-[a-zA-Z0-9_-]{1,153}$/.test(deploymentId) && digest(maintenanceImages.planSha256));
   const root = fileURLToPath(new URL('../../', import.meta.url));
@@ -2073,6 +2138,7 @@ function verifiedInstallationFiles(session, reports, rows) {
   const files = plan.operations.files;
   const installed = new Map();
   for (const name of [runner, 'deploy/scripts/deploy.sh', 'deploy/scripts/prebuilt-release-plan.mjs',
+    ...(recoveringReaders ? ['deploy/scripts/erp-api-carrier.mjs', 'deploy/scripts/browser-release-routing.mjs'] : []),
     'backend/scripts/maintenance-image-binding.mjs', 'backend/scripts/preserved-clamav-policy.mjs',
     'deploy/scripts/native_postgres.py', 'deploy/scripts/protected-erp-target.mjs',
     ...['host','controller','state','review','checkpoint','operations','binding'].map(role =>

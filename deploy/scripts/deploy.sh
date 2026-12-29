@@ -1809,9 +1809,140 @@ cleanup_locks() {
 }
 
 configuration_owner() {
-  # The host bootstrap runs inside this Node process under inherited FD 9.
-  NODE_OPTIONS= NODE_PATH= node "${OPERATIONS_ROOT}/deploy/scripts/protected-configuration.mjs" "$1" "${REPO_ROOT}" "${SESSION_HOST_PATH}" \
-    "${DEPLOYMENT_ID:-}" "${DEPLOYMENT_RELEASE_ID:-}" "${DEPLOYMENT_TARGET_COMMIT:-}" "${DEPLOYMENT_PHASE:-PREFLIGHT}"
+  # Only Node builtins run until the independently supplied plan covers the
+  # executable closure. No new release plan is needed to recover an unbound
+  # legacy session. Never use session fields as a source of code identity.
+  NODE_OPTIONS= NODE_PATH= node --input-type=module - "$OPERATIONS_ROOT" "$PREBUILT_RELEASE_PLAN" \
+    "$PREBUILT_RELEASE_SHA256" "$MAINTENANCE_RECOVERY_ID" "$MAINTENANCE_RECOVERY_PLAN_SHA256" \
+    "$MAINTENANCE_IMAGE_SELECTION" "$1" "$REPO_ROOT" "$SESSION_HOST_PATH" \
+    "${DEPLOYMENT_ID:-}" "${DEPLOYMENT_RELEASE_ID:-}" "${DEPLOYMENT_TARGET_COMMIT:-}" "${DEPLOYMENT_PHASE:-PREFLIGHT}" <<'CONFIGURATION_OWNER_NODE'
+import fs from 'node:fs';
+import path from 'node:path';
+import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import {pathToFileURL} from 'node:url';
+
+const [root,planFile,planHash,recoveryId,recoveryHash,maintenance,...args]=process.argv.slice(2);
+const [command,repository,session]=args;
+const reports=path.dirname(session);
+const exists=file=>Boolean(fs.lstatSync(file,{throwIfNoEntry:false}));
+const hash=raw=>createHash('sha256').update(raw).digest('hex');
+const digest=/^[a-f0-9]{64}$/;
+function read(file,max,mode){
+  assert.ok(path.isAbsolute(file) && fs.realpathSync(file)===file);
+  const fd=fs.openSync(file,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK);
+  try{
+    const before=fs.fstatSync(fd,{bigint:true});
+    assert.ok(before.isFile() && before.uid===0n && before.nlink===1n && !(before.mode&0o022n) &&
+      before.size>0n && before.size<=BigInt(max));
+    if(mode!==undefined)assert.equal(before.mode&0o777n,mode);
+    const raw=fs.readFileSync(fd);
+    for(const observed of [fs.fstatSync(fd,{bigint:true}),fs.lstatSync(file,{bigint:true})])
+      for(const field of ['dev','ino','size','mtimeNs','ctimeNs','uid','mode','nlink'])
+        assert.equal(observed[field],before[field]);
+    return raw;
+  }finally{fs.closeSync(fd);}
+}
+function checkLock(){
+  const file=path.join(repository,'.deploy-state/deployment.lock');
+  const bound=fs.fstatSync(9,{bigint:true}),named=fs.lstatSync(file,{bigint:true});
+  assert.ok(fs.realpathSync(file)===file && bound.isFile() && bound.uid===0n && bound.nlink===1n &&
+    !(bound.mode&0o022n) && bound.dev===named.dev && bound.ino===named.ino);
+  const info=fs.readFileSync('/proc/self/fdinfo/9','utf8');
+  assert.ok([...info.matchAll(/^lock:\s+\d+:\s+FLOCK\s+ADVISORY\s+WRITE\s+\S+\s+[0-9a-f]+:[0-9a-f]+:(\d+)\s+0\s+EOF\s*$/gm)]
+    .some(match=>match[1]===String(bound.ino)));
+}
+async function run(){
+  const enrolled=exists('/var/lib/sabalanerp/biometric-registry') ||
+    exists(path.join(reports,'protected-configuration.current.json'));
+  if(!enrolled){
+    assert.ok(command==='legacy' || command==='status');
+    if(command==='legacy')checkLock();
+    if(exists(session)){
+      const first=read(path.join(reports,'active-deployment.jsonl'),16*1024**2).toString().split('\n',1)[0];
+      assert.equal(JSON.parse(first).details?.protectedConfigurationRequired,undefined);
+    }
+    if(command==='status')process.stdout.write('legacy');
+    return;
+  }
+  assert.notEqual(command,'legacy');
+  checkLock();
+  let raw,expected;
+  if(recoveryId){
+    assert.ok(maintenance==='1' && /^deploy-[a-zA-Z0-9_-]{1,153}$/.test(recoveryId) && exists(session));
+    const record=JSON.parse(read(path.join(reports,'maintenance-images-'+recoveryId+'.json'),12*1024**2));
+    assert.equal(record.format,'sabalan-maintenance-image-record/v1');
+    assert.equal(record.binding.planSha256,recoveryHash);
+    raw=Buffer.from(record.planRawBase64,'base64');
+    expected=recoveryHash;
+  }else{
+    assert.ok(planFile && planHash);
+    raw=read(planFile,8*1024**2,0o400n);
+    expected=planHash;
+  }
+  assert.match(expected,digest);
+  assert.equal(hash(raw),expected);
+  const plan=JSON.parse(raw),files=plan.operations.files;
+  const runner='deploy/scripts/protected-configuration.mjs';
+  const policy='deploy/scripts/prebuilt-release-plan.mjs';
+  const verified=new Set();
+  function verify(name){
+    assert.ok(/^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*$/.test(name) &&
+      !name.split('/').some(part=>part==='.'||part==='..') && Object.hasOwn(files,name));
+    assert.match(files[name],digest);
+    const bytes=read(path.join(root,name),128*1024**2);
+    assert.equal(hash(bytes),files[name]);
+    verified.add(name);
+    return bytes;
+  }
+  if(maintenance==='1'){
+    assert.match(plan.format,/^sabalan-maintenance-image-selection\/v[12]$/);
+    if(exists(session)){
+      const saved=JSON.parse(read(session,1024**2,0o600n));
+      if(recoveryId)assert.equal(saved.deploymentId,recoveryId);
+      assert.equal(saved.maintenanceImages?.planSha256,expected);
+    }
+  }else{
+    assert.match(plan.format,/^sabalan-prebuilt-protected-release-plan\/v[12]$/);
+    const pipes=['DEPLOYMENT_ONLINE_BOOTSTRAP_REQUEST_FD','DEPLOYMENT_ONLINE_BOOTSTRAP_RESPONSE_FD'].map(key=>{
+      const value=process.env[key];
+      assert.match(value,/^[1-9][0-9]*$/);
+      const fd=Number(value);
+      assert.ok(fd>=3 && fs.fstatSync(fd).isFIFO());
+      return fd;
+    });
+    assert.notEqual(pipes[0],pipes[1]);
+    assert.match(plan.operations.receiptSha256,digest);
+    const receiptBytes=read(path.join(root,'host-pack-receipt.json'),8*1024**2);
+    assert.equal(hash(receiptBytes),plan.operations.receiptSha256);
+    const receipt=JSON.parse(receiptBytes);
+    assert.ok(receipt.format==='sabalan-online-controller-host-pack/v1' && receipt.packagingComplete===true);
+    assert.deepEqual(Object.fromEntries(Object.entries(receipt.outputs).map(([name,pin])=>[name,pin.sha256])),files);
+  }
+  // A tracked source tree alone cannot authenticate a separately compiled dist.
+  for(const service of ['biometricRegistryRecovery','biometricWorkstationRegistry',
+    'deploymentHostJournal','deploymentCheckpointStorage'])verify('backend/dist/services/'+service+'.js');
+  for(const name of ['deploy/scripts/deploy.sh',policy,'deploy/scripts/preserved-clamav.mjs',
+    'backend/scripts/preserved-clamav-policy.mjs','deploy/scripts/production-image-execution-binding.mjs'])verify(name);
+  const url=name=>pathToFileURL(path.join(root,name)).href;
+  process.argv.splice(1,process.argv.length-1,path.join(root,runner),...args);
+  const {configurationImports,validateConfigurationHostFiles,registryModules,registryServices}=await import(url(policy));
+  if(maintenance!=='1')validateConfigurationHostFiles(files,{registryRequired:true});
+  const pending=new Set([runner,...registryModules]);
+  for(const name of pending)
+    for(const dependency of configurationImports(name,verify(name),true))pending.add(dependency);
+  verify('deploy/scripts/native_postgres.py');
+  for(const service of registryServices)assert.ok(verified.has('backend/dist/services/'+service+'.js'));
+  checkLock();
+  await import(url(runner));
+  checkLock();
+  for(const name of verified)verify(name);
+}
+try{await run();}catch{
+  console.error('Protected configuration requires the original verified operations files and deployment lock.');
+  process.exitCode=1;
+}
+CONFIGURATION_OWNER_NODE
 }
 
 legacy_configuration_only() {

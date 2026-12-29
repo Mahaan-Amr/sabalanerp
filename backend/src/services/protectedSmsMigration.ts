@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { Prisma } from '@prisma/client';
 import {
   LOGICAL_CATALOG_RECEIPT, catalogHash, isCatalogDatabaseIdentity, logicalCatalogHash, sameCatalogDatabase,
-  type CatalogDatabaseIdentity,
+  type CatalogDatabaseIdentity, type SmsInstallation,
 } from './protectedCatalogPortability';
 
 const sms = '20261228170000_sms_tracking';
@@ -123,11 +123,37 @@ async function readSmsState(tx: Tx, installing: boolean) {
 
 // Only for a caller that has authenticated the installation reference and
 // checked the full catalog projection. This check grants no release authority.
-export async function assertInstalledSmsState(tx: Tx, paperLogs: string, smsLogs: string,
+async function assertInstalledSmsState(tx: Tx, paperLogs: string, smsLogs: string,
   reference: Readonly<{ receiptSha256: string; activationMicros: string }>) {
   requireSms(smsLogs && catalogHash(smsLogs) === reference.receiptSha256, 'SMS_RECEIPT_CHANGED');
   requireSms(await history(tx, smsLogs) === paperLogs, 'SMS_PAPER_RECEIPT_CHANGED');
   requireSms(await readSmsState(tx, false) === reference.activationMicros, 'SMS_ACTIVATION_CHANGED');
+}
+
+// Keep the SMS epoch separate from the Paper reader. The caller must independently
+// authenticate the installation, then compare the logical projection on the
+// source or restored database before accepting the returned receipt.
+export async function readInstalledSmsReceipt(tx: Tx, sources: Sources, paperLogs: string,
+  files: ReadonlyArray<{ name: string; sha256: string }>, reference: SmsInstallation) {
+  const { hashes } = pinnedSource(sources);
+  requireSms(files.length === 119 && files.at(-1)?.name === paper
+    && new Set(files.map(file => file.name)).size === files.length
+    && files.every(file => hashes.get(file.name) === file.sha256), 'SMS_PAPER_HISTORY_REQUIRED');
+  const rows = await tx.$queryRaw<Array<{ logs: string | null }>>`SELECT logs FROM public._prisma_migrations
+    WHERE migration_name=${sms}`;
+  const logs = rows[0]?.logs;
+  requireSms(rows.length === 1 && logs && catalogHash(logs) === reference.receiptSha256, 'SMS_RECEIPT_CHANGED');
+  const receipt = JSON.parse(logs);
+  requireSms(receipt?.format === LOGICAL_CATALOG_RECEIPT && receipt.sqlSha256 === sqlSha256
+    && receipt.order === files.length && receipt.deploymentId === reference.deploymentId
+    && receipt.releaseId === reference.deploymentId.slice(7)
+    && receipt.releaseSetSha256 === sha([...files.map(file => file.sha256), sqlSha256].join('\n'))
+    && isCatalogDatabaseIdentity(receipt.catalogDatabase) && typeof receipt.catalogSha256 === 'string'
+    && /^[a-f0-9]{64}$/.test(receipt.catalogSha256), 'SMS_RECEIPT_CHANGED');
+  await assertInstalledSmsState(tx, paperLogs, logs, reference);
+  return { migrationName: sms, logs, receipt: { format: LOGICAL_CATALOG_RECEIPT,
+    catalogDatabase: receipt.catalogDatabase as CatalogDatabaseIdentity, catalogSha256: receipt.catalogSha256 as string,
+    deploymentId: reference.deploymentId, releaseId: reference.deploymentId.slice(7) } } as const;
 }
 
 // Private by design. Only immutable source bytes enter; no injected client,

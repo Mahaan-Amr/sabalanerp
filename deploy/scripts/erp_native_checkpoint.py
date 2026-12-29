@@ -318,6 +318,40 @@ def check_sms_catalog(identity, deployment_id, target_commit, *, reference):
     pg.require(identity == pg.verify() and identity['database'] == 'sabalanerp'
                and identity['auth'] == 'scram' and identity['operator'] == identity['peerRole'],
                'unexpected SMS database')
+    # Tie the committed receipt to the host session and the same PostgreSQL
+    # advisory holder in the catalog snapshot. Never send the lease token to SQL.
+    from erp_native_release import ROOT, STATE, observer
+    from native_lease import holder_sql
+    import os
+    import stat
+
+    host = observer()
+    session_path = ROOT / 'reports/deploy/active-deployment-session.json'
+    advisory_path = STATE / ('edge-advisory-' + deployment_id + '.json')
+
+    def binding():
+        host.trusted(session_path)
+        host.trusted(advisory_path)
+        pg.owned(session_path, stat.S_ISREG, 0o600)
+        pg.owned(advisory_path, stat.S_ISREG, 0o400)
+        pg.require(session_path.stat().st_size <= 1024**2 and advisory_path.stat().st_size <= 4096,
+                   'invalid SMS session size')
+        session = json.loads(session_path.read_bytes())
+        proof = json.loads(advisory_path.read_bytes())
+        pg.require(session['deploymentId'] == deployment_id and session['releaseId'] == deployment_id[7:]
+                   and session['targetCommit'] == target_commit
+                   and session['phase'] in ('MUTATION_STARTED','MIGRATIONS_APPLIED','RELEASE_STARTED','GATES_PASSED')
+                   and re.fullmatch('[a-f0-9]{64}', session['leaseToken'])
+                   and type(proof['holder']) is int and proof['holder'] > 1 and type(proof['session']) is list,
+                   'invalid SMS lease')
+        os.kill(proof['holder'], 0)
+        pin, _, _ = pg.preflight()
+        pg.check_identity(pin, identity)
+        token_hash = hashlib.sha256(session['leaseToken'].encode('ascii')).hexdigest()
+        return (proof['holder'], holder_sql(deployment_id, pin, proof['session']), session['phase'], token_hash)
+
+    initial = binding()
+    _, holder, phase, token_hash = initial
     sql = f"""BEGIN READ ONLY;
       SET LOCAL search_path=pg_catalog;
       SET LOCAL lock_timeout='1s';
@@ -353,9 +387,12 @@ def check_sms_catalog(identity, deployment_id, target_commit, *, reference):
             AND d."checkpointJson"->>'deploymentId'=d.id AND d."checkpointJson"->>'releaseId'=d."releaseId"
             AND d."checkpointJson"->>'targetCommit'=d."targetCommit"
             AND d."checkpointJson"->'sourceDatabase'=m.logs::jsonb->'catalogDatabase'
-            AND d.phase IN ('MUTATION_STARTED','MIGRATIONS_APPLIED','RELEASE_STARTED','GATES_PASSED')
+            AND ({holder}) AND d.phase='{phase}'
             AND d."activeKey"='production' AND d."completedAt" IS NULL
-            AND d."leaseExpiresAt">(clock_timestamp() AT TIME ZONE 'UTC')
+            AND sha256(convert_to(d."leaseToken",'UTF8'))=decode('{token_hash}','hex')
+            AND d."leaseExpiresAt">(clock_timestamp() AT TIME ZONE 'UTC') + interval '30 seconds'
+            AND d."checkpointJson" @> '{{"localVerified":true,"remoteVerified":true,"restoreVerified":true,"manifestReadable":true}}'::jsonb
+            AND NOT (d."checkpointJson" ? 'smsInstallation')
             AND a.id=1 AND isfinite(a."effectiveAt")
             AND a."effectiveAt">=(d."startedAt" AT TIME ZONE 'UTC')
             AND a."effectiveAt"<=m.finished_at::timestamptz(3) AND m.finished_at<=clock_timestamp()
@@ -381,7 +418,7 @@ def check_sms_catalog(identity, deployment_id, target_commit, *, reference):
     pg.require(row['ready'] is True and row['oid'] == identity['databaseOid']
                and row['system'] == identity['systemIdentifier']
                and row['receiptSha256'] == receipt_sha256 and row['activationMicros'] == activation_micros
-               and identity == pg.verify() and lock == _lock(), 'SMS catalog unproven')
+               and initial == binding() and identity == pg.verify() and lock == _lock(), 'SMS catalog unproven')
     return dict(deploymentId=deployment_id, targetCommit=target_commit,
                 receiptSha256=row['receiptSha256'], activationMicros=row['activationMicros'],
                 productionAdmission=False)

@@ -4,6 +4,7 @@
 // Explicit on-host diagnostic only: --operator <operations> <candidate> api-readiness <request-sha256>
 import path from 'node:path';
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import {lstatSync} from 'node:fs';
 import {execFileSync,spawnSync} from 'node:child_process';
 import {readPinnedContent} from './prebuilt-release-plan.mjs';
@@ -52,17 +53,24 @@ export function nextReleasePlan(repository, inventory, ...review) {
   const {operations} = inventory;
   const pairing = fleet.source.route === 'paired-ui-qualification' ? 'paired-ui-qualification'
     : preview ? 'same-runtime-first-pair' : fleet.source.route;
+  const rotation = route === 'private-qualification-only' && pairing === 'paired-ui-qualification'
+    && api === browser && api !== worker && fleet.blockers.length === 0
+    && fleet.schema.every(row => row.classification === 'unchanged')
+    && fleet.source.backendTree === tree(api,'backend') && fleet.source.operationsTree === tree(api,'deploy')
+    && !sourceChanged.api && !sourceChanged.worker;
   let blocker = null;
   if (migration.route === 'private-expansion-only') blocker = 'private-expansion-not-publicly-authorized';
   else if (migration.route !== 'no-migration') blocker = migration.reason || 'migration-review-unproven';
   else if (route !== 'private-qualification-only') blocker = fleet.blockers[0] || 'fleet-review-unproven';
   else if (typeof operations !== 'string' || !/^[a-f0-9]{40}$/.test(operations)) {
     blocker = 'exact-operations-commit-required';
-  } else if (operations !== candidate && !preview) {
-    blocker = 'separate-controller-first-pair-only';
+  } else if (operations !== candidate && !preview && !rotation) {
+    blocker = 'separate-controller-unsupported-pair';
   } else if (git('cat-file','-t',operations).trim() !== 'commit' ||
       !/^100(?:644|755) blob /.test(git('ls-tree',operations,'--','deploy/scripts/erp_release_operator.py'))) {
     blocker = 'operator-source-unavailable';
+  } else if (operations !== candidate && rotation && !supportsPairedRotation(repository,operations)) {
+    blocker = 'paired-rotation-operator-unproven';
   }
   // The offline result is never an input to the supervised operator.
   const operator = blocker ? null : {
@@ -78,15 +86,31 @@ export function nextReleasePlan(repository, inventory, ...review) {
     backendImageReuseCheck:!blocker && preview ? 'private-preview-only' : null};
 }
 
-// One reviewed set. All four Git blobs from ce32d9387c21486c350b6e3e519905a891fdec00.
+// One reviewed set. All four Git blobs from b118d00b46f7933932e73686519972c372006912.
 // The installed operations checkout may differ from both this planner and
 // the application. Do not infer support from a filename or run a help probe.
 const readinessFiles = {
-  'erp_release_operator.py':'f259d01f4f4854d383a781376c40765d4e8340a00926dbb142eea2d565c4e997',
+  'erp_release_operator.py':'2d6a6cef469d955a116133f9496ccc99d52cfe41190feefc94455fb6f205018a',
   'erp-blue-green-preview.mjs':'60468cd5568d08e14d129f1109d94da371be8fd32026d8580a8a4c030987955d',
   'erp-api-readiness.mjs':'96e86a55d3ea5780b24c74e4b4e29c8396282be789a94d29d7ea9c8ca8cef1c0',
   'prebuilt-release-plan.mjs':'2f980d4dfd6a9bef9f5b053a99f924937a901fb4deeaf51a5ee24b4c189afa0e',
 };
+
+// Enroll the reviewed refresh companion together with the rotation-capable
+// operator above. Until both are reviewed the split follow-up stays closed.
+const rotationRefreshSha256 = 'd15e9f49f2e5c1d6f8422276bd53882c6686494b4d2dd8e0e71364181e510364';
+
+function supportsPairedRotation(repository,operations) {
+  if (!rotationRefreshSha256) return false;
+  const git = candidateGit(repository,{binary:true});
+  return [['erp_release_operator.py',readinessFiles['erp_release_operator.py']],
+    ['erp_edge_refresh.py',rotationRefreshSha256]].every(([file,expected]) => {
+    const relative = 'deploy/scripts/'+file;
+    const entry = git(['ls-tree',operations,'--',relative]).toString();
+    if (!/^100(?:644|755) blob /.test(entry)) return false;
+    return createHash('sha256').update(git(['cat-file','blob',operations+':'+relative])).digest('hex') === expected;
+  });
+}
 
 function verifyReadiness(operations,candidate,digest,pinned) {
   const request = pinned('api-readiness',digest);
@@ -109,7 +133,7 @@ function verifyOperatorFiles(base,operations,readiness) {
   assert.equal(git('rev-parse','--show-toplevel').toString(),checkout+'\n');
   assert.equal(git('rev-parse','--verify','HEAD').toString().trim(),operations);
   assert.equal(git('cat-file','-t',operations).toString().trim(),'commit');
-  const files = readiness ? Object.keys(readinessFiles) : ['erp_release_operator.py'];
+  const files = readiness ? Object.keys(readinessFiles) : ['erp_release_operator.py','erp_edge_refresh.py'];
   for (const file of files) {
     const relative = 'deploy/scripts/'+file;
     const entry = git('ls-tree','-z',operations,'--',relative).toString();
@@ -118,7 +142,7 @@ function verifyOperatorFiles(base,operations,readiness) {
     const hash = readiness ? readinessFiles[file] : undefined;
     const installed = readPinnedContent(checkout+'/'+relative,hash,{maximum:1024*1024});
     assert.ok(installed.equals(git('cat-file','blob',operations+':'+relative)));
-    if (file !== 'erp_release_operator.py') {
+    if (readiness && file !== 'erp_release_operator.py') {
       readPinnedContent(base+'/'+operations+'/'+relative,hash,{maximum:1024*1024});
     }
   }

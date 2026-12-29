@@ -135,17 +135,26 @@ if [ "${1:-}" = --initialize-biometric-maintenance ]; then
   exit 1
 fi
 readonly installation_pin
-installation_inspection=
+installation_recovery=
+pointer_approval=
 configuration_render=base
-if [ "${1:-}" = --inspect-biometric-installation ] || [ "${1:-}" = --inspect-early-biometric-installation ]; then
-  # Only the existing owner may inspect. No acquisition or generic resume.
+case "${1:-}" in
+  --inspect-biometric-installation) installation_recovery=inspect-installation ;;
+  --inspect-early-biometric-installation) installation_recovery=inspect-early-installation ;;
+  --reconcile-biometric-installation-pointer)
+    # This digest selects an independent decision. It cannot grant authority.
+    [ "$#" -eq 5 ] && [ "${#5}" -eq 64 ] && [ "$5" != "$4" ] || exit 1
+    case "$5" in *[!0-9a-f]*) exit 1 ;; esac
+    pointer_approval="$5"
+    installation_recovery=reconcile-installation-pointer
+    set -- "$1" "$2" "$3" "$4" ;;
+esac
+readonly installation_recovery pointer_approval
+if [ -n "$installation_recovery" ]; then
+  # Only the existing owner may enter. No acquisition or generic resume.
   [ "$#" -eq 4 ] && [ "$2" = /opt/sabalanerp/deploy/.env.prod ] &&
     [ -z "${SABALAN_DATABASE_TRANSPORT:-}" ] && [ -f /etc/sabalan-postgres/pin.json ] &&
     [ -S /run/sabalan-ingress/upstream.sock ] || exit 1
-  case "$1" in
-    --inspect-biometric-installation) installation_inspection=inspect-installation ;;
-    --inspect-early-biometric-installation) installation_inspection=inspect-early-installation ;;
-  esac
 elif [ "${1:-}" != --verify-native-postgres ] && { [ -n "${SABALAN_DATABASE_TRANSPORT:-}" ] || [ -e /run/sabalan-postgres ] || [ -e /etc/sabalan-postgres ]; }; then
   if [ "$#" -eq 7 ] && { [ "$1" = --adopt-erp-edge ] || [ "$1" = --refresh-erp-edge ]; } && [ "$4" = --maintenance-images ] &&
     [ "$5" = /opt/sabalanerp/deploy/.env.prod ] && [ -z "${SABALAN_DATABASE_TRANSPORT:-}" ] &&
@@ -157,7 +166,6 @@ elif [ "${1:-}" != --verify-native-postgres ] && { [ -n "${SABALAN_DATABASE_TRAN
   fi
 fi
 
-readonly installation_inspection
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 REPO_ROOT="${DEPLOYMENT_REPO_ROOT:-$(CDPATH= cd -- "${SCRIPT_DIR}/../.." && pwd)}"
 OPERATIONS_ROOT="$(CDPATH= cd -- "${SCRIPT_DIR}/../.." && pwd)"
@@ -294,7 +302,7 @@ PREBUILT_RELEASE_PLAN=""
 PREBUILT_RELEASE_SHA256=""
 MAINTENANCE_RECOVERY_ID=""
 MAINTENANCE_RECOVERY_PLAN_SHA256=""
-if [ -n "$installation_inspection" ] || [ "${1:-}" = "--resume-maintenance-images" ]; then
+if [ -n "$installation_recovery" ] || [ "${1:-}" = "--resume-maintenance-images" ]; then
   [ "$#" -eq 4 ] || { echo 'Usage: deploy.sh --resume-maintenance-images <env> <deployment-id> <plan-sha256>' >&2; exit 1; }
   MAINTENANCE_IMAGE_SELECTION=1
   MAINTENANCE_RECOVERY_ID="$3"
@@ -2053,9 +2061,12 @@ async function run(){
   const enrolled=exists('/var/lib/sabalanerp/biometric-registry') ||
     exists(path.join(reports,'protected-configuration.current.json'));
   const early=command==='inspect-early-installation';
-  const inspecting=early || command==='inspect-installation';
-  if(inspecting){
-    assert.ok(maintenance==='1' && recoveryId && recoveryHash && args.length===7 && exists(session));
+  const repairing=command==='reconcile-installation-pointer';
+  const recovering=early || command==='inspect-installation' || repairing;
+  if(recovering){
+    assert.ok(maintenance==='1' && recoveryId && recoveryHash && args.length===(repairing?8:7) && exists(session));
+    if(repairing)assert.ok(digest.test(args[7]) && args[7]!==recoveryHash &&
+      !exists(path.join(reports,'protected-configuration.current.json')) && enrolled);
     checkLock();
   }
   const installing=['installation-preflight','installation-prepare','installation-stage','installation-initialize'].includes(command);
@@ -2076,7 +2087,7 @@ async function run(){
       }
     }
   }
-  if(!enrolled && !installing && !inspecting){
+  if(!enrolled && !installing && !recovering){
     assert.ok(command==='legacy' || command==='status');
     if(command==='legacy')checkLock();
     if(exists(session)){
@@ -2122,7 +2133,7 @@ async function run(){
       const saved=JSON.parse(read(session,1024**2,0o600n));
       if(recoveryId)assert.equal(saved.deploymentId,recoveryId);
       assert.equal(saved.maintenanceImages?.planSha256,expected);
-      if(inspecting){
+      if(recovering){
         assert.ok(saved.bootstrap===false && (saved.phase==='MUTATION_STARTED' ||
           (early && saved.phase==='REMOTE_CHECKPOINT_VERIFIED')));
         args.splice(3,4,recoveryId,saved.releaseId,saved.targetCommit,saved.phase);
@@ -2164,7 +2175,7 @@ async function run(){
   // The externally pinned plan must also agree with the original session,
   // the first deployment row and the saved record. Do not execute resume.
   let checkCut;
-  if(inspecting || (installing && command!=='installation-preflight')){
+  if(recovering || (installing && command!=='installation-preflight')){
     const binding='backend/scripts/maintenance-image-binding.mjs';
     verify(binding);
     verify('backend/scripts/preserved-clamav-policy.mjs');
@@ -2190,7 +2201,7 @@ async function run(){
   for(const name of verified)verify(name);
   if(command==='compose')runnerModule.releaseComposeResult();
   if(checkCut){checkCut();checkLock();}
-  if(inspecting)runnerModule.releaseInstallationInspection();
+  if(recovering)runnerModule.releaseInstallationResult();
 }
 try{await run();}catch{
   console.error('Protected configuration requires the original verified operations files and deployment lock.');
@@ -2711,17 +2722,24 @@ recover_failure() {
   exit "${exit_code}"
 }
 
-# Terminal inspection branch before the recovery trap, chmod, lock creation,
+# Terminal recovery branch before the recovery trap, chmod, lock creation,
 # storage housekeeping or any generic resume. The live owner renews its own
 # heartbeat first. This child must never take over, finish or release it.
-inspect_installation_hold() {
+installation_under_hold() {
   [ "$REPO_ROOT" = /opt/sabalanerp ] && [ "$DEPLOYMENT_MODE" = release ] &&
     [ "$MAINTENANCE_IMAGE_SELECTION" = 1 ] && [ -n "$MAINTENANCE_RECOVERY_ID" ] &&
     [ "$(id -u)" = 0 ] && [ -z "${DEPLOYMENT_QA_REHEARSAL_PLAN_FILE:-}${DEPLOYMENT_QA_REHEARSAL_PLAN_SHA256:-}" ] || return 1
   SESSION_HOST_PATH="$REPO_ROOT/reports/deploy/active-deployment-session.json"
+  # Separate terminal action. Inspection failures never enter this branch.
+  if [ "$installation_recovery" = reconcile-installation-pointer ]; then
+    result="$(configuration_owner reconcile-installation-pointer "$pointer_approval")" || return 1
+    [ "$result" = committed ] || return 1
+    echo 'Generation-one pointer confirmed. Maintenance hold retained.'
+    return 0
+  fi
   # Never reinterpret a failed sealed inspection as a pre-seal interruption.
-  observation="$(configuration_owner "$installation_inspection")" || return 1
-  case "$installation_inspection" in
+  observation="$(configuration_owner "$installation_recovery")" || return 1
+  case "$installation_recovery" in
     inspect-early-installation)
       case "$observation" in no-registration|started-incomplete|storage-incomplete|stored-unsealed) ;; *) return 1 ;; esac ;;
     inspect-installation)
@@ -2730,8 +2748,11 @@ inspect_installation_hold() {
   esac
   printf 'Biometric installation observation: %s. Maintenance hold retained.\n' "$observation"
 }
-if [ -n "$installation_inspection" ]; then
-  inspect_installation_hold || { echo 'Biometric installation unclassified. Preserve maintenance and custody.' >&2; exit 1; }
+if [ -n "$installation_recovery" ]; then
+  installation_under_hold || {
+    echo 'Biometric installation state unconfirmed. Preserve maintenance and custody. Do not retry automatically.' >&2
+    exit 1
+  }
   exit 0
 fi
 

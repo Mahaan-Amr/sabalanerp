@@ -655,6 +655,30 @@ async function readerInventory(request, rollbackReleaseSetSha256, guard, recorde
     return rest;
   }) });
   assert.deepEqual(identity(observed), identity(recorded));
+  if (recovering && recorded.priorWorker !== originalWorker) {
+    // Recheck the independently reviewed Worker after the asynchronous
+    // routing and lease reads. A retained ACTIVE file alone proves no PID.
+    const expectedWorker = recorded.carriers.find(row => row.service === 'backend');
+    const live = JSON.parse(docker(['inspect', '--type=container', expectedWorker.id]));
+    assert.equal(live.length, 1);
+    const [current] = live;
+    assert.ok(!isStopped(current) && current.Id === expectedWorker.id && current.Name === backend.Name &&
+      current.Image === recorded.previousBackend && current.Image === expectedWorker.image &&
+      current.State.Status === 'running' && current.State.Running === true && current.State.Pid > 1 &&
+      current.State.Paused === false && current.State.Restarting === false && current.State.Dead === false &&
+      current.State.OOMKilled === false && current.State.Error === '' &&
+      hash([current.State.Pid, current.State.StartedAt, current.RestartCount]) === expectedWorker.instanceSha256 &&
+      readerMountsSha256(current.Mounts) === expectedWorker.mountsSha256 &&
+      expectedWorker.activeClaimSha256 === recorded.priorWorker);
+    const native = JSON.parse(readPinnedContent(path.join(coordination, 'deployment-runtime-native.json'),
+      recorded.priorWorker, { maximum: 16384 }));
+    assert.ok(!['onlineScope', 'onlineLocks', 'captureGate'].some(key => Object.hasOwn(native, key)));
+    assert.deepEqual(native.connection, { host: '/run/sabalan-postgres', port: 5432, user: 'sabalan_application_runtime' });
+    // erpWorkerSha256 verifies the live guardian, PID namespace, birth,
+    // cgroup, health and the exclusive FD9 lock against the native claim.
+    assert.equal(erpWorkerSha256(current), recorded.priorWorker);
+    assertProtectedLock(repository);
+  }
   if (recovering || closed === inspectInterruptedDrain) {
     // Keep service-to-claim association even when only some APIs have exited.
     return carriers.filter(row => stopped.has(row.id)).map(row => ({
@@ -914,6 +938,7 @@ function watchApiRebind(inventory, id, workerSha256) {
         fs.fsyncSync(dir);
         const installed = fs.fstatSync(fd, { bigint: true });
         identity = [installed.dev, installed.ino, installed.ctimeNs, installed.mtimeNs];
+        await check();
         verify(decision.rebindGrantSha256);
       } finally { fs.closeSync(fd); }
     } finally { fs.closeSync(dir); }
@@ -1021,15 +1046,18 @@ async function recoverInterruptedReaders(owner, request) {
         assert.ok(id !== worker.id && rebindChecks.has(id) && !admittedGrants.has(id) &&
           digest(decision.rebindGrantSha256));
         await rebindChecks.get(id).publish(decision, async () => {
-          await check();
+          // Revalidate the live fleet before writing, before linking, and
+          // after directory sync, under this API's independent before step.
+          await census();
           assert.ok(fence && remaining.has(id) && !remaining.has(worker.id) &&
+            decision.workerSha256 === expected.priorWorker && decision.expiresAt > Date.now() + 30000 &&
             decision.index === index && decision.recoveryIntentSha256 === pin &&
             decision.independentReadback === previousReadback && admissionUntil > Date.now() + 30000);
           for (const [api, grant] of admittedGrants) rebindChecks.get(api).verify(grant);
         });
         admittedGrants.set(id, decision.rebindGrantSha256);
-        await census();
       }
+      // api_grant reads its read-only bind without consuming the file.
       // Pin the exact grant through the API start and all later reviews.
       for (const [api, grant] of admittedGrants) rebindChecks.get(api).verify(grant);
     }

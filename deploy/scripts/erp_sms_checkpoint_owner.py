@@ -61,10 +61,10 @@ def _edge_archive(session, name):
     return path, (info.st_dev, info.st_ino, info.st_size, info.st_ctime_ns, info.st_mtime_ns)
 
 
-def _owned_preparation(argv, env, heartbeat, *, host):
+def _owned_preparation(argv, env, heartbeat, *, host, discard=False):
     """Wait for this child and its original pipes, including after a failed renewal."""
     child = subprocess.Popen(argv, cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
-                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, pass_fds=(9,) if host else ())
+                             stdout=subprocess.DEVNULL if discard else subprocess.PIPE, stderr=subprocess.PIPE, pass_fds=(9,) if host else ())
     failed = False
     while True:
         try:
@@ -79,11 +79,11 @@ def _owned_preparation(argv, env, heartbeat, *, host):
             failed = True
             if child.returncode is not None:
                 raise RuntimeError('ERP_SMS_PREPARATION_HOLD') from None
-    require(not failed and child.returncode == 0 and not errors and len(output) <= 8192)
+    require(not failed and child.returncode == 0 and not errors and (discard or len(output) <= 8192))
     return output
 
 
-def _retain_before_checkpoint(*, lock, session, identity, pin, heartbeat, verify):
+def _retain_checkpoint(*, lock, session, identity, pin, heartbeat, verify):
     """Use the same export, restricted SSH owner and receipt as deploy.sh."""
     from erp_sms_checkpoint_control import _drained_command
     from erp_sms_lease import _unique
@@ -91,7 +91,8 @@ def _retain_before_checkpoint(*, lock, session, identity, pin, heartbeat, verify
     verify()
     operation = session['deploymentId']
     reports = ROOT / 'reports/deploy'
-    suffix = operation + '-BEFORE_CHECKPOINT.json'
+    stage = {'SERVICES_DRAINED': 'BEFORE_CHECKPOINT', 'REMOTE_CHECKPOINT_VERIFIED': 'AFTER_CHECKPOINT'}[session['phase']]
+    suffix = operation + '-' + stage + '.json'
     holds = reports / ('retention-holds-' + suffix)
     receipt = reports / ('remote-retention-' + suffix)
     host = observer()
@@ -118,10 +119,10 @@ def _retain_before_checkpoint(*, lock, session, identity, pin, heartbeat, verify
     digest = host.file_digest(holds)
     require(_mount(backup, _REMOTE) == mount and not os.path.lexists(receipt))
     raw = _owned_preparation(['/usr/bin/node', Path(__file__).with_name('backup-retention-host.mjs'),
-                              ENV_FILE, operation, 'BEFORE_CHECKPOINT', receipt, holds],
+                              ENV_FILE, operation, stage, receipt, holds],
                              {'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'}, heartbeat, host=True)
     verify()
-    retained = _sms_checkpoint_retention(lock=lock, session=session)
+    retained = _sms_checkpoint_retention(lock=lock, session=session, stage=stage)
     require(json.loads(raw, object_pairs_hook=_unique) == {
         'file': str(receipt), 'sha256': retained['DEPLOYMENT_REMOTE_RETENTION_RECEIPT_SHA256']})
     require(host.file_digest(holds) == digest and _mount(backup, _REMOTE) == mount)
@@ -170,7 +171,7 @@ def _capture_drained_checkpoint(*, lock, session, identity, pin, advisory_pid, o
     """Single original owner from the drained edge through the backup child.
 
     The native release supplies the pre-drain plan pin and configuration mode.
-    No scanner replacement, configuration enrollment or phase transition here.
+    No scanner replacement, configuration enrollment or application mutation here.
     """
     import time
     from erp_sms_dispatch_guard import _attest_dispatch
@@ -224,7 +225,7 @@ await _captureSmsEdge({nginxId,target,head});"""
     _attest_dispatch(lock=lock, session=session, pin=pin, advisory_pid=advisory_pid)
     require(heartbeat() is True)
     verify()
-    retained = _retain_before_checkpoint(lock=lock, session=session, identity=identity, pin=pin,
+    retained = _retain_checkpoint(lock=lock, session=session, identity=identity, pin=pin,
                                          heartbeat=heartbeat, verify=verify)
     bound = _sms_heartbeat(lock=lock, session=session, pin=pin, identity=identity, advisory_pid=advisory_pid,
                            plan_raw=raw, operator_commit=operator_commit)
@@ -235,6 +236,15 @@ await _captureSmsEdge({nginxId,target,head});"""
     require(_edge_archive(session, name) == archive and retained == _sms_checkpoint_retention(lock=lock, session=session))
     _owned_checkpoint(deadline=time.monotonic() + 180, lock=lock, session=session, identity=identity, pin=pin,
                       advisory_pid=advisory_pid, operator_commit=operator_commit, edge_name=name)
+    from erp_sms_checkpoint_phases import _finish_checkpoint
+
+    def unchanged():
+        require(os.getpid() == owner and lock.check() == held and (session, identity, pin) == original)
+        sources()
+        require(previous == [host.file_digest(p) for p in files] and _edge_archive(session, name) == archive)
+
+    return _finish_checkpoint(config=config, identity=identity, pin=pin, advisory_pid=advisory_pid,
+                              operator_commit=operator_commit, retained=retained, unchanged=unchanged)
 
 
 def _owned_checkpoint(*, deadline, lock, session, identity, pin, advisory_pid, operator_commit, edge_name):

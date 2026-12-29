@@ -15,17 +15,37 @@ def _sms_checkpoint_control(*, session, identity, graph, image_inspect, retentio
                             action='checkpoint', retention_sha256=retention_sha256)
 
 
-def _drained_command(*, session, identity, graph, image_inspect, action, retention_sha256=None):
-    """The backup alone requires a completed BEFORE_CHECKPOINT receipt.
+def _drained_command(*, session, identity, graph, image_inspect, action, retention_sha256=None, after_retention=False):
+    """Only the original two verified backup transitions are supported.
 
     The owner must keep the same production project, overlays, mounts, image,
     role pin, receipt and drained lease guarded across Compose resolution and
     use. Never log the returned environment or merge it with ambient variables.
     """
     try:
-        _require(action in ('checkpoint', 'heartbeat', 'export-holds'))
+        phase = session['phase']
+        drained = 'SERVICES_DRAINED'
+        remote = 'REMOTE_CHECKPOINT_VERIFIED'
+        transitions = {drained: 'LOCAL_CHECKPOINT_VERIFIED', 'LOCAL_CHECKPOINT_VERIFIED': remote}
+        _require(phase in (*transitions, remote) and action in
+                 ('checkpoint', 'heartbeat', 'export-holds', 'transition', 'apply'))
+        stage = 'BEFORE_CHECKPOINT'
+        _require(type(after_retention) is bool)
+        if after_retention:
+            _require(action == 'heartbeat' and phase == remote and retention_sha256 is not None)
+            stage = 'AFTER_CHECKPOINT'
         if action == 'checkpoint':
+            _require(phase == drained and retention_sha256 is not None)
+        elif action == 'transition':
             _require(retention_sha256 is not None)
+            phase = transitions[phase]
+        elif action == 'apply':
+            _require(phase == remote and retention_sha256 is not None)
+            stage = 'AFTER_CHECKPOINT'
+        elif action == 'export-holds':
+            stage = {drained: 'BEFORE_CHECKPOINT', remote: 'AFTER_CHECKPOINT'}[phase]
+        else:
+            _require(phase == drained or retention_sha256 is not None)
         if action == 'export-holds':
             _require(retention_sha256 is None)
         if retention_sha256 is not None:
@@ -37,7 +57,7 @@ def _drained_command(*, session, identity, graph, image_inspect, action, retenti
         binding = session['maintenanceImages']
         plan = binding['content']
         previous = session['rollbackReleaseSet']
-        _require(session['phase'] == 'SERVICES_DRAINED' and session['bootstrap'] is False
+        _require(session['bootstrap'] is False
                  and session['previousApplicationTopology'] == session['targetApplicationTopology'] == 'erp-only'
                  and operation == 'deploy-' + release and re.fullmatch(r'[0-9]{8}T[0-9]{6}Z-[a-f0-9]{16}-release', release)
                  and type(session['owner']) is str and session['owner']
@@ -92,7 +112,7 @@ def _drained_command(*, session, identity, graph, image_inspect, action, retenti
 
         env = dict(BACKEND_RUNTIME_ROLE='control', APP_COMMIT=target, SABALAN_DIRECT_TARGET=target,
                    DEPLOYMENT_MODE='release', DEPLOYMENT_ID=operation, DEPLOYMENT_RELEASE_ID=release,
-                   DEPLOYMENT_TARGET_COMMIT=target, DEPLOYMENT_PHASE='SERVICES_DRAINED',
+                   DEPLOYMENT_TARGET_COMMIT=target, DEPLOYMENT_PHASE=phase,
                    DEPLOYMENT_OWNER=session['owner'], DEPLOYMENT_LEASE_TOKEN=session['leaseToken'],
                    DEPLOYMENT_LEASE_MS='1200000', DEPLOYMENT_CONTROL_IMAGE=image, DEPLOYMENT_BACKEND_IMAGE=image,
                    DEPLOYMENT_INITIAL_SCHEMA_BOOTSTRAP='false', DEPLOYMENT_CLAMAV_REPAIR='false',
@@ -102,7 +122,7 @@ def _drained_command(*, session, identity, graph, image_inspect, action, retenti
                        binding, ensure_ascii=False, separators=(',', ':'), allow_nan=False).encode().hex())
         if retention_sha256 is not None:
             env['DEPLOYMENT_REMOTE_RETENTION_RECEIPT'] = (
-                f'/app/deployment-reports/remote-retention-{operation}-BEFORE_CHECKPOINT.json')
+                f'/app/deployment-reports/remote-retention-{operation}-{stage}.json')
             env['DEPLOYMENT_REMOTE_RETENTION_RECEIPT_SHA256'] = retention_sha256
         if 'preservedClamav' in session:
             scanner = json.dumps(session['preservedClamav'], separators=(',', ':'), ensure_ascii=False,
@@ -120,9 +140,9 @@ def _drained_command(*, session, identity, graph, image_inspect, action, retenti
                 '-f', '/etc/sabalan-runtime/docker-compose.native-postgres.yml',
                 '-f', '/etc/sabalan-runtime/docker-compose.host-ingress.yml', '--profile', 'deployment',
                 'run', '-T', '--rm']
-        if action == 'export-holds':
+        if action in ('export-holds', 'apply'):
             # Suppress Compose progress and interpolation warnings for the
-            # export protocol only. The resolved graph must still match.
+            # retention protocol only. The resolved graph must still match.
             argv[2:3] = ['--log-level=error', 'compose', '--progress', 'quiet']
         if action == 'checkpoint':
             argv.extend(['--name', 'sabalan-checkpoint-' + operation])
@@ -135,10 +155,10 @@ def _drained_command(*, session, identity, graph, image_inspect, action, retenti
         argv.append('deployment')
         if action == 'checkpoint':
             argv.extend(['scripts/with-backend-control-ownership.sh', 'node', 'dist/scripts/deployment-checkpoint.js'])
-        elif action == 'heartbeat':
-            argv.extend(['node', 'dist/scripts/deployment-control.js', 'heartbeat'])
+        elif action in ('transition', 'heartbeat'):
+            argv.extend(['node', 'dist/scripts/deployment-control.js', action])
         else:
-            argv.extend(['node', 'dist/scripts/deployment-retention-local.js', 'export-holds', 'BEFORE_CHECKPOINT'])
+            argv.extend(['node', 'dist/scripts/deployment-retention-local.js', action, stage])
         return argv, dict(PATH='/usr/bin:/bin', LC_ALL='C', SABALAN_POSTGRES_SOCKET_GID=str(gid),
                           BACKEND_DB_CONNECTION_LIMIT='2', DATABASE_APPLICATION_NAME='sabalanerp-deployment',
                           DEPLOYMENT_APPLICATION_TOPOLOGY='erp-only', **env)

@@ -49,18 +49,18 @@ def _private(host, file, mode, limit):
 
 
 def _sms_lease(*, lock, session, identity, advisory_pid):
-    return _read_sms_lease(lock, session, identity, advisory_pid, before=False)
+    return _read_sms_lease(lock, session, identity, advisory_pid, phase='MUTATION_STARTED')
 
 
 def _sms_remote_lease(*, lock, session, identity, advisory_pid):
-    return _read_sms_lease(lock, session, identity, advisory_pid, before=True)
+    return _read_sms_lease(lock, session, identity, advisory_pid, phase='REMOTE_CHECKPOINT_VERIFIED')
 
 
-def _read_sms_lease(lock, session, identity, advisory_pid, *, before):
+def _read_sms_lease(lock, session, identity, advisory_pid, *, phase):
     """Read the live checkpoint once. Return its private facts and a recheck bound to this owner."""
     try:
-        _require(type(before) is bool)
-        phase = 'REMOTE_CHECKPOINT_VERIFIED' if before else 'MUTATION_STARTED'
+        _require(type(phase) is str and phase in ('SERVICES_DRAINED', 'LOCAL_CHECKPOINT_VERIFIED',
+                                                  'REMOTE_CHECKPOINT_VERIFIED', 'MUTATION_STARTED'))
         _require(type(lock) is InheritedHost and type(session) is dict and type(identity) is dict
                  and type(advisory_pid) is int and advisory_pid > 1)
         held = lock.check()

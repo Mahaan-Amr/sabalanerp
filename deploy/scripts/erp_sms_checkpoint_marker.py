@@ -26,7 +26,7 @@ _FORMAT = """[{{json .Id}},{{json .Image}},{{json .Name}},
 {{json .State.FinishedAt}},{{json .RestartCount}},{{json .Mounts}}]""".replace('\n', '')
 
 
-def _checkpoint_marker(*, lock, session, pin):
+def _checkpoint_marker(*, lock, session, pin, phase='SERVICES_DRAINED'):
     """Borrow the original armed fleet pin and drained session under FD9.
 
     The owner separately checks the database lease, full drain, external
@@ -39,7 +39,8 @@ def _checkpoint_marker(*, lock, session, pin):
         original, fleet = deepcopy((session, pin['fleet']))
         operation = original['deploymentId']
         require(re.fullmatch(RELEASE, operation) and operation == 'deploy-' + original['releaseId']
-                and original['phase'] == 'SERVICES_DRAINED' and original['bootstrap'] is False
+                and phase in ('SERVICES_DRAINED', 'LOCAL_CHECKPOINT_VERIFIED', 'REMOTE_CHECKPOINT_VERIFIED')
+                and original['phase'] == phase and original['bootstrap'] is False
                 and original['previousApplicationTopology'] == original['targetApplicationTopology'] == 'erp-only'
                 and re.fullmatch('[a-f0-9]{40}', original['targetCommit']))
         roles = ('nginx', 'backend')

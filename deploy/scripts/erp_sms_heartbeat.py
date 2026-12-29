@@ -21,7 +21,7 @@ from native_source import _docker
 import native_postgres_transport as transport
 
 
-def _sms_heartbeat(*, lock, session, identity, pin, advisory_pid, plan_raw, operator_commit, before_retention=False):
+def _sms_heartbeat(*, lock, session, identity, pin, advisory_pid, plan_raw, operator_commit, before_retention=False, after_retention=False):
     """Bind before _owned_checkpoint. Never call in its child or during quiet checks."""
     require(type(before_retention) is bool and type(lock) is InheritedHost and Path.cwd() == ROOT and os.geteuid() == os.getegid() == 0
             and 'erp_sms_heartbeat.py' in _SOURCES and type(advisory_pid) is int and advisory_pid > 1)
@@ -33,8 +33,12 @@ def _sms_heartbeat(*, lock, session, identity, pin, advisory_pid, plan_raw, oper
     reports = ROOT / 'reports/deploy'
     active = reports / 'active-deployment-session.json'
     journal = reports / 'active-deployment.jsonl'
-    require(session['phase'] == 'SERVICES_DRAINED' and not session.get('firstRoleCutover')
+    phase = session['phase']
+    require(phase in ('SERVICES_DRAINED', 'REMOTE_CHECKPOINT_VERIFIED')
+            and (not before_retention or phase == 'SERVICES_DRAINED') and not session.get('firstRoleCutover')
             and pin['fleet']['backend']['image'] == session['rollbackReleaseSet']['backend'])
+    require(type(after_retention) is bool and (not after_retention or phase == 'REMOTE_CHECKPOINT_VERIFIED'))
+    stage = 'AFTER_CHECKPOINT' if after_retention else 'BEFORE_CHECKPOINT'
     original, session_pin = _private(host, active, 0o600, 1024**2)
     require(original == session)
     failed = False
@@ -70,16 +74,16 @@ def _sms_heartbeat(*, lock, session, identity, pin, advisory_pid, plan_raw, oper
             roles = transport.verify_control_graph(operation, graph)
             require(transport.verify_original_roles(identity, graph, pin['release']['operation']) == roles)
             image, = json.loads(_docker('image', 'inspect', session['controlImage']))
-            retention = {} if before_retention else _sms_checkpoint_retention(lock=lock, session=session)
+            retention = {} if before_retention else _sms_checkpoint_retention(lock=lock, session=session, stage=stage)
             args, env = _drained_command(session=session, identity=identity, graph=graph, image_inspect=image,
-                                         action='heartbeat',
+                                         action='heartbeat', after_retention=after_retention,
                                          retention_sha256=retention.get('DEPLOYMENT_REMOTE_RETENTION_RECEIPT_SHA256'))
             require(all(env[key] == value for key, value in retention.items()))
             _render_checkpoint(args, env, graph, identity)
             guard()
             prior, prefix = journal_bytes()
             previous = json.loads(prefix.rstrip(b'\n').rsplit(b'\n', 1)[-1], object_pairs_hook=_unique)
-            require(previous['deploymentId'] == operation and previous['phase'] == 'SERVICES_DRAINED')
+            require(previous['deploymentId'] == operation and previous['phase'] == phase)
             # The control response includes the raw lease token. Never capture or log it.
             started = datetime.now(timezone.utc)
             result = subprocess.run(args, cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
@@ -88,7 +92,7 @@ def _sms_heartbeat(*, lock, session, identity, pin, advisory_pid, plan_raw, oper
             guard()
             sources()
             if not before_retention:
-                require(_sms_checkpoint_retention(lock=lock, session=session) == retention)
+                require(_sms_checkpoint_retention(lock=lock, session=session, stage=stage) == retention)
             current, raw = journal_bytes()
             require(os.path.samestat(prior, current) and raw.startswith(prefix))
             added = raw[len(prefix):]
@@ -97,7 +101,7 @@ def _sms_heartbeat(*, lock, session, identity, pin, advisory_pid, plan_raw, oper
             digest = event.pop('hash')
             require(hashlib.sha256(json.dumps(event, separators=(',', ':'), ensure_ascii=False,
                                               allow_nan=False).encode()).hexdigest() == digest)
-            require(event['deploymentId'] == operation and event['phase'] == 'SERVICES_DRAINED'
+            require(event['deploymentId'] == operation and event['phase'] == phase
                     and event['event'] == 'lease-heartbeat' and event['previousHash'] == previous['hash']
                     and event['sequence'] == previous['sequence'] + 1)
             stamp = event['details']['leaseExpiresAt']

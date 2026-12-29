@@ -1,4 +1,4 @@
-"""Read the original host's pre-checkpoint binding. Never run retention."""
+"""Read the original host's checkpoint bindings. Never run retention."""
 
 import base64
 import hashlib
@@ -10,7 +10,7 @@ from erp_sms_lease import _private, _unique
 from native_advisory import InheritedHost
 
 
-def _sms_checkpoint_retention(*, lock, session):
+def _sms_checkpoint_retention(*, lock, session, stage='BEFORE_CHECKPOINT'):
     """For the drained owner, after successful host_backup_retention only.
 
     Return the two existing checkpoint environment entries. The checkpoint
@@ -38,8 +38,11 @@ def _sms_checkpoint_retention(*, lock, session):
         operation = session['deploymentId']
         require(re.fullmatch(r'deploy-[A-Za-z0-9_-]{1,43}', operation)
                 and session['releaseId'] == operation[7:] and session['bootstrap'] is False
-                and session['phase'] == 'SERVICES_DRAINED')
-        suffix = operation + '-BEFORE_CHECKPOINT.json'
+                and session['phase'] in {
+                    'BEFORE_CHECKPOINT': ('SERVICES_DRAINED', 'LOCAL_CHECKPOINT_VERIFIED', 'REMOTE_CHECKPOINT_VERIFIED'),
+                    'AFTER_CHECKPOINT': ('REMOTE_CHECKPOINT_VERIFIED',)
+                }[stage])
+        suffix = operation + '-' + stage + '.json'
         name = 'remote-retention-' + suffix
 
         def read():
@@ -58,7 +61,7 @@ def _sms_checkpoint_retention(*, lock, session):
                                  'originalHostOwner', 'responseRawBase64', 'responseSha256',
                                  'originalPipesClosed', 'stderrSha256'}
                 and receipt['format'] == 'sabalan-original-host-backup-retention/v1'
-                and receipt['deploymentId'] == operation and receipt['stage'] == 'BEFORE_CHECKPOINT'
+                and receipt['deploymentId'] == operation and receipt['stage'] == stage
                 and receipt['originalPipesClosed'] is True
                 and re.fullmatch('[a-f0-9]{64}', receipt['stderrSha256'])
                 and digest(canonical(receipt) + b'\n') == pins[2][1].hex())

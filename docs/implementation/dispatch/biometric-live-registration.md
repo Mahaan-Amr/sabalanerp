@@ -497,6 +497,37 @@ remote-recovery-public.pem files. Provision the following isolated directories.
 | /var/lib/sabalanerp/biometric-checkpoints | Encrypted members, review requests and evidence |
 | /run/sabalan-biometric-recovery | Private tmpfs scratch |
 | /mnt/sabalanerp-independent-recovery/biometric-registry | Independent objects on the verified sabalan-backup SSHFS mount |
+| /var/lib/sabalanerp/erp-worker-recovery | Private encrypted standalone Worker members |
+| /mnt/sabalanerp-independent-recovery/erp-worker-recovery | Independent encrypted Worker members |
+
+Use 0700 directories owned by root locally and the checkpoint owner on the
+verified SSHFS mount. Recreate the private scratch directory on tmpfs after
+a reboot. Keep the two Worker directories outside both registry histories.
+Provisioning must leave the live workstation directory absent until installation.
+
+The Maintenance pack builds a second instance of the pinned encrypted store
+for the Worker. Only its SSHFS child name changes. The registry uses its
+original owner checks and empty directory rules. The online pack has no
+Worker store export. Both recipients, the local rollback key and the remote
+recovery public key, remain mandatory.
+
+Before replacing a Worker, bind the original healthy inventory to its exact
+canonical private definition. The source release and the installation release
+can differ. The independent owner measures the original definition separately
+and binds workerDefinitionSha256 in policy and readerRecovery, covered by
+recoveryReadySha256. The installation owner checks the authenticated evidence
+again around capture. A digest supplied by the release candidate is insufficient.
+Never log the environment, private definition or raw inspection data.
+
+Capture returns a content reference only after local and independent bytes
+decrypt and compare equally with the original. These reads use the local
+recipient. The recovery owner still needs independent restore evidence and
+a durable reference in the protected handoff before drain. The capture
+primitive alone cannot start an installation. Mixed-fleet recovery also
+requires the new ACTIVE Worker to reference the exact previous terminal
+claim bytes including the final LF. API grant publication must retain the
+Worker identity, lease and SQL namespace checks through the after observation.
+
 
 The owner uploads a fresh 256-bit operation ID and non-secret review data using
 FilesystemRemoteCheckpointStore. The independent issuer reads

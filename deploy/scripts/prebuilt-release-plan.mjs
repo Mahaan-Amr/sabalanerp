@@ -56,7 +56,10 @@ const readinessFiles=[readiness,...scripts(['erp-fleet-review.mjs','erp-schema-c
 // Older routing owners do not import the SMS policy. Keep it in the
 // reviewed import graph without requiring it of every operations receipt.
 const smsPolicy='deploy/scripts/erp-sms-worker-compatibility.mjs';
-const configurationModules=new Set([...configurationFiles,...registryModules,...readinessFiles,smsPolicy]);
+const workerRecoveryFiles=scripts(['erp-worker-recovery-member.mjs','erp-worker-definition.mjs',
+ 'canonical-previous-release-configuration.mjs']);
+const configurationModules=new Set([...configurationFiles,...registryModules,...readinessFiles,smsPolicy,
+ ...workerRecoveryFiles]);
 
 // Limit the dependency walker to reviewed identities, even if a future
 // relative import happens to resolve to another file in the checkout.

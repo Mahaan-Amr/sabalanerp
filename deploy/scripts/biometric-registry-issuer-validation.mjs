@@ -255,6 +255,13 @@ function checkReaderRecovery(r, details, policy, source, evidence) {
     Array.isArray(carriers) && carriers.length === inventory.carriers.length &&
     new Set(carriers.map(item => item.service)).size === carriers.length &&
     new Set(carriers.map(item => item.activeClaimSha256)).size === carriers.length);
+  // Archived decisions without a Worker member remain readable. A new
+  // definition must match the independent custody measurement covered by
+  // recoveryReadySha256. The host refuses capture without this field.
+  if (Object.hasOwn(evidence, 'workerDefinitionSha256') || Object.hasOwn(policy, 'workerDefinitionSha256')) {
+    check(digest(evidence.workerDefinitionSha256) &&
+      evidence.workerDefinitionSha256 === policy.workerDefinitionSha256);
+  }
   const expected = new Set(['backend', ...readers.map(item => item.service)]);
   for (const [i, old] of inventory.carriers.entries()) {
     const item = carriers[i];
@@ -840,6 +847,14 @@ function verifyRecoveryCensus(r, policy, source, inventory, terminals, state) {
     new Set(source.fleet.map(item => item.claim.namespace)).size === source.fleet.length);
   const prior = expected.carriers.find(c => c.id === container);
   const changedWorker = expected.priorWorker !== worker.activeClaimSha256;
+  if (state.predecessor) {
+    const current = source.fleet.find(item => item.container === worker.id);
+    const {pin, namespace} = state.predecessor;
+    if (changedWorker || (after && container === worker.id)) {
+      check(current.claim.phase === 'ACTIVE' && current.claim.previousSha256 === pin &&
+        current.claim.namespace !== namespace && current.claimSha256 === inventory.priorWorker);
+    } else check(current.claim.phase === 'QUIESCENT' && current.claimSha256 === pin);
+  }
   if ((before || after) && container !== worker.id && changedWorker) {
     const workerSha256 = expected.priorWorker;
     const {image, service} = prior;
@@ -930,7 +945,12 @@ function recoveryHistory(r, rows, policy, source, second, uid, capture, verifier
       const intent = Buffer.from(JSON.stringify({format: 'sabalan-biometric-reader-recovery-intent/v1',
         deploymentId, releaseId, targetCommit, heartbeat, maintenanceSha256, inventorySha256, rollbackInventory,
         drainIntentSha256, recoveryReadySha256, recoveryHandoff, independentReadback, order}) + '\n');
-      state = {gate: p, worker, order, intent, binding, expected: structuredClone(inventory),
+      // Pin the exact native bytes including LF. The journal's terminal
+      // hash covers a different serialization and cannot prove succession.
+      const retired = a.fleet.find(item => item.container === worker.id);
+      const predecessor = p.stopped.includes(worker.id)
+        ? {pin: retired.claimSha256, namespace: retired.claim.namespace} : null;
+      state = {gate: p, worker, predecessor, order, intent, binding, expected: structuredClone(inventory),
         pending: new Set(p.stopped), grants: new Map(), identities: new Set(inventory.carriers.flatMap(c =>
           [c.activeClaimSha256,c.instanceSha256,c.lifetimeSha256]))};
     } else {

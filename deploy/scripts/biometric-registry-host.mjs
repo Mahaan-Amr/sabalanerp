@@ -894,6 +894,7 @@ function readerRecoverySteps({reports, remote, trust, request, binding, approval
   const activeWorkerNamespace = () => {
     const active = JSON.parse(readPinnedContent(claimFile, workerSha256, {maximum: 16384}));
     required(active.format === 'sabalan-runtime-native/v1' && active.role === 'standalone' &&
+      active.previousSha256 === terminalPin && digest(terminalPin) &&
       typeof active.instanceId === 'string' && /^[a-f0-9]{48}$/.test(active.instanceId) &&
       active.namespace === 'sabalan-rt-' + active.instanceId && active.namespace !== retiredNamespace &&
       active.phase === 'ACTIVE' && active.clusterIdentifier === binding.systemIdentifier &&
@@ -921,7 +922,21 @@ function readerRecoverySteps({reports, remote, trust, request, binding, approval
   };
   return Object.freeze({
     retiredNamespace,
-    get rebindNamespace() { return rebindNamespace; },
+    // During grant publication the API can transition from stopped to
+    // running. Recheck the Worker itself without assuming an API state.
+    get rebindNamespace() {
+      if (rebindNamespace === undefined) return undefined;
+      const [row, ...extra] = readerRows().filter(item => item.Id === worker.id);
+      const current = expected.get(worker.id);
+      required(!failed && !pending.has(worker.id) && until > Date.now() + 30000 &&
+        row && !extra.length && row.Image === current.image && row.State.Status === 'running' &&
+        !row.State.Restarting && !row.State.Paused && !row.State.Dead && !row.State.OOMKilled &&
+        sha(JSON.stringify([row.State.Pid, row.State.StartedAt, row.RestartCount])) === current.instanceSha256 &&
+        current.activeClaimSha256 === workerSha256 && erpWorkerSha256(row) === workerSha256 &&
+        activeWorkerNamespace() === rebindNamespace);
+      preservedReaderMounts(row, current, false);
+      return rebindNamespace;
+    },
     async read() {
       if (busy || stage === 'done') failed = true;
       required(!failed);
@@ -987,7 +1002,13 @@ function readerRecoverySteps({reports, remote, trust, request, binding, approval
         // Worker startup and ordinary API recovery may legitimately have no pool.
         verifyReaders();
         if (grant) rebindNamespace = activeWorkerNamespace();
-        try { await check(); } finally { rebindNamespace = undefined; }
+        await check();
+        // Keep the new pool live across the controller's exclusive grant
+        // publication, restart, and authenticated after observation.
+        if (stage === 'after' && api && recoveringWorker) {
+          required(rebindNamespace === activeWorkerNamespace());
+          rebindNamespace = undefined;
+        }
         if (grant) {
           required(!fs.lstatSync(grant.file, {throwIfNoEntry: false}));
           grants.set(id, grant);
@@ -1143,8 +1164,10 @@ async function withInstallationOwner(input, work, observationOnly, recoverySteps
       }
       if (preflight) required(absent(sessionPath));
       else {
+        const namespace = steps?.rebindNamespace;
         required(isDeepStrictEqual(privateDocument(sessionPath, 0o600, 1024 ** 2), session) &&
-          (await store.findActive(steps?.retiredNamespace, steps?.rebindNamespace)).leaseExpiresAt.getTime() === deadline);
+          (await store.findActive(steps?.retiredNamespace, namespace)).leaseExpiresAt.getTime() === deadline &&
+          steps?.rebindNamespace === namespace);
         const observed = await validateDeploymentHostJournal(journal);
         required(isDeepStrictEqual(observed, appended ? [...rows, appended] : rows));
       }
@@ -1236,8 +1259,76 @@ async function withInstallationOwner(input, work, observationOnly, recoverySteps
         return true;
       },
       readVerifiedRecoveryHandoff,
+      async readVerifiedDefinitionPin() {
+        required((checking || executing) && installationGate.getStore() === gate && gate.live &&
+          gate.ready && !gate.started && !admitted);
+        await gate.assertOwnership();
+        const current = await review.read('installation-gate');
+        const prior = recordedReaders(rows, request, session, current);
+        const evidence = current.readerRecovery;
+        required(isDeepStrictEqual(current, approval) && current.expiresAt > Date.now() + 30000 &&
+          evidence?.format === 'sabalan-biometric-reader-recovery/v1' &&
+          sha(JSON.stringify(evidence)) === current.recoveryReadySha256 &&
+          evidence.inventorySha256 === current.inventorySha256 &&
+          evidence.priorWorker === prior.priorWorker && evidence.previousBackend === prior.previousBackend &&
+          evidence.rollbackInventory === current.rollbackInventory &&
+          ['deploymentId','releaseId','targetCommit','maintenanceSha256'].every(key => evidence[key] === request[key]) &&
+          digest(evidence.workerDefinitionSha256));
+        await gate.assertOwnership();
+        return Object.freeze({inventorySha256: current.inventorySha256,
+          definitionSha256: evidence.workerDefinitionSha256});
+      },
+      async capturePreviousWorker(canonicalService, trusted) {
+        // Only the executing owner can create a member. Observation,
+        // online operations and replay must never write checkpoint state.
+        required(executing && !drainRequested && !admitted && !gate.workerCapture &&
+          installationGate.getStore() === gate && gate.live && gate.ready && !gate.started);
+        gate.workerCapture = true;
+        const {captureWorkerRecoveryMember} = await import('./erp-worker-recovery-member.mjs');
+        const inventory = recordedReaders(rows, request, session, approval);
+        const old = inventory.carriers.find(c => c.service === 'backend');
+        const live = async () => {
+          required(installationGate.getStore() === gate && gate.live && gate.ready && !gate.started &&
+            !drainRequested && !admitted && approval.expiresAt > Date.now() + 30000);
+          await gate.assertOwnership();
+          await assertProtectedErpRemoteMount(remote, backupHost, false);
+          const worker = readerRows().find(row => row.Id === old.id);
+          required(worker && worker.Image === old.image && worker.State.Running &&
+            worker.State.Health?.Status === 'healthy' && !worker.State.Paused && !worker.State.Restarting &&
+            sha(JSON.stringify([worker.State.Pid, worker.State.StartedAt, worker.RestartCount])) === old.instanceSha256);
+          preservedReaderMounts(worker, old, false);
+          const {erpWorkerSha256} = await import('./erp-api-carrier.mjs');
+          required(erpWorkerSha256(worker) === inventory.priorWorker);
+          await gate.assertOwnership();
+          return worker;
+        };
+        let environmentBytes;
+        try {
+          const currentInspect = await live();
+          const images = JSON.parse(execute('/usr/bin/docker', ['--host=unix:///var/run/docker.sock',
+            'image','inspect',old.image]));
+          required(images.length === 1 && images[0].Id === old.image);
+          const guard = async () => { await live(); return true; };
+          const storage = recovery.workerRecoveryStorage({
+            localRoot: '/var/lib/sabalanerp/erp-worker-recovery',
+            remoteRoot: path.join(remote, 'erp-worker-recovery'), memoryRoot: scratch,
+            localKey: settings.checkpointStorage.readSecret('DEPLOYMENT_LOCAL_ROLLBACK_KEY'),
+            remotePublicKey: settings.checkpointStorage.readConfiguredFile('DEPLOYMENT_REMOTE_RECOVERY_PUBLIC_KEY'),
+          }, guard);
+          environmentBytes = readPinnedContent(envFile, trusted.environmentBindProof.expectedSha256, {maximum: 1024 ** 2});
+          const reference = await captureWorkerRecoveryMember({inventory, storage, guard,
+            readVerifiedDefinitionPin: owner.readVerifiedDefinitionPin}, {currentInspect,
+            immutableImageInspect: images[0], canonicalService, environmentBytes}, trusted);
+          required(digest(reference) && await guard());
+          gate.workerReference = reference;
+          return reference;
+        } catch {
+          throw new Error('ERP_WORKER_CAPTURE_UNPROVEN');
+        } finally { environmentBytes?.fill(0); }
+      },
       async readVerifiedDrainAdmission() {
-        required((checking || executing) && installationGate.getStore() === gate && gate.ready && !drainRequested);
+        required((checking || executing) && installationGate.getStore() === gate && gate.ready && !drainRequested &&
+          (!executing || digest(gate.workerReference)));
         drainRequested = true;
         await gate.assertOwnership();
         const {inventorySha256, rollbackInventory, independentReadback, expiresAt, recoveryHandoff,

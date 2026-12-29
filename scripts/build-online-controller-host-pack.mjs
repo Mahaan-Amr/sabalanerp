@@ -83,7 +83,7 @@ export function projectHostShellSource(relative,bytes){
  const projected=Buffer.from(text.replaceAll('\r\n','\n'));
  assert.ok(!projected.includes(13),'Bare CR in host shell source');return projected;
 }
-async function buildRegistryServices(originals,esbuild){
+async function buildRegistryServices(originals,esbuild,maintenance=false){
  // Build standalone CommonJS modules from pinned TypeScript. Never copy a
  // developer's dist tree or follow arbitrary dependencies at deployment time.
  const registryOutputs=new Map();
@@ -99,19 +99,40 @@ async function buildRegistryServices(originals,esbuild){
   const builtins=new Set(builtinModules.flatMap(name=>[name,'node:'+name]));
   for(const name of registryServices){
    const source='backend/src/services/'+name+'.ts';
+   const worker=maintenance && name==='biometricRegistryRecovery';
+   const storage='backend/src/services/biometricRegistryStorage.ts';
+   const suffix='?worker-recovery';
    const bundle=await esbuild.build({absWorkingDir:repository,entryPoints:[source],bundle:true,platform:'node',
     target:'node22',format:'cjs',write:false,metafile:true,sourcemap:false,logLevel:'silent',tsconfigRaw:{},
     plugins:[{name:'registry-pinned-services',setup(builder){
-     builder.onLoad({filter:/.*/},({path:file})=>{
+     if(worker)builder.onResolve({filter:/^worker-recovery-storage$/},args=>{
+      assert.equal(path.resolve(args.importer),path.join(repository,source));
+      return {path:path.join(repository,storage),suffix};
+     });
+     builder.onLoad({filter:/.*/},({path:file,suffix:query})=>{
       const relative=path.relative(repository,file).replaceAll('\\','/');
       assert.ok(approved.has(relative),'Unreviewed biometric dependency: '+relative);
-      return {contents:captureSource(relative).toString('utf8'),loader:'ts'};
+      let contents=captureSource(relative).toString('utf8');
+      if(query){
+       // A second instance of the same encrypted store. Change only the
+       // exact SSHFS child eligible for the mount owner's UID. The original
+       // registry module and its empty-directory invariants stay intact.
+       assert.ok(worker && query===suffix && relative===storage);
+       const match="path.join(mount, 'biometric-registry')";
+       assert.equal(contents.split(match).length,2,'Unexpected registry owner policy');
+       contents=contents.replace(match,"path.join(mount, 'erp-worker-recovery')");
+      }else if(worker && relative===source){
+       contents+="\nexport {biometricStorage as workerRecoveryStorage} from 'worker-recovery-storage';\n";
+      }
+      return {contents,loader:'ts'};
      });
     }}]});
    assert.equal(bundle.outputFiles.length,1);
    const bytes=Buffer.from(bundle.outputFiles[0].contents);
    assert.ok(bytes.length>0 && bytes.length<=2**20);
-   for(const input of Object.keys(bundle.metafile.inputs))assert.ok(approved.has(input));
+   const inputs=Object.keys(bundle.metafile.inputs);
+   assert.equal(inputs.includes(storage+suffix),worker);
+   for(const input of inputs)assert.ok(approved.has(input) || (worker && input===storage+suffix));
    for(const output of Object.values(bundle.metafile.outputs)){
     assert.equal(output.entryPoint,source);
     for(const imported of output.imports)assert.ok(imported.external && builtins.has(imported.path));
@@ -148,7 +169,7 @@ if(maintenance){
  captureSource('backend/node_modules/esbuild/lib/main.js');
  const esbuild=require('esbuild');
  assert.equal(esbuild.version,version);
- const generated=await buildRegistryServices(originals,esbuild);
+ const generated=await buildRegistryServices(originals,esbuild,true);
  // Maintenance executes its own tracked operations tree. Only the four
  // non-Prisma service bundles are added to it. Never issue an online receipt.
  const outputs=Object.fromEntries([...originals,...generated].map(([file,bytes])=>

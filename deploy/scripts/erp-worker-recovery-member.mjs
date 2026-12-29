@@ -1,3 +1,4 @@
+import { buildWorkerRecoveryDefinition } from './erp-worker-definition.mjs';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 
@@ -102,4 +103,26 @@ export async function saveWorkerRecoveryMember(owner, definition) {
 export async function readWorkerRecoveryMember(owner, reference, consume) {
   requireMember(typeof consume === 'function');
   await withMember(owner, ({ read }) => read(reference, null, consume));
+}
+
+// Capture from the live census only. The independently measured pin is
+// authenticated by the installation owner and is never derived from bytes
+// passed to saveWorkerRecoveryMember. The caller owns the source buffers.
+export async function captureWorkerRecoveryMember(owner, observation, trusted) {
+  let definition;
+  try {
+    requireMember(await owner.guard() === true);
+    const pin = await owner.readVerifiedDefinitionPin();
+    requireMember(digest(pin.definitionSha256) && pin.inventorySha256 === trusted.inventorySha256 &&
+      pin.inventorySha256 === sha(JSON.stringify(owner.inventory)));
+    definition = buildWorkerRecoveryDefinition({...observation, inventory: owner.inventory}, trusted);
+    requireMember(definition.definitionSha256 === pin.definitionSha256 && await owner.guard() === true);
+    const reference = await saveWorkerRecoveryMember(owner, definition.bytes);
+    requireMember(await owner.guard() === true);
+    return reference;
+  } catch {
+    throw failure();
+  } finally {
+    definition?.bytes.fill(0);
+  }
 }

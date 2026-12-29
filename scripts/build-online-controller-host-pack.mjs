@@ -49,6 +49,7 @@ const hostFiles=[configurationRunner,...(includeRegistry?[...registryModules,'de
  'deploy/scripts/online-release-launcher.py','deploy/scripts/online-owner-service.py','deploy/systemd/sabalan-online-owner.service',
  'deploy/scripts/online-production-gates.mjs','deploy/scripts/online-client-terminal-observation.py','deploy/scripts/online-owner-install-guard.mjs',
  'deploy/scripts/browser-routing-store.mjs','deploy/scripts/browser-release-routing.mjs',
+ 'deploy/scripts/erp-sms-worker-compatibility.mjs',
  'deploy/scripts/online-bootstrap-boundary.mjs','deploy/scripts/install-online-controller-trust.mjs','deploy/scripts/deploy.sh',
  'deploy/scripts/system-recovery-backup-host.mjs','deploy/scripts/system-recovery-backup-host.sh','deploy/scripts/capture-only-release.mjs','deploy/scripts/prebuilt-release-plan.mjs',
  'scripts/deployment-existing-release.mjs','scripts/performance-deployment-environment.mjs',

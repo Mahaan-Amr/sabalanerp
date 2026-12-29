@@ -314,6 +314,14 @@ async function installationUnderHold() {
   verifyMaintenance();
   const controller = await import('./biometric-registry-controller.mjs');
   const identity = { repository, sessionPath, deploymentId, releaseId, targetCommit, phase, command };
+  // Only a sealed inspection may observe a crash between link and unlink.
+  // Never relax enrollment(), or accept the temporary name for a write.
+  let readGenerationOne, initialPointer;
+  if (command === 'inspect-installation') {
+    const { configurationState } = await import('./biometric-registry-state.mjs');
+    readGenerationOne = configurationState(reports).inspectGenerationOne;
+    initialPointer = readGenerationOne();
+  }
   let result;
   if (repairing) {
     // The pinned owner must re-establish pointer-pending from the sealed
@@ -333,14 +341,23 @@ async function installationUnderHold() {
   assert.ok(Object.isFrozen(result) && installation === cut.hash && heartbeat === before.previousHash &&
     digest(reviewOperationId) && Number.isSafeInteger(expiresAt) && expiresAt <= expires && expiresAt > Date.now());
   const committed = status === 'committed';
+  const evidencePending = status === 'pointer-evidence-pending';
   if (early) {
     checkEarlyObservation(result, cut);
   } else {
-    assert.ok(['sealed-absent', 'published-pending', 'pointer-pending', 'committed'].includes(status) &&
+    assert.ok(['sealed-absent', 'published-pending', 'pointer-pending', 'pointer-evidence-pending', 'committed'].includes(status) &&
       [operationId, journalAnchor, preparedReference].every(digest) &&
       operationId !== reviewOperationId && preparedReference !== cut.details.legacyCheckpoint);
-    assert.equal(generation, committed ? 1 : 0);
-    assert.equal(recoveryReference, committed ? preparedReference : null);
+    const hasPointer = committed || evidencePending;
+    assert.equal(generation, hasPointer ? 1 : 0);
+    assert.equal(recoveryReference, hasPointer ? preparedReference : null);
+    if (evidencePending) {
+      assert.ok(command === 'inspect-installation' && !completion && initialPointer &&
+        digest(result.evidenceOperationId) && result.evidenceOperationId !== reviewOperationId);
+      assert.equal(result.linkedTemporary, Boolean(initialPointer.pending));
+      if (result.linkedTemporary) assert.notEqual(result.evidenceOperationId, operationId);
+      assert.deepEqual(initialPointer.value, { generation, recoveryReference });
+    }
     if (completion) {
       assert.ok(committed && completion.phase === phase && completion.sequence > cut.sequence &&
         digest(completion.details.independentReadback));
@@ -354,6 +371,7 @@ async function installationUnderHold() {
     assert.deepEqual(observeSession(), before);
     assert.equal(rollbackBinding(before.rows[0].details), rollbackReleaseSetSha256);
     if (early) checkEarlyObservation(result, cut);
+    else if (evidencePending) assert.deepEqual(readGenerationOne(), initialPointer);
     else if (committed) assert.deepEqual(enrollment(), { generation, recoveryReference });
     else assert.ok(!stat(pointer));
     assert.ok(expires > Date.now() + 30000 && expiresAt > Date.now() + (early || repairing ? 30000 : 0));

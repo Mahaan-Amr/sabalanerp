@@ -1,5 +1,6 @@
 'use client';
 
+import moment from 'moment-jalaali';
 import { Fragment, useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { useAuth } from '@/contexts/AuthContext';
 import { useParams, useSearchParams } from 'next/navigation';
@@ -12,7 +13,7 @@ import { customerOverview, rialText, type OverviewCard } from '@/features/accoun
 import { contractBalances, type ContractBalanceRow } from '@/features/accounting/customerAssigned';
 import { PendingDepartures, SaleActions, SaleDocuments } from '@/features/accounting/CustomerStatementTrips';
 import type { InvoiceRelease } from '@/features/accounting/customerAssigned';
-import { ErpIconButton, ErpSelect, ErpPressable, ErpBadge, ErpButton, ErpCard, ErpDisclosure, ErpEmptyState, ErpField, ErpInlineState, ErpInput, ErpPersianDateField, ErpSection, ErpSegmentedControl, ErpSheet, ErpSummaryGrid, ErpPage, type ErpAction } from '@/components/erp';
+import { ErpCheckbox, ErpIconButton, ErpSelect, ErpPressable, ErpBadge, ErpButton, ErpCard, ErpDisclosure, ErpEmptyState, ErpField, ErpInlineState, ErpInput, ErpPersianDateField, ErpSection, ErpSegmentedControl, ErpSheet, ErpSummaryGrid, ErpPage, type ErpAction } from '@/components/erp';
 import { accountingAPI } from '@/lib/api';
 import { accountingFailureMessage, dateFa, StatusBadge } from '@/features/accounting/accountingUi';
 import { contractLifecycleLabel } from '@/features/sales/contractLifecyclePresentation';
@@ -177,13 +178,21 @@ export default function CustomerAccountDetailPage() {
     window.addEventListener('focus',sync);
     return ()=>{active=false;window.clearInterval(timer);window.removeEventListener('focus',sync);};
   },[accountId,data,loading,operation,evidence,operationsOpen,itemId]);
-  const download = async (format: 'pdf' | 'xlsx', range?: StatementRange) => {
+  const download = async (format: 'pdf' | 'xlsx' | 'print', range?: StatementRange) => {
     if (!data?.profile || exporting) return;
     setExporting(true); setError(null);
     try {
-      const response = await accountingAPI.exportCustomerStatement(data.profile.id, format, range?.asOf ?? new Date().toISOString(), range);
+      const response = await accountingAPI.exportCustomerStatement(data.profile.id, format === 'print' ? 'pdf' : format, range?.asOf ?? new Date().toISOString(), range);
       const url = window.URL.createObjectURL(response.data); const anchor = document.createElement('a');
-      anchor.href = url; anchor.download = `صورتحساب-${data.displayName}.${format}`; anchor.click(); window.URL.revokeObjectURL(url);
+      if(format==='print'){
+        const frame=document.createElement('iframe');
+        frame.title='چاپ گردش حساب'; frame.hidden=true; frame.src=url;
+        frame.onload=()=>frame.contentWindow?.print();
+        document.body.append(frame);
+        setTimeout(()=>{frame.remove();window.URL.revokeObjectURL(url);},120000);
+        return;
+      }
+      anchor.href = url; anchor.download = `${range?.detailed?"ریزگردش":"گردش حساب"}-${data.displayName}.${format}`; anchor.click(); window.URL.revokeObjectURL(url);
     } catch (reason) { setError(accountingFailureMessage(reason, 'خروجی صورتحساب ساخته نشد.')); }
     finally { setExporting(false); }
   };
@@ -426,11 +435,14 @@ export default function CustomerAccountDetailPage() {
   </ErpPage>;
 }
 
-type StatementRange = { kind?: string; search?: string; from?: string; through?: string; asOf: string };
+type StatementRange = { detailed?:boolean; contracts?:string; direction?:string; dispatch?:string; document?:string; project?:string; kind?: string; search?: string; from?: string; through?: string; asOf: string };
 type Statement = {
+  projects?:string[]; contracts?:{id:string;label:string}[];
   snapshot?: { commercial?: NonNullable<CustomerAccount['reconciliation']>['commercial']; at:string; ledgerClosing:string|null; measures:CustomerAccount["measures"] };
   opening: string; closing: string; debit: string; credit: string;
   rows: Array<CustomerAccount['movements'][number] & {
+    component?:string;
+    details?: {label:string;note?:string;length?:string;width?:string;area?:string;rateRials?:string;unit?:string}[];
     invoiceId:string|null; relatedItemIds?:string[]; dispatchNumber:string; unpaidRials:string|null; kind:string;
     receiptVoucherId: string | null; receipt: string; cheque: string; contract: string; project: string; voucher: string;
   }>;
@@ -448,7 +460,7 @@ function StatementPanel({ trips, renderSale, version, profileId, canExport, expo
   trips?:CustomerAccount['dispatchTrips'];
   renderSale: (row: Statement['rows'][number]) => ReactNode;
   profileId: string; canExport: boolean; exporting: boolean; evidenceLoading: boolean;
-  download: (format: 'pdf' | 'xlsx', range: StatementRange) => void; openEvidence: (id: string) => void;
+  download: (format: 'pdf' | 'xlsx' | 'print', range: StatementRange) => void; openEvidence: (id: string) => void;
 }) {
   const [expandedRow, setExpandedRow] = useState<string>();
   const panelId = useId();
@@ -460,6 +472,16 @@ function StatementPanel({ trips, renderSale, version, profileId, canExport, expo
   const [report, setReport] = useState<{ data: Statement; range: StatementRange }>();
   const [failure, setFailure] = useState('');
   const [retry, setRetry] = useState(0);
+  const [mode,setMode] = useState<'normal'|'detail'>('normal');
+  const [selected,setSelected] = useState<string[]>([]);
+  const [choices,setChoices]=useState<{contracts:{id:string;label:string}[];projects:string[]}>({contracts:[],projects:[]});
+  const [direction,setDirection]=useState('');
+  const [project,setProject]=useState('');
+  const [dispatch,setDispatch]=useState('');
+  const [documentNumber,setDocumentNumber]=useState('');
+  const [collapsed,setCollapsed]=useState<string[]>([]);
+  const detailed=mode==='detail';
+  const filtered=Boolean(selected.length || direction || project || dispatch || documentNumber || kind || search.trim());
   const rangeErrorId = useId();
   const invalid = Boolean((from && through && from > through) || (basis && (through > basis || from > basis)));
   useEffect(() => {
@@ -469,19 +491,51 @@ function StatementPanel({ trips, renderSale, version, profileId, canExport, expo
     if (invalid) return;
     const now = new Date().toISOString();
     const cutoff = basis && basis + "T23:59:59.999Z";
-    const range = { kind, search:search.trim(), asOf: cutoff && cutoff < now ? cutoff : now, from: from ? from + 'T00:00:00.000Z' : undefined,
+    const range = { contracts:selected.join(","),direction,project,dispatch,document:documentNumber,kind, search:search.trim(), asOf: cutoff && cutoff < now ? cutoff : now, from: from ? from + 'T00:00:00.000Z' : undefined,
       through: through ? through + 'T23:59:59.999Z' : undefined };
     const timer = setTimeout(() => accountingAPI.getCustomerStatement(profileId, range).then(response => {
+      if (active) setChoices({contracts:response.data.data.contracts ?? [],projects:response.data.data.projects ?? []});
       if (active) setReport({ data: response.data.data, range });
     }).catch(reason => {
       if (active) setFailure(accountingFailureMessage(reason, 'صورتحساب بارگیری نشد.'));
     }), search ? 250 : 0);
     return () => { active = false; clearTimeout(timer); };
-  }, [profileId, version, from, through, basis, invalid, retry, kind, search]);
+  }, [profileId, version, from, through, basis, invalid, retry, kind, search, selected, direction, project, dispatch, documentNumber]);
 
   return <>
-  <ErpSection title="خلاصه گردش" description={kind || search.trim() ? "جمع‌ها برای ردیف‌های انتخاب‌شده و مانده‌ها برای کل حساب هستند." : undefined}>
+  <ErpSection title="خلاصه گردش" description={filtered ? "جمع‌ها برای ردیف‌های انتخاب‌شده و مانده‌ها برای کل حساب هستند." : undefined}>
     <div className="space-y-4">
+      <ErpSegmentedControl appearance="toolbar" mobileDensity="compact" value={mode} onChange={setMode}
+        options={[{value:'normal',label:'گردش حساب عادی'},{value:'detail',label:'ریزگردش حساب'}]} />
+      <div className="flex flex-wrap gap-2">
+        {(['امروز','ماه جاری','سال جاری'] as const).map(label=><ErpButton key={label} label={label} tone="neutral" onClick={()=>{
+          const today = new Date().toLocaleDateString('sv-SE',{timeZone:'Asia/Tehran'});
+          const day = moment(today,'YYYY-MM-DD').locale('en');
+          setFrom(label==='امروز'?today:day.startOf(label==='ماه جاری'?'jMonth':'jYear').format('YYYY-MM-DD'));
+          setThrough(today); setBasis('');
+        }} />)}
+        <ErpButton label="همه تاریخ‌ها" tone="neutral" disabled={!from && !through && !basis} onClick={() => { setBasis(''); setFrom(''); setThrough(''); }} />
+      </div>
+      <ErpDisclosure title={filtered?'فیلترهای بیشتر · فیلتر فعال':'فیلترهای بیشتر'} density="compact">
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <ErpField label="ماهیت گردش"><ErpSelect value={direction} onChange={e=>setDirection(e.target.value)}>
+            <option value="">همه</option><option value="debit">بدهکار</option><option value="credit">بستانکار</option>
+          </ErpSelect></ErpField>
+          <ErpField label="پروژه"><ErpSelect value={project} onChange={e=>setProject(e.target.value)}>
+            <option value="">همه پروژه‌ها</option>
+            {choices.projects.map(value=><option key={value} value={value}>{accountText(value)}</option>)}
+          </ErpSelect></ErpField>
+          <ErpField label="شماره فاکتور خروج"><ErpInput value={dispatch} onChange={e=>setDispatch(e.target.value)}/></ErpField>
+          <ErpField label="شماره سند"><ErpInput value={documentNumber} onChange={e=>setDocumentNumber(e.target.value)}/></ErpField>
+        </div>
+        <div className="flex flex-wrap items-center gap-3">
+          {choices.contracts.map(({id,label})=><ErpCheckbox key={id} label={'قرارداد '+accountText(label)} checked={selected.includes(id)}
+            onChange={()=>setSelected(old=>old.includes(id)?old.filter(key=>key!==id):[...old,id])}/>)}
+          <ErpButton label="پاک کردن فیلترها" tone="neutral" onClick={()=>{
+            setSelected([]);setProject('');setDirection('');setDispatch('');setDocumentNumber('');setSearch('');setKind('');
+          }}/>
+        </div>
+      </ErpDisclosure>
       <div className="grid items-end gap-3 sm:grid-cols-2 lg:grid-cols-5">
         <ErpField label="نوع گردش">
           <ErpSelect value={kind} onChange={event => setKind(event.target.value)}>
@@ -490,13 +544,13 @@ function StatementPanel({ trips, renderSale, version, profileId, canExport, expo
             <option value="RECEIPT">دریافت</option>
             <option value="RETURN">برگشت فروش</option>
             <option value="REFUND">استرداد</option>
-            <option value="DISCOUNT">تخفیف تسویه</option>
+            <option value="DISCOUNT">تخفیف</option>
             <option value="CORRECTION">اصلاح</option>
             <option value="TRANSFER">انتقال اعتبار</option>
             <option value="UNPAID">تسویه‌نشده</option>
           </ErpSelect>
         </ErpField>
-        <ErpField label="جستجوی قرارداد یا فاکتور">
+        <ErpField label="جستجو در شرح و مشخصات">
           <ErpInput type="search" value={search} onChange={event => setSearch(event.target.value)} />
         </ErpField>
         <ErpPersianDateField persianDigits label="تاریخ گزارش و شاخص‌ها" valueFormat="iso-date" value={basis} onChange={setBasis} disableFutureDates />
@@ -506,10 +560,10 @@ function StatementPanel({ trips, renderSale, version, profileId, canExport, expo
           aria-invalid={invalid} aria-describedby={invalid ? rangeErrorId : undefined} />
       </div>
       <div className="flex flex-wrap gap-2">
-        <ErpButton label="همه تاریخ‌ها" tone="neutral" disabled={!from && !through && !basis} onClick={() => { setBasis(''); setFrom(''); setThrough(''); }} />
         {canExport && report && !invalid && <>
-          <ErpButton label="پی‌دی‌اف صورتحساب" icon={FaFilePdf} disabled={exporting} onClick={() => download('pdf', report.range)} />
-          <ErpButton label="اکسل صورتحساب" icon={FaFileExcel} disabled={exporting} onClick={() => download('xlsx', report.range)} />
+          <ErpButton label="چاپ" tone="neutral" disabled={exporting} onClick={() => download("print",{...report.range,detailed})} />
+          <ErpButton label="پی‌دی‌اف صورتحساب" icon={FaFilePdf} disabled={exporting} onClick={() => download('pdf', {...report.range,detailed})} />
+          <ErpButton label="اکسل صورتحساب" icon={FaFileExcel} disabled={exporting} onClick={() => download('xlsx', {...report.range,detailed})} />
         </>}
       </div>
       {invalid ? <ErpInlineState kind="error" title={<span id={rangeErrorId}>شروع و پایان دوره را به ترتیب و تا تاریخ گزارش انتخاب کنید.</span>} />
@@ -519,8 +573,8 @@ function StatementPanel({ trips, renderSale, version, profileId, canExport, expo
           <div role="group" aria-label="شاخص‌های گردش حساب" className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
             {([
               { label: 'مانده اول دوره', value: statementBalance(report.data.opening), tone: 'info', Icon: FaCalendarAlt },
-              { label: 'جمع بدهکار', value: accountMoney(report.data.debit), tone: 'danger', Icon: FaArrowUp },
-              { label: 'جمع بستانکار', value: accountMoney(report.data.credit), tone: 'success', Icon: FaArrowDown },
+              { label: filtered?'جمع بدهکار انتخابی':'جمع بدهکار', value: accountMoney(report.data.debit), tone: 'danger', Icon: FaArrowUp },
+              { label: filtered?'جمع بستانکار انتخابی':'جمع بستانکار', value: accountMoney(report.data.credit), tone: 'success', Icon: FaArrowDown },
               { label: 'مانده پایان دوره', value: statementBalance(report.data.closing), tone: 'purple', Icon: FaWallet },
             ] as const).map(({ label, value, tone, Icon }) => (
               <ErpCard key={label} tone={tone} className="flex min-w-0 flex-col justify-between gap-2 p-3">
@@ -542,22 +596,53 @@ function StatementPanel({ trips, renderSale, version, profileId, canExport, expo
         </>}
     </div>
   </ErpSection>
-  {report && !invalid && !failure && <ErpSection title="ریزگردش">
+  {report && !invalid && !failure && <ErpSection title={detailed?'ریزگردش حساب':'گردش حساب عادی'} actions={detailed && report.data.rows.some(row=>row.details?.length)?[{
+    label:collapsed.length?'باز کردن همه جزئیات':'بستن همه جزئیات',
+    onClick:()=>setCollapsed(collapsed.length?[]:report.data.rows.map(row=>row.id))
+  }]:undefined}>
           {!report.data.rows.length ? <ErpEmptyState title="گردشی با این شرایط پیدا نشد" /> :
             <div className="max-w-full overflow-x-auto" role="region" aria-label="جدول ریزگردش" tabIndex={0}>
               <table className={scope.statement + " w-full text-right"}>
-                <thead><tr>{['تاریخ','شرح','بدهکار','بستانکار','مانده حساب','تسویه‌نشده','مستندات'].map(title =>
+                <thead><tr>{['ردیف','تاریخ','سند','شرح','بدهکار','بستانکار','مانده حساب','تسویه‌نشده','مستندات'].map(title =>
                   <th scope="col" key={title} className="whitespace-nowrap p-3">{title}</th>)}</tr></thead>
-                <tbody>{report.data.rows.map(row => {
+                <tbody>
+                {(report.range.from || BigInt(report.data.opening)!==BigInt(0)) && <tr>
+                  <th colSpan={6}>مانده انتقالی از قبل</th><td>{statementBalance(report.data.opening)}</td><td colSpan={2}/>
+                </tr>}
+                {report.data.rows.map((row,index) => {
                   const trip = row.invoiceId && trips?.find(t => t.postings.some(post => post.id === row.invoiceId));
-                  const caption = movementCaption(row, trip ? trip.waybill : undefined);
+                  const caption = movementCaption({...row,contract:'',voucher:'',dispatchNumber:'',label:row.component || row.label}, trip ? trip.waybill : undefined);
                   const documents = renderSale(row);
                   const expanded = !!documents && expandedRow === row.id;
                   const saleLabel = trip ? accountText('جزئیات بار و فاکتور '+trip.number) : 'اسناد مرتبط';
-                  return <Fragment key={row.id}><tr>
+                  const toggle=()=>setExpandedRow(expanded ? undefined : row.id);
+                  const hidden=collapsed.includes(row.id);
+                  const number=accountText(row.voucher);
+                  const invoice=accountText(row.dispatchNumber);
+                  return <Fragment key={row.id}>
+                  {detailed && !!row.details?.length && <tr><td colSpan={9} className="sds-surface-subtle">
+                    <ErpPressable variant="soft" size="compact" aria-expanded={!hidden}
+                      onClick={()=>setCollapsed(old=>hidden?old.filter(id=>id!==row.id):[...old,row.id])}>
+                      {hidden?'نمایش':'بستن'} اقلام فاکتور {invoice} · قرارداد {accountText(row.contract,'—')}
+                    </ErpPressable>
+                    {!hidden && <table className="mt-2 w-full text-xs" aria-label={'اقلام فاکتور '+invoice}>
+                      <thead><tr>{['شرح','توضیحات','طول','عرض','مترمربع','فی (ریال)','واحد'].map(title=><th key={title} scope="col">{title}</th>)}</tr></thead>
+                      <tbody>{row.details.map((item,i)=><tr key={i}>
+                        {[item.label,item.note,item.length,item.width,item.area,item.rateRials?accountMoney(item.rateRials):'',item.unit].map((value,j)=>
+                          <td key={j}>{accountText(value,'—')}</td>)}
+                      </tr>)}</tbody>
+                    </table>}
+                  </td></tr>}
+                  <tr>
+                  <td>{(index+1).toLocaleString('fa-IR')}</td>
                   <td className="whitespace-nowrap p-3">{dateFa(row.at.slice(0,10))}</td>
+                  <td>{row.voucherId ? <ErpButton label={number || 'سند'} tone="neutral" onClick={()=>openEvidence(row.voucherId!)} disabled={evidenceLoading} /> : number || '—'}</td>
                   <td className="min-w-40 space-y-1 p-3">
-                    <strong>{caption.title}</strong>
+                    <strong>{invoice?caption.title.replace(/\s*·?\s*فاکتور خروج [۰-۹]+/,''):caption.title}</strong>
+                    <div className="flex flex-wrap gap-1">
+                      {invoice && (documents?<ErpButton label={'فاکتور خروج '+invoice} tone="neutral" onClick={toggle}/>:<span>فاکتور خروج {invoice}</span>)}
+                      {row.contractId && row.contract ? <ErpButton label={'قرارداد '+accountText(row.contract)} tone="neutral" href={'/dashboard/accounting/contracts/'+encodeURIComponent(row.contractId)}/> : accountText(row.contract)}
+                    </div>
                     {caption.detail && <p className="break-words text-xs sds-text-secondary">{caption.detail}</p>}
                   </td>
                   <td className="whitespace-nowrap p-3">{accountMoney(row.debit)}</td>
@@ -570,8 +655,13 @@ function StatementPanel({ trips, renderSale, version, profileId, canExport, expo
                     {!!documents && <ErpPressable variant="soft" size="compact" className="inline-flex" title={saleLabel} aria-label={saleLabel} aria-expanded={expanded} aria-controls={expanded ? panelId : undefined} onClick={()=>setExpandedRow(expanded ? undefined : row.id)}><FaTruck aria-hidden="true" /></ErpPressable>}
                   </div></td>
                 </tr>
-                {expanded && <tr><td id={panelId} colSpan={7}>{documents}</td></tr>}
+                {expanded && <tr><td id={panelId} colSpan={9}>{documents}</td></tr>}
                 </Fragment>;})}</tbody>
+              <tfoot><tr className="font-bold">
+                <th scope="row" colSpan={4}>{filtered?'جمع انتخابی':'جمع گردش دوره'}</th>
+                <td>{accountMoney(report.data.debit)}</td><td>{accountMoney(report.data.credit)}</td>
+                <td>{statementBalance(report.data.closing)}</td><td colSpan={2}/>
+              </tr></tfoot>
               </table>
             </div>}
   </ErpSection>}

@@ -793,7 +793,7 @@ test('statement shows pending departures only in records and posts only the sele
   await expect(panel).toHaveCount(0);
   await expect(page.getByRole('button',{name:/ثبت در حساب مشتری|ثبت انتخاب‌شده‌ها|ثبت دریافت|تخصیص به بدهی|سایر عملیات/})).toHaveCount(0);
   await page.getByRole('button',{name:/رکوردها و دریافتنی‌ها/}).click();
-  await expect(panel).toContainText('۱۰۰٬۸۰۰٬۰۰۰ تومان');
+  await expect(panel).toContainText('۱٬۰۰۸٬۰۰۰٬۰۰۰ ریال');
   const post=panel.getByRole('button',{name:'ثبت در حساب مشتری',exact:true});
   await expect(post).toHaveCount(2);
   await post.first().click();
@@ -816,11 +816,18 @@ test('statement shows pending balance, linked return and directs settlement to t
   await page.route('**/customer-profiles/*/statement**',route=>route.fulfill({json:{success:true,data:{
     opening:'-1008005000',closing:'-5000',debit:'1008000000',credit:'0',rows:[{
       id:'d1',at:'2026-12-22',label:'فروش · TRIP-2-1',voucher:'ACC-2026-e0022698-4b39-4895-bd5f-e4971b95ad38',voucherId:'voucher',invoiceId:'posting',debit:'1008000000',credit:'0',balance:'-5000',
-      kind:'SALE',dispatchNumber:'2',unpaidRials:'700000000',relatedItemIds:['return1'],
+      kind:'SALE',dispatchNumber:'2',details:[{label:'مرمریت',area:'15',rateRials:'3800000'}],unpaidRials:'700000000',relatedItemIds:['return1'],
     }]}}}));
   await page.getByRole('button',{name:'گردش حساب',exact:true}).click();
   await expect(page.getByRole('region',{name:'جدول ریزگردش'})).toContainText('۵٬۰۰۰ ریال · بستانکار');
   const table=page.getByRole('region',{name:'جدول ریزگردش'});
+  await expect(table).not.toContainText('مرمریت');
+  await page.getByRole('button',{name:'ریزگردش حساب',exact:true}).click();
+  await expect(table).toContainText('مرمریت');
+  await expect(table).toContainText('۳٬۸۰۰٬۰۰۰ ریال');
+  await page.getByRole('button',{name:'بستن همه جزئیات'}).click();
+  await expect(table).not.toContainText('مرمریت');
+  await page.getByRole('button',{name:'گردش حساب عادی',exact:true}).click();
   await expect(table).toContainText('فاکتور خروج ۲');
   await expect(table).toContainText('بارنامه ۱');
   await expect(table).not.toContainText(/TRIP-|ACC-/);
@@ -841,7 +848,7 @@ test('statement shows pending balance, linked return and directs settlement to t
   }
   await page.getByRole('button',{name:/جزئیات بار و فاکتور/}).click();
   await expect(page.getByRole('button',{name:/برگشت فروش ۵٬۰۰۰ ریال/})).toBeVisible();
-  await page.getByRole('button',{name:/برگشت فروش ۵۰۰ تومان/}).click();
+  await page.getByRole('button',{name:/برگشت فروش ۵٬۰۰۰ ریال/}).click();
   await expect(page.getByText('سند آزمایشی برگشت فروش',{exact:true})).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(page.getByRole('button',{name:/مشاهده و چاپ فاکتور/})).toBeVisible();

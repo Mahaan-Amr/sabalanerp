@@ -1223,14 +1223,21 @@ function dependencyInputs(base,commit,postgresId) {
   assert.equal(base.recoveryPostgres,postgresId);
   command('git',['merge-base','--is-ancestor',base.commit,commit]);
   // dependency_prefix ends before backend package.json, node_modules (including
-  // the generated client), schema and migration copies. Pin both Prisma trees
-  // for the reviewed 109 to 116 transition. All other deltas remain ineligible.
+  // the generated client), schema and migration copies. This permits
+  // dependency reuse only. It never grants migration or release admission.
   const prismaTree = rev => command('git',['rev-parse',rev+':backend/prisma']).trim();
   const prior = prismaTree(base.commit), next = prismaTree(commit);
   if (prior !== next) {
-    assert.equal(base.commit,'7178a06c8110b85ffebbff21f2bc7f311a344405');
-    assert.equal(prior,'b174eed535abc79ca59501ee833689285bbf1812');
-    assert.equal(next,'58e9334f77d6f18b3f9d6825ccc586ea954cb72f');
+    if (base.commit === 'c7cc8358d2a742f1d1623508d14060eabdbc0585') {
+      // Paper 558 to the reviewed measurement + SMS 560 tree. Both images
+      // still build from the candidate and the backend regenerates Prisma.
+      assert.equal(prior,'90e3f7c69d4cd7884ee15c9df0dbb974f18a803d');
+      assert.equal(next,'4ca337c46dddc7cf2ea9dc96a346ae812563148f');
+    } else {
+      assert.equal(base.commit,'7178a06c8110b85ffebbff21f2bc7f311a344405');
+      assert.equal(prior,'b174eed535abc79ca59501ee833689285bbf1812');
+      assert.equal(next,'58e9334f77d6f18b3f9d6825ccc586ea954cb72f');
+    }
   }
   command('git',['diff','--exit-code','--no-ext-diff',base.commit,commit,'--','packages',
     'backend/Dockerfile','frontend/Dockerfile','backend/package*.json','frontend/package*.json',

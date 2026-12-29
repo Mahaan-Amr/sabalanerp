@@ -10,7 +10,7 @@ import {execFileSync,spawnSync} from 'node:child_process';
 import {readPinnedContent} from './prebuilt-release-plan.mjs';
 import {fileURLToPath} from 'node:url';
 import {candidateGit} from './erp-blue-green-candidate.mjs';
-import {reviewErpFleet} from './erp-fleet-review.mjs';
+import * as fleetReview from './erp-fleet-review.mjs';
 import {reviewMigrationFleet} from './erp-migration-review.mjs';
 
 const diagnostic = {
@@ -32,7 +32,7 @@ function migrationStatus(migration) {
 }
 
 export function nextReleasePlan(repository, inventory, ...review) {
-  const fleet = reviewErpFleet(repository, inventory);
+  const fleet = fleetReview.reviewErpFleet(repository, inventory);
   const migration = reviewMigrationFleet(repository, inventory, ...review);
   const {browser, api, worker, candidate} = fleet;
   const git = candidateGit(repository);
@@ -51,6 +51,7 @@ export function nextReleasePlan(repository, inventory, ...review) {
   // verify the pinned manifest, installed images and live serving topology.
   const preview = route === 'private-qualification-only' && fleet.source.reason === 'same-runtime-first-pair';
   const {operations} = inventory;
+  const apiChange = browser === api && api !== worker && sourceChanged.api;
   const pairing = fleet.source.route === 'paired-ui-qualification' ? 'paired-ui-qualification'
     : preview ? 'same-runtime-first-pair' : fleet.source.route;
   const rotation = route === 'private-qualification-only' && pairing === 'paired-ui-qualification'
@@ -62,6 +63,7 @@ export function nextReleasePlan(repository, inventory, ...review) {
   if (migration.route === 'private-expansion-only') blocker = 'private-expansion-not-publicly-authorized';
   else if (migration.route !== 'no-migration') blocker = migration.reason || 'migration-review-unproven';
   else if (route !== 'private-qualification-only') blocker = fleet.blockers[0] || 'fleet-review-unproven';
+  else if (apiChange) blocker = 'independent-api-review-required';
   else if (typeof operations !== 'string' || !/^[a-f0-9]{40}$/.test(operations)) {
     blocker = 'exact-operations-commit-required';
   } else if (operations !== candidate && !preview && !rotation) {
@@ -83,6 +85,7 @@ export function nextReleasePlan(repository, inventory, ...review) {
     migrationStatus:migrationStatus(migration), maintenanceReviewRequired:blocker !== null,
     reason:blocker ?? 'private-qualification-only', sourceChanged, fleet, migration,
     controller:{candidate,operations:operations ?? null,pairing,blocker,operator},
+    ...(apiChange && {apiReadiness:readinessGuidance(repository,fleet,migration,inventory)}),
     backendImageReuseCheck:!blocker && preview ? 'private-preview-only' : null};
 }
 
@@ -102,14 +105,58 @@ const rotationRefreshSha256 = 'd15e9f49f2e5c1d6f8422276bd53882c6686494b4d2dd8e0e
 
 function supportsPairedRotation(repository,operations) {
   if (!rotationRefreshSha256) return false;
+  return matchesOperationsFiles(repository,operations,[['erp_release_operator.py',readinessFiles['erp_release_operator.py']],
+    ['erp_edge_refresh.py',rotationRefreshSha256]]);
+}
+
+function matchesOperationsFiles(repository,operations,files) {
   const git = candidateGit(repository,{binary:true});
-  return [['erp_release_operator.py',readinessFiles['erp_release_operator.py']],
-    ['erp_edge_refresh.py',rotationRefreshSha256]].every(([file,expected]) => {
+  return files.every(([file,expected]) => {
     const relative = 'deploy/scripts/'+file;
     const entry = git(['ls-tree',operations,'--',relative]).toString();
     if (!/^100(?:644|755) blob /.test(entry)) return false;
     return createHash('sha256').update(git(['cat-file','blob',operations+':'+relative])).digest('hex') === expected;
   });
+}
+
+function readinessGuidance(repository,fleet,migration,{operations,publicationSha256,workerSha256}) {
+  const unavailable = reason => ({reason,command:null});
+  if (migration.route !== 'no-migration' || fleet.schema.some(row => row.classification !== 'unchanged')) {
+    return unavailable(migration.reason || 'schema-or-history-review');
+  }
+  if (typeof fleetReview.reviewErpApiFleet !== 'function') return unavailable('api-fleet-review-unavailable');
+  const {browser,api,worker,candidate,retainedApis} = fleet;
+  let proposal;
+  try {
+    // Only observed identities enter the proposal. No approval is supplied.
+    proposal = fleetReview.reviewErpApiFleet(repository,{browser,api,worker,candidate,retainedApis,
+      publicationSha256,workerSha256});
+  } catch {
+    return unavailable('api-fleet-review-unavailable');
+  }
+  const [reason] = proposal.blockers;
+  if (reason !== 'independent-api-review-required') return unavailable(reason || 'api-proposal-unproven');
+  if (proposal.blockers.length !== 1 || proposal.route !== 'protected-maintenance' ||
+      proposal.review?.format !== 'sabalan-erp-api-read-review/v1' || proposal.productionAdmission !== false ||
+      proposal.onlineMutation !== false || proposal.review.candidate !== candidate ||
+      proposal.review.publicationSha256 !== publicationSha256 || proposal.review.workerSha256 !== workerSha256 ||
+      !proposal.review.comparisons.some(row => row.from === api && row.changes.length > 0)) {
+    return unavailable('api-proposal-unproven');
+  }
+  if (typeof operations !== 'string' || !/^[a-f0-9]{40}$/.test(operations)) {
+    return unavailable('exact-operations-commit-required');
+  }
+  try {
+    if (candidateGit(repository)('cat-file','-t',operations).trim() !== 'commit') {
+      return unavailable('exact-operations-commit-required');
+    }
+    if (!matchesOperationsFiles(repository,operations,Object.entries(readinessFiles))) {
+      return unavailable('api-readiness-files-mismatch');
+    }
+  } catch {
+    return unavailable('api-readiness-operations-unavailable');
+  }
+  return {reason,command:['--operator',operations,candidate,'api-readiness','<request-sha256>']};
 }
 
 function verifyReadiness(operations,candidate,digest,pinned) {

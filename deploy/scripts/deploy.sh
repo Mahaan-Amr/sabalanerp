@@ -19,7 +19,7 @@ const [root,planFile,planPin,comparisonFile,comparisonPin]=process.argv.slice(2)
 const digest=value=>typeof value==='string' && /^[a-f0-9]{64}$/.test(value);
 const image=value=>typeof value==='string' && /^sha256:[a-f0-9]{64}$/.test(value);
 const baseline='0607764cfee13baed3ee7638acd966e5e711daaf';
-const candidate='0804b08c4763beba9dac374fa007fe1d69412d3e';
+const legacy='0804b08c4763beba9dac374fa007fe1d69412d3e';
 const denied={format:'sabalan-backend-sms-maintenance-review/v1',status:'blocked',stopBeforeMaintenance:true,
   productionAdmission:false,maintenanceAllowed:false,workerStartAllowed:false,
   onlineMutation:false,publicMigrationAuthorized:false,trafficOpenAllowed:false};
@@ -43,7 +43,9 @@ async function review(){
   const plan=JSON.parse(pinned(planFile,planPin,true));
   assert.equal(plan.format,'sabalan-maintenance-image-selection/v2');
   assert.deepEqual(plan.target,{composeFile:'docker-compose.prod.yml',qaPlanSha256:null});
-  assert.ok(plan.applicationCommit===candidate && plan.applicationTree==='9375577124ca01901001257d8936aee80e1f2dd5' &&
+  const candidate=plan.applicationCommit;
+  assert.ok(typeof candidate==='string' && /^[a-f0-9]{40}$/.test(candidate) &&
+    typeof plan.applicationTree==='string' && /^[a-f0-9]{40}$/.test(plan.applicationTree) &&
     plan.inquirySourceCommit===null && image(plan.images.backend.image));
   // These are Maintenance Git inventory entries, not online host-pack
   // capabilities. Verify the complete evaluator closure before importing it.
@@ -80,15 +82,23 @@ async function review(){
   const migration=comparison?reviewMigrationFleet(root,comparison.fleet):reviewMigration(root,baseline,candidate).report;
   assert.ok(migration.productionAdmission===false && migration.onlineMutation===false &&
     migration.route==='protected-maintenance');
+  const transition=migration.sourceTransition;
+  const [first,last]=transition?.steps??[];
+  const sms='20261228170000_sms_tracking';
+  const single=candidate===legacy && transition?.migration===sms && transition.after.count===559;
+  const combined=transition?.steps?.length===2 &&
+    first.migration==='20261228131500_project_return_measurement_modes' && last.migration===sms &&
+    first.before.sha256===transition.before.sha256 && first.after.count===559 &&
+    first.after.sha256===last.before.sha256 && last.after.sha256===transition.after.sha256 &&
+    transition.after.count===560;
   if(migration.stopBeforeMutation!==true || migration.publicMigrationAuthorized!==false ||
-      migration.sourceTransition?.migration!=='20261228170000_sms_tracking' ||
-      migration.sourceTransition.before.count!==558 || migration.sourceTransition.after.count!==559){
+      transition?.before?.count!==558 || !(single || combined)){
     blockers.add('sms-source-transition-unproven');
   }else for(const reason of migration.blockers)blockers.add(reason);
 
   // The evaluator consumes adjacent observations at an actual fenced cut.
   // Never synthesize the future post-DDL state from a preflight snapshot.
-  // A post-559 code return retains the qualified tracking owner and ledger.
+  // A post-SMS code return retains the qualified tracking owner and ledger.
   const worker={};
   for(const action of ['handoff','rollback']){
     const sample=comparison?.[action];
@@ -96,6 +106,11 @@ async function review(){
       blockers.add(action+'-cut-observations-required');
       continue;
     }
+    const source=sample.evidence?.manifest?.source;
+    if(source?.commit!==candidate || source.tree!==plan.applicationTree ||
+        source.backendTree!==git('rev-parse','--verify',candidate+':backend').trim() ||
+        sample.evidence?.after?.ledger?.sha256!==transition?.after?.sha256)
+      blockers.add(action+':worker-candidate-mismatch');
     const result=assessSmsWorkerCompatibility({action,image:target,cutSha256:sample.cutSha256},sample.evidence);
     assert.ok(result.productionAdmission===false && result.workerStartAllowed===false && result.onlineMutation===false);
     worker[action]={status:result.status,conflicts:result.conflicts};
@@ -3612,7 +3627,7 @@ if [ "${DEPLOYMENT_MODE}" = release ] && [ "${CAPTURE_ONLY}" -eq 0 ] \
           pending.some(name => typeof name !== "string" || !/^\d{14}_[a-zA-Z0-9_]+$/.test(name)) ||
           new Set(pending).size !== pending.length) throw Error();
       if (pending.includes("20261228170000_sms_tracking")) {
-        console.error("SMS migration 559 requires dedicated Maintenance. The ordinary release cannot apply it.");
+        console.error("SMS tracking and its pending predecessors require dedicated Maintenance. The ordinary release cannot apply it.");
         process.exit(1);
       }
       // Older accounting plans carry releaseAdmission:false until checkpointing.

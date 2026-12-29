@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { readPinnedContent } from './prebuilt-release-plan.mjs';
 import { assertProtectedLock } from './erp-protected-routing-owner.mjs';
 
@@ -140,6 +141,116 @@ async function recheck(runtime, biometricOwner, before, unchanged, work) {
   return evidence;
 }
 
+// The launcher rechecks every pinned module before releasing the result.
+// Never expose a credential-bearing render to a terminal or a regular file.
+let composeResult;
+export function releaseComposeResult() {
+  assert.ok(command === 'compose' && !process.exitCode);
+  if (!composeResult) return;
+  if (Buffer.isBuffer(composeResult)) assert.ok(fs.fstatSync(1).isFIFO());
+  process.stdout.write(composeResult);
+  composeResult = undefined;
+}
+
+// The approved owner, the final Compose rendering and the process starting
+// the backend share one lifetime. No overlay path, caller-supplied command,
+// temporary file, log or environment variable carries the registry binding.
+async function composeUnderLease(withVerifiedBiometricCompose, before) {
+  const [composeAction, timeout, ...extra] = process.argv.slice(9);
+  const mutating = ['create', 'rollback'].includes(composeAction);
+  assert.ok(!extra.length && (mutating ? /^[1-9][0-9]{0,2}$/.test(timeout) && Number(timeout) <= 900 :
+    ['config', 'hash'].includes(composeAction) && timeout === undefined));
+  assert.equal(repository, '/opt/sabalanerp');
+  const rollback = phase === 'ROLLBACK_STARTED';
+  const forward = phase === 'RELEASE_STARTED';
+  const initial = phase === 'LEASE_ACQUIRED';
+  const unchanged = ['LEASE_ACQUIRED', 'MAINTENANCE_REQUESTED', 'TRAFFIC_BLOCKED',
+    'SERVICES_DRAINED', 'LOCAL_CHECKPOINT_VERIFIED', 'REMOTE_CHECKPOINT_VERIFIED'].includes(phase);
+  assert.ok(forward || rollback || unchanged);
+  if (unchanged) assert.ok(!before.rows.some(row =>
+    ['MUTATION_STARTED', 'ROLLBACK_STARTED', 'TRAFFIC_OPENED'].includes(row.phase)));
+  if (mutating) assert.equal(composeAction, forward ? 'create' : 'rollback');
+  if (composeAction === 'hash') assert.ok(forward || initial);
+  if (composeAction === 'config') assert.ok(fs.fstatSync(1).isFIFO());
+  const session = JSON.parse(readPinnedContent(sessionPath, undefined, { maximum: 1024 ** 2 }));
+  const restoring = rollback || (unchanged && (!initial || composeAction === 'rollback' ||
+    process.env.DEPLOYMENT_BACKEND_IMAGE === session.rollbackReleaseSet.backend));
+  const image = restoring ? session.rollbackReleaseSet.backend : session.controlImage;
+  assert.ok(/^sha256:[a-f0-9]{64}$/.test(image) && process.env.DEPLOYMENT_BACKEND_IMAGE === image);
+  const request = Object.freeze({ repository, sessionPath, deploymentId, releaseId, targetCommit, phase,
+    command: unchanged ? 'unchanged' : 'verify', action: 'verify', composeAction });
+  const prefix = ['--host=unix:///var/run/docker.sock', 'compose', '--env-file', repository + '/deploy/.env.prod',
+    '-f', 'docker-compose.prod.yml', '-f', '/etc/sabalan-runtime/docker-compose.native-postgres.yml',
+    '-f', '/etc/sabalan-runtime/docker-compose.host-ingress.yml'];
+  const env = { ...process.env, COMPOSE_PROFILES: composeAction === 'config' ? 'deployment' : '' };
+  for (const key of Object.keys(env)) {
+    if (key.startsWith('DOCKER_') || key.startsWith('COMPOSE_') && key !== 'COMPOSE_PROFILES') delete env[key];
+  }
+  delete env.DEPLOYMENT_LEASE_TOKEN;
+  env.PATH = '/usr/bin:/bin';
+  env.COMPOSE_PROJECT_NAME = 'sabalanerp';
+  const expires = Date.parse(before.rows.at(-1).details.leaseExpiresAt);
+  let entered = false, complete = false, output;
+  await withVerifiedBiometricCompose(request, async ({ overlay, assertOwnership }) => {
+    assert.ok(!entered);
+    entered = true;
+    const guard = async () => {
+      assert.ok(await assertOwnership() === true);
+      assert.deepEqual(observe(), before);
+      assert.ok(expires > Date.now() + 30000);
+    };
+    async function compose(args, input) {
+      await guard();
+      const limit = args[0] === 'up' ? (Number(timeout) + 10) * 1000 : 30000;
+      assert.ok(expires > Date.now() + limit + 30000);
+      const bytes = execFileSync('/usr/bin/docker', [...prefix, ...(input ? ['-f', '-'] : []), ...args],
+        { cwd: repository, env, input, stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 16 * 1024 ** 2, timeout: limit });
+      await guard();
+      return bytes;
+    }
+    const render = ['config', '--format', 'json'];
+    const base = JSON.parse(await compose(render));
+    const service = base.services.backend;
+    const key = 'BIOMETRIC_WORKSTATION_REGISTRY_DIR';
+    const target = '/run/sabalan-biometric-registry';
+    assert.ok(base.name === 'sabalanerp' && service.image === image && !Object.hasOwn(service.environment, key));
+    const baseJson = service.environment.BIOMETRIC_WORKSTATIONS_JSON;
+    assert.ok(typeof baseJson === 'string' && baseJson.length > 0);
+    const binding = typeof overlay === 'function' ? await overlay(image, baseJson) : overlay;
+    assert.deepEqual(binding, { services: { backend: { image, environment: { [key]: target },
+      volumes: [{ type: 'bind', source: registryRoot, target, read_only: true,
+        bind: { create_host_path: false, propagation: 'rprivate' } }] } } });
+    const input = Buffer.from(JSON.stringify(binding));
+    const rendered = await compose(render, input);
+    const effective = JSON.parse(rendered);
+    const backend = effective.services.backend;
+    assert.equal(backend.environment[key], target);
+    delete backend.environment[key];
+    const mounts = backend.volumes.filter(mount => mount.target === target);
+    assert.ok(mounts.length === 1 && mounts[0].type === 'bind' && mounts[0].source === registryRoot &&
+      mounts[0].read_only === true && mounts[0].bind?.propagation === 'rprivate' &&
+      mounts[0].bind.create_host_path !== true);
+    backend.volumes = backend.volumes.filter(mount => mount.target !== target);
+    assert.deepEqual(effective, base);
+    if (composeAction === 'config') output = rendered;
+    else if (composeAction === 'hash') {
+      const yaml = (await compose(['config'], input)).toString('utf8');
+      assert.ok(yaml.length && yaml.endsWith('\n'));
+      const normalized = yaml.split('\n').filter(line =>
+        !/PERFORMANCE_(RUNTIME|RELEASE)_INFRASTRUCTURE_HASH:/.test(line)).join('\n');
+      output = createHash('sha256').update(normalized).digest('hex');
+    } else {
+      await compose(['up', '-d', '--force-recreate', '--no-deps', '--no-build', '--pull', 'never',
+        '--wait', '--wait-timeout', timeout, 'backend', 'frontend'], input);
+    }
+    await guard();
+    complete = true;
+  });
+  assert.ok(complete);
+  assert.deepEqual(observe(), before);
+  composeResult = output;
+}
+
 async function main() {
   const current = enrollment();
   if (command === 'legacy' || (command === 'status' && !current)) {
@@ -158,8 +269,8 @@ async function main() {
   // Never import a path from the deployment session or reconstruct an authority
   // from serialized claims. Missing provisioning blocks before maintenance.
   const { withDeploymentRegistry, withBiometricDeploymentAuthority, biometricOwner,
-    withVerifiedDeploymentOwner } = await import('./biometric-registry-controller.mjs');
-  if (typeof withVerifiedDeploymentOwner !== 'function') {
+    withVerifiedDeploymentOwner, withVerifiedBiometricCompose } = await import('./biometric-registry-controller.mjs');
+  if (typeof withVerifiedDeploymentOwner !== 'function' || typeof withVerifiedBiometricCompose !== 'function') {
     throw new Error('BIOMETRIC_HOST_AUTHORITY_UNAVAILABLE');
   }
   assert.ok([withDeploymentRegistry, withBiometricDeploymentAuthority, biometricOwner]
@@ -173,6 +284,7 @@ async function main() {
   assert.deepEqual(before.current, current);
   const heartbeat = before.rows.at(-1);
   assert.ok(heartbeat.event === 'lease-heartbeat' && Date.parse(heartbeat.details.leaseExpiresAt) > Date.now());
+  if (command === 'compose') return composeUnderLease(withVerifiedBiometricCompose, before);
   const unchanged = command === 'unchanged';
   const rollback = phase === 'ROLLBACK_STARTED';
   const record = command === 'record';

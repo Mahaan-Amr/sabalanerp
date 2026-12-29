@@ -3,6 +3,8 @@ set -eu
 NATIVE_EDGE=0
 NATIVE_REFRESH=0
 NATIVE_CONTROL=0
+configuration_owner_mode=pending
+configuration_render=base
 if [ "${1:-}" != --verify-native-postgres ] && { [ -n "${SABALAN_DATABASE_TRANSPORT:-}" ] || [ -e /run/sabalan-postgres ] || [ -e /etc/sabalan-postgres ]; }; then
   if [ "$#" -eq 7 ] && { [ "$1" = --adopt-erp-edge ] || [ "$1" = --refresh-erp-edge ]; } && [ "$4" = --maintenance-images ] &&
     [ "$5" = /opt/sabalanerp/deploy/.env.prod ] && [ -z "${SABALAN_DATABASE_TRANSPORT:-}" ] &&
@@ -433,6 +435,37 @@ native_release() {
 }
 
 run_compose() {
+  if [ "$configuration_owner_mode" = protected ]; then
+    case "$1" in
+      config)
+        case "$configuration_render" in
+          runtime)
+            [ "$#" = 3 ] && [ "$2" = --format ] && [ "$3" = json ] || return 1
+            configuration_compose config
+            return $? ;;
+          hash)
+            [ "$#" = 1 ] || return 1
+            configuration_compose hash
+            return $? ;;
+        esac
+        ;;
+      up)
+        case " $* " in
+          *" backend "*)
+            # Do not forward arbitrary Compose flags across the authority boundary.
+            [ "$#" = 12 ] && [ "$*" = "up -d --force-recreate --no-deps --no-build --pull never --wait --wait-timeout ${10} backend frontend" ] || return 1
+            if [ "${DEPLOYMENT_PHASE:-}" = RELEASE_STARTED ]; then
+              configuration_compose create "${10}"
+            else
+              configuration_compose rollback "${10}"
+            fi
+            return $? ;;
+          *" --no-deps "*) ;;
+          *) return 1 ;;
+        esac ;;
+      create|run|start|restart|build) return 1 ;;
+    esac
+  fi
   if [ "$NATIVE_CONTROL" -eq 1 ]; then
     set -- -f /etc/sabalan-runtime/docker-compose.native-postgres.yml -f /etc/sabalan-runtime/docker-compose.host-ingress.yml "$@"
   fi
@@ -797,7 +830,7 @@ refresh_runtime_mount() (
 )
 
 start_release_services() {
-  verify_database_role_pin || return 1
+  configuration_render=runtime verify_database_role_pin || return 1
   wait_seconds="$1"
   if [ "${CAPTURE_ONLY}" -eq 1 ]; then
     [ "${MUTATION_STARTED}" -eq 0 ] && [ "${MAINTENANCE_ACTIVE}" -eq 1 ] && [ -n "${CAPTURE_ONLY_SNAPSHOT:-}" ] && [ -n "${capture_pause_started:-}" ] || return 1
@@ -820,7 +853,7 @@ start_release_services() {
     else
       compose up -d --force-recreate --no-deps --no-build --pull never --wait --wait-timeout "$wait_seconds" nginx || return 1
     fi
-    verify_database_role_pin "$(compose ps -q backend)" && verify_retired_inquiry_runtime || return 1
+    configuration_render=runtime verify_database_role_pin "$(compose ps -q backend)" && verify_retired_inquiry_runtime || return 1
     return 0
   fi
   if [ "${DEPLOYMENT_CLAMAV_OPERATION}" = incident-recovery ] && [ "${DEPLOYMENT_PHASE:-}" = ROLLBACK_STARTED ]; then
@@ -1808,14 +1841,36 @@ cleanup_locks() {
   if [ "$NATIVE_EDGE" != 1 ]; then flock -u 9 >/dev/null 2>&1 || true; fi
 }
 
-configuration_owner() {
+# Rendering the control service for a heartbeat cannot request a second
+# registry lease. It never creates an application container.
+configuration_compose() (
+  [ "$configuration_owner_mode" = protected ] && [ "$NATIVE_CONTROL" = 1 ] &&
+    [ "$DB_LEASE_ACQUIRED" = 1 ] && [ "$BOOTSTRAP" = 0 ] && [ "$CONFIGURATION_ACTIVE" = 0 ] &&
+    [ "$ENV_FILE" = /opt/sabalanerp/deploy/.env.prod ] && [ "$REPO_ROOT" = /opt/sabalanerp ] &&
+    [ "$DEPLOYMENT_APPLICATION_TOPOLOGY" = erp-only ] && [ "$LEGACY_RELEASE_GRAPH" = 0 ] &&
+    [ "$(runtime_compose_file)" = docker-compose.prod.yml ] || return 1
+  configuration_render=base
+  case "$1" in
+    create|rollback) [ "$MAINTENANCE_ACTIVE" = 1 ] && verify_public_maintenance || return 1 ;;
+    config|hash) ;;
+    *) return 1 ;;
+  esac
+  { prove_first_role_advisory && control heartbeat && prove_first_role_advisory; } >/dev/null || return 1
+  configuration_owner compose "$@" || return 1
+  prove_first_role_advisory >/dev/null || return 1
+  case "$1" in create|rollback) verify_public_maintenance || return 1 ;; esac
+)
+
+configuration_owner() (
+  owner_command="$1"
+  shift
   # Only Node builtins run until the independently supplied plan covers the
   # executable closure. No new release plan is needed to recover an unbound
   # legacy session. Never use session fields as a source of code identity.
   NODE_OPTIONS= NODE_PATH= node --input-type=module - "$OPERATIONS_ROOT" "$PREBUILT_RELEASE_PLAN" \
     "$PREBUILT_RELEASE_SHA256" "$MAINTENANCE_RECOVERY_ID" "$MAINTENANCE_RECOVERY_PLAN_SHA256" \
-    "$MAINTENANCE_IMAGE_SELECTION" "$1" "$REPO_ROOT" "$SESSION_HOST_PATH" \
-    "${DEPLOYMENT_ID:-}" "${DEPLOYMENT_RELEASE_ID:-}" "${DEPLOYMENT_TARGET_COMMIT:-}" "${DEPLOYMENT_PHASE:-PREFLIGHT}" <<'CONFIGURATION_OWNER_NODE'
+    "$MAINTENANCE_IMAGE_SELECTION" "$owner_command" "$REPO_ROOT" "$SESSION_HOST_PATH" \
+    "${DEPLOYMENT_ID:-}" "${DEPLOYMENT_RELEASE_ID:-}" "${DEPLOYMENT_TARGET_COMMIT:-}" "${DEPLOYMENT_PHASE:-PREFLIGHT}" "$@" <<'CONFIGURATION_OWNER_NODE'
 import fs from 'node:fs';
 import path from 'node:path';
 import assert from 'node:assert/strict';
@@ -1934,16 +1989,18 @@ async function run(){
   verify('deploy/scripts/native_postgres.py');
   for(const service of registryServices)assert.ok(verified.has('backend/dist/services/'+service+'.js'));
   checkLock();
-  await import(url(runner));
+  const runnerModule=await import(url(runner));
+  assert.ok(!process.exitCode);
   checkLock();
   for(const name of verified)verify(name);
+  if(command==='compose')runnerModule.releaseComposeResult();
 }
 try{await run();}catch{
   console.error('Protected configuration requires the original verified operations files and deployment lock.');
   process.exitCode=1;
 }
 CONFIGURATION_OWNER_NODE
-}
+)
 
 legacy_configuration_only() {
   [ "${configuration_owner_mode:-}" = legacy ] && configuration_owner legacy
@@ -2066,7 +2123,20 @@ refresh_performance_database_identity() {
   PERFORMANCE_RELEASE_SCHEMA_HASH="$(node -e 'const v=require("fs").readFileSync(process.argv[1],"utf8");const h=JSON.parse(v).schemaHash;if(!/^[a-f0-9]{64}$/.test(h))process.exit(1);process.stdout.write(h)' "${identity_path}")"
   PERFORMANCE_RELEASE_POLICY_HASH="$(node -e 'const v=require("fs").readFileSync(process.argv[1],"utf8");const h=JSON.parse(v).policyHash;if(!/^[a-f0-9]{64}$/.test(h))process.exit(1);process.stdout.write(h)' "${identity_path}")"
   export PERFORMANCE_RELEASE_SCHEMA_HASH PERFORMANCE_RELEASE_POLICY_HASH
-  PERFORMANCE_RUNTIME_INFRASTRUCTURE_HASH="$(compose config | grep -v -e 'PERFORMANCE_RUNTIME_INFRASTRUCTURE_HASH:' -e 'PERFORMANCE_RELEASE_INFRASTRUCTURE_HASH:' | node -e "const c=require('node:crypto');let b='';process.stdin.on('data',d=>b+=d);process.stdin.on('end',()=>process.stdout.write(c.createHash('sha256').update(b).digest('hex')))")"
+  # The first schema observation precedes the database lease. Complete its
+  # protected runtime hash immediately after acquisition, before maintenance.
+  if [ "$configuration_owner_mode" = protected ] && [ "$DB_LEASE_ACQUIRED" = 0 ]; then return 0; fi
+  refresh_runtime_hash
+}
+
+refresh_runtime_hash() {
+  if [ "$configuration_owner_mode" = protected ]; then
+    PERFORMANCE_RUNTIME_INFRASTRUCTURE_HASH="$(configuration_render=hash compose config)" || return 1
+    [ "${#PERFORMANCE_RUNTIME_INFRASTRUCTURE_HASH}" = 64 ] || return 1
+    case "$PERFORMANCE_RUNTIME_INFRASTRUCTURE_HASH" in *[!0-9a-f]*) return 1 ;; esac
+  else
+    PERFORMANCE_RUNTIME_INFRASTRUCTURE_HASH="$(compose config | grep -v -e 'PERFORMANCE_RUNTIME_INFRASTRUCTURE_HASH:' -e 'PERFORMANCE_RELEASE_INFRASTRUCTURE_HASH:' | node -e "const c=require('node:crypto');let b='';process.stdin.on('data',d=>b+=d);process.stdin.on('end',()=>process.stdout.write(c.createHash('sha256').update(b).digest('hex')))")"
+  fi
   if [ -n "${DEPLOYMENT_PRESERVED_CLAMAV_BINDING_HEX:-}" ]; then
     PERFORMANCE_RUNTIME_INFRASTRUCTURE_HASH="$(preserved_clamav_guard infrastructure "${PERFORMANCE_RUNTIME_INFRASTRUCTURE_HASH}")" || return 1
   fi
@@ -2626,7 +2696,7 @@ fi
 configuration_owner_mode="$(configuration_owner status)" || exit 1
 case "$configuration_owner_mode" in
   protected)
-    [ "$DEPLOYMENT_MODE" = release ] && [ "$CAPTURE_ONLY" -eq 0 ] &&
+    [ "$NATIVE_CONTROL" = 1 ] && [ "$DEPLOYMENT_MODE" = release ] && [ "$CAPTURE_ONLY" -eq 0 ] &&
       [ ! -e "$CONFIGURATION_STATE" ] && [ ! -L "$CONFIGURATION_STATE" ] || exit 1 ;;
   legacy) ;;
   *) exit 1 ;;
@@ -3360,6 +3430,12 @@ fi
 DB_LEASE_ACQUIRED=1
 DEPLOYMENT_LEASE_TOKEN="$(session_value leaseToken)"
 export DEPLOYMENT_LEASE_TOKEN
+if [ "$configuration_owner_mode" = protected ]; then
+  DEPLOYMENT_PHASE=LEASE_ACQUIRED
+  export DEPLOYMENT_PHASE
+  configuration_render=runtime verify_database_role_pin || exit 1
+  refresh_runtime_hash || exit 1
+fi
 
 phase MAINTENANCE_REQUESTED
 if [ "${DRAINED_EARLY}" -eq 0 ]; then

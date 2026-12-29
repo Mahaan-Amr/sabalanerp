@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { allocationBalances, redirectPlan, customerAllocationData, customerAllocationPlan } from './customerAllocationPlan';
+import { freeReceiptOffer } from './customerAssigned';
 import { recoveredAllocationDraft } from './customerAllocationPending';
 import type { CustomerAccount } from './customerAccountModel';
 
@@ -101,4 +102,26 @@ test('pending allocation restores legacy toman amounts, shares and limits once w
   const stale = { ...draft, budgets: { ...draft.budgets, unused: '۱٫' } };
   assert.equal(recoveredAllocationDraft({ format: 'sabalan-allocation-pending/v1', draft: stale }).budgets.unused, '');
   assert.deepEqual(recoveredAllocationDraft({ format: 'sabalan-allocation-pending/v2', draft: recovered }), recovered);
+});
+
+test('open invoices offer only usable free receipts and leave destination and amount for the accountant', () => {
+  const account = {
+    contracts: [], treasuryChecks: [],
+    receipts: [
+      { id: 'a', componentKind: 'BANK', occurredAt: '2026-12-01', amountRials: '500', freeRials: '80' },
+      { id: 'b', componentKind: 'CHECK', occurredAt: '2026-12-01', freeRials: '50' },
+    ],
+    openItems: [
+      { id: 'i', kind: 'RECEIVABLE', sourceKind: 'SALE', invoiceId: 'trip', originalRials: '100', remainingRials: '60' },
+      { id: 'c', kind: 'CREDIT', remainingRials: '500' },
+    ],
+  } as unknown as CustomerAccount;
+  const data = customerAllocationData(account);
+  const offer = freeReceiptOffer(account, data.sources)!;
+  assert.deepEqual(offer, { keys: ['receipt:a'], amount: BigInt(80) });
+  const plan = customerAllocationPlan(data, { selected: [], enabled: offer.keys, amounts: {}, budgets: {} });
+  assert.equal(plan.valid, false);
+  assert.deepEqual(plan.sourceAllocations, []);
+  assert.equal(freeReceiptOffer({ ...account, openItems: [] }, data.sources), undefined);
+  assert.equal(freeReceiptOffer(account, data.sources.slice(1)), undefined);
 });

@@ -21,7 +21,18 @@ const files=[
   'deploy/scripts/storage-preflight.mjs',
   'scripts/deployment-storage.mjs',
   'scripts/deployment-capacity.mjs',
-  ...(target==='production'?['deploy/trust/online-qualification-public-key.pem']:[]),
+  // Only the administrator-installed independent host gets custody and
+  // restore readers. None are commands of the transfer or operations user.
+  ...(target==='production'?[
+    'deploy/trust/online-qualification-public-key.pem',
+    'deploy/scripts/independent-role-inventory.cjs',
+    'deploy/scripts/independent_drill_bootstrap.py',
+    'deploy/scripts/independent_drill_seed.py',
+    'deploy/scripts/independent_drill_restore.py',
+    'deploy/scripts/independent_drill_retire.py',
+    'deploy/scripts/erp_sms_custody.py',
+    'deploy/scripts/erp_sms_return.py',
+  ]:[]),
   'deploy/scripts/backup-checkpoint-retention.cjs',
 ];
 const sourceFiles=files.slice(0,-1);

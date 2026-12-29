@@ -13,7 +13,7 @@ import {collectNativeProcessOwnerElfArtifacts} from './lib/native-process-owner-
 
 const repository=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const sha=value=>createHash('sha256').update(value).digest('hex');
-const args=process.argv.slice(2),build=args[0]==='--build';
+const args=process.argv.slice(2),maintenance=args[0]==='--build-maintenance-registry',build=maintenance||args[0]==='--build';
 const sources=new Map(),external=new Map();
 function read(file,inventory,maximum=256*1024**2){
  file=path.resolve(file);const before=stableBackendBaseFile(file,maximum),bytes=fs.readFileSync(file);
@@ -83,7 +83,98 @@ export function projectHostShellSource(relative,bytes){
  const projected=Buffer.from(text.replaceAll('\r\n','\n'));
  assert.ok(!projected.includes(13),'Bare CR in host shell source');return projected;
 }
-if(!build){
+async function buildRegistryServices(originals,esbuild){
+ // Build standalone CommonJS modules from pinned TypeScript. Never copy a
+ // developer's dist tree or follow arbitrary dependencies at deployment time.
+ const registryOutputs=new Map();
+ if(includeRegistry){
+  const host=originals.get('deploy/scripts/biometric-registry-host.mjs').toString('utf8');
+  // Initialization and normal operation share services. Every call must
+  // still be a literal and the set of imported services must match exactly.
+  const calls=[...host.matchAll(/\bbundle\(\s*['"]([A-Za-z0-9_]+)['"]\s*\)/g)].map(m=>m[1]);
+  assert.equal((host.match(/\bbundle\s*\(/g)||[]).length,calls.length);
+  assert.deepEqual([...new Set(calls)].sort(),[...registryServices].sort(),'Unreviewed biometric service entry points');
+  const approved=new Set([...registryServices,'biometricRegistryStorage','recoveryCrypto','deploymentCheckpointPolicy',
+   'qaNativeCheckpointReadback','onlineCheckpointDirectory'].map(name=>'backend/src/services/'+name+'.ts'));
+  const builtins=new Set(builtinModules.flatMap(name=>[name,'node:'+name]));
+  for(const name of registryServices){
+   const source='backend/src/services/'+name+'.ts';
+   const bundle=await esbuild.build({absWorkingDir:repository,entryPoints:[source],bundle:true,platform:'node',
+    target:'node22',format:'cjs',write:false,metafile:true,sourcemap:false,logLevel:'silent',tsconfigRaw:{},
+    plugins:[{name:'registry-pinned-services',setup(builder){
+     builder.onLoad({filter:/.*/},({path:file})=>{
+      const relative=path.relative(repository,file).replaceAll('\\','/');
+      assert.ok(approved.has(relative),'Unreviewed biometric dependency: '+relative);
+      return {contents:captureSource(relative).toString('utf8'),loader:'ts'};
+     });
+    }}]});
+   assert.equal(bundle.outputFiles.length,1);
+   const bytes=Buffer.from(bundle.outputFiles[0].contents);
+   assert.ok(bytes.length>0 && bytes.length<=2**20);
+   for(const input of Object.keys(bundle.metafile.inputs))assert.ok(approved.has(input));
+   for(const output of Object.values(bundle.metafile.outputs)){
+    assert.equal(output.entryPoint,source);
+    for(const imported of output.imports)assert.ok(imported.external && builtins.has(imported.path));
+   }
+   registryOutputs.set('backend/dist/services/'+name+'.js',bytes);
+  }
+  for(const source of approved)assert.ok(sources.has(path.resolve(repository,source)),'Missing biometric source: '+source);
+ }
+ return registryOutputs;
+}
+if(maintenance){
+ assert.ok(includeRegistry && args.length===3 && args[1]==='--output' && path.isAbsolute(args[2]));
+ const output=path.resolve(args[2]);
+ const relative=path.relative(repository,output);
+ assert.ok(relative.startsWith('..'+path.sep)||path.isAbsolute(relative));
+ assert.ok(!fs.existsSync(output) && fs.realpathSync(path.dirname(output))===path.dirname(output));
+ assert.ok(os.freemem()>=1024*1024**2 && !process.env.ESBUILD_BINARY_PATH);
+ const builder='scripts/build-online-controller-host-pack.mjs';
+ captureSource(builder);
+ const originals=new Map();
+ const pending=new Set([configurationRunner,...nativeObserverFiles,...registryModules,
+  'deploy/scripts/erp-edge-fallback.mjs','deploy/scripts/erp-api-readiness.mjs']);
+ for(const file of pending){
+  assertPrimaryHostFile(file);
+  const bytes=captureSource(file);
+  originals.set(file,bytes);
+  for(const name of configurationImports(file,bytes,true))pending.add(name);
+ }
+ originals.set('deploy/scripts/deploy.sh',captureSource('deploy/scripts/deploy.sh'));
+ const require=createRequire(path.join(repository,'backend/package.json'));
+ const lock=JSON.parse(captureSource('backend/package-lock.json'));
+ const version=JSON.parse(captureSource('backend/node_modules/esbuild/package.json')).version;
+ assert.equal(version,lock.packages['node_modules/esbuild'].version);
+ captureSource('backend/node_modules/esbuild/lib/main.js');
+ const esbuild=require('esbuild');
+ assert.equal(esbuild.version,version);
+ const generated=await buildRegistryServices(originals,esbuild);
+ // Maintenance executes its own tracked operations tree. Only the four
+ // non-Prisma service bundles are added to it. Never issue an online receipt.
+ const outputs=Object.fromEntries([...originals,...generated].map(([file,bytes])=>
+  [file,{sha256:sha(bytes),bytes:bytes.length}]));
+ validateConfigurationHostFiles(Object.fromEntries(Object.entries(outputs).map(([k,v])=>[k,v.sha256])),
+  {registryRequired:true,readinessRequired:true});
+ for(const [file,pin] of sources)assert.deepEqual(stableBackendBaseFile(file),pin);
+ const receipt={format:'sabalan-maintenance-registry-pack/v1',packagingComplete:true,
+  requiresReviewedOperationsCheckout:true,maintenanceRegistryOnly:true,onlineAdmission:false,
+  productionAdmission:false,databaseConnected:false,runtimeStarted:false,esbuildVersion:version,
+  sources:Object.fromEntries([...sources].map(([file,{sha256,bytes}])=>
+   [path.relative(repository,file).replaceAll('\\','/'),{sha256,bytes}])),outputs};
+ fs.mkdirSync(output,{mode:0o700});
+ function publish(name,bytes){
+  const file=path.join(output,name);
+  fs.mkdirSync(path.dirname(file),{recursive:true,mode:0o700});
+  const fd=fs.openSync(file,'wx',0o600);
+  try{fs.writeFileSync(fd,bytes);fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
+  const saved=stableBackendBaseFile(file);
+  assert.equal(saved.sha256,sha(bytes));assert.equal(saved.bytes,bytes.length);
+ }
+ for(const [name,bytes] of generated)publish(name,bytes);
+ const raw=Buffer.from(JSON.stringify(receipt)+'\n');
+ publish('host-pack-receipt.json',raw);
+ console.log(JSON.stringify({output,sha256:sha(raw),services:generated.size,productionAdmission:false}));
+}else if(!build){
  assert.ok(args.length===0||(args.length===1&&args[0]==='--inspect'),'Unsupported inspect arguments');
  console.log(JSON.stringify({format:'sabalan-online-host-pack-plan/v1',entry,hostFiles,
   registryServices:includeRegistry?registryServices.map(name=>'backend/dist/services/'+name+'.js'):[],
@@ -160,40 +251,7 @@ if(!build){
  captureSource(entry);
  const require=createRequire(path.join(repository,'backend/package.json')),esbuild=require('esbuild');
  captureSource('backend/node_modules/esbuild/package.json');
- // Build standalone CommonJS modules from pinned TypeScript. Never copy a
- // developer's dist tree or follow arbitrary dependencies at deployment time.
- const registryOutputs=new Map();
- if(includeRegistry){
-  const host=originals.get('deploy/scripts/biometric-registry-host.mjs').toString('utf8');
-  assert.deepEqual([...host.matchAll(/\bbundle\(\s*['"]([A-Za-z0-9_]+)['"]\s*\)/g)].map(m=>m[1]).sort(),
-   [...registryServices].sort(),'Unreviewed biometric service entry points');
-  assert.equal((host.match(/\bbundle\s*\(/g)||[]).length,registryServices.length);
-  const approved=new Set([...registryServices,'biometricRegistryStorage','recoveryCrypto','deploymentCheckpointPolicy',
-   'qaNativeCheckpointReadback','onlineCheckpointDirectory'].map(name=>'backend/src/services/'+name+'.ts'));
-  const builtins=new Set(builtinModules.flatMap(name=>[name,'node:'+name]));
-  for(const name of registryServices){
-   const source='backend/src/services/'+name+'.ts';
-   const bundle=await esbuild.build({absWorkingDir:repository,entryPoints:[source],bundle:true,platform:'node',
-    target:'node22',format:'cjs',write:false,metafile:true,sourcemap:false,logLevel:'silent',tsconfigRaw:{},
-    plugins:[{name:'registry-pinned-services',setup(builder){
-     builder.onLoad({filter:/.*/},({path:file})=>{
-      const relative=path.relative(repository,file).replaceAll('\\','/');
-      assert.ok(approved.has(relative),'Unreviewed biometric dependency: '+relative);
-      return {contents:captureSource(relative).toString('utf8'),loader:'ts'};
-     });
-    }}]});
-   assert.equal(bundle.outputFiles.length,1);
-   const bytes=Buffer.from(bundle.outputFiles[0].contents);
-   assert.ok(bytes.length>0 && bytes.length<=2**20);
-   for(const input of Object.keys(bundle.metafile.inputs))assert.ok(approved.has(input));
-   for(const output of Object.values(bundle.metafile.outputs)){
-    assert.equal(output.entryPoint,source);
-    for(const imported of output.imports)assert.ok(imported.external && builtins.has(imported.path));
-   }
-   registryOutputs.set('backend/dist/services/'+name+'.js',bytes);
-  }
-  for(const source of approved)assert.ok(sources.has(path.resolve(repository,source)),'Missing biometric source: '+source);
- }
+ const registryOutputs=await buildRegistryServices(originals,esbuild);
  const result=await esbuild.build({absWorkingDir:repository,entryPoints:[entry],bundle:true,platform:'node',target:'node22',format:'cjs',
   write:false,metafile:true,sourcemap:false,external:['@prisma/client'],logLevel:'silent',
   plugins:[{name:'fixed-source-pins',setup(builder){builder.onLoad({filter:/\.(?:ts|js|mjs|json)$/},async({path:file})=>{

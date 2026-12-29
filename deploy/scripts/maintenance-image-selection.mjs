@@ -90,13 +90,34 @@ function requireRegistryReceipt(reference,reports){
 function bindRegistryBundles(root,files,reference){
  checkRegistryReference(reference);
  const receipt=JSON.parse(readPinnedContent(reference.file,reference.sha256,{maximum:8*1024**2}));
- assert.ok(receipt.format==='sabalan-online-controller-host-pack/v1' && receipt.packagingComplete===true &&
-  receipt.hostControllerPackOnly===true && receipt.requiresReviewedOperationsCheckout===true &&
+ const registryOnly=receipt.format==='sabalan-maintenance-registry-pack/v1';
+ const scope=registryOnly
+  ? receipt.maintenanceRegistryOnly===true && receipt.onlineAdmission===false && !Object.hasOwn(receipt,'hostControllerPackOnly')
+  : receipt.format==='sabalan-online-controller-host-pack/v1' && receipt.hostControllerPackOnly===true;
+ assert.ok(scope && receipt.packagingComplete===true && receipt.requiresReviewedOperationsCheckout===true &&
   receipt.productionAdmission===false && receipt.databaseConnected===false && receipt.runtimeStarted===false,
   'MAINTENANCE_REGISTRY_PACK_REQUIRED');
  const {registryServices,registryModules,configurationRunner,validateConfigurationHostFiles}=hostPolicy;
  const outputs=Object.fromEntries(Object.entries(receipt.outputs).map(([name,pin])=>[name,pin.sha256]));
- validateConfigurationHostFiles(outputs,{registryRequired:true});
+ validateConfigurationHostFiles(outputs,{registryRequired:true,readinessRequired:registryOnly});
+ if(registryOnly){
+  // This format is private to Maintenance. Recompute the fixed import closure
+  // from the reviewed checkout. A receipt may never add host executables.
+  const pending=new Set([configurationRunner,...hostPolicy.nativeObserverFiles,...registryModules,
+   'deploy/scripts/erp-edge-fallback.mjs','deploy/scripts/erp-api-readiness.mjs']);
+  for(const name of pending){
+   assert.match(files[name],hash);
+   const raw=readPinnedContent(path.join(root,name),files[name]);
+   assert.equal(outputs[name],files[name],'MAINTENANCE_REGISTRY_OPERATIONS_CHANGED');
+   for(const dependency of hostPolicy.configurationImports(name,raw,true))pending.add(dependency);
+  }
+  keys(outputs,[...pending,'deploy/scripts/deploy.sh',...registryServices.map(name=>'backend/dist/services/'+name+'.js')]);
+  const lockPin=receipt.sources['backend/package-lock.json'];
+  assert.match(lockPin.sha256,hash);
+  const lock=readPinnedContent(path.join(root,'backend/package-lock.json'),lockPin.sha256);
+  assert.equal(lock.length,lockPin.bytes);
+  assert.equal(receipt.esbuildVersion,JSON.parse(lock).packages['node_modules/esbuild'].version);
+ }
  const builder='scripts/build-online-controller-host-pack.mjs';
  assert.match(files[builder],hash);
  assert.equal(receipt.sources[builder].sha256,files[builder],'MAINTENANCE_REGISTRY_BUILDER_CHANGED');

@@ -186,6 +186,14 @@ def verify_database(release, observed, interrupted):
         validate_held_sms(observed['heldBuyerSms'])
 
 
+def verified_sms_return_evidence(identity, operation, session):
+    """Forward the native checkpoint binding without supplying a custodian."""
+    import erp_sms_return
+    require(Path(erp_sms_return.__file__).resolve(strict=True)
+            == Path(__file__).resolve(strict=True).with_name('erp_sms_return.py'))
+    return erp_sms_return.verified_sms_return_evidence(identity, operation, session)
+
+
 def validate_held_sms(held):
     require(isinstance(held, dict) and set(held) == {'count', 'sha256'}
             and type(held['count']) is int and held['count'] > 0
@@ -1112,6 +1120,11 @@ def installed():
         if name in (SOCKET, SERVICE):
             trusted(UNITS / name)
             require((UNITS / name).read_bytes() == raw)
+    # A staged observer can inspect a previously pinned, older host. Never
+    # omit a present module or accept its absence for this observer build.
+    sms_return = SCRIPTS / 'erp_sms_return.py'
+    if os.path.lexists(sms_return) or hashes['same-release-host.py'] == file_digest(Path(__file__).resolve()):
+        hashes[sms_return.name] = file_digest(sms_return)
     if os.path.lexists(SCRIPTS / 'native-recovery.json'):
         for name in NATIVE_OVERLAYS:
             hashes[name] = file_digest(SCRIPTS / name)
@@ -1130,7 +1143,7 @@ def install(peer):
     source = Path(__file__).parent
     files = {}
     for name in (SOCKET, SERVICE, 'same-release-host.py', 'backend-runtime-owner.py', 'native_postgres.py',
-                 'native_postgres_transport.py'):
+                 'native_postgres_transport.py', 'erp_sms_return.py'):
         original = (source.parent / 'systemd' if name in (SOCKET, SERVICE) else source) / name
         trusted(original)
         files[SCRIPTS / name] = original.read_bytes()

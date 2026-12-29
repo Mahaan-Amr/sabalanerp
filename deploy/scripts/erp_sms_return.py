@@ -20,6 +20,9 @@ def sms_return_catalog_sql(identity, *, deployment_id, target_commit, receipt_sh
     the original SMS installation, even after a later application release.
     Never derive those pins from this query or from caller routing arguments.
     Run only inside the owner's authenticated read-only checkpoint snapshot.
+    Require one row. Retain the outer live sourceDatabase, lease, archive and
+    latest-release checks. The old 558 aggregate is scoped here, never used
+    as a second alternative if the 559 query fails.
     """
     import erp_native_checkpoint as catalog
 
@@ -41,6 +44,13 @@ def sms_return_catalog_sql(identity, *, deployment_id, target_commit, receipt_sh
              and baseline.count(history) == 1
              and f"='{catalog.LEDGER_SHA256}'" in baseline.partition(history)[0])
     baseline = baseline.replace(history, history[:-1] + f" AND migration_name<>'{catalog.SMS}')")
+    # catalog_origin inside baseline witnesses only the three pre-SMS
+    # receipts. No certified restore of the SMS installation exists here.
+    # Require its own protected checkpoint, migration receipt and live
+    # database to agree. A later OID change requires new lineage evidence.
+    live_database = """jsonb_build_object('name',current_database(),
+          'oid',(SELECT oid::text FROM pg_database WHERE datname=current_database()),
+          'systemIdentifier',(pg_control_system()).system_identifier::text)"""
     return f"""WITH history AS MATERIALIZED (
         SELECT count(*) AS total, count(DISTINCT migration_name) AS names,
           bool_and(finished_at IS NOT NULL AND checksum IS NOT NULL) AS complete,
@@ -68,6 +78,11 @@ def sms_return_catalog_sql(identity, *, deployment_id, target_commit, receipt_sh
         AND original."releaseId"='{deployment_id[7:]}' AND original."targetCommit"='{target_commit}'
         AND original.phase='COMPLETED' AND original."activeKey" IS NULL
         AND original."completedAt" IS NOT NULL AND original."completedAt"<=d."completedAt"
+        AND original."checkpointJson"->>'deploymentId'=original.id
+        AND original."checkpointJson"->>'releaseId'=original."releaseId"
+        AND original."checkpointJson"->>'targetCommit'=original."targetCommit"
+        AND original."checkpointJson"->'sourceDatabase'={live_database}
+        AND d."checkpointJson"->'sourceDatabase'={live_database}
         AND (SELECT count(*)=1 FROM public.sms_tracking_activation)
         AND a.id=1 AND isfinite(a."effectiveAt")
         AND a."effectiveAt">=(original."startedAt" AT TIME ZONE 'UTC')
@@ -81,9 +96,7 @@ def sms_return_catalog_sql(identity, *, deployment_id, target_commit, receipt_sh
         AND m.logs::jsonb->>'sqlSha256'=m.checksum
         AND m.logs::jsonb->>'catalogSha256' ~ '^[a-f0-9]{{64}}$'
         AND m.logs::jsonb->>'releaseSetSha256' ~ '^[a-f0-9]{{64}}$'
-        AND m.logs::jsonb->'catalogDatabase'=jsonb_build_object('name',current_database(),
-          'oid',(SELECT oid::text FROM pg_database WHERE datname=current_database()),
-          'systemIdentifier',(pg_control_system()).system_identifier::text)"""
+        AND m.logs::jsonb->'catalogDatabase'=original."checkpointJson"->'sourceDatabase'"""
 
 
 def sms_return_observation(row, *, activation_micros):

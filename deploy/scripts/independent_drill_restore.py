@@ -51,8 +51,12 @@ def run(image, inventory, pin, scratch, work):
         env = runtime()
         phase("SEED")
         seal = seed(scratch, target, inventory, pin, work)
-        seal_pin = sha(read(seal))
         host = observe_host()
+        seal_bytes = read(seal)
+        expected = {key: value for key, value in plan.items() if key not in ("owner", "roles")}
+        expected.update(format="sabalan-independent-role-drill-target/v1", recoveryHost=host, targetDatabase=target)
+        require(same_json(parse(seal_bytes), expected))
+        seal_pin = sha(seal_bytes)
         capacity(scratch, work)
         require(read(side) == raw and os.path.samestat(original, regular(side)))
         env.update(settings(scratch, target, side, seal_pin, mode))
@@ -64,6 +68,11 @@ def run(image, inventory, pin, scratch, work):
             stopped = time.time_ns() // 1_000_000
             updated = read(side)
             if updated != raw:
+                # Reauthenticate the installation against the same checkpoint under the bootstrap locks.
+                if "smsInstallationSha256" in plan:
+                    require(private_file(inventory, {0o400}) <= 16384
+                            and same_json(parse_inventory(inventory.read_bytes(), pin), plan))
+                require(private_file(seal, {0o400}) == len(seal_bytes) and read(seal) == seal_bytes)
                 record = verify_publication(raw, updated, issued, stopped, plan, target["owner"],
                                             seal_pin, host, catalog, retired, env)
                 restore_owner(side, original, updated)
@@ -198,6 +207,7 @@ def source(plan):
     require(set(archive.parent.iterdir()) == {archive, side} and regular(side).st_uid == UID)
     raw = read(side)
     meta = parse(raw)
+    require(("smsInstallation" in meta) == ("smsInstallationSha256" in plan))
     require(meta["id"] == meta["deploymentId"] == checkpoint and meta["releaseId"] == release
             and meta["remotePath"] == f"{REMOTE}/{release}/{archive.name}" and meta["remoteVerified"] is True
             and meta["sourceDatabase"] == plan["sourceDatabase"]

@@ -365,7 +365,20 @@ async function closeFirst(repository,envFile,file,pin,digest) {
   return {closed:owner.nonce,releaseAdmission:false};
 }
 
-async function preview(mode, repository, envFile, manifestFile, pin, selectedService, firstDigest) {
+// Private Maintenance projection. The public readiness command keeps its
+// original diagnostics and cannot request this projection via argv.
+export async function _observeSmsFleet(manifestSha256) {
+  const repository = '/opt/sabalanerp';
+  assert.match(manifestSha256, /^[a-f0-9]{64}$/);
+  assertProtectedLock(repository);
+  const manifest = path.join(repository, '.deploy-state', 'qualified-erp-' + manifestSha256, 'release.json');
+  const result = await preview('api-readiness', repository, repository + '/deploy/.env.prod',
+    manifest, manifestSha256, undefined, undefined, true);
+  assertProtectedLock(repository);
+  return result;
+}
+
+async function preview(mode, repository, envFile, manifestFile, pin, selectedService, firstDigest, smsFleet = false) {
   // Remote Docker contexts and virtualized clients cannot attest these host counters.
   assert.ok(process.platform === 'linux', 'ERP_PREVIEW_NATIVE_LINUX_REQUIRED');
   assert.ok(process.getuid() === 0, 'ERP_PREVIEW_PROTECTED_OWNER_REQUIRED');
@@ -567,6 +580,13 @@ async function preview(mode, repository, envFile, manifestFile, pin, selectedSer
       for (const role of Object.keys(current)) assert.deepEqual(inspectIncarnation(fresh[role]),inspectIncarnation(current[role]));
       await recheckReview(fresh);
       assertLock();
+      if (readiness && smsFleet) {
+        const { _smsLiveFleet } = await import('./erp-sms-live-fleet.mjs');
+        const result = _smsLiveFleet({publication, carriers, backend:fresh.backend,
+          frontend:fresh[servingService], manifest, pin, reviewedWorker, report});
+        assertLock();
+        return result;
+      }
       if (readiness) return report;
       return {format:'sabalan-private-api-source-review/v1',releaseAdmission:false,
         productionAdmission:false,onlineMutation:false,candidate:manifest.commit,

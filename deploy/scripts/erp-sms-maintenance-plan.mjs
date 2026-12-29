@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { reviewMaintenanceCandidate } from './erp-maintenance-candidate-source.mjs';
+import { _observeSmsFleet } from './erp-blue-green-preview.mjs';
 import { assertLock } from './maintenance-image-selection.mjs';
 import { readPinnedContent } from './prebuilt-release-plan.mjs';
 import { sha } from './qualified-erp-artifacts.mjs';
@@ -13,7 +14,7 @@ const maximum = 8 * 1024 ** 2;
 // Private owner entry. Accept only the independently authenticated candidate
 // pins. Neither plan bytes, a review result nor a destination are caller inputs.
 export async function _storeSmsMaintenancePlan({
-  applicationCommit, manifestSha256, registryReceipt, operatorCommit
+  applicationCommit, manifestSha256, registryReceipt, operatorCommit, priorPlan, priorFleet, armed
 }) {
   assert.ok(process.platform === 'linux' && process.getuid() === 0 && process.getgid() === 0);
   assertLock(serving);
@@ -29,7 +30,37 @@ export async function _storeSmsMaintenancePlan({
   assertLock(serving);
   assert.ok(bytes && review.releaseAdmission === false && review.applicationCommit === applicationCommit &&
     review.operatorCommit === operatorCommit && sha(bytes) === review.planSha256);
-  const file = path.join(base, 'review-maintenance-' + review.planSha256 + '.json');
+  // Bind the new operations tree to the same frozen application and to
+  // the original ARMED observation. No new reader may be silently dropped.
+  const prior = (kind, pin) => {
+    assert.match(pin, /^[a-f0-9]{64}$/);
+    return JSON.parse(readPinnedContent(path.join(base, 'review-' + kind + '-' + pin + '.json'),
+      pin, {privatePlan:true, maximum}));
+  };
+  const old = prior('maintenance', priorPlan);
+  const selected = JSON.parse(bytes);
+  assert.deepEqual({...selected, operations:old.operations}, old);
+  const live = await _observeSmsFleet(manifestSha256);
+  assertLock(serving);
+  assert.equal(live.publicationSha256, armed.release.erpEdge.head);
+  assert.equal(live.workerSha256, armed.activeSha256);
+  assert.equal(live.previousBackendImage, armed.fleet.backend.image);
+  assert.equal(live.fleet.candidate, applicationCommit);
+  const comparison = {format:'sabalan-backend-sms-comparison/v1', fleet:live.fleet,
+    previousBackendImage:live.previousBackendImage, maintenanceSha256:priorPlan};
+  assert.deepEqual(prior('fleet', priorFleet), comparison);
+  comparison.maintenanceSha256 = review.planSha256;
+  const fleetBytes = Buffer.from(JSON.stringify(comparison) + '\n');
+  const fleetSha256 = sha(fleetBytes);
+  store('maintenance', bytes, review.planSha256);
+  store('fleet', fleetBytes, fleetSha256);
+  assertLock(serving);
+  return {...review, fleetSha256};
+}
+
+function store(kind, bytes, digest) {
+  assert.ok(['maintenance','fleet'].includes(kind) && sha(bytes) === digest);
+  const file = path.join(base, 'review-' + kind + '-' + digest + '.json');
   const { O_RDONLY, O_DIRECTORY, O_NOFOLLOW, O_WRONLY, O_CREAT, O_EXCL } = fs.constants;
   const directory = fs.openSync(base, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
   try {
@@ -52,7 +83,7 @@ export async function _storeSmsMaintenancePlan({
       fs.fsyncSync(fd);
       fs.fsyncSync(directory);
       guard();
-      const saved = readPinnedContent(file, review.planSha256, { privatePlan: true, maximum });
+      const saved = readPinnedContent(file, digest, { privatePlan: true, maximum });
       const named = fs.lstatSync(file, { bigint: true });
       assert.ok(saved.equals(bytes) && named.dev === created.dev && named.ino === created.ino &&
         named.gid === 0n && (named.mode & 0o7777n) === 0o400n);
@@ -63,5 +94,4 @@ export async function _storeSmsMaintenancePlan({
   } finally {
     fs.closeSync(directory);
   }
-  return review;
 }

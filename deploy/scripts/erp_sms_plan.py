@@ -28,6 +28,59 @@ DOCKER = ['/usr/bin/docker', '--host=unix:///var/run/docker.sock']
 ENV = {'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'}
 
 
+def _refresh_review(*, operator_commit, registry_digest, manifest_digest, prior_plan, prior_fleet):
+    """Refresh content pins only, under the authenticated pre-drain owner."""
+    lock = InheritedHost()
+    held = lock.check()
+    host = observer()
+    require(os.geteuid() == os.getegid() == 0 and Path.cwd() == ROOT
+            and re.fullmatch('[a-f0-9]{40}', operator_commit)
+            and all(re.fullmatch(HASH, h) for h in (registry_digest, manifest_digest, prior_plan, prior_fleet)))
+    operator = BASE / ('operator-' + operator_commit)
+    scripts = operator / 'deploy/scripts'
+    require(Path(__file__) == scripts / 'erp_sms_plan.py')
+    receipt = BASE / ('registry-' + registry_digest) / 'host-pack-receipt.json'
+
+    def inputs():
+        host.trusted(BASE, True)
+        pg.owned(BASE, stat.S_ISDIR, 0o700)
+        require(lock.check() == held and not os.path.lexists(ROOT / 'reports/deploy/active-deployment-session.json'))
+        plan = reviewed(host, BASE / ('review-maintenance-' + prior_plan + '.json'), prior_plan, maximum=8 * 1024**2)
+        fleet = reviewed(host, BASE / ('review-fleet-' + prior_fleet + '.json'), prior_fleet)
+        require(fleet['maintenanceSha256'] == prior_plan and fleet['fleet']['candidate'] == plan['applicationCommit'])
+        active = armed_hold(host, lock, fleet['previousBackendImage'])
+        require(lock.check() == held)
+        return plan, fleet, active
+
+    plan, fleet, active = inputs()
+    armed = active[0]
+    # Forward only the three comparison fields, never any raw incident evidence.
+    observation = dict(activeSha256=armed['activeSha256'], release=dict(erpEdge=dict(head=armed['release']['erpEdge']['head'])),
+                       fleet=dict(backend=dict(image=armed['fleet']['backend']['image'])))
+    args = dict(applicationCommit=plan['applicationCommit'], manifestSha256=manifest_digest,
+                registryReceipt=dict(file=str(receipt), sha256=registry_digest), operatorCommit=operator_commit,
+                priorPlan=prior_plan, priorFleet=prior_fleet, armed=observation)
+    program = """import { _storeSmsMaintenancePlan } from './erp-sms-maintenance-plan.mjs';
+import fs from 'node:fs';
+const review = await _storeSmsMaintenancePlan(JSON.parse(fs.readFileSync(0,'utf8')));
+console.log(JSON.stringify([review.planSha256, review.fleetSha256, review.releaseAdmission]));"""
+    proc = subprocess.run(['/usr/bin/node', '--input-type=module', '-e', program], cwd=scripts,
+                          env={**ENV, 'GIT_OPTIONAL_LOCKS':'0', 'GIT_NO_REPLACE_OBJECTS':'1',
+                               'GIT_NO_LAZY_FETCH':'1', 'GIT_ALLOW_PROTOCOL':'', 'GIT_TERMINAL_PROMPT':'0'},
+                          input=json.dumps(args).encode(), pass_fds=(9,), capture_output=True, timeout=360)
+    require(proc.returncode == 0 and not proc.stderr and len(proc.stdout) <= 256)
+    maintenance, comparison, admission = json.loads(proc.stdout)
+    require(admission is False and all(re.fullmatch(HASH, h) for h in (maintenance, comparison)))
+    selected = reviewed(host, BASE / ('review-maintenance-' + maintenance + '.json'), maintenance, maximum=8 * 1024**2)
+    readers = reviewed(host, BASE / ('review-fleet-' + comparison + '.json'), comparison)
+    require(dict(selected, operations=plan['operations']) == plan
+            and readers == dict(fleet, maintenanceSha256=maintenance))
+    from erp_sms_owner_sources import _check_sms_owner_sources
+    _check_sms_owner_sources(operations=selected['operations'], operator_commit=operator_commit)
+    require(inputs() == (plan, fleet, active) and lock.check() == held)
+    return maintenance, comparison
+
+
 def inspect_plan(maintenance, comparison):
     require(os.geteuid() == os.getegid() == 0 and Path.cwd() == ROOT
             and re.fullmatch(HASH, maintenance) and re.fullmatch(HASH, comparison))

@@ -1,4 +1,4 @@
-import {candidateGit} from './erp-blue-green-candidate.mjs';
+import {candidateGit, inspectPairedUiCandidate} from './erp-blue-green-candidate.mjs';
 import {matchNullableAddition} from './erp-data-qualification.mjs';
 
 const schema = 'backend/prisma/schema.prisma';
@@ -7,6 +7,7 @@ const lock = 'backend/prisma/migrations/migration_lock.toml';
 
 function catalog(tree) {
   const files = new Map();
+  if (!tree.endsWith('\0')) return null;
   for (const entry of tree.split('\0').slice(0, -1)) {
     const match = /^100644 blob ([0-9a-f]{40})\t(.+)$/.exec(entry);
     if (!match || !(match[2] === schema || match[2] === lock || migration.test(match[2]))) return null;
@@ -48,7 +49,11 @@ export function inspectSchemaCompatibility(repository, servingCommit, candidateC
   }
   if (!added.length && !changed.length) return {...identity, classification:'unchanged'};
   if (added.length === 1) {
-    const read = hash => git('cat-file', 'blob', hash);
+    // A replacement character from lossy decoding could hide a second
+    // schema edit. Compare only committed, losslessly decoded inputs.
+    const binary = candidateGit(repository,{binary:true});
+    const decoder = new TextDecoder('utf-8',{fatal:true,ignoreBOM:true});
+    const read = hash => decoder.decode(binary(['cat-file','blob',hash]));
     const sql = read(after.get(added[0]));
     // Positive hazard signals only. Absence of a match proves nothing.
     if (/\b(?:DROP\s+(?:TABLE|COLUMN|TYPE)|RENAME\s+(?:TO|COLUMN)|TRUNCATE|SET\s+NOT\s+NULL)\b/i.test(sql) ||
@@ -60,4 +65,11 @@ export function inspectSchemaCompatibility(repository, servingCommit, candidateC
     if (addition) return {...maintenance('nullable-addition', 'single-optional-field'), addition, migration:added[0]};
   }
   return maintenance('uncertain', 'unsupported-schema-change');
+}
+
+// Equal Prisma trees alone do not prove that a retained producer runs
+// the reviewed API code. Only reuse the existing UI-only source proof.
+export function sharesExpansionRuntime(repository, producer, api) {
+  return producer === api ||
+    inspectPairedUiCandidate(repository,producer,api).route === 'paired-ui-qualification';
 }

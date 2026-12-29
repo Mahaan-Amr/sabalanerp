@@ -4,6 +4,17 @@ NATIVE_EDGE=0
 NATIVE_REFRESH=0
 NATIVE_CONTROL=0
 configuration_owner_mode=pending
+installation_pin=
+installation_hold=0
+# Explicit intent is a selector only. Keep the full native refresh admission
+# and require an independently authenticated installation decision as well.
+if [ "${1:-}" = --initialize-biometric-maintenance ]; then
+  [ "$#" -eq 9 ] && [ "$3" = --refresh-erp-edge ] && [ "${#2}" -eq 64 ] || exit 1
+  case "$2" in *[!0-9a-f]*) exit 1 ;; esac
+  installation_pin="$2"
+  shift 2
+fi
+readonly installation_pin
 configuration_render=base
 if [ "${1:-}" != --verify-native-postgres ] && { [ -n "${SABALAN_DATABASE_TRANSPORT:-}" ] || [ -e /run/sabalan-postgres ] || [ -e /etc/sabalan-postgres ]; }; then
   if [ "$#" -eq 7 ] && { [ "$1" = --adopt-erp-edge ] || [ "$1" = --refresh-erp-edge ]; } && [ "$4" = --maintenance-images ] &&
@@ -1910,7 +1921,25 @@ function checkLock(){
 async function run(){
   const enrolled=exists('/var/lib/sabalanerp/biometric-registry') ||
     exists(path.join(reports,'protected-configuration.current.json'));
-  if(!enrolled){
+  const installing=['installation-preflight','installation-prepare','installation-stage','installation-initialize'].includes(command);
+  if(installing){
+    assert.ok(maintenance==='1' && !recoveryId && !recoveryHash && args.length===8 && digest.test(args[7]));
+    assert.equal(enrolled,command==='installation-initialize');
+  }
+  // An interrupted cut belongs exclusively to installation recovery, even
+  // before the first directory exists or after generation one was committed.
+  if(command==='status'||command==='legacy'){
+    const active=path.join(reports,'active-deployment.jsonl');
+    if(exists(active)){
+      const raw=read(active,16*1024**2).toString();
+      if(raw.includes('biometric-installation-')){
+        assert.ok(raw.endsWith('\n'));
+        for(const line of raw.slice(0,-1).split('\n'))
+          assert.ok(!JSON.parse(line).event.startsWith('biometric-installation-'));
+      }
+    }
+  }
+  if(!enrolled && !installing){
     assert.ok(command==='legacy' || command==='status');
     if(command==='legacy')checkLock();
     if(exists(session)){
@@ -1980,6 +2009,7 @@ async function run(){
   for(const name of ['deploy/scripts/deploy.sh',policy,'deploy/scripts/preserved-clamav.mjs',
     'backend/scripts/preserved-clamav-policy.mjs','deploy/scripts/production-image-execution-binding.mjs'])verify(name);
   const url=name=>pathToFileURL(path.join(root,name)).href;
+  if(installing)args.push(expected);
   process.argv.splice(1,process.argv.length-1,path.join(root,runner),...args);
   const {configurationImports,validateConfigurationHostFiles,registryModules,registryServices}=await import(url(policy));
   if(maintenance!=='1')validateConfigurationHostFiles(files,{registryRequired:true});
@@ -2004,6 +2034,14 @@ CONFIGURATION_OWNER_NODE
 
 legacy_configuration_only() {
   [ "${configuration_owner_mode:-}" = legacy ] && configuration_owner legacy
+}
+
+installation_boundary() {
+  [ -n "$installation_pin" ] && [ "$installation_hold" = 1 ] &&
+    [ "$configuration_owner_mode" = legacy ] && [ "$CONFIGURATION_ACTIVE" = 0 ] &&
+    [ "$MAINTENANCE_ACTIVE" = 1 ] && [ "$DB_LEASE_ACQUIRED" = 1 ] && [ "$BOOTSTRAP" = 0 ] &&
+    prove_first_role_advisory && verify_public_maintenance && control heartbeat &&
+    configuration_owner "$1" "$installation_pin" && prove_first_role_advisory && verify_public_maintenance
 }
 
 configuration_boundary() {
@@ -2224,6 +2262,14 @@ complete_capture_only() {
 recover_failure() {
   exit_code="$1"
   trap - EXIT INT TERM
+  if [ "$installation_hold" = 1 ]; then
+    # The old checkpoint cannot restore a newly enrolled registry. Do not
+    # finish, persist previous, restart old carriers or clear the marker.
+    verify_public_maintenance || control maintenance-on || true
+    echo 'Biometric installation requires dedicated recovery. Preserve the journal and both recovery references.' >&2
+    cleanup_locks
+    exit 1
+  fi
   echo "Deployment failed; entering deterministic recovery (exit ${exit_code})." >&2
   if [ "${SESSION_PREPARED}" -eq 1 ] && [ -e "${REPO_ROOT}/.deploy-state/erp-blue-green/ingress-transition.json" ]; then
     edge_recovery_transition="$(erp_edge_transition reconcile)" || {
@@ -2694,6 +2740,13 @@ if [ "${SYSTEM_RECOVERY_BACKUP}" -eq 1 ]; then
 fi
 
 configuration_owner_mode="$(configuration_owner status)" || exit 1
+if [ -n "$installation_pin" ]; then
+  [ "$configuration_owner_mode" = legacy ] && [ "$NATIVE_REFRESH" = 1 ] && [ "$NATIVE_CONTROL" = 1 ] &&
+    [ "$DEPLOYMENT_MODE" = release ] && [ "$CAPTURE_ONLY" = 0 ] && [ "$MAINTENANCE_IMAGE_SELECTION" = 1 ] &&
+    [ ! -e "$CONFIGURATION_STATE" ] && [ ! -L "$CONFIGURATION_STATE" ] &&
+    [ ! -e "$SESSION_HOST_PATH" ] && [ ! -L "$SESSION_HOST_PATH" ] &&
+    DEPLOYMENT_PHASE=PREFLIGHT configuration_owner installation-preflight "$installation_pin" || exit 1
+fi
 case "$configuration_owner_mode" in
   protected)
     [ "$NATIVE_CONTROL" = 1 ] && [ "$DEPLOYMENT_MODE" = release ] && [ "$CAPTURE_ONLY" -eq 0 ] &&
@@ -3546,9 +3599,22 @@ if [ "${DEPLOYMENT_CLAMAV_OPERATION}" = incident-recovery ]; then
   require_bound_incident_target "${REPO_ROOT}/.deploy-state/$(clamav_unit_name)/target.json" 900 "${incident_capture_time}"
 fi
 configuration_boundary verify || exit 1
+if [ -n "$installation_pin" ]; then
+  installation_hold=1
+  installation_boundary installation-prepare || exit 1
+fi
 phase MUTATION_STARTED
 MUTATION_STARTED=1
 mutation_started_at="$(date +%s)"
+if [ "$installation_hold" = 1 ]; then
+  installation_boundary installation-stage || exit 1
+  remaining_mutation_seconds >/dev/null || exit 1
+  installation_boundary installation-initialize || exit 1
+  remaining_mutation_seconds >/dev/null || exit 1
+  # The legacy release has no enrollment-aware publication or rollback gates.
+  echo 'Generation one bound. Dedicated enrollment handoff required under maintenance.' >&2
+  exit 1
+fi
 if [ "${CUSTOMER_ALLOCATION_CURRENT_DATA_ROLLBACK}" -eq 1 ]; then
   verify_public_maintenance || exit 1
   control heartbeat || exit 1

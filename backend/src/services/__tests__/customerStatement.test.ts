@@ -118,6 +118,13 @@ test('statement counts only financial effects including separate discounts, cheq
   assert.deepEqual(report.rows.map(row=>row.balance),['1000','800','500','450','350','650']);
   assert.deepEqual([report.debit,report.credit,report.closing],['1300','650','650']);
 });
+test('standalone discounts and their compensating vouchers are discounts without a sale link', () => {
+  const links = statementInvoiceLinks([], [
+    {id:'grant',invoiceId:null,sourceKind:'DISCOUNT'},
+    {id:'reverse',invoiceId:null,sourceKind:'REVERSE_DISCOUNT'},
+  ], [{creditItemId:'grant',lines:[{openItemId:'reverse'}]}]);
+  assert.deepEqual([...links.values()].map(row => [row.kind,row.invoiceId]), [['DISCOUNT',null],['DISCOUNT',null]]);
+});
 
 test('filtered component details do not change balances or sum twice and exports stay in rials',()=>{
   const row={...movements[2],contractId:'contract',project:'قمشه',voucher:'4',component:'فروش سنگ',details:[{label:'مرمریت',area:'2',rateRials:'500'}],debit:'1000',credit:'0'};

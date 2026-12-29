@@ -215,7 +215,7 @@ export function statementInvoiceLinks(
     const credit = reversal ? byItem.get(reversedCredits.get(item.id) ?? '') : item;
     const invoice = byInvoice.get(credit?.invoiceId ?? '');
     const original = byInvoice.get(invoice?.referenceInvoiceId ?? item.correctionInvoiceId ?? item.discountInvoiceId ?? '') ?? invoice;
-    const kind = item.discountInvoiceId ? "DISCOUNT" : reversal || item.sourceKind === 'DISPATCH_CORRECTION' || item.sourceKind === 'SET_BALANCE' ? 'CORRECTION'
+    const kind = item.discountInvoiceId || item.sourceKind === 'REVERSE_DISCOUNT' ? "DISCOUNT" : reversal || item.sourceKind === 'DISPATCH_CORRECTION' || item.sourceKind === 'SET_BALANCE' ? 'CORRECTION'
       : invoice?.referenceInvoiceId || item.sourceKind === 'PROJECT_RETURN' ? 'RETURN'
       : item.sourceKind.startsWith('TRANSFER_') ? 'TRANSFER' : item.sourceKind;
     if (original && (reversal || invoice?.referenceInvoiceId || item.correctionInvoiceId || item.discountInvoiceId)) {

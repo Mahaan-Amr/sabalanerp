@@ -66,3 +66,11 @@ test('settlement discounts and reversals stay separate from invoice sales and re
   assert.equal(values.free,'500');
   assert.equal(rows.find(row=>row.key==='discounts')?.rows.length,3);
 });
+
+test('unused standalone discounts change the discount total without inflating receipts or invoice sales', () => {
+  const grant = {id:'grant',invoiceId:null,invoiceNumber:'تخفیف مشتری',kind:'CREDIT',sourceKind:'DISCOUNT',
+    dueAt:at,occurredAt:at,originalRials:137n,remainingRials:137n,freeRials:137n,ledgerVoucherId:'grant'};
+  const rows = customerMeasures({receipts:[],activityItems:[grant],advanceMovements:[]},[],[],[],at);
+  const values = Object.fromEntries(rows.map(row=>[row.key,row.amountRials]));
+  assert.deepEqual([values.discounts, values.receipts, values.invoiced], ['137','0','0']);
+});

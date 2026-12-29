@@ -9,6 +9,7 @@ import subprocess
 import threading
 import time
 
+from erp_sms_attempt import _record_sms_attempt
 from erp_sms_boundary import _transaction_boundary
 from native_host_packages import _lock
 
@@ -68,13 +69,16 @@ def _supervised_sms_boundary(*, lock, session, identity, pin, advisory_pid, dead
 
     by_name = 'name=^/' + name + '$'
 
-    def supervise(argv, env, consume):
+    def supervise(argv, env, consume, pins):
         # The only caller is the verified-input scope in _transaction_boundary.
         # Its reader compares child.args against the complete original argv.
         _require(type(argv) is tuple and argv[:9] == (*_DOCKER, 'run', '--rm', '--name', name,
                  '--pull=never', '--network=none', '--read-only') and argv[-5:] == (image, *_COMMAND)
                  and argv.count('--name') == 1 and env['DEPLOYMENT_ID'] == operation
                  and env['DEPLOYMENT_CONTROL_IMAGE'] == image and not observe(selector=by_name))
+        remaining()
+        _record_sms_attempt(lock=lock, session=session, advisory_pid=advisory_pid,
+                            deadline=deadline, **pins)
         remaining()
         child = subprocess.Popen(argv, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                  stderr=subprocess.DEVNULL, bufsize=0, close_fds=True)
@@ -115,8 +119,13 @@ def _supervised_sms_boundary(*, lock, session, identity, pin, advisory_pid, dead
             # Never release, including on rejected inputs or failed launch.
             _require(attempt.acquire(blocking=False))
             remaining()
+            pins = dict(grant_digest=grant_digest, drain_digest=drain_digest, hold_digest=hold_digest)
+
+            def launch(argv, env, consume):
+                return supervise(argv, env, consume, pins)
+
             result = execute(grant_digest=grant_digest, drain_digest=drain_digest,
-                             hold_digest=hold_digest, supervise=supervise)
+                             hold_digest=hold_digest, supervise=launch)
             remaining()
             return result
         except Exception:

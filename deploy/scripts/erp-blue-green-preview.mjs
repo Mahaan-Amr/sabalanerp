@@ -385,7 +385,8 @@ async function preview(mode, repository, envFile, manifestFile, pin, selectedSer
   return withHostReleaseLock(repository, async assertLock => {
     const preflight = mode === 'native-preflight';
     const prepareApi = mode==='prepare-api';
-    if (prepareApi) assertProtectedLock(repository);
+    const reviewOnly = mode==='review-api';
+    if (prepareApi || reviewOnly) assertProtectedLock(repository);
     const first = mode==='private-first'
       ? firstOwner('open',repository,envFile,manifestFile,pin,firstDigest) : null;
     if (first) {
@@ -511,7 +512,8 @@ async function preview(mode, repository, envFile, manifestFile, pin, selectedSer
         ? inspectVersionedCandidate(repository,servingCommit,manifest.commit,baselineCommit) : null;
     let reviewed, reviewedWorker;
     if (followup && versioned.reason==='runtime-or-shared-input-changed') {
-      assert.ok(candidateApi && (prepareApi || mode==='observe'));
+      assert.ok(candidateApi && (reviewOnly || prepareApi || mode==='observe'));
+      assert.ok(reviewOnly || target.qaPlanSha256,'ERP_PREVIEW_PRIVATE_API_REHEARSAL_ONLY');
       reviewedWorker=erpWorkerSha256(current.backend);
       reviewed=await reviewedApiSource({repository,publicationSha256:publication.publicationSha256,
         workerSha256:reviewedWorker,candidate:manifest.commit,worker:baselineCommit,
@@ -523,6 +525,40 @@ async function preview(mode, repository, envFile, manifestFile, pin, selectedSer
       assert.ok(publication && candidateApi && versioned.route===expectedRoute,
         'ERP_PREVIEW_PROTECTED_MAINTENANCE:' + versioned.reason);
     } else assert.ok(!current[candidateApi],'ERP_PREVIEW_API_UNEXPECTED');
+    assert.equal(git('rev-parse', 'HEAD'), baselineCommit, 'ERP_PREVIEW_SERVING_CHECKOUT_CHANGED');
+    assert.equal(git('status','--porcelain','--untracked-files=normal'), '', 'ERP_PREVIEW_SERVING_CHECKOUT_DIRTY');
+    assert.equal(git('rev-parse', manifest.commit + '^{tree}'), manifest.tree, 'ERP_PREVIEW_CANDIDATE_TREE_CHANGED');
+    if (!publication) assert.equal(baselineCommit, servingCommit);
+    const recheckReview = async rows => {
+      if (!reviewed) return;
+      reviewed.recheck();
+      assert.equal(erpWorkerSha256(rows.backend),reviewedWorker);
+      assert.deepEqual(inventory(rows).carriers,carriers);
+      assert.equal((await new BrowserRoutingStore({directory:publications}).readPublication()).publicationSha256,
+        publication.publicationSha256,'ERP_PREVIEW_PUBLICATION_CHANGED');
+    };
+    assert.ok([...apiServices].every(role=>!current[role] || role===candidateApi || retainedApis.includes(role)),
+      'ERP_PREVIEW_API_CENSUS_CHANGED');
+    if (reviewOnly) {
+      // This action can compare an installed artifact with the running fleet.
+      // It cannot stage either carrier, enroll a qualification or publish.
+      assert.ok(native && reviewed && !current[candidateApi] && !current[slotService]);
+      assert.ok(!publication.registry.builds.some(build=>build.id===manifest.browserId));
+      const backend=manifest.images.backend;
+      const apiImage=backend.archiveGraph[store==='containerd'?'index':'config'];
+      const [apiInspection]=parse(['image','inspect',apiImage]);
+      validateInstalledApplicationGraph({...backend,image:apiImage},apiInspection,store);
+      assert.equal(apiInspection.Config.Labels['io.sabalan.performance.source-commit'],manifest.commit);
+      assert.equal(apiInspection.Config.Labels['io.sabalan.performance.source-hash'],manifest.sourceHash);
+      const fresh=inspectProject().active;
+      assert.ok(!fresh[candidateApi] && !fresh[slotService]);
+      await recheckReview(fresh);
+      assertLock();
+      return {format:'sabalan-private-api-source-review/v1',releaseAdmission:false,
+        productionAdmission:false,onlineMutation:false,candidate:manifest.commit,
+        publicationSha256:publication.publicationSha256,workerSha256:reviewedWorker,
+        approvalSha256:reviewed.approvalSha256,reviewSha256:versioned.reviewSha256};
+    }
     if (prepareApi || versioned) {
       assert.ok(versioned && (prepareApi || mode==='observe'),'ERP_PREVIEW_PAIRED_COMMAND_REQUIRED');
       if (native) {
@@ -540,20 +576,6 @@ async function preview(mode, repository, envFile, manifestFile, pin, selectedSer
           && proof.slotService===slotService,'ERP_PREVIEW_API_QUALIFICATION_REQUIRED');
       }
     }
-    assert.equal(git('rev-parse', 'HEAD'), baselineCommit, 'ERP_PREVIEW_SERVING_CHECKOUT_CHANGED');
-    assert.equal(git('status','--porcelain','--untracked-files=normal'), '', 'ERP_PREVIEW_SERVING_CHECKOUT_DIRTY');
-    assert.equal(git('rev-parse', manifest.commit + '^{tree}'), manifest.tree, 'ERP_PREVIEW_CANDIDATE_TREE_CHANGED');
-    if (!publication) assert.equal(baselineCommit, servingCommit);
-    const recheckReview = async rows => {
-      if (!reviewed) return;
-      reviewed.recheck();
-      assert.equal(erpWorkerSha256(rows.backend),reviewedWorker);
-      assert.deepEqual(inventory(rows).carriers,carriers);
-      assert.equal((await new BrowserRoutingStore({directory:publications}).readPublication()).publicationSha256,
-        publication.publicationSha256,'ERP_PREVIEW_PUBLICATION_CHANGED');
-    };
-    assert.ok([...apiServices].every(role=>!current[role] || role===candidateApi || retainedApis.includes(role)),
-      'ERP_PREVIEW_API_CENSUS_CHANGED');
     if (!native) assert.equal(current.postgres.Image, manifest.recoveryPostgres);
     const database = native ? nativeCapacity(info.DockerRootDir,Boolean(current[slotService])).identity : null;
     const measure = withCandidate => {
@@ -740,8 +762,8 @@ if (path.resolve(process.argv[1] ?? '') === fileURLToPath(import.meta.url)) {
       console.log(JSON.stringify({format,capacity,releaseAdmission}));
       return;
     }
-    assert.ok(['native-preflight','prepare','prepare-api','observe'].includes(mode) && [4,5].includes(args.length),
-      'Usage: erp-blue-green-preview.mjs native-capacity | native-preflight|prepare|prepare-api|observe <repository> <absolute-env> <absolute-artifact-manifest> <sha256>');
+    assert.ok(['native-preflight','prepare','prepare-api','review-api','observe'].includes(mode) && [4,5].includes(args.length),
+      'Usage: erp-blue-green-preview.mjs native-capacity | native-preflight|prepare|prepare-api|review-api|observe <repository> <absolute-env> <absolute-artifact-manifest> <sha256>');
     const result = await preview(mode, ...args);
     console.log(JSON.stringify(result));
   }).catch(error => {

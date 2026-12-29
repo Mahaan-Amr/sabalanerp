@@ -58,7 +58,7 @@ export async function reviewedApiSource({repository, publicationSha256, workerSh
   assert.equal(result.onlineMutation,false);
   const recheck = () => { read(pin); };
   recheck();
-  return {source:result.source,recheck};
+  return {source:result.source,approvalSha256:pin,recheck};
 }
 
 function native(repository, program, args, input) {
@@ -209,7 +209,7 @@ function nativeCheckpoint(repository,authority) {
  * expose the edge, and has no standalone writer CLI. The caller must retain the
  * canonical host FD, database lease, verified checkpoint and public boundary. */
 export async function publishProtectedErpRouting({repository,envFile,operation,expectedPublicationSha256,artifactManifestFile,artifactManifestSha256,
-  qualificationFile,qualificationSha256,retirementService,qaAuthority,apiReviewSha256}) {
+  qualificationFile,qualificationSha256,retirementService,qaAuthority}) {
   assert.ok(process.platform === 'linux' && process.getuid() === 0 && fs.statSync('/var/run/docker.sock').isSocket(), 'ERP_ROUTING_NATIVE_OWNER_REQUIRED');
   assert.equal(fs.realpathSync(repository),repository);
   assert.ok(['bootstrap','promote','rollback','observe-rollback','observe','restore','observe-restore','retire-slot'].includes(operation), 'ERP_ROUTING_OPERATION_INVALID');
@@ -775,6 +775,9 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
       const {erpApiCarrierPlan,verifyErpApiCarrier,erpWorkerSha256} = await import('./erp-api-carrier.mjs');
       const workerSha256 = erpWorkerSha256(baseline.backend);
       if (previousPaired && qualified.reason==='runtime-or-shared-input-changed') {
+        // Only the in-process rehearsal capability verified above can exercise
+        // a private API review. Neither a digest nor a native decision grants it.
+        assert.ok(qa && qaAuthority && !hostDatabase,'ERP_ROUTING_PRIVATE_API_REHEARSAL_ONLY');
         // On return the candidate is already registered. Reconstruct the
         // original inventory from validated history, never from operator input.
         const blue = current.id===green.id ? prior : current;
@@ -794,10 +797,7 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
           blueId:blue.id,carriers,artifactManifestSha256:decision.artifactManifestSha256,
           qaPlanSha256:target.qaPlanSha256});
         qualified=reviewed.source;
-        if (!qaAuthority) assert.match(apiReviewSha256,hash,'ERP_ROUTING_API_REVIEW_PIN_REQUIRED');
       }
-      if (apiReviewSha256!==undefined) assert.equal(reviewed?.source.reviewSha256,apiReviewSha256,
-        'ERP_ROUTING_API_REVIEW_PIN_CHANGED');
       const expectedRoute=reviewed?'paired-api-qualification':previousPaired?'paired-ui-qualification':'versioned-api-qualification';
       assert.equal(qualified.route,expectedRoute,'ERP_ROUTING_INCOMPATIBLE_SOURCE');
       assert.deepEqual(decision.api,{image:decision.api.image,operationsTree:qualified.operationsTree,backendTree:qualified.backendTree});

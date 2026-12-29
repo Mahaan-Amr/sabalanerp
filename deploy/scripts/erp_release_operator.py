@@ -284,6 +284,63 @@ def run(lock, *command, **kwargs):
     return result
 
 
+def checked_modules(host, operations, tree_sha256):
+    require(re.fullmatch('[a-f0-9]{40}', operations) and re.fullmatch(HASH, tree_sha256))
+    stage = BASE / operations / 'deploy/scripts'
+    require(host.private_observer_tree(BASE / operations) == tree_sha256)
+    for name in ('same-release-host.py', 'native_postgres.py', 'native_postgres_transport.py', 'erp_native_release.py',
+                 'erp-native-recovery.mjs', 'erp-blue-green-candidate.mjs', 'erp-blue-green-preview.mjs', 'erp-protected-routing-owner.mjs',
+                 'erp-fleet-review.mjs', 'erp-schema-compatibility.mjs', 'erp-data-qualification.mjs',
+                 'browser-release-proxy.mjs', 'common-release-edge.mjs', 'socket-release-proxy.mjs',
+                 'erp-edge-retirement-channel.mjs', 'erp-edge-native-qualification.mjs',
+                 'erp-edge-refresh.mjs', 'erp-frontend-slots.mjs', 'erp_native_checkpoint.py',
+                 'erp_preview_capacity.py', 'erp-frontend-observation.cjs',
+                 'erp-api-carrier.mjs', 'erp-preview-carriers.mjs'):
+        require(host.file_digest(stage / name) == host.file_digest(HERE / name))
+    return stage
+
+
+def private_api_review(host, lock, digest):
+    """Compare the installed artifact and armed fleet without staging or routing."""
+    request_file = BASE / ('api-review-' + digest + '.json')
+    request = reviewed(host, request_file, digest)
+    require(set(request) == {'format', 'operations', 'treeSha256', 'candidate', 'manifest', 'approvalSha256', 'arm'}
+            and request['format'] == 'sabalan-private-api-review-request/v1')
+    candidate = request['candidate']
+    require(re.fullmatch('[a-f0-9]{40}', candidate)
+            and all(re.fullmatch(HASH, request[k]) for k in ('manifest', 'approvalSha256', 'arm')))
+    stage = checked_modules(host, request['operations'], request['treeSha256'])
+    artifact = BASE / ('api-artifact-' + request['manifest'] + '.json')
+    manifest = reviewed(host, artifact, request['manifest'])
+    require(manifest['format'] == 'sabalan-qualified-erp-artifacts/v1' and manifest['commit'] == candidate)
+    directory = RUNTIME / 'erp-api-reviews'
+    host.trusted(directory, True)
+    approval_file = directory / (candidate + '.json')
+    approval = reviewed(host, approval_file, request['approvalSha256'], maximum=4096)
+    require(re.fullmatch(HASH, approval['reviewSha256']) and approval == dict(
+        format='sabalan-independent-api-approval/v1', candidate=candidate, qaPlanSha256=None,
+        artifactManifestSha256=request['manifest'], reviewSha256=approval['reviewSha256'],
+        decision='approve-private-qualification'))
+    prior = observe(host, lock)
+    pin, _, _, status = prior
+    require(status == 'ARMED' and host.pin_digest(pin) == request['arm'])
+    result = run(lock, '/usr/bin/node', stage / 'erp-blue-green-preview.mjs', 'review-api',
+                 ROOT, ENV_FILE, artifact, request['manifest'], env=ENV, check=True,
+                 stdout=subprocess.PIPE, timeout=180)
+    report = json.loads(result.stdout)
+    require(report == dict(format='sabalan-private-api-source-review/v1', candidate=candidate,
+                           releaseAdmission=False, productionAdmission=False, onlineMutation=False,
+                           publicationSha256=pin['release']['erpEdge']['head'], workerSha256=pin['activeSha256'],
+                           approvalSha256=request['approvalSha256'], reviewSha256=approval['reviewSha256']))
+    require(reviewed(host, request_file, digest) == request
+            and reviewed(host, approval_file, request['approvalSha256'], maximum=4096) == approval
+            and reviewed(host, artifact, request['manifest']) == manifest
+            and checked_modules(host, request['operations'], request['treeSha256']) == stage
+            and observe(host, lock) == prior)
+    lock.check()
+    print('PRIVATE_API_REVIEW_ONLY', json.dumps(report, sort_keys=True), flush=True)
+
+
 def publish(lock, operation, qualification, plan, expected):
     request = dict(operation=operation, repository=str(ROOT), envFile=str(ENV_FILE),
                    expectedPublicationSha256=expected, qualificationFile=str(qualification),
@@ -723,6 +780,8 @@ def supervise(action, digest, expected):
         os.dup2(fd, 9)
         os.close(fd)
     lock = InheritedHost()
+    if action == 'review-api':
+        return private_api_review(host, lock, digest)
     if action in ('private-pair', 'private-close'):
         return first_private(host, lock, action, digest)
     if action == 'adopt':
@@ -738,17 +797,7 @@ def supervise(action, digest, expected):
     review = request['refresh']
     plan = reviewed(host, BASE / ('refresh-' + review + '.json'), review)
     commit = plan['operations']
-    require(re.fullmatch('[a-f0-9]{40}', commit))
-    stage = BASE / commit / 'deploy/scripts'
-    require(host.private_observer_tree(BASE / commit) == plan['treeSha256'])
-    for name in ('same-release-host.py', 'native_postgres.py', 'native_postgres_transport.py', 'erp_native_release.py',
-                 'erp-native-recovery.mjs', 'erp-blue-green-candidate.mjs', 'erp-blue-green-preview.mjs', 'erp-protected-routing-owner.mjs',
-                 'browser-release-proxy.mjs', 'common-release-edge.mjs', 'socket-release-proxy.mjs',
-                 'erp-edge-retirement-channel.mjs', 'erp-edge-native-qualification.mjs',
-                 'erp-edge-refresh.mjs', 'erp-frontend-slots.mjs', 'erp_native_checkpoint.py',
-                 'erp_preview_capacity.py', 'erp-frontend-observation.cjs',
-                 'erp-api-carrier.mjs', 'erp-preview-carriers.mjs'):
-        require(host.file_digest(stage / name) == host.file_digest(HERE / name))
+    stage = checked_modules(host, commit, plan['treeSha256'])
     candidate = plan.get('candidate', commit)
     require(re.fullmatch('[a-f0-9]{40}',candidate))
     require(('candidate' in plan)==(plan['format']=='sabalan-erp-edge-refresh-review/v2'))
@@ -852,7 +901,7 @@ def main():
     os.umask(0o077)
     worker = sys.argv[1:2] == ['check']
     action, digest, *args = sys.argv[2 if worker else 1:]
-    require(re.fullmatch(HASH, digest) and action in ('private-pair', 'private-close', 'adopt', 'release', 'observe', 'return', 'rearm', 'retire'))
+    require(re.fullmatch(HASH, digest) and action in ('review-api', 'private-pair', 'private-close', 'adopt', 'release', 'observe', 'return', 'rearm', 'retire'))
     require(len(args) == (1 if action in ('return', 'observe', 'retire') else 0))
     expected = args[0] if args else None
     require(not args or re.fullmatch(HASH, expected))

@@ -76,6 +76,16 @@ async function prepareFallbackCarriers(repository,envFile,sessionFile) {
   }
 }
 
+// Use the startup reader before checkpoint and on restore, including when
+// rollback loads an older edge that only understands the original journal.
+async function edgeJournalEntries(root,kind) {
+  const journal=new BrowserOperationJournal({directory:path.join(root,'journals',kind),instanceId:'0'.repeat(64)});
+  await journal.initialize();
+  if(kind!=='socket')return journal.pending();
+  await journal.bindRetainedSockets(path.join(root,'publications'));
+  return journal.socketAdmissionHolds();
+}
+
 // A refresh retains the original publication and all supported carriers. It must
 // never retire, acknowledge or replay an ambiguous transport. Bind this incident
 // to the original instance and keep the original journal as a retirement hold.
@@ -123,9 +133,7 @@ async function retainedTransportFence(state,nginxId,sessionFile) {
     const result=[];
     for(const kind of ['ui','api','socket']){
       const directory=path.join(state.root,'journals',kind);
-      const journal=new BrowserOperationJournal({directory,instanceId:'0'.repeat(64)});
-      await journal.initialize();
-      const entries=await journal.pending();
+      const entries=await edgeJournalEntries(state.root,kind);
       if(kind!=='socket')assert.equal(entries.length,0,'ERP_EDGE_PROTECTED_FALLBACK_PENDING_WORK');
       for(const row of entries){
         assert.equal(row.method,'GET');
@@ -154,6 +162,7 @@ async function retainedTransportFence(state,nginxId,sessionFile) {
   assert.deepEqual(holds,JSON.parse(prior).holds,'ERP_REFRESH_RETIREMENT_HOLDS_CHANGED');
   assert.deepEqual(physical(),before);
   assert.deepEqual(await pending(),holds);
+  assertTerminalAcksIdle(path.join(state.root,'journals'));
   assert.deepEqual(physical(),before);
   assertProtectedLock('/opt/sabalanerp');
   const receipt={format:'sabalan-incident-transport-hold/v1',operation:operation.deploymentId,
@@ -226,6 +235,7 @@ async function main() {
   if (mode !== 'drained' && mode !== 'refresh-drained') {
     const edge = /proxy_pass\s+http:\/\/erp-routing-ingress:3199\/?;/;
     if (mode === 'restore') {
+      await edgeJournalEntries(state.root,'socket');
       assert.match(rendered,edge,'ERP_EDGE_RETAINED_INGRESS_REQUIRED');
       const {domain} = JSON.parse(readPinnedContent(path.join(state.root,'configuration','ingress.json'),undefined,{privatePlan:true,maximum:4096}));
       const buildId = state.publication.registry.current.erp;
@@ -234,15 +244,14 @@ async function main() {
         'http://erp-routing-ingress:3199'+resource]);
       assertErpLoginBuild(probe('/login',false),buildId,'ERP_EDGE_RETAINED_PUBLICATION_REQUIRED');
       assert.deepEqual(JSON.parse(probe('/api/ready',true)),{ready:true,runtimeRole:'standalone'},'ERP_EDGE_RETAINED_BACKEND_NOT_READY');
+      assertTerminalAcksIdle(path.join(state.root,'journals'));
       return;
     }
     assert.doesNotMatch(rendered,edge,'ERP_EDGE_PROTECTED_DIRECT_INGRESS_REQUIRED');
     assert.match(rendered,/proxy_pass\s+http:\/\/frontend:3000\/?;/,'ERP_EDGE_PROTECTED_DIRECT_INGRESS_REQUIRED');
   }
   for (const kind of ['ui','api','socket']) {
-    const journal = new BrowserOperationJournal({directory:path.join(state.root,'journals',kind),instanceId:'0'.repeat(64)});
-    await journal.initialize();
-    assert.equal((await journal.pending()).length,0,'ERP_EDGE_PROTECTED_FALLBACK_PENDING_WORK');
+    assert.equal((await edgeJournalEntries(state.root,kind)).length,0,'ERP_EDGE_PROTECTED_FALLBACK_PENDING_WORK');
   }
   assertTerminalAcksIdle(path.join(state.root,'journals'));
 }

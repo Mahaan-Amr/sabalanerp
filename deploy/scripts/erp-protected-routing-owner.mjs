@@ -710,6 +710,65 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
     }
     const head = await store.readPublication(observation);
     assert.equal(head.publicationSha256,initialHead.publicationSha256,'ERP_ROUTING_PREDECESSOR_CHANGED');
+    // This owner can only retain a live standalone worker. The current native
+    // checkpoint producer has a fixed, exact 558 catalog predicate and emits
+    // no ledger field. Any successor must version the observed catalog in
+    // that same lease-bound proof, never in the caller's routing arguments.
+    async function assertApiReturnWorker(publication, confirming=false) {
+      if (!hostDatabase) return;
+      if (!Object.hasOwn(checkpoint,'ledger') && !Object.hasOwn(databaseProof,'smsWorkerReturn')
+          && !Object.hasOwn(checkpoint,'smsActivationMicros')) {
+        // Only the existing unversioned 558-only native response may omit
+        // the catalog. Never infer a legacy return from partial new evidence.
+        assert.deepEqual(Object.keys(databaseProof).sort(),['checkpoint','identity']);
+        assert.deepEqual(Object.keys(checkpoint).sort(),['checksum','dispatchEffectiveAt','id','lockBirth',
+          'lockPid','paperReceipt','readerReceipt','releaseId','size']);
+        return;
+      }
+      if (!publication.registry) {
+        const live=await store.readPublication();
+        assert.equal(live.publicationSha256,publication.publicationSha256,'ERP_ROUTING_PUBLISHED_HEAD_CHANGED');
+        publication=live;
+      }
+      const {registry,rollbackBuildId}=publication;
+      const binding=id=>registry.apiBindings.find(row=>row.buildId===id);
+      const from=binding(confirming ? rollbackBuildId : registry.current.erp);
+      const to=binding(confirming ? registry.current.erp : rollbackBuildId);
+      if (from && to && from.slotId===to.slotId && from.image===to.image) return;
+      assert.ok(from && to && checkpoint.ledger?.count===559,'ERP_ROUTING_API_RETURN_CATALOG_UNPROVEN');
+      lock.assertOwned();
+      assert.deepEqual(await assertOperationalAuthority(),checkpoint);
+      const {erpWorkerSha256}=await import('./erp-api-carrier.mjs');
+      const worker=service('backend');
+      const claim=erpWorkerSha256(worker);
+      assert.equal(claim,erpWorkerSha256(baseline.backend),'ERP_ROUTING_WORKER_CHANGED');
+      const receipt=databaseProof.smsWorkerReturn;
+      const evidence=receipt?.evidence;
+      assert.ok(evidence?.native?.active && evidence.native.observation,'ERP_ROUTING_NATIVE_WORKER_EVIDENCE_REQUIRED');
+      assert.deepEqual(receipt.scope,{
+        publicationSha256:confirming ? expectedPublicationSha256 : publication.publicationSha256,
+        from,to,workerSha256:claim,image:worker.Image,checkpointSha256:checkpoint.checksum,
+        lockPid:checkpoint.lockPid,lockBirth:checkpoint.lockBirth,
+      },'ERP_ROUTING_WORKER_RETURN_SCOPE_CHANGED');
+      const {systemIdentifier:system,databaseOid:sourceOid}=databaseProof.identity;
+      assert.deepEqual(evidence.native.active.database,{system,sourceOid},'ERP_ROUTING_WORKER_DATABASE_CHANGED');
+      for (const observed of [evidence.native.active,evidence.native.observation]) {
+        assert.equal(observed.claimSha256,claim,'ERP_ROUTING_WORKER_CHANGED');
+        assert.equal(observed.commit,worker.Config.Labels['io.sabalan.performance.source-commit'],
+          'ERP_ROUTING_WORKER_SOURCE_CHANGED');
+      }
+      assert.deepEqual(evidence.after?.ledger,checkpoint.ledger,'ERP_ROUTING_WORKER_LEDGER_CHANGED');
+      assert.equal(evidence.after?.activationMicros,checkpoint.smsActivationMicros,
+        'ERP_ROUTING_WORKER_ACTIVATION_CHANGED');
+      const {assessSmsWorkerCompatibility}=await import('./erp-sms-worker-compatibility.mjs');
+      const review=assessSmsWorkerCompatibility({action:'rollback',image:worker.Image,
+        cutSha256:receipt.cutSha256},evidence);
+      assert.equal(review.status,'independent-admission-required','ERP_ROUTING_WORKER_RETURN_INCOMPATIBLE');
+      // No approved independent issuer exists for a 559 public return.
+      // A consistent observation, including a private one, grants no switch.
+      assert.fail('ERP_ROUTING_WORKER_RETURN_INDEPENDENT_ADMISSION_REQUIRED');
+    }
+    if (confirmingSwitch) await assertApiReturnWorker(head,true);
     const current = head.registry.builds.find(build=>build.id===head.registry.current.erp);
     const prior = head.registry.builds.find(build=>build.id===head.rollbackBuildId);
     const currentCarrier = baseline[erpFrontendService(current.slotId,current.id)];
@@ -898,6 +957,7 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
         assert.deepEqual(live.registry.builds.find(build=>build.id===green.id),green);
         returnSource=green.id;
         verifyReturnDestination(live,current.id);
+        await assertApiReturnWorker(live);
         const returned = await store.rollbackErpFrontend(live.publicationSha256);
         await readBack(current,returned);
         throw error;
@@ -914,9 +974,11 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
       const expectedRollbackFrom = createHash('sha256').update(fs.readFileSync(path.join(routingDirectory,previous))).digest('hex');
       assert.equal((await store.readPublication({expectedRollbackFrom})).publicationSha256,head.publicationSha256);
       await readBack(current,head);
+      await assertApiReturnWorker(head);
       const record = await store.rollbackErpFrontend(expectedPublicationSha256);
       try {await readBack(green,record);assertCandidate();}
       catch(error) {
+        await assertApiReturnWorker(record);
         const returned = await store.rollbackErpFrontend(record.publicationSha256);
         await readBack(current,returned);
         throw error;
@@ -946,6 +1008,7 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
       return head;
     }
     verifyReturnDestination(head,prior.id);
+    await assertApiReturnWorker(head);
     const record = await store.rollbackErpFrontend(expectedPublicationSha256);
     await readBack(prior,record);
     if (reviewed) assertCandidate();

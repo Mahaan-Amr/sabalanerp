@@ -189,13 +189,13 @@ export async function readCustomerWorkspace(database: PrismaClient, input: { id:
       treasuryChecks: checks.map(({ check, snapshot, history }) => ({ ...check, history, status: snapshot.status, replacedRials: snapshot.replacedRials,
         clearedRials: new Prisma.Decimal(snapshot.clearedRials.toString()),
         unpaidRials: new Prisma.Decimal(snapshot.unpaidRials.toString()), events: snapshot.sequence === null ? [] : [{ sequence: snapshot.sequence }] })),
-      openingReview, openingAttributions, openingChequeHistory: opening?.chequeHistory ?? [], openingSnapshotHash: opening?.snapshotHash, openingSources: opening?.sources ?? [], creditAllocations: creditAllocations.map(row => ({ ...row, reversalAvailable: !projection?.activityItems.some(item=>item.id===row.creditItemId && item.sourceKind==='DISPATCH_CORRECTION') && creditReversals.has(row.id) && !row.lines.some(line => projection?.activityItems.some(item => item.id === line.openItemId && ['TRANSFER_OUT','TRANSFER_IN_REVERSAL','PROJECT_RETURN_REVERSAL'].includes(item.sourceKind))) })),
+      openingReview, openingAttributions, openingChequeHistory: opening?.chequeHistory ?? [], openingSnapshotHash: opening?.snapshotHash, openingSources: opening?.sources ?? [], creditAllocations: creditAllocations.map(row => ({ ...row, reversalAvailable: !projection?.activityItems.some(item=>item.id===row.creditItemId && item.sourceKind==='DISPATCH_CORRECTION') && creditReversals.has(row.id) && !row.lines.some(line => projection?.activityItems.some(item => item.id === line.openItemId && ['REVERSE_DISCOUNT','TRANSFER_OUT','TRANSFER_IN_REVERSAL','PROJECT_RETURN_REVERSAL'].includes(item.sourceKind))) })),
       openItems: projection?.openItems ?? [], activityItems: projection?.activityItems ?? [], receipts: projection?.receipts ?? [], receiptHistory: projection?.receiptHistory ?? [], refunds: projection?.refunds ?? [] };
   }, { ordinaryOnly: true });
 }
 
 export type CustomerAccountOperation = {
-  kind: 'OPENING' | 'DEBIT' | 'CREDIT' | 'SET_BALANCE' | 'REFUND' | 'REVERSE_REFUND' | 'TRANSFER' | 'REVERSE_TRANSFER';
+  kind: 'DISCOUNT' | 'REVERSE_DISCOUNT' | 'OPENING' | 'DEBIT' | 'CREDIT' | 'SET_BALANCE' | 'REFUND' | 'REVERSE_REFUND' | 'TRANSFER' | 'REVERSE_TRANSFER';
   transferVoucherId?: string;
   destinationId?: string; customerRequest?: string; managerApproved?: boolean;
   refundId?: string; amountRials: bigint;
@@ -488,12 +488,20 @@ const sepidarOpeningExecutorId = 'system:sepidar-opening';
 
 export async function recordCustomerAccountOperation(database: PrismaClient, id: string, input: CustomerAccountOperation,
   nativeExecution?: SepidarNativeOpeningExecution) {
+  const discount = input.kind === 'DISCOUNT' || input.kind === 'REVERSE_DISCOUNT';
+  if (discount && (input.actor.profile !== 'ACCOUNTING_MANAGER' || input.managerApproved !== true))
+    return fail('DISCOUNT_MANAGER_REQUIRED', 'تخفیف مشتری به تأیید مدیر حسابداری نیاز دارد.', 403);
   if (['TRANSFER', 'REVERSE_TRANSFER'].includes(input.kind) && (input.actor.profile !== 'ACCOUNTING_MANAGER' || input.managerApproved !== true))
     return fail('TRANSFER_MANAGER_REQUIRED', 'انتقال اعتبار به تأیید صریح مدیر حسابداری نیاز دارد.', 403);
-  if (!['TRANSFER', 'REVERSE_TRANSFER', 'OPENING', 'DEBIT', 'CREDIT', 'SET_BALANCE', 'REFUND', 'REVERSE_REFUND'].includes(input.kind)) return fail('INVALID_OPERATION', 'نوع عملیات مالی معتبر نیست.', 400);
+  if (!discount && !['TRANSFER', 'REVERSE_TRANSFER', 'OPENING', 'DEBIT', 'CREDIT', 'SET_BALANCE', 'REFUND', 'REVERSE_REFUND'].includes(input.kind)) return fail('INVALID_OPERATION', 'نوع عملیات مالی معتبر نیست.', 400);
   if (input.actor.profile === 'VIEWER') return fail('ACCOUNTING_WRITE_FORBIDDEN', 'مجوز ثبت عملیات مالی ندارید.', 403);
   if (!input.confirmed || input.reason.trim().length < 8 || !input.reference.trim() || input.idempotencyKey.length < 8) return fail('ACCOUNTING_EVIDENCE_REQUIRED', 'دلیل، مرجع مستندات و تأیید ثبت قطعی الزامی است.', 400);
   if (!Number.isFinite(input.occurredAt.getTime()) || input.occurredAt > new Date()) return fail('INVALID_OPERATION_DATE', 'تاریخ عملیات باید معتبر و تا امروز باشد.', 400);
+  if (discount && (input.amountRials <= 0n || input.amountRials >= 10n ** 20n || input.reason.trim().length > 500
+    || input.counterAccountId || input.receiptId || input.bankLedgerId || input.financialAccountId || input.openingReview
+    || input.destinationId || input.refundId || input.transferVoucherId
+    || (input.kind === 'REVERSE_DISCOUNT' ? typeof input.creditItemId !== 'string' || !input.creditItemId : input.creditItemId)))
+    return fail('INVALID_CUSTOMER_DISCOUNT', 'مبلغ، دلیل و مرجع تخفیف مشتری را بررسی کنید.', 400);
   const reversing = input.kind === 'REVERSE_TRANSFER';
   if (reversing && (!input.transferVoucherId || input.amountRials <= 0n || input.destinationId || input.receiptId || input.creditItemId || input.openingReview))
     return fail('TRANSFER_REVERSAL_INVALID', 'برای برگشت فقط سند انتقال اصلی و کل مبلغ آن را انتخاب کنید.', 400);
@@ -519,6 +527,8 @@ export async function recordCustomerAccountOperation(database: PrismaClient, id:
   }
   const record = () => database.$transaction(async tx => {
     const resolved = await resolveCustomerWorkspace(tx, id,{ actorId:input.actor.id,write:true });
+    if (discount && (resolved.sourceKind !== 'CUSTOMER' || !resolved.customer?.isActive || resolved.customer.cardDeletedAt))
+      return fail('DISCOUNT_CUSTOMER_REQUIRED', 'برای تخفیف یک مشتری فعال انتخاب کنید.');
     const incoming = reversing ? await tx.accountingCustomerOpenItem.findFirst({ where: {
       ledgerVoucherId: input.transferVoucherId, sourceKind: 'TRANSFER_IN', kind: 'CREDIT',
     } }) : null;
@@ -664,11 +674,32 @@ export async function recordCustomerAccountOperation(database: PrismaClient, id:
         || await tx.accountingCustomerOpenItem.findFirst({ where: { profileId: profile.id, sourceKind: 'OPENING' } })) return fail('OPENING_ALREADY_RECORDED', 'مانده افتتاحیه قبلاً ثبت شده؛ از تنظیم مانده استفاده کنید.');
       return fail('OPENING_REVIEW_REQUIRED', 'افتتاحیه جدید به بررسی هویت، مانده کل و ریز مستند نیاز دارد.');
     }
-    const delta = input.kind === 'SET_BALANCE' ? input.amountRials - balance : input.kind === 'CREDIT' ? -input.amountRials : input.amountRials;
+    const delta = input.kind === 'SET_BALANCE' ? input.amountRials - balance : input.kind === 'CREDIT' || input.kind === 'DISCOUNT' ? -input.amountRials : input.amountRials;
     if (delta === 0n || ((transfer || input.kind === 'DEBIT' || input.kind === 'CREDIT' || input.kind === 'REFUND') && input.amountRials <= 0n)) return fail('INVALID_AMOUNT', 'مبلغ عملیات باید غیرصفر و دریافت یا استرداد باید مثبت باشد.', 400);
     const value = delta < 0n ? -delta : delta;
     let customerAccount = rule.receivableAccountId;
     let counterAccount = input.counterAccountId;
+    if (discount) {
+      await requireAllocationReservationWithin(tx, profile.id);
+      const account = await tx.accountingLedgerAccount.findFirst({ where: {
+        bookId: resolved.book!.id, code: '411002', level: 'MOIN', statementRole: 'REVENUE',
+        normalSide: 'DEBIT', contraAccountId: rule.revenueAccountId, retiredAt: null,
+      } });
+      if (!account || period.isAdjustment) return fail('DISCOUNT_SETUP_REQUIRED', 'معین تخفیفات تسویه فروش یا دوره عادی را بررسی کنید.');
+      counterAccount = account.id;
+      if (input.kind === 'REVERSE_DISCOUNT') {
+        const original = projection.openItems.find(item => item.id === input.creditItemId && item.sourceKind === 'DISCOUNT');
+        if (!original || original.kind !== 'CREDIT' || original.originalRials !== value || original.freeRials !== value)
+          return fail('DISCOUNT_CHANGED', 'برای برگشت کامل تخفیف ابتدا تخصیص‌های آن را برگشت دهید.');
+        await requireCustomerConsumptionDate(tx, { creditItemId: original.id }, input.occurredAt);
+        await requireSettlementSource(tx, original.ledgerVoucherId, resolved.book!.id, input.occurredAt);
+        const voucher = await tx.accountingLedgerVoucher.findUniqueOrThrow({ where: { id: original.ledgerVoucherId! }, include: { lines: true } });
+        if (voucher.sourceType !== 'CUSTOMER_ACCOUNT_OPERATION' || voucher.lines.length !== 2 ||
+          !voucher.lines.some(line => line.accountId === account.id && amount(line.debitRials) === value) ||
+          !voucher.lines.some(line => line.accountId === customerAccount && line.partyId === profile.accountingPartyId && amount(line.creditRials) === value))
+          return fail('DISCOUNT_CHANGED', 'حساب‌های سند اصلی تخفیف را بررسی کنید.');
+      }
+    }
     if (transfer || input.kind === 'REFUND') {
       if (!transfer) await requireAllocationReservationWithin(tx, profile.id);
       if (transfer && (Boolean(input.receiptId) === Boolean(input.creditItemId)))
@@ -695,6 +726,7 @@ export async function recordCustomerAccountOperation(database: PrismaClient, id:
         customerAccount = rule.customerAdvanceAccountId;
       } else {
         const credit = projection.openItems.find(row => row.id === input.creditItemId && row.kind === 'CREDIT');
+        if (credit?.sourceKind === 'DISCOUNT') return fail('DISCOUNT_RESTRICTED', 'تخفیف مشتری فقط برای فاکتور فروش خودش قابل استفاده است.');
         if (transfer && (!credit || credit.freeRials < value || !['CREDIT', 'SET_BALANCE', 'OPENING', 'TRANSFER_IN'].includes(credit.sourceKind)))
           return fail('TRANSFER_INSUFFICIENT', 'اعتبار آزاد و بدون محدودیت برای انتقال کافی نیست.');
         if (!credit || credit.freeRials < value) return fail('REFUND_EXCEEDS_CREDIT', 'مبلغ استرداد از بستانکاری قابل استرداد بیشتر است.');
@@ -711,6 +743,7 @@ export async function recordCustomerAccountOperation(database: PrismaClient, id:
     if (!counterAccount || (!recipient && counterAccount === customerAccount)) return fail('COUNTER_ACCOUNT_REQUIRED', 'حساب مقابل معتبر و متفاوت انتخاب کنید.', 400);
     if (!recipient && input.kind !== 'REFUND' && [rule.receivableAccountId, rule.customerAdvanceAccountId].includes(counterAccount)) return fail('CUSTOMER_COUNTER_ACCOUNT_FORBIDDEN', 'حساب مقابل نباید حساب دریافتنی یا پیش‌دریافت همین مشتری باشد.', 400);
     const counterpart = await tx.accountingLedgerAccount.findUnique({ where: { id: counterAccount } });
+    if (!discount && counterpart?.code === '411002') return fail('DISCOUNT_RESTRICTED', 'از مسیر تخفیف مشتری استفاده کنید.');
     if (!recipient && input.kind !== 'REFUND' && counterpart?.statementRole === 'ASSET' && counterpart.partyRequirement === 'REQUIRED') return fail('INSTRUMENT_SOURCE_REQUIRED', 'برای ابزار چکی از دریافت دارای منشأ ابزار استفاده کنید؛ بستانکاری مستقل مسیر جایگزین نیست.');
     const evidence = { type: 'CUSTOMER_ACCOUNT_OPERATION', id: input.idempotencyKey, version: 1, payload, hash };
     const line = (accountId: string, debit: bigint, credit: bigint, partyId?: string, financialAccountId?: string) => ({
@@ -734,7 +767,7 @@ export async function recordCustomerAccountOperation(database: PrismaClient, id:
         profileId: profile.id, kind: 'RECEIVABLE', sourceKind: 'TRANSFER_OUT', description: `به ${destination.displayName} · ${input.reference}` } });
       await tx.accountingCustomerOpenItem.create({ data: { ...shared,
         profileId: recipient.id, kind: 'CREDIT', sourceKind: 'TRANSFER_IN', description: `از ${resolved.displayName} · ${input.reference}` } });
-      await allocateTransferWithin(tx, input, posted, hash, profile.id, outgoing.id, input.idempotencyKey,
+      await allocateOffsetWithin(tx, input, posted, hash, profile.id, outgoing.id, input.idempotencyKey,
         input.receiptId, input.creditItemId);
       // Surface a deferred lineage rejection before returning success to the caller.
       await tx.$executeRaw`SET CONSTRAINTS ALL IMMEDIATE`;
@@ -747,12 +780,16 @@ export async function recordCustomerAccountOperation(database: PrismaClient, id:
         idempotencyKey: `${input.idempotencyKey}:credit`, ledgerVoucherId: posted.id, reason: input.reason.trim(), createdBy: input.actor.id,
         lines: { create: { openItemId: input.creditItemId, amountRials: value.toString() } } } });
     } else {
-      await tx.accountingCustomerOpenItem.create({ data: { profileId: profile.id, sourceKind: input.kind, description: input.reason.trim(),
+      const item = await tx.accountingCustomerOpenItem.create({ data: { profileId: profile.id, sourceKind: input.kind, description: input.reason.trim(),
         ledgerVoucherId: posted.id, kind: delta > 0n ? 'RECEIVABLE' : 'CREDIT', originalRials: value.toString(), dueAt: input.occurredAt, postedAt: posted.postedAt! } });
+      if (input.kind === 'REVERSE_DISCOUNT') {
+        await allocateOffsetWithin(tx, input, posted, hash, profile.id, item.id, input.idempotencyKey, undefined, input.creditItemId);
+        await tx.$executeRaw`SET CONSTRAINTS ALL IMMEDIATE`;
+      }
     }
     return { profileId: profile.id, voucherId: posted.id };
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, timeout: 30_000 });
-  if (!openingReview && !transfer && !reversing) return record();
+  if (!openingReview && !transfer && !reversing && !discount) return record();
   for (let attempt = 0; ; attempt += 1) {
     try { return await record(); }
     catch (error) {
@@ -765,6 +802,7 @@ export async function recordCustomerAccountOperation(database: PrismaClient, id:
 /** Canonical review evidence shared by manifest preparation and posting. */
 export function customerAccountOperationEvidence(customerId: string, input: CustomerAccountOperation) {
   return { customerId, kind: input.kind,
+    ...(input.kind === 'DISCOUNT' || input.kind === 'REVERSE_DISCOUNT' ? { approvedBy: input.actor.id, managerApproved: input.managerApproved } : {}),
     ...(input.kind === 'TRANSFER' ? { destinationId: input.destinationId, customerRequest: input.customerRequest!.trim(),
       approvedBy: input.actor.id, managerApproved: input.managerApproved } : {}),
     ...(input.kind === 'REVERSE_TRANSFER' ? { transferVoucherId: input.transferVoucherId,
@@ -777,13 +815,15 @@ export function customerAccountOperationEvidence(customerId: string, input: Cust
     ...(input.openingReview?.sepidarEvidence ? { actorId: input.actor.id, idempotencyKey: input.idempotencyKey } : {}) };
 }
 
-async function allocateTransferWithin(tx: Prisma.TransactionClient, input: CustomerAccountOperation,
+async function allocateOffsetWithin(tx: Prisma.TransactionClient, input: CustomerAccountOperation,
   posted: { id: string; postedAt?: Date | null }, hash: string, profileId: string, openItemId: string,
   parentCommandKey: string, receiptId?: string, creditItemId?: string) {
   const value = input.amountRials;
   const line = { openItemId, amountRials: value.toString() };
   const source = receiptId ? { receiptId } : { creditItemId: creditItemId! };
-  const command = { kind: 'ALLOCATION', confirmed: true, transferVoucherId: posted.id, transferEvidenceHash: hash,
+  const command = { kind: 'ALLOCATION', confirmed: true,
+    ...(input.kind === 'REVERSE_DISCOUNT' ? { discountVoucherId: posted.id, discountEvidenceHash: hash }
+      : { transferVoucherId: posted.id, transferEvidenceHash: hash }),
     sourceAllocations: [{ ...source, allocations: [line] }] };
   const sourcePlanHash = hashAccountingEvidence(command);
   await tx.accountingCustomerAllocationIntent.create({ data: {
@@ -857,8 +897,8 @@ async function reverseTransferWithin(tx: Prisma.TransactionClient, input: Custom
     profileId: profile.id, kind: 'CREDIT', sourceKind: 'TRANSFER_OUT_REVERSAL' } });
   const withdrawn = await tx.accountingCustomerOpenItem.create({ data: { ...shared,
     profileId: recipient.id, kind: 'RECEIVABLE', sourceKind: 'TRANSFER_IN_REVERSAL' } });
-  await allocateTransferWithin(tx, input, posted, hash, profile.id, outgoing.id, randomUUID(), undefined, restored.id);
-  await allocateTransferWithin(tx, input, posted, hash, recipient.id, withdrawn.id, randomUUID(), undefined, incoming.id);
+  await allocateOffsetWithin(tx, input, posted, hash, profile.id, outgoing.id, randomUUID(), undefined, restored.id);
+  await allocateOffsetWithin(tx, input, posted, hash, recipient.id, withdrawn.id, randomUUID(), undefined, incoming.id);
   await tx.$executeRaw`SET CONSTRAINTS ALL IMMEDIATE`;
   return { profileId: profile.id, voucherId: posted.id };
 }

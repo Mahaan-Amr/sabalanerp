@@ -22,6 +22,7 @@ import CustomerContractTerms from '@/features/accounting/CustomerContractTerms';
 import CustomerPostedItems from '@/features/accounting/CustomerPostedItems';
 import { recordForPostedItem } from '@/features/accounting/customerPostedLinks';
 import { balanceFilters, customerBalanceEntries, type BalanceFilter } from '@/features/accounting/customerBalanceEntries';
+import CustomerDiscountFlow from '@/features/accounting/CustomerDiscountFlow';
 import CustomerAccountOperationFlow from '@/features/accounting/CustomerAccountOperationFlow';
 import AccountingLedgerEvidence from '@/features/accounting/AccountingLedgerEvidence';
 import { CommercialReconciliation } from '@/features/accounting/CustomerReconciliation';
@@ -129,6 +130,7 @@ export default function CustomerAccountDetailPage() {
   const evidenceRequest = useRef(0);
   const [evidencePending, setEvidenceLoading] = useState(false);
   const evidenceLoading = evidencePending || !data?.capabilities.canViewEvidence;
+  const [discountOpen, setDiscountOpen] = useState(false);
   const [operationsOpen, setOperationsOpen] = useState(false);
   const [itemId, setItemId] = useState<string>();
   const [itemSearch, setItemSearch] = useState('');
@@ -151,11 +153,11 @@ export default function CustomerAccountDetailPage() {
     catch (reason) { if (request === sequence.current) setError(afterSave ? 'بازخوانی مانده‌ها پس از ثبت انجام نشد.' : accountingFailureMessage(reason, 'پرونده مالی مشتری بارگیری نشد.')); }
     finally { if (request === sequence.current) setLoading(false); }
   }, [accountId, searchParams]);
-  useEffect(() => { intakeOpened.current = false; setData(undefined); setTab(searchParams.get('tab') === 'allocation' || searchParams.get('variant') === 'A' ? 'allocation' : 'overview'); setAllocationSource(undefined); setSuccess(undefined); setOperation(undefined); setItemId(undefined); setOperationsOpen(false); evidenceRequest.current++; setEvidenceLoading(false); setEvidence(undefined); setSearch(''); setItemSearch(''); setItemFilter('all'); void load(); return () => { sequence.current++; }; }, [load, searchParams]);
+  useEffect(() => { intakeOpened.current = false; setData(undefined); setTab(searchParams.get('tab') === 'allocation' || searchParams.get('variant') === 'A' ? 'allocation' : 'overview'); setAllocationSource(undefined); setSuccess(undefined); setOperation(undefined); setItemId(undefined); setDiscountOpen(false); setOperationsOpen(false); evidenceRequest.current++; setEvidenceLoading(false); setEvidence(undefined); setSearch(''); setItemSearch(''); setItemFilter('all'); void load(); return () => { sequence.current++; }; }, [load, searchParams]);
   // A guard may confirm a trip on another workstation. Re-read only visible
   // accounts and never let this background response supersede a user command.
   useEffect(() => {
-    if (!data || loading || operation || evidence || operationsOpen || itemId || !data.contracts.length) return;
+    if (!data || loading || operation || evidence || discountOpen || operationsOpen || itemId || !data.contracts.length) return;
     let active=true, busy=false;
     const sync = async () => {
       if (busy || document.visibilityState !== 'visible') return;
@@ -176,7 +178,7 @@ export default function CustomerAccountDetailPage() {
     const timer=window.setInterval(sync,30000);
     window.addEventListener('focus',sync);
     return ()=>{active=false;window.clearInterval(timer);window.removeEventListener('focus',sync);};
-  },[accountId,data,loading,operation,evidence,operationsOpen,itemId]);
+  },[accountId,data,loading,operation,evidence,discountOpen,operationsOpen,itemId]);
   const download = async (format: 'pdf' | 'xlsx', range?: StatementRange) => {
     if (!data?.profile || exporting) return;
     setExporting(true); setError(null);
@@ -218,6 +220,8 @@ export default function CustomerAccountDetailPage() {
     return { label: accountOperationLabels[kind], onClick: () => openOperation(kind), disabled: !!reason, title: reason };
   };
   const operations: ErpAction[] = data ? [
+    ...(data.sourceKind !== 'PARTNER' && data.capabilities.canReviewDispatch ? [{ label:'تخفیف مشتری',
+      onClick:()=>{setOperationsOpen(false);setDiscountOpen(true);} }] : []),
     ...(data.sourceKind!=='PARTNER' && data.capabilities.canRefund && data.capabilities.canReverseSettlement ? [operationAction('TRANSFER'), ...(data.activityItems.some(row => row.sourceKind === 'TRANSFER_OUT' && !row.transferReversed) ? [operationAction('REVERSE_TRANSFER')] : [])] : []),
     ...(data.capabilities.canRefund ? [{ label: accountOperationLabels.REFUND, onClick: () => openOperation('REFUND') }, operationAction('REVERSE_REFUND')] : []),
     ...(data.capabilities.canManageTreasury ? (['ALLOCATION', 'CORRECT_RECEIPT', ...(data.capabilities.canReverseSettlement ? ['CANCEL_RECEIPT'] : []), 'RESOLVE_RECEIPT', 'CHECK_DEPOSIT', 'CHECK_REPLACE', 'CHECK_SETTLE', 'CHECK_ENDORSE', 'CHECK_RECIPIENT_RETURN'] as AccountOperationKind[]).map(operationAction) : []),
@@ -404,6 +408,8 @@ export default function CustomerAccountDetailPage() {
     <ErpSheet appearance="form" open={Boolean(itemId && data)} onClose={() => setItemId(undefined)} title="جزئیات بدهی / اعتبار" presentation="modal" size="wide">
       {data && itemId && <CustomerPostedItems account={data} items={data.activityItems.filter(item => item.id === itemId)} title="قلم قطعی" onEvidence={id => void openEvidence(id)} evidenceLoading={evidenceLoading} />}
     </ErpSheet>
+    {data && discountOpen && <CustomerDiscountFlow accountId={accountId} account={data} onClose={()=>setDiscountOpen(false)}
+      onSaved={()=>{setDiscountOpen(false);setSuccess('سند تخفیف مشتری ثبت شد.');void load(true);}} />}
     {data && operation && <CustomerAccountOperationFlow key={`${operation.kind}:${operation.allocationId || ''}`} accountId={accountId} account={data} kind={operation.kind} allocationId={operation.allocationId} initialReceiptId={operation.initialReceiptId} invoiceRelease={operation.invoiceRelease}
       onClose={() => setOperation(undefined)} onSaved={async ids => {
         setSuccess(`${accountOperationLabels[operation.kind]} با موفقیت ثبت شد.`);

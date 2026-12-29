@@ -22,7 +22,7 @@ export function tomanNumber(rials: bigint): string {
 export const tomanMoney = (rials: bigint) => `${tomanNumber(rials)} تومان`;
 export const allocationSearch = (value: string) => normalizeAccountAmount(value).trim().toLocaleLowerCase('fa-IR');
 
-export type AllocationDebt = { partnerCheck?: CustomerAccount['treasuryChecks'][number]; item: Pick<AccountItem, 'id' | 'dueAt' | 'agingDays' | 'checkInstrumentId'>; advance?: CustomerAccount['contracts'][number]['advance']; groupId: string; label: string; remaining: bigint; original: bigint };
+export type AllocationDebt = { sale?: boolean; partnerCheck?: CustomerAccount['treasuryChecks'][number]; item: Pick<AccountItem, 'id' | 'dueAt' | 'agingDays' | 'checkInstrumentId'>; advance?: CustomerAccount['contracts'][number]['advance']; groupId: string; label: string; remaining: bigint; original: bigint };
 export function allocationBalances(debt: Pick<AllocationDebt, 'advance' | 'remaining' | 'original'>, amount: bigint) {
   const balance = debt.advance ? debt.remaining - debt.original : debt.remaining;
   const projected = balance - amount;
@@ -34,7 +34,7 @@ export function allocationBalances(debt: Pick<AllocationDebt, 'advance' | 'remai
 }
 
 export type AllocationGroup = { id: string; label: string; debts: AllocationDebt[] };
-export type AllocationSource = { total?: bigint; date?: string; typeLabel?: string; key: string; receiptId?: string; creditItemId?: string; label: string; note: string; remaining: bigint; unavailable?: string };
+export type AllocationSource = { discount?: boolean; total?: bigint; date?: string; typeLabel?: string; key: string; receiptId?: string; creditItemId?: string; label: string; note: string; remaining: bigint; unavailable?: string };
 export type AllocationDraft = { selected: string[]; enabled: string[]; amounts: Record<string, string>; budgets: Record<string, string> };
 export const emptyAllocationDraft = (): AllocationDraft => ({ selected: [], enabled: [], amounts: {}, budgets: {} });
 
@@ -43,7 +43,7 @@ export function customerAllocationData(account: CustomerAccount) {
   const debts: AllocationDebt[] = [];
   for (const item of account.openItems) {
     if (item.kind !== 'RECEIVABLE' || BigInt(item.remainingRials) <= ZERO) continue;
-    const debt = { item,
+    const debt = { item, sale: item.sourceKind === 'SALE' && Boolean(item.invoiceId),
       partnerCheck: account.sourceKind === 'PARTNER' && item.checkInstrumentId
         ? account.treasuryChecks.find(row => row.id === item.checkInstrumentId) : undefined,
       groupId: ['OPENING', 'CHECK_OBLIGATION', 'BOUNCED_CHECK'].includes(item.sourceKind)
@@ -76,7 +76,7 @@ export function customerAllocationData(account: CustomerAccount) {
       label: typeLabel + ' · ' + dateFa(row.occurredAt),
       note: check ? `${check.bankName} · ${accountStatusLabels[check.status] || 'وضعیت نیازمند بررسی'} · سررسید ${dateFa(check.dueAt)}` : '' };
   });
-  sources.push(...account.openItems.filter(row => row.kind === 'CREDIT' && BigInt(row.freeRials ?? row.remainingRials) > ZERO).map(row => ({ total: row.originalRials == null ? undefined : BigInt(row.originalRials), date: dateFa(row.postedAt), key: `credit:${row.id}`, creditItemId: row.id, remaining: BigInt(row.freeRials ?? row.remainingRials), label: `بستانکاری · ${accountText(row.invoiceNumber,'اعتبار مستقل')}`, note: 'اعتبار مستقل؛ بدون دریافت نقدی' })));
+  sources.push(...account.openItems.filter(row => row.kind === 'CREDIT' && BigInt(row.freeRials ?? row.remainingRials) > ZERO).map(row => ({ total: row.originalRials == null ? undefined : BigInt(row.originalRials), date: dateFa(row.postedAt), key: `credit:${row.id}`, creditItemId: row.id, discount: row.sourceKind === 'DISCOUNT', remaining: BigInt(row.freeRials ?? row.remainingRials), label: row.sourceKind === 'DISCOUNT' ? `تخفیف مشتری · ${row.description}` : `بستانکاری · ${accountText(row.invoiceNumber,'اعتبار مستقل')}`, note: row.sourceKind === 'DISCOUNT' ? 'فقط برای فاکتور فروش همین مشتری' : 'اعتبار مستقل؛ بدون دریافت نقدی' })));
   const labels = new Map<string, number>();
   for (const source of sources) labels.set(source.label, (labels.get(source.label) || 0) + 1);
   for (const source of sources) if ((labels.get(source.label) || 0) > 1) source.label += ` · مرجع ${source.receiptId || source.creditItemId}`;
@@ -134,6 +134,10 @@ export function customerAllocationPlan(data: ReturnType<typeof customerAllocatio
       if (!value) continue;
       const share = tomanRials(value);
       const free = remainingBySource.get(source.key) ?? ZERO;
+      if (source.discount && !debt.sale && share !== ZERO) {
+        debtErrors[id] = 'تخفیف مشتری فقط برای فاکتور فروش است.';
+        continue;
+      }
       if (share === null || share > free || share > needed) {
         debtErrors[id] = 'سهم واردشده با مبلغ مقصد یا مانده منبع سازگار نیست.';
         continue;
@@ -148,6 +152,7 @@ export function customerAllocationPlan(data: ReturnType<typeof customerAllocatio
     const id = debt.item.id;
     let needed = unmet.get(id)!;
     for (const source of enabledSources) {
+      if (source.discount && !debt.sale) continue;
       if (draft.amounts[shareKey(id, source.key)]) continue;
       const free = remainingBySource.get(source.key) ?? ZERO;
       const share = needed < free ? needed : free;

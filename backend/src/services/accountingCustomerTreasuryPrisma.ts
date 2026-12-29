@@ -1246,6 +1246,9 @@ export const allocateCustomerCreditPrisma = async (database: Database, input: {
     const allocated = item?.allocationLines.reduce((sum, row) => sum + toBigInt(row.amountRials), 0n) ?? 0n;
     if (!item || item.kind !== 'RECEIVABLE' || item.profileId !== credit.profileId || line.amountRials <= 0n
       || allocated + line.amountRials > toBigInt(item.originalRials)) throw new AccountingCustomerTreasuryError('CREDIT_SETTLEMENT_INVALID', 'بدهی و سقف تخصیص با مشتری و اعتبار منطبق نیست.', 409);
+    if (credit.sourceKind === 'DISCOUNT' && (item.sourceKind !== 'SALE' || !item.invoice || item.invoice.referenceInvoiceId
+      || item.invoice.status !== 'POSTED' || item.invoice.profileId !== credit.profileId))
+      throw new AccountingCustomerTreasuryError('DISCOUNT_RESTRICTED', 'تخفیف فقط به فاکتور فروش همین مشتری تخصیص می‌یابد.', 409);
     await requireSettlementSource(tx, item!.invoice?.ledgerVoucherId ?? item!.ledgerVoucherId, input.bookId, input.documentDate);
   }
   const evidence = lineEvidence('SETTLEMENT_ALLOCATION', input.idempotencyKey, 1, payload);
@@ -1309,6 +1312,9 @@ export const reverseCustomerAllocationPrisma = async (database: Database, input:
   if (profile.partySourceKind==='PARTNER') await partnerOwner(tx,profile.partySourceId,{actorId:input.actor.id,write:true});
   if (await tx.accountingCustomerOpenItem.findFirst({ where: { id: { in: original.lines.map(row => row.openItemId) }, sourceKind: { in: ['TRANSFER_OUT', 'TRANSFER_IN_REVERSAL', 'PROJECT_RETURN_REVERSAL'] } } }))
     throw new AccountingCustomerTreasuryError('TRANSFER_REVERSAL_FORBIDDEN', 'انتقال بین مشتریان با برگشت تخصیص قابل تغییر نیست.', 409);
+  if (original.creditSource?.sourceKind === 'DISCOUNT' && await tx.accountingCustomerOpenItem.findFirst({
+    where: { id: { in: original.lines.map(row => row.openItemId) }, sourceKind: 'REVERSE_DISCOUNT' },
+  })) throw new AccountingCustomerTreasuryError('DISCOUNT_REVERSED', 'برگشت قطعی تخفیف قابل آزادسازی نیست.', 409);
   if (original.creditSource?.sourceKind==='SETTLEMENT_DISCOUNT') throw new AccountingCustomerTreasuryError('DISCOUNT_LINKED','از برگشت تخفیف تسویه همان فاکتور استفاده کنید.');
   if (original.creditSource?.sourceKind==='DISPATCH_CORRECTION')
     throw new AccountingCustomerTreasuryError('CORRECTION_OFFSET', 'تهاتر سند اصلاحی تنها با اصلاح فاکتور قابل تغییر است.', 409);
@@ -1533,7 +1539,7 @@ export const projectCustomerAccountsPrisma = async (database: Database, input: {
     const balance = advanceBalance(advanceMovements.filter(row => row.creditItemId === item.id), toBigInt(item.originalRials) - allocated);
     if (held.has('item:' + item.id)) balance.freeRials = 0n;
     const backed = (caps.get(item.id) ?? toBigInt(item.originalRials)) - allocated;
-    const refundableRials = item.kind !== 'CREDIT' || backed <= 0n ? 0n : backed < balance.freeRials ? backed : balance.freeRials;
+    const refundableRials = item.kind !== 'CREDIT' || item.sourceKind === 'DISCOUNT' || backed <= 0n ? 0n : backed < balance.freeRials ? backed : balance.freeRials;
     const transferReversed = item.sourceKind === 'TRANSFER_OUT' && item.allocationLines.some(line =>
       line.allocation.ledgerVoucherId === item.ledgerVoucherId && !activeAt(line.allocation));
     return { id: item.id, kind: item.kind, ...(transferReversed ? { transferReversed } : {}),
@@ -1614,8 +1620,8 @@ export const projectCustomerAccountPrisma = async (database: Database, input: { 
 /** One chronological projection owns the on-screen and exported customer balance. */
 export const customerStatementMovements = (account: Awaited<ReturnType<typeof projectCustomerAccountPrisma>>) => {
   const statementReceipts = [...account.receipts, ...account.receiptHistory];
-  const transferTargets = new Set(account.activityItems.filter(item => ['TRANSFER_OUT','TRANSFER_IN_REVERSAL','PROJECT_RETURN_REVERSAL'].includes(item.sourceKind)).map(item => item.id));
-  const labels: Record<string, string> = { SETTLEMENT_DISCOUNT:'تخفیف تسویه', SETTLEMENT_DISCOUNT_REVERSAL:'برگشت تخفیف تسویه', DISPATCH_CORRECTION: 'اصلاح فروش خروج', PROJECT_RETURN_REVERSAL: 'اصلاح مرجوعی', PROJECT_RETURN: 'مرجوعی پروژه', CHECK_OBLIGATION: 'جایگزینی چک', BOUNCED_CHECK: 'عدم پرداخت چک', TRANSFER_IN_REVERSAL: 'برگشت انتقال ورودی', TRANSFER_OUT_REVERSAL: 'برگشت انتقال خروجی', TRANSFER_IN: 'انتقال اعتبار ورودی', TRANSFER_OUT: 'انتقال اعتبار خروجی', OPENING: 'مانده افتتاحیه', DEBIT: 'ثبت بدهکاری', CREDIT: 'ثبت بستانکاری', SET_BALANCE: 'تنظیم مانده' };
+  const transferTargets = new Set(account.activityItems.filter(item => ['REVERSE_DISCOUNT','TRANSFER_OUT','TRANSFER_IN_REVERSAL','PROJECT_RETURN_REVERSAL'].includes(item.sourceKind)).map(item => item.id));
+  const labels: Record<string, string> = { DISCOUNT:'تخفیف مشتری', REVERSE_DISCOUNT:'برگشت تخفیف مشتری', SETTLEMENT_DISCOUNT:'تخفیف تسویه', SETTLEMENT_DISCOUNT_REVERSAL:'برگشت تخفیف تسویه', DISPATCH_CORRECTION: 'اصلاح فروش خروج', PROJECT_RETURN_REVERSAL: 'اصلاح مرجوعی', PROJECT_RETURN: 'مرجوعی پروژه', CHECK_OBLIGATION: 'جایگزینی چک', BOUNCED_CHECK: 'عدم پرداخت چک', TRANSFER_IN_REVERSAL: 'برگشت انتقال ورودی', TRANSFER_OUT_REVERSAL: 'برگشت انتقال خروجی', TRANSFER_IN: 'انتقال اعتبار ورودی', TRANSFER_OUT: 'انتقال اعتبار خروجی', OPENING: 'مانده افتتاحیه', DEBIT: 'ثبت بدهکاری', CREDIT: 'ثبت بستانکاری', SET_BALANCE: 'تنظیم مانده' };
   const rows: Array<{ id: string; label: string; at: string; debit: bigint; credit: bigint; voucherId: string | null; contractId: string | null }> = [
     ...account.activityItems.map(item => ({ id: item.id, label: item.sourceKind === 'SALE' || item.discountInvoiceId ? item.invoiceNumber : `${labels[item.sourceKind] ?? 'ثبت مستقل'} · ${item.description ?? ''}`,
       at: item.occurredAt.toISOString(), debit: item.kind === 'CREDIT' ? 0n : item.originalRials, credit: item.kind === 'CREDIT' ? item.originalRials : 0n, voucherId: item.ledgerVoucherId, contractId: item.contractId })),

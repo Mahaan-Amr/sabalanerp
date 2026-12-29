@@ -54,7 +54,7 @@ export function reconcileCustomer(account: Account, ledger: Ledger, checks: Chec
   }
   // Mirror settlements close the transfer documents, without allocating any additional customer money.
   const mirrors = new Set(account.activityItems.filter(item =>
-    item.sourceKind === 'TRANSFER_IN_REVERSAL' || item.sourceKind === 'TRANSFER_OUT_REVERSAL').map(item => item.id));
+    item.sourceKind === 'REVERSE_DISCOUNT' || item.sourceKind === 'TRANSFER_IN_REVERSAL' || item.sourceKind === 'TRANSFER_OUT_REVERSAL').map(item => item.id));
   function apply(source: string, allocation: Allocation) {
     if (allocation.reversedAt) return;
     for (const line of allocation.lines) {

@@ -149,7 +149,7 @@ export async function designateWithin(tx: Prisma.TransactionClient, input: Plan)
       free = receipt.freeRials;
     } else {
       const credit = account.openItems.find(item => item.id === row.creditItemId && item.kind === 'CREDIT');
-      if (!credit) return stale();
+      if (!credit || credit.sourceKind === 'DISCOUNT') return stale();
       await requireSettlementSource(tx, credit.ledgerVoucherId, input.bookId, input.occurredAt);
       free = credit.freeRials;
     }

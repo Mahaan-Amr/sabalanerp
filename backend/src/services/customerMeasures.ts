@@ -32,7 +32,7 @@ export function customerMeasures(account: Account | null, contracts: Contract[],
   const items = (account?.activityItems ?? []).map(item => ({ item, ref: { id:item.id, at:item.occurredAt,
     label:item.invoiceNumber, contractId:item.contractId, invoiceId:item.invoiceId ?? item.correctionInvoiceId ?? item.discountInvoiceId,
     voucherId:item.ledgerVoucherId, checkInstrumentId:item.checkInstrumentId } }));
-  const discounts=items.filter(({item})=>['SETTLEMENT_DISCOUNT','SETTLEMENT_DISCOUNT_REVERSAL'].includes(item.sourceKind));
+  const discounts=items.filter(({item})=>['DISCOUNT','REVERSE_DISCOUNT','SETTLEMENT_DISCOUNT','SETTLEMENT_DISCOUNT_REVERSAL'].includes(item.sourceKind));
   const invoices = items.filter(({item,ref})=>ref.invoiceId && ['SALE','DISPATCH_CORRECTION'].includes(item.sourceKind));
   const sourceVouchers = new Map([
     ...(account?.receipts ?? []).map(row=>[row.id,row.postedVoucherId] as const),

@@ -118,3 +118,10 @@ test('statement counts only financial effects including separate discounts, cheq
   assert.deepEqual(report.rows.map(row=>row.balance),['1000','800','500','450','350','650']);
   assert.deepEqual([report.debit,report.credit,report.closing],['1300','650','650']);
 });
+test('standalone discounts and their compensating vouchers are discounts without a sale link', () => {
+  const links = statementInvoiceLinks([], [
+    {id:'grant',invoiceId:null,sourceKind:'DISCOUNT'},
+    {id:'reverse',invoiceId:null,sourceKind:'REVERSE_DISCOUNT'},
+  ], [{creditItemId:'grant',lines:[{openItemId:'reverse'}]}]);
+  assert.deepEqual([...links.values()].map(row => [row.kind,row.invoiceId]), [['DISCOUNT',null],['DISCOUNT',null]]);
+});

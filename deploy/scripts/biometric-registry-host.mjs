@@ -1294,8 +1294,26 @@ async function withInstallationOwner(input, work, observationOnly, recoverySteps
         const guard = async () => { await live(); return true; };
         const {renderPreviousWorker, observeWorkerInputs} = await import('./erp-worker-previous-release.mjs');
         const {captureIndexedWorker} = await import('./erp-worker-recovery-index.mjs');
-        const context = workerMemberContext(inventory, guard);
+        const {withWorkerRestoration} = await import('./erp-worker-restoration.mjs');
         const {inputs, recheck} = observeWorkerInputs({id:old.id, image:old.image, currentInspect});
+        const context = Object.freeze({...workerMemberContext(inventory, guard),
+          async checkRestoration(bytes, observation, trusted) {
+            const fresh = await live();
+            recheck();
+            await withWorkerRestoration(context, bytes, {...observation, currentInspect:fresh}, trusted, async staged => {
+              const config = structuredClone(fresh.Config);
+              config.Env.push('BIOMETRIC_WORKSTATION_REGISTRY_DIR=' + registryTarget);
+              const host = structuredClone(fresh.HostConfig);
+              host.RestartPolicy.Name = 'no';
+              required(staged.image === old.image && isDeepStrictEqual(staged.config, config) &&
+                isDeepStrictEqual(staged.hostConfig, host) &&
+                isDeepStrictEqual(staged.registry, {type:'bind', source:registrySource, target:registryTarget,
+                  read_only:true, bind:{create_host_path:false, propagation:'rprivate'}}) &&
+                sha(JSON.stringify(staged.mounts.map(tuple => sha(JSON.stringify(tuple))).sort())) === old.mountsSha256);
+              recheck();
+            });
+          },
+        });
         const environmentBindSha256 = inputs.environmentBindProof.expectedSha256;
         const {canonicalService, originalOverrides, configHash} = renderPreviousWorker({
           reports, releaseId:inputs.releaseId, sourceCommit:inputs.sourceCommit, backendImage:old.image,

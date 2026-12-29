@@ -84,13 +84,17 @@ async function withMember(owner, operation) {
 // The caller owns and clears the input. biometricStorage manages its private
 // tmpfs workspace and the two encrypted copies. Only return the object key.
 export async function saveWorkerRecoveryMember(owner, definition) {
+  return saveAndVerify(owner, definition);
+}
+
+async function saveAndVerify(owner, definition, verifyRestoration) {
   requireMember(Buffer.isBuffer(definition) && definition.length > 0 && definition.length <= 525000);
   const bytes = Buffer.from(definition);
   try {
     return await withMember(owner, async ({ storage, binding, guarded, read }) => {
       requireMember(sha(bytes) === binding.definitionSha256);
       const reference = await guarded(() => storage.save(binding, bytes));
-      await read(reference, bytes);
+      await read(reference, bytes, verifyRestoration);
       return reference;
     });
   } finally {
@@ -117,7 +121,12 @@ export async function captureWorkerRecoveryMember(owner, observation, trusted) {
       pin.inventorySha256 === sha(JSON.stringify(owner.inventory)));
     definition = buildWorkerRecoveryDefinition({...observation, inventory: owner.inventory}, trusted);
     requireMember(definition.definitionSha256 === pin.definitionSha256 && await owner.guard() === true);
-    const reference = await saveWorkerRecoveryMember(owner, definition.bytes);
+    // Use the borrowed, already decrypted copy before its buffers are
+    // wiped. A second decrypt here would add lease cost without new evidence.
+    const reference = await saveAndVerify(owner, definition.bytes, async bytes => {
+      requireMember(typeof owner.checkRestoration === 'function');
+      await owner.checkRestoration(bytes, observation, trusted);
+    });
     requireMember(await owner.guard() === true);
     return reference;
   } catch {

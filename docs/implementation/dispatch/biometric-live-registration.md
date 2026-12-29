@@ -519,6 +519,21 @@ recoveryReadySha256. The installation owner checks the authenticated evidence
 again around capture. A digest supplied by the release candidate is insufficient.
 Never log the environment, private definition or raw inspection data.
 
+The independent custodian can use
+[measureIndependentWorkerDefinition](../../../deploy/scripts/erp-worker-independent-observation.mjs)
+with its own authenticated installation, persisted configuration, immutable image
+and original release render. The caller must recheck those sources under its
+own authority. The function consumes a disposable environment buffer and returns
+only a digest. It does not sign, publish or accept a decision. Keep this module
+out of the primary configuration host pack.
+
+Before indexing the encrypted member, the host reuses the already decrypted
+bytes from both reads. It compares the rebuilt definition against a fresh
+live Worker observation and checks the proposed dormant settings in memory.
+Only the read-only registry mount, registry variable and disabled restart
+policy may differ. This comparison does not create containers or prove that
+the independent recipient has restored the archive.
+
 Capture returns a content reference only after local and independent bytes
 decrypt and compare equally with the original. These reads use the local
 recipient. The owner publishes an exclusive 0400 index keyed by the original

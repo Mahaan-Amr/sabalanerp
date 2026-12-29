@@ -23,7 +23,10 @@ _SOURCES = (
     'erp_sms_boundary.py',
     'erp_sms_checkpoint.py',
     'erp_sms_checkpoint_control.py',
+    'erp_sms_checkpoint_marker.py',
+    'erp_sms_checkpoint_owner.py',
     'erp_sms_checkpoint_retention.py',
+    'erp_sms_checkpoint_watch.py',
     'erp_sms_control.py',
     'erp_sms_custody.py',
     'erp_sms_drain.py',
@@ -79,7 +82,13 @@ def _check_sms_owner_sources(*, operations, operator_commit):
         if directory == base:
             require(stat.S_IMODE(info.st_mode) == 0o700)
 
-    for name in _SOURCES:
+    # The checkpoint guard runs the reviewed configuration controller. Keep
+    # its JS inputs bound to the same Maintenance checkout as the child.
+    js = {Path(key).name for key in operations['files']
+          if re.fullmatch(r'deploy/scripts/[^/]+\.(?:mjs|cjs|js)', key)}
+    require({'protected-configuration.mjs', 'erp-protected-routing-owner.mjs',
+             'prebuilt-release-plan.mjs', 'erp-sms-live-fleet.mjs'} <= js)
+    for name in (*_SOURCES, *sorted(js)):
         expected = operations['files'].get('deploy/scripts/' + name)
         require(type(expected) is str and re.fullmatch('[a-f0-9]{64}', expected))
         path = scripts / name

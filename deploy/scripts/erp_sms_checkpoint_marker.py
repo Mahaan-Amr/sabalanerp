@@ -1,0 +1,112 @@
+"""Read-only native Maintenance marker observation before the SMS checkpoint."""
+from copy import deepcopy
+from datetime import datetime
+import json
+import os
+from pathlib import Path
+import re
+
+from erp_native_release import RELEASE, ROOT, observer
+from erp_release_operator import require
+from erp_sms_lease import _private
+from native_advisory import InheritedHost
+from native_source import _docker
+
+
+_VOLUME = 'sabalanerp_recovery_coordination'
+_DIRECTORY = Path('/var/lib/docker/volumes') / _VOLUME / '_data'
+_TARGET = '/app/recovery-coordination'
+# Project only identity, lifetime and mount facts. Never retrieve Config.Env.
+_FORMAT = """[{{json .Id}},{{json .Image}},{{json .Name}},
+{{json (index .Config.Labels "com.docker.compose.project")}},
+{{json (index .Config.Labels "com.docker.compose.service")}},
+{{json .State.Status}},{{json .State.Running}},{{json .State.Pid}},
+{{json .State.ExitCode}},{{json .State.OOMKilled}},{{json .State.Restarting}},
+{{json .State.Paused}},{{json .State.Dead}},{{json .State.StartedAt}},
+{{json .State.FinishedAt}},{{json .RestartCount}},{{json .Mounts}}]""".replace('\n', '')
+
+
+def _checkpoint_marker(*, lock, session, pin):
+    """Borrow the original armed fleet pin and drained session under FD9.
+
+    The owner separately checks the database lease, full drain, external
+    HTTPS boundary and protected configuration. Return only a recheck.
+    """
+    try:
+        require(type(lock) is InheritedHost and lock.fd == 9 and Path.cwd() == ROOT
+                and os.geteuid() == os.getegid() == 0 and type(session) is dict and type(pin) is dict)
+        held = lock.check()
+        original, fleet = deepcopy((session, pin['fleet']))
+        operation = original['deploymentId']
+        require(re.fullmatch(RELEASE, operation) and operation == 'deploy-' + original['releaseId']
+                and original['phase'] == 'SERVICES_DRAINED' and original['bootstrap'] is False
+                and original['previousApplicationTopology'] == original['targetApplicationTopology'] == 'erp-only'
+                and re.fullmatch('[a-f0-9]{40}', original['targetCommit']))
+        roles = ('nginx', 'backend')
+        for role in roles:
+            require(re.fullmatch('[a-f0-9]{64}', fleet[role]['container'])
+                    and re.fullmatch('sha256:[a-f0-9]{64}', fleet[role]['image'])
+                    and fleet[role]['image'] == original['rollbackReleaseSet'][role])
+        host = observer()
+        active = ROOT / 'reports/deploy/active-deployment-session.json'
+
+        def files():
+            require(lock.check() == held and session == original and pin['fleet'] == fleet)
+            current, active_pin = _private(host, active, 0o600, 1024**2)
+            require(current == original and current['bootstrap'] is False)
+            host.trusted(_DIRECTORY, True)
+            directory = _DIRECTORY.lstat()
+            marker, marker_pin = _private(host, _DIRECTORY / 'deployment-maintenance.json', 0o600, 8192)
+            require(set(marker) == {'deploymentId', 'releaseId', 'message', 'activatedAt'}
+                    and marker['deploymentId'] == operation and marker['releaseId'] == original['releaseId']
+                    and type(marker['message']) is str and marker['message']
+                    and re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z',
+                                     marker['activatedAt']))
+            datetime.strptime(marker['activatedAt'], '%Y-%m-%dT%H:%M:%S.%fZ')
+            require(lock.check() == held)
+            return active_pin, directory.st_dev, directory.st_ino, marker_pin
+
+        def carriers():
+            observed = []
+            for role in roles:
+                item = fleet[role]
+                raw = _docker('inspect', '--type=container', '--format', _FORMAT, item['container'])
+                require(0 < len(raw) <= 1024**2)
+                (cid, image, name, project, service, status, running, pid, code, oom,
+                 restarting, paused, dead, started, finished, restarts, mounts) = json.loads(raw)
+                require((cid, image, name, project, service) ==
+                        (item['container'], item['image'], '/sabalanerp-' + role + '-1', 'sabalanerp', role)
+                        and all(flag is False for flag in (oom, restarting, paused, dead))
+                        and type(pid) is int and type(restarts) is int and restarts >= 0)
+                if role == 'nginx':
+                    require(status == 'running' and running is True and pid > 1)
+                else:
+                    require(status == 'exited' and running is False and pid == 0 and type(code) is int and code == 0)
+                mount, = [m for m in mounts if m['Destination'] == _TARGET
+                          or m['Destination'].startswith(_TARGET + '/') or m.get('Name') == _VOLUME]
+                require(mount['Destination'] == _TARGET and mount['Type'] == 'volume'
+                        and mount['Name'] == _VOLUME and mount['Source'] == str(_DIRECTORY)
+                        and mount['RW'] is (role == 'backend'))
+                observed.append((cid, pid, started, finished, restarts, mount))
+            return observed
+
+        baseline = files()
+        original_carriers = carriers()
+        failed = False
+
+        def recheck():
+            nonlocal failed
+            require(not failed)
+            failed = True
+            try:
+                require(files() == baseline and carriers() == original_carriers and files() == baseline)
+                host.probe_ingress(True)
+                require(files() == baseline and carriers() == original_carriers and files() == baseline)
+                failed = False
+            except Exception:
+                raise ValueError('ERP_SMS_CHECKPOINT_MARKER_UNPROVEN') from None
+
+        recheck()
+        return recheck
+    except Exception:
+        raise ValueError('ERP_SMS_CHECKPOINT_MARKER_UNPROVEN') from None

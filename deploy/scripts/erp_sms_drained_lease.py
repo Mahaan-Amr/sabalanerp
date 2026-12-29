@@ -61,7 +61,8 @@ def _sms_drained_lease(*, lock, session, identity, advisory_pid):
           SET LOCAL search_path=pg_catalog;
           SET LOCAL lock_timeout='1s';
           SET LOCAL statement_timeout='5s';
-          SELECT json_build_object('drained', ({condition})
+          SELECT json_build_object('started', (SELECT to_char(d."startedAt",'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
+            FROM public.deployment_operations d WHERE d.id='{operation}'), 'drained', ({condition})
             AND current_setting('transaction_read_only')='on'
             AND EXISTS (SELECT FROM pg_stat_activity WHERE pid={pid} AND client_addr IS NULL)
             AND NOT EXISTS (SELECT FROM pg_prepared_xacts)
@@ -92,10 +93,15 @@ def _sms_drained_lease(*, lock, session, identity, advisory_pid):
                                         '-c', sql])
                 _require(row['drained'] is True and binding() == initial)
                 failed = False
+                return row['started']
             except Exception:
                 raise ValueError('ERP_SMS_DRAINED_LEASE_UNPROVEN') from None
 
-        recheck()
-        return recheck
+        started = recheck()
+
+        def guard():
+            _require(recheck() == started)
+
+        return guard, started
     except Exception:
         raise ValueError('ERP_SMS_DRAINED_LEASE_UNPROVEN') from None

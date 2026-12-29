@@ -1580,7 +1580,43 @@ async function interruptedDrainCommand(mode) {
   assert.ok(entered && (recover || (Number.isSafeInteger(verifiedUntil) && verifiedUntil > Date.now() + 30000)));
 }
 
+// Read-only at the checkpoint cut. The existing record owner and the
+// checkpoint consumer still authenticate and bind the actual registry backup.
+function verifySmsCheckpointBoundary() {
+  assert.ok(process.argv.length === 9 && repository === '/opt/sabalanerp' &&
+    sessionPath === path.join(repository, 'reports/deploy/active-deployment-session.json') &&
+    phase === 'SERVICES_DRAINED' && deploymentId === 'deploy-' + releaseId &&
+    /^[0-9]{8}T[0-9]{6}Z-[a-f0-9]{16}-release$/.test(releaseId) && /^[a-f0-9]{40}$/.test(targetCommit));
+  const before = observeSession();
+  const current = enrollment();
+  const verified = before.rows.filter(row => row.event === receipt);
+  const heartbeat = before.rows.at(-1);
+  assert.equal(heartbeat.event, 'lease-heartbeat');
+  let expires = Date.parse(heartbeat.details.leaseExpiresAt);
+  if (current) {
+    const {initial, current:live, ...session} = observe();
+    assert.deepEqual(session, before);
+    assert.deepEqual(live, current);
+    assert.deepEqual(initial, current);
+    assert.equal(verified.length, 1);
+    const [{phase:cut, details}] = verified;
+    assert.ok(cut === phase && details.releaseId === releaseId && details.targetCommit === targetCommit &&
+      details.generation === current.generation && details.recoveryReference === current.recoveryReference &&
+      valid(details.checkpointReference) && details.checkpointReference !== current.recoveryReference &&
+      Number.isSafeInteger(details.expiresAt));
+    expires = Math.min(expires, details.expiresAt);
+  } else {
+    assert.equal(before.rows[0].details?.protectedConfigurationRequired, undefined);
+    assert.equal(verified.length, 0);
+  }
+  assert.ok(expires > Date.now() + 30000);
+  maintenanceGuard(before, expires)();
+  assert.deepEqual(enrollment(), current);
+  assertProtectedLock(repository);
+}
+
 async function main() {
+  if (command === 'sms-checkpoint-boundary') return verifySmsCheckpointBoundary();
   if (command === 'installation-drain-recovery-check') return interruptedDrainCommand();
   if (command === 'installation-drain-recover') return interruptedDrainCommand(recoveryExecution);
   if (['inspect-installation', 'inspect-early-installation', 'reconcile-installation-pointer'].includes(command))

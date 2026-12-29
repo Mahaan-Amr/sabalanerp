@@ -1,0 +1,123 @@
+"""Private checkpoint child for the original heartbeat owner. No CLI.
+
+Called only after independent admission, retention, configuration recording
+and the final heartbeat. Exit is not evidence of checkpoint verification.
+"""
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+
+from erp_native_release import observer
+from erp_native_checkpoint import check_serving_catalog
+from erp_release_operator import BASE, ENV_FILE, ROOT, require
+from erp_sms_checkpoint_control import _sms_checkpoint_control
+from erp_sms_checkpoint_marker import _checkpoint_marker
+from erp_sms_checkpoint_retention import _sms_checkpoint_retention
+from erp_sms_checkpoint_watch import _watch_sms_checkpoint
+from erp_sms_drain import _held, _nanos, _stopped
+from erp_sms_drained_lease import _sms_drained_lease
+from erp_sms_owner_sources import _source_guard
+from native_checkpoint import _mount, _REMOTE
+from native_provision import _write
+from native_source import _docker
+import native_postgres_transport as transport
+
+
+def _render_checkpoint(argv, env, graph, identity):
+    # Check the final Compose interpolation without launching a container.
+    result = subprocess.run(argv[:argv.index('run')] + ['config', '--format', 'json'],
+                            cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
+                            capture_output=True, timeout=30, check=True)
+    actual = json.loads(result.stdout)
+    transport.inspect_transport(actual, identity)
+    transport.verify_fleet_graph(actual['services'])
+    original = graph['services']['deployment']
+    resolved = actual['services']['deployment']
+    expected = original['environment'].copy()
+    for key in ('APP_COMMIT', 'DEPLOYMENT_BACKEND_IMAGE', 'DEPLOYMENT_RELEASE_ID'):
+        if key in expected and resolved['environment'][key] != expected[key]:
+            expected[key] = env[key]
+    url, count = re.subn(r'([?&]connection_limit=)[1-9][0-9]*(?=&|$)', r'\g<1>2', expected['DATABASE_URL'])
+    require(count == 1)
+    url, count = re.subn(r'([?&]application_name=)[^&]+', r'\g<1>sabalanerp-deployment', url)
+    require(count == 1)
+    expected['DATABASE_URL'] = url
+    require(resolved == dict(original, image=env['DEPLOYMENT_BACKEND_IMAGE'], environment=expected))
+
+
+def _capture_checkpoint(*, lock, session, identity, pin, advisory_pid, plan_raw, operator_commit):
+    """The calling process must be the child of the original heartbeat owner."""
+    env = {}
+    try:
+        require(Path.cwd() == ROOT and os.geteuid() == os.getegid() == 0)
+        sources = _source_guard(plan_raw=plan_raw, operator_commit=operator_commit, lock=lock, session=session)
+        held = lock.check()
+        parent = os.getppid()
+        require(parent > 1 and os.path.samestat(os.fstat(9), os.stat(f'/proc/{parent}/fd/9')))
+        guard, started = _sms_drained_lease(lock=lock, session=session, identity=identity, advisory_pid=advisory_pid)
+        marker = _checkpoint_marker(lock=lock, session=session, pin=pin)
+        host = observer()
+        operation = session['deploymentId']
+        worker = pin['fleet']['backend']
+        previous = session['rollbackReleaseSet']['backend']
+        require(worker['image'] == previous and re.fullmatch('[a-f0-9]{64}', worker['container']))
+        start = _nanos(started)
+        stopped = _stopped(worker['container'], previous, start)
+        source = dict(oid=identity['databaseOid'], systemIdentifier=identity['systemIdentifier'])
+        config = ROOT / 'docker-compose.prod.yml'
+        files = [config, ENV_FILE]
+        pins = [host.file_digest(p) for p in files]
+        backup, = [line.partition('=')[2] for line in ENV_FILE.read_text().splitlines()
+                   if line.startswith('DEPLOYMENT_BACKUP_HOST=')]
+        require(re.fullmatch('[A-Za-z0-9][A-Za-z0-9.-]*', backup))
+        mount = _mount(backup, _REMOTE)
+        retention = _sms_checkpoint_retention(lock=lock, session=session)
+        receipt = retention['DEPLOYMENT_REMOTE_RETENTION_RECEIPT_SHA256']
+        graph = transport.render_graph(ENV_FILE, identity, ROOT)
+        roles = transport.verify_control_graph(pin['release']['operation'], graph)
+        require(re.fullmatch(rb'[a-f0-9]{64}\n', roles) and transport.verify_original_roles(identity, graph, operation) == roles)
+        image, = json.loads(_docker('image', 'inspect', session['controlImage']))
+        bound = dict(session=session, identity=identity, graph=graph, image_inspect=image, retention_sha256=receipt)
+        argv, env = _sms_checkpoint_control(**bound)
+        require(all(env[key] == value for key, value in retention.items()))
+        _render_checkpoint(argv, env, graph, identity)
+        transport.verify_backing(transport.fleet_names(), _docker)
+        check_serving_catalog(identity)
+        guard()
+        sources()
+        scripts = Path(__file__).parent
+        check = subprocess.run(['/usr/bin/node', scripts / 'protected-configuration.mjs', 'sms-checkpoint-boundary',
+                                ROOT, ROOT / 'reports/deploy/active-deployment-session.json', operation,
+                                session['releaseId'], session['targetCommit'], session['phase']],
+                               pass_fds=(9,), cwd=ROOT, env={'PATH':'/usr/bin:/bin', 'LC_ALL':'C'},
+                               stdin=subprocess.DEVNULL, capture_output=True, timeout=36)
+        require(check.returncode == 0 and not check.stdout and not check.stderr)
+        marker()
+        require(_held(host, pin['release'], operation, previous, source) == pin['release']['buyerSmsReviewSha256'])
+        require(_stopped(worker['container'], previous, start) == stopped)
+        require(_sms_checkpoint_retention(lock=lock, session=session) == retention)
+        require([host.file_digest(p) for p in files] == pins and _mount(backup, _REMOTE) == mount)
+        require(transport.verify_control_graph(pin['release']['operation'], graph) == roles)
+        require(not _docker('ps', '--all', '--quiet', '--no-trunc', '--filter',
+                            'name=^/sabalan-checkpoint-' + operation + '$'))
+        require(transport.verify_original_roles(identity, graph, operation) == roles)
+        sources()
+        guard()
+        require(lock.check() == held and os.getppid() == parent)
+        # Exclusive, durable attempt before launch. Never delete an ambiguous
+        # record, even if the Docker client did not return a container ID.
+        host.trusted(BASE, True)
+        _write(BASE / ('checkpoint-attempt-' + operation + '.json'),
+               (json.dumps(dict(deploymentId=operation, image=session['controlImage'], retention=receipt,
+                                plan=session['maintenanceImages']['planSha256']), sort_keys=True) + '\n').encode(), 0o400)
+        child = subprocess.Popen(argv, cwd=ROOT, env=env, close_fds=True, stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        _watch_sms_checkpoint(child=child, lock=lock, **bound)
+        sources()
+        require(lock.check() == held and os.getppid() == parent and _mount(backup, _REMOTE) == mount)
+    except Exception:
+        raise RuntimeError('ERP_SMS_CHECKPOINT_OWNER_HOLD') from None
+    finally:
+        env.clear()

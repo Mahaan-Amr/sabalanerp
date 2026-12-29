@@ -35,8 +35,69 @@ function overlaps(a, b) {
   return a === '/' || a === b || a.startsWith(b + '/') || b.startsWith(a + '/');
 }
 
+// The staged API inspector needs identity and mount metadata, never the
+// workstation document or the rest of the container's environment. Resolve
+// opaque handles only for the exact immutable views in this callback.
+const stagedViews = new WeakMap();
+
+function immutable(value) {
+  if (value && typeof value === 'object') {
+    for (const member of Object.values(value)) immutable(member);
+    Object.freeze(value);
+  }
+  return value;
+}
+
+function readerView(row) {
+  const rawEnv = row.Config.Env;
+  requireSafe(Array.isArray(rawEnv) && rawEnv.every(line =>
+    typeof line === 'string' && !line.startsWith('DEPLOYMENT_SMS_')));
+  const pick = (source, names) => Object.fromEntries(names.filter(name => Object.hasOwn(source, name))
+    .map(name => [name, source[name]]));
+  const keys = new Set([setting, 'BACKEND_RUNTIME_ROLE','ERP_API_IMAGE','APP_COMMIT',
+    'ERP_API_BUILD_ID','ERP_API_EDGE_IPV4','ERP_API_WORKER_SHA256','SABALAN_DATABASE_TRANSPORT']);
+  const names = rawEnv.map(line => line.split('=', 1)[0]);
+  requireSafe(names.length === new Set(names).size && names.every(name => name &&
+    !['ERP_API_QA_SHA256','SABALAN_DIRECT_TARGET','DEPLOYMENT_ACCOUNTING_GRANT_SHA256','DEPLOYMENT_LEASE_TOKEN'].includes(name)));
+  const labels = pick(row.Config.Labels, ['com.docker.compose.service','com.docker.compose.oneoff',
+    'com.docker.compose.project','io.sabalan.browser.build-id','io.sabalan.performance.source-commit']);
+  return immutable(structuredClone({
+    ...pick(row, ['Id','Image','Name','RestartCount']),
+    Config: {...pick(row.Config, ['Cmd','Entrypoint','Volumes']), Labels: labels,
+      Env: rawEnv.filter(line => keys.has(line.split('=', 1)[0]))},
+    State: pick(row.State, ['Status','Pid','Running','Paused','Restarting','Dead','OOMKilled','ExitCode','Error','StartedAt','FinishedAt']),
+    HostConfig: pick(row.HostConfig, ['RestartPolicy','AutoRemove','PidMode','Init','PublishAllPorts',
+      'NetworkMode','PortBindings','Privileged','CapAdd']),
+    NetworkSettings: {Ports: row.NetworkSettings.Ports,
+      Networks: Object.fromEntries(Object.keys(row.NetworkSettings.Networks).map(name => [name, {}]))},
+    Mounts: row.Mounts.map(m => pick(m, ['Type','Name','Source','Destination','RW','Propagation'])),
+  }));
+}
+
+export async function withStagedReaderViews({registry, base, rows}, assertCurrent, work) {
+  const views = Object.freeze(rows.map(readerView));
+  const scoped = Object.freeze({registry: Object.freeze({}), base: Object.freeze({}), rows: views});
+  const originals = new Map(views.map((view, index) => [view, rows[index]]));
+  assertCurrent();
+  stagedViews.set(scoped.registry, {registry, base, originals, handle: scoped.base, assertCurrent});
+  try {
+    requireSafe(await work(scoped) === undefined);
+  } finally {
+    stagedViews.delete(scoped.registry);
+    originals.clear();
+  }
+}
+
 // Pass the independently inventoried immutable container IDs, including stopped rollback APIs.
 export function verifyBiometricFleet(registry, base, expectedIds, rows) {
+  const staged = stagedViews.get(registry);
+  if (staged) {
+    staged.assertCurrent();
+    requireSafe(base === staged.handle && rows.every(row => staged.originals.has(row)));
+    rows = rows.map(row => staged.originals.get(row));
+    registry = staged.registry;
+    base = staged.base;
+  }
   const remaining = new Set(expectedIds);
   requireSafe(remaining.size > 0 && remaining.size === expectedIds.length);
   for (const row of rows) {

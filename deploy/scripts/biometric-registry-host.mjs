@@ -11,7 +11,7 @@ import { readMaintenanceRecord, validateMaintenanceResume } from '../../backend/
 import { assertProtectedErpRemoteMount, verifyProtectedErpTarget } from './protected-erp-target.mjs';
 import { configurationState, digest, privateDocument, required } from './biometric-registry-state.mjs';
 import { admissionTrust, drainHistory, independentRegistryReview, installationHistory, installationStartHistory, pointerEvidence } from './biometric-registry-review.mjs';
-import { registrySource, registryTarget, verifyBiometricFleet } from './biometric-registry-binding.mjs';
+import { registrySource, registryTarget, verifyBiometricFleet, withStagedReaderViews } from './biometric-registry-binding.mjs';
 import { readBack, snapshot } from './biometric-registry-checkpoint.mjs';
 import { runProtectedBiometricOperation } from './biometric-registry-operations.mjs';
 
@@ -425,7 +425,8 @@ function inspectCreatedReaders(context, plan) {
   });
   required(!expected.size);
   verifyBiometricFleet(registry, base, identities.map(item => item[0]), rows);
-  return sha(JSON.stringify(identities.sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)));
+  const stagedFleetSha256 = sha(JSON.stringify(identities.sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)));
+  return {stagedFleetSha256, rows, registry, base};
 }
 
 function createInstallationReaders() {
@@ -445,23 +446,47 @@ async function stageInstallationFleet(context) {
   await createInstallationReaders(context, before);
   gate.inspectingCreated = true;
   await context.assertOwnership();
-  const stagedFleetSha256 = inspectCreatedReaders(context, before);
+  const inspected = inspectCreatedReaders(context, before);
+  const {stagedFleetSha256} = inspected;
   await context.review.request('installation-staged', {stagedFleetSha256});
   const proof = await context.review.read('installation-staged');
   authenticatedHandoff(proof, context.request, context.approval.rollbackReleaseSetSha256);
   required(proof.stagedFleetSha256 === stagedFleetSha256 && proof.recoveryHandoff === context.approval.recoveryHandoff &&
+    proof.inventorySha256 === context.approval.inventorySha256 &&
+    proof.closureSha256 === readerClosure(context.rows, context.session) &&
+    proof.recoveryReadySha256 === context.approval.recoveryReadySha256 &&
     proof.expiresAt <= context.approval.expiresAt &&
     ['legacyCheckpoint','rollbackInventory','independentReadback'].every(key => proof[key] === context.approval[key]));
+  const {installationRequestSha256, installation, heartbeat} = proof.binding;
+  required([installationRequestSha256, installation, heartbeat, proof.recoveryReadySha256].every(digest));
+  const visibleProof = Object.freeze({
+    binding: Object.freeze({installationRequestSha256, installation, heartbeat}),
+    ...Object.fromEntries(['stagedFleetSha256','independentAdmission','rollbackReleaseSetSha256',
+      'recoveryHandoff','recoveryReadySha256','closureSha256','legacyCheckpoint','rollbackInventory',
+      'independentReadback','expiresAt'].map(key => [key, proof[key]])),
+  });
+  const assertCurrent = () => required(installationGate.getStore() === gate && gate.live &&
+    gate.inspectingCreated && proof.expiresAt > Date.now() + 30000);
   const recheck = async () => {
+    assertCurrent();
     await context.assertOwnership();
-    required(isDeepStrictEqual(await prepareInstallationReaders(context), before) &&
-      inspectCreatedReaders(context, before) === stagedFleetSha256);
-    await context.review.read('installation-staged');
+    required(isDeepStrictEqual(await prepareInstallationReaders(context), before));
+    const current = inspectCreatedReaders(context, before);
+    required(current.stagedFleetSha256 === stagedFleetSha256 && current.registry === inspected.registry &&
+      isDeepStrictEqual(current.base, inspected.base) && isDeepStrictEqual(current.rows, inspected.rows) &&
+      isDeepStrictEqual(await context.review.read('installation-staged'), proof));
     await context.assertOwnership();
-    required(proof.expiresAt > Date.now() + 30000);
+    assertCurrent();
   };
   await recheck();
-  return recheck;
+  return Object.freeze({recheck, async inspect(callback) {
+    await recheck();
+    try {
+      await withStagedReaderViews(inspected, assertCurrent, scoped => callback(Object.freeze({proof: visibleProof, ...scoped})));
+    } finally {
+      await recheck();
+    }
+  }});
 }
 
 // Only the controller creates the durable intent. Pin the exact bytes and
@@ -763,12 +788,23 @@ export async function withVerifiedBiometricInstallation(input, work) {
         return {...expected, expiresAt};
       },
       async stageApprovedCarriers() {
-        required(staging && gate.ready && !gate.started);
-        await gate.assertOwnership();
+        required(staging && installationGate.getStore() === gate && gate.live && gate.ready && !gate.started);
         gate.started = true;
-        gate.recheckStaged = await stageInstallationFleet({session, rows, reports, request, pin, settings, approval, review,
+        await gate.assertOwnership();
+        gate.staged = await stageInstallationFleet({session, rows, reports, request, pin, settings, approval, review,
           assertOwnership: gate.assertOwnership});
         return gate.assertOwnership();
+      },
+      async withVerifiedStagedFleet(callback) {
+        required(staging && installationGate.getStore() === gate && gate.live && gate.ready && gate.staged &&
+          !gate.inspectionStarted && typeof callback === 'function');
+        gate.inspectionStarted = true;
+        try {
+          await gate.staged.inspect(callback);
+          gate.inspectionComplete = true;
+        } catch {
+          throw new Error('BIOMETRIC_STAGED_FLEET_UNPROVEN');
+        }
       },
       async readVerifiedInstallationPreparation() {
         required(preparing && gate.ready && !expected);
@@ -801,8 +837,8 @@ export async function withVerifiedBiometricInstallation(input, work) {
       const value = await work(owner);
       required(gate.ready);
       if (staging) {
-        required(gate.started && typeof gate.recheckStaged === 'function');
-        await gate.recheckStaged();
+        required(gate.started && gate.inspectionComplete);
+        await gate.staged.recheck();
       }
       return value;
     });
@@ -830,7 +866,7 @@ export async function withVerifiedBiometricInstallation(input, work) {
       'BIOMETRIC_INSTALLATION_STAGER_UNAVAILABLE'].includes(error?.message))
       throw new Error(error.message);
     throw new Error('BIOMETRIC_INSTALLATION_AUTHORITY_UNAVAILABLE');
-  } finally { gate.live = false; }
+  } finally { gate.live = false; delete gate.staged; }
 }
 export const isInstallationOwner = owner => installers.has(owner);
 function installationRequest(request) {

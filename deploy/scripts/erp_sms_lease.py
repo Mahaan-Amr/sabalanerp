@@ -1,0 +1,179 @@
+"""Private SMS owner check at the quiet boundaries of MUTATION_STARTED.
+
+Call before spawning the migration, then after the child has exited. A
+parallel observer would violate nativeSmsAuthority's exclusive client check.
+The child's transaction, ledger locks and post-commit catalog verification
+remain separate requirements. No grant or release admission is returned.
+"""
+import hashlib
+import json
+import os
+import re
+import stat
+
+import native_postgres as pg
+from native_advisory import InheritedHost
+from native_lease import holder_sql
+from erp_native_checkpoint import PAPER, PAPER_SHA256
+from erp_native_release import ROOT, STATE, observer
+
+
+def _require(ok):
+    if not ok:
+        raise ValueError('ERP_SMS_LEASE_UNPROVEN')
+
+
+def _unique(pairs):
+    result = dict(pairs)
+    _require(len(result) == len(pairs))
+    return result
+
+
+def _private(host, file, mode, limit):
+    host.trusted(file)
+    pg.owned(file, stat.S_ISREG, mode)
+    before = file.lstat()
+
+    def pin(info):
+        return (info.st_dev, info.st_ino, info.st_size, info.st_ctime_ns, info.st_mtime_ns)
+
+    _require(0 < before.st_size <= limit)
+    fd = os.open(file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        _require(pin(os.fstat(fd)) == pin(before))
+        raw = os.read(fd, limit + 1)
+        _require(len(raw) == before.st_size and pin(os.fstat(fd)) == pin(file.lstat()) == pin(before))
+    finally:
+        os.close(fd)
+    return json.loads(raw.decode('utf-8'), object_pairs_hook=_unique), (pin(before), hashlib.sha256(raw).digest())
+
+
+def _sms_lease(*, lock, session, identity, advisory_pid):
+    """Read the live checkpoint once. Return its private facts and a recheck bound to this owner."""
+    try:
+        _require(type(lock) is InheritedHost and type(session) is dict and type(identity) is dict
+                 and type(advisory_pid) is int and advisory_pid > 1)
+        held = lock.check()
+        host = observer()
+        operation = session['deploymentId']
+        target = session['targetCommit']
+        previous = session['rollbackReleaseSet']['backend']
+        _require(re.fullmatch(r'deploy-[A-Za-z0-9_-]{1,43}', operation)
+                 and session['releaseId'] == operation[7:] and re.fullmatch('[a-f0-9]{40}', target)
+                 and session['phase'] == 'MUTATION_STARTED' and session['bootstrap'] is False
+                 and type(session['owner']) is str and session['owner']
+                 and re.fullmatch('[a-f0-9]{64}', session['leaseToken'])
+                 and re.fullmatch('sha256:[a-f0-9]{64}', previous)
+                 and re.fullmatch('sha256:[a-f0-9]{64}', session['controlImage'])
+                 and previous != session['controlImage'])
+        database = identity.copy()
+        _require(database['database'] == 'sabalanerp' and database['auth'] == 'scram'
+                 and database['operator'] == database['peerRole'] != 'sabalan_application_runtime'
+                 and re.fullmatch('[a-z_][a-z0-9_]{0,62}', database['operator']))
+        token = hashlib.sha256(session['leaseToken'].encode('ascii')).hexdigest()
+        owner = hashlib.sha256(session['owner'].encode('utf-8')).hexdigest()
+        active = ROOT / 'reports/deploy/active-deployment-session.json'
+        advisory = STATE / ('edge-advisory-' + operation + '.json')
+
+        def binding():
+            _require(lock.check() == held and identity == database)
+            current, active_pin = _private(host, active, 0o600, 1024**2)
+            receipt, receipt_pin = _private(host, advisory, 0o400, 4096)
+            _require(current == session and type(receipt['holder']) is int
+                     and receipt['holder'] == advisory_pid and type(receipt['session']) is list)
+            os.kill(advisory_pid, 0)
+            pin, uid, gid = pg.preflight()
+            pg.check_identity(pin, database)
+            condition = holder_sql(operation, pin, receipt['session'])
+            pid = receipt['session'][0]
+            server = pg.process(uid, gid)
+            _require(pid > 1 and server[0] == database['pid'] and lock.check() == held)
+            return active_pin, receipt_pin, server, condition, pid, receipt['session'][1]
+
+        _require(lock.check() == held and pg.verify() == database)
+        initial = binding()
+        condition, pid, birth = initial[-3:]
+        # All interpolated values are checked identifiers, integers or digests.
+        # Read only one bounded chunk per query. Bind all chunks to the
+        # exact PostgreSQL JSONB bytes and the same lease and advisory holder.
+        query = f"""BEGIN READ ONLY;
+          SET LOCAL search_path=pg_catalog;
+          SET LOCAL lock_timeout='1s';
+          SET LOCAL statement_timeout='5s';
+          SELECT json_build_object('checkpoint',encode(sha256(convert_to(c::text,'UTF8')),'hex'),
+            'size',octet_length(convert_to(c::text,'UTF8')),
+            'chunk',encode(substring(convert_to(c::text,'UTF8') FROM __OFFSET__ FOR __LIMIT__),'hex'),
+            'started',to_char(d."startedAt",'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
+            'paper',(SELECT encode(sha256(convert_to(logs,'UTF8')),'hex')
+                       FROM public._prisma_migrations WHERE migration_name='{PAPER}'
+                       AND applied_steps_count=1 AND rolled_back_at IS NULL
+                       AND finished_at IS NOT NULL AND checksum='{PAPER_SHA256}'))
+          FROM public.deployment_operations d
+          CROSS JOIN LATERAL (SELECT d."checkpointJson" AS c) AS metadata
+          WHERE ({condition}) AND current_setting('transaction_read_only')='on'
+            AND EXISTS (SELECT FROM pg_stat_activity WHERE pid={pid} AND client_addr IS NULL)
+            AND NOT EXISTS (SELECT FROM pg_prepared_xacts)
+            AND NOT EXISTS (SELECT FROM pg_stat_activity WHERE pid NOT IN (pg_backend_pid(),{pid})
+              AND backend_type IN ('client backend','logical replication worker','parallel worker','walsender'))
+            AND d.id='{operation}' AND d."releaseId"='{operation[7:]}' AND d."targetCommit"='{target}'
+            AND d.phase='MUTATION_STARTED' AND d."activeKey"='production' AND d."completedAt" IS NULL
+            AND sha256(convert_to(d.owner,'UTF8'))=decode('{owner}','hex')
+            AND sha256(convert_to(d."leaseToken",'UTF8'))=decode('{token}','hex')
+            AND d."leaseExpiresAt" > (clock_timestamp() AT TIME ZONE 'UTC') + interval '30 seconds'
+            AND c->>'deploymentId'=d.id AND c->>'releaseId'=d."releaseId" AND c->>'targetCommit'=d."targetCommit"
+            AND c->'sourceDatabase'=jsonb_build_object('name',current_database(),'oid','{database["databaseOid"]}'::text,
+                'systemIdentifier',(pg_control_system()).system_identifier::text)
+            AND c->'rollbackReleaseSet'->>'backend'='{previous}'
+            AND c->>'captureMethod'='PROTECTED_MAINTENANCE_COMPLETE'
+            AND c @> '{{"localVerified":true,"remoteVerified":true,"restoreVerified":true,
+                "localRestoreVerified":true,"manifestReadable":true}}'::jsonb
+            AND c->>'checksum' ~ '^[a-f0-9]{{64}}$' AND c->>'directCatalogReceiptSha256' ~ '^[a-f0-9]{{64}}$'
+            AND jsonb_typeof(c->'remotePath')='string' AND length(c->>'remotePath')>0
+            AND jsonb_typeof(c->'remoteFingerprint')='object'
+            AND c->'remoteFingerprint'->'size'=c->'size' AND jsonb_typeof(c->'size')='number'
+            AND (c->>'size')::numeric>0 AND jsonb_typeof(c->'remoteFingerprint'->'mtimeMs')='number'
+            AND (c->'remoteFingerprint'->>'mtimeMs')::numeric>0
+            AND c->'compatibility' @> '{{"local":{{"compatible":true}},"remote":{{"compatible":true}}}}'::jsonb
+            AND NOT (c ?| ARRAY['smsInstallation','syntheticBinding','accountingRowsSha256']);
+          ROLLBACK;"""
+        failed = False
+        def read(offset, size):
+            _require(binding() == initial)
+            sql = query.replace('__OFFSET__', str(offset + 1)).replace('__LIMIT__', str(size))
+            row = pg.bounded_query([pg.PSQL, '-XwqAt', '-v', 'ON_ERROR_STOP=1', '-h', pg.SOCKET,
+                                    '-p', '5432', '-U', database['operator'], '-d',
+                                    f"dbname=sabalanerp require_auth=scram-sha-256 passfile={pg.BASE}/pgpass",
+                                    '-c', sql])
+            _require(type(row) is dict and set(row) == {'checkpoint','size','chunk','started','paper'}
+                     and re.fullmatch('[a-f0-9]{64}', row['checkpoint'])
+                     and re.fullmatch('[a-f0-9]{64}', row['paper'])
+                     and type(row['size']) is int and 0 < row['size'] <= 64 * 1024**2
+                     and binding() == initial)
+            chunk = bytes.fromhex(row.pop('chunk'))
+            _require(len(chunk) == min(size, row['size'] - offset))
+            return row, chunk
+
+        facts, first = read(0, 384 * 1024)
+        raw = bytearray(first)
+        while len(raw) < facts['size']:
+            observed, chunk = read(len(raw), 384 * 1024)
+            _require(observed == facts)
+            raw.extend(chunk)
+        _require(hashlib.sha256(raw).hexdigest() == facts['checkpoint'])
+        checkpoint = json.loads(raw.decode('utf-8'), object_pairs_hook=_unique)
+        _require(checkpoint['directCatalogReceiptSha256'] == facts['paper'])
+
+        def recheck():
+            nonlocal failed
+            _require(not failed)
+            failed = True
+            try:
+                _require(read(0, 0) == (facts, b''))
+                failed = False
+            except Exception:
+                raise ValueError('ERP_SMS_LEASE_UNPROVEN') from None
+
+        recheck()
+        return recheck, checkpoint, facts['started'], facts['paper'], pid, birth
+    except Exception:
+        raise ValueError('ERP_SMS_LEASE_UNPROVEN') from None

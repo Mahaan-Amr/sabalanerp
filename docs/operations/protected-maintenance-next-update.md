@@ -89,3 +89,27 @@ three held buyer messages. An error stops preparation. Do not retry an
 apply operation on the basis of a plan result. The plan does not acquire
 the mutation lease, issue a grant, prove the return path or admit a release.
 The ordinary migration dispatcher must continue to reject this transition.
+
+### SMS transaction ownership
+
+Only the protected native owner can use the private boundary in
+`deploy/scripts/erp_sms_boundary.py`. It requires the original pre-drain
+fleet pin, the running advisory holder and an active MUTATION_STARTED
+session. The boundary reads the live checkpoint from PostgreSQL, verifies
+both encrypted archives and the coordination metadata, and reconciles the
+Paper receipt with the witnessed restore. It checks the original stopped
+Worker and the three held messages before preparing the expected inputs.
+
+The owner must obtain independent admission and retain the same deployment
+lock throughout the operation. Never use the comparison bytes returned by
+the boundary as proof of approval. The supervisor must own the complete
+child lifetime and the deadline. The migration child verifies the lease
+inside its transaction. Do not start a parallel SQL observer during that
+interval. The reader accepts one successful child and checks the committed
+catalog under the same lease. Preserve the installation record independently
+before advancing. An ambiguous child exit requires inspection under the
+existing incident hold. Never re-run DDL on an absent receipt.
+
+The private boundary has no command-line entry point. Production execution
+still requires the dedicated supervisor, independent admission and custody,
+verified recovery and the protected Worker handoff.

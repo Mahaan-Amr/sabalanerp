@@ -3798,7 +3798,7 @@ if [ "$NATIVE_REFRESH" = 1 ]; then
   native_release check-edge-quiet "$DEPLOYMENT_ID" "$ADVISORY_PID" <"$SESSION_HOST_PATH" || exit 1
 fi
 if [ "${ERP_EDGE_FALLBACK}" -eq 1 ]; then
-  node "${OPERATIONS_ROOT}/deploy/scripts/erp-edge-fallback.mjs" drained "${REPO_ROOT}" "$(compose ps -q nginx)"
+  node "${OPERATIONS_ROOT}/deploy/scripts/erp-edge-fallback.mjs" drained "${REPO_ROOT}" "$(compose ps -q nginx)" "$SESSION_HOST_PATH" || exit 1
   erp_edge_transition begin-detach
   ERP_EDGE_TRANSITION=DETACH_PENDING
 fi

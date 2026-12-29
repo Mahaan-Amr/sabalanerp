@@ -30,7 +30,7 @@ function configurationFailure(): never {
   throw new Error('DEPLOYMENT_PROTECTED_CONFIGURATION_UNPROVEN');
 }
 
-async function configurationPointer(reports: string) {
+export async function configurationPointer(reports: string) {
   const file = path.join(reports, 'protected-configuration.current.json');
   if (!fs.lstatSync(file, { throwIfNoEntry: false })) return undefined;
   const handle = await fs.promises.open(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
@@ -41,6 +41,8 @@ async function configurationPointer(reports: string) {
     const pointer = JSON.parse(await handle.readFile('utf8'));
     const current = await fs.promises.lstat(file);
     if (stat.dev !== current.dev || stat.ino !== current.ino || stat.ctimeMs !== current.ctimeMs
+      || !Number.isSafeInteger(pointer.generation) || pointer.generation < 1
+      || typeof pointer.recoveryReference !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(pointer.recoveryReference)
       || Object.keys(pointer).sort().join(',') !== 'generation,recoveryReference') configurationFailure();
     return pointer as Pick<ConfigurationCheckpoint, 'generation' | 'recoveryReference'>;
   } finally { await handle.close(); }
@@ -90,7 +92,9 @@ export async function bindConfigurationCheckpoint(cut: ConfigurationCut, archive
           checkpointReference: proof.checkpointReference, evidenceSha256: row.hash };
       });
       const checkpoint = pins[0], live = pins[pins.length - 1];
-      if (live.generation !== current.generation || live.recoveryReference !== current.recoveryReference
+      if (!isDeepStrictEqual(events[0].details?.protectedConfiguration, {
+        generation: checkpoint.generation, recoveryReference: checkpoint.recoveryReference,
+      }) || live.generation !== current.generation || live.recoveryReference !== current.recoveryReference
         || live.checkpointReference !== checkpoint.checkpointReference || live.generation < checkpoint.generation
         || (live.generation === checkpoint.generation) !== (live.recoveryReference === checkpoint.recoveryReference)
         || (rollback && !isDeepStrictEqual(archived, checkpoint))) configurationFailure();

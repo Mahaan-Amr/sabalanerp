@@ -1808,6 +1808,28 @@ cleanup_locks() {
   if [ "$NATIVE_EDGE" != 1 ]; then flock -u 9 >/dev/null 2>&1 || true; fi
 }
 
+configuration_owner() {
+  node "${OPERATIONS_ROOT}/deploy/scripts/protected-configuration.mjs" "$1" "${REPO_ROOT}" "${SESSION_HOST_PATH}" \
+    "${DEPLOYMENT_ID:-}" "${DEPLOYMENT_RELEASE_ID:-}" "${DEPLOYMENT_TARGET_COMMIT:-}" "${DEPLOYMENT_PHASE:-PREFLIGHT}"
+}
+
+legacy_configuration_only() {
+  [ "${configuration_owner_mode:-}" = legacy ] && configuration_owner legacy
+}
+
+configuration_boundary() {
+  if [ "${configuration_owner_mode}" = legacy ]; then
+    # An enrollment change cannot opt the active session into a different owner.
+    legacy_configuration_only
+    return $?
+  fi
+  [ "${configuration_owner_mode}" = protected ] && [ "${CONFIGURATION_ACTIVE}" -eq 0 ] &&
+    [ "${MAINTENANCE_ACTIVE}" -eq 1 ] && [ "${DB_LEASE_ACQUIRED}" -eq 1 ] &&
+    [ "${BOOTSTRAP}" -eq 0 ] && prove_first_role_advisory && verify_public_maintenance &&
+    control heartbeat && configuration_owner "$1" && prove_first_role_advisory &&
+    verify_public_maintenance && control heartbeat
+}
+
 cleanup_configuration_snapshot() {
   if [ "${CONFIGURATION_ACTIVE}" -eq 1 ]; then
     if node "${OPERATIONS_ROOT}/scripts/deployment-biometric-configuration.mjs" cleanup "${REPO_ROOT}"; then
@@ -1826,6 +1848,7 @@ switch_to_previous_images() {
       stop-staged-scanner "${scanner_journal}" || return 1
   fi
   if [ "${CONFIGURATION_ACTIVE}" -eq 1 ]; then
+    legacy_configuration_only || return 1
     node "${OPERATIONS_ROOT}/scripts/deployment-biometric-configuration.mjs" persist "${REPO_ROOT}" previous || return 1
     configuration_exports="$(node "${OPERATIONS_ROOT}/scripts/deployment-biometric-configuration.mjs" exports "${REPO_ROOT}" previous)" || return 1
     eval "${configuration_exports}"
@@ -2032,6 +2055,7 @@ recover_failure() {
 
   if [ "${SESSION_PREPARED}" -eq 0 ]; then
     if [ "${CONFIGURATION_ACTIVE}" -eq 1 ]; then
+      legacy_configuration_only || exit 1
       node "${OPERATIONS_ROOT}/scripts/deployment-biometric-configuration.mjs" persist "${REPO_ROOT}" previous || exit 1
       node "${OPERATIONS_ROOT}/scripts/deployment-biometric-configuration.mjs" cleanup "${REPO_ROOT}" || exit 1
     fi
@@ -2179,7 +2203,7 @@ recover_failure() {
     fi
     control maintenance-on || true
     MAINTENANCE_ACTIVE=1
-    switch_to_previous_images
+    switch_to_previous_images || exit 1
     if { [ "${NATIVE_RUNTIME_CLOSURE_REQUIRED}" -eq 0 ] || assert_native_runtime_closed; } \
       && start_release_services 300 \
       && verify_capture_only_configuration \
@@ -2187,7 +2211,7 @@ recover_failure() {
       && DEPLOYMENT_GATE_MODE=PREVIOUS_UNCHANGED run_backend node dist/scripts/deployment-gates.js \
       && verify_cheque_rollback_runtime \
       && { [ "${CAPTURE_ONLY}" -eq 0 ] || capture_remaining_seconds 900 >/dev/null; }; then
-      if ! control maintenance-off; then
+      if ! configuration_boundary unchanged || ! control maintenance-off; then
         DEPLOYMENT_PHASE=RECOVERY_REQUIRED; DEPLOYMENT_RESULT=RECOVERY_REQUIRED
         export DEPLOYMENT_PHASE DEPLOYMENT_RESULT
         if [ "${DB_LEASE_ACQUIRED}" -eq 1 ]; then control finish || true; fi
@@ -2230,6 +2254,7 @@ recover_failure() {
       if [ "${BOOTSTRAP}" -eq 1 ]; then control local-transition; else control transition; fi
     } \
     && verify_database_role_pin \
+    && configuration_boundary record \
     && DEPLOYMENT_RESTORE_INQUIRY_MODE="${DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY}" run_backend sh scripts/with-backend-control-ownership.sh node dist/scripts/deployment-rollback.js \
     && DEPLOYMENT_RESTORE_INQUIRY_MODE="${DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY}" run_backend sh scripts/with-backend-control-ownership.sh node dist/scripts/deployment-finalize-recovery.js \
     && switch_to_previous_images; then
@@ -2246,7 +2271,7 @@ recover_failure() {
           echo "Rollback succeeded, but durable financial-evidence referral failed; maintenance remains active." >&2
         fi
       fi
-      if [ "${referral_ready}" -eq 1 ] && verify_cheque_rollback_runtime && control maintenance-off; then
+      if [ "${referral_ready}" -eq 1 ] && verify_cheque_rollback_runtime && configuration_boundary verify && control maintenance-off; then
         MAINTENANCE_ACTIVE=0
         finish_with_notification_result ROLLED_BACK || true
         cleanup_locks
@@ -2466,6 +2491,15 @@ if [ "${SYSTEM_RECOVERY_BACKUP}" -eq 1 ]; then
   exit 0
 fi
 
+configuration_owner_mode="$(configuration_owner status)" || exit 1
+case "$configuration_owner_mode" in
+  protected)
+    [ "$DEPLOYMENT_MODE" = release ] && [ "$CAPTURE_ONLY" -eq 0 ] &&
+      [ ! -e "$CONFIGURATION_STATE" ] && [ ! -L "$CONFIGURATION_STATE" ] || exit 1 ;;
+  legacy) ;;
+  *) exit 1 ;;
+esac
+
 if [ -f "${SESSION_HOST_PATH}" ]; then
   [ "${FIRST_ROLE_FORWARD}" -eq 0 ] || { echo 'An earlier protected operation owns the deployment session.' >&2; exit 1; }
   maintenance_resume="$(node "${OPERATIONS_ROOT}/deploy/scripts/maintenance-image-selection.mjs" resume "${SESSION_HOST_PATH}" \
@@ -2504,6 +2538,7 @@ if [ -f "${SESSION_HOST_PATH}" ]; then
   export DEPLOYMENT_PREVIOUS_BACKEND_IMAGE DEPLOYMENT_PREVIOUS_FRONTEND_IMAGE DEPLOYMENT_PREVIOUS_INQUIRY_IMAGE DEPLOYMENT_PREVIOUS_NGINX_IMAGE DEPLOYMENT_PREVIOUS_POSTGRES_IMAGE DEPLOYMENT_PREVIOUS_CLAMAV_IMAGE
   if [ -f "${CONFIGURATION_STATE}" ]; then
     CONFIGURATION_ACTIVE=1
+    legacy_configuration_only || exit 1
     configuration_traffic_state="$(node "${OPERATIONS_ROOT}/scripts/deployment-biometric-configuration.mjs" recovery-state "${REPO_ROOT}" "${DEPLOYMENT_ID}")"
     if [ "${DEPLOYMENT_PHASE}" = "TRAFFIC_OPENED" ] || [ "${configuration_traffic_state}" = "open" ]; then
       configuration_exports="$(node "${OPERATIONS_ROOT}/scripts/deployment-biometric-configuration.mjs" exports "${REPO_ROOT}")"
@@ -2533,7 +2568,7 @@ if [ -f "${SESSION_HOST_PATH}" ]; then
         ;;
     esac
   fi
-  switch_to_previous_images
+  switch_to_previous_images || exit 1
   if [ "${DEPLOYMENT_CLAMAV_OPERATION}" = incident-recovery ]; then
     retained_postgres="$(compose ps -q postgres)" || retained_postgres=
     if [ -z "${retained_postgres}" ] || [ "$(docker inspect --format '{{.Image}} {{.State.Running}}' "${retained_postgres}")" != "${DEPLOYMENT_PREVIOUS_POSTGRES_IMAGE} true" ]; then
@@ -2562,6 +2597,7 @@ if [ -f "${SESSION_HOST_PATH}" ]; then
       if start_release_services 300 \
         && DEPLOYMENT_GATE_MODE=PREVIOUS_UNCHANGED run_backend node dist/scripts/deployment-gates.js \
         && verify_cheque_rollback_runtime; then
+        configuration_boundary unchanged || exit 1
         control maintenance-off
         MAINTENANCE_ACTIVE=0
         if [ "${DEPLOYMENT_PHASE}" = "PREFLIGHT" ]; then control cancel-preflight; else DEPLOYMENT_PHASE=ABORTED control finish; fi
@@ -2999,6 +3035,7 @@ else
     echo "Configuration release requires a private biometric workstation provisioning file." >&2
     exit 1
   }
+  legacy_configuration_only || exit 1
   docker inspect "$(compose ps -q backend)" | node "${OPERATIONS_ROOT}/scripts/deployment-biometric-configuration.mjs" prepare "${REPO_ROOT}" "${ENV_FILE}" "${DEPLOYMENT_BIOMETRIC_PROVISIONING_FILE}" "${DEPLOYMENT_ID}"
   CONFIGURATION_ACTIVE=1
   configuration_exports="$(node "${OPERATIONS_ROOT}/scripts/deployment-biometric-configuration.mjs" exports "${REPO_ROOT}")"
@@ -3134,6 +3171,9 @@ else
   DEPLOYMENT_CUSTOMER_CHEQUE_QUALIFICATION="${DEPLOYMENT_CUSTOMER_CHEQUE_QUALIFICATION:-}" control prepare
 fi
 SESSION_PREPARED=1
+if [ "$configuration_owner_mode" = protected ]; then
+  DEPLOYMENT_PHASE=PREFLIGHT configuration_owner prepared || exit 1
+fi
 
 if ! try_acquire_advisory; then
   [ "$NATIVE_CONTROL" -eq 0 ] || exit 1
@@ -3177,6 +3217,7 @@ if [ "${acquire_code}" -eq 4 ]; then
   [ "${DEPLOYMENT_CLAMAV_OPERATION}" != incident-recovery ] || {
     echo 'ClamAV incident recovery requires an existing canonical DB lease schema.' >&2; exit 1
   }
+  [ "$configuration_owner_mode" = legacy ] || exit 1
   BOOTSTRAP=1
   DEPLOYMENT_INITIAL_SCHEMA_BOOTSTRAP=true
   export DEPLOYMENT_INITIAL_SCHEMA_BOOTSTRAP
@@ -3234,6 +3275,7 @@ fi
 assert_qa_remote_checkpoint_mount
 run_original_owned_with_heartbeat host_backup_retention BEFORE_CHECKPOINT
 bind_host_backup_retention_receipt BEFORE_CHECKPOINT
+configuration_boundary record || exit 1
 echo "Creating, decrypt-validating, uploading, and reading back the coordinated checkpoint..."
 
 if [ "${CAPTURE_ONLY}" -eq 1 ]; then
@@ -3295,6 +3337,7 @@ if [ "${DEPLOYMENT_CLAMAV_OPERATION}" = incident-recovery ]; then
   case "${incident_capture_time}" in ''|*[!0-9]*) echo 'Invalid authenticated ClamAV capture time.' >&2; exit 1;; esac
   require_bound_incident_target "${REPO_ROOT}/.deploy-state/$(clamav_unit_name)/target.json" 900 "${incident_capture_time}"
 fi
+configuration_boundary verify || exit 1
 phase MUTATION_STARTED
 MUTATION_STARTED=1
 mutation_started_at="$(date +%s)"
@@ -3325,6 +3368,7 @@ if [ "${DEPLOYMENT_CLAMAV_REPAIR}" = true ]; then
   export DEPLOYMENT_CLAMAV_IMAGE
 fi
 if [ "${CONFIGURATION_ACTIVE}" -eq 1 ]; then
+  legacy_configuration_only || exit 1
   node "${OPERATIONS_ROOT}/scripts/deployment-biometric-configuration.mjs" persist "${REPO_ROOT}"
 fi
 
@@ -3592,8 +3636,10 @@ if [ -n "${DEPLOYMENT_CUSTOMER_CHEQUE_QUALIFICATION:-}" ]; then
   remaining_mutation_seconds >/dev/null || exit 1
 fi
 if [ "${CONFIGURATION_ACTIVE}" -eq 1 ]; then
+  legacy_configuration_only || exit 1
   node "${OPERATIONS_ROOT}/scripts/deployment-biometric-configuration.mjs" mark-open "${REPO_ROOT}"
 fi
+configuration_boundary verify || exit 1
 phase TRAFFIC_OPENED
 PUBLIC_TRAFFIC_OPEN=1
 control maintenance-off

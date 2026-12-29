@@ -41,7 +41,7 @@ export default function CustomerAccountsList({ intake = false }: { intake?: bool
     { id: 'open', header: 'اقلام باز', priority: 'meta', cell: row => row.openItemCount.toLocaleString('fa-IR') },
   ];
   return <ErpListPage appearance="glass" density="compact" filterLayout="compact" rowActionMode="menu" eyebrow="حسابداری" title={intake ? "ثبت دریافت مشتری" : "حساب‌های مالی مشتریان"}
-    actions={[...(!intake && canReview ? [{label:'رسیدگی به خروج‌ها',onClick:()=>setReviewsOpen(true)}]:[]),{ label: 'به‌روزرسانی', icon: FaSync, onClick: () => setRefresh(value => value + 1) }]}
+    actions={[...(!intake ? [{label:'گزارش مانده‌ها',href:'/dashboard/accounting/customer-accounts?view=balances'}]:[]),...(!intake && canReview ? [{label:'رسیدگی به خروج‌ها',onClick:()=>setReviewsOpen(true)}]:[]),{ label: 'به‌روزرسانی', icon: FaSync, onClick: () => setRefresh(value => value + 1) }]}
     filters={[{ id: 'search', label: 'جستجوی مشتری', type: 'search', value: search, onChange: value => { setSearch(value); setPage(1); }, placeholder: 'نام، شرکت یا کد ملی...' }]}
     rows={rows} rowKey={row => row.id} columns={columns} isLoading={loading}
     rowActions={row => [{ label: intake ? 'ثبت دریافت' : 'مشاهده حساب مشتری', icon: FaEye, href: `/dashboard/accounting/customer-accounts/${encodeURIComponent(row.id)}${intake ? "?receipt=new" : ""}` }]}

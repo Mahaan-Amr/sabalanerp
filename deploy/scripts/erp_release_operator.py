@@ -46,18 +46,21 @@ def next_action(action, heads, initial, expected):
     return 'observe-rollback' if len(heads) == 3 else 'observe'
 
 
-def successor_policy(prior, plan, mounted, active=None):
+def successor_policy(prior, plan, mounted, active=None, *, serving=None):
     commit = plan['operations']
     candidate = plan.get('candidate', commit)
     if 'candidate' in plan:
         require(plan['format']=='sabalan-erp-edge-refresh-review/v2' and candidate!=commit
-                and prior['format']=='sabalan-erp-edge-recovery/v1' and re.fullmatch('[a-f0-9]{40}',candidate))
+                and re.fullmatch('[a-f0-9]{40}',candidate))
     if prior['format'] == 'sabalan-erp-edge-recovery/v2':
         require(mounted == prior['mounted'] and prior['mountedSha256'] == prior['observerSha256'] == plan['treeSha256'])
-        require(commit not in prior['qualifications'])
+        if 'candidate' in plan:
+            require(commit == prior['observer'] == mounted and active is not None
+                    and serving in active and serving in prior['qualifications'])
+        require(candidate not in prior['qualifications'])
         retained = {k:v for k,v in prior['qualifications'].items() if active is None or k in active}
         require(len(retained) < 3)
-        return dict(prior, qualifications={**retained, commit:plan['qualification']})
+        return dict(prior, qualifications={**retained, candidate:plan['qualification']})
     require(prior['format'] == 'sabalan-erp-edge-recovery/v1' and mounted in (prior['operations'], commit))
     return dict(prior, format='sabalan-erp-edge-recovery/v2', observer=commit, observerSha256=plan['treeSha256'],
                 mounted=mounted, mountedSha256=plan['treeSha256'] if mounted == commit else prior['observerTreeSha256'],
@@ -96,6 +99,44 @@ def active_commits(host, policy, prior):
     images = {row['image'] for row in prior['fleet'].values()}
     return {commit for commit, digest in policy.get('qualifications', {}).items()
             if reviewed(host, EDGE / 'qualifications' / (commit + '.json'), digest)['greenImage'] in images}
+
+
+def rotation_policy(host, policy, plan, mounted, prior, source_route, decision):
+    require(source_route in ('paired-ui-qualification', 'same-runtime-first-pair'))
+    active = active_commits(host, policy, prior)
+    serving = decision['servingCommit']
+    if 'candidate' in plan:
+        # Reconstruct the same predecessor on resume/return from the sealed
+        # pre-promotion fleet, never from the newly published head.
+        require(source_route == 'paired-ui-qualification' and serving in active)
+        file = EDGE / 'qualifications' / (serving + '.json')
+        previous = reviewed(host, file, policy['qualifications'][serving])
+        artifact = reviewed(host, Path(str(file) + '.artifact'), previous['artifactManifestSha256'])
+        build = artifact['browserId']
+        require(re.fullmatch('[a-z][a-z0-9_-]{7,95}', build) and artifact['commit'] == serving
+                and artifact['tree'] == previous['candidateTree'] and artifact['sourceHash'] == previous['candidateSourceHash'])
+        # erpApiSlot prefixes the full digest; the host fleet stores it bare.
+        slot = hashlib.sha256(build.encode('ascii')).hexdigest()
+        api = prior['fleet']['backend-api-' + slot[:48]]
+        image = previous['api']['image']
+        require(api['slot'] == slot and api['image'] == image)
+        publication, = (path for path in (EDGE / 'publications').glob('published-*.json')
+                        if host.file_digest(path) == plan['head'])
+        raw = publication.read_bytes()
+        require(hashlib.sha256(raw).hexdigest() == plan['head'])
+        registry = json.loads(raw)['registry']
+        browser, = (row for row in registry['builds'] if row['id'] == build)
+        binding, = (row for row in registry['apiBindings'] if row['buildId'] == build)
+        require(registry['current']['erp'] == build and browser['slotId'] == previous['slotId']
+                and browser['image'] == previous['greenImage']
+                and binding == dict(buildId=build, browserManifestSha256=browser['manifestSha256'],
+                                    slotId='backend_api_' + slot, image=image,
+                                    manifestSha256=hashlib.sha256((image + ':' + serving).encode('ascii')).hexdigest()))
+        require(previous['candidateCommit'] == serving and previous['greenImage'] == decision['blueImage']
+                and prior['fleet'][previous['slotService']]['image'] == previous['greenImage']
+                and all(previous[k] == decision[k] for k in ('backendCommit','backendImage','postgresImage','edgeImage'))
+                and all(previous['api'][k] == decision['api'][k] for k in ('backendTree','operationsTree')))
+    return successor_policy(policy, plan, mounted, active, serving=serving)
 
 
 def rotation_approval(host, policy):
@@ -277,7 +318,8 @@ def checked_source(operations, decision, candidate=None):
             raise ValueError('ERP_NATIVE_APPLICATION_MAINTENANCE_UNPROVEN')
     require(all(route[k] == decision['api'][k] for k in ('operationsTree', 'backendTree')))
     if candidate is not None:
-        require(route['route']=='versioned-api-qualification' and route.get('reason')=='same-runtime-first-pair')
+        require(route['route']=='paired-ui-qualification' or
+                (route['route']=='versioned-api-qualification' and route.get('reason')=='same-runtime-first-pair'))
     if route.get('reason') == 'same-runtime-first-pair':
         return 'same-runtime-first-pair'
     return route['route']
@@ -927,7 +969,11 @@ def supervise(action, digest, expected):
     refresh_exit = None
     if not os.path.lexists(anchor):
         require(action == 'release')
-        require(refresh.review(review)[0] == plan)
+        policy = host.edge_policy()
+        split_rotation = 'candidate' in plan and host.rotating(policy)
+        if 'candidate' in plan:
+            require(source_route == ('paired-ui-qualification' if split_rotation else 'same-runtime-first-pair'))
+        require(refresh.review(review, rotation=policy if split_rotation else None)[0] == plan)
         # Resolve the staged dependency graph before taking the maintenance boundary.
         subprocess.run(['/usr/bin/node', '--input-type=module', '-e',
                         "await import('./erp-blue-green-preview.mjs');await import('./erp-edge-refresh.mjs');"],
@@ -940,10 +986,9 @@ def supervise(action, digest, expected):
         prior, _, _, status = observe(host, lock)
         require(status == 'ARMED' and host.pin_digest(prior) == plan['arm'])
         require(prior['release']['heldBuyerSms'] == dict(count=3, sha256=request['heldSha256']))
-        policy = host.edge_policy()
+        require(host.edge_policy() == policy)
         if host.rotating(policy):
-            require(source_route in ('paired-ui-qualification', 'same-runtime-first-pair'))
-            successor = successor_policy(policy, plan, policy['mounted'], active_commits(host, policy, prior))
+            successor = rotation_policy(host, policy, plan, policy['mounted'], prior, source_route, decision)
         else:
             require(policy['format'] == 'sabalan-erp-edge-recovery/v1' and
                     source_route in ('versioned-api-qualification', 'same-runtime-first-pair'))
@@ -976,11 +1021,13 @@ def supervise(action, digest, expected):
     require(mount['Source'] == str(BASE / mounted / 'deploy/scripts') and mount['RW'] is False)
     followup = host.rotating(original)
     if followup:
-        require(source_route in ('paired-ui-qualification', 'same-runtime-first-pair'))
         stage = BASE / original['observer'] / 'deploy/scripts'
         require(host.private_observer_tree(stage.parents[1]) == plan['treeSha256'])
         require(host.file_digest(stage / 'erp_sms_return.py') == host.file_digest(HERE / 'erp_sms_return.py'))
-    policy = successor_policy(original, plan, mounted, active_commits(host, original, prior))
+        policy = rotation_policy(host, original, plan, mounted, prior, source_route, decision)
+    else:
+        require('candidate' not in plan or source_route == 'same-runtime-first-pair')
+        policy = successor_policy(original, plan, mounted)
     if not followup and mounted != commit:
         require(history == [plan['head']] and action in ('release', 'rearm'))
         # A failed refresh can restore the original mount. Keep the old bundle.
@@ -1005,7 +1052,7 @@ def supervise(action, digest, expected):
         verify_return(host, lock, expected, artifact, history)
     require(refresh_exit in (None, 0))
     if action != 'rearm':
-        checked_source(commit, decision, plan.get('candidate'))
+        require(checked_source(commit, decision, plan.get('candidate')) == source_route)
         route(host, lock, action, expected, plan, qualification, artifact, decision, stage)
     lock.check()
 

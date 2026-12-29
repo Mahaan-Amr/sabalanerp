@@ -1,0 +1,120 @@
+import { lstatSync } from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
+import { registrySource, verifyBiometricFleet } from './biometric-registry-binding.mjs';
+
+const schema = 'sabalan-biometric-registry/v1';
+const safeId = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(value);
+function requireSafe(value) {
+  if (!value) throw new Error('Protected biometric operation refused');
+}
+
+function snapshot(base, entries) {
+  return Buffer.from(JSON.stringify({ schema, base, entries }));
+}
+
+async function protect(lease, phase, bytes, previous) {
+  // Encryption, retention and independent storage stay with the protected checkpoint owner.
+  const ref = await lease.saveEncrypted(phase, Buffer.from(bytes));
+  requireSafe(safeId(ref) && ref !== previous && ref !== lease.recoveryReference);
+  await readBack(lease, ref, bytes);
+  return ref;
+}
+
+async function readBack(lease, ref, expected) {
+  const local = await lease.openLocal(ref);
+  const remote = await lease.openIndependent(ref);
+  requireSafe(Buffer.isBuffer(local) && Buffer.isBuffer(remote) && local.length <= 525000 &&
+    local.equals(remote) && (!expected || expected.equals(remote)));
+  return remote;
+}
+
+// The operations bundle supplies the pinned compiled biometricWorkstationRegistry module.
+// Authority and inventory come only from the controller, never from installer JSON.
+export async function runBiometricOperation(controller, registry, action, request = {}) {
+  try {
+    requireSafe(process.platform === 'linux' && ['initialize', 'check', 'add', 'checkpoint', 'verify', 'restore'].includes(action));
+    const registration = action === 'check' || action === 'add';
+    const id = registration ? request.workstationId : undefined;
+    const transportId = registration ? request.transportKeyId : undefined;
+    requireSafe(!registration || (safeId(id) && safeId(transportId)));
+    return await controller.withProtectedLease(action, id, async lease => {
+      const { actor, releaseId, operationId } = lease;
+      requireSafe([actor, releaseId, operationId].every(safeId));
+      const audit = async (result, reference) => requireSafe(await lease.audit({
+        actor, releaseId, operationId, action, workstationId: id, result, reference,
+        at: new Date().toISOString(),
+      }) === true);
+      let publishing = false;
+      let reference;
+      await audit('started');
+      try {
+        const base = registry.parseRegistryBase(lease.baseJson);
+        const committed = lease.recoveryReference;
+        const initializing = action === 'initialize';
+        if (initializing) requireSafe(committed === null && await lease.assertFirstInstallation() === true);
+        else requireSafe(safeId(committed));
+        let pinnedIds;
+        const guard = async () => {
+          const inventory = await lease.inspectFleet();
+          verifyBiometricFleet(registry, base, inventory.expectedIds, inventory.rows);
+          const ids = [...inventory.expectedIds].sort();
+          if (pinnedIds) requireSafe(isDeepStrictEqual(pinnedIds, ids));
+          pinnedIds = ids;
+          requireSafe(await lease.assertOwnership() === true);
+        };
+        await guard();
+        const missing = (initializing || action === 'restore') &&
+          !lstatSync(registrySource + '/workstations.json', { throwIfNoEntry: false });
+        const current = registry.readRegistry(registrySource, base, !missing);
+        const before = missing ? null : JSON.stringify(current);
+        // A syntactically valid but truncated registry must never become the new baseline.
+        let after;
+        if (initializing) {
+          requireSafe(missing);
+          after = {};
+          reference = await protect(lease, 'initial', snapshot(base, after));
+        } else {
+          const bytes = await readBack(lease, committed);
+          const saved = JSON.parse(bytes.toString('utf8'));
+          requireSafe(snapshot(saved.base, saved.entries).equals(bytes) && isDeepStrictEqual(saved.base, base));
+          if (action === 'restore') after = registry.parseRegistrySnapshot(JSON.stringify(saved.entries), base);
+          else requireSafe(isDeepStrictEqual(saved.entries, current));
+        }
+        if (registration) {
+          requireSafe(Buffer.isBuffer(request.input) && request.input.length <= 8192);
+          const input = request.input.toString('utf8');
+          const incoming = registry.parseRegistrySnapshot(input, { ...base, ...current });
+          requireSafe(Object.keys(incoming).length === 1 && Object.hasOwn(incoming, id) &&
+            incoming[id].activeTransportKeyId === transportId);
+          after = { ...current, ...incoming };
+          registry.parseRegistrySnapshot(JSON.stringify(after), base);
+        }
+        if (action === 'add' || action === 'checkpoint') {
+          reference = await protect(lease, 'current', snapshot(base, current));
+          if (action === 'add') {
+            await audit('protected', reference);
+            reference = await protect(lease, 'proposed', snapshot(base, after), reference);
+          }
+        }
+        if (action === 'verify' || action === 'restore') reference = committed;
+        if (initializing || action === 'add' || action === 'restore') {
+          await audit('prepared', reference);
+          await guard();
+          publishing = true;
+          registry.publishRegistry(registrySource, base, before, JSON.stringify(after));
+        }
+        await guard();
+        const observed = registry.readRegistry(registrySource, base, true);
+        requireSafe(isDeepStrictEqual(observed, publishing ? after : current));
+        await audit('completed', reference);
+        return { operationId, reference };
+      } catch {
+        await audit(publishing ? 'reconcile' : 'blocked', reference);
+        throw new Error('Biometric operation incomplete');
+      }
+    });
+  } catch {
+    // Includes parser, audit, lease and storage exceptions; none may cross the operator boundary.
+    throw new Error('Biometric operation incomplete. Reconcile the protected journal before retrying.');
+  }
+}

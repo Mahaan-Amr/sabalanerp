@@ -2,10 +2,10 @@
 
 ## Status
 
-This is an opt-in development implementation. It requires a backend that includes
-the registry reader. Production commit `7178a06c8` only reads the process
-environment. Copying a file to that host cannot enable the reader. The production
-Compose files and release controller are unchanged.
+Local implementation only. No production admission, workstation acceptance or
+change to shared launchers. A release without the live reader cannot serve the
+registry. Install compatible readers and bindings across the entire rollback
+set in an authorized protected release before enabling registration.
 
 ## Reader and operator
 
@@ -22,7 +22,7 @@ directory so that atomic file replacement is visible. The private operator
 process uses the same UID, base configuration and writable directory. Never use
 the uploads directory, a shared drive or a source checkout for this store.
 
-The compiled operator accepts one decrypted installer JSON object via a private
+The development CLI requires NODE_ENV=development and no release or API build ID. It accepts one decrypted installer JSON object via a private
 stdin pipe. The CMS envelope must be opened by its intended recipient. Confirm
 the workstation ID and transport key ID independently. Never put secrets in
 arguments, console history, logs or chat. Example invocation in a test harness
@@ -40,17 +40,84 @@ installer's single active transport key. It does not rotate or revoke keys.
 After interruption inspect the current record and lock before retrying.
 An error after rename may mean the addition was already published.
 
-## Production prerequisites
+## Controller integration required before activation
 
-Keep activation disabled until an authorized protected release can install the
-reader and provision the private mount. The snapshot contains credentials.
-Include it in encrypted backup, independent readback and recovery alongside the
-base configuration. Bind the operator to the active release, serialize with
-maintenance and recovery, and retain an audit record of actor, time, identity
-and outcome without key material. These host integrations are pending.
-Keep existing deployment admission rules intact. Do not copy this tool into a
-running production container or manually edit its environment.
+- Pin the two deploy/scripts/biometric-registry-*.mjs modules and the compiled
+  backend dist/services/biometricWorkstationRegistry.js in the operations bundle.
+  Import the latter as registry. Never load code from an operator-selected path.
+- In the protected backend Compose definition and erp-api-carrier.mjs
+  erpApiCompose, apply biometricBinding().environment and append its mount
+  exactly once. Allow only that exact additional bind during mount copying.
+  The private Linux host directory /var/lib/sabalanerp/biometric-registry maps
+  to /run/sabalan-biometric-registry with rprivate propagation. Provision the
+  real directory 0700, files 0600, under protected ancestors, with no ACLs,
+  submounts or aliases. Use the same UID for operator and readers. Only the
+  isolated host operator gets write access. Exclude workers and QA fixtures.
+- In carrier verification and switch/rollback preflight and final gates call
+  verifyBiometricFleet(registry, registry.parseRegistryBase(baseJson), expectedIds, rows).
+  Supply the pinned base from protected configuration, including PC02 and every
+  other identity and historical transport key. Supply all full container IDs
+  from the release inventory and fresh inspect rows for active, candidate and
+  retained APIs. Separately attest reader support from immutable image identity,
+  effective UID and mount access. Refuse missing or incompatible rollback slots.
+  Preserve the store across slot replacement and retirement. Reject changes
+  through deploy.sh legacy configuration mode and deployment-biometric-configuration.mjs
+  while enabled. Keep base JSON unchanged. Change the mount setting only through
+  protected configuration rollout. No direct environment patch or dual writer.
 
-Verify signed health from the intended workstation and an existing workstation,
-then verify the authorized dispatch workflow before relying on the new station.
-Local tests use synthetic credentials and mocked challenge persistence.
+## Private operation interface
+
+Call runBiometricOperation(controller, registry, action, request) from
+biometric-registry-operations.mjs. For check/add only, request contains
+workstationId and transportKeyId independently confirmed by the operator and
+input (one private Buffer, at most 8192 bytes). Use a bounded anonymous pipe
+and discard input after use. Never log the request, inspect data, base, errors
+from dependencies, plaintext or key identifiers. Keep envelope handling outside
+this module. Other actions take no request data.
+
+The controller implements withProtectedLease(action, workstationId, callback).
+Authenticate and authorize the actor and action, journal denials, bind the active
+immutable release and hold the canonical host/database and recovery exclusion
+through callback completion. Reuse an existing owning lease during maintenance.
+Refuse pending recovery or unresolved publication. No public registration route.
+The callback receives these trusted lease members.
+
+| Member | Required behavior |
+| --- | --- |
+| actor, operationId, releaseId | Non-secret audit identifiers, ASCII alphanumeric first, then alphanumeric or . _ : - up to 128 characters total. References follow the same format. |
+| baseJson, recoveryReference | Pinned nonempty environment JSON and latest committed immutable registry reference independent of slot age. Null reference only for first installation. |
+| inspectFleet() | Return fresh {expectedIds, rows} from the complete protected inventory and inspection described above. |
+| assertOwnership() | Return true only after live ownership, deadline, authorization, release, inventory and recovery generation checks. Fence competing writers until callback exits. |
+| assertFirstInstallation() | Return true only in authorized maintenance with proof no registry history exists locally or independently. Missing files alone never qualify. |
+| saveEncrypted(phase, bytes) | Store a private authenticated encrypted checkpoint member locally and independently, bound to operation, release, phase and generation. Return a unique opaque immutable reference. No plaintext staging. |
+| openLocal(ref), openIndependent(ref) | Read complete separate stored objects, authenticate manifest, binding, checksum and ciphertext, decrypt and return fresh plaintext Buffers. Never substitute cached input or local data for independent readback. |
+| audit(event) | Durably append only supplied fields. Return true after persistence. Atomically commit the current reference with completed initialize/add. Preserve prepared and reconcile records across crashes. |
+
+The module compares full readbacks byte for byte. The encrypted member is compact
+UTF-8 JSON with schema sabalan-biometric-registry/v1, base and entries. Include
+it in recovery manifests, capacity, retention and incident holds. Retain two
+verified recovery points and all live, prepared and rollback dependencies.
+The controller owns encryption, independent transport and journal durability.
+These shared adapters are still required.
+
+1. Run initialize once with an empty provisioned directory and the complete
+   compatible fleet under maintenance. Protect the initial state before rename.
+2. Run checkpoint inside the fresh protected cut before mutation. Attach its
+   returned reference to the release manifest. Run verify on each side of
+   switching or rollback against the latest committed registry. Never rewind
+   this reference when selecting an older application image.
+3. After separate admission, check validates without publication. Add rechecks
+   under lease, protects current and proposed states, then compares under the
+   directory lock and atomically renames. No reader restart or rebuild is needed.
+   Both actions require the committed state to match the live registry.
+4. Restore only under protected recovery with ingress closed and compatible
+   containers staged. Recover the exact protected base first. Restore can fill
+   an absent file or an intact subset. Conflicts, corrupt files and newer
+   identities require controlled reconciliation. Verify again before reopening.
+5. On interruption freeze further writes. Compare the live state with the
+   journaled current and prepared readbacks under recovery ownership. Resolve
+   publication and any stale lock explicitly before retry. Never infer failure
+   from a missing response or promote a proposed snapshot automatically.
+
+Signed health from the intended and existing workstations and authorized workflow
+acceptance remain separate. No enrollment or business document is part of this flow.

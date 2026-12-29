@@ -176,7 +176,7 @@ def sms_return_catalog_sql(identity, *, deployment_id, target_commit, receipt_sh
     Run only inside the owner's authenticated read-only checkpoint snapshot.
     Require one row. Retain the outer live sourceDatabase, lease, archive and
     latest-release checks. The old 558 aggregate is scoped here, never used
-    as a second alternative if the 559 query fails.
+    as a fallback. Both SMS histories are identified in the same snapshot.
     """
     import erp_native_checkpoint as catalog
 
@@ -197,7 +197,8 @@ def sms_return_catalog_sql(identity, *, deployment_id, target_commit, receipt_sh
     _require(baseline.startswith('(SELECT count(*) = 558 AND count(DISTINCT migration_name) = 558')
              and baseline.count(history) == 1
              and f"='{catalog.LEDGER_SHA256}'" in baseline.partition(history)[0])
-    baseline = baseline.replace(history, history[:-1] + f" AND migration_name<>'{catalog.SMS}')")
+    baseline = baseline.replace(history, history[:-1] +
+                                f" AND migration_name NOT IN ('{catalog.SMS}','{catalog.MEASUREMENT}'))")
     # catalog_origin inside baseline witnesses only the three pre-SMS
     # receipts. No certified restore of the SMS installation exists here.
     # Require its own protected checkpoint, migration receipt and live
@@ -225,7 +226,11 @@ def sms_return_catalog_sql(identity, *, deployment_id, target_commit, receipt_sh
         AND d.phase='COMPLETED' AND d."completedAt" IS NOT NULL AND d."activeKey" IS NULL
         AND NOT EXISTS (SELECT FROM public.deployment_operations other
           WHERE other."activeKey" IS NOT NULL OR (other.id<>d.id AND other."startedAt">=d."startedAt"))
-        AND h.total=559 AND h.names=559 AND h.complete AND h.digest='{catalog.SMS_LEDGER_SHA256}'
+        AND h.complete AND h.names=h.total AND (
+          (h.total=559 AND h.digest='{catalog.SMS_LEDGER_SHA256}'
+            AND NOT EXISTS (SELECT FROM public._prisma_migrations WHERE migration_name='{catalog.MEASUREMENT}'))
+          OR (h.total=560 AND h.digest='{catalog.MEASURED_SMS_LEDGER_SHA256}'
+            AND ({catalog.measured_sms_return_sql()})))
         AND ({baseline}) AND ({catalog._sms_shape_sql()})
         AND (SELECT count(*)=1 FROM sms) AND m.rolled_back_at IS NULL
         AND m.applied_steps_count=1 AND m.checksum='{catalog.SMS_SHA256}'
@@ -255,9 +260,11 @@ def sms_return_catalog_sql(identity, *, deployment_id, target_commit, receipt_sh
 
 def sms_return_observation(row, *, activation_micros):
     """Project only a matching native row. Never consume a caller's verdict."""
-    from erp_native_checkpoint import SMS_LEDGER_SHA256
+    from erp_native_checkpoint import MEASURED_SMS_LEDGER_SHA256, SMS_LEDGER_SHA256
 
-    _require(isinstance(row, dict) and row.get('ledger') == dict(count=559, sha256=SMS_LEDGER_SHA256)
+    _require(isinstance(row, dict) and row.get('ledger') in (
+                 dict(count=559, sha256=SMS_LEDGER_SHA256),
+                 dict(count=560, sha256=MEASURED_SMS_LEDGER_SHA256))
              and type(row['ledger']['count']) is int
              and re.fullmatch('[1-9][0-9]{0,15}000', activation_micros)
              and row.get('smsActivationMicros') == activation_micros)

@@ -805,8 +805,24 @@ def verify_api_restart(previous, successor, quiet):
                 'edgeAddress','connection','commandSha256')))
 
 
+def assert_no_sms_maintenance_context():
+    # Even an empty pin or a dangling link is a leaked control context.
+    # Inspect names only. A lookup error other than absence must block startup.
+    require(not any(key.startswith('DEPLOYMENT_SMS_') for key in os.environ))
+    for file in ('/run/sabalan-native-sms.json', '/run/sabalan-native-sms-drain.json',
+                 '/run/sabalan-buyer-sms-hold.json', '/run/sabalan-sms-installation.json'):
+        try:
+            os.lstat(file)
+        except FileNotFoundError:
+            continue
+        require(False)
+
+
 def run():
     require(sys.platform == 'linux' and len(sys.argv) > 1)
+    role = os.environ.get('BACKEND_RUNTIME_ROLE', 'standalone')
+    if role != 'control':
+        assert_no_sms_maintenance_context()
     coordination = Path(os.environ.get('RECOVERY_COORDINATION_DIR', '/app/recovery-coordination'))
     loaded = online_scope()
     directory = Path(loaded['scope']['nativeDirectory']) if loaded else coordination
@@ -849,8 +865,9 @@ def run():
             proof = base64.b64decode(encoded, validate=True)
         reconcile_local_reboot(directory, proof)
         return 0
-    role = os.environ.get('BACKEND_RUNTIME_ROLE', 'standalone')
     require(role in (['serving', 'control'] if loaded else ['standalone', 'control', 'erp-api']))
+    if loaded and role == 'control' and loaded['scope']['worker']:
+        assert_no_sms_maintenance_context()
     capture_gate = assert_capture_gate()
     admission = None
     admission_descriptors = dict(private=9, interlock=11, worker=12, gate=10)
@@ -1107,6 +1124,8 @@ def run():
     if capture_gate is not None:
         record['captureGate'] = capture_gate
         active = encode(record)
+    if role != 'control' or (loaded and loaded['scope']['worker']):
+        assert_no_sms_maintenance_context()
     temporary = directory / ('deployment-runtime-native.' + instance_id + '.tmp')
     write_exclusive(temporary, active)
     # From the first attempted ACTIVE publication onward every uncertainty is a

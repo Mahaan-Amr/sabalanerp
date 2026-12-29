@@ -1,5 +1,127 @@
 #!/bin/sh
 set -eu
+# Terminal, offline review only. Never pass this operation into native
+# refresh, a legacy release, failure recovery or the Maintenance trap.
+# Arguments: private Maintenance plan + SHA256, optionally a separately
+# pinned comparison document + SHA256. Pins select bytes, not authority.
+if [ "${1:-}" = --review-backend-sms-maintenance ]; then
+  shift
+  [ "$#" -eq 2 ] || [ "$#" -eq 4 ] || exit 1
+  review_root="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd -P)" || exit 1
+  exec /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/node --input-type=module - "$review_root" "$@" <<'BACKEND_SMS_REVIEW_NODE'
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import {createHash} from 'node:crypto';
+import {pathToFileURL} from 'node:url';
+
+const [root,planFile,planPin,comparisonFile,comparisonPin]=process.argv.slice(2);
+const digest=value=>typeof value==='string' && /^[a-f0-9]{64}$/.test(value);
+const image=value=>typeof value==='string' && /^sha256:[a-f0-9]{64}$/.test(value);
+const baseline='0607764cfee13baed3ee7638acd966e5e711daaf';
+const candidate='0804b08c4763beba9dac374fa007fe1d69412d3e';
+const denied={format:'sabalan-backend-sms-maintenance-review/v1',status:'blocked',stopBeforeMaintenance:true,
+  productionAdmission:false,maintenanceAllowed:false,workerStartAllowed:false,
+  onlineMutation:false,publicMigrationAuthorized:false,trafficOpenAllowed:false};
+function pinned(file,pin,privateFile=false){
+  assert.ok(digest(pin) && path.isAbsolute(file) && fs.realpathSync(file)===file);
+  const fd=fs.openSync(file,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK);
+  try{
+    const before=fs.fstatSync(fd,{bigint:true});
+    assert.ok(before.isFile() && before.uid===0n && before.nlink===1n && !(before.mode&0o022n) &&
+      before.size>0n && before.size<=8388608n && (!privateFile || (before.mode&0o777n)===0o400n));
+    const bytes=fs.readFileSync(fd);
+    assert.equal(createHash('sha256').update(bytes).digest('hex'),pin);
+    for(const stat of [fs.fstatSync(fd,{bigint:true}),fs.lstatSync(file,{bigint:true})])
+      for(const field of ['dev','ino','size','mtimeNs','ctimeNs','uid','mode','nlink'])
+        assert.equal(stat[field],before[field]);
+    return bytes;
+  }finally{fs.closeSync(fd);}
+}
+async function review(){
+  assert.ok(process.platform==='linux' && process.geteuid()===0);
+  const plan=JSON.parse(pinned(planFile,planPin,true));
+  assert.equal(plan.format,'sabalan-maintenance-image-selection/v2');
+  assert.deepEqual(plan.target,{composeFile:'docker-compose.prod.yml',qaPlanSha256:null});
+  assert.ok(plan.applicationCommit===candidate && plan.applicationTree==='9375577124ca01901001257d8936aee80e1f2dd5' &&
+    plan.inquirySourceCommit===null && image(plan.images.backend.image));
+  // These are Maintenance Git inventory entries, not online host-pack
+  // capabilities. Verify the complete evaluator closure before importing it.
+  const modules=['deploy.sh','erp-migration-review.mjs','erp-schema-compatibility.mjs',
+    'erp-blue-green-candidate.mjs','erp-data-qualification.mjs','browser-release-routing.mjs',
+    'erp-sms-worker-compatibility.mjs','../../backend/scripts/maintenance-image-binding.mjs',
+    '../../backend/scripts/preserved-clamav-policy.mjs'];
+  const file=name=>path.resolve(root,'deploy/scripts',name);
+  function verify(){
+    for(const name of modules){
+      const relative=path.relative(root,file(name));
+      pinned(file(name),plan.operations.files[relative]);
+    }
+  }
+  verify();
+  const load=name=>import(pathToFileURL(file(name)).href);
+  const {maintenanceImageBinding}=await load('../../backend/scripts/maintenance-image-binding.mjs');
+  const binding=maintenanceImageBinding(plan,planPin);
+  const {reviewMigration,reviewMigrationFleet}=await load('erp-migration-review.mjs');
+  const {assessSmsWorkerCompatibility}=await load('erp-sms-worker-compatibility.mjs');
+  const {candidateGit}=await load('erp-blue-green-candidate.mjs');
+  const git=candidateGit(root);
+  assert.equal(git('rev-parse','--verify',candidate+'^{tree}').trim(),plan.applicationTree);
+  const target=binding.content.images.backend.image;
+  const blockers=new Set(['dedicated-maintenance-executor-unavailable','independent-admission-required',
+    'live-fleet-and-holds-required','current-ledger-rollback-unverified','publication-gates-unavailable']);
+  const comparison=comparisonFile===undefined?null:JSON.parse(pinned(comparisonFile,comparisonPin,true));
+  if(comparisonFile!==undefined){
+    assert.equal(comparison.format,'sabalan-backend-sms-comparison/v1');
+    assert.equal(comparison.maintenanceSha256,planPin);
+    assert.ok(comparison.fleet.api===baseline && comparison.fleet.candidate===candidate);
+    assert.ok(image(comparison.previousBackendImage) && comparison.previousBackendImage!==target);
+  }else blockers.add('fleet-inventory-required');
+  const migration=comparison?reviewMigrationFleet(root,comparison.fleet):reviewMigration(root,baseline,candidate).report;
+  assert.ok(migration.productionAdmission===false && migration.onlineMutation===false &&
+    migration.route==='protected-maintenance');
+  if(migration.stopBeforeMutation!==true || migration.publicMigrationAuthorized!==false ||
+      migration.sourceTransition?.migration!=='20261228170000_sms_tracking' ||
+      migration.sourceTransition.before.count!==558 || migration.sourceTransition.after.count!==559){
+    blockers.add('sms-source-transition-unproven');
+  }else for(const reason of migration.blockers)blockers.add(reason);
+
+  // The evaluator consumes adjacent observations at an actual fenced cut.
+  // Never synthesize the future post-DDL state from a preflight snapshot.
+  // A post-559 code return retains the qualified tracking owner and ledger.
+  const worker={};
+  for(const action of ['handoff','rollback']){
+    const sample=comparison?.[action];
+    if(!sample){
+      blockers.add(action+'-cut-observations-required');
+      continue;
+    }
+    const result=assessSmsWorkerCompatibility({action,image:target,cutSha256:sample.cutSha256},sample.evidence);
+    assert.ok(result.productionAdmission===false && result.workerStartAllowed===false && result.onlineMutation===false);
+    worker[action]={status:result.status,conflicts:result.conflicts};
+    for(const reason of result.conflicts)blockers.add(action+':'+reason);
+  }
+  if(comparison?.handoff && comparison.handoff.evidence?.supervisor?.retired?.image!==comparison.previousBackendImage)
+    blockers.add('previous-worker-image-mismatch');
+  if(comparison?.handoff && comparison?.rollback){
+    const from=comparison.handoff,back=comparison.rollback;
+    const held=from.evidence?.incident?.heldBuyerSms;
+    if(from.cutSha256===back.cutSha256 || !digest(held?.sha256) ||
+        held.sha256!==back.evidence?.incident?.heldBuyerSms?.sha256 ||
+        from.evidence?.after?.activationMicros!==back.evidence?.before?.activationMicros ||
+        from.evidence?.manifest?.artifactManifestSha256!==back.evidence?.manifest?.artifactManifestSha256)
+      blockers.add('worker-return-lineage-unproven');
+  }
+  verify();
+  return {...denied,observationsAuthenticated:false,
+    migration:{reason:migration.reason,sourceTransition:migration.sourceTransition,requiredEvidence:migration.requiredEvidence},
+    worker,blockers:[...blockers]};
+}
+try{console.log(JSON.stringify(await review()));}
+catch{console.log(JSON.stringify({...denied,blockers:['pinned-backend-sms-review-unavailable']}));}
+process.exitCode=1;
+BACKEND_SMS_REVIEW_NODE
+fi
 NATIVE_EDGE=0
 NATIVE_REFRESH=0
 NATIVE_CONTROL=0

@@ -3,7 +3,7 @@ import { pricingCurrencyKind } from '../approvedPricing/domain';
 import { advanceShares } from '../customerAdvanceRelease';
 import { serializeCustomerAllocationWithin } from '../accountingCustomerAllocationFence';
 import { SalesInvoiceError, sourceHash, type InvoiceSource } from './source';
-import { InvalidReservation, planReservations, type Portion, type Selection } from './reservationPlan';
+import { InvalidReservation, planExitReservations, planReservations, type Portion, type Selection } from './reservationPlan';
 
 type Tx = Prisma.TransactionClient;
 const Decimal = Prisma.Decimal.clone({ precision: 100 });
@@ -75,8 +75,8 @@ export async function tripExited(tx: Tx, loadingId: string, queueTurnId: string)
 }
 
 export type ReservationChange = { idempotencyKey: string; version: string; selections: Selection[]; reason: string };
-export async function reservationState(tx: Tx, invoiceId: string, snapshot: InvoiceSource, hash: string) {
-  const portions = await invoicePortions(tx, snapshot);
+export async function reservationState(tx: Tx, invoiceId: string, snapshot: InvoiceSource, hash: string, knownPortions?: Portion[]) {
+  const portions = knownPortions ?? await invoicePortions(tx, snapshot);
   const contracts = portions.map(p => p.contractId);
   const profiles = await tx.accountingCustomerAdvanceMovement.findMany({
     where: { contractId: { in: contracts } }, distinct: ['profileId'], select: { profileId: true },
@@ -128,9 +128,24 @@ export async function reservationState(tx: Tx, invoiceId: string, snapshot: Invo
         throw error;
       }
     }
-    const occurredAt = new Date();
-    const reason = change?.reason.trim() ?? 'رزرو خودکار هنگام صدور فاکتور سفر';
-    const commandKey = 'reserve:' + invoiceId + ':' + (change?.idempotencyKey ?? 'issue');
+    return persist(actorId, plan, new Date(), 'issue', change);
+  }
+  async function supplementAtExit(actorId: string, issuedAt: Date, exitedAt: Date) {
+    const manual = history.some(event => (event.payload as { idempotencyKey?: string } | null)?.idempotencyKey !== null);
+    const origins = new Map(rows.map(row => [row.id, row]));
+    // A later release or correction must not make funds retroactively available.
+    const changedLater = new Set(rows.filter(row => row.createdAt > exitedAt || row.occurredAt > exitedAt)
+      .map(row => row.originId));
+    const plan = planExitReservations(portions, sources.map(source => {
+      const { createdAt, occurredAt } = origins.get(source.originId)!;
+      return { ...source, createdAt, occurredAt,
+        availableRials: changedLater.has(source.originId) ? 0n : source.availableRials };
+    }), { issuedAt, exitedAt, manual });
+    if (plan) return persist(actorId, plan, exitedAt, 'exit');
+  }
+  async function persist(actorId: string, plan: typeof defaults, occurredAt: Date, stage: 'issue' | 'exit', change?: ReservationChange) {
+    const reason = stage === 'exit' ? 'رزرو تکمیلی پیش‌دریافت قرارداد هنگام خروج قطعی' : change?.reason.trim() ?? 'رزرو خودکار هنگام صدور فاکتور سفر';
+    const commandKey = 'reserve:' + invoiceId + ':' + (change?.idempotencyKey ?? stage);
     for (const item of plan) {
       for (const [index, originId] of item.order.entries()) {
         const { receiptId, creditItemId, contractId, profileId, currentRials } = sources.find(row=>row.originId === originId)!;
@@ -143,5 +158,5 @@ export async function reservationState(tx: Tx, invoiceId: string, snapshot: Invo
     }
     return { reason, plan, version, idempotencyKey: change?.idempotencyKey ?? null, fingerprint: change ? sourceHash(change) : null };
   }
-  return { preview, history, apply };
+  return { preview, history, apply, supplementAtExit };
 }

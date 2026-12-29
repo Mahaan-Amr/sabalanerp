@@ -24,6 +24,8 @@ When assigning an advance, warn if the resulting unused designated balance excee
 
 By default reserve the maximum eligible amount against the invoice, cash before cheques. An accountant may change the amount and source order before exit. Reuse reserved funds only after adjusting or cancelling the reservation and recalculating the invoice settlement preview. A later receipt can settle selected outstanding invoices in individually specified amounts.
 
+At first posting, supplement an automatic reservation from eligible advances designated to that contract between issuance and physical exit. Preserve existing reservations and apply only the uncovered amount of that contract’s invoice share. An accountant’s manual plan, including a zero reservation, remains binding. A later designation, release or correction cannot supply funds retroactively. Keep the supplemental reservation and its source order in the same audited transaction as consumption.
+
 An invoice reduction restores excess consumption to the original sources for that contract with correction history. A bounced cheque without replacement leaves the historical invoice settlement intact and creates a separate obligation for the unpaid exposure, counted once.
 
 On full dishonour, reverse the unused cheque credit and record only the portion already consumed as an overdue obligation. Preserve the full instrument history. For a cheque of 500 with 200 consumed, remove 300 of unused credit and record 200 overdue.

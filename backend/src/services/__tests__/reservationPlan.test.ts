@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { planReservations } from '../salesDispatchInvoice/reservationPlan';
+import { planExitReservations, planReservations } from '../salesDispatchInvoice/reservationPlan';
 
 const portions = [
   {contractId:'A', amountRials:1234n, contractNumber:'1'},
@@ -26,4 +26,24 @@ test('accountant can cap the first contract, prefer its cheque and cancel the se
   for (const invalid of [{amountRials:'1235'},{amountRials:'1.2'},{order:['other','cash']},{order:['cash','cash']}]) {
     assert.throws(()=> planReservations(portions,sources,[{...change[0],...invalid},change[1]]));
   }
+});
+
+test('exit adds only advances designated between issue and exit without displacing existing reservations or manual caps', () => {
+  const trip = { issuedAt: new Date(100), exitedAt: new Date(300), manual: false };
+  const advances = [
+    { ...sources[0], currentRials: '900', createdAt: new Date(50), occurredAt: new Date(50) },
+    { ...sources[1], currentRials: '0', createdAt: new Date(200), occurredAt: new Date(150) },
+    { ...sources[2], currentRials: '0', createdAt: new Date(301), occurredAt: new Date(200) },
+    { ...sources[2], originId: 'future', currentRials: '0', createdAt: new Date(250), occurredAt: new Date(301) },
+  ];
+  assert.deepEqual(planExitReservations(portions, advances, trip), [
+    { contractId: 'A', amountRials: '1234', order: ['cash','check'], shares: ['334','900'] },
+    { contractId: 'B', amountRials: '0', order: [], shares: [] },
+  ]);
+  assert.equal(planExitReservations(portions, advances, { ...trip, manual: true }), undefined);
+  assert.equal(planExitReservations(portions, advances.slice(0,1), trip), undefined);
+  assert.deepEqual(planExitReservations(portions, advances.slice(1), trip), [
+    { contractId: 'A', amountRials: '900', order: ['cash'], shares: ['900'] },
+    { contractId: 'B', amountRials: '0', order: [], shares: [] },
+  ]);
 });

@@ -2,10 +2,16 @@ import { accountText } from './customerDisplay';
 import type { CustomerAccount, AccountItem } from './customerAccountModel';
 import { dateFa } from './accountingUi';
 import { accountStatusLabels } from './customerAccountModel';
-import { allocatableRials, allocationBalances, ZERO, type customerAllocationData } from './customerAllocationPlan';
+import { allocatableRials, allocationBalances, ZERO, type AllocationSource, type customerAllocationData } from './customerAllocationPlan';
 
 const invoice = (item: AccountItem) => item.kind === 'RECEIVABLE' &&
   Boolean(item.invoiceId || item.correctionInvoiceId || ['SALE','DISPATCH_CORRECTION','DISPATCH_INVOICE'].includes(item.sourceKind));
+
+export function freeReceiptOffer(account: CustomerAccount, sources: AllocationSource[]) {
+  if (!account.openItems.some(item => invoice(item) && BigInt(item.remainingRials) > ZERO)) return;
+  const receipts = sources.filter(row => row.receiptId && !row.unavailable && row.remaining > ZERO);
+  if (receipts.length) return { keys: receipts.map(row => row.key), amount: allocatableRials(receipts) };
+}
 
 export type ContractBalanceRow = {
   goods:bigint; invoices:bigint; designated:bigint; balance:bigint; surplus:bigint; pending:boolean;

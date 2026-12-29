@@ -28,3 +28,30 @@ export function planReservations(portions: Portion[], sources: Source[], selecti
     return { contractId, amountRials: (target - remaining).toString(), order: eligible.map(row => row.originId), shares };
   });
 }
+
+type ExitSource = Source & { currentRials: string; createdAt: Date; occurredAt: Date };
+
+export function planExitReservations(portions: Portion[], sources: ExitSource[],
+  trip: { issuedAt: Date; exitedAt: Date; manual: boolean }) {
+  // A manual plan (even zero) is binding. Never backfill from later, backdated
+  // designations when reconciling a past exit.
+  if (trip.manual || trip.issuedAt > trip.exitedAt) return;
+  const uncovered = portions.map(portion => {
+    const held = sources.filter(row => row.contractId === portion.contractId)
+      .reduce((sum, row) => sum + BigInt(row.currentRials), 0n);
+    return { ...portion, amountRials: portion.amountRials - held };
+  });
+  const late = sources.filter(row => row.createdAt >= trip.issuedAt && row.createdAt <= trip.exitedAt
+    && row.occurredAt <= trip.exitedAt && row.availableRials > BigInt(row.currentRials))
+    .map(row => ({ ...row, availableRials: row.availableRials - BigInt(row.currentRials) }));
+  if (uncovered.some(row => row.amountRials < 0n)) return;
+  const extra = planReservations(uncovered, late);
+  if (!extra.some(row => BigInt(row.amountRials) > 0n)) return;
+  // Record the complete source order for future invoice reductions.
+  const combined = sources.map(row => {
+    const part = extra.find(item => item.contractId === row.contractId);
+    const added = part?.shares[part.order.indexOf(row.originId)] ?? '0';
+    return { ...row, availableRials: BigInt(row.currentRials) + BigInt(added) };
+  });
+  return planReservations(portions, combined.filter(row => row.availableRials > 0n));
+}

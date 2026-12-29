@@ -65,6 +65,71 @@ def armed_hold(host, lock, expected_worker):
     return pin, directory, pid, digest, raw
 
 
+def _reviewed_inputs(host, maintenance, comparison):
+    plan = reviewed(host, BASE / ('review-maintenance-' + maintenance + '.json'),
+                    maintenance, maximum=8 * 1024**2)
+    fleet = reviewed(host, BASE / ('review-fleet-' + comparison + '.json'), comparison)
+    require(plan['format'] == 'sabalan-maintenance-image-selection/v2'
+            and plan['target'] == dict(composeFile='docker-compose.prod.yml', qaPlanSha256=None)
+            and plan['inquirySourceCommit'] is None
+            and fleet['format'] == 'sabalan-backend-sms-comparison/v1'
+            and fleet['maintenanceSha256'] == maintenance
+            and fleet['fleet']['candidate'] == plan['applicationCommit']
+            and re.fullmatch('[a-f0-9]{40}', plan['applicationCommit'])
+            and re.fullmatch('sha256:' + HASH, fleet['previousBackendImage'])
+            and fleet['previousBackendImage'] != plan['images']['backend']['image'])
+    return plan, fleet
+
+
+def _pin_sms_roles(*, lock, operation, maintenance, comparison, operator_commit, graph, backend):
+    """Pin the original roles before bootstrap, while the mixed fleet is armed.
+
+    Only the original release owner supplies the exact protected Compose render.
+    Never use a direct-only recovery pin or overwrite a prior operation.
+    """
+    import native_postgres_transport as transport
+    from erp_native_release import RELEASE
+    from erp_sms_owner_sources import _check_sms_owner_sources
+
+    require(os.geteuid() == os.getegid() == 0 and Path.cwd() == ROOT
+            and sys.path[0] == str(HERE) and re.fullmatch('[a-f0-9]{40}', operator_commit)
+            and type(lock) is InheritedHost and re.fullmatch(RELEASE, operation)
+            and all(re.fullmatch(HASH, h) for h in (maintenance, comparison, backend))
+            and sys.flags.isolated and sys.dont_write_bytecode)
+    held = lock.check()
+    host = observer()
+
+    def inputs():
+        require(lock.check() == held and not os.path.lexists(ROOT / 'reports/deploy/active-deployment-session.json'))
+        host.trusted(BASE, True)
+        pg.owned(BASE, stat.S_ISDIR, 0o700)
+        selected, fleet = _reviewed_inputs(host, maintenance, comparison)
+        _check_sms_owner_sources(operations=selected['operations'], operator_commit=operator_commit)
+        observation = armed_hold(host, lock, fleet['previousBackendImage'])
+        pin, _, _, digest, raw = observation
+        require(pin['fleet']['backend']['container'] == backend and pin['release']['operation'] != operation)
+        copy = BASE / ('sms-hold-' + digest + '.json')
+        host.trusted(copy)
+        pg.owned(copy, stat.S_ISREG, 0o400)
+        require(host.owner.read_state(copy)[1] == raw)
+        identity = pg.verify()
+        require(identity['database'] == 'sabalanerp' and identity['auth'] == 'scram'
+                and identity['systemIdentifier'] == pin['release']['system']
+                and identity['databaseOid'] == pin['release']['oid'])
+        check_serving_catalog(identity)
+        roles = transport.verify_control_graph(pin['release']['operation'], graph, backend)
+        require(re.fullmatch(rb'[a-f0-9]{64}\n', roles) and lock.check() == held)
+        return observation, identity, roles
+
+    before = inputs()
+    observation, identity, roles = before
+    transport.verify_runtime_login(identity, graph)
+    require(inputs() == before and lock.check() == held)
+    _write(STATE / ('database-roles-' + operation + '.sha256'), roles, 0o400)
+    require(transport.verify_original_roles(identity, graph, operation) == roles and lock.check() == held)
+    return observation[0], identity
+
+
 def prepare_hold(maintenance, comparison):
     require(os.geteuid() == os.getegid() == 0 and Path.cwd() == ROOT
             and re.fullmatch(HASH, maintenance) and re.fullmatch(HASH, comparison))
@@ -75,18 +140,7 @@ def prepare_hold(maintenance, comparison):
 
     def inputs():
         lock.check()
-        plan = reviewed(host, BASE / ('review-maintenance-' + maintenance + '.json'),
-                        maintenance, maximum=8 * 1024**2)
-        fleet = reviewed(host, BASE / ('review-fleet-' + comparison + '.json'), comparison)
-        require(plan['format'] == 'sabalan-maintenance-image-selection/v2'
-                and plan['target'] == dict(composeFile='docker-compose.prod.yml', qaPlanSha256=None)
-                and plan['inquirySourceCommit'] is None
-                and fleet['format'] == 'sabalan-backend-sms-comparison/v1'
-                and fleet['maintenanceSha256'] == maintenance
-                and fleet['fleet']['candidate'] == plan['applicationCommit']
-                and re.fullmatch('[a-f0-9]{40}', plan['applicationCommit'])
-                and re.fullmatch('sha256:' + HASH, fleet['previousBackendImage'])
-                and fleet['previousBackendImage'] != plan['images']['backend']['image'])
+        plan, fleet = _reviewed_inputs(host, maintenance, comparison)
         return plan['applicationCommit'], fleet['previousBackendImage']
 
     candidate, worker = inputs()

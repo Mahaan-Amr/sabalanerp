@@ -86,6 +86,7 @@ export function installationHistory(remote, trust, challenge, rows, preparation,
 // The request contains no environment, key material, workstation data or lease token.
 export function independentRegistryReview({trust, store, local, remote, guard, challenge}) {
   const operationId = randomBytes(32).toString('hex');
+  const gate = kind => kind === 'installation-gate' || kind === 'installation-completion';
   const requests = new Map();
   const decisions = new Map();
   async function send(kind, fields) {
@@ -97,7 +98,7 @@ export function independentRegistryReview({trust, store, local, remote, guard, c
     const target = path.join(remote, name);
     required(!fs.lstatSync(target, {throwIfNoEntry: false}) &&
       !fs.lstatSync(target + '.uploading', {throwIfNoEntry: false}));
-    if (['compose','installation','initial','interruption'].includes(kind)) required(body.length <= 65536 &&
+    if (gate(kind) || ['compose','installation','initial','interruption'].includes(kind)) required(body.length <= 65536 &&
       !fs.lstatSync(path.join(remote, operationId + '-' + kind + '.signed'), {throwIfNoEntry: false}));
     const fd = fs.openSync(file, 'wx', 0o600);
     try {
@@ -105,7 +106,7 @@ export function independentRegistryReview({trust, store, local, remote, guard, c
       const dir = fs.openSync(local, 'r');
       try { fs.fsyncSync(dir); } finally { fs.closeSync(dir); }
       await store.assertAvailable(body.length);
-      if (['compose','installation','initial','interruption'].includes(kind)) await guard();
+      if (gate(kind) || ['compose','installation','initial','interruption'].includes(kind)) await guard();
       const receipt = await store.uploadVerified(file, name, sha(body));
       required(receipt.objectPath === target && receipt.checksum === sha(body) && receipt.size === body.length);
       const saved = fs.lstatSync(target);
@@ -114,7 +115,7 @@ export function independentRegistryReview({trust, store, local, remote, guard, c
       await guard();
       return sha(body);
     } finally {
-      if (kind === 'compose') fs.unlinkSync(file);
+      if (kind === 'compose' || gate(kind)) fs.unlinkSync(file);
     }
   }
   async function request(kind, fields) {
@@ -125,7 +126,8 @@ export function independentRegistryReview({trust, store, local, remote, guard, c
     required(requests.has(kind));
     const file = path.join(remote, operationId + '-' + kind + '.signed');
     const deadline = performance.now() + 8000;
-    const timely = () => required(performance.now() < deadline && Date.now() + 30000 < challenge.leaseExpiresAt);
+    const expires = gate(kind) ? challenge.reviewExpiresAt : challenge.leaseExpiresAt;
+    const timely = () => required(performance.now() < deadline && Date.now() + 30000 < expires);
     while (!fs.lstatSync(file, {throwIfNoEntry: false})) {
       required(!decisions.has(kind));
       timely();
@@ -135,7 +137,7 @@ export function independentRegistryReview({trust, store, local, remote, guard, c
     await guard();
     timely();
     const signed = readDecision(file, trust);
-    if (['compose','installation','initial','interruption'].includes(kind)) {
+    if (gate(kind) || ['compose','installation','initial','interruption'].includes(kind)) {
       if (kind === 'compose') required(isDeepStrictEqual(signed.proof?.compose, challenge));
       await guard();
       timely();
@@ -143,10 +145,15 @@ export function independentRegistryReview({trust, store, local, remote, guard, c
     const proof = signed.proof;
     required(signed.format === 'sabalan-biometric-independent/v1' && signed.kind === kind &&
       signed.requestSha256 === requests.get(kind) && signed.approved === true &&
-      proof?.operationId === operationId && proof.format === 'sabalan-biometric-carriers/v1' &&
-      proof.target === 'production' && proof.releaseId === challenge.releaseId &&
-      proof.recoveryReference === challenge.recoveryReference && Number.isSafeInteger(proof.expiresAt) &&
-      proof.expiresAt > Date.now() && proof.expiresAt <= challenge.leaseExpiresAt &&
+      proof?.operationId === operationId && proof.target === 'production' && Number.isSafeInteger(proof.expiresAt) &&
+      proof.expiresAt > Date.now() && proof.expiresAt <= expires);
+    if (gate(kind)) {
+      required(proof.format === 'sabalan-biometric-installation-gate/v1' &&
+        isDeepStrictEqual(proof.binding, challenge) && digest(proof.recoveryHandoff) &&
+        digest(proof.independentAdmission) && Number.isSafeInteger(proof.validFrom) &&
+        proof.validFrom <= Date.now() && proof.validFrom < proof.expiresAt);
+    } else required(proof.format === 'sabalan-biometric-carriers/v1' &&
+      proof.releaseId === challenge.releaseId && proof.recoveryReference === challenge.recoveryReference &&
       [proof.encryptedBackup, proof.independentReadback, proof.restore, proof.independentAdmission].every(digest) &&
       isDeepStrictEqual(proof.images, challenge.images));
     if (decisions.has(kind)) required(isDeepStrictEqual(decisions.get(kind), proof));

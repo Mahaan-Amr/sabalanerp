@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
@@ -151,7 +152,201 @@ export function withComposeOwner(request, work) {
 
 const firstInstall = Symbol();
 const inspectInstall = Symbol();
+const installationGate = new AsyncLocalStorage();
 const installers = new WeakSet();
+
+// Neither the legacy checkpoint reader nor Compose can recover an interrupted
+// first installation or stage every retained reader. Do not infer either
+// capability from an approval, filesystem marker or caller-supplied callback.
+function requireInstallationRecovery() {
+  throw new Error('BIOMETRIC_INSTALLATION_RECOVERY_UNAVAILABLE');
+}
+function stageInstallationFleet() {
+  throw new Error('BIOMETRIC_INSTALLATION_STAGER_UNAVAILABLE');
+}
+
+export async function withVerifiedBiometricInstallation(input, work) {
+  const gate = {live: true, ready: false, started: false};
+  try {
+    required(!installationGate.getStore() && typeof work === 'function' &&
+      process.platform === 'linux' && process.geteuid() === 0);
+    const request = Object.freeze({...input});
+    const {command, phase, sessionPath, approvalSha256, maintenanceSha256,
+      deploymentId, releaseId, targetCommit, heartbeat, installation} = request;
+    const preflight = command === 'installation-preflight';
+    const preparing = command === 'installation-prepare';
+    const staging = command === 'installation-stage';
+    const initializing = command === 'installation-initialize';
+    const fields = ['repository','sessionPath','phase','command','approvalSha256','maintenanceSha256'];
+    if (!preflight) fields.push('deploymentId','releaseId','targetCommit','heartbeat','installation');
+    required(isDeepStrictEqual(Object.keys(request).sort(), fields.sort()) && request.repository === repository &&
+      (preflight || preparing || staging || initializing) && digest(approvalSha256) && digest(maintenanceSha256) &&
+      phase === (preflight ? 'PREFLIGHT' : preparing ? 'REMOTE_CHECKPOINT_VERIFIED' : 'MUTATION_STARTED'));
+    const argv = process.argv.slice(2);
+    required(argv.length === 9 && isDeepStrictEqual(argv.slice(0, 3), [command, repository, sessionPath]) &&
+      isDeepStrictEqual(argv.slice(6), [phase, approvalSha256, maintenanceSha256]) &&
+      (preflight || isDeepStrictEqual(argv.slice(3, 6), [deploymentId, releaseId, targetCommit])));
+    const settings = deploymentSettings();
+    const {reports, remote, backupHost} = settings;
+    required(sessionPath === path.join(reports, 'active-deployment-session.json'));
+    const state = configurationState(reports);
+    const trust = admissionTrust();
+    const recovery = bundle('biometricRegistryRecovery');
+    const lock = recovery.biometricHostIdentity();
+    const {validateDeploymentHostJournal} = bundle('deploymentHostJournal');
+    const {FilesystemRemoteCheckpointStore} = bundle('deploymentCheckpointStorage');
+    const journal = path.join(reports, 'active-deployment.jsonl');
+    const absent = file => !fs.lstatSync(file, {throwIfNoEntry: false});
+    const session = preflight ? null : privateDocument(sessionPath, 0o600, 1024 ** 2);
+    const rows = preflight ? [] : await validateDeploymentHostJournal(journal);
+    const cut = rows.filter(row => row.event === 'biometric-installation-prepared');
+    const deadline = preflight ? Date.now() + 60000 : Date.parse(rows.at(-1)?.details?.leaseExpiresAt);
+    const pin = preflight ? null : databaseIdentity();
+    const store = preflight ? null : activeStore(pin, session);
+    if (!preflight) {
+      const transitions = rows.filter(row => row.event === 'phase-transition');
+      const phases = ['TRAFFIC_BLOCKED','SERVICES_DRAINED','LOCAL_CHECKPOINT_VERIFIED','REMOTE_CHECKPOINT_VERIFIED'];
+      if (!preparing) phases.push('MUTATION_STARTED');
+      required(session.bootstrap === false && digest(session.leaseToken) && /^[a-f0-9]{40}$/.test(targetCommit) &&
+        ['deploymentId','releaseId','targetCommit','phase'].every(key => session[key] === request[key]) &&
+        rows[0].event === 'deployment-prepared' && !Object.hasOwn(rows[0].details, 'protectedConfigurationRequired') &&
+        !Object.hasOwn(rows[0].details, 'protectedConfiguration') &&
+        isDeepStrictEqual(transitions.slice(-phases.length).map(row => row.phase), phases) &&
+        rows.every(row => row.deploymentId === deploymentId && !['ROLLBACK_STARTED','RELEASE_STARTED','TRAFFIC_OPENED'].includes(row.phase) &&
+          row.event !== 'protected-configuration-verified' &&
+          (!row.event.startsWith('biometric-installation-') || row.event === 'biometric-installation-prepared')) &&
+        rows.at(-1).event === 'lease-heartbeat' && rows.at(-1).phase === phase && rows.at(-1).hash === heartbeat &&
+        cut.length === Number(!preparing) && installation === (cut[0]?.hash ?? null));
+      if (!preparing) {
+        const d = cut[0].details;
+        required(cut[0].phase === 'REMOTE_CHECKPOINT_VERIFIED' && cut[0].sequence > transitions.at(-2).sequence &&
+          cut[0].sequence < transitions.at(-1).sequence && d.format === 'sabalan-biometric-installation/v1' &&
+          d.releaseId === releaseId && d.targetCommit === targetCommit &&
+          [d.legacyCheckpoint, d.rollbackInventory, d.independentReadback].every(digest));
+      }
+    }
+    // Keep requests outside biometric-registry. That directory must still
+    // be empty when the separately authorized installation starts.
+    const inbox = remote;
+    const scratch = '/run/sabalan-biometric-recovery';
+    await assertProtectedErpRemoteMount(remote, backupHost, false);
+    const mount = fs.statSync(remote);
+    let appended;
+    const guard = async () => {
+      required(gate.live && recovery.biometricHostIdentity() === lock && deadline > Date.now() + 30000 &&
+        isDeepStrictEqual(process.argv.slice(2), argv));
+      settings.check();
+      trust.current();
+      for (const dir of [inbox, scratch]) {
+        const st = fs.lstatSync(dir);
+        required(st.isDirectory() && fs.realpathSync(dir) === dir && (st.mode & 0o7777) === 0o700 &&
+          (dir === inbox ? st.dev === mount.dev && st.uid === mount.uid : st.uid === 0 && fs.statfsSync(dir).type === 0x01021994));
+      }
+      if (!gate.started) {
+        required(!state.current() && absent(path.join(reports, 'biometric-registry.prepared.json')) &&
+          absent(registrySource) === !initializing);
+      } else if (gate.result) {
+        required(isDeepStrictEqual(state.current(), {generation: 1, recoveryReference: gate.result.recoveryReference}));
+        const history = await validateDeploymentHostJournal(path.join(reports, 'biometric-registry', 'biometric-registry.jsonl'));
+        const last = history.at(-1);
+        required(last?.hash === gate.result.journalAnchor && last.deploymentId === deploymentId &&
+          last.event === 'completed' && last.phase === 'BIOMETRIC_REGISTRY' &&
+          last.details.releaseId === releaseId && last.details.operationId === gate.result.operationId &&
+          last.details.action === 'initialize' && last.details.reference === gate.result.recoveryReference);
+      }
+      if (preflight) required(absent(sessionPath));
+      else {
+        required(isDeepStrictEqual(privateDocument(sessionPath, 0o600, 1024 ** 2), session) &&
+          (await store.findActive()).leaseExpiresAt.getTime() === deadline);
+        const observed = await validateDeploymentHostJournal(journal);
+        required(isDeepStrictEqual(observed, appended ? [...rows, appended] : rows));
+      }
+      return true;
+    };
+    const binding = {command, phase, approvalSha256, maintenanceSha256,
+      installationRequestSha256: sha(JSON.stringify(fields.map(key => [key, request[key]]))),
+      ...(preflight ? {} : {deploymentId, releaseId, targetCommit, heartbeat, installation,
+        databaseOid: pin.databaseOid, systemIdentifier: pin.systemIdentifier}),
+      reviewExpiresAt: deadline};
+    const review = independentRegistryReview({trust, guard, local: scratch, remote: inbox, challenge: binding,
+      store: new FilesystemRemoteCheckpointStore(inbox, {maxTransientUploadRetries: 0})});
+    await review.request('installation-gate', {});
+    const approval = await review.read('installation-gate');
+    required(approval.independentAdmission === approvalSha256);
+    if (!preflight) {
+      required([approval.legacyCheckpoint, approval.rollbackInventory, approval.independentReadback].every(digest));
+      if (!preparing) required(['legacyCheckpoint','rollbackInventory','independentReadback']
+        .every(key => approval[key] === cut[0].details[key]));
+    }
+    let completion, expected;
+    gate.assertOwnership = async () => {
+      await review.read('installation-gate');
+      if (completion) await review.read('installation-completion');
+      return true;
+    };
+    if (initializing) gate.initialize = {repository, sessionPath, deploymentId, releaseId, targetCommit, phase,
+      action: 'initialize', command: 'initialize'};
+    const owner = Object.freeze({
+      assertOwnership: gate.assertOwnership,
+      async assertRecoveryReady() {
+        await gate.assertOwnership();
+        required(await requireInstallationRecovery() === true);
+        gate.ready = true;
+        return true;
+      },
+      async stageApprovedCarriers() {
+        required(staging && gate.ready && !gate.started);
+        await gate.assertOwnership();
+        gate.started = true;
+        required(await stageInstallationFleet() === true);
+        return gate.assertOwnership();
+      },
+      async readVerifiedInstallationPreparation() {
+        required(preparing && gate.ready && !expected);
+        await gate.assertOwnership();
+        const {legacyCheckpoint, rollbackInventory, independentReadback, expiresAt} = approval;
+        expected = {format: 'sabalan-biometric-installation/v1', releaseId, targetCommit,
+          legacyCheckpoint, rollbackInventory, independentReadback};
+        return {legacyCheckpoint, rollbackInventory, independentReadback, expiresAt};
+      },
+      async readVerifiedInstallationCompletion(value) {
+        required(initializing && gate.ready && gate.result && !completion);
+        await gate.assertOwnership();
+        const {operationId, generation, recoveryReference, journalAnchor} = gate.result;
+        const completed = {installation, operationId, generation, recoveryReference, journalAnchor};
+        required(generation === 1 && [operationId, recoveryReference, journalAnchor].every(digest) &&
+          recoveryReference !== approval.legacyCheckpoint && isDeepStrictEqual(value, completed));
+        await review.request('installation-completion', {completed});
+        completion = await review.read('installation-completion');
+        required(isDeepStrictEqual(completion.completed, completed) && digest(completion.independentReadback) &&
+          completion.independentAdmission === approvalSha256 &&
+          completion.recoveryHandoff === approval.recoveryHandoff && completion.expiresAt <= approval.expiresAt);
+        expected = {format: 'sabalan-biometric-installation-completed/v1', releaseId, targetCommit,
+          ...completed, independentReadback: completion.independentReadback};
+        return structuredClone(completion);
+      },
+    });
+    await gate.assertOwnership();
+    const result = await installationGate.run(gate, () => work(owner));
+    required(gate.ready && (!staging || gate.started));
+    if (preparing || initializing) {
+      const observed = await validateDeploymentHostJournal(journal);
+      appended = observed.at(-1);
+      required(expected && observed.length === rows.length + 1 && appended.previousHash === heartbeat &&
+        Date.parse(appended.at) >= (completion ?? approval).validFrom &&
+        Date.parse(appended.at) < (completion ?? approval).expiresAt &&
+        appended.deploymentId === deploymentId && appended.phase === phase &&
+        appended.event === (preparing ? 'biometric-installation-prepared' : 'biometric-installation-completed') &&
+        isDeepStrictEqual(appended.details, expected));
+    }
+    await gate.assertOwnership();
+    return result;
+  } catch (error) {
+    if (['BIOMETRIC_INSTALLATION_RECOVERY_UNAVAILABLE','BIOMETRIC_INSTALLATION_STAGER_UNAVAILABLE'].includes(error?.message))
+      throw new Error(error.message);
+    throw new Error('BIOMETRIC_INSTALLATION_AUTHORITY_UNAVAILABLE');
+  } finally { gate.live = false; }
+}
 export const isInstallationOwner = owner => installers.has(owner);
 function installationRequest(request) {
   required(isDeepStrictEqual(Object.keys(request ?? {}).sort(),
@@ -159,8 +354,17 @@ function installationRequest(request) {
     'BIOMETRIC_INSTALLATION_REQUEST_INVALID');
   return Object.freeze({...request});
 }
-export function initializeBiometricMaintenance(request) {
-  return withHost(installationRequest(request), firstInstallWork, firstInstall);
+export async function initializeBiometricMaintenance(request) {
+  const gate = installationGate.getStore();
+  const input = installationRequest(request);
+  required(gate && gate.live && gate.ready && !gate.started && isDeepStrictEqual(input, gate.initialize),
+    'BIOMETRIC_INSTALLATION_GATE_REQUIRED');
+  gate.started = true;
+  await gate.assertOwnership();
+  const result = await withHost(input, firstInstallWork, firstInstall);
+  gate.result = Object.freeze({...result});
+  await gate.assertOwnership();
+  return result;
 }
 export function inspectBiometricInstallation(request) {
   return withHost(installationRequest(request), undefined, inspectInstall);
@@ -246,6 +450,7 @@ async function withHost(request, work, mode) {
     const actor = session.owner;
     required(typeof actor === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(actor));
     const guard = async () => {
+      if (mode === firstInstall) await installationGate.getStore().assertOwnership();
       required(live && recovery.biometricHostIdentity() === lock && leaseExpiresAt > Date.now() + 30000 &&
         fs.statSync(remoteRoot).dev === mountDev && (isDeepStrictEqual(state.current(), current) ||
           (installing && committed && isDeepStrictEqual(state.current(), committed))) &&

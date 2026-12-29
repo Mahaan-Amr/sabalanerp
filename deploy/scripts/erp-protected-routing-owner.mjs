@@ -781,21 +781,9 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
     }
     const head = await store.readPublication(observation);
     assert.equal(head.publicationSha256,initialHead.publicationSha256,'ERP_ROUTING_PREDECESSOR_CHANGED');
-    // This owner can only retain a live standalone worker. The current native
-    // checkpoint producer has a fixed, exact 558 catalog predicate and emits
-    // no ledger field. Any successor must version the observed catalog in
-    // that same lease-bound proof, never in the caller's routing arguments.
+    // read_checkpoint checks the exact 558 catalog in its lease-bound SELECT.
+    // Its unversioned shape alone cannot identify the database epoch.
     async function assertApiReturnWorker(publication, confirming=false) {
-      if (!hostDatabase) return;
-      if (!Object.hasOwn(checkpoint,'ledger') && !Object.hasOwn(databaseProof,'smsWorkerReturn')
-          && !Object.hasOwn(checkpoint,'smsActivationMicros')) {
-        // Only the existing unversioned 558-only native response may omit
-        // the catalog. Never infer a legacy return from partial new evidence.
-        assert.deepEqual(Object.keys(databaseProof).sort(),['checkpoint','identity']);
-        assert.deepEqual(Object.keys(checkpoint).sort(),['checksum','dispatchEffectiveAt','id','lockBirth',
-          'lockPid','paperReceipt','readerReceipt','releaseId','size']);
-        return;
-      }
       if (!publication.registry) {
         const live=await store.readPublication();
         assert.equal(live.publicationSha256,publication.publicationSha256,'ERP_ROUTING_PUBLISHED_HEAD_CHANGED');
@@ -805,14 +793,31 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
       const binding=id=>registry.apiBindings.find(row=>row.buildId===id);
       const from=binding(confirming ? rollbackBuildId : registry.current.erp);
       const to=binding(confirming ? registry.current.erp : rollbackBuildId);
-      if (from && to && from.slotId===to.slotId && from.image===to.image) return;
-      assert.ok(from && to && checkpoint.ledger?.count===559,'ERP_ROUTING_API_RETURN_CATALOG_UNPROVEN');
-      lock.assertOwned();
-      assert.deepEqual(await assertOperationalAuthority(),checkpoint);
+      assert.ok(from && to,'ERP_ROUTING_API_RETURN_BINDING_REQUIRED');
+      const unchanged=from.slotId===to.slotId && from.image===to.image;
+      if (!hostDatabase) {
+        assert.ok(unchanged || (qa && qaAuthority),'ERP_ROUTING_API_RETURN_NATIVE_CHECKPOINT_REQUIRED');
+        return;
+      }
+      const legacy=!Object.hasOwn(checkpoint,'ledger') && !Object.hasOwn(databaseProof,'smsWorkerReturn')
+        && !Object.hasOwn(checkpoint,'smsActivationMicros');
+      if (legacy) {
+        assert.deepEqual(Object.keys(databaseProof).sort(),['checkpoint','identity']);
+        assert.deepEqual(Object.keys(checkpoint).sort(),['checksum','dispatchEffectiveAt','id','lockBirth',
+          'lockPid','paperReceipt','readerReceipt','releaseId','size']);
+        if (unchanged) return;
+      } else {
+        assert.equal(checkpoint.ledger?.count,559,'ERP_ROUTING_API_RETURN_CATALOG_UNPROVEN');
+      }
       const {erpWorkerSha256}=await import('./erp-api-carrier.mjs');
+      lock.assertOwned();
+      const originalClaim=erpWorkerSha256(baseline.backend);
+      assert.deepEqual(await assertOperationalAuthority(),checkpoint);
+      lock.assertOwned();
       const worker=service('backend');
       const claim=erpWorkerSha256(worker);
-      assert.equal(claim,erpWorkerSha256(baseline.backend),'ERP_ROUTING_WORKER_CHANGED');
+      assert.equal(claim,originalClaim,'ERP_ROUTING_WORKER_CHANGED');
+      if (legacy) return;
       const receipt=databaseProof.smsWorkerReturn;
       const evidence=receipt?.evidence;
       assert.ok(evidence?.native?.active && evidence.native.observation,'ERP_ROUTING_NATIVE_WORKER_EVIDENCE_REQUIRED');

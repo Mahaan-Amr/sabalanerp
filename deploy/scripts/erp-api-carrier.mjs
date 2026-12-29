@@ -126,6 +126,8 @@ export function verifyErpApiCarrier(input) {
   return verifyCarrier(input,'unless-stopped');
 }
 
+const createdApiCommand = Object.freeze(['sh','scripts/with-backend-control-ownership.sh','sh','scripts/start-backend.sh']);
+
 function createdApiBinds(plan, volumeSource) {
   const directory='/erp-api/'+sha(plan.buildId);
   return [[grantMount,plan.grants,false],['/run/sabalan-postgres','/run/sabalan-postgres',false],
@@ -152,6 +154,8 @@ export function createdErpApiCarrierPlan({binding,priorWorker,claim,carrier}) {
     }));
     return Object.freeze({
       format:'sabalan-created-erp-api-plan/v1',service:plan.service,image,buildId,
+      name:'/sabalanerp-'+plan.service+'-1',
+      command:createdApiCommand,
       predecessor:Object.freeze({id:carrier.id,mountsSha256:carrier.mountsSha256,
         activeClaimSha256:carrier.activeClaimSha256,terminalClaimSha256:sha(JSON.stringify(claim))}),
       state:'created',networkMode:network,publishAllPorts:false,ports:Object.freeze([]),
@@ -209,7 +213,7 @@ export function verifyCreatedErpApiCarrier({row,binding,priorWorker,edgeAddress,
       ['none',network].includes(host.NetworkMode) && Object.keys(net.Networks).every(name=>name===host.NetworkMode));
     for (const ports of [host.PortBindings,net.Ports]) if (ports!==null) assert.deepEqual(ports,{});
 
-    assert.deepEqual(config.Cmd,['sh','scripts/with-backend-control-ownership.sh','sh','scripts/start-backend.sh']);
+    assert.deepEqual(config.Cmd,createdApiCommand);
     if (config.Entrypoint!==null) assert.deepEqual(config.Entrypoint,['docker-entrypoint.sh']);
     assert.ok(env.BACKEND_RUNTIME_ROLE==='erp-api' && env.ERP_API_IMAGE===image && env.APP_COMMIT===commit &&
       env.ERP_API_BUILD_ID===buildId && env.ERP_API_EDGE_IPV4===edgeAddress && env.ERP_API_WORKER_SHA256===priorWorker &&

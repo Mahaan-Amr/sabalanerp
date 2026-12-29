@@ -418,28 +418,42 @@ const drainEvent = 'biometric-readers-drained';
 const coordination = '/var/lib/docker/volumes/sabalanerp_recovery_coordination/_data';
 const bytesDigest = value => createHash('sha256').update(value).digest('hex');
 
+// backend-runtime-owner.py encode(): sorted object fields at every level,
+// compact ASCII JSON and exactly one LF. Native claims use integer numbers.
+// Compare the full wire bytes before projecting a terminal record to ACTIVE.
+function nativeClaimBytes(claim) {
+  const json = JSON.stringify(claim, (_, value) => {
+    if (typeof value === 'number') assert.ok(Number.isSafeInteger(value));
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+    return Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]]));
+  });
+  return Buffer.from(json.replace(/[\u007f-\uffff]/g,
+    unit => '\\u' + unit.charCodeAt(0).toString(16).padStart(4, '0')) + '\n');
+}
+
 function readerClaim(buildId, priorWorker, closed) {
   const directory = buildId ? path.join(coordination, 'erp-api', bytesDigest(buildId)) : coordination;
   const file = path.join(directory, 'deployment-runtime-native.json');
   const bytes = readPinnedContent(file, undefined, { maximum: 16384 });
   const claim = JSON.parse(bytes);
+  assert.ok(nativeClaimBytes(claim).equals(bytes));
   assert.ok((stat(file).mode & 0o7777) === 0o600 && claim.format === 'sabalan-runtime-native/v1' &&
     claim.role === (buildId ? 'erp-api' : 'standalone') &&
     claim.phase === (closed ? 'QUIESCENT' : 'ACTIVE') && claim.initialDatabase.name === 'sabalanerp' &&
     /^[a-f0-9]{48}$/.test(claim.instanceId) && claim.namespace === 'sabalan-rt-' + claim.instanceId);
   if (buildId) assert.ok(claim.buildId === buildId && claim.workerSha256 === priorWorker);
+  let active = bytesDigest(bytes);
   if (closed) {
     assert.ok(claim.nativeReaped === true && claim.databaseQuiet === true && claim.nativeStatus === 0 &&
       typeof claim.stoppedBySignal === 'boolean' && digest(claim.activeClaimSha256));
-    // The native wrapper publishes sorted JSON with a final LF. Recover
-    // the exact ACTIVE bytes, not just an asserted predecessor digest.
-    const active = { ...claim, phase: 'ACTIVE' };
+    const predecessor = { ...claim, phase: 'ACTIVE' };
     for (const key of ['nativeReaped', 'databaseQuiet', 'nativeStatus', 'stoppedBySignal', 'activeClaimSha256'])
-      delete active[key];
-    assert.equal(bytesDigest(JSON.stringify(active) + '\n'), claim.activeClaimSha256);
+      delete predecessor[key];
+    active = bytesDigest(nativeClaimBytes(predecessor));
+    assert.equal(active, claim.activeClaimSha256);
   }
-  const active = closed ? claim.activeClaimSha256 : bytesDigest(bytes);
   if (!buildId) assert.equal(active, priorWorker);
+  // prepareInstallationReaders hashes the parsed QUIESCENT object without LF.
   return { active, terminal: closed ? hash(claim) : null };
 }
 
@@ -462,7 +476,12 @@ function beforeReaderDrain(capturing) {
 
 // Keep Docker inspect output in memory only. Persist no environment, command,
 // mount paths, credentials or runtime claim bytes, even on a failed census.
-async function readerInventory(request, rollbackReleaseSetSha256, guard, closedInventory = null) {
+async function readerInventory(request, rollbackReleaseSetSha256, guard, recorded = null, closed = false) {
+  // Preserve the original inventory hash without replacing the live request
+  // heartbeat used by the guard and independent drain decision.
+  if (recorded) assert.ok(digest(recorded.heartbeat) && recorded.heartbeat !== request.heartbeat);
+  const inventoryHeartbeat = recorded ? recorded.heartbeat : request.heartbeat;
+  const closedInventory = closed ? recorded : null;
   const { BrowserRoutingStore } = await import('./browser-routing-store.mjs');
   const { compileBrowserApiBindings, erpApiService } = await import('./browser-release-routing.mjs');
   const { erpWorkerSha256, verifyErpApiCarrier } = await import('./erp-api-carrier.mjs');
@@ -548,7 +567,7 @@ async function readerInventory(request, rollbackReleaseSetSha256, guard, closedI
   assert.deepEqual(await routing.readErpFrontendHistory(), history);
   await guard();
   const observed = { format: 'sabalan-biometric-reader-inventory/v1', deploymentId, releaseId, targetCommit,
-    maintenanceSha256: request.maintenanceSha256, heartbeat: request.heartbeat, rollbackReleaseSetSha256,
+    maintenanceSha256: request.maintenanceSha256, heartbeat: inventoryHeartbeat, rollbackReleaseSetSha256,
     publicationSha256: head.publicationSha256, rollbackBuildId: head.rollbackBuildId, priorWorker,
     previousBackend: backend.Image, candidateBackend: session.controlImage, readers, carriers };
   if (!closedInventory) return observed;
@@ -580,7 +599,7 @@ function recordedReaderInventory(before, request, rollbackReleaseSetSha256) {
     const closure = closures[0];
     assertInstallationAppend(before.rows, closure, blocked);
     assert.ok(closure.sequence > entry.sequence && closure.sequence < drained.sequence &&
-      closure.details.heartbeat === closure.previousHash &&
+      closure.details.heartbeat === closure.previousHash && closure.details.heartbeat !== inventory.heartbeat &&
       closure.details.inventorySha256 === inventorySha256 && closure.details.rollbackInventory === rollbackInventory &&
       Array.isArray(closure.details.terminalClaims) && closure.details.terminalClaims.length === inventory.carriers.length &&
       new Set(closure.details.terminalClaims).size === inventory.carriers.length && closure.details.terminalClaims.every(digest) &&
@@ -644,8 +663,8 @@ async function install() {
       // Rebind the current Docker census and the native files to the same
       // closure after checkpoint work and immediately before replacement.
       const { inventory, closure } = predecessor;
-      assert.deepEqual(await readerInventory({ ...request, heartbeat: inventory.heartbeat },
-        rollbackReleaseSetSha256, guard, inventory), closure.terminalClaims);
+      assert.deepEqual(await readerInventory(request, rollbackReleaseSetSha256, guard, inventory, true),
+        closure.terminalClaims);
     }
     if (preflight) {
       assert.ok(!stat(sessionPath) && !stat(pointer) && !stat(registryRoot));
@@ -665,8 +684,7 @@ async function install() {
         inventoryEvent, Math.min(expiresAt, handoff.expiresAt));
     } else if (checking || drained) {
       const { inventory, inventorySha256, rollbackInventory } = predecessor;
-      const snapshot = () => readerInventory({ ...request, heartbeat: inventory.heartbeat },
-        rollbackReleaseSetSha256, guard, drained ? inventory : null);
+      const snapshot = () => readerInventory(request, rollbackReleaseSetSha256, guard, inventory, drained);
       const measured = await snapshot();
       if (checking) {
         assert.deepEqual(measured, inventory);

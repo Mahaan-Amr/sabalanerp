@@ -51,6 +51,13 @@ async function inventory(sidecar, pin, files, crypto, observed, nonce = randomUU
     phase = failedPhase;
   }
   phase = 'OUTPUT';
+  if (plan.smsInstallationSha256) {
+    // This is a private, untrusted proposal. Only the locked parent publishes
+    // the inventory after comparing its own authenticated installation.
+    check(__filename === '/inventory.cjs' && process.argv[2] === '--worker' && fs.fstatSync(1).isFIFO());
+    process.stdout.write(JSON.stringify(plan) + '\n');
+    return;
+  }
   fs.writeFileSync(join(files.scratch, 'role-inventory.json'), JSON.stringify(plan) + '\n', { flag: 'wx', mode: 0o400 });
 }
 
@@ -58,6 +65,68 @@ function removePlaintext(directory) {
   check(fs.lstatSync(directory).isDirectory());
   fs.rmSync(join(directory, 'authenticated.tgz'), { force: true });
   fs.rmdirSync(directory);
+}
+
+// The host compares these bytes against both independent append-only records
+// under the original storage lock. The archive worker never receives either
+// record, its directory or a writable channel to the independent owner.
+function installationBytes(metadata) {
+  const { sourceDatabase: db, smsInstallation: installation } = metadata;
+  check(db.name === 'sabalanerp' && [db.oid, db.systemIdentifier].every(value =>
+    typeof value === 'string' && /^[1-9][0-9]{0,19}$/.test(value)) && db.oid.length <= 10);
+  return Buffer.from(JSON.stringify({ activation_micros: installation.activationMicros,
+    database: db.name, databaseOid: db.oid, deployment_id: installation.deploymentId,
+    receipt_sha256: installation.receiptSha256, systemIdentifier: db.systemIdentifier,
+    target_commit: installation.targetCommit }) + '\n');
+}
+
+function independentInstallation(meta, archivePin, lockFd) {
+  if (!Object.hasOwn(meta, 'smsInstallation')) return undefined;
+  phase = 'SMS_INSTALLATION_PIN_REQUIRED';
+  check(hostIdentity('/sys/class/dmi/id/product_uuid') ===
+    '70becec97c288df695e8c48ab0bda8ee0b36e974debf0858de019e770cadb90a');
+  const root = '/var/lib/sabalanerp-sms-custody';
+  const lock = '/run/lock/sabalan-backup-storage.lock';
+  const held = fs.fstatSync(lockFd);
+  const guard = () => {
+    const current = canonical(lock);
+    check(current.dev === held.dev && current.ino === held.ino && current.uid === 0 && !(current.mode & 0o022));
+    check(fs.readFileSync('/proc/self/fdinfo/' + lockFd, 'utf8').split('\n').some(line =>
+      /^lock:\s+\d+:\s+FLOCK\s+ADVISORY\s+WRITE\s+\S+\s+[a-f0-9]+:[a-f0-9]+:\d+\s+0\s+EOF$/.test(line)));
+    for (const dir of ['/', '/var', '/var/lib', root]) {
+      const row = fs.lstatSync(dir);
+      check(row.isDirectory() && row.uid === 0 && !(row.mode & 0o022));
+      if (dir === root) check(row.gid === 0 && (row.mode & 0o7777) === 0o700);
+    }
+  };
+  guard();
+  check(typeof meta.id === 'string' && /^deploy-[A-Za-z0-9_-]{1,43}$/.test(meta.id)
+    && meta.deploymentId === meta.id && meta.smsInstallation.deploymentId !== meta.id
+    && typeof meta.targetCommit === 'string' && /^[a-f0-9]{40}$/.test(meta.targetCommit)
+    && meta.checksum === archivePin && meta.remoteVerified === true);
+  const readBack = (name, expected) => {
+    const file = join(root, name);
+    const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+    try {
+      const first = fs.fstatSync(fd, { bigint: true });
+      check(first.isFile() && first.uid === 0n && first.gid === 0n && first.nlink === 1n &&
+        (first.mode & 0o7777n) === 0o400n && first.size <= 16384n && first.size === BigInt(expected.length)
+        && first.dev === fs.statSync(root, { bigint: true }).dev);
+      const raw = fs.readFileSync(fd);
+      check(raw.equals(expected));
+      for (const row of [fs.fstatSync(fd, { bigint: true }), fs.lstatSync(file, { bigint: true })])
+        for (const field of ['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs']) check(first[field] === row[field]);
+      return digest(raw);
+    } finally { fs.closeSync(fd); }
+  };
+  const installation = readBack('installation.json', installationBytes(meta));
+  const db = meta.sourceDatabase;
+  readBack('checkpoint-' + meta.id + '.json', Buffer.from(JSON.stringify({
+    checkpoint_sha256: archivePin, database: db.name, databaseOid: db.oid, installation_sha256: installation,
+    latest_deployment_id: meta.id, latest_target_commit: meta.targetCommit, systemIdentifier: db.systemIdentifier,
+  }) + '\n'));
+  guard();
+  return installation;
 }
 
 function checkSmsInstallation(source, metadata) {
@@ -77,9 +146,8 @@ function checkSmsInstallation(source, metadata) {
     && installation.receiptSha256 === metadata.directCatalogReceiptSha256
     && isDeepStrictEqual(installation, metadata.smsInstallation));
 
-  // Neither matching copy authenticates the independent custodian's installation pin.
   phase = 'SMS_INSTALLATION_PIN_REQUIRED';
-  throw new Error('INDEPENDENT_ROLE_INVENTORY_REJECTED');
+  return digest(installationBytes(metadata));
 }
 
 async function extract(files, pin, metadata, tar, crypto) {
@@ -107,7 +175,7 @@ async function extract(files, pin, metadata, tar, crypto) {
     && (source.physicalColumns === null || (Array.isArray(source.physicalColumns)
       && source.physicalColumns.every(row => typeof row.name === 'string' && Array.isArray(row.columns)
         && row.columns.every(column => typeof column.name === 'string' && Number.isInteger(column.number))))));
-  checkSmsInstallation(source, metadata);
+  const smsInstallationSha256 = checkSmsInstallation(source, metadata);
   const matches = manifest.components.filter(c => [component, dormantAcl].includes(c.path));
   check(matches.length === 1);
   const dormant = matches[0].path === dormantAcl;
@@ -132,7 +200,7 @@ async function extract(files, pin, metadata, tar, crypto) {
         && /^(?:-?infinity|\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d{1,6})?[+-]\d\d(?::\d\d)?)$/.test(validUntil))));
   });
   return { checkpointId: id, ciphertextSha256: pin, ciphertextSize: size,
-    snapshotSha256: matches[0].sha256, sourceDatabase: { name, oid, systemIdentifier }, owner, roles };
+    snapshotSha256: matches[0].sha256, ...(smsInstallationSha256 && { smsInstallationSha256 }), sourceDatabase: { name, oid, systemIdentifier }, owner, roles };
 }
 exports.inventory = inventory;
 
@@ -158,7 +226,7 @@ function superviseWorker(docker, options, hold, directory) {
   const id = docker(['create', ...options]).trim();
   check(/^[0-9a-f]{64}$/.test(id));
   try {
-    docker(['start', '--attach', id]);
+    return docker(['start', '--attach', id]);
   } finally {
     for (;;) {
       try {
@@ -197,6 +265,7 @@ function launch(sidecar, pin, image, key, scratch) {
       [meta.sourceKernelBootIdSha256, '/proc/sys/kernel/random/boot_id']]) {
       check(typeof source === 'string' && /^[a-f0-9]{64}$/.test(source) && source !== hostIdentity(file));
     }
+    const installation = independentInstallation(meta, pin, fd);
     phase = 'MOUNTS';
     const secret = canonical(key);
     check(secret.uid === 0 && (secret.mode & 0o7777) === 0o400);
@@ -213,7 +282,7 @@ function launch(sidecar, pin, image, key, scratch) {
       { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe', fd] });
     const pause = new Int32Array(new SharedArrayBuffer(4));
     for (const signal of ['SIGHUP', 'SIGINT', 'SIGTERM']) process.on(signal, () => {});
-    superviseWorker(docker, ['--pull=never',
+    const proposal = superviseWorker(docker, ['--pull=never',
       '--network=none', '--read-only', '--user=0:0', '--cap-drop=ALL', '--cap-add=DAC_OVERRIDE',
       '--security-opt=no-new-privileges', '--log-driver=none', '--entrypoint=node',
       ...bind(__filename, '/inventory.cjs'), ...bind(sidecar, mounts.metadata), ...bind(archive, mounts.archive),
@@ -222,8 +291,19 @@ function launch(sidecar, pin, image, key, scratch) {
       () => Atomics.wait(pause, 0, 0, 5000), directory);
     phase = 'READBACK';
     check(read(sidecar, maxBytes).equals(observed));
-    const result = canonical(join(scratch, 'role-inventory.json'));
+    check(independentInstallation(meta, pin, fd) === installation);
+    const output = join(scratch, 'role-inventory.json');
+    if (installation) {
+      check(typeof proposal === 'string' && Buffer.byteLength(proposal) <= 16384 && !fs.readdirSync(scratch).length);
+      const plan = JSON.parse(proposal);
+      check(proposal === JSON.stringify(plan) + '\n' && plan.smsInstallationSha256 === installation &&
+        plan.checkpointId === meta.id && plan.ciphertextSha256 === pin && plan.ciphertextSize === meta.size &&
+        isDeepStrictEqual(plan.sourceDatabase, meta.sourceDatabase));
+      fs.writeFileSync(output, proposal, { flag: 'wx', mode: 0o400 });
+    }
+    const result = canonical(output);
     check(result.uid === 0 && (result.mode & 0o7777) === 0o400 && fs.readdirSync(scratch).length === 1);
+    check(JSON.parse(read(output, 16384)).smsInstallationSha256 === installation);
   } finally {
     fs.closeSync(fd);
   }

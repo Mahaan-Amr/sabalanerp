@@ -774,7 +774,36 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
         : inspectVersionedCandidate(repository,decision.servingCommit,stagedCommit,decision.backendCommit);
       const {erpApiCarrierPlan,verifyErpApiCarrier,erpWorkerSha256} = await import('./erp-api-carrier.mjs');
       const workerSha256 = erpWorkerSha256(baseline.backend);
+      const assertApiInventory = candidateService => {
+        const actual = docker(['ps','-a','--filter','label=com.docker.compose.project='+project,
+          '--format','{{.Label "com.docker.compose.service"}}']).trim().split(/\s+/)
+          .filter(role=>role==='backend' || role.startsWith('backend-api-'));
+        const retained = [...carriers.values()].filter(row=>row.paired).map(row=>row.service);
+        assert.deepEqual(actual.sort(),['backend',...retained,candidateService].sort(),'ERP_ROUTING_API_CENSUS_CHANGED');
+      };
       if (previousPaired && qualified.reason==='runtime-or-shared-input-changed') {
+        if (hostDatabase && !qa && operation==='promote') {
+          // Re-evaluate the exact physical candidate under the existing locks.
+          // Never use the diagnostic result to authorize a publication.
+          assert.equal(current.image,decision.blueImage);
+          assert.equal(servingCommit,decision.servingCommit);
+          const edgeAddress=edge.NetworkSettings.Networks[project+'_app_network'].IPAddress;
+          const plan=erpApiCarrierPlan({buildId:green.id,image:decision.api.image,commit:stagedCommit,
+            workerSha256,edgeAddress});
+          const api=service(plan.service);
+          assertApiInventory(plan.service);
+          assertDispatchActivation(api,checkpoint.dispatchEffectiveAt);
+          const verified=verifyErpApiCarrier({row:api,workerSha256,edgeAddress,
+            binding:{...plan.binding,buildId:green.id,browserManifestSha256:green.manifestSha256}});
+          assert.equal(verified.commit,stagedCommit);
+          assert.equal(api.Config.Labels['io.sabalan.performance.source-hash'],decision.candidateSourceHash);
+          const {assessApiReadiness}=await import('./erp-api-readiness.mjs');
+          const report=assessApiReadiness({repository,publication:head,carriers,workerSha256,checkpoint,
+            candidate:stagedCommit,worker:decision.backendCommit,browser:servingCommit,
+            artifactManifestSha256:decision.artifactManifestSha256,
+            images:{api:api.Image,worker:baseline.backend.Image,blue:current.image,green:row.Image,edge:edge.Image}});
+          throw Error('ERP_ROUTING_PUBLIC_API_BLOCKED:'+report.blockers.join(','));
+        }
         // Only the in-process rehearsal capability verified above can exercise
         // a private API review. Neither a digest nor a native decision grants it.
         assert.ok(qa && qaAuthority && !hostDatabase,'ERP_ROUTING_PRIVATE_API_REHEARSAL_ONLY');
@@ -813,11 +842,7 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
         browserCheck();
         if (reviewed) {
           reviewed.recheck();
-          const actual = docker(['ps','-a','--filter','label=com.docker.compose.project='+project,
-            '--format','{{.Label "com.docker.compose.service"}}']).trim().split(/\s+/)
-            .filter(role=>role==='backend' || role.startsWith('backend-api-'));
-          const retained = [...carriers.values()].filter(row=>row.paired).map(row=>row.service);
-          assert.deepEqual(actual.sort(),['backend',...retained,plan.service].sort(),'ERP_ROUTING_API_CENSUS_CHANGED');
+          assertApiInventory(plan.service);
         }
         const api = service(plan.service);
         if (hostDatabase) assertDispatchActivation(api,checkpoint.dispatchEffectiveAt);

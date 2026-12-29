@@ -572,6 +572,49 @@ def verify_standalone(claim, host='postgres'):
             and re.fullmatch('[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}', birth['bootId']))
 
 
+def sms_worker_observation(active_raw, events, terminal_raw=None):
+    """Offline projection for the protected observer. No command or admission.
+
+    Supply the exact saved ACTIVE bytes and the complete ordered worker-state
+    stream for that process. For retirement also supply the native bytes read
+    through assert_closed. The caller separately verifies provenance and FD9.
+    """
+    require(type(active_raw) is bytes and 0 < len(active_raw) <= 16384)
+    active = json.loads(active_raw)
+    require(encode(active) == active_raw)
+    verify_standalone(active, NATIVE_SOCKET)
+    claim = hashlib.sha256(active_raw).hexdigest()
+    database = dict(system=active['clusterIdentifier'], sourceOid=active['initialDatabase']['oid'])
+    require(all(re.fullmatch('[1-9][0-9]*', value) for value in database.values()))
+    lock = active['lock']
+    require(set(lock) == {'device', 'inode'} and re.fullmatch('[0-9]+', lock['device'])
+            and re.fullmatch('[1-9][0-9]*', lock['inode']))
+    phases = ['listening'] if terminal_raw is None else ['listening', 'drained']
+    require(type(events) is list and len(events) == len(phases))
+    for event, phase in zip(events, phases):
+        # stopAndDrain does not clear applicationWorkers in index.ts.
+        require(event['kind'] == 'backend_worker_state' and event['phase'] == phase
+                and event['runtimeRole'] == 'standalone' and event['schedulerStarted'] is True
+                and event['workerClaimSha256'] == claim and event['controlLock'] == lock
+                and type(event['pid']) is int and event['pid'] == events[0]['pid'] > 0
+                and re.fullmatch('[a-f0-9]{40}', event['commit']) and event['commit'] == events[0]['commit']
+                and re.fullmatch(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z', event['at'])
+                and event['at'] >= events[0]['at'])
+    result = dict(format='sabalan-sms-native-observation/v1', claimSha256=claim,
+                  database=database, controlLock=lock, commit=events[0]['commit'],
+                  processSha256=hashlib.sha256(encode(events)).hexdigest(), terminalSha256=None)
+    if terminal_raw is not None:
+        require(type(terminal_raw) is bytes and 0 < len(terminal_raw) <= 16384)
+        # SIGTERM forwarded by the wrapper is normal. Require successful child
+        # completion AND the wrapper's waitpid and SQL barriers on this claim.
+        stopped = json.loads(terminal_raw)['stoppedBySignal']
+        expected = dict(active, phase='QUIESCENT', activeClaimSha256=claim, nativeStatus=0,
+                        stoppedBySignal=stopped, nativeReaped=True, databaseQuiet=True)
+        require(type(stopped) is bool and terminal_raw == encode(expected))
+        result['terminalSha256'] = hashlib.sha256(terminal_raw).hexdigest()
+    return result
+
+
 def verify_api_rebind(grant, active, slot, image, hostname):
     require(isinstance(grant, dict) and re.fullmatch('[a-f0-9]{12}', hostname)
             and re.fullmatch('[a-f0-9]{64}', grant.get('container', ''))

@@ -22,10 +22,10 @@ export async function syncRegistryPath(file: string) {
   try { await handle.sync(); } finally { await handle.close(); }
 }
 
-export async function privateRegistryPath(file: string, directory = false) {
+export async function privateRegistryPath(file: string, directory = false, uid = process.getuid!()) {
   const stat = await fs.lstat(file);
   requireRegistry(path.isAbsolute(file) && await fs.realpath(file) === file &&
-    stat.uid === process.getuid!() && (stat.mode & 0o7777) === (directory ? 0o700 : 0o600) &&
+    stat.uid === uid && (stat.mode & 0o7777) === (directory ? 0o700 : 0o600) &&
     (directory ? stat.isDirectory() : stat.isFile() && stat.nlink === 1));
   return stat;
 }
@@ -35,10 +35,20 @@ export const registryDigest = (v: unknown): v is string => typeof v === 'string'
 export function biometricStorage(config: BiometricStorage, guard: () => Promise<true>) {
   const { localRoot, remoteRoot, memoryRoot, localKey, remotePublicKey } = config;
   const remote = new FilesystemRemoteCheckpointStore(remoteRoot);
+  // The protected SSHFS mount exports /checkpoints owned by sabalan-backup.
+  // Never apply that remote UID to local files or any other path.
+  const mount = '/mnt/sabalanerp-independent-recovery';
+  async function remoteOwner() {
+    if (remoteRoot !== path.join(mount, 'biometric-registry')) return process.getuid!();
+    const root = await fs.lstat(mount);
+    requireRegistry(root.isDirectory() && await fs.realpath(mount) === mount &&
+      (root.mode & 0o7777) === 0o700 && (await fs.lstat(remoteRoot)).dev === root.dev);
+    return root.uid;
+  }
   async function check() {
     await guard();
     const local = await privateRegistryPath(localRoot, true);
-    const independent = await privateRegistryPath(remoteRoot, true);
+    const independent = await privateRegistryPath(remoteRoot, true, await remoteOwner());
     const scratch = await privateRegistryPath(memoryRoot, true);
     requireRegistry(new Set([local.dev, independent.dev, scratch.dev]).size === 3 &&
       (await fs.statfs(memoryRoot)).type === 0x01021994 && localKey && remotePublicKey);
@@ -97,7 +107,7 @@ export function biometricStorage(config: BiometricStorage, guard: () => Promise<
     requireRegistry(registryDigest(ref));
     await check();
     const file = path.join(independent ? remoteRoot : localRoot, ref + '.sabrec');
-    requireRegistry((await privateRegistryPath(file)).size <= 600000);
+    requireRegistry((await privateRegistryPath(file, false, independent ? await remoteOwner() : process.getuid!())).size <= 600000);
     const before = await readRemoteCheckpointFingerprint(file);
     return inMemory(async output => {
       await decryptRecoveryArchive(file, output, localKey, ref);

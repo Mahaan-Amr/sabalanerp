@@ -5,13 +5,16 @@ import { isDeepStrictEqual } from 'node:util';
 import { configurationState, digest, privateDocument, required } from './biometric-registry-state.mjs';
 import { verifyBiometricFleet, registrySource } from './biometric-registry-binding.mjs';
 import { readBack, snapshot } from './biometric-registry-checkpoint.mjs';
+import { isLiveDeploymentOwner, withVerifiedDeploymentOwner } from './biometric-registry-host.mjs';
+
+export { withVerifiedDeploymentOwner };
 
 const owners = new AsyncLocalStorage();
 
 // Only the reviewed host bootstrap may supply the pinned backend modules, live
 // owner and independent verifier. Never resolve a provider from session JSON.
 export async function withBiometricDeploymentAuthority(authority, work) {
-  required(!owners.getStore() && typeof authority?.readVerifiedDeploymentProof === 'function',
+  required(!owners.getStore() && isLiveDeploymentOwner(authority) && typeof authority?.readVerifiedDeploymentProof === 'function',
     'BIOMETRIC_INDEPENDENT_VERIFIER_REQUIRED');
   required(typeof authority.readVerifiedCarrierProof === 'function' &&
     typeof authority.sealBiometricEvidence === 'function', 'BIOMETRIC_EVIDENCE_OWNER_REQUIRED');
@@ -237,17 +240,9 @@ async function deploymentRegistry(context, work, scope) {
       required(verified && isDeepStrictEqual(await runtime.readVerifiedDeploymentProof(), verified));
       validProof(verified, runtime, pinned.recoveryReference);
     }
-    const final = await guard();
-    if (command === 'record') {
-      const row = final.at(-1);
-      required(isDeepStrictEqual(final.slice(0, -1), entries) && row.event === 'protected-configuration-verified' &&
-        row.phase === phase && row.details?.format === 'sabalan-protected-configuration/v1' &&
-        row.details.releaseId === releaseId && row.details.targetCommit === targetCommit &&
-        row.details.checkpointReference === checkpoint && row.details.generation === pinned.generation &&
-        row.details.recoveryReference === pinned.recoveryReference &&
-        ['encryptedBackup', 'independentReadback', 'restore', 'independentAdmission', 'expiresAt']
-          .every(key => row.details[key] === verified[key]));
-    } else required(isDeepStrictEqual(final, entries));
+    // The shared consumer appends only after this scope returns. The outer
+    // host owner verifies that append while the original FD and lease are live.
+    required(isDeepStrictEqual(await guard(), entries));
     return result;
   } finally { live = false; }
 }

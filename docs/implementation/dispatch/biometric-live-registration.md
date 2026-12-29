@@ -158,7 +158,9 @@ existing rollback and remote recovery recipients and returns these inputs.
   production row and more than 30 seconds remaining. The shared owner renews it.
   A routing-only session without an active deployment row cannot use this port.
 - journalRoot, localRoot, remoteRoot and memoryRoot are dedicated, disjoint,
-  canonical root-owned 0700 directories outside all API mounts. The last three
+  canonical 0700 directories outside all API mounts. Local paths are root-owned.
+  The SSHFS registry directory and files use the mounted backup account UID.
+  The last three
   require distinct devices. Attest an independent remote mount, private
   operation-lifetime tmpfs with no plaintext swap, and owner-controlled parent
   directories before use. Tear down the private tmpfs on exit including crashes.
@@ -215,27 +217,64 @@ acceptance remain separate. No enrollment or business document is part of this f
 
 ## Protected configuration cut
 
-The reviewed host bootstrap must wrap the shared runner in
-withBiometricDeploymentAuthority(authority, work) in the same Node process.
-No authority is derived from environment flags, paths in JSON or the caller's
-requested binding. Without the independently trusted provider, the entry point
-fails with BIOMETRIC_INDEPENDENT_VERIFIER_REQUIRED before work or credential access.
+The shared consumer calls withVerifiedDeploymentOwner(request, work) from
+biometric-registry-controller.mjs for each protected record, verify or unchanged
+operation. The owner checks the original FD 9, root session, active journal,
+lease heartbeat, native PostgreSQL identity, production lease and advisory
+holder before granting one live authority. Its read-only host observation uses
+the existing native_postgres.py verifier, native socket and pgpass. It opens no
+application pool. Keep the approved compiled backend/dist/services modules
+and dependencies in the same immutable operations bundle as the scripts.
 
-The shared runner calls withDeploymentRegistry(context, work) in
-biometric-registry-controller.mjs. Supply repository, sessionPath, deploymentId,
-releaseId, targetCommit, phase and action. The scope is single-use. The
-bootstrap and consumer must await the same module instance on the same async
-call chain with the inherited FD 9. Spawning another Node process does not
-transfer the authority. The command comes from the matching consumer argv,
-or authority.command for an embedded runner. The authority supplies the protected
-owner services described above, the pinned registry and recovery modules,
-validateDeploymentHostJournal, sealBiometricEvidence(evidence),
-readVerifiedCarrierProof() and readVerifiedDeploymentProof(). The seal must
-durably retain the biometric journal anchor, generation and recovery reference
-and return true without changing active-deployment.jsonl. It is not a deployment
-receipt. Both proof readers must independently validate
-issuer trust, signatures, evidence, expiry and revocation. No verifier or trust
-root is provisioned by this module.
+The same process must await withBiometricDeploymentAuthority(runtime, work)
+inside the owner callback. Serialized objects and subprocesses cannot inherit
+the live authority. The context includes repository, sessionPath, deploymentId,
+releaseId, targetCommit, phase and action. The request also carries command.
+The shared caller appends the receipt only after withDeploymentRegistry returns.
+The outer owner verifies the append, the journal evidence returned by work and
+the final independent readbacks before releasing the scope.
+
+### Independent trust and storage
+
+Install the separately authorized review issuer's Ed25519 public key as binary
+DER SubjectPublicKeyInfo at /etc/sabalan-runtime/biometric-admission.der.
+The file must be root-owned 0400 and single-link, under a root-owned directory
+without group or public write access. Verify the issuer fingerprint out of band.
+Keep its private key exclusively under independent authority. Removing or
+replacing the public pin invalidates in-flight checks. No application key,
+rollback credential, workstation export or unsigned local approval can replace
+this pin. Absence of the key, issuer or a valid fresh response closes the gate.
+
+The host resolves reports, secrets and the production backup host from the
+pinned production environment. Use the existing local-rollback-key and
+remote-recovery-public.pem files. Provision the following isolated directories.
+
+| Directory | Purpose |
+| --- | --- |
+| biometric-registry under the protected reports directory | Dedicated chained journal |
+| /var/lib/sabalanerp/biometric-checkpoints | Encrypted members, review requests and evidence |
+| /run/sabalan-biometric-recovery | Private tmpfs scratch |
+| /mnt/sabalanerp-independent-recovery/biometric-registry | Independent objects on the verified sabalan-backup SSHFS mount |
+
+The owner uploads a fresh 256-bit operation ID and non-secret review data using
+FilesystemRemoteCheckpointStore. The independent issuer reads
+<operationId>-carrier.json and, except for unchanged, <operationId>-deployment.json.
+It must independently verify the inventory, journal anchor, encrypted backup,
+readback, restore readiness and admission for the exact request. It must never
+sign an unverified echo. Publish the corresponding .signed file atomically on
+the independent mount. Each response has an eight-second wait bound within
+the remaining lease. The owner also saves <operationId>-evidence.json locally
+and independently and compares the stored bytes. Retain all three with the cut.
+
+Each .signed file contains canonical base64 payload and signature fields.
+The Ed25519 signed message is the UTF-8 domain sabalan-biometric-independent/v1
+followed by LF and the decoded payload bytes. The UTF-8 JSON payload contains
+format sabalan-biometric-independent/v1, kind carrier or deployment, approved
+true, requestSha256 over the exact request bytes including the final LF, and
+proof. The proof follows the carrier contract above with the exact ordered
+image list, operation ID and expiry no later than the lease. A deployment proof
+also carries the independently verified deployment object. Decisions are
+reread and must stay identical throughout the operation.
 
 Work receives {lease, registry}. Pass the owned lease through withBiometricCarriers
 and runBiometricOperation. Return the exact lease.evidence() after completion.
@@ -252,8 +291,8 @@ matches the initial reference even if equivalent JSON keys changed order.
 
 For record and verify call lease.verifyBiometricAdmission(binding). Its deployment claim must
 exactly match deploymentId, releaseId, targetCommit, phase, checkpointReference,
-generation and recoveryReference. The optional requestDeploymentReview port
-may submit the fresh reference for review. The separate proof reader takes no
+generation and recoveryReference. The owner submits the fresh reference
+for independent review. The separate proof reader takes no
 arguments. The shared controller owns the protected-configuration-verified
 journal append and the bindConfigurationCheckpoint gates. Never emit a receipt
 from a request or an unverified carrier claim.

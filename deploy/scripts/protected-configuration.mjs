@@ -194,7 +194,7 @@ async function composeUnderLease(withVerifiedBiometricCompose, before) {
 const installationPrepared = 'biometric-installation-prepared';
 const digest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 
-function installationCut(preparing) {
+function installationCut(preparing, inspecting = false) {
   const before = observeSession();
   const { rows } = before;
   const first = rows[0].details;
@@ -204,8 +204,10 @@ function installationCut(preparing) {
   const expected = ['TRAFFIC_BLOCKED', 'SERVICES_DRAINED', 'LOCAL_CHECKPOINT_VERIFIED', 'REMOTE_CHECKPOINT_VERIFIED'];
   if (!preparing) expected.push('MUTATION_STARTED');
   assert.deepEqual(transitions.slice(-expected.length).map(row => row.phase), expected);
+  const completion = 'biometric-installation-completed';
   assert.ok(!rows.some(row => ['ROLLBACK_STARTED', 'TRAFFIC_OPENED', 'RELEASE_STARTED'].includes(row.phase) ||
-    row.event === receipt || (row.event.startsWith('biometric-installation-') && row.event !== installationPrepared)));
+    row.event === receipt || (row.event.startsWith('biometric-installation-') &&
+      row.event !== installationPrepared && !(inspecting && row.event === completion))));
   const cuts = rows.filter(row => row.event === installationPrepared);
   assert.equal(cuts.length, preparing ? 0 : 1);
   const cut = cuts[0];
@@ -219,7 +221,76 @@ function installationCut(preparing) {
   assert.equal(last.event, 'lease-heartbeat');
   const expires = Date.parse(last.details.leaseExpiresAt);
   assert.ok(expires > Date.now() + 30000);
-  return { before, cut, expires };
+  const completed = rows.filter(row => row.event === completion);
+  assert.ok(completed.length <= 1);
+  return { before, cut, expires, completion: completed[0] };
+}
+
+// Never export the recovery reference, challenge or proof. The launcher
+// releases only a classification after rechecking FD 9 and all executable pins.
+let inspection;
+async function inspectInstallation() {
+  assert.ok(process.argv.length === 9 && repository === '/opt/sabalanerp' &&
+    sessionPath === path.join(reports, 'active-deployment-session.json') && phase === 'MUTATION_STARTED' &&
+    valid(deploymentId) && valid(releaseId) && /^[a-f0-9]{40}$/.test(targetCommit));
+  const { before, cut, expires, completion } = installationCut(false, true);
+  // Check both public origins without changing ingress. Recheck the same
+  // heartbeat after network waits, including the final executable pin check.
+  const envFile = path.join(repository, 'deploy/.env.prod');
+  const settings = () => readPinnedContent(envFile, undefined, { maximum: 1024 ** 2 }).toString('utf8');
+  const original = settings();
+  function verifyMaintenance() {
+    assert.ok(settings() === original);
+    for (const key of ['DOMAIN', 'INQUIRY_DOMAIN']) {
+      const lines = original.split(/\r?\n/).filter(line => line.startsWith(key + '='));
+      assert.equal(lines.length, 1);
+      const domain = lines[0].slice(key.length + 1);
+      assert.match(domain, /^[a-z0-9.-]+$/i);
+      const code = execFileSync('/usr/bin/curl', ['--disable', '--noproxy', '*', '--proto', '=https',
+        '--connect-timeout', '5', '--max-time', '12', '-sS', '-o', '/dev/null', '-w', '%{http_code}',
+        '--', 'https://' + domain + '/'], { env: { PATH: '/usr/bin:/bin' }, timeout: 13000,
+        encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+      assert.equal(code, '503');
+    }
+    assert.deepEqual(observeSession(), before);
+    assert.ok(expires > Date.now() + 30000);
+  }
+  verifyMaintenance();
+  const { inspectBiometricInstallation } = await import('./biometric-registry-controller.mjs');
+  const result = await inspectBiometricInstallation(Object.freeze({ repository, sessionPath, deploymentId,
+    releaseId, targetCommit, phase, command: 'inspect-installation', action: 'verify' }));
+  const { status, installation, heartbeat, operationId, reviewOperationId, journalAnchor,
+    generation, recoveryReference, preparedReference, expiresAt } = result;
+  assert.ok(Object.isFrozen(result) && installation === cut.hash && heartbeat === before.previousHash &&
+    ['sealed-absent', 'published-pending', 'pointer-pending', 'committed'].includes(status) &&
+    [operationId, reviewOperationId, journalAnchor, preparedReference].every(digest) &&
+    operationId !== reviewOperationId && preparedReference !== cut.details.legacyCheckpoint &&
+    Number.isSafeInteger(expiresAt) && expiresAt <= expires && expiresAt > Date.now());
+  const committed = status === 'committed';
+  assert.equal(generation, committed ? 1 : 0);
+  assert.equal(recoveryReference, committed ? preparedReference : null);
+  if (completion) {
+    assert.ok(committed && completion.phase === phase && completion.sequence > cut.sequence &&
+      digest(completion.details.independentReadback));
+    assert.deepEqual(completion.details, { format: 'sabalan-biometric-installation-completed/v1',
+      releaseId, targetCommit, installation, operationId, generation, recoveryReference, journalAnchor,
+      independentReadback: completion.details.independentReadback });
+  }
+  verifyMaintenance();
+  inspection = () => {
+    assert.deepEqual(observeSession(), before);
+    if (committed) assert.deepEqual(enrollment(), { generation, recoveryReference });
+    else assert.ok(!stat(pointer));
+    assert.ok(expires > Date.now() + 30000 && expiresAt > Date.now());
+    return status;
+  };
+}
+
+export function releaseInstallationInspection() {
+  assert.ok(command === 'inspect-installation' && !process.exitCode && inspection);
+  const status = inspection();
+  inspection = undefined;
+  process.stdout.write(status);
 }
 
 // This separate authority must verify the signed pre-staging decision, the
@@ -303,7 +374,10 @@ async function install() {
 }
 
 async function main() {
-  if (command.startsWith('installation-')) return install();
+  if (command === 'inspect-installation') return inspectInstallation();
+  // Also reject direct invocations of the authenticated runner. Enabling
+  // staging alone cannot supply enrollment-aware publication and rollback.
+  if (command.startsWith('installation-')) throw new Error('BIOMETRIC_INSTALLATION_HANDOFF_UNAVAILABLE');
   const current = enrollment();
   if (command === 'legacy' || (command === 'status' && !current)) {
     assert.equal(current, null);

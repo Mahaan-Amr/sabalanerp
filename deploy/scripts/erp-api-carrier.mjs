@@ -3,7 +3,7 @@ import {createHash} from 'node:crypto';
 import {isIPv4} from 'node:net';
 import {posix as path} from 'node:path';
 import fs from 'node:fs';
-import {assertBiometricCarrier,biometricApiMount,verifyBiometricFleet} from './biometric-registry-binding.mjs';
+import {assertBiometricCarrier,biometricApiMount,registrySource,registryTarget,verifyBiometricFleet} from './biometric-registry-binding.mjs';
 import {erpApiSlot,erpApiService} from './browser-release-routing.mjs';
 
 const network = 'sabalanerp_app_network';
@@ -126,6 +126,49 @@ export function verifyErpApiCarrier(input) {
   return verifyCarrier(input,'unless-stopped');
 }
 
+function createdApiBinds(plan, volumeSource) {
+  const directory='/erp-api/'+sha(plan.buildId);
+  return [[grantMount,plan.grants,false],['/run/sabalan-postgres','/run/sabalan-postgres',false],
+    [coordination+directory,volumeSource+directory,true],[registryTarget,registrySource,false]];
+}
+
+// Data for comparing a replacement against its drained predecessor. No
+// Compose graph, runnable command, credentials, or permission to start it.
+export function createdErpApiCarrierPlan({binding,priorWorker,claim,carrier}) {
+  try {
+    const {buildId,image}=binding;
+    const {commit,edgeAddress}=claim;
+    const plan=erpApiCarrierPlan({buildId,image,commit,workerSha256:priorWorker,edgeAddress});
+    verifyErpApiClaim({claim,plan,interrupted:true});
+    assert.deepEqual(binding,{...plan.binding,buildId,browserManifestSha256:binding.browserManifestSha256});
+    assert.ok(carrier.service===plan.service && carrier.image===image && carrier.status==='running' && carrier.health==='healthy' &&
+      [carrier.id,carrier.mountsSha256,carrier.activeClaimSha256,priorWorker].every(v=>typeof v==='string' && digest.test(v)) &&
+      claim.activeClaimSha256===carrier.activeClaimSha256 && claim.workerSha256===priorWorker &&
+      claim.commandSha256===sha('["sh","scripts/start-backend.sh"]\n'));
+    const volume='sabalanerp_recovery_coordination';
+    const source='/var/lib/docker/volumes/'+volume+'/_data';
+    const binds=createdApiBinds(plan,source).map(([target,origin,writable])=>Object.freeze({
+      type:'bind',source:origin,target,readOnly:!writable,createHostPath:false,propagation:'rprivate',
+    }));
+    return Object.freeze({
+      format:'sabalan-created-erp-api-plan/v1',service:plan.service,image,buildId,
+      predecessor:Object.freeze({id:carrier.id,mountsSha256:carrier.mountsSha256,
+        activeClaimSha256:carrier.activeClaimSha256,terminalClaimSha256:sha(JSON.stringify(claim))}),
+      state:'created',networkMode:network,publishAllPorts:false,ports:Object.freeze([]),
+      restart:'no',maximumRetryCount:0,autoRemove:false,privileged:false,
+      requiredLabels:Object.freeze({'com.docker.compose.project':'sabalanerp','com.docker.compose.service':plan.service,
+        'com.docker.compose.oneoff':'False','io.sabalan.browser.build-id':buildId,'io.sabalan.performance.source-commit':commit}),
+      requiredEnvironment:Object.freeze({BACKEND_RUNTIME_ROLE:'erp-api',ERP_API_BUILD_ID:buildId,
+        ERP_API_IMAGE:image,APP_COMMIT:commit,ERP_API_EDGE_IPV4:edgeAddress,ERP_API_WORKER_SHA256:priorWorker,
+        SABALAN_DATABASE_TRANSPORT:'native-postgres-v1',BIOMETRIC_WORKSTATION_REGISTRY_DIR:registryTarget}),
+      requiredMounts:Object.freeze([Object.freeze({type:'volume',name:volume,target:coordination,
+        readOnly:true,noCopy:true}),...binds]),
+    });
+  } catch {
+    throw new Error('ERP_API_CREATED_PLAN_UNPROVEN');
+  }
+}
+
 // Inspection only. The Maintenance owner authenticates installation-staged
 // and supplies its fleet digest and the complete [id, service, image, buildId]
 // census. The drained Worker's identity is never a serving or launch grant.
@@ -174,10 +217,8 @@ export function verifyCreatedErpApiCarrier({row,binding,priorWorker,edgeAddress,
       !['SABALAN_DIRECT_TARGET','DEPLOYMENT_ACCOUNTING_GRANT_SHA256','DEPLOYMENT_LEASE_TOKEN'].some(key=>Object.hasOwn(env,key)) &&
       !row.Mounts.some(m=>m.Destination==='/run/sabalan-native-accounting.json'));
     verifyBiometricFleet(registry,base,[expected[0]],[row]);
-    const directory='/erp-api/'+sha(buildId);
     const source=volumeFor(row,false);
-    for (const [target,path,writable] of [[grantMount,plan.grants,false],
-      ['/run/sabalan-postgres','/run/sabalan-postgres',false],[coordination+directory,source+directory,true]]) {
+    for (const [target,path,writable] of createdApiBinds(plan,source)) {
       const mounts=row.Mounts.filter(m=>m.Destination===target);
       assert.ok(mounts.length===1 && mounts[0].Type==='bind' && mounts[0].Source===path && mounts[0].RW===writable);
     }

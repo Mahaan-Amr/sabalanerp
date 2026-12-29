@@ -316,7 +316,7 @@ async function prepareInstallationReaders({session, rows, reports, request, pin,
   }
   const {BrowserRoutingStore} = await import('./browser-routing-store.mjs');
   const {compileBrowserApiBindings, erpApiService} = await import('./browser-release-routing.mjs');
-  const {erpApiCarrierPlan, verifyErpApiClaim} = await import('./erp-api-carrier.mjs');
+  const {createdErpApiCarrierPlan} = await import('./erp-api-carrier.mjs');
   settings.check();
   const registry = bundle('biometricWorkstationRegistry');
   registry.parseRegistryBase(settings.composeBase());
@@ -342,6 +342,8 @@ async function prepareInstallationReaders({session, rows, reports, request, pin,
     isDeepStrictEqual(backend.connection, {host: '/run/sabalan-postgres', port: 5432, user: 'sabalan_application_runtime'}));
   const slots = path.join(coordination, 'erp-api');
   const expectedSlots = [];
+  const prior = recordedReaders(rows, request, session, approval);
+  const apiPlans = [];
   const terminalClaims = [sha(JSON.stringify(backend))];
   const readers = [];
   for (const owner of Object.values(owners)) {
@@ -352,12 +354,11 @@ async function prepareInstallationReaders({session, rows, reports, request, pin,
       const slot = sha(owner.buildId);
       expectedSlots.push(slot);
       const claim = claimAt(path.join(slots, slot));
-      const api = erpApiCarrierPlan({buildId: owner.buildId, image: owner.image, commit: claim.commit,
-        workerSha256: backend.activeClaimSha256, edgeAddress: claim.edgeAddress});
-      required(api.service === service && claim.workerSha256 === backend.activeClaimSha256 &&
-        isDeepStrictEqual(owner, {...api.binding, buildId: owner.buildId, browserManifestSha256: owner.browserManifestSha256}));
-      verifyErpApiClaim({claim, plan: api, interrupted: true});
-      terminalClaims.push(sha(JSON.stringify(claim)));
+      const carrier = prior.carriers.find(item => item.service === service);
+      const api = createdErpApiCarrierPlan({binding: owner, priorWorker: backend.activeClaimSha256, claim, carrier});
+      required(api.service === service);
+      apiPlans.push(api);
+      terminalClaims.push(api.predecessor.terminalClaimSha256);
     }
     readers.push({service, buildId: owner.buildId, image: owner.image});
   }
@@ -369,13 +370,12 @@ async function prepareInstallationReaders({session, rows, reports, request, pin,
   required(isDeepStrictEqual(await routing.readPublication(), head));
   await routing.readErpFrontendHistory();
   settings.check();
-  const prior = recordedReaders(rows, request, session, approval);
   required(isDeepStrictEqual(terminalClaims, rows.find(row => row.event === drainEvent).details.terminalClaims));
   const observed = {publicationSha256: head.publicationSha256, rollbackBuildId: head.rollbackBuildId, readers,
     priorWorker: backend.activeClaimSha256, previousBackend: rollbackReleaseSet.backend,
     candidateBackend: binding.content.images.backend.image};
   required(Object.keys(observed).every(key => isDeepStrictEqual(observed[key], prior[key])));
-  return {...observed, terminalClaims};
+  return {...observed, terminalClaims, apiPlans: Object.freeze(apiPlans)};
 }
 
 // A created container has never served traffic. Only the installation boundary
@@ -410,10 +410,23 @@ function inspectCreatedReaders(context, plan) {
     const values = key => config.Env.filter(line => line.startsWith(key + '=')).map(line => line.slice(key.length + 1));
     const roles = values('BACKEND_RUNTIME_ROLE');
     if (service === 'backend') required(!roles.length || isDeepStrictEqual(roles, ['standalone']));
-    else required(isDeepStrictEqual(roles, ['erp-api']) &&
-      isDeepStrictEqual(values('ERP_API_BUILD_ID'), [reader.buildId]) &&
-      isDeepStrictEqual(values('ERP_API_IMAGE'), [reader.image]) &&
-      config.Labels['io.sabalan.browser.build-id'] === reader.buildId);
+    else {
+      const api = plan.apiPlans.find(item => item.service === service);
+      required(api && row.Id !== api.predecessor.id && host.NetworkMode === api.networkMode &&
+        Object.entries(api.requiredLabels).every(([key, value]) => config.Labels[key] === value) &&
+        Object.entries(api.requiredEnvironment).every(([key, value]) => isDeepStrictEqual(values(key), [value])));
+      for (const mount of api.requiredMounts) {
+        const matches = row.Mounts.filter(m => m.Destination === mount.target);
+        const [actual] = matches;
+        required(matches.length === 1 && actual.Type === mount.type && actual.RW === !mount.readOnly &&
+          (mount.type === 'volume' ? actual.Name === mount.name :
+            actual.Source === mount.source && actual.Propagation === mount.propagation));
+      }
+      // The registry is the sole addition to this API's original mount set.
+      const preserved = row.Mounts.filter(m => m.Destination !== registryTarget).map(m =>
+        sha(JSON.stringify([m.Type, m.Name ?? null, m.Source ?? null, m.Destination, m.RW, m.Mode ?? null, m.Propagation ?? null])));
+      required(sha(JSON.stringify(preserved.sort())) === api.predecessor.mountsSha256);
+    }
     required(s.Status === 'created' && s.Pid === 0 && s.Running === false && s.Paused === false &&
       s.Restarting === false && s.Dead === false && s.OOMKilled === false && s.ExitCode === 0 &&
       s.Error === '' && s.StartedAt === '0001-01-01T00:00:00Z' && s.FinishedAt === s.StartedAt &&

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {isIPv4} from 'node:net';
+import {posix as path} from 'node:path';
 import fs from 'node:fs';
 import {assertBiometricCarrier,biometricApiMount,verifyBiometricFleet} from './biometric-registry-binding.mjs';
 import {erpApiSlot,erpApiService} from './browser-release-routing.mjs';
@@ -41,13 +42,33 @@ function readClaim(file) {
   return fs.readFileSync(file);
 }
 
+// Mirror runtimeNativeAuthority's Maintenance-only SMS boundary. Inspect
+// metadata only, including parent binds and files remounted under aliases.
+const smsFiles = ['/run/sabalan-native-sms.json','/run/sabalan-native-sms-drain.json',
+  '/run/sabalan-buyer-sms-hold.json','/run/sabalan-sms-installation.json'];
+
+function overlapsSmsFile(value) {
+  if (typeof value !== 'string' || !path.isAbsolute(value)) return true;
+  const name=path.resolve(value);
+  return name==='/' || smsFiles.some(file=>name===file || file.startsWith(name+'/') || name.startsWith(file+'/'));
+}
+
+function assertNoSmsMaintenanceContext(config,mounts) {
+  assert.ok(Array.isArray(config.Env) && !config.Env.some(line=>line.startsWith('DEPLOYMENT_SMS_'))
+    && !Object.keys(config.Volumes??{}).some(overlapsSmsFile)
+    && !mounts.some(m=>overlapsSmsFile(m.Destination) || (m.Source && overlapsSmsFile(m.Source))),
+    'ERP_API_MAINTENANCE_CONTEXT');
+}
+
 function envOf(row) {
+  assertNoSmsMaintenanceContext(row.Config,row.Mounts);
   const env = Object.fromEntries(row.Config.Env.map(line=>[line.slice(0,line.indexOf('=')),line.slice(line.indexOf('=')+1)]));
   assert.equal(Object.keys(env).length,row.Config.Env.length);
   return env;
 }
 
 export function assertServingContext(row,qa=false) {
+  assertNoSmsMaintenanceContext(row.Config,row.Mounts);
   const control=['SABALAN_DIRECT_TARGET','DEPLOYMENT_ACCOUNTING_GRANT_SHA256'];
   assert.ok(!row.Config.Env.some(line=>control.includes(line.split('=',1)[0]))
     && !row.Mounts.some(m=>m.Destination==='/run/sabalan-native-accounting.json'),
@@ -284,6 +305,7 @@ export async function launchErpApiCarrier({plan,backend,docker,environment,asser
   const compose = erpApiCompose({plan,backend,environment,qaPlanSha256});
   const [image] = JSON.parse(docker(['image','inspect',plan.image]));
   assert.equal(image.Id,plan.image);
+  assertNoSmsMaintenanceContext(image.Config,[]);
   assert.equal(image.Config.Labels['io.sabalan.performance.source-commit'],plan.commit);
   assert.equal(image.Config.Labels['io.sabalan.performance.source-hash'],environment.PERFORMANCE_RELEASE_SOURCE_HASH);
   await assertOwnership();

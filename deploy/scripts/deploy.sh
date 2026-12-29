@@ -3595,7 +3595,38 @@ if [ "${DEPLOYMENT_MODE}" = release ] && [ "${CAPTURE_ONLY}" -eq 0 ] \
   && [ "${CUSTOMER_ALLOCATION_CURRENT_DATA_ROLLBACK}" -eq 0 ] \
   && [ "${DEPLOYMENT_CLAMAV_OPERATION}" != incident-recovery ] \
   && [ "${DEPLOYMENT_INITIAL_SCHEMA_BOOTSTRAP:-false}" != true ]; then
-  run_backend_timed 60 node dist/scripts/deployment-owned-migrations.js --verify-plan
+  # Plan inspection can succeed without authorizing the generic migration runner.
+  # Preserve the producer status separately from its single JSON line under /bin/sh.
+  {
+    plan_status=0
+    run_backend_timed 60 node dist/scripts/deployment-owned-migrations.js --verify-plan || plan_status=$?
+    printf '\n%s\n' "$plan_status"
+  } | node -e '
+    try {
+      const raw = require("node:fs").readFileSync(0);
+      const [line] = raw.toString("utf8").split("\n", 1);
+      const plan = JSON.parse(line);
+      const {pending, protectedMigrationPlanVerified} = plan;
+      if (!raw.equals(Buffer.from(JSON.stringify(plan) + "\n\n0\n")) ||
+          protectedMigrationPlanVerified !== true || !Array.isArray(pending) ||
+          pending.some(name => typeof name !== "string" || !/^\d{14}_[a-zA-Z0-9_]+$/.test(name)) ||
+          new Set(pending).size !== pending.length) throw Error();
+      if (pending.includes("20261228170000_sms_tracking")) {
+        console.error("SMS migration 559 requires dedicated Maintenance. The ordinary release cannot apply it.");
+        process.exit(1);
+      }
+      // Older accounting plans carry releaseAdmission:false until checkpointing.
+      const fields = Object.keys(plan).sort().join(",");
+      const sha = value => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
+      if (fields !== "pending,protectedMigrationPlanVerified" &&
+          !(fields === "historySha256,pending,protectedMigrationPlanVerified,releaseAdmission,releaseSetSha256" &&
+            plan.releaseAdmission === false && sha(plan.historySha256) && sha(plan.releaseSetSha256))) throw Error();
+      console.log(line);
+    } catch {
+      console.error("Migration preflight failed or did not return one verified ordinary release plan.");
+      process.exitCode = 1;
+    }
+  ' || exit 1
 fi
 if [ "${protected_backend_role}" = RESTRICTED ]; then
   run_backend node -e 'const fs=require("node:fs"),expected=process.env.SYSTEM_RECOVERY_POSTGRES_IMAGE_ID;const actual=JSON.parse(fs.readFileSync("/opt/recovery-postgres-root/identity.json","utf8"));if(!/^sha256:[a-f0-9]{64}$/.test(expected||"")||actual.imageId!==expected)process.exit(1)'

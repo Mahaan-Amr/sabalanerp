@@ -62,11 +62,23 @@ function activeStore(pin, session) {
       AND inet_server_addr() IS NULL AND current_setting('listen_addresses')=''
       AND l.locktype='advisory' AND l.granted AND l.mode='ExclusiveLock'
       AND l.classid=0 AND l.objid=741936425 AND l.objsubid=1 AND l.database=a.datid
-      AND a.datname='postgres' AND a.application_name='sabalan-lock-'||d.id AND a.usename=current_user;`;
-  return {async findActive() {
+      AND a.datname='postgres' AND a.application_name='sabalan-lock-'||d.id AND a.usename=current_user`;
+  return {async findActive(retiredNamespace) {
+    // Same read-only statement as the live lease and advisory holder. The
+    // old tag is a cluster-wide exclusion, never proof of a new pool's owner.
+    let quiet = '';
+    if (retiredNamespace !== undefined) {
+      required(typeof retiredNamespace === 'string' && /^sabalan-rt-[a-f0-9]{48}$/.test(retiredNamespace));
+      quiet = `
+      AND current_setting('track_activities')='on'
+      AND EXISTS (SELECT FROM pg_roles WHERE rolname=current_user
+        AND (rolsuper OR pg_has_role(current_user,'pg_read_all_stats','USAGE')))
+      AND NOT EXISTS (SELECT FROM pg_stat_activity WHERE application_name='${retiredNamespace}')
+      AND NOT EXISTS (SELECT FROM pg_prepared_xacts)`;
+    }
     const row = JSON.parse(execute(pin.psqlPath, ['-XwqAt', '-v', 'ON_ERROR_STOP=1', '-h', pin.socketDirectory,
       '-p', '5432', '-U', pin.operator, '-d', 'dbname=sabalanerp require_auth=scram-sha-256 passfile=/etc/sabalan-postgres/pgpass'],
-    query, {...env, PGCONNECT_TIMEOUT: '4', PGCLIENTENCODING: 'UTF8',
+    query + quiet + ';', {...env, PGCONNECT_TIMEOUT: '4', PGCLIENTENCODING: 'UTF8',
       PGOPTIONS: '-c default_transaction_read_only=on -c statement_timeout=5000 -c search_path=pg_catalog'}));
     required(['operator','databaseOid','systemIdentifier'].every(k => row[k] === pin[k]) &&
       ['deploymentId','releaseId','targetCommit','owner','phase'].every(k => row[k] === session[k]) &&
@@ -702,6 +714,39 @@ function readerRecoverySteps({reports, remote, trust, request, binding, approval
   // Keep the controller's mixed-fleet veto until a qualified installation
   // grant issuer and an independent active Worker check are both available.
   required(!recoveringWorker || inventory.carriers.length === 1, 'BIOMETRIC_READER_REBIND_UNAVAILABLE');
+  const claimFile = '/var/lib/docker/volumes/sabalanerp_recovery_coordination/_data/deployment-runtime-native.json';
+  let retiredNamespace, terminalPin;
+  if (recoveringWorker) {
+    // Match backend-runtime-owner.encode and the controller's nativeClaimBytes.
+    // The terminal journal digest instead covers parsed JSON without LF.
+    const encode = claim => {
+      const json = JSON.stringify(claim, (_, value) => {
+        if (typeof value === 'number') required(Number.isSafeInteger(value));
+        if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+        return Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]]));
+      });
+      return Buffer.from(json.replace(/[\u007f-\uffff]/g,
+        unit => '\\u' + unit.charCodeAt(0).toString(16).padStart(4, '0')) + '\n');
+    };
+    const raw = readPinnedContent(claimFile, undefined, {maximum: 16384});
+    const claim = JSON.parse(raw);
+    required((fs.lstatSync(claimFile).mode & 0o7777) === 0o600 && raw.equals(encode(claim)) &&
+      sha(JSON.stringify(claim)) === terminalClaims[stopped.indexOf(worker.id)] &&
+      claim.format === 'sabalan-runtime-native/v1' && claim.role === 'standalone' && claim.phase === 'QUIESCENT' &&
+      claim.nativeReaped === true && claim.databaseQuiet === true && claim.nativeStatus === 0 &&
+      typeof claim.stoppedBySignal === 'boolean' && claim.activeClaimSha256 === inventory.priorWorker &&
+      typeof claim.instanceId === 'string' && /^[a-f0-9]{48}$/.test(claim.instanceId) &&
+      claim.namespace === 'sabalan-rt-' + claim.instanceId && claim.clusterIdentifier === binding.systemIdentifier &&
+      claim.initialDatabase.name === 'sabalanerp' && claim.initialDatabase.oid === binding.databaseOid &&
+      isDeepStrictEqual(claim.connection, {host: '/run/sabalan-postgres', port: 5432, user: 'sabalan_application_runtime'}) &&
+      claim.commandSha256 === sha('["sh","scripts/start-backend.sh"]\n'));
+    const predecessor = {...claim, phase: 'ACTIVE'};
+    for (const key of ['nativeReaped','databaseQuiet','nativeStatus','stoppedBySignal','activeClaimSha256'])
+      delete predecessor[key];
+    required(sha(encode(predecessor)) === inventory.priorWorker);
+    retiredNamespace = claim.namespace;
+    terminalPin = sha(raw);
+  }
   const bytes = Buffer.from(JSON.stringify({format: 'sabalan-biometric-reader-recovery-intent/v1',
     deploymentId, releaseId, targetCommit, heartbeat, maintenanceSha256, inventorySha256, rollbackInventory,
     drainIntentSha256, recoveryReadySha256, recoveryHandoff, independentReadback, order}) + '\n');
@@ -728,11 +773,15 @@ function readerRecoverySteps({reports, remote, trust, request, binding, approval
     await guard();
     required(!failed && until > Date.now() + 30000);
     verifyFence();
+    if (recoveringWorker && (stage === 'intent' || (stage === 'before' && order[index] === worker.id))) {
+      readPinnedContent(claimFile, terminalPin, {maximum: 16384});
+      required((fs.lstatSync(claimFile).mode & 0o7777) === 0o600);
+    }
     if (workerSha256 !== inventory.priorWorker) {
-      const active = JSON.parse(readPinnedContent(
-        '/var/lib/docker/volumes/sabalanerp_recovery_coordination/_data/deployment-runtime-native.json',
-        workerSha256, {maximum: 16384}));
+      const active = JSON.parse(readPinnedContent(claimFile, workerSha256, {maximum: 16384}));
       required(active.format === 'sabalan-runtime-native/v1' && active.role === 'standalone' &&
+        typeof active.instanceId === 'string' && /^[a-f0-9]{48}$/.test(active.instanceId) &&
+        active.namespace === 'sabalan-rt-' + active.instanceId && active.namespace !== retiredNamespace &&
         active.phase === 'ACTIVE' && active.clusterIdentifier === binding.systemIdentifier &&
         active.initialDatabase.name === 'sabalanerp' && active.initialDatabase.oid === binding.databaseOid);
     }
@@ -744,6 +793,7 @@ function readerRecoverySteps({reports, remote, trust, request, binding, approval
     }
   };
   return Object.freeze({
+    retiredNamespace,
     async read() {
       if (busy || stage === 'done') failed = true;
       required(!failed);
@@ -928,7 +978,7 @@ async function withInstallationOwner(input, work, observationOnly, recoverySteps
     let appended;
     if (blocked) required(/^deploy-[a-zA-Z0-9_-]{1,153}$/.test(deploymentId));
     const intentFile = blocked && path.join(reports, 'biometric-reader-drain-' + deploymentId + '.json');
-    let inspectIntent, admitted = false, drainRequested = false;
+    let inspectIntent, steps, admitted = false, drainRequested = false;
     const guard = async () => {
       if (blocked && !historical && !admitted) required(absent(intentFile));
       if (inspectIntent && (historical || admitted)) inspectIntent(historical);
@@ -956,7 +1006,7 @@ async function withInstallationOwner(input, work, observationOnly, recoverySteps
       if (preflight) required(absent(sessionPath));
       else {
         required(isDeepStrictEqual(privateDocument(sessionPath, 0o600, 1024 ** 2), session) &&
-          (await store.findActive()).leaseExpiresAt.getTime() === deadline);
+          (await store.findActive(steps?.retiredNamespace)).leaseExpiresAt.getTime() === deadline);
         const observed = await validateDeploymentHostJournal(journal);
         required(isDeepStrictEqual(observed, appended ? [...rows, appended] : rows));
       }
@@ -1014,7 +1064,7 @@ async function withInstallationOwner(input, work, observationOnly, recoverySteps
       if (!preparing) required(['legacyCheckpoint','rollbackInventory','independentReadback']
         .every(key => approval[key] === cut[0].details[key]));
     }
-    let completion, expected, steps, observationVerified = false;
+    let completion, expected, observationVerified = false;
     gate.assertOwnership = async () => {
       const current = await review.read('installation-gate');
       required(isDeepStrictEqual(authenticatedHandoff(current, request, rollbackReleaseSetSha256), handoff));
@@ -1074,8 +1124,11 @@ async function withInstallationOwner(input, work, observationOnly, recoverySteps
           (!Object.hasOwn(approval, 'admission') || approval.admission === admission));
         await gate.assertOwnership();
         expected = {expiresAt};
-        if (recovering) steps = readerRecoverySteps({reports, remote: inbox, trust, request, binding, approval,
-          entry: rows.find(row => row.event === inventoryEvent).details, admission, guard: gate.assertOwnership});
+        if (recovering) {
+          steps = readerRecoverySteps({reports, remote: inbox, trust, request, binding, approval,
+            entry: rows.find(row => row.event === inventoryEvent).details, admission, guard: gate.assertOwnership});
+          await gate.assertOwnership();
+        }
         return structuredClone({heartbeat, inventorySha256, rollbackInventory, recoveryHandoff, independentReadback,
           expiresAt, drainIntentSha256, admission, executorSha256, recoveryReadySha256, stopped, terminalClaims, finished,
           descendantClosureSha256, sqlQuietSha256, unknownCount, remainingDescendants, remainingSessions, preparedTransactions});

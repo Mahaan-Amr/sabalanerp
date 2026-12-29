@@ -55,6 +55,11 @@ def day_shape_sql():
         '    ELSE (("startTime" IS NULL) AND ("endTime" IS NULL))\nEND)',
     ]
 
+    return _table_shape_sql(table, columns, constraints, indexes)
+
+
+def _table_shape_sql(table, columns, constraints, indexes):
+    """Canonical PostgreSQL 15 definitions from module-local constants only."""
     def literals(items):
         return 'ARRAY[' + ','.join("'" + item.replace("'", "''") + "'" for item in items) + ']::text[]'
 
@@ -169,6 +174,123 @@ def check_serving_catalog(identity):
     pg.require(row['ready'] is True and row['oid'] == identity['databaseOid']
                and row['system'] == identity['systemIdentifier']
                and identity == pg.verify() and lock == _lock(), 'edge catalog unproven')
+
+
+SMS = '20261228170000_sms_tracking'
+SMS_SHA256 = '67eb830d856e7bd55345c758eb631970d611086a93bbabe7d0663f47e5a49dfa'
+SMS_LEDGER_SHA256 = '07f8c1c934499b78dd4b0bcd44ffe340af46ad9a158ddea52b87fe77a9cc2218'
+
+
+def _sms_shape_sql():
+    activation = 'public.sms_tracking_activation'
+    records = 'public.sms_delivery_records'
+    cutoff = _table_shape_sql(activation, [
+        'id:integer:true:', 'effectiveAt:timestamp(3) with time zone:true:',
+    ], ['PRIMARY KEY (id)', 'CHECK ((id = 1))'], [
+        f'CREATE UNIQUE INDEX sms_tracking_activation_pkey ON {activation} USING btree (id)',
+    ])
+    delivery = _table_shape_sql(records, [
+        'id:text:true:', 'templateId:integer:true:', 'recipientSuffix:text:true:',
+        'createdAt:timestamp(3) with time zone:true:CURRENT_TIMESTAMP', 'state:text:true:',
+        'providerMessageId:text:false:', 'failure:text:false:', 'deliveryCode:integer:false:',
+        'deliveredAt:timestamp(3) with time zone:false:', 'lastCheckedAt:timestamp(3) with time zone:false:',
+        'nextCheckAt:timestamp(3) with time zone:false:',
+    ], [
+        'PRIMARY KEY (id)',
+        """CHECK (("recipientSuffix" ~ '^[0-9]{0,4}$'::text))""",
+        "CHECK ((state = ANY (ARRAY['SUBMITTING'::text, 'ACCEPTED'::text, 'REJECTED'::text, "
+        "'UNKNOWN'::text, 'DELIVERED'::text, 'UNDELIVERED'::text])))",
+    ], [
+        f'CREATE UNIQUE INDEX sms_delivery_records_pkey ON {records} USING btree (id)',
+        f'CREATE UNIQUE INDEX "sms_delivery_records_providerMessageId_key" ON {records} USING btree ("providerMessageId")',
+        f'CREATE INDEX "sms_delivery_records_state_nextCheckAt_idx" ON {records} USING btree (state, "nextCheckAt")',
+        f'CREATE INDEX "sms_delivery_records_createdAt_idx" ON {records} USING btree ("createdAt")',
+    ])
+    return f"""({cutoff}) AND ({delivery})
+      AND (SELECT count(*)=2 AND bool_and(
+        c.relkind='r' AND NOT c.relispartition AND NOT c.relrowsecurity
+        AND NOT EXISTS (SELECT FROM pg_inherits WHERE inhparent=c.oid OR inhrelid=c.oid)
+        AND NOT EXISTS (SELECT FROM pg_trigger WHERE tgrelid=c.oid)
+        AND NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid=c.oid AND attacl IS NOT NULL)
+        AND r.rolcanlogin AND NOT r.rolsuper AND NOT r.rolcreaterole AND NOT r.rolcreatedb
+        AND NOT r.rolreplication AND NOT r.rolbypassrls AND NOT pg_has_role(r.oid,c.relowner,'MEMBER')
+        AND has_schema_privilege(r.oid,c.relnamespace,'USAGE')
+        AND has_table_privilege(r.oid,c.oid,'SELECT')
+        AND has_table_privilege(r.oid,c.oid,'INSERT')=(c.oid='{records}'::regclass)
+        AND has_table_privilege(r.oid,c.oid,'UPDATE')=(c.oid='{records}'::regclass)
+        AND NOT has_table_privilege(r.oid,c.oid,'DELETE,TRUNCATE,REFERENCES,TRIGGER')
+        AND NOT has_table_privilege(r.oid,c.oid,
+          'SELECT WITH GRANT OPTION,INSERT WITH GRANT OPTION,UPDATE WITH GRANT OPTION')
+        AND (SELECT array_agg(privilege_type ORDER BY privilege_type COLLATE "C")
+               FROM aclexplode(c.relacl) WHERE grantee=r.oid)
+            IS NOT DISTINCT FROM CASE WHEN c.oid='{activation}'::regclass THEN ARRAY['SELECT']
+                                      ELSE ARRAY['INSERT','SELECT','UPDATE'] END
+        AND NOT EXISTS (SELECT FROM aclexplode(c.relacl) WHERE grantee=0))
+        FROM pg_class c CROSS JOIN pg_roles r WHERE r.rolname='sabalan_application_runtime'
+          AND c.oid IN ('{activation}'::regclass,'{records}'::regclass))"""
+
+
+def check_sms_catalog(identity, deployment_id, target_commit, receipt_sha256):
+    """Post-migration readback only, before reopening. The protected owner must
+    supply the independent transaction receipt digest, never one read here.
+    No fallback from the 558 preflight and no admission or lease acquisition.
+    """
+    lock = _lock()
+    pg.require(identity == pg.verify() and identity['database'] == 'sabalanerp'
+               and identity['auth'] == 'scram' and identity['operator'] == identity['peerRole'],
+               'unexpected SMS database')
+    pg.require(re.fullmatch(r'deploy-[A-Za-z0-9_-]{1,43}', deployment_id)
+               and re.fullmatch('[a-f0-9]{40}', target_commit)
+               and re.fullmatch('[a-f0-9]{64}', receipt_sha256), 'invalid SMS readback binding')
+    sql = f"""BEGIN READ ONLY;
+      SET LOCAL search_path=pg_catalog;
+      SET LOCAL lock_timeout='1s';
+      SET LOCAL statement_timeout='5s';
+      WITH history AS MATERIALIZED (
+        SELECT migration_name, checksum, finished_at, migration_name || ':' || checksum AS entry
+        FROM public._prisma_migrations WHERE rolled_back_at IS NULL
+      ), sms AS MATERIALIZED (
+        SELECT * FROM public._prisma_migrations WHERE migration_name='{SMS}'
+      )
+      SELECT json_build_object('ready',
+        (SELECT count(*)=559 AND count(DISTINCT migration_name)=559
+          AND bool_and(finished_at IS NOT NULL AND checksum IS NOT NULL)
+          AND encode(sha256(convert_to(string_agg(entry,chr(10) ORDER BY migration_name COLLATE "C"),
+            'UTF8')),'hex')='{SMS_LEDGER_SHA256}'
+          AND encode(sha256(convert_to(string_agg(entry,chr(10) ORDER BY migration_name COLLATE "C")
+            FILTER (WHERE migration_name<>'{SMS}'),'UTF8')),'hex')='{LEDGER_SHA256}' FROM history)
+        AND (SELECT count(*)=1 FROM sms)
+        AND (SELECT count(*)=1 FROM public.sms_tracking_activation)
+        AND EXISTS (SELECT FROM sms m JOIN public.deployment_operations d ON d.id='{deployment_id}'
+          CROSS JOIN public.sms_tracking_activation a
+          WHERE m.rolled_back_at IS NULL AND m.applied_steps_count=1 AND m.checksum='{SMS_SHA256}'
+            AND d."releaseId"='{deployment_id[7:]}' AND d."targetCommit"='{target_commit}'
+            AND d.phase IN ('MUTATION_STARTED','MIGRATIONS_APPLIED','RELEASE_STARTED','GATES_PASSED')
+            AND d."activeKey"='production' AND d."completedAt" IS NULL
+            AND d."leaseExpiresAt">(clock_timestamp() AT TIME ZONE 'UTC')
+            AND a.id=1 AND isfinite(a."effectiveAt")
+            AND a."effectiveAt">=(d."startedAt" AT TIME ZONE 'UTC')
+            AND a."effectiveAt"<=m.finished_at::timestamptz(3) AND m.finished_at<=clock_timestamp()
+            AND encode(sha256(convert_to(m.logs,'UTF8')),'hex')='{receipt_sha256}'
+            AND m.logs::jsonb->>'format'='sabalan-protected-current-release/v2'
+            AND m.logs::jsonb->>'deploymentId'=d.id AND m.logs::jsonb->>'releaseId'=d."releaseId"
+            AND m.logs::jsonb->>'sqlSha256'=m.checksum
+            AND m.logs::jsonb->>'catalogSha256' ~ '^[a-f0-9]{{64}}$'
+            AND m.logs::jsonb->>'releaseSetSha256' ~ '^[a-f0-9]{{64}}$'
+            AND m.logs::jsonb->'catalogDatabase'=jsonb_build_object('name',current_database(),
+              'oid',(SELECT oid::text FROM pg_database WHERE datname=current_database()),
+              'systemIdentifier',(pg_control_system()).system_identifier::text))
+        AND {_sms_shape_sql()},
+        'oid',(SELECT oid::text FROM pg_database WHERE datname=current_database()),
+        'system',(pg_control_system()).system_identifier::text);
+      ROLLBACK;"""
+    row = pg.bounded_query([pg.PSQL, '-XwqAt', '-v', 'ON_ERROR_STOP=1', '-h', pg.SOCKET,
+                            '-p', '5432', '-U', identity['operator'], '-d',
+                            f"dbname=sabalanerp require_auth=scram-sha-256 passfile={pg.BASE}/pgpass",
+                            '-c', sql])
+    pg.require(row['ready'] is True and row['oid'] == identity['databaseOid']
+               and row['system'] == identity['systemIdentifier']
+               and identity == pg.verify() and lock == _lock(), 'SMS catalog unproven')
 
 
 def read_checkpoint(authority):

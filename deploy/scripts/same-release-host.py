@@ -255,6 +255,7 @@ def api_grants(pin):
 
 def identities(fleet, interrupted, *, native=False, edge=None, rebinding=False, deferred=None):
     result = {}
+    transport = transport_reader()
     for item in fleet:
         labels = item['Config']['Labels']
         name = labels['com.docker.compose.service']
@@ -263,6 +264,9 @@ def identities(fleet, interrupted, *, native=False, edge=None, rebinding=False, 
                 and re.fullmatch('sha256:[a-f0-9]{64}', item['Image'])
                 and item['State']['Status'] == 'running')
         api = rotating(edge) and is_api(name)
+        # Return, interrupted recovery and API rebind can defer health only.
+        if name == 'backend' or api:
+            transport.verify_serving_sms_isolation(item)
         if not ((interrupted and name == 'backend') or (api and (interrupted or rebinding))):
             if item['State']['Health']['Status'] != 'healthy':
                 # Only the native publication witness may excuse a failed
@@ -580,11 +584,15 @@ def verify_private_sources(sources):
         require(reserved == {'backend': [PG_SOCKET], 'nginx': [EDGE_SOCKET], 'frontend': []}[service])
 
 
-def verify_native_mounts(services, edge=None):
+def transport_reader():
     spec = importlib.util.spec_from_file_location('transport', Path(__file__).with_name('native_postgres_transport.py'))
     transport = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(transport)
-    transport.verify_live_volumes(services, docker, rotating_edge=rotating(edge))
+    return transport
+
+
+def verify_native_mounts(services, edge=None):
+    transport_reader().verify_live_volumes(services, docker, rotating_edge=rotating(edge))
     sources = {name: [str(Path(m['Source']).resolve(strict=True)) for m in item['Mounts']
                       if m['Type'] == 'bind'] for name, item in services.items()}
     if edge:

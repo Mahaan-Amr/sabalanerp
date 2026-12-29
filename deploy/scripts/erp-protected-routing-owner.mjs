@@ -6,7 +6,7 @@ import {createHash, randomBytes} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import {BrowserRoutingPublicationLock, BrowserRoutingStore} from './browser-routing-store.mjs';
 import {assertDispatchActivation} from './erp-api-carrier.mjs';
-import {inspectBlueGreenCandidate,inspectVersionedCandidate,inspectPairedUiCandidate} from './erp-blue-green-candidate.mjs';
+import {candidateGit,inspectBlueGreenCandidate,inspectVersionedCandidate,inspectPairedUiCandidate} from './erp-blue-green-candidate.mjs';
 import {readPinnedContent, validateInstalledApplicationGraph} from './prebuilt-release-plan.mjs';
 import {assertProtectedErpRemoteMount,protectedQaSelectorEnvironment,verifyProtectedErpTarget} from './protected-erp-target.mjs';
 import {productionImageStore} from './production-image-execution-binding.mjs';
@@ -842,7 +842,14 @@ export async function publishProtectedErpRouting({repository,envFile,operation,e
       assert.equal(evidence.after?.activationMicros,checkpoint.smsActivationMicros,
         'ERP_ROUTING_WORKER_ACTIVATION_CHANGED');
       const {assessSmsWorkerCompatibility}=await import('./erp-sms-worker-compatibility.mjs');
-      const review=assessSmsWorkerCompatibility({action:'rollback',image:worker.Image,
+      const commit=decision.backendCommit;
+      assert.ok(typeof commit==='string' && /^[a-f0-9]{40}$/.test(commit) &&
+        commit===worker.Config.Labels['io.sabalan.performance.source-commit'],'ERP_ROUTING_WORKER_SOURCE_CHANGED');
+      const git=candidateGit(repository);
+      const source={commit,tree:git('rev-parse','--verify',commit+'^{tree}').trim(),
+        backendTree:git('rev-parse','--verify',commit+':backend').trim()};
+      lock.assertOwned();
+      const review=assessSmsWorkerCompatibility({action:'rollback',image:worker.Image,source,
         cutSha256:receipt.cutSha256},evidence);
       assert.equal(review.status,'independent-admission-required','ERP_ROUTING_WORKER_RETURN_INCOMPATIBLE');
       // Never downgrade a 560 observation to the 559 worker qualification.

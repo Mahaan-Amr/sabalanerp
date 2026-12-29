@@ -111,7 +111,9 @@ async function review(){
         source.backendTree!==git('rev-parse','--verify',candidate+':backend').trim() ||
         sample.evidence?.after?.ledger?.sha256!==transition?.after?.sha256)
       blockers.add(action+':worker-candidate-mismatch');
-    const result=assessSmsWorkerCompatibility({action,image:target,cutSha256:sample.cutSha256},sample.evidence);
+    const result=assessSmsWorkerCompatibility({action,image:target,cutSha256:sample.cutSha256,
+      source:{commit:candidate,tree:plan.applicationTree,backendTree:git('rev-parse','--verify',candidate+':backend').trim()}},
+      sample.evidence);
     assert.ok(result.productionAdmission===false && result.workerStartAllowed===false && result.onlineMutation===false);
     worker[action]={status:result.status,conflicts:result.conflicts};
     for(const reason of result.conflicts)blockers.add(action+':'+reason);

@@ -99,10 +99,17 @@ export function assessSmsWorkerCompatibility(request, evidence) {
     conflicts.push('migration-history-or-downgrade');
     return result();
   }
-  const {ledger:tracking,source}=history;
-  // f70593ac still pins the 558 -> 559 installer. Only compare an already
-  // active 560 owner across a code return. No handoff inherits that proof.
-  if (!rollback && tracking.count!==559) conflicts.push('worker-handoff-history-unproven');
+  const {ledger:tracking}=history;
+  // A controller-only commit changes the outer tree. The protected caller
+  // resolves both trees from the independently selected commit, never from
+  // the manifest or qualification being compared. Only the reviewed backend
+  // containing the combined transaction can supply a 560 handoff.
+  const selected=request.source;
+  const combined=tracking.count===560 && selected?.backendTree==='73acf53a202011f8e3d60f2e59cb546d205ca321'
+    && [selected.commit,selected.tree].every(id=>typeof id==='string' && /^[a-f0-9]{40}$/.test(id));
+  const source=combined ? {commit:selected.commit,tree:selected.tree,backendTree:selected.backendTree} : history.source;
+  if (selected!==undefined && !same(selected,source)) conflicts.push('worker-source-not-reviewed');
+  if (!rollback && tracking.count===560 && !combined) conflicts.push('worker-handoff-history-unproven');
   if (!same(before.ledger,rollback?tracking:paper)) {
     conflicts.push('migration-history-or-downgrade');
   }

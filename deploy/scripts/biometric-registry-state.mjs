@@ -26,7 +26,7 @@ function read(file) {
   return privateDocument(file, 0o400, 1024);
 }
 
-function replace(file, expected, value) {
+function replace(file, expected, value, createOnlyUntil) {
   const tmp = file + '.' + randomUUID() + '.pending';
   const fd = fs.openSync(tmp, 'wx', 0o400);
   try {
@@ -34,7 +34,13 @@ function replace(file, expected, value) {
     fs.fsyncSync(fd);
   } finally { fs.closeSync(fd); }
   required(isDeepStrictEqual(read(file), expected));
-  fs.renameSync(tmp, file);
+  if (createOnlyUntil !== undefined) {
+    // Pointer recovery must lose a race to any existing name, including a
+    // dangling link. Never fall back to a replacing rename on link failure.
+    required(expected === null && Number.isSafeInteger(createOnlyUntil) && createOnlyUntil > Date.now() + 30000);
+    fs.linkSync(tmp, file);
+    fs.unlinkSync(tmp);
+  } else fs.renameSync(tmp, file);
   const dir = fs.openSync(path.dirname(file), fs.constants.O_DIRECTORY | fs.constants.O_RDONLY);
   try { fs.fsyncSync(dir); } finally { fs.closeSync(dir); }
   required(isDeepStrictEqual(read(file), value));
@@ -74,6 +80,7 @@ export function configurationState(reports) {
     await owner.guard();
     const previous = current();
     const next = { generation: evidence.generation, recoveryReference: evidence.recoveryReference };
+    if (owner.createOnlyUntil !== undefined) required(previous === null && next.generation === 1);
     if (isDeepStrictEqual(previous, next) || (!previous && next.generation === 0 && next.recoveryReference === null)) return;
     const pending = read(preparation);
     required(pending && digest(next.recoveryReference) && digest(evidence.journalAnchor) &&
@@ -82,7 +89,7 @@ export function configurationState(reports) {
       pending.reference !== pending.previous && await owner.verifyPreparation(pending, evidence) === true);
     await owner.guard();
     required(isDeepStrictEqual(read(preparation), pending));
-    replace(pointer, previous, next);
+    replace(pointer, previous, next, owner.createOnlyUntil);
   }
   return { current, sealBiometricPreparation, publish };
 }

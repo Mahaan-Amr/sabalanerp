@@ -107,7 +107,7 @@ export function independentRegistryReview({trust, store, local, remote, guard, c
     const target = path.join(remote, name);
     required(!fs.lstatSync(target, {throwIfNoEntry: false}) &&
       !fs.lstatSync(target + '.uploading', {throwIfNoEntry: false}));
-    if (transient(kind) || ['installation','initial','interruption'].includes(kind)) required(body.length <= 65536 &&
+    if (transient(kind) || ['installation','initial','interruption','pointer-recovery'].includes(kind)) required(body.length <= 65536 &&
       !fs.lstatSync(path.join(remote, operationId + '-' + kind + '.signed'), {throwIfNoEntry: false}));
     const fd = fs.openSync(file, 'wx', 0o600);
     try {
@@ -115,7 +115,7 @@ export function independentRegistryReview({trust, store, local, remote, guard, c
       const dir = fs.openSync(local, 'r');
       try { fs.fsyncSync(dir); } finally { fs.closeSync(dir); }
       await store.assertAvailable(body.length);
-      if (transient(kind) || ['installation','initial','interruption'].includes(kind)) await guard();
+      if (transient(kind) || ['installation','initial','interruption','pointer-recovery'].includes(kind)) await guard();
       const receipt = await store.uploadVerified(file, name, sha(body));
       required(receipt.objectPath === target && receipt.checksum === sha(body) && receipt.size === body.length);
       const saved = fs.lstatSync(target);
@@ -146,7 +146,7 @@ export function independentRegistryReview({trust, store, local, remote, guard, c
     await guard();
     timely();
     const signed = readDecision(file, trust);
-    if (transient(kind) || ['installation','initial','interruption'].includes(kind)) {
+    if (transient(kind) || ['installation','initial','interruption','pointer-recovery'].includes(kind)) {
       if (kind === 'compose') required(isDeepStrictEqual(signed.proof?.compose, challenge));
       await guard();
       timely();

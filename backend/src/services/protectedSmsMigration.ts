@@ -93,6 +93,43 @@ export async function assertSmsBaseline(tx: Tx, paperLogs: string) {
   requireSms(schema?.absent === true, 'SMS_BASELINE_SCHEMA_CHANGED');
 }
 
+async function readSmsState(tx: Tx, installing: boolean) {
+  const [state] = await tx.$queryRaw<Array<{ valid: boolean; activationMicros: string }>>`
+    SELECT (SELECT (extract(epoch FROM "effectiveAt") * 1000000)::bigint::text
+            FROM public.sms_tracking_activation WHERE id=1) AS "activationMicros",
+      (SELECT count(*)=1 AND max(id)=1 AND isfinite(max("effectiveAt"))
+      AND max("effectiveAt")<=clock_timestamp()::timestamptz(3) FROM public.sms_tracking_activation)
+      AND (${installing}::boolean IS FALSE OR NOT EXISTS (SELECT FROM public.sms_delivery_records))
+      AND (SELECT count(*)=2 AND bool_and(
+        NOT pg_has_role(r.oid,c.relowner,'MEMBER')
+        AND NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid=c.oid AND attacl IS NOT NULL)
+        AND NOT EXISTS (SELECT FROM aclexplode(c.relacl) WHERE grantee=0)
+        AND (SELECT array_agg(privilege_type ORDER BY privilege_type COLLATE "C")
+             FROM aclexplode(c.relacl) WHERE grantee=r.oid)
+          IS NOT DISTINCT FROM CASE WHEN c.relname='sms_tracking_activation' THEN ARRAY['SELECT']
+            ELSE ARRAY['INSERT','SELECT','UPDATE'] END
+        AND has_table_privilege(r.oid,c.oid,'SELECT')
+        AND has_table_privilege(r.oid,c.oid,'INSERT')=(c.relname='sms_delivery_records')
+        AND has_table_privilege(r.oid,c.oid,'UPDATE')=(c.relname='sms_delivery_records')
+        AND NOT has_table_privilege(r.oid,c.oid,'DELETE,TRUNCATE,REFERENCES,TRIGGER')
+        AND NOT has_table_privilege(r.oid,c.oid,
+          'SELECT WITH GRANT OPTION,INSERT WITH GRANT OPTION,UPDATE WITH GRANT OPTION'))
+        FROM pg_class c CROSS JOIN pg_roles r WHERE r.rolname=${runtime}
+          AND c.oid IN ('public.sms_tracking_activation'::regclass,'public.sms_delivery_records'::regclass)) AS valid`;
+  requireSms(state?.valid && typeof state.activationMicros === 'string'
+    && /^[1-9][0-9]{0,15}000$/.test(state.activationMicros), 'SMS_RUNTIME_ACCESS_UNPROVEN');
+  return state.activationMicros;
+}
+
+// Only for a caller that has authenticated the installation reference and
+// checked the full catalog projection. This check grants no release authority.
+export async function assertInstalledSmsState(tx: Tx, paperLogs: string, smsLogs: string,
+  reference: Readonly<{ receiptSha256: string; activationMicros: string }>) {
+  requireSms(smsLogs && catalogHash(smsLogs) === reference.receiptSha256, 'SMS_RECEIPT_CHANGED');
+  requireSms(await history(tx, smsLogs) === paperLogs, 'SMS_PAPER_RECEIPT_CHANGED');
+  requireSms(await readSmsState(tx, false) === reference.activationMicros, 'SMS_ACTIVATION_CHANGED');
+}
+
 // Private by design. Only immutable source bytes enter; no injected client,
 // lease, grant verifier, precomputed catalog, or preselected transaction.
 async function applyProtectedSmsMigration(input: Sources) {
@@ -185,30 +222,7 @@ async function applyProtectedSmsMigration(input: Sources) {
     for (const [start, end] of [[0, 5], [5, 18], [18, 19], [19, 20], [20, 21], [21, 29], [29, 30]]) {
       await tx.$executeRawUnsafe(lines.slice(start, end).join('\n'));
     }
-    const [state] = await tx.$queryRaw<Array<{ valid: boolean; activationMicros: string }>>`
-      SELECT (SELECT (extract(epoch FROM "effectiveAt") * 1000000)::bigint::text
-              FROM public.sms_tracking_activation WHERE id=1) AS "activationMicros",
-        (SELECT count(*)=1 AND max(id)=1 AND isfinite(max("effectiveAt"))
-        AND max("effectiveAt")<=clock_timestamp()::timestamptz(3) FROM public.sms_tracking_activation)
-        AND NOT EXISTS (SELECT FROM public.sms_delivery_records)
-        AND (SELECT count(*)=2 AND bool_and(
-          NOT pg_has_role(r.oid,c.relowner,'MEMBER')
-          AND NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid=c.oid AND attacl IS NOT NULL)
-          AND NOT EXISTS (SELECT FROM aclexplode(c.relacl) WHERE grantee=0)
-          AND (SELECT array_agg(privilege_type ORDER BY privilege_type COLLATE "C")
-               FROM aclexplode(c.relacl) WHERE grantee=r.oid)
-            IS NOT DISTINCT FROM CASE WHEN c.relname='sms_tracking_activation' THEN ARRAY['SELECT']
-              ELSE ARRAY['INSERT','SELECT','UPDATE'] END
-          AND has_table_privilege(r.oid,c.oid,'SELECT')
-          AND has_table_privilege(r.oid,c.oid,'INSERT')=(c.relname='sms_delivery_records')
-          AND has_table_privilege(r.oid,c.oid,'UPDATE')=(c.relname='sms_delivery_records')
-          AND NOT has_table_privilege(r.oid,c.oid,'DELETE,TRUNCATE,REFERENCES,TRIGGER')
-          AND NOT has_table_privilege(r.oid,c.oid,
-            'SELECT WITH GRANT OPTION,INSERT WITH GRANT OPTION,UPDATE WITH GRANT OPTION'))
-          FROM pg_class c CROSS JOIN pg_roles r WHERE r.rolname=${runtime}
-            AND c.oid IN ('public.sms_tracking_activation'::regclass,'public.sms_delivery_records'::regclass)) AS valid`;
-    requireSms(state?.valid && typeof state.activationMicros === 'string'
-      && /^[1-9][0-9]{0,15}000$/.test(state.activationMicros), 'SMS_RUNTIME_ACCESS_UNPROVEN');
+    const activationMicros = await readSmsState(tx, true);
     const scope = { ...paperScope, appliedNames: new Set([...(paperScope.appliedNames ?? []), sms]),
       tables: [...new Set([...paperScope.tables, 'sms_tracking_activation', 'sms_delivery_records'])].sort() };
     const receipt = JSON.stringify({ format: LOGICAL_CATALOG_RECEIPT, sqlSha256, order,
@@ -221,7 +235,7 @@ async function applyProtectedSmsMigration(input: Sources) {
       VALUES (${randomUUID()},${sqlSha256},clock_timestamp(),${sms},${receipt},clock_timestamp(),1)`;
     requireSms(await history(tx, receipt) === logs, 'SMS_PAPER_RECEIPT_CHANGED');
     requireSms(isDeepStrictEqual(await checkOwner(true), checkpoint), 'SMS_CHECKPOINT_CHANGED');
-    return { receiptSha256: catalogHash(receipt), activationMicros: state.activationMicros,
+    return { receiptSha256: catalogHash(receipt), activationMicros,
       deploymentId: owner.deploymentId, targetCommit: checkpoint.targetCommit };
   }, { maxWait: 1000, timeout: 180000 });
   // The independent owner must verify the observation before any release decision.

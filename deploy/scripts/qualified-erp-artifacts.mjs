@@ -271,7 +271,28 @@ async function build([directory, ref, builder, postgresRef, postgresId, host, re
       '--build-arg', 'PERFORMANCE_SOURCE_COMMIT=' + value.commit,
       '--build-arg', 'PERFORMANCE_SOURCE_HASH=' + value.sourceHash,
     ];
-    if (role === 'backend') args.push(...debianBuildMirrorArgs(process.env), '--build-arg', 'RECOVERY_POSTGRES_IMAGE=' + postgresRef,
+    let recoveryImage = postgresRef;
+    // The Paper builder used these immutable Node manifests. Resolve the
+    // enrolled PostgreSQL index locally on Docker Desktop, which otherwise
+    // looks up the private recovery name on the public registry.
+    if (dependencies?.value.commit === 'c7cc8358d2a742f1d1623508d14060eabdbc0585') {
+      const [tag, manifest] = role === 'backend'
+        ? ['node:22-bookworm-slim','be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb']
+        : ['node:20-alpine','fb4cd12c85ee03686f6af5362a0b0d56d50c58a04632e6c0fb8363f609372293'];
+      args.push('--build-context', tag + '=docker-image://' + tag + '@sha256:' + manifest);
+      if (role === 'backend' && process.env.SABALAN_DIRECT_POSTGRES_OCI !== undefined) {
+        assert.equal(postgresRef, 'sabalanerp-recovery-postgres@' + postgresId);
+        assert.equal(dependencies.value.postgresRef, postgresRef);
+        const store = fs.realpathSync(process.env.SABALAN_DIRECT_POSTGRES_OCI);
+        assert.ok(!/[,\r\n@]/.test(store));
+        const blob = path.join(store, 'blobs', 'sha256', postgresId.slice(7));
+        assert.ok(fs.realpathSync(blob) === blob && fs.lstatSync(blob).isFile());
+        assert.equal('sha256:' + sha(fs.readFileSync(blob)), postgresId);
+        args.push('--build-context', 'pgimmutable=oci-layout://' + store + '@' + postgresId);
+        recoveryImage = 'pgimmutable';
+      }
+    }
+    if (role === 'backend') args.push(...debianBuildMirrorArgs(process.env), '--build-arg', 'RECOVERY_POSTGRES_IMAGE=' + recoveryImage,
       '--build-arg', 'RECOVERY_POSTGRES_IMAGE_ID=' + postgresId);
     else args.push('--build-arg', 'SABALAN_BROWSER_BUILD_ID=' + value.browserId, '--build-arg', 'NEXT_PUBLIC_API_URL=/api');
     const build = spawn('docker', [...args, '-'], { cwd: root, stdio: ['pipe', 'inherit', 'inherit'] });

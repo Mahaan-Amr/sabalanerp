@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {createHash, randomUUID} from 'node:crypto';
-import {reviewMigration, reconcileMigrationLedger} from './erp-migration-review.mjs';
+import {reviewMigration, reconcileMigrationLedger, assertExpansionLocks} from './erp-migration-review.mjs';
 import {checkpointCanonicalBytes} from './online-checkpoint-finalization.mjs';
 
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -75,6 +75,7 @@ export function openPrivateExpansion({repository,servingCommit,candidateCommit,r
       // Pin the relation before checking it. A missing column alone cannot
       // distinguish an ordinary table from a view or inherited relation.
       await tx.$executeRawUnsafe(`LOCK TABLE ONLY public."${table}" IN SHARE UPDATE EXCLUSIVE MODE`);
+      await assertExpansionLocks(tx,report);
       const target = await tx.$queryRaw`SELECT c.relkind='r' AND c.relpersistence='p'
         AND NOT c.relrowsecurity AND NOT c.relforcerowsecurity AND NOT c.relhasrules
         AND NOT EXISTS (SELECT FROM pg_catalog.pg_inherits WHERE inhrelid=c.oid OR inhparent=c.oid)

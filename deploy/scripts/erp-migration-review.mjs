@@ -4,7 +4,7 @@ import {createHash} from 'node:crypto';
 import {parseNullableAddition, plan} from './erp-data-qualification.mjs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {inspectSchemaCompatibility} from './erp-schema-compatibility.mjs';
+import {inspectSchemaCompatibility, sharesExpansionRuntime} from './erp-schema-compatibility.mjs';
 
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const directory = 'backend/prisma/migrations/';
@@ -67,6 +67,9 @@ export function reviewMigration(repository, api, candidate, reviewFile, reviewSh
   assert.equal(checksums.get(migration),sqlSha256);
   const [,table,column,type] = parseNullableAddition(sql);
   assert.deepEqual(comparison.addition,{table,column,type});
+  if (table === '_prisma_migrations' || table === 'deployment_operations') {
+    return refuse('protected-migration-control-table');
+  }
   const after = ledger(checksums);
   checksums.delete(migration);
   const before = ledger(checksums);
@@ -89,7 +92,74 @@ export function reviewMigrationFleet(repository, {api,worker,retainedApis,candid
         onlineMutation:false,route:'protected-maintenance',reason:'producer-baseline-unproven',producer:id};
     }
   }
-  return {...reviewMigration(repository,api,candidate,...review).report,...inventory};
+  const {report,proposal} = reviewMigration(repository,api,candidate,...review);
+  if (report.route !== 'private-expansion-only') return {...report,...inventory};
+  const producers = [...new Set([api,worker,...retainedApis])];
+  for (const producer of producers) {
+    if (!sharesExpansionRuntime(repository,producer,api)) {
+      return {format:report.format,...inventory,productionAdmission:false,onlineMutation:false,
+        route:'protected-maintenance',reason:'producer-runtime-unproven',producer};
+    }
+  }
+  return {...report,...inventory, producers, candidateWorkers:proposal.candidateWorkers,
+    retainedReadersVerified:false,
+    stages:proposal.stages, rollback:{...report.rollback,worker,retainedApis,effects:'retain-current'}};
+}
+
+// The pair runner already verifies the serving and candidate APIs and the
+// complete stored row. Read every additional supported API through its own
+// host-bound slot on both sides of that same private code return.
+export async function verifyRetainedExpansionReturn(report,receipt,observeRetained,rollback) {
+  assert.equal(report.route,'private-expansion-only');
+  assert.ok(Array.isArray(report.retainedApis));
+  const readers = new Set(report.retainedApis);
+  readers.delete(report.api);
+  const {id,dataSha256,fileSha256,jobId} = receipt;
+  const readAll = async () => {
+    for (const commit of readers) {
+      const observed = await observeRetained(commit,id);
+      assert.deepEqual(observed,{id,commit,dataSha256,fileSha256,jobId,effects:1},
+        'ERP_RETAINED_READER_CHANGED');
+    }
+  };
+  // An extra probe failure must fail qualification without suppressing the
+  // owner's already scheduled return. All original return gates still run.
+  let priorFailure;
+  try {
+    await readAll();
+  } catch (error) {
+    priorFailure = new Error('ERP_RETAINED_PRE_RETURN_READ_FAILED',{cause:error});
+  }
+  const result = await rollback(receipt);
+  assert.equal(result.productionAdmission,false);
+  assert.equal(result.code,report.api);
+  assert.equal(result.database,'retain-current');
+  assert.equal(result.files,'retain-current');
+  await readAll();
+  if (priorFailure) throw priorFailure;
+  return result;
+}
+
+// Call inside the private owner's transaction, after both LOCK statements
+// and before inspecting the ledger. Read actual session settings and locks,
+// never a caller's assertion that a timeout or relation lock was installed.
+export async function assertExpansionLocks(tx,report) {
+  assert.equal(report.route,'private-expansion-only');
+  const {lockTimeoutMs,statementTimeoutMs} = report.expansion;
+  assert.ok(Number.isSafeInteger(lockTimeoutMs) && lockTimeoutMs > 0 &&
+    Number.isSafeInteger(statementTimeoutMs) && statementTimeoutMs > lockTimeoutMs);
+  const rows = await tx.$queryRaw`
+    SELECT (SELECT setting::int FROM pg_catalog.pg_settings WHERE name='lock_timeout') AS lock_ms,
+           (SELECT setting::int FROM pg_catalog.pg_settings WHERE name='statement_timeout') AS statement_ms,
+           bool_or(c.relname='_prisma_migrations' AND l.mode='ShareRowExclusiveLock') AS ledger,
+           bool_or(c.relname=${report.addition.table} AND l.mode='ShareUpdateExclusiveLock') AS target
+    FROM pg_catalog.pg_locks l
+    JOIN pg_catalog.pg_class c ON c.oid=l.relation
+    WHERE l.pid=pg_catalog.pg_backend_pid() AND l.granted AND l.locktype='relation'
+      AND l.database=(SELECT oid FROM pg_catalog.pg_database WHERE datname=current_database())
+      AND c.relnamespace='public'::regnamespace`;
+  assert.deepEqual(rows,[{lock_ms:lockTimeoutMs,statement_ms:statementTimeoutMs,ledger:true,target:true}],
+    'ERP_EXPANSION_LOCKS_UNPROVEN');
 }
 
 // Consume a freshly computed report within the owner transaction. Never

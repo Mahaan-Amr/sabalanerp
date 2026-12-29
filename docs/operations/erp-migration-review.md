@@ -29,11 +29,63 @@ activation or switching. Keep every existing admission gate and the native
 edge's frozen ledger pin. An expansion needs separate qualification of both
 the expanded serving state and the retained release on that same database.
 
+## Private execution boundary
+
+**Stop after offline review.** This checkout has no executable owner that holds
+the private operation and calls both [createPrivateLeaseHost](../../deploy/scripts/erp-private-lease.mjs)
+and [runNativePrivateExpansion](../../deploy/scripts/erp-private-transport.mjs).
+The [lease example](erp-private-lease.md) describes an in-process interface.
+Neither the planner's JSON nor a saved checkpoint, grant or publication digest
+can establish live custody. Do not start providers or processes, advance a
+phase or issue DDL from those inputs.
+
+The original operator must supply the following together for one isolated run.
+
+* **Continuous ownership.** Hold the protected repository lock on inherited FD9
+  and the original dedicated TLS `pg.Client` session holding the advisory lock.
+  Bind `advisory.pid` and `advisory.birth` at acquisition. Monitor ownership and
+  renew the lease independently. Supply the live `owner` record with its owner
+  string, deployment and release IDs, lease token, database name, OID, system
+  identifier and checkpoint digest. Keep the session and private PostgreSQL
+  connection settings in the owner process.
+* **Fresh evidence.** Supply the same repository, serving and candidate commits,
+  review file and digest throughout. The owner's `readCheckpoint` must verify
+  independent recovery evidence afresh for the requested pins and phase.
+  Pass the lease's `revalidate` and `transition` methods together with the
+  owner's authenticated `probe` to the native transport. The lease starts at
+  `ONLINE_EXPANDING` and latches failure on loss of custody.
+* **Supported readers.** Provide the protected QA target and
+  `publication: {envFile, publicationSha256}` for its mounted journal.
+  Supply `retained` explicitly with one `{buildId, container, grant}` per
+  noncurrent build. Include builds until retirement is published. Even `[]`
+  requires [independent verification](../../deploy/scripts/erp-private-publication.mjs)
+  against a complete, stable head with no pending publication. The current
+  API must match Blue. The standalone worker must be represented. Stop if
+  distinct readers cannot be addressed unambiguously or any carrier changes.
+* **Runtime custody.** Supply preauthorized containers and matching read-only
+  v2 grants for `blue`, `jobs`, `green`, `greenJobs` and `returnJobs`, plus
+  each retained reader. Bind the private network, coordination directory and
+  a separate selector directory initialized at Blue for these exact runtime
+  IDs and review and checkpoint digests. Retain two distinct, initially empty
+  Maps for `custody` and `business.providerCustody`. Provide private credentials,
+  the synthetic contract fixture and pinned contract storage. The existing
+  [business observation](../../deploy/scripts/erp-private-business.mjs) only
+  supports the reviewed sales-contract marker expansion. A different nullable
+  addition requires its own compatible observation before execution.
+
+Only the native transport binds the controller host to its physical inventory.
+Calling the PostgreSQL adapter alone cannot supply that binding. Preserve the
+original handles and journal on failure. Never retry by creating a replacement
+session, selector or grant. A successful private return ends at
+`ONLINE_ROLLBACK_PUBLISHING` with `productionAdmission:false`. The original
+operator still owns reconciliation, heartbeat, terminal state and lock release.
+
 ## Controller integration
 
 Call `reviewMigrationFleet(repository, inventory, reviewFile, reviewSha256)`
-on trusted frozen inputs. The private pair runner independently recomputes
-its review. It does not discover other active processes or prove fleet isolation.
+on trusted frozen inputs. The private controller recomputes its review from
+the transport's observed grants and rechecks the inventory during execution.
+The offline report alone cannot discover active processes or prove isolation.
 The ledger digests use UTF-8 name:checksum lines in C name order separated by
 LF without a final newline. The controller checks active rows inside the
 owned transaction. It rejects duplicate, incomplete or divergent history,

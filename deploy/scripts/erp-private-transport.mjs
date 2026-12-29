@@ -33,17 +33,22 @@ function verifyActive({grant,argv,databaseOid,active}) {
   return record;
 }
 
+function verifyProvision(grant,provision) {
+  const {runtimeId,image,manifestSha256,gate:{device,inode,ownerUid}}=grant.scope;
+  assert.deepEqual(parse(provision),{format:'sabalan-runtime-namespace/v1',scope:{runtimeId,image,
+    registrySha256:manifestSha256,generation:grant.generation,postgresApplicationName:'sabalan-rt-'+sha(runtimeId).slice(0,48),
+    gate:{device,inode,ownerUid}}});
+}
+
 export function verifyPrivateClosure(evidence) {
   const {grant,active,terminal,worker,provision,claim,state}=evidence;
   const record=verifyActive(evidence);
-  const {runtimeId,image,manifestSha256,purpose,gate:{device,inode,ownerUid}}=grant.scope;
+  const {purpose}=grant.scope;
   const activeClaimSha256=sha(active);
   assert.deepEqual(terminal,encode({...record,phase:'QUIESCENT',nativeStatus:0,
     stoppedBySignal:false,nativeReaped:true,databaseQuiet:true,activeClaimSha256}));
   if (purpose==='jobs') assert.deepEqual(worker,terminal);
-  assert.deepEqual(parse(provision),{format:'sabalan-runtime-namespace/v1',scope:{runtimeId,image,
-    registrySha256:manifestSha256,generation:grant.generation,postgresApplicationName:record.namespace,
-    gate:{device,inode,ownerUid}}});
+  verifyProvision(grant,provision);
   const binding=parse(claim);
   assert.equal(binding.format,'sabalan-runtime-claim/v2');
   assert.equal(binding.scopeSha256,sha(provision));
@@ -113,12 +118,34 @@ async function evidenceFile(file,flush=false) {
   } finally {await handle.close();}
 }
 
+// Only the exact controller host created below can resolve this binding.
+const fleets=new WeakMap();
+export function privateExpansionFleetFor(host) {
+  const fleet=fleets.get(host);
+  assert.ok(fleet,'ERP_PRIVATE_FLEET_CUSTODY_REQUIRED');
+  return fleet;
+}
+
+async function mountedGrant(container,grant) {
+  const file=grant.scope.runtimeId+'.json';
+  const root='/run/sabalan-online';
+  const mounts=container.Mounts.filter(m=>m.Destination===root || m.Destination===root+'/'+file);
+  assert.ok(mounts.length===1 && mounts[0].Type==='bind' && mounts[0].RW===false,
+    'ERP_PRIVATE_READONLY_GRANT_REQUIRED');
+  const mount=mounts[0];
+  const raw=await evidenceFile(mount.Destination===root ? path.join(mount.Source,file) : mount.Source);
+  assert.ok(raw.equals(encode(grant.scope)) && sha(raw)===grant.sha256,'ERP_PRIVATE_GRANT_CHANGED');
+  return {scope:parse(raw),generation:grant.generation,sha256:sha(raw)};
+}
+
 // Only the fixed controller can supply argv. The original host keeps the Map
 // and child handles on all exits, including uncertain Docker transport loss.
-export async function runNativePrivateExpansion({host,selectorDirectory,containers,network,coordination,custody,postgres,business,...input}) {
+export async function runNativePrivateExpansion({host,selectorDirectory,containers,network,coordination,custody,postgres,business,retained=[],...input}) {
   const keys=['blue','jobs','green','greenJobs','returnJobs'];
-  const ids=keys.map(key=>containers[key]);
-  assert.equal(new Set(ids).size,keys.length,'ERP_PRIVATE_DISTINCT_CONTAINERS_REQUIRED');
+  assert.ok(Array.isArray(retained) && retained.length<=255);
+  retained=structuredClone(retained);
+  const ids=[...keys.map(key=>containers[key]),...retained.map(row=>row.container)];
+  assert.equal(new Set(ids).size,ids.length,'ERP_PRIVATE_DISTINCT_CONTAINERS_REQUIRED');
   for (const id of [...ids,network]) assert.match(id,/^[a-f0-9]{64}$/);
   assert.ok(business?.providerCustody instanceof Map && business.providerCustody!==custody &&
     business.providerCustody.size===0 && business.credentials,'ERP_PRIVATE_BUSINESS_REQUIRED');
@@ -131,13 +158,21 @@ export async function runNativePrivateExpansion({host,selectorDirectory,containe
   const db=privatePostgresTransactions(owner,postgres);
   const databaseOid=owner.databaseOid;
   assert.equal(typeof host.probe,'function');
-  const pins=new Map(keys.map((key,i)=>{
-    const {scope}=input.grants[key];
+  const grants=[...keys.map(key=>input.grants[key]),...retained.map(row=>row.grant)];
+  const pins=new Map(grants.map((grant,i)=>{
+    const {scope}=grant;
     assert.match(scope.runtimeId,/^[a-f0-9]{64}$/);
-    assert.equal(scope.purpose,key==='blue'||key==='green'?'http':'jobs');
-    return [scope.runtimeId,{scope,id:ids[i],network,coordination,contractStorage}];
+    assert.equal(scope.purpose,i>=keys.length || ['blue','green'].includes(keys[i])?'http':'jobs');
+    return [scope.runtimeId,{scope,grant,id:ids[i],network,coordination,contractStorage}];
   }));
-  assert.equal(pins.size,keys.length);
+  assert.equal(pins.size,ids.length);
+  for (const {scope} of pins.values()) {
+    assert.match(scope.image,/^sha256:[a-f0-9]{64}$/);
+    const [image]=await readEngine('image','inspect',scope.image);
+    assert.equal(image.Id,scope.image);
+    assert.equal(image.Config.Labels['io.sabalan.performance.source-commit'],scope.sourceCommit,
+      'ERP_PRIVATE_IMAGE_SOURCE_CHANGED');
+  }
   async function inspect(pin) {
     const [container]=await readEngine('container','inspect',pin.id);
     const [link]=await readEngine('network','inspect',network);
@@ -166,6 +201,43 @@ export async function runNativePrivateExpansion({host,selectorDirectory,containe
   }
   const native=id=>evidenceFile(path.join(coordination,'online','native',id,'deployment-runtime-native.json'));
   const ready=new Map();
+  const owned=new Map();
+  async function readInventory() {
+    // Sample all peers, not just the caller's proposed container list.
+    const [link]=await readEngine('network','inspect',network);
+    assert.deepEqual(Object.keys(link.Containers).sort(),[...ids].sort(),'ERP_PRIVATE_NETWORK_CHANGED');
+    const actual=await readEngine('container','inspect',...ids);
+    assert.equal(actual.length,ids.length);
+    const observed=[];
+    for (const container of actual) {
+      const pin=pins.get(grants[observed.length].scope.runtimeId);
+      verifyPrivateContainer(pin,container,link);
+      assert.equal(container.State.StartedAt,pin.birth,'ERP_PRIVATE_CONTAINER_RESTARTED');
+      observed.push(await mountedGrant(container,pin.grant));
+    }
+    const directory=path.join(coordination,'online','native');
+    assert.equal(await fs.realpath(directory),directory);
+    const entries=(await fs.readdir(directory)).sort();
+    assert.deepEqual(entries,[...pins.keys()].sort(),'ERP_PRIVATE_NATIVE_INVENTORY_CHANGED');
+    const work=path.join(coordination,'online','work');
+    assert.deepEqual((await fs.readdir(work)).sort(),entries,'ERP_PRIVATE_WORK_INVENTORY_CHANGED');
+    for (const id of entries) {
+      verifyProvision(pins.get(id).grant,await evidenceFile(path.join(work,id,'scope.json')));
+      const record=owned.get(id);
+      if (!record) {
+        const slot=path.join(directory,id);
+        assert.equal(await fs.realpath(slot),slot);
+        assert.deepEqual(await fs.readdir(slot),['deployment-runtime-control.lock'],'ERP_PRIVATE_RUNTIME_ALREADY_USED');
+        assert.deepEqual(await fs.readdir(path.join(work,id)),['scope.json'],'ERP_PRIVATE_WORK_ALREADY_USED');
+        continue;
+      }
+      assert.ok(custody.get(id)?.child===record.child && (record.terminal??record.active).equals(await native(id)),
+        'ERP_PRIVATE_RUNTIME_CHANGED');
+      if (!record.terminal) assert.ok(record.child.exitCode===null && record.child.signalCode===null);
+    }
+    return {grants:Object.fromEntries(keys.map((key,i)=>[key,observed[i]])),retained:observed.slice(keys.length)};
+  }
+  await readInventory();
   const transport={
     async spawn(grant,argv) {
       const {scope:{runtimeId,sourceCommit,role,coordinationDirectory},sha256}=grant;
@@ -177,14 +249,17 @@ export async function runNativePrivateExpansion({host,selectorDirectory,containe
         BACKEND_ONLINE_SCOPE_FILE:'/run/sabalan-online/'+runtimeId+'.json'};
       const args=Object.entries(env).flatMap(([name,value])=>['--env',name+'='+value]);
       const child=spawn(engine,[...flags,'exec','-i',...args,id,...argv],{...options,stdio:['pipe','pipe','inherit']});
-      custody.set(runtimeId,{child,argv:argv.slice(4),grant,databaseOid});
+      const record={child,argv:argv.slice(4),grant,databaseOid};
+      owned.set(runtimeId,record);
+      custody.set(runtimeId,{...record,grant:structuredClone(grant)});
       return child;
     },
     async verifyActive({scope:{runtimeId,purpose}},child,slot) {
-      const record=custody.get(runtimeId);
+      const record=owned.get(runtimeId);
       assert.ok(record.child===child);
       record.active=await native(runtimeId);
       verifyActive(record);
+      custody.get(runtimeId).active=Buffer.from(record.active);
       if (purpose==='http') ready.set(runtimeId,slot);
     },
     async probe(slot) {
@@ -196,7 +271,7 @@ export async function runNativePrivateExpansion({host,selectorDirectory,containe
       return result?.ready===true && result.runtimeRole==='serving' && await host.probe(slot)===true;
     },
     async verifyQuiescence({scope:{runtimeId,purpose}},child) {
-      const record=custody.get(runtimeId);
+      const record=owned.get(runtimeId);
       assert.ok(record.child===child && child.exitCode===0 && child.signalCode===null);
       await pinned(runtimeId);
       const work=path.join(coordination,'online','work',runtimeId);
@@ -206,6 +281,7 @@ export async function runNativePrivateExpansion({host,selectorDirectory,containe
         provision:await evidenceFile(path.join(work,'scope.json')),claim:await evidenceFile(path.join(work,'claim.json')),
         state:await evidenceFile(path.join(work,'state.json'))};
       record.terminal=verifyPrivateClosure(evidence);
+      custody.get(runtimeId).terminal=Buffer.from(record.terminal);
       return record.terminal;
     },
   };
@@ -225,12 +301,12 @@ export async function runNativePrivateExpansion({host,selectorDirectory,containe
   const {startPrivateProviders}=await import('./erp-private-provider.mjs');
   transport.verifyBusiness=async ({version,runtimeId},jobsId,running)=>{
     await pinned(runtimeId);
-    const record=custody.get(runtimeId);
+    const record=owned.get(runtimeId);
     assert.ok(record.active.equals(await native(runtimeId)));
     const {child}=record;
     assert.ok(child.exitCode===null && child.signalCode===null && !child.stdin.destroyed && !child.stdout.destroyed);
     assert.equal(jobsId,(version===2?input.grants.greenJobs:input.grants.returnJobs).scope.runtimeId);
-    const jobs=custody.get(jobsId);
+    const jobs=owned.get(jobsId);
     await pinned(jobsId);
     const workerEvidence=await native(jobsId);
     if (!running) {
@@ -241,19 +317,86 @@ export async function runNativePrivateExpansion({host,selectorDirectory,containe
     }
     assert.deepEqual(workerEvidence,await evidenceFile(path.join(coordination,'deployment-online-worker-native.json')));
   };
-  const request=createPrivateRequest({credentials:business.credentials,ready,execute:execFile,async check({runtimeId},revalidate) {
+  const activeRequest=createPrivateRequest({credentials:business.credentials,ready,execute:execFile,async check({runtimeId},revalidate) {
+    assert.ok(runtimeId===green.scope.runtimeId || runtimeId===blue.scope.runtimeId);
     const version=runtimeId===green.scope.runtimeId?2:3;
     assert.deepEqual(await transport.readEpoch(),{version,runtimeId});
     await revalidate();
     return pins.get(runtimeId).id;
   }});
+  let contractFile;
+  async function request(slot,message,revalidate) {
+    const response=await activeRequest(slot,message,revalidate);
+    if (message.method==='GET' && message.path.startsWith('/files/contracts/')) {
+      if (contractFile===undefined) {
+        assert.equal(slot.runtimeId,green.scope.runtimeId);
+        contractFile=message.path;
+      }
+      assert.equal(message.path,contractFile);
+    }
+    return response;
+  }
+  const retainedRequests=new Map();
+  for (const {grant:{scope:{runtimeId}}} of retained) {
+    // Keep an independent authenticated session for each physical reader.
+    retainedRequests.set(runtimeId,createPrivateRequest({credentials:business.credentials,ready,execute:execFile,
+      async check(slot,revalidate) {
+        assert.equal(slot.runtimeId,runtimeId);
+        await revalidate();
+        const record=owned.get(runtimeId);
+        assert.ok(record && !record.terminal && record.active.equals(await native(runtimeId)));
+        return pinned(runtimeId);
+      }}));
+  }
   const provider=await startPrivateProviders({containers:Object.fromEntries(keys.map((k,i)=>[k,ids[i]])),
     custody:business.providerCustody});
   const {acknowledge,observeWrite}=createPrivateBusiness({request,fixture:business.fixture,provider,
     owner,postgres,servingCommit,candidateCommit,expansion:proposal.expansion});
-  const result=await runPrivateExpansion({...input,owner,db,host:{...transport,acknowledge,observeWrite}});
-  await provider.close();
-  return result;
+  const controllerHost=Object.freeze({...transport,acknowledge,observeWrite});
+  fleets.set(controllerHost,Object.freeze({readInventory,async observeRetained(runtimeId,id,check) {
+    const slot=ready.get(runtimeId);
+    const send=retainedRequests.get(runtimeId);
+    assert.ok(send && slot && contractFile,'ERP_PRIVATE_READER_UNAVAILABLE');
+    const revalidate=()=>check('ONLINE_ROLLBACK_PUBLISHING');
+    return readRetainedContract(slot,id,contractFile,
+      path=>send(slot,{method:'GET',path},revalidate),provider);
+  }}));
+  try {
+    const result=await runPrivateExpansion({...input,owner,db,host:controllerHost});
+    await provider.close();
+    return result;
+  } finally {
+    fleets.delete(controllerHost);
+  }
+}
+
+// Project only fields shared with the original business receipt. The old
+// reader need not expose the new column. No value comes from Green's result.
+async function readRetainedContract(slot,id,file,get,provider) {
+  assert.match(id,/^[a-z0-9_-]{1,128}$/);
+  const resource='/api/sales/contracts/'+id;
+  async function json(path) {
+    const response=await get(path);
+    assert.equal(response.status,200);
+    const result=JSON.parse(response.body);
+    assert.ok(result.success===true && result.data);
+    return result.data;
+  }
+  const sale=await json(resource);
+  assert.equal(sale.id,id);
+  const shared={id:sale.id,number:sale.contractNumber,status:sale.status,customerId:sale.customerId,
+    title:sale.title,notes:sale.notes,amount:Number(sale.totalAmount),actor:sale.createdBy};
+  const pdf=await get(file);
+  assert.equal(pdf.status,200);
+  const row=await json(resource+'/cancellation-notice');
+  assert.ok(Array.isArray(row.attempts) && row.attempts.length===1);
+  const [{id:attemptId,status,sequence,phoneNumber,providerMessageId}]=row.attempts;
+  const notice={id:row.id,contractId:row.contractId,attemptCount:row.attemptCount,status:row.status,
+    attempts:[{id:attemptId,status,sequence,phoneNumber,providerMessageId}]};
+  const receipts=await provider.read();
+  assert.equal(receipts.length,1,'ERP_PRIVATE_EFFECT_COUNT');
+  return {id:sale.id,commit:slot.commit,dataSha256:sha(checkpointCanonicalBytes({shared,notice,receipt:receipts[0]})),
+    fileSha256:sha(pdf.body),jobId:notice.id,effects:receipts.length};
 }
 
 // An exclusive create claims each immutable generation. A torn claim stays

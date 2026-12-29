@@ -116,7 +116,14 @@ async function bindPrivateFleet(host,grants,input) {
   assert.ok(Array.isArray(initial.retained) && initial.retained.length<=255,'ERP_PRIVATE_READERS_REQUIRED');
   const ids=new Set(Object.values(initial.grants).map(grant=>grant.scope.runtimeId));
   const readers=new Map();
-  for (const {runtimeId,commit,image,manifestSha256} of initial.retained) {
+  for (const {scope,generation,sha256} of initial.retained) {
+    const {runtimeId,sourceCommit:commit,image,manifestSha256}=scope;
+    assert.ok(scope.format==='sabalan-online-runtime-scope/v2' && scope.purpose==='http' &&
+      scope.role==='serving' && scope.worker===null && Number.isSafeInteger(generation) && generation>0);
+    assert.equal(checkpointSha(Buffer.concat([checkpointCanonicalBytes(scope),Buffer.from('\n')])),sha256);
+    for (const key of ['database','admission','gate','interlock','coordinationDirectory']) {
+      assert.deepEqual(scope[key],blue.scope[key],'ERP_PRIVATE_READER_BOUNDARY_CHANGED');
+    }
     assert.match(runtimeId,/^[a-f0-9]{64}$/);
     assert.match(commit,/^[a-f0-9]{40}$/);
     assert.match(image,/^sha256:[a-f0-9]{64}$/);
@@ -137,6 +144,7 @@ async function bindPrivateFleet(host,grants,input) {
     'ERP_PRIVATE_FLEET_EXPANSION_UNPROVEN');
   return {
     report,
+    retained:initial.retained,
     async check() {
       assert.ok(isDeepStrictEqual(await snapshot(),initial),'ERP_PRIVATE_FLEET_CHANGED');
     },
@@ -269,6 +277,12 @@ export async function runPrivateExpansion({host,grants:inputGrants,...input}) {
   const blueHttp=await start(blue);
   let worker=await start(jobs);
   assert.equal(await host.probe(structuredClone(blueHttp.slot)),true,'ERP_PRIVATE_PROBE_FAILED');
+  const retained=[];
+  for (const grant of fleet.retained) {
+    const reader=await start(grant);
+    assert.equal(await host.probe(structuredClone(reader.slot)),true,'ERP_PRIVATE_READER_UNAVAILABLE');
+    retained.push(reader);
+  }
   const expansion=await runner.expand();
   if (runner.backfill) {
     for (let batch=0; ; batch++) {
@@ -278,7 +292,7 @@ export async function runPrivateExpansion({host,grants:inputGrants,...input}) {
   }
   await transition('ONLINE_ACCEPTING');
   const greenHttp=await start(green);
-  for (const process of [blueHttp,greenHttp]) {
+  for (const process of [blueHttp,greenHttp,...retained]) {
     assert.equal(await host.probe(structuredClone(process.slot)),true,'ERP_PRIVATE_PROBE_FAILED');
   }
   await transition('ONLINE_READY');
@@ -292,6 +306,7 @@ export async function runPrivateExpansion({host,grants:inputGrants,...input}) {
   await transition('ONLINE_ROLLBACK_PUBLISHING');
   const rollback=await verifyRetainedExpansionReturn(fleet.report,receipt,
     (commit,id)=>fleet.observe(commit,id,businessCheck()),runner.rollback);
+  for (const reader of retained) await drain(reader);
   await drain(blueHttp);
   await checkEpoch(returned);
   return {expansion,rollback,handoffs,productionAdmission:false};

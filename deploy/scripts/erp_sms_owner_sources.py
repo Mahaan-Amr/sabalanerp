@@ -78,7 +78,7 @@ def _check_sms_owner_sources(*, operations, operator_commit):
     checkout = base / ('operator-' + operator_commit)
     scripts = checkout / 'deploy/scripts'
     require(Path(__file__) == scripts / 'erp_sms_owner_sources.py')
-    for directory in (base, checkout, checkout / 'deploy', scripts):
+    for directory in (base, checkout, checkout / 'deploy', scripts, checkout / 'scripts'):
         info = directory.lstat()
         require(directory.resolve(strict=True) == directory and stat.S_ISDIR(info.st_mode)
                 and info.st_uid == 0 and not info.st_mode & 0o022)
@@ -90,11 +90,14 @@ def _check_sms_owner_sources(*, operations, operator_commit):
     js = {Path(key).name for key in operations['files']
           if re.fullmatch(r'deploy/scripts/[^/]+\.(?:mjs|cjs|js)', key)}
     require({'protected-configuration.mjs', 'erp-protected-routing-owner.mjs',
-             'prebuilt-release-plan.mjs', 'erp-sms-live-fleet.mjs'} <= js)
-    for name in (*_SOURCES, *sorted(js)):
-        expected = operations['files'].get('deploy/scripts/' + name)
+             'prebuilt-release-plan.mjs', 'erp-sms-live-fleet.mjs', 'erp-edge-fallback.mjs',
+             'erp-edge-retirement-channel.mjs', 'browser-routing-store.mjs', 'browser-operation-journal.mjs',
+             'erp-frontend-slots.mjs'} <= js)
+    paths = ['deploy/scripts/' + name for name in (*_SOURCES, *sorted(js))]
+    for key in (*paths, 'scripts/deployment-capacity.mjs'):
+        expected = operations['files'].get(key)
         require(type(expected) is str and re.fullmatch('[a-f0-9]{64}', expected))
-        path = scripts / name
+        path = checkout / key
         before = path.lstat()
         require(stat.S_ISREG(before.st_mode) and before.st_uid == 0
                 and before.st_nlink == 1 and not before.st_mode & 0o022)

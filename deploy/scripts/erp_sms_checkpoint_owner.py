@@ -3,7 +3,9 @@
 Called only after independent admission, retention, configuration recording
 and the final heartbeat. Exit is not evidence of checkpoint verification.
 """
+import hashlib
 import json
+import stat
 import os
 from pathlib import Path
 import re
@@ -13,7 +15,7 @@ from erp_native_release import observer
 from erp_native_checkpoint import check_serving_catalog
 from erp_release_operator import BASE, ENV_FILE, ROOT, require
 from erp_sms_checkpoint_control import _sms_checkpoint_control
-from erp_sms_checkpoint_marker import _checkpoint_marker
+from erp_sms_checkpoint_marker import _checkpoint_marker, _DIRECTORY
 from erp_sms_checkpoint_retention import _sms_checkpoint_retention
 from erp_sms_checkpoint_watch import _watch_sms_checkpoint
 from erp_sms_drain import _held, _nanos, _stopped
@@ -47,7 +49,20 @@ def _render_checkpoint(argv, env, graph, identity):
     require(resolved == dict(original, image=env['DEPLOYMENT_BACKEND_IMAGE'], environment=expected))
 
 
-def _owned_checkpoint(*, deadline, lock, session, identity, pin, advisory_pid, operator_commit):
+def _edge_archive(session, name):
+    """Pin only the original refresh-drained output, never discover a replacement."""
+    require(re.fullmatch(r'state-[a-f0-9]{64}\.tar', name))
+    parent = _DIRECTORY / ('erp-edge-' + session['deploymentId'])
+    path = parent / name
+    host = observer()
+    host.trusted(path)
+    require(path.resolve(strict=True) == path and os.listdir(parent) == [name])
+    info = path.lstat()
+    require(stat.S_IMODE(info.st_mode) == 0o400 and info.st_size > 0 and info.st_size % 10240 == 0)
+    return path, (info.st_dev, info.st_ino, info.st_size, info.st_ctime_ns, info.st_mtime_ns)
+
+
+def _owned_checkpoint(*, deadline, lock, session, identity, pin, advisory_pid, operator_commit, edge_name):
     """Single-threaded original owner only, after admission and retention.
 
     The private control heartbeat must confirm success explicitly. No renewal
@@ -61,6 +76,7 @@ def _owned_checkpoint(*, deadline, lock, session, identity, pin, advisory_pid, o
     held = lock.check()
     plan_raw = _sms_saved_plan(lock=lock, session=session, operator_commit=operator_commit, phase='SERVICES_DRAINED')
     sources = _source_guard(plan_raw=plan_raw, operator_commit=operator_commit, lock=lock, session=session)
+    archive = _edge_archive(session, edge_name)
     heartbeat = _sms_heartbeat(lock=lock, session=session, identity=identity, pin=pin,
                                advisory_pid=advisory_pid, plan_raw=plan_raw, operator_commit=operator_commit)
     require(session['phase'] == 'SERVICES_DRAINED' and len(os.listdir('/proc/self/task')) == 1
@@ -109,6 +125,25 @@ def _owned_checkpoint(*, deadline, lock, session, identity, pin, advisory_pid, o
     require(not failed and os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0 and lock.check() == held)
     require(_sms_saved_plan(lock=lock, session=session, operator_commit=operator_commit,
                             phase='SERVICES_DRAINED') == plan_raw)
+    # Keep the protected shell's edge verification before either transition.
+    # An exit code from the backup child does not prove that the routing
+    # state entered the COMPLETE manifest or that its source stayed intact.
+    require(_edge_archive(session, edge_name) == archive)
+    digest = hashlib.sha256()
+    with os.fdopen(os.open(archive[0], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as stream:
+        require(os.path.samestat(os.fstat(stream.fileno()), archive[0].lstat()))
+        for chunk in iter(lambda: stream.read(1024**2), b''):
+            digest.update(chunk)
+    require(digest.hexdigest() == edge_name[6:-4] and _edge_archive(session, edge_name) == archive)
+    sources()
+    verified = subprocess.run(['/usr/bin/node', Path(__file__).with_name('erp-edge-fallback.mjs'),
+                               'verify-checkpoint', ROOT, pin['fleet']['nginx']['container'],
+                               ROOT / 'reports/deploy/active-deployment-session.json', edge_name],
+                              cwd=ROOT, pass_fds=(9,), stdin=subprocess.DEVNULL, capture_output=True,
+                              env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'}, timeout=45)
+    require(verified.returncode == 0 and not verified.stdout and not verified.stderr)
+    sources()
+    require(_edge_archive(session, edge_name) == archive and lock.check() == held)
 
 
 def _capture_checkpoint(*, lock, session, identity, pin, advisory_pid, plan_raw, operator_commit, notify_running):
@@ -179,6 +214,7 @@ def _capture_checkpoint(*, lock, session, identity, pin, advisory_pid, plan_raw,
         child = subprocess.Popen(argv, cwd=ROOT, env=env, close_fds=True, stdin=subprocess.DEVNULL,
                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         _watch_sms_checkpoint(child=child, lock=lock, notify_running=notify_running, **bound)
+        marker()
         sources()
         require(lock.check() == held and os.getppid() == parent and _mount(backup, _REMOTE) == mount)
     except Exception:

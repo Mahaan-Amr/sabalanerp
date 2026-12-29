@@ -1,4 +1,6 @@
 import fs from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
+import { validateDeploymentHostJournal } from './deploymentHostJournal';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { sha256File } from './recoveryCrypto';
@@ -6,7 +8,106 @@ import { qaNativeCheckpointChecksum, usesQaNativeReadback } from './qaNativeChec
 import { hasHealthyIndependentCheckpointDrill, hasHealthyRemoteRecoveryPoint, planLocalCheckpointCleanup, planRemoteCheckpointRetention, type LocalCheckpointArtifact } from './deploymentCheckpointPolicy';
 import { readOnlineCheckpointDirectory, assertOnlineCheckpointDirectoryUnchanged, removeVerifiedOnlineCheckpointDirectory, type OnlineDirectoryEvidence } from './onlineCheckpointDirectory';
 
+
+// The protected owner verifies the encrypted member and its independent copy
+// under the deployment lock. The package carries references only. The live
+// pointer lives outside the restored database and recovery directories.
+export type ConfigurationCheckpoint = {
+  generation: number;
+  recoveryReference: string;
+  checkpointReference: string;
+  evidenceSha256: string;
+};
+
+type ConfigurationCut = {
+  deploymentId: string;
+  releaseId: string;
+  targetCommit: string;
+  phase: 'SERVICES_DRAINED' | 'ROLLBACK_STARTED';
+};
+
+function configurationFailure(): never {
+  throw new Error('DEPLOYMENT_PROTECTED_CONFIGURATION_UNPROVEN');
+}
+
+async function configurationPointer(reports: string) {
+  const file = path.join(reports, 'protected-configuration.current.json');
+  if (!fs.lstatSync(file, { throwIfNoEntry: false })) return undefined;
+  const handle = await fs.promises.open(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+  try {
+    const stat = await handle.stat();
+    if (!stat.isFile() || stat.uid !== 0 || stat.nlink !== 1 || (stat.mode & 0o777) !== 0o400
+      || stat.size > 1024 || await fs.promises.realpath(file) !== file) configurationFailure();
+    const pointer = JSON.parse(await handle.readFile('utf8'));
+    const current = await fs.promises.lstat(file);
+    if (stat.dev !== current.dev || stat.ino !== current.ino || stat.ctimeMs !== current.ctimeMs
+      || Object.keys(pointer).sort().join(',') !== 'generation,recoveryReference') configurationFailure();
+    return pointer as Pick<ConfigurationCheckpoint, 'generation' | 'recoveryReference'>;
+  } finally { await handle.close(); }
+}
+
+export async function bindConfigurationCheckpoint(cut: ConfigurationCut, archived?: unknown) {
+  const reports = process.env.DEPLOYMENT_REPORT_DIR || '/app/deployment-reports';
+  const journal = path.join(reports, 'active-deployment.jsonl');
+  const rollback = cut.phase === 'ROLLBACK_STARTED';
+  const validRef = (value: unknown): value is string =>
+    typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(value);
+  async function observe() {
+    try {
+      const current = await configurationPointer(reports);
+      const stat = fs.lstatSync(journal, { throwIfNoEntry: false });
+      if (stat && (!stat.isFile() || stat.nlink !== 1 || await fs.promises.realpath(journal) !== journal)) configurationFailure();
+      const events = await validateDeploymentHostJournal(journal);
+      const receipts = events.filter(row => row.event === 'protected-configuration-verified');
+      if (!current && !receipts.length && archived === undefined
+        && events[0]?.details?.protectedConfigurationRequired === undefined) return undefined;
+      // The legacy configuration release writes its prior environment on
+      // rollback. Do not mix it with an enrolled, independently owned registry.
+      if (!current || !stat || stat.uid !== 0 || (stat.mode & 0o077) !== 0
+        || process.env.DEPLOYMENT_MODE !== 'release' || process.env.DEPLOYMENT_ID !== cut.deploymentId
+        || process.env.DEPLOYMENT_RELEASE_ID !== cut.releaseId || process.env.DEPLOYMENT_TARGET_COMMIT !== cut.targetCommit
+        || events[0]?.event !== 'deployment-prepared' || events[0].details?.protectedConfigurationRequired !== true
+        || events.some(row => row.deploymentId !== cut.deploymentId)
+        || receipts.length !== (rollback ? 2 : 1) || receipts[0].phase !== 'SERVICES_DRAINED'
+        || events[events.length - 1]?.phase !== cut.phase) configurationFailure();
+      const last = receipts[receipts.length - 1];
+      if (last.phase !== cut.phase) configurationFailure();
+      const pins = receipts.map(row => {
+        const transition = events.slice(0, row.sequence - 1).reverse().find(entry => entry.event === 'phase-transition');
+        if (transition?.phase !== row.phase) configurationFailure();
+        const proof = row.details;
+        if (!proof || proof.format !== 'sabalan-protected-configuration/v1'
+          || proof.releaseId !== cut.releaseId || proof.targetCommit !== cut.targetCommit
+          || !validRef(proof.checkpointReference) || !validRef(proof.recoveryReference)
+          || proof.checkpointReference === proof.recoveryReference
+          || typeof proof.generation !== 'number' || !Number.isSafeInteger(proof.generation) || proof.generation < 1
+          || ![proof.encryptedBackup, proof.independentReadback, proof.restore, proof.independentAdmission]
+            .every(value => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value))
+          || typeof proof.expiresAt !== 'number' || !Number.isSafeInteger(proof.expiresAt)
+          || !Number.isFinite(Date.parse(row.at)) || proof.expiresAt <= Date.parse(row.at)
+          || (row === last && proof.expiresAt <= Date.now())) configurationFailure();
+        return { generation: proof.generation, recoveryReference: proof.recoveryReference,
+          checkpointReference: proof.checkpointReference, evidenceSha256: row.hash };
+      });
+      const checkpoint = pins[0], live = pins[pins.length - 1];
+      if (live.generation !== current.generation || live.recoveryReference !== current.recoveryReference
+        || live.checkpointReference !== checkpoint.checkpointReference || live.generation < checkpoint.generation
+        || (live.generation === checkpoint.generation) !== (live.recoveryReference === checkpoint.recoveryReference)
+        || (rollback && !isDeepStrictEqual(archived, checkpoint))) configurationFailure();
+      return { checkpoint, live };
+    } catch { return configurationFailure(); }
+  }
+  const pinned = await observe();
+  return {
+    checkpoint: pinned?.checkpoint,
+    async assertCurrent() {
+      if (!isDeepStrictEqual(pinned, await observe())) configurationFailure();
+    },
+  };
+}
+
 export type CheckpointObject = {
+  protectedConfiguration?: ConfigurationCheckpoint;
   id: string;
   archivePath: string;
   metadataPath: string;

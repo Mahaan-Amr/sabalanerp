@@ -6,6 +6,7 @@ import { boundIncidentTarget, verifyUnit } from '../../scripts/clamav-checkpoint
 import path from 'node:path';
 import { disconnectDatabase, prisma } from '../lib/prisma';
 import {
+  bindConfigurationCheckpoint,
   directorySize,
   enforceLocalCheckpointRetention,
   ensureLocalCapacity,
@@ -22,7 +23,7 @@ import { readRecoveryHostIdentity } from '../services/deploymentRecoveryHostIden
 import {inspectOriginalHostRemoteRetention} from '../services/deploymentRemoteRetention';
 import { recoveryApplicationTopology } from '../services/systemRecoveryPolicy';
 import { verifyArchivedInquiry } from '../services/inquiryRetirementArchive';
-import {checkpointMetadataTransport} from '../services/deploymentCheckpointMetadataIdentity';
+import {checkpointMetadataTransport, readCanonicalCheckpointMetadata} from '../services/deploymentCheckpointMetadataIdentity';
 import { captureProtectedCatalogSource } from '../services/protectedBridgeMigrations';
 import { maxCatalogCertificateBytes, maxDormantAclBytes, sameCatalogDatabase } from '../services/protectedCatalogPortability';
 
@@ -64,6 +65,17 @@ const main = async () => {
   const releaseId = required('DEPLOYMENT_RELEASE_ID');
   const targetCommit = required('DEPLOYMENT_TARGET_COMMIT');
   const remoteRoot = required('DEPLOYMENT_REMOTE_MOUNT');
+  const protectedDatabaseRoles = configuredProtectedDatabaseRoleRecovery();
+  const assertRoleCheckpointBoundary = () => assertProtectedRoleCheckpointBoundary({
+    prisma, coordinationDir: RECOVERY_COORDINATION_DIR, id: deploymentId, phase: 'SERVICES_DRAINED',
+  });
+  const configuration = await bindConfigurationCheckpoint({
+    deploymentId, releaseId, targetCommit, phase: 'SERVICES_DRAINED',
+  });
+  if (configuration.checkpoint) {
+    if (!protectedDatabaseRoles) throw new Error('DEPLOYMENT_CONFIGURATION_BOUNDARY_REQUIRED');
+    await assertRoleCheckpointBoundary();
+  }
   const previousTopology = recoveryApplicationTopology(process.env.DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY);
   const targetTopology = recoveryApplicationTopology(process.env.DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY);
   const retiringInquiry = previousTopology === 'legacy-inquiry' && targetTopology === 'erp-only';
@@ -106,6 +118,7 @@ const main = async () => {
   const capacity = estimateCheckpointCapacity({ databaseBytes,
     protectedFilesBytes: protectedFilesBytes + maxCatalogCertificateBytes + maxDormantAclBytes });
   const auditPath = path.join(RECOVERY_ROOT, 'audit', 'deployment-retention.jsonl');
+  await configuration.assertCurrent();
   const localCapacity = await ensureLocalCapacity({
     root: RECOVERY_ROOT,
     requiredBytes: capacity.requiredLocalBytes + (syntheticSeed ? capacity.requiredRemoteBytes + 1024 ** 2 : 0),
@@ -118,10 +131,6 @@ const main = async () => {
   const preUploadLocalRetention = await enforceLocalCheckpointRetention(packagesRoot, remoteRoot, deploymentId, preUploadRemoteRetention);
   const remoteCapacity = await remote.assertAvailable(capacity.requiredRemoteBytes + (syntheticSeed ? capacity.requiredRemoteBytes + 1024 ** 2 : 0) + (retiringInquiry ? inquiryBytes + 65536 : 0));
 
-  const protectedDatabaseRoles = configuredProtectedDatabaseRoleRecovery();
-  const assertRoleCheckpointBoundary = () => assertProtectedRoleCheckpointBoundary({
-    prisma, coordinationDir: RECOVERY_COORDINATION_DIR, id: deploymentId, phase: 'SERVICES_DRAINED',
-  });
   await assertRoleCheckpointBoundary();
   const protectedCatalogSource = process.env.DEPLOYMENT_INITIAL_SCHEMA_BOOTSTRAP === 'true'
     ? undefined : await captureProtectedCatalogSource(prisma, deploymentId);
@@ -144,6 +153,7 @@ const main = async () => {
   }
   const directReceipt = directMaintenance(targetCommit) ? directCatalogReceipt(protectedCatalogSource) : undefined;
   if (protectedCatalogSource) await assertRoleCheckpointBoundary();
+  await configuration.assertCurrent();
   const result = await createRecoveryPackage({
     operationId: deploymentId,
     packageType: 'COMPLETE',
@@ -180,7 +190,9 @@ const main = async () => {
   // cannot qualify this point as an independent retention replacement.
   let sourceHost: ReturnType<typeof readRecoveryHostIdentity> | undefined;
   try { sourceHost = readRecoveryHostIdentity(); } catch { /* Explicitly unqualified below. */ }
+  await configuration.assertCurrent();
   const metadata = {
+    ...(configuration.checkpoint && { protectedConfiguration: configuration.checkpoint }),
     captureMethod:'PROTECTED_MAINTENANCE_COMPLETE',
     id: deploymentId,
     deploymentId,
@@ -243,14 +255,25 @@ const main = async () => {
       code: 'DEPLOYMENT_REMOTE_MANIFEST_MISMATCH',
     });
   }
+  if (configuration.checkpoint) {
+    for (const copy of [readBackMetadata, JSON.parse(await fs.promises.readFile(localMetadataPath, 'utf8'))]) {
+      if (readCanonicalCheckpointMetadata(copy).sha256 !== transportMetadata.canonicalMetadataSha256) {
+        throw new Error('DEPLOYMENT_CONFIGURATION_MANIFEST_MISMATCH');
+      }
+    }
+  }
+  await configuration.assertCurrent();
   const remoteRetention = await inspectOriginalHostRemoteRetention(remoteRoot, deploymentId, packagesRoot, 'BEFORE_CHECKPOINT');
   const localRetention = await enforceLocalCheckpointRetention(packagesRoot, remoteRoot, deploymentId, remoteRetention);
+  if (configuration.checkpoint) await assertRoleCheckpointBoundary();
+  await configuration.assertCurrent();
   await fs.promises.writeFile(coordinationMetadataPath, `${JSON.stringify({ ...transportMetadata, metadataPath: localMetadataPath }, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
   try {
     await prisma.deploymentOperation.update({ where: { id: deploymentId }, data: { checkpointJson: metadata as any } });
   } catch (error: any) {
     if (process.env.DEPLOYMENT_INITIAL_SCHEMA_BOOTSTRAP !== 'true' || error?.code !== 'P2021') throw error;
   }
+  await configuration.assertCurrent();
   console.log(JSON.stringify({ ok: true, checkpoint: metadata, preUploadRemoteRetention, preUploadLocalRetention, remoteRetention, localRetention }));
 };
 

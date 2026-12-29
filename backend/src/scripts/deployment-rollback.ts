@@ -4,13 +4,13 @@ import { recoverUnit, restoreUnit, requireBoundary } from '../../scripts/clamav-
 import path from 'node:path';
 import { disconnectDatabase, prisma } from '../lib/prisma';
 import { Prisma } from '@prisma/client';
-import { readSecret } from '../services/deploymentCheckpointStorage';
+import { bindConfigurationCheckpoint, readSecret } from '../services/deploymentCheckpointStorage';
 import { decryptRecoveryArchive, sha256File } from '../services/recoveryCrypto';
 import { configuredInquiryRecoveryMode, recoveryPackageInquiryScope } from '../services/systemRecoveryPolicy';
 import { stageAndPromoteRecovery, validateRecoveryPackage } from '../services/systemRecoveryEngine';
 import { assertProtectedRoleCheckpointBoundary, configuredProtectedDatabaseRoleRecovery } from '../services/protectedDatabaseRoleRecovery';
 import { RECOVERY_COORDINATION_DIR, setRecoveryRuntimeState } from '../services/recoveryRuntime';
-import { readCanonicalCheckpointMetadata } from '../services/deploymentCheckpointMetadataIdentity';
+import { checkpointMetadataTransport, readCanonicalCheckpointMetadata } from '../services/deploymentCheckpointMetadataIdentity';
 import { type CatalogDatabaseIdentity, sameCatalogDatabase } from '../services/protectedCatalogPortability';
 
 type CheckpointMetadata = {
@@ -40,15 +40,44 @@ const main = async () => {
       code: 'DEPLOYMENT_ROLLBACK_CHECKPOINT_UNVERIFIED',
     });
   }
+  // The checkpoint reference is historical. A rollback is permitted to
+  // consume the latest verified configuration, never to publish the old one.
+  const configuration = await bindConfigurationCheckpoint({
+    deploymentId: metadata.deploymentId, releaseId: rawMetadata.releaseId,
+    targetCommit: rawMetadata.targetCommit, phase: 'ROLLBACK_STARTED',
+  }, rawMetadata.protectedConfiguration);
+  if (configuration.checkpoint || rawMetadata.canonicalMetadata?.protectedConfiguration !== undefined) {
+    const canonical = readCanonicalCheckpointMetadata(rawMetadata);
+    if (!configuration.checkpoint || metadata.deploymentId !== process.env.DEPLOYMENT_ID
+      || rawMetadata.releaseId !== process.env.DEPLOYMENT_RELEASE_ID
+      || rawMetadata.targetCommit !== process.env.DEPLOYMENT_TARGET_COMMIT
+      || rawMetadata.restoreVerified !== true || rawMetadata.manifestReadable !== true) {
+      throw new Error('DEPLOYMENT_CONFIGURATION_ROLLBACK_UNPROVEN');
+    }
+    await assertProtectedRoleCheckpointBoundary({ prisma, coordinationDir: RECOVERY_COORDINATION_DIR,
+      id: metadata.deploymentId, phase: 'ROLLBACK_STARTED', checksum: metadata.checksum });
+    const owner = await prisma.deploymentOperation.findUnique({
+      where: { id: metadata.deploymentId }, select: { checkpointJson: true },
+    });
+    const saved = owner?.checkpointJson;
+    if (!saved || typeof saved !== 'object' || Array.isArray(saved)
+      || checkpointMetadataTransport(saved).canonicalMetadataSha256 !== canonical.sha256) {
+      throw new Error('DEPLOYMENT_CONFIGURATION_MANIFEST_MISMATCH');
+    }
+  }
   if (await sha256File(metadata.localPath) !== metadata.checksum) {
     throw Object.assign(new Error('The local rollback checkpoint checksum changed.'), { code: 'DEPLOYMENT_ROLLBACK_CHECKSUM_MISMATCH' });
   }
   const localKey = await readSecret('DEPLOYMENT_LOCAL_ROLLBACK_KEY');
   const roleRecovery = configuredProtectedDatabaseRoleRecovery();
+  if (configuration.checkpoint && !roleRecovery) throw new Error('DEPLOYMENT_CONFIGURATION_BOUNDARY_REQUIRED');
   const protectedDatabaseRoles = roleRecovery && {
     ...roleRecovery,
-    assertBoundary: () => assertProtectedRoleCheckpointBoundary({ prisma, coordinationDir: RECOVERY_COORDINATION_DIR,
-      id: metadata.deploymentId, phase: 'ROLLBACK_STARTED', checksum: metadata.checksum }),
+    assertBoundary: async () => {
+      await assertProtectedRoleCheckpointBoundary({ prisma, coordinationDir: RECOVERY_COORDINATION_DIR,
+        id: metadata.deploymentId, phase: 'ROLLBACK_STARTED', checksum: metadata.checksum });
+      await configuration.assertCurrent();
+    },
   };
   await protectedDatabaseRoles?.assertBoundary();
   const validated = await validateRecoveryPackage({ sourcePath: metadata.localPath, passphrase: localKey, prisma,
@@ -74,6 +103,7 @@ const main = async () => {
     const liveActive = await prisma.deploymentOperation.findUnique({ where: { activeKey: 'production' } });
     requireBoundary({ session: liveSession, active: liveActive, maintenance: liveMaintenance, id: metadata.deploymentId, token: process.env.DEPLOYMENT_LEASE_TOKEN || '', phase: 'ROLLBACK_STARTED' });
     await restoreUnit({ bank: '/app/recovery-sources/clamav', unit: clamavUnit, id: metadata.deploymentId, checkpoint: { ...metadata, manifest: validated.manifest }, beforeMutation: async () => {
+      await configuration.assertCurrent();
       const currentSession = JSON.parse(await fs.promises.readFile(path.join(process.env.DEPLOYMENT_REPORT_DIR || '/app/deployment-reports', 'active-deployment-session.json'), 'utf8'));
       const currentMaintenance = JSON.parse(await fs.promises.readFile(path.join(RECOVERY_COORDINATION_DIR, 'deployment-maintenance.json'), 'utf8'));
       const currentActive = await prisma.deploymentOperation.findUnique({ where: { activeKey: 'production' } });
@@ -124,6 +154,7 @@ const main = async () => {
     });
     await protectedDatabaseRoles.assertBoundary();
   };
+  await configuration.assertCurrent();
   const result = await stageAndPromoteRecovery({
     operationId: `rollback-${metadata.deploymentId}`,
     sourcePath: metadata.localPath,
@@ -141,6 +172,7 @@ const main = async () => {
       deploymentId: metadata.deploymentId,
       sourceDatabase: metadata.sourceDatabase,
       assertBoundary: async () => {
+        await configuration.assertCurrent();
         const { metadata: canonical } = readCanonicalCheckpointMetadata(rawMetadata);
         const [current] = await prisma.$queryRaw<CatalogDatabaseIdentity[]>`SELECT current_database() AS name,
           (SELECT oid::text FROM pg_database WHERE datname=current_database()) AS oid,
@@ -170,6 +202,7 @@ const main = async () => {
     throw new Error('ROLLBACK_PROMOTED_ROLES_UNPROVEN');
   }
   await result.verifyPromotedRoles?.();
+  await configuration.assertCurrent();
   console.log(JSON.stringify({ ok: true, result, rollbackReleaseSet: metadata.rollbackReleaseSet }));
 };
 

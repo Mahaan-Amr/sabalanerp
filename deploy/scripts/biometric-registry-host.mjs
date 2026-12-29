@@ -1086,7 +1086,10 @@ async function withInstallationOwner(input, work, observationOnly, recoverySteps
     gate.assertOwnership = async () => {
       const current = await review.read('installation-gate');
       required(isDeepStrictEqual(authenticatedHandoff(current, request, rollbackReleaseSetSha256), handoff));
-      if (completion) await review.read('installation-completion');
+      if (completion) {
+        const currentCompletion = await review.read('installation-completion');
+        required(isDeepStrictEqual(currentCompletion, completion) && completion.expiresAt > Date.now() + 30000);
+      }
       required(handoff.expiresAt > Date.now() + 30000);
       return true;
     };
@@ -1208,11 +1211,15 @@ async function withInstallationOwner(input, work, observationOnly, recoverySteps
         await gate.assertOwnership();
         const {operationId, generation, recoveryReference, journalAnchor} = gate.result;
         const completed = {installation, operationId, generation, recoveryReference, journalAnchor};
-        required(generation === 1 && [operationId, recoveryReference, journalAnchor].every(digest) &&
+        required(generation === 1 && gate.result.reference === recoveryReference &&
+          [operationId, recoveryReference, journalAnchor].every(digest) &&
           recoveryReference !== approval.legacyCheckpoint && isDeepStrictEqual(value, completed));
         await review.request('installation-completion', {completed});
         completion = await review.read('installation-completion');
         required(isDeepStrictEqual(completion.completed, completed) && digest(completion.independentReadback) &&
+          completion.independentReadback !== cut[0].details.independentReadback &&
+          completion.closureSha256 === binding.closureSha256 &&
+          completion.recoveryReadySha256 === approval.recoveryReadySha256 &&
           completion.independentAdmission === approvalSha256 &&
           completion.rollbackReleaseSetSha256 === rollbackReleaseSetSha256 &&
           completion.recoveryHandoff === approval.recoveryHandoff && completion.expiresAt <= approval.expiresAt);
@@ -1260,6 +1267,33 @@ async function withInstallationOwner(input, work, observationOnly, recoverySteps
         appended.deploymentId === deploymentId && appended.phase === phase &&
         appended.event === (capturing ? inventoryEvent : closing ? drainEvent : preparing ? 'biometric-installation-prepared' : 'biometric-installation-completed') &&
         isDeepStrictEqual(appended.details, expected));
+      if (initializing) {
+        // The signed completion precedes the append. Only now is the original
+        // heartbeat historical. Re-read both copies of the original seal while
+        // the outer owner still fences the exact appended journal and lease.
+        await gate.assertOwnership();
+        await assertProtectedErpRemoteMount(remote, backupHost, false);
+        const {challenge, baseline, sealed, evidenceSha256, localRoot, remoteRoot} = gate.initialSeal;
+        const {operationId, generation, recoveryReference, journalAnchor} = appended.details;
+        const pointer = state.inspectGenerationOne();
+        const record = privateDocument(path.join(reports, 'biometric-registry.prepared.json'), 0o400, 1024);
+        required(pointer?.pending === null && isDeepStrictEqual(pointer.value, {generation, recoveryReference}) &&
+          isDeepStrictEqual(record, sealed) && record.operationId === operationId && record.reference === recoveryReference &&
+          challenge.heartbeat === heartbeat && challenge.leaseExpiresAt === deadline &&
+          challenge.installation === installation && challenge.closureSha256 === binding.closureSha256 &&
+          challenge.databaseOid === pin.databaseOid && challenge.systemIdentifier === pin.systemIdentifier &&
+          remoteRoot === path.join(remote, 'biometric-registry') && fs.statSync(remoteRoot).dev === mount.dev);
+        const registry = bundle('biometricWorkstationRegistry');
+        const base = registry.parseRegistryBase(settings.composeBase());
+        required(sha(snapshot(base, {})) === baseline && isDeepStrictEqual(fs.readdirSync(registrySource), ['workstations.json']) &&
+          isDeepStrictEqual(registry.readRegistry(registrySource, base, true), {}));
+        const history = installationHistory(remoteRoot, trust, challenge, observed, record, cut[0], baseline);
+        const evidence = pointerEvidence({local: localRoot, remote: remoteRoot, trust, challenge, rows: observed,
+          record, journalAnchor, history, linkedTemporary: false});
+        required(evidence.writer === operationId && evidence.localSha256 === evidenceSha256 &&
+          evidence.remoteSha256 === evidenceSha256 && evidence.uploadSha256 === null &&
+          isDeepStrictEqual(state.inspectGenerationOne(), pointer));
+      }
     }
     await gate.assertOwnership();
     return result;
@@ -1793,10 +1827,13 @@ async function installationScope({inspecting, repairing, inspected, lifecycle, a
       await checkJournal(sealed, true) === result.journalAnchor && isDeepStrictEqual(databaseIdentity(), pin));
     await inspectFleet();
     await assertOwnership();
-    await review.seal({installation: cut.hash, ...completed, journalAnchor: result.journalAnchor});
+    const evidenceSha256 = await review.seal({installation: cut.hash, ...completed, journalAnchor: result.journalAnchor});
     await assertOwnership();
     required(isDeepStrictEqual(state.current(), completed) && await checkJournal(sealed, true) === result.journalAnchor &&
       isDeepStrictEqual(registry.readRegistry(registrySource, base, true), {}));
+    const gate = installationGate.getStore();
+    required(gate?.live && gate.ready && gate.started && !gate.initialSeal && digest(evidenceSha256));
+    gate.initialSeal = structuredClone({challenge, baseline, sealed, evidenceSha256, localRoot, remoteRoot});
     return result;
   } finally { installers.delete(owner); }
 }

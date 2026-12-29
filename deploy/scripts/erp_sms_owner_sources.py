@@ -44,6 +44,8 @@ _SOURCES = (
     'erp_sms_phase_readback.py',
     'erp_sms_plan.py',
     'erp_sms_postcommit.py',
+    'erp_sms_prepare.py',
+    'erp_sms_prepared_readback.py',
     'erp_sms_promotion.py',
     'erp_sms_return.py',
     'erp_sms_saved_plan.py',
@@ -95,13 +97,15 @@ def _check_sms_owner_sources(*, operations, operator_commit):
     # its JS inputs bound to the same Maintenance checkout as the child.
     js = {Path(key).name for key in operations['files']
           if re.fullmatch(r'deploy/scripts/[^/]+\.(?:mjs|cjs|js)', key)}
-    require({'customer-cheque-release.mjs', 'preserved-clamav.mjs', 'backup-retention-host.mjs', 'backup-retention-ssh-owner.mjs',
+    require({'erp-sms-maintenance-plan.mjs', 'erp-maintenance-candidate-source.mjs',
+             'customer-cheque-release.mjs', 'preserved-clamav.mjs', 'backup-retention-host.mjs', 'backup-retention-ssh-owner.mjs',
              'protected-configuration.mjs', 'erp-protected-routing-owner.mjs',
              'prebuilt-release-plan.mjs', 'erp-sms-live-fleet.mjs', 'erp-edge-fallback.mjs',
              'erp-edge-retirement-channel.mjs', 'browser-routing-store.mjs', 'browser-operation-journal.mjs',
              'erp-frontend-slots.mjs', 'browser-release-routing.mjs'} <= js)
     paths = ['deploy/scripts/' + name for name in (*_SOURCES, *sorted(js))]
-    for key in (*paths, 'scripts/deployment-capacity.mjs', 'deploy/scripts/deploy.sh',
+    for key in (*paths, 'scripts/performance-deployment-environment.mjs', 'backend/scripts/maintenance-image-binding.mjs',
+                'scripts/deployment-capacity.mjs', 'deploy/scripts/deploy.sh',
                 'deploy/scripts/lib/customer-allocation-go-manifest.mjs', 'backend/scripts/preserved-clamav-policy.mjs'):
         expected = operations['files'].get(key)
         require(type(expected) is str and re.fullmatch('[a-f0-9]{64}', expected))

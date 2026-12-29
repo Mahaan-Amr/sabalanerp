@@ -27,8 +27,13 @@ def _drained_command(*, session, identity, graph, image_inspect, action, retenti
         drained = 'SERVICES_DRAINED'
         remote = 'REMOTE_CHECKPOINT_VERIFIED'
         transitions = {drained: 'LOCAL_CHECKPOINT_VERIFIED', 'LOCAL_CHECKPOINT_VERIFIED': remote}
-        _require(phase in (*transitions, remote) and action in
-                 ('checkpoint', 'heartbeat', 'export-holds', 'transition', 'apply'))
+        preparing = action == 'prepare'
+        if preparing:
+            _require(phase == 'PREFLIGHT' and 'leaseToken' not in session and retention_sha256 is None)
+        else:
+            _require(phase in (*transitions, remote) and action in
+                     ('checkpoint', 'heartbeat', 'export-holds', 'transition', 'apply'))
+            _require(re.fullmatch('[a-f0-9]{64}', session['leaseToken']))
         stage = 'BEFORE_CHECKPOINT'
         _require(type(after_retention) is bool)
         if after_retention:
@@ -45,7 +50,7 @@ def _drained_command(*, session, identity, graph, image_inspect, action, retenti
         elif action == 'export-holds':
             stage = {drained: 'BEFORE_CHECKPOINT', remote: 'AFTER_CHECKPOINT'}[phase]
         else:
-            _require(phase == drained or retention_sha256 is not None)
+            _require(preparing or phase == drained or retention_sha256 is not None)
         if action == 'export-holds':
             _require(retention_sha256 is None)
         if retention_sha256 is not None:
@@ -62,8 +67,7 @@ def _drained_command(*, session, identity, graph, image_inspect, action, retenti
                  and operation == 'deploy-' + release and re.fullmatch(r'[0-9]{8}T[0-9]{6}Z-[a-f0-9]{16}-release', release)
                  and type(session['owner']) is str and session['owner']
                  and binding['format'] == 'sabalan-maintenance-image-binding/v2'
-                 and all(re.fullmatch('[a-f0-9]{64}', value)
-                         for value in (binding['planSha256'], session['leaseToken']))
+                 and re.fullmatch('[a-f0-9]{64}', binding['planSha256'])
                  and re.fullmatch('[a-f0-9]{40}', target) and plan['applicationCommit'] == target
                  and plan['target'] == dict(composeFile='docker-compose.prod.yml', qaPlanSha256=None)
                  and plan['inquirySourceCommit'] is None and not previous.get('inquiry')
@@ -113,13 +117,20 @@ def _drained_command(*, session, identity, graph, image_inspect, action, retenti
         env = dict(BACKEND_RUNTIME_ROLE='control', APP_COMMIT=target, SABALAN_DIRECT_TARGET=target,
                    DEPLOYMENT_MODE='release', DEPLOYMENT_ID=operation, DEPLOYMENT_RELEASE_ID=release,
                    DEPLOYMENT_TARGET_COMMIT=target, DEPLOYMENT_PHASE=phase,
-                   DEPLOYMENT_OWNER=session['owner'], DEPLOYMENT_LEASE_TOKEN=session['leaseToken'],
+                   DEPLOYMENT_OWNER=session['owner'],
                    DEPLOYMENT_LEASE_MS='1200000', DEPLOYMENT_CONTROL_IMAGE=image, DEPLOYMENT_BACKEND_IMAGE=image,
                    DEPLOYMENT_INITIAL_SCHEMA_BOOTSTRAP='false', DEPLOYMENT_CLAMAV_REPAIR='false',
                    DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY='erp-only', DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY='erp-only',
                    INQUIRY_RECOVERY_MODE='erp-only', INQUIRY_ALREADY_DRAINED='true',
                    DEPLOYMENT_MAINTENANCE_IMAGE_BINDING_HEX=json.dumps(
                        binding, ensure_ascii=False, separators=(',', ':'), allow_nan=False).encode().hex())
+        if preparing:
+            # Only deployment-control creates the lease token. Never synthesize one.
+            for field, key in (('rollbackPerformanceEnvironment', 'DEPLOYMENT_PREVIOUS_PERFORMANCE_ENVIRONMENT'),
+                               ('customerChequeQualification', 'DEPLOYMENT_CUSTOMER_CHEQUE_QUALIFICATION')):
+                env[key] = json.dumps(session[field], separators=(',', ':'), allow_nan=False)
+        else:
+            env['DEPLOYMENT_LEASE_TOKEN'] = session['leaseToken']
         if retention_sha256 is not None:
             env['DEPLOYMENT_REMOTE_RETENTION_RECEIPT'] = (
                 f'/app/deployment-reports/remote-retention-{operation}-{stage}.json')
@@ -155,7 +166,7 @@ def _drained_command(*, session, identity, graph, image_inspect, action, retenti
         argv.append('deployment')
         if action == 'checkpoint':
             argv.extend(['scripts/with-backend-control-ownership.sh', 'node', 'dist/scripts/deployment-checkpoint.js'])
-        elif action in ('transition', 'heartbeat'):
+        elif action in ('prepare', 'transition', 'heartbeat'):
             argv.extend(['node', 'dist/scripts/deployment-control.js', action])
         else:
             argv.extend(['node', 'dist/scripts/deployment-retention-local.js', action, stage])

@@ -92,6 +92,14 @@ The ordinary migration dispatcher must continue to reject this transition.
 
 ### Native SMS checkpoint sequence
 
+The private `_prepare_sms_release` runs only under the original lock after
+the required preflights. It reopens both reviews against the live fleet,
+captures the retained images and invokes the original control prepare.
+Read back the generated session, its sole deployment-prepared entry and
+both copies of the saved plan before acquiring the database lease. Keep
+partial files for reconciliation. Never invoke this function as a standalone
+preflight. It creates durable state and does not authorize service drain.
+
 Before draining, `_pin_sms_roles` binds the standing Worker identity to
 the original allocation and cheque queries. Pass its exact qualification
 to control prepare as `DEPLOYMENT_CUSTOMER_CHEQUE_QUALIFICATION`. Keep the

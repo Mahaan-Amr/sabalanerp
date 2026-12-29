@@ -55,7 +55,7 @@ def _check_enrolled_observer():
     bound()
 
 
-def _refresh_review(*, operator_commit, registry_digest, manifest_digest, prior_plan, prior_fleet):
+def _refresh_review(*, operator_commit, registry_digest, manifest_digest, prior_plan, prior_fleet, recheck_only=False):
     """Refresh content pins only, under the authenticated pre-drain owner."""
     lock = InheritedHost()
     held = lock.check()
@@ -91,10 +91,22 @@ def _refresh_review(*, operator_commit, registry_digest, manifest_digest, prior_
 import fs from 'node:fs';
 const review = await _storeSmsMaintenancePlan(JSON.parse(fs.readFileSync(0,'utf8')));
 console.log(JSON.stringify([review.planSha256, review.fleetSha256, review.releaseAdmission]));"""
+    require(type(recheck_only) is bool)
+    if recheck_only:
+        program = """import { _recheckSmsMaintenancePlan } from './erp-sms-maintenance-plan.mjs';
+import fs from 'node:fs';
+const binding = await _recheckSmsMaintenancePlan(JSON.parse(fs.readFileSync(0,'utf8')));
+process.stdout.write(JSON.stringify(binding));"""
     proc = subprocess.run(['/usr/bin/node', '--input-type=module', '-e', program], cwd=scripts,
                           env={**ENV, 'GIT_OPTIONAL_LOCKS':'0', 'GIT_NO_REPLACE_OBJECTS':'1',
                                'GIT_NO_LAZY_FETCH':'1', 'GIT_ALLOW_PROTOCOL':'', 'GIT_TERMINAL_PROMPT':'0'},
                           input=json.dumps(args).encode(), pass_fds=(9,), capture_output=True, timeout=360)
+    if recheck_only:
+        require(proc.returncode == 0 and not proc.stderr and 0 < len(proc.stdout) <= 65535)
+        binding = json.loads(proc.stdout)
+        require(binding['planSha256'] == prior_plan and binding['content']['applicationCommit'] == plan['applicationCommit']
+                and inputs() == (plan, fleet, active) and lock.check() == held)
+        return binding
     require(proc.returncode == 0 and not proc.stderr and len(proc.stdout) <= 256)
     maintenance, comparison, admission = json.loads(proc.stdout)
     require(admission is False and all(re.fullmatch(HASH, h) for h in (maintenance, comparison)))

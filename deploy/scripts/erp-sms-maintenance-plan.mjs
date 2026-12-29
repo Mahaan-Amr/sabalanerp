@@ -5,6 +5,7 @@ import { reviewMaintenanceCandidate } from './erp-maintenance-candidate-source.m
 import { _observeSmsFleet } from './erp-blue-green-preview.mjs';
 import { assertLock } from './maintenance-image-selection.mjs';
 import { readPinnedContent } from './prebuilt-release-plan.mjs';
+import { maintenanceImageBinding } from '../../backend/scripts/maintenance-image-binding.mjs';
 import { sha } from './qualified-erp-artifacts.mjs';
 
 const serving = '/opt/sabalanerp';
@@ -13,7 +14,25 @@ const maximum = 8 * 1024 ** 2;
 
 // Private owner entry. Accept only the independently authenticated candidate
 // pins. Neither plan bytes, a review result nor a destination are caller inputs.
-export async function _storeSmsMaintenancePlan({
+export async function _storeSmsMaintenancePlan(input) {
+  const {bytes, fleetBytes, review} = await observePlan(input);
+  store('maintenance', bytes, review.planSha256);
+  store('fleet', fleetBytes, review.fleetSha256);
+  assertLock(serving);
+  return review;
+}
+
+// Reopen both reviews against the live fleet and the original OCI archives.
+// No publication or admission. A new operator must refresh the reviews first.
+export async function _recheckSmsMaintenancePlan(input) {
+  const {bytes, review} = await observePlan(input);
+  assert.equal(review.planSha256, input.priorPlan);
+  assert.equal(review.fleetSha256, input.priorFleet);
+  assertLock(serving);
+  return maintenanceImageBinding(JSON.parse(bytes), review.planSha256);
+}
+
+async function observePlan({
   applicationCommit, manifestSha256, registryReceipt, operatorCommit, priorPlan, priorFleet, armed
 }) {
   assert.ok(process.platform === 'linux' && process.getuid() === 0 && process.getgid() === 0);
@@ -52,10 +71,8 @@ export async function _storeSmsMaintenancePlan({
   comparison.maintenanceSha256 = review.planSha256;
   const fleetBytes = Buffer.from(JSON.stringify(comparison) + '\n');
   const fleetSha256 = sha(fleetBytes);
-  store('maintenance', bytes, review.planSha256);
-  store('fleet', fleetBytes, fleetSha256);
   assertLock(serving);
-  return {...review, fleetSha256};
+  return {bytes, fleetBytes, review:{...review, fleetSha256}};
 }
 
 function store(kind, bytes, digest) {

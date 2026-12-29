@@ -810,7 +810,7 @@ export async function promoteProtectedDatabaseStage(databaseUrl: string, staged:
     return fail('Protected database promotion requires the designated stage and safety databases.');
   }
   const direct = directMaintenance(process.env.DEPLOYMENT_TARGET_COMMIT);
-  if (direct) directDeploymentReceipt(catalog?.source);
+  if (direct) await directDeploymentReceipt(catalog?.source);
   const advisory = (direct || catalog?.source.accountingRowsSha256) && !process.env.SYSTEM_RECOVERY_OPERATION_ID
     && process.env.SABALAN_DATABASE_TRANSPORT === 'native-postgres-v1'
     ? await nativeExchangeOwner(catalog!, staged, safety) : undefined;

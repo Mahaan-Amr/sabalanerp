@@ -1,9 +1,10 @@
+import { isDeepStrictEqual } from 'node:util';
 import fs from 'node:fs';
 import path from 'node:path';
 import { protectedMigrationDirectory } from './protectedMigrationDirectory';
 import { reviewProtectedSmsSources } from './protectedSmsMigration';
 import { syntheticIdentity } from './syntheticMaintenanceIdentity';
-import type { ProtectedCatalogSource } from './protectedCatalogPortability';
+import { sameCatalogDatabase, type ProtectedCatalogSource } from './protectedCatalogPortability';
 
 // Private control runtime only. This does not opt a serving process into Maintenance.
 const completedEpoch = '20261227090000_attendance_day_completion';
@@ -28,7 +29,25 @@ export function directCatalogReceipt(source: ProtectedCatalogSource | undefined)
 
 // A checkpoint and its return must agree on the exact packaged successor.
 // A Paper receipt alone does not select SMS, and no flag grants DDL authority.
-export function directDeploymentReceipt(source: ProtectedCatalogSource | undefined) {
+export async function directDeploymentReceipt(source: ProtectedCatalogSource | undefined) {
+  if (source?.migrationName === '20261228170000_sms_tracking') {
+    if (syntheticIdentity() || !directMaintenance(process.env.DEPLOYMENT_TARGET_COMMIT)) {
+      throw new Error('DIRECT_MAINTENANCE_CATALOG_UNPROVEN');
+    }
+    const { originalSmsInstallation } = await import('./nativeSmsAuthority');
+    const original = originalSmsInstallation();
+    // Never infer continuity from an OID change or from the archive itself.
+    if (!sameCatalogDatabase(source.database, original.database)
+      || !isDeepStrictEqual(source.smsInstallation, original.installation)
+      || source.receiptSha256 !== original.installation.receiptSha256) {
+      throw new Error('DIRECT_SMS_INSTALLATION_UNPROVEN');
+    }
+    packagedSmsSources();
+    return checkedReceipt(source, '20261228170000_sms_tracking');
+  }
+  if (source?.smsInstallation !== undefined || process.env.DEPLOYMENT_SMS_INSTALLATION_SHA256 !== undefined) {
+    throw new Error('DIRECT_SMS_INSTALLATION_UNPROVEN');
+  }
   if (source?.migrationName !== '20261227100000_paper_delivery_receipt') return directCatalogReceipt(source);
   if (syntheticIdentity() || !directMaintenance(process.env.DEPLOYMENT_TARGET_COMMIT)) {
     throw new Error('DIRECT_MAINTENANCE_CATALOG_UNPROVEN');

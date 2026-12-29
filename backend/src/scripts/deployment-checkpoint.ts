@@ -151,7 +151,8 @@ const main = async () => {
         reserve:capacity.requiredRemoteBytes, localReserve:capacity.requiredLocalBytes });
     }
   }
-  const directReceipt = directMaintenance(targetCommit) ? directDeploymentReceipt(protectedCatalogSource) : undefined;
+  const directReceipt = directMaintenance(targetCommit) ? await directDeploymentReceipt(protectedCatalogSource) : undefined;
+  if (protectedCatalogSource?.smsInstallation && !directReceipt) throw new Error('DIRECT_SMS_INSTALLATION_UNPROVEN');
   if (protectedCatalogSource) await assertRoleCheckpointBoundary();
   await configuration.assertCurrent();
   const result = await createRecoveryPackage({
@@ -202,6 +203,7 @@ const main = async () => {
     ...(isolated && { syntheticBinding: process.env.SABALAN_SYNTHETIC_MAINTENANCE_SHA256,
       ...(syntheticSeed && { syntheticSeedDigest: seedDigest, syntheticPrefixSha256: isolated.prefixPin }) }),
     ...(directReceipt && { directCatalogReceiptSha256: directReceipt }),
+    ...(protectedCatalogSource?.smsInstallation && { smsInstallation: protectedCatalogSource.smsInstallation }),
     ...(protectedCatalogSource?.accountingRowsSha256 && {
       accountingRowsSha256: protectedCatalogSource.accountingRowsSha256,
     }),
@@ -255,7 +257,12 @@ const main = async () => {
       code: 'DEPLOYMENT_REMOTE_MANIFEST_MISMATCH',
     });
   }
-  if (configuration.checkpoint) {
+  if (protectedCatalogSource?.smsInstallation) {
+    if (!directReceipt || await directDeploymentReceipt(protectedCatalogSource) !== directReceipt) {
+      throw new Error('DIRECT_SMS_INSTALLATION_UNPROVEN');
+    }
+  }
+  if (configuration.checkpoint || protectedCatalogSource?.smsInstallation) {
     for (const copy of [readBackMetadata, JSON.parse(await fs.promises.readFile(localMetadataPath, 'utf8'))]) {
       if (readCanonicalCheckpointMetadata(copy).sha256 !== transportMetadata.canonicalMetadataSha256) {
         throw new Error('DEPLOYMENT_CONFIGURATION_MANIFEST_MISMATCH');

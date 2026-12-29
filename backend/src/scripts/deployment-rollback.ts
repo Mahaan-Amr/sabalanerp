@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { directMaintenance } from '../services/directMaintenanceCatalog';
 import fs from 'node:fs';
 import { recoverUnit, restoreUnit, requireBoundary } from '../../scripts/clamav-checkpoint.mjs';
@@ -35,6 +36,28 @@ const main = async () => {
     throw new Error('DIRECT_ROLLBACK_SCOPE_UNPROVEN');
   }
   if (!direct && rawMetadata.directCatalogReceiptSha256 !== undefined) throw new Error('DIRECT_ROLLBACK_CONTEXT_REQUIRED');
+  const verifySmsOwner = async () => {
+    if (rawMetadata.smsInstallation === undefined && process.env.DEPLOYMENT_SMS_INSTALLATION_SHA256 === undefined) return;
+    if (!direct || !metadata.sourceDatabase) throw new Error('DIRECT_SMS_ROLLBACK_UNPROVEN');
+    const { originalSmsInstallation } = await import('../services/nativeSmsAuthority');
+    const original = originalSmsInstallation();
+    const canonical = readCanonicalCheckpointMetadata(rawMetadata);
+    if (!isDeepStrictEqual(rawMetadata.smsInstallation, original.installation)
+      || rawMetadata.directCatalogReceiptSha256 !== original.installation.receiptSha256
+      || !sameCatalogDatabase(metadata.sourceDatabase, original.database)
+      || canonical.metadata.restoreVerified !== true || canonical.metadata.manifestReadable !== true) {
+      throw new Error('DIRECT_SMS_ROLLBACK_UNPROVEN');
+    }
+    const owner = await prisma.deploymentOperation.findUnique({
+      where: { id: metadata.deploymentId }, select: { checkpointJson: true },
+    });
+    const saved = owner?.checkpointJson;
+    if (!saved || typeof saved !== 'object' || Array.isArray(saved)
+      || checkpointMetadataTransport(saved).canonicalMetadataSha256 !== canonical.sha256) {
+      throw new Error('DIRECT_SMS_ROLLBACK_MANIFEST_CHANGED');
+    }
+  };
+  await verifySmsOwner();
   if (!metadata.localVerified || !metadata.remoteVerified || !metadata.localPath || !metadata.checksum) {
     throw Object.assign(new Error('The deployment checkpoint is not proven safe for automatic rollback.'), {
       code: 'DEPLOYMENT_ROLLBACK_CHECKPOINT_UNVERIFIED',
@@ -171,7 +194,9 @@ const main = async () => {
     protectedCatalogRollback: {
       deploymentId: metadata.deploymentId,
       sourceDatabase: metadata.sourceDatabase,
+      smsInstallation: rawMetadata.smsInstallation,
       assertBoundary: async () => {
+        await verifySmsOwner();
         await configuration.assertCurrent();
         const { metadata: canonical } = readCanonicalCheckpointMetadata(rawMetadata);
         const [current] = await prisma.$queryRaw<CatalogDatabaseIdentity[]>`SELECT current_database() AS name,

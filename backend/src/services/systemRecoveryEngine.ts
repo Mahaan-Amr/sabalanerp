@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import crypto from 'crypto';
 import {assertNoUnclosedContinuousWalOwners} from './continuousOnlineWalState';
 import fs from 'fs';
@@ -1246,6 +1247,7 @@ export const stageAndPromoteRecovery = async (input: {
   prepareProtectedStage?: (client: PrismaClient) => Promise<void>;
   protectedDatabaseRoles?: ProtectedDatabaseRoleRecovery & { assertBoundary(): Promise<void> };
   protectedCatalogRollback?: {
+    smsInstallation?: ProtectedCatalogSource['smsInstallation'];
     deploymentId: string;
     sourceDatabase?: CatalogDatabaseIdentity;
     assertBoundary(): Promise<void>;
@@ -1341,6 +1343,10 @@ export const stageAndPromoteRecovery = async (input: {
       : await readProtectedRoleSnapshot(payloadRoot, manifest, input.protectedDatabaseRoles);
     const catalogSource = input.protectedCatalogDrill ? await readDrilledCatalogSource(payloadRoot, manifest, input.protectedCatalogDrill)
       : input.protectedCatalogRollback ? await readProtectedCatalogSource(payloadRoot, manifest) : undefined;
+    if (input.protectedCatalogRollback &&
+      !isDeepStrictEqual(input.protectedCatalogRollback.smsInstallation, catalogSource?.smsInstallation)) {
+      throw new Error('DIRECT_SMS_ROLLBACK_SOURCE_CHANGED');
+    }
     if (catalogSource && input.protectedCatalogRollback) {
       const owner = input.protectedCatalogRollback;
       if (process.env.BACKEND_RUNTIME_ROLE !== 'control' || input.applicationRecoveryRoles

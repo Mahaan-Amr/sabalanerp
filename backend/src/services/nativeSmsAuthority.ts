@@ -16,7 +16,7 @@ const holdPath = '/run/sabalan-buyer-sms-hold.json';
 
 // Each input must already have been independently pinned and mounted by the
 // protected host. Never discover a pin from the file or writable report state.
-function mounted(file: string, pin: unknown) {
+function mounted(file: string, pin: unknown, canonical = false) {
   const rows = fs.readFileSync('/proc/self/mountinfo', 'utf8').split('\n')
     .map(line => line.split(' ')).filter(parts => parts[4] === file);
   if (!digest(pin) || rows.length !== 1 || !rows[0][5].split(',').includes('ro')
@@ -34,6 +34,7 @@ function mounted(file: string, pin: unknown) {
     if (BigInt(bytes.length) !== first.size || sha(bytes) !== pin) return fail();
     const value = JSON.parse(bytes.toString('utf8'));
     if (!value || typeof value !== 'object' || Array.isArray(value)) return fail();
+    if (canonical && !bytes.equals(Buffer.from(JSON.stringify(value, Object.keys(value).sort()) + '\n'))) return fail();
     return value;
   } finally { fs.closeSync(fd); }
 }
@@ -183,5 +184,25 @@ export function nativeSmsAuthority(owner: Owner, sources: ReadonlyMap<string, Bu
     session = row.session;
     read();
     step = phase + 1;
+  };
+}
+
+// A protected host mounts the independently retained original installation.
+// The checkpoint, catalog and routing arguments cannot supply this pin.
+export function originalSmsInstallation() {
+  const env = process.env;
+  if (process.platform !== 'linux' || env.NODE_ENV !== 'production' || syntheticIdentity()
+    || env.SABALAN_SYNTHETIC_MAINTENANCE_SHA256 !== undefined || env.DEPLOYMENT_INITIAL_SCHEMA_BOOTSTRAP === 'true'
+    || env.BACKEND_RUNTIME_ROLE !== 'control' || env.SABALAN_DATABASE_TRANSPORT !== 'native-postgres-v1') return fail();
+  const record = mounted('/run/sabalan-sms-installation.json', env.DEPLOYMENT_SMS_INSTALLATION_SHA256, true);
+  exact(record, 'database databaseOid systemIdentifier deployment_id target_commit receipt_sha256 activation_micros');
+  if (Object.values(record).some(v => typeof v !== 'string') || record.database !== 'sabalanerp'
+    || !/^[1-9][0-9]{0,9}$/.test(record.databaseOid) || !/^[1-9][0-9]{0,19}$/.test(record.systemIdentifier)
+    || !/^deploy-[A-Za-z0-9_-]{1,43}$/.test(record.deployment_id) || !/^[a-f0-9]{40}$/.test(record.target_commit)
+    || !digest(record.receipt_sha256) || !/^[1-9][0-9]{0,15}000$/.test(record.activation_micros)) return fail();
+  return {
+    database: { name: record.database as string, oid: record.databaseOid as string, systemIdentifier: record.systemIdentifier as string },
+    installation: Object.freeze({ deploymentId: record.deployment_id as string, targetCommit: record.target_commit as string,
+      receiptSha256: record.receipt_sha256, activationMicros: record.activation_micros as string }),
   };
 }

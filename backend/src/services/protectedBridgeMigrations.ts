@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { syntheticIdentity, seedDigest } from './syntheticMaintenanceIdentity';
 import { nativeAccountingAuthority } from './nativeAccountingAuthority';
 import fs from 'node:fs';
@@ -1034,18 +1035,42 @@ async function verifyCatalogReceipt(tx: Prisma.TransactionClient, input: Paramet
   return source.physicalColumns;
 }
 
-export async function captureProtectedCatalogSource(database: PrismaClient, deploymentId: string): Promise<ProtectedCatalogSource | undefined> {
-  return database.$transaction(async tx => {
-    const latest = await reviewedLatestCatalogReceipt(tx);
+async function checkpointCatalog(tx: Prisma.TransactionClient) {
+  const latest = await reviewedLatestCatalogReceipt(tx);
+  const marker = await tx.$queryRaw<Array<{ present: boolean }>>`SELECT EXISTS (
+    SELECT FROM public._prisma_migrations WHERE migration_name='20261228170000_sms_tracking') AS present`;
+  if (marker.length !== 1 || typeof marker[0].present !== 'boolean') failure('SMS_MIGRATION_HISTORY_INVALID');
+  if (!marker[0].present) {
+    if (process.env.DEPLOYMENT_SMS_INSTALLATION_SHA256 !== undefined) failure('SMS_RECEIPT_CHANGED');
     if (!latest) return undefined;
     if (latest.migrationName === paperName) {
       const { assertSmsBaseline } = await import('./protectedSmsMigration');
       await assertSmsBaseline(tx, latest.logs);
     }
-    const physicalColumns = await verifyCatalogReceipt(tx, currentCatalogScope(latest.files, latest.index),
+    return { ...latest, scope: currentCatalogScope(latest.files, latest.index), smsInstallation: undefined };
+  }
+  if (!latest || latest.migrationName !== paperName) failure('SMS_PAPER_HISTORY_REQUIRED');
+  const { originalSmsInstallation } = await import('./nativeSmsAuthority');
+  const { packagedSmsSources } = await import('./directMaintenanceCatalog');
+  const { readInstalledSmsReceipt } = await import('./protectedSmsMigration');
+  const original = originalSmsInstallation();
+  const sms = await readInstalledSmsReceipt(tx, packagedSmsSources(), latest.logs, latest.files, original.installation);
+  if (!sameCatalogDatabase(original.database, sms.receipt.catalogDatabase)) failure('SMS_RECEIPT_CHANGED');
+  const scope = currentCatalogScope(latest.files, latest.index);
+  scope.appliedNames.add(sms.migrationName);
+  scope.tables = [...new Set([...scope.tables, 'sms_tracking_activation', 'sms_delivery_records'])].sort();
+  return { ...sms, scope, smsInstallation: original.installation };
+}
+
+export async function captureProtectedCatalogSource(database: PrismaClient, deploymentId: string): Promise<ProtectedCatalogSource | undefined> {
+  return database.$transaction(async tx => {
+    const latest = await checkpointCatalog(tx);
+    if (!latest) return undefined;
+    const physicalColumns = await verifyCatalogReceipt(tx, latest.scope,
       latest.receipt, latest.migrationName, latest.logs);
     return { format: 'sabalan-protected-catalog-source/v1', deploymentId, database: await catalogDatabaseIdentity(tx),
       migrationName: latest.migrationName, receiptSha256: catalogHash(latest.logs), physicalColumns,
+      ...(latest.smsInstallation && { smsInstallation: latest.smsInstallation }),
       ...(latest.migrationName === reusableAllocationPricingName && {
         accountingRowsSha256: await accountingCheckpointDigest(tx, false),
       }) };
@@ -1055,16 +1080,13 @@ export async function captureProtectedCatalogSource(database: PrismaClient, depl
 export async function verifyProtectedCatalogCheckpointDatabase(database: PrismaClient, source: ProtectedCatalogSource,
   environment: NodeJS.ProcessEnv, options: { independentDrill?: boolean } = {}): Promise<CatalogDatabaseIdentity> {
   return database.$transaction(async tx => {
-    const latest = await reviewedLatestCatalogReceipt(tx);
-    if (!latest || latest.migrationName !== source.migrationName || catalogHash(latest.logs) !== source.receiptSha256) {
+    const latest = await checkpointCatalog(tx);
+    if (!latest || latest.migrationName !== source.migrationName || catalogHash(latest.logs) !== source.receiptSha256
+      || !isDeepStrictEqual(latest.smsInstallation, source.smsInstallation)) {
       failure('PROTECTED_CATALOG_RESTORE_UNPROVEN');
     }
-    if (latest.migrationName === paperName) {
-      const { assertSmsBaseline } = await import('./protectedSmsMigration');
-      await assertSmsBaseline(tx, latest.logs);
-    }
     await tx.$queryRaw`SELECT set_config('search_path','public',true)`;
-    const projection = await catalogProjection(tx, currentCatalogScope(latest.files, latest.index), environment);
+    const projection = await catalogProjection(tx, latest.scope, environment);
     const actual = latest.receipt.format === LEGACY_CATALOG_RECEIPT && source.physicalColumns
       ? legacyRestoredCatalogHash(projection, source.physicalColumns)
       : latest.receipt.format === LOGICAL_CATALOG_RECEIPT && source.physicalColumns === null

@@ -33,6 +33,11 @@ export function directDeploymentReceipt(source: ProtectedCatalogSource | undefin
   if (syntheticIdentity() || !directMaintenance(process.env.DEPLOYMENT_TARGET_COMMIT)) {
     throw new Error('DIRECT_MAINTENANCE_CATALOG_UNPROVEN');
   }
+  packagedSmsSources();
+  return checkedReceipt(source, '20261227100000_paper_delivery_receipt');
+}
+
+export function packagedSmsSources() {
   const sources = new Map<string, Buffer>();
   for (const entry of fs.readdirSync(protectedMigrationDirectory, { withFileTypes: true })) {
     if (entry.isFile() && entry.name === 'migration_lock.toml') continue;
@@ -42,7 +47,7 @@ export function directDeploymentReceipt(source: ProtectedCatalogSource | undefin
     sources.set(entry.name, fs.readFileSync(file));
   }
   reviewProtectedSmsSources(sources);
-  return checkedReceipt(source, '20261227100000_paper_delivery_receipt');
+  return sources;
 }
 
 function checkedReceipt(source: ProtectedCatalogSource | undefined, expected: string) {

@@ -1,11 +1,12 @@
 /**
  * Independent backup owner only. A successful comparison grants no authority.
- * No signing, response construction, key access, CLI or caller-supplied policy.
+ * No signing, response construction, private key access, CLI or caller-supplied policy.
  */
 import fs from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual as same } from 'node:util';
+import { admissionHistoryVerifier } from './biometric-registry-review.mjs';
 
 const storage = '/srv/sabalanerp-recovery/checkpoints';
 const incoming = storage + '/biometric-registry';
@@ -612,13 +613,14 @@ function drainIntent(r, inventory, policy) {
 
 // Independently pin the original execution decision in root custody. The
 // host also authenticates its signature. An old decision grants no authority.
-function priorDrain(r, rows, policy, source, root, uid, capture) {
+function priorDrain(r, rows, policy, source, root, uid, capture, verifier) {
   const op = policy.drainOperationId;
   check(digest(op) && op !== r.operationId && digest(policy.drainDecisionSha256) &&
     source.drainIntentSha256 === policy.drainIntentSha256);
   const intent = capture(root + '/installation-gate.intent.json', 0, 0o400, 65536);
   check(sha(intent) === policy.drainIntentSha256);
   const prefix = storage + '/' + op + '-installation-gate';
+  const decision = verifier.verify(JSON.parse(capture(prefix + '.signed', uid, 0o600, 65536)));
   const raw = capture(prefix + '.json', uid, 0o600, 65536);
   const original = json(raw);
   const beat = rows.find(row => row.hash === original.heartbeat);
@@ -650,17 +652,13 @@ function priorDrain(r, rows, policy, source, root, uid, capture) {
   readerObservations(original, past, prior, before, json(pinned('readback.json','independentReadback')));
   const inventory = past.find(row => row.event === 'biometric-reader-inventory').details.inventory;
   check(intent.equals(drainIntent(original, inventory, prior)));
-  const envelope = JSON.parse(capture(prefix + '.signed', uid, 0o600, 65536));
-  const payload = Buffer.from(envelope.payload, 'base64');
-  const decision = JSON.parse(payload);
   const {format, kind, operationId, ...binding} = original;
   const p = decision.proof;
   if (interruptedDrain(r)) {
     check(source.intentWrittenAt >= p.readBackAt && source.intentWrittenAt < p.expiresAt - 30000 &&
       source.intentWrittenAt >= Date.parse(beat.at) && source.intentWrittenAt <= Date.parse(rows.at(-1).at));
   }
-  check(payload.toString('base64') === envelope.payload && Buffer.from(envelope.signature, 'base64').length === 64 &&
-    sha(JSON.stringify(decision)) === policy.drainDecisionSha256 && decision.approved === true &&
+  check(sha(JSON.stringify(decision)) === policy.drainDecisionSha256 && decision.approved === true &&
     decision.format === 'sabalan-biometric-independent/v1' && decision.kind === kind &&
     decision.requestSha256 === sha(raw) && p.format === 'sabalan-biometric-installation-gate/v1' &&
     p.operationId === operationId && p.target === 'production' && same(p.binding, binding) &&
@@ -877,7 +875,7 @@ function verifyRecoveryCensus(r, policy, source, inventory, terminals, state) {
 
 // Root custody pins the complete ordered predecessor chain. A request cannot
 // choose the evidence, skip a transition or supply its own previous decision.
-function recoveryHistory(r, rows, policy, source, second, uid, capture) {
+function recoveryHistory(r, rows, policy, source, second, uid, capture, verifier) {
   const entry = rows.find(row => row.event === 'biometric-reader-inventory').details;
   const history = policy.history;
   const count = r.stage === 'intent' ? 1 : 2 + 2 * r.index + Number(r.stage === 'after');
@@ -901,7 +899,7 @@ function recoveryHistory(r, rows, policy, source, second, uid, capture) {
       check(!Object.hasOwn(p, 'rebindGrantSha256') && !Object.hasOwn(a, 'rebindGrantSha256') &&
         a.recoveryIntentSha256 === null);
       readerObservations(q, rows, p, a, b);
-      const admission = priorDrain(q, rows, p, a, custody + '/' + operationId, uid, capture);
+      const admission = priorDrain(q, rows, p, a, custody + '/' + operationId, uid, capture, verifier);
       check(digest(admission) && !seen.has(admission));
       seen.add(admission);
       const {inventory, inventorySha256, rollbackInventory} = entry;
@@ -962,16 +960,11 @@ function recoveryHistory(r, rows, policy, source, second, uid, capture) {
     check(p.format === policy.format && p.target === 'production' && p.operationId === operationId &&
       p.kind === kind && p.requestSha256 === sha(raw) && q.operationId === operationId && q.kind === kind &&
       q.format === r.format && q.command === r.command);
-    gateRequest(q, p, a);
-    gateCut(q, rows, p, a, null);
-    observe(q, p, a, pinned('readback', p.independentReadback), index);
     const envelope = json(capture(prefix + '.signed', uid, 0o600, 65536));
-    const bytes = Buffer.from(envelope.payload, 'base64');
-    const decision = JSON.parse(bytes);
+    const decision = verifier.verify(envelope);
     const {format, kind: selector, operationId: op, ...binding} = q;
     const proof = decision.proof;
-    check(bytes.toString('base64') === envelope.payload && Buffer.from(envelope.signature, 'base64').length === 64 &&
-      sha(JSON.stringify(decision)) === decisionSha256 && decision.approved === true &&
+    check(sha(JSON.stringify(decision)) === decisionSha256 && decision.approved === true &&
       decision.format === 'sabalan-biometric-independent/v1' && decision.kind === kind &&
       decision.requestSha256 === sha(raw) && proof.operationId === operationId && proof.target === 'production' &&
       proof.format === 'sabalan-biometric-' + kind + '/v1' && same(proof.binding, binding) &&
@@ -982,6 +975,9 @@ function recoveryHistory(r, rows, policy, source, second, uid, capture) {
             'manifest','stopped','finished','terminalClaims','drainOperationId','drainIntentSha256','inventorySha256',
             'rollbackInventory','recoveryReadySha256','executorSha256','descendantClosureSha256','sqlQuietSha256'])]
         .every(key => same(proof[key], p[key])));
+    gateRequest(q, p, a);
+    gateCut(q, rows, p, a, null);
+    observe(q, p, a, pinned('readback', p.independentReadback), index);
   }
   observe(r, policy, source, second, count);
 }
@@ -1283,6 +1279,7 @@ function inspectInstallationGate(operationId, kind, root, uid, held) {
   }
   const source = json(pinned('sourceSha256', 'source.json'));
   let listing;
+  let verifier;
   if (!early) gateRequest(r, policy, source);
   if (r.command !== 'installation-preflight') {
     const rows = journal(pinned('deploymentJournalSha256', 'deployment.jsonl', 16 * 1024 ** 2));
@@ -1291,11 +1288,12 @@ function inspectInstallationGate(operationId, kind, root, uid, held) {
     gateCut(early ? {...r, reviewExpiresAt: expires} : r, rows, policy, source, restore);
     if (capturing) {
       const second = json(pinned('independentReadback', 'readback.json'));
-      if (kind === 'reader-recovery-step') recoveryHistory(r, rows, policy, source, second, uid, capture);
+      if (r.command === 'installation-drained' || interruptedDrain(r)) verifier = admissionHistoryVerifier();
+      if (kind === 'reader-recovery-step') recoveryHistory(r, rows, policy, source, second, uid, capture, verifier);
       else {
         readerObservations(r, rows, policy, source, second);
         if (r.command === 'installation-drained' || interruptedDrain(r))
-          priorDrain(r, rows, policy, source, root, uid, capture);
+          priorDrain(r, rows, policy, source, root, uid, capture, verifier);
         if (recovering(r)) check(source.recoveryIntentSha256 === null &&
           !Object.hasOwn(source, 'rebindGrantSha256') && !Object.hasOwn(policy, 'rebindGrantSha256'));
       }
@@ -1312,6 +1310,7 @@ function inspectInstallationGate(operationId, kind, root, uid, held) {
     }
   }
   for (const {args, bytes} of captured) check(read(...args).equals(bytes));
+  if (verifier) verifier.current();
   if (early) check(listing && same(listing(), r.early.independent === null ? null : r.early.independent.map(file => file.name)));
   check(!fs.lstatSync(prefix + '.signed', {throwIfNoEntry: false}) && same(storageLock(), held));
   fresh();

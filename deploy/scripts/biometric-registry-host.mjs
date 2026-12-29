@@ -228,6 +228,13 @@ function requireInstallationRecovery(handoff, {session, reports, rows, closureSh
     for (const [role, name] of Object.entries(installationExecutors)) {
       if (name !== null) required(installed.get(name) === handoff.manifest[role]);
     }
+    // The pinned controller compares two live censuses and returns only
+    // verification status. This command never proves operational readiness.
+    if (handoff.request.command === 'installation-drain-recovery-check') {
+      required(session.phase === 'TRAFFIC_BLOCKED' && handoff.request.installation === null &&
+        process.argv[1] === fileURLToPath(new URL('./protected-configuration.mjs', import.meta.url)));
+      return handoff;
+    }
     required(Object.values(installationExecutors).every(name => name !== null),
       'BIOMETRIC_INSTALLATION_RECOVERY_UNAVAILABLE');
   }
@@ -730,7 +737,8 @@ async function withInstallationOwner(input, work, observationOnly, recoverySteps
     const executing = command === 'installation-drain';
     const closing = command === 'installation-drained';
     const recovering = command === 'installation-drain-recover';
-    const interrupted = recovering || command === 'installation-drain-recovery-check';
+    const observingDrain = command === 'installation-drain-recovery-check';
+    const interrupted = recovering || observingDrain;
     required(interrupted === observationOnly && recovering === recoverySteps);
     const historical = closing || interrupted;
     const blocked = capturing || checking || executing || historical;
@@ -885,7 +893,7 @@ async function withInstallationOwner(input, work, observationOnly, recoverySteps
       if (!preparing) required(['legacyCheckpoint','rollbackInventory','independentReadback']
         .every(key => approval[key] === cut[0].details[key]));
     }
-    let completion, expected, steps;
+    let completion, expected, steps, observationVerified = false;
     gate.assertOwnership = async () => {
       const current = await review.read('installation-gate');
       required(isDeepStrictEqual(authenticatedHandoff(current, request, rollbackReleaseSetSha256), handoff));
@@ -895,10 +903,9 @@ async function withInstallationOwner(input, work, observationOnly, recoverySteps
     };
     const readVerifiedRecoveryHandoff = async () => {
       await gate.assertOwnership();
-      // The signed document binds the expected roles. Only the installed,
-      // independently qualified recovery implementation can prove them live.
-      required(await requireInstallationRecovery(handoff, {session, reports, rows,
-        closureSha256: binding.closureSha256, recoveryReadySha256: approval.recoveryReadySha256}) === true);
+      const readiness = await requireInstallationRecovery(handoff, {session, reports, rows,
+        closureSha256: binding.closureSha256, recoveryReadySha256: approval.recoveryReadySha256});
+      required(observingDrain ? readiness === handoff : readiness === true);
       await gate.assertOwnership();
       return Object.freeze({...handoff, recoveryReadySha256: approval.recoveryReadySha256,
         ...(binding.closureSha256 === undefined ? {} : {closureSha256: binding.closureSha256})});
@@ -912,7 +919,8 @@ async function withInstallationOwner(input, work, observationOnly, recoverySteps
       assertOwnership: gate.assertOwnership,
       async assertRecoveryReady() {
         await readVerifiedRecoveryHandoff();
-        gate.ready = true;
+        if (observingDrain) observationVerified = true;
+        else gate.ready = true;
         return true;
       },
       readVerifiedRecoveryHandoff,
@@ -933,7 +941,8 @@ async function withInstallationOwner(input, work, observationOnly, recoverySteps
       // Observation only, including when the prefix covers the whole fleet.
       // No drain executor, journal append, or permission to restart a reader.
       async readVerifiedInterruptedDrain() {
-        required(interrupted && installationGate.getStore() === gate && gate.ready && !drainRequested);
+        required(interrupted && installationGate.getStore() === gate && !drainRequested &&
+          (observingDrain ? observationVerified && !gate.ready : gate.ready));
         drainRequested = true;
         await gate.assertOwnership();
         const {drainIntentSha256, admission} = inspectIntent(true);
@@ -1036,7 +1045,7 @@ async function withInstallationOwner(input, work, observationOnly, recoverySteps
         required(steps);
         await steps.finish();
       }
-      required(gate.ready);
+      required(observingDrain ? observationVerified && !gate.ready && !gate.started : gate.ready);
       if (staging) {
         required(gate.started && gate.inspectionComplete);
         await gate.staged.recheck();

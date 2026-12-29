@@ -39,7 +39,6 @@ function TripDetails({trip,readOnly=false}:{trip:DispatchTrip;readOnly?:boolean}
       <span>{dateFa(trip.at)} · {new Date(trip.at).toLocaleTimeString('fa-IR',{timeZone:'Asia/Tehran',hour:'2-digit',minute:'2-digit'})}</span>
     </div>
     {failure && <ErpInlineState kind="error" title={failure}/>}
-    {trip.drivers.map((d,i)=><p key={i}>{d.name} · {fa(d.plate)}</p>)}
     {trip.lines.map((l,i)=><div className="flex flex-wrap justify-between gap-2" key={i}>
       <span>{accountText(l.label)} · {fa(l.quantity)} {stoneReturnUnitLabels[l.unit] ?? l.unit}</span>
       <span>تخفیف {accountMoney(l.discountAmount,trip.currency)} · خالص {accountMoney(l.netAmount,trip.currency)}</span>

@@ -60,3 +60,15 @@
 @media (pointer: coarse) {
   .tabs > :global(.sds-segmented-toolbar) > button { min-block-size: 2.75rem; }
 }
+
+.scope .statement .statementDetails {
+  background: var(--sds-surface-subtle);
+  border-inline-start: 3px solid var(--sds-accent);
+}
+.scope .statement .statementDetails td {
+  padding-block: .375rem;
+  color: var(--sds-text-secondary);
+}
+.scope .statement tfoot {
+  background: var(--sds-surface-subtle);
+}

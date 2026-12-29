@@ -448,7 +448,7 @@ type Statement = {
   opening: string; closing: string; debit: string; credit: string;
   rows: Array<CustomerAccount['movements'][number] & {
     component?:string;
-    details?: {label:string;note?:string;length?:string;width?:string;area?:string;rateRials?:string;unit?:string}[];
+    details?: {label:string;note?:string;length?:string;width?:string;area?:string;rateText?:string;rateRials?:string;unit?:string}[];
     invoiceId:string|null; relatedItemIds?:string[]; dispatchNumber:string; unpaidRials:string|null; kind:string;
     receiptVoucherId: string | null; receipt: string; cheque: string; contract: string; project: string; voucher: string;
   }>;
@@ -493,6 +493,8 @@ function StatementPanel({ trips, renderSale, version, profileId, canExport, expo
   useEffect(() => {
     let active = true;
     setReport(undefined);
+    setCollapsed([]);
+    setExpandedRow(undefined);
     setFailure('');
     if (invalid) return;
     const now = new Date().toISOString();
@@ -504,7 +506,7 @@ function StatementPanel({ trips, renderSale, version, profileId, canExport, expo
       if (active) setReport({ data: response.data.data, range });
     }).catch(reason => {
       if (active) setFailure(accountingFailureMessage(reason, 'صورتحساب بارگیری نشد.'));
-    }), search ? 250 : 0);
+    }), search || dispatch || documentNumber ? 250 : 0);
     return () => { active = false; clearTimeout(timer); };
   }, [profileId, version, from, through, basis, invalid, retry, kind, search, selected, direction, project, dispatch, documentNumber]);
 
@@ -604,9 +606,9 @@ function StatementPanel({ trips, renderSale, version, profileId, canExport, expo
   </ErpSection>
   {report && !invalid && !failure && <ErpSection title={detailed?'ریزگردش حساب':'گردش حساب عادی'} actions={detailed && report.data.rows.some(row=>row.details?.length)?[{
     label:collapsed.length?'باز کردن همه جزئیات':'بستن همه جزئیات',
-    onClick:()=>setCollapsed(collapsed.length?[]:report.data.rows.map(row=>row.id))
+    onClick:()=>setCollapsed(collapsed.length?[]:report.data.rows.filter(row=>row.details?.length).map(row=>row.id))
   }]:undefined}>
-          {!report.data.rows.length ? <ErpEmptyState title="گردشی با این شرایط پیدا نشد" /> :
+          {!report.data.rows.length && !report.range.from && !BigInt(report.data.opening) ? <ErpEmptyState title="گردشی با این شرایط پیدا نشد" /> :
             <div className="max-w-full overflow-x-auto" role="region" aria-label="جدول ریزگردش" tabIndex={0}>
               <table className={scope.statement + " w-full text-right"}>
                 <thead><tr>{['ردیف','تاریخ','سند','شرح','بدهکار','بستانکار','مانده حساب','تسویه‌نشده','مستندات'].map(title =>
@@ -617,7 +619,7 @@ function StatementPanel({ trips, renderSale, version, profileId, canExport, expo
                 </tr>}
                 {report.data.rows.map((row,index) => {
                   const trip = row.invoiceId && trips?.find(t => t.postings.some(post => post.id === row.invoiceId));
-                  const caption = movementCaption({...row,contract:'',voucher:'',dispatchNumber:'',label:row.component || row.label}, trip ? trip.waybill : undefined);
+                  const caption = movementCaption({...row,contract:'',voucher:'',dispatchNumber:'',label:row.component === 'سنگ' ? 'فروش سنگ' : row.component === 'برش' || row.component === 'ابزار' ? 'اجرت '+row.component : row.component || row.label}, trip ? trip.waybill : undefined);
                   const documents = renderSale(row);
                   const expanded = !!documents && expandedRow === row.id;
                   const saleLabel = trip ? accountText('جزئیات بار و فاکتور '+trip.number) : 'اسناد مرتبط';
@@ -626,7 +628,7 @@ function StatementPanel({ trips, renderSale, version, profileId, canExport, expo
                   const number=accountText(row.voucher);
                   const invoice=accountText(row.dispatchNumber);
                   return <Fragment key={row.id}>
-                  {detailed && !!row.details?.length && <tr><td colSpan={9} className="sds-surface-subtle">
+                  {detailed && !!row.details?.length && <tr><td colSpan={9} className={scope.statementDetails}>
                     <ErpPressable variant="soft" size="compact" aria-expanded={!hidden}
                       onClick={()=>setCollapsed(old=>hidden?old.filter(id=>id!==row.id):[...old,row.id])}>
                       {hidden?'نمایش':'بستن'} اقلام فاکتور {invoice} · قرارداد {accountText(row.contract,'—')}
@@ -634,7 +636,7 @@ function StatementPanel({ trips, renderSale, version, profileId, canExport, expo
                     {!hidden && <table className="mt-2 w-full text-xs" aria-label={'اقلام فاکتور '+invoice}>
                       <thead><tr>{['شرح','توضیحات','طول','عرض','مترمربع','فی (ریال)','واحد'].map(title=><th key={title} scope="col">{title}</th>)}</tr></thead>
                       <tbody>{row.details.map((item,i)=><tr key={i}>
-                        {[item.label,item.note,item.length,item.width,item.area,item.rateRials?accountMoney(item.rateRials):'',item.unit].map((value,j)=>
+                        {[item.label,item.note,item.length,item.width,item.area,item.rateText ?? (item.rateRials?accountMoney(item.rateRials):''),item.unit].map((value,j)=>
                           <td key={j}>{accountText(value,'—')}</td>)}
                       </tr>)}</tbody>
                     </table>}
@@ -642,7 +644,7 @@ function StatementPanel({ trips, renderSale, version, profileId, canExport, expo
                   <tr>
                   <td>{(index+1).toLocaleString('fa-IR')}</td>
                   <td className="whitespace-nowrap p-3">{dateFa(row.at.slice(0,10))}</td>
-                  <td>{row.voucherId ? <ErpButton label={number || 'سند'} tone="neutral" onClick={()=>openEvidence(row.voucherId!)} disabled={evidenceLoading} /> : number || '—'}</td>
+                  <td>{row.voucherId && number ? <ErpButton label={number} tone="neutral" onClick={()=>openEvidence(row.voucherId!)} disabled={evidenceLoading} /> : number || '—'}</td>
                   <td className="min-w-40 space-y-1 p-3">
                     <strong>{invoice?caption.title.replace(/\s*·?\s*فاکتور خروج [۰-۹]+/,''):caption.title}</strong>
                     <div className="flex flex-wrap gap-1">
@@ -656,7 +658,7 @@ function StatementPanel({ trips, renderSale, version, profileId, canExport, expo
                   <td className="min-w-40 p-3">{statementBalance(row.balance)}</td>
                   <td className="whitespace-nowrap p-3">{row.unpaidRials == null ? '—' : accountMoney(row.unpaidRials)}</td>
                   <td><div className={scope.actions}>
-                    {row.voucherId && <ErpIconButton label="مشاهده سند" icon={FaEye} onClick={()=>openEvidence(row.voucherId!)} disabled={evidenceLoading} />}
+                    {row.voucherId && !number && <ErpIconButton label="مشاهده سند" icon={FaEye} onClick={()=>openEvidence(row.voucherId!)} disabled={evidenceLoading} />}
                     {row.receiptVoucherId && row.receiptVoucherId !== row.voucherId && <ErpIconButton label="سند دریافت مرتبط" icon={FaMoneyBillWave} onClick={()=>openEvidence(row.receiptVoucherId!)} disabled={evidenceLoading} />}
                     {!!documents && <ErpPressable variant="soft" size="compact" className="inline-flex" title={saleLabel} aria-label={saleLabel} aria-expanded={expanded} aria-controls={expanded ? panelId : undefined} onClick={()=>setExpandedRow(expanded ? undefined : row.id)}><FaTruck aria-hidden="true" /></ErpPressable>}
                   </div></td>

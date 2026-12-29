@@ -19,7 +19,7 @@ ROOT, STATE, BASE = release.ROOT, release.STATE, release.BASE
 EDGE = STATE/'erp-blue-green'
 
 
-def review(digest):
+def review(digest, *, rotation=None):
     require(re.fullmatch('[a-f0-9]{64}',digest))
     authority = BASE/('refresh-'+digest+'.json')
     pg.owned(authority,stat.S_ISREG,0o400)
@@ -51,7 +51,14 @@ def review(digest):
                     stdout=subprocess.PIPE,timeout=45)
     require(result.stdout in (b'true\n', b'false\n'))
     first = result.stdout == b'true\n'
-    if 'candidate' in plan:
+    if rotation is not None:
+        # Operator-only rotation. The Maintenance preflight and receipt
+        # writer keep the original first-pair proof below.
+        require('candidate' in plan and not first and host.edge_policy() == rotation
+                and host.rotating(rotation) and rotation['observer'] == rotation['mounted'] == plan['operations']
+                and rotation['observerSha256'] == rotation['mountedSha256'] == plan['treeSha256']
+                and plan['candidate'] not in rotation['qualifications'])
+    elif 'candidate' in plan:
         policy = host.edge_policy()
         require(first and policy['format']=='sabalan-erp-edge-recovery/v1')
         require(policy['operations']!=plan['operations'])

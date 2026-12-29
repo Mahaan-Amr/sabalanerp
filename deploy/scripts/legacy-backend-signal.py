@@ -87,8 +87,18 @@ def save(file, value):
 def observed(argv, stdin=None, role='read-only-docker'):
     limit = min(time.monotonic_ns() + 45_000_000_000, capture_deadline_ns())
     require(time.monotonic_ns() < limit, 'LEGACY_SIGNAL_DEADLINE_EXCEEDED_HELD')
+    env = None
+    if role == 'qa-target-selector':
+        # The controller allocated an operation ID after the initial selection.
+        # As in maintenance-image-selection.mjs, render the hash-pinned baseline
+        # only in the selector child. Docker and the signal plan keep the new ID.
+        release = os.environ.get('DEPLOYMENT_RELEASE_ID', '')
+        if re.fullmatch(r'[0-9]{8}T[0-9]{6}Z-[a-f0-9]{16}-release', release):
+            require(os.environ.get('DEPLOYMENT_ID') == 'deploy-' + release)
+            env = os.environ.copy()
+            del env['DEPLOYMENT_RELEASE_ID']
     child = subprocess.Popen(argv, stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
-                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, pass_fds=(9,))
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, pass_fds=(9,), env=env)
     row = dict(role=role, originalPid=child.pid, closed=False, code=None, overflow=False,
                pumpFailed=False, stdout=[], stderr=[], bytes=0, deadlineExceeded=False, deadlineAuditFailed=False)
     children.append(row)

@@ -667,6 +667,18 @@ async function readCheckpointIdentity(client: Client, roles: RoleSplit, mode: Ro
   return { ...identity, dormantPrincipals: verifiedDormantPrincipals(identity.roles, history, identity.hasSepidar) };
 }
 
+// Private QA control image. Reuse the complete protected catalog reader on the
+// caller's owner transaction so an unexpected post-image can still be rolled back.
+export async function inspectSyntheticRoleSnapshot(client: Client): Promise<RoleSnapshot> {
+  const identity = await readCheckpointIdentity(client, firstSplitRoles, 'login');
+  if (identity.control !== 'sabalan_qa_control' || identity.database !== 'sabalanerp_qa_road_legacy'
+    || identity.connectionLimit !== -1) return fail('Synthetic catalog owner mismatch.');
+  const catalog = await readCatalog(client);
+  assertRestrictedAccess(catalog, firstSplitRoles);
+  return { version: 1, sourceDatabase: identity.database, control: identity.control, roles: identity.roles,
+    objects: canonicalObjects(catalog, identity.control, firstSplitRoles) };
+}
+
 /** Capture a data-consistent ACL catalog while the caller dumps the exported snapshot. */
 export function captureProtectedDatabaseRoles(databaseUrl: string, roles: RoleSplit, dump: (snapshotId: string) => Promise<void>,
   mode: RoleCheckpointMode = 'login') {

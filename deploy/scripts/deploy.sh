@@ -3,6 +3,19 @@ set -eu
 NATIVE_EDGE=0
 NATIVE_REFRESH=0
 NATIVE_CONTROL=0
+configuration_owner_mode=pending
+installation_pin=
+installation_hold=0
+# Explicit intent is a selector only. Keep the full native refresh admission
+# and require an independently authenticated installation decision as well.
+if [ "${1:-}" = --initialize-biometric-maintenance ]; then
+  [ "$#" -eq 9 ] && [ "$3" = --refresh-erp-edge ] && [ "${#2}" -eq 64 ] || exit 1
+  case "$2" in *[!0-9a-f]*) exit 1 ;; esac
+  installation_pin="$2"
+  shift 2
+fi
+readonly installation_pin
+configuration_render=base
 if [ "${1:-}" != --verify-native-postgres ] && { [ -n "${SABALAN_DATABASE_TRANSPORT:-}" ] || [ -e /run/sabalan-postgres ] || [ -e /etc/sabalan-postgres ]; }; then
   if [ "$#" -eq 7 ] && { [ "$1" = --adopt-erp-edge ] || [ "$1" = --refresh-erp-edge ]; } && [ "$4" = --maintenance-images ] &&
     [ "$5" = /opt/sabalanerp/deploy/.env.prod ] && [ -z "${SABALAN_DATABASE_TRANSPORT:-}" ] &&
@@ -51,6 +64,9 @@ if [ "${1:-}" = "--adopt-erp-edge" ]; then
     exit 1
   }
   case "$2" in /*) ;; *) exit 1;; esac
+  if [ "$NATIVE_EDGE" = 1 ]; then
+    python3 -IB "$SCRIPT_DIR/erp_edge_refresh.py" inherited || exit 1
+  fi
   ERP_EDGE_ADOPTION=1
   ERP_EDGE_QUALIFICATION="$2"
   ERP_EDGE_QUALIFICATION_SHA="$3"
@@ -430,6 +446,37 @@ native_release() {
 }
 
 run_compose() {
+  if [ "$configuration_owner_mode" = protected ]; then
+    case "$1" in
+      config)
+        case "$configuration_render" in
+          runtime)
+            [ "$#" = 3 ] && [ "$2" = --format ] && [ "$3" = json ] || return 1
+            configuration_compose config
+            return $? ;;
+          hash)
+            [ "$#" = 1 ] || return 1
+            configuration_compose hash
+            return $? ;;
+        esac
+        ;;
+      up)
+        case " $* " in
+          *" backend "*)
+            # Do not forward arbitrary Compose flags across the authority boundary.
+            [ "$#" = 12 ] && [ "$*" = "up -d --force-recreate --no-deps --no-build --pull never --wait --wait-timeout ${10} backend frontend" ] || return 1
+            if [ "${DEPLOYMENT_PHASE:-}" = RELEASE_STARTED ]; then
+              configuration_compose create "${10}"
+            else
+              configuration_compose rollback "${10}"
+            fi
+            return $? ;;
+          *" --no-deps "*) ;;
+          *) return 1 ;;
+        esac ;;
+      create|run|start|restart|build) return 1 ;;
+    esac
+  fi
   if [ "$NATIVE_CONTROL" -eq 1 ]; then
     set -- -f /etc/sabalan-runtime/docker-compose.native-postgres.yml -f /etc/sabalan-runtime/docker-compose.host-ingress.yml "$@"
   fi
@@ -794,7 +841,7 @@ refresh_runtime_mount() (
 )
 
 start_release_services() {
-  verify_database_role_pin || return 1
+  configuration_render=runtime verify_database_role_pin || return 1
   wait_seconds="$1"
   if [ "${CAPTURE_ONLY}" -eq 1 ]; then
     [ "${MUTATION_STARTED}" -eq 0 ] && [ "${MAINTENANCE_ACTIVE}" -eq 1 ] && [ -n "${CAPTURE_ONLY_SNAPSHOT:-}" ] && [ -n "${capture_pause_started:-}" ] || return 1
@@ -817,7 +864,7 @@ start_release_services() {
     else
       compose up -d --force-recreate --no-deps --no-build --pull never --wait --wait-timeout "$wait_seconds" nginx || return 1
     fi
-    verify_database_role_pin "$(compose ps -q backend)" && verify_retired_inquiry_runtime || return 1
+    configuration_render=runtime verify_database_role_pin "$(compose ps -q backend)" && verify_retired_inquiry_runtime || return 1
     return 0
   fi
   if [ "${DEPLOYMENT_CLAMAV_OPERATION}" = incident-recovery ] && [ "${DEPLOYMENT_PHASE:-}" = ROLLBACK_STARTED ]; then
@@ -871,7 +918,27 @@ start_release_services() {
   verify_retired_inquiry_runtime || return 1
 }
 
+native_gate_identity() {
+  python3 -IB "$SCRIPT_DIR/erp_ingress_gate.py" check "$DEPLOYMENT_ID" "$DEPLOYMENT_GATE_MODE" "$gate_nginx" "$DEPLOYMENT_PREVIOUS_NGINX_IMAGE"
+}
+
+prepare_gate_network() {
+  gate_files=""
+  gate_hosts=""
+  gate_start=""
+  if [ "$NATIVE_EDGE" = 1 ] && [ "$#" -eq 2 ] && [ "$1" = node ] && [ "$2" = dist/scripts/deployment-gates.js ]; then
+    [ "$NATIVE_CONTROL" = 1 ] && [ "$MAINTENANCE_ACTIVE" = 1 ] && [ "$DB_LEASE_ACQUIRED" = 1 ] || return 1
+    gate_nginx="$(compose ps -q nginx)" || return 1
+    gate_start="$(native_gate_identity)" || return 1
+    [ -n "$gate_start" ] || return 1
+    gate_prefix="/opt/sabalanerp/.deploy-state/ingress-$DEPLOYMENT_ID-$DEPLOYMENT_GATE_MODE-$gate_nginx"
+    gate_files="-f $gate_prefix.yml"
+    gate_hosts="--volume $gate_prefix.hosts:/etc/hosts:ro"
+  fi
+}
+
 run_backend() {
+  prepare_gate_network "$@" || return 1
   # The marker writer uses the host journal and filesystem only. It must
   # still be able to close public traffic if a later pin check fails.
   if [ "$#" -ne 3 ] || [ "$1" != node ] || [ "$2" != dist/scripts/deployment-control.js ] \
@@ -904,7 +971,7 @@ run_backend() {
   fi
   # Return after the one-off environment unwinds, before the parent EXIT trap can run.
   DEPLOYMENT_BACKEND_IMAGE="${control_execution_image}" BACKEND_DB_CONNECTION_LIMIT=2 DATABASE_APPLICATION_NAME=sabalanerp-deployment \
-    run_control_compose '' run -T --rm --no-deps ${backend_pull_policy} ${owner_container_option} \
+    run_control_compose '' $gate_files run -T --rm --no-deps $gate_hosts ${backend_pull_policy} ${owner_container_option} \
       --label "io.sabalan.deployment.id=${DEPLOYMENT_ID}" \
       -e "BACKEND_RUNTIME_ROLE=control" \
       -e DEPLOYMENT_PRESERVED_CLAMAV_BINDING_HEX \
@@ -958,6 +1025,7 @@ run_backend() {
       -e "INQUIRY_ALREADY_DRAINED=true" \
       -e "SYSTEM_RECOVERY_MUTATION_STARTED_NS=${SYSTEM_RECOVERY_MUTATION_STARTED_NS:-}" \
       deployment "$@" || return "$?"
+  [ -z "$gate_start" ] || [ "$(native_gate_identity)" = "$gate_start" ] || return 1
 }
 
 dispatch_volume_transition() {
@@ -1000,6 +1068,7 @@ run_backend_timed() {
   verify_database_role_pin || return 1
   duration="$1"
   shift
+  prepare_gate_network "$@" || return 1
   legacy_control_files=""
   backend_pull_policy=""
   if [ -n "${DEPLOYMENT_FIRST_ROLE_CUTOVER_BINDING_HEX:-}" ]; then backend_pull_policy="--pull=never"; fi
@@ -1011,7 +1080,7 @@ run_backend_timed() {
   DEPLOYMENT_BACKEND_IMAGE="${DEPLOYMENT_TARGET_BACKEND_IMAGE}" \
     BACKEND_DB_CONNECTION_LIMIT=2 \
     DATABASE_APPLICATION_NAME=sabalanerp-deployment \
-    run_control_compose "${duration}" run -T --rm --no-deps ${backend_pull_policy} \
+    run_control_compose "${duration}" $gate_files run -T --rm --no-deps $gate_hosts ${backend_pull_policy} \
       --label "io.sabalan.deployment.id=${DEPLOYMENT_ID}" \
       -e "BACKEND_RUNTIME_ROLE=control" \
       -e DEPLOYMENT_PRESERVED_CLAMAV_BINDING_HEX \
@@ -1049,6 +1118,7 @@ run_backend_timed() {
       -e "DEPLOYMENT_REMOTE_RETENTION_RECEIPT_SHA256=${DEPLOYMENT_REMOTE_RETENTION_RECEIPT_SHA256:-}" \
       -e "INQUIRY_ALREADY_DRAINED=true" \
       deployment "$@" || return "$?"
+  [ -z "$gate_start" ] || [ "$(native_gate_identity)" = "$gate_start" ] || return 1
 }
 
 run_backend_timed_with_heartbeat() {
@@ -1779,7 +1849,212 @@ cleanup_locks() {
     ADVISORY_PID=""
   fi
   release_advisory_database_session
-  if [ "$NATIVE_REFRESH" != 1 ]; then flock -u 9 >/dev/null 2>&1 || true; fi
+  if [ "$NATIVE_EDGE" != 1 ]; then flock -u 9 >/dev/null 2>&1 || true; fi
+}
+
+# Rendering the control service for a heartbeat cannot request a second
+# registry lease. It never creates an application container.
+configuration_compose() (
+  [ "$configuration_owner_mode" = protected ] && [ "$NATIVE_CONTROL" = 1 ] &&
+    [ "$DB_LEASE_ACQUIRED" = 1 ] && [ "$BOOTSTRAP" = 0 ] && [ "$CONFIGURATION_ACTIVE" = 0 ] &&
+    [ "$ENV_FILE" = /opt/sabalanerp/deploy/.env.prod ] && [ "$REPO_ROOT" = /opt/sabalanerp ] &&
+    [ "$DEPLOYMENT_APPLICATION_TOPOLOGY" = erp-only ] && [ "$LEGACY_RELEASE_GRAPH" = 0 ] &&
+    [ "$(runtime_compose_file)" = docker-compose.prod.yml ] || return 1
+  configuration_render=base
+  case "$1" in
+    create|rollback) [ "$MAINTENANCE_ACTIVE" = 1 ] && verify_public_maintenance || return 1 ;;
+    config|hash) ;;
+    *) return 1 ;;
+  esac
+  { prove_first_role_advisory && control heartbeat && prove_first_role_advisory; } >/dev/null || return 1
+  configuration_owner compose "$@" || return 1
+  prove_first_role_advisory >/dev/null || return 1
+  case "$1" in create|rollback) verify_public_maintenance || return 1 ;; esac
+)
+
+configuration_owner() (
+  owner_command="$1"
+  shift
+  # Only Node builtins run until the independently supplied plan covers the
+  # executable closure. No new release plan is needed to recover an unbound
+  # legacy session. Never use session fields as a source of code identity.
+  NODE_OPTIONS= NODE_PATH= node --input-type=module - "$OPERATIONS_ROOT" "$PREBUILT_RELEASE_PLAN" \
+    "$PREBUILT_RELEASE_SHA256" "$MAINTENANCE_RECOVERY_ID" "$MAINTENANCE_RECOVERY_PLAN_SHA256" \
+    "$MAINTENANCE_IMAGE_SELECTION" "$owner_command" "$REPO_ROOT" "$SESSION_HOST_PATH" \
+    "${DEPLOYMENT_ID:-}" "${DEPLOYMENT_RELEASE_ID:-}" "${DEPLOYMENT_TARGET_COMMIT:-}" "${DEPLOYMENT_PHASE:-PREFLIGHT}" "$@" <<'CONFIGURATION_OWNER_NODE'
+import fs from 'node:fs';
+import path from 'node:path';
+import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import {pathToFileURL} from 'node:url';
+
+const [root,planFile,planHash,recoveryId,recoveryHash,maintenance,...args]=process.argv.slice(2);
+const [command,repository,session]=args;
+const reports=path.dirname(session);
+const exists=file=>Boolean(fs.lstatSync(file,{throwIfNoEntry:false}));
+const hash=raw=>createHash('sha256').update(raw).digest('hex');
+const digest=/^[a-f0-9]{64}$/;
+function read(file,max,mode){
+  assert.ok(path.isAbsolute(file) && fs.realpathSync(file)===file);
+  const fd=fs.openSync(file,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK);
+  try{
+    const before=fs.fstatSync(fd,{bigint:true});
+    assert.ok(before.isFile() && before.uid===0n && before.nlink===1n && !(before.mode&0o022n) &&
+      before.size>0n && before.size<=BigInt(max));
+    if(mode!==undefined)assert.equal(before.mode&0o777n,mode);
+    const raw=fs.readFileSync(fd);
+    for(const observed of [fs.fstatSync(fd,{bigint:true}),fs.lstatSync(file,{bigint:true})])
+      for(const field of ['dev','ino','size','mtimeNs','ctimeNs','uid','mode','nlink'])
+        assert.equal(observed[field],before[field]);
+    return raw;
+  }finally{fs.closeSync(fd);}
+}
+function checkLock(){
+  const file=path.join(repository,'.deploy-state/deployment.lock');
+  const bound=fs.fstatSync(9,{bigint:true}),named=fs.lstatSync(file,{bigint:true});
+  assert.ok(fs.realpathSync(file)===file && bound.isFile() && bound.uid===0n && bound.nlink===1n &&
+    !(bound.mode&0o022n) && bound.dev===named.dev && bound.ino===named.ino);
+  const info=fs.readFileSync('/proc/self/fdinfo/9','utf8');
+  assert.ok([...info.matchAll(/^lock:\s+\d+:\s+FLOCK\s+ADVISORY\s+WRITE\s+\S+\s+[0-9a-f]+:[0-9a-f]+:(\d+)\s+0\s+EOF\s*$/gm)]
+    .some(match=>match[1]===String(bound.ino)));
+}
+async function run(){
+  const enrolled=exists('/var/lib/sabalanerp/biometric-registry') ||
+    exists(path.join(reports,'protected-configuration.current.json'));
+  const installing=['installation-preflight','installation-prepare','installation-stage','installation-initialize'].includes(command);
+  if(installing){
+    assert.ok(maintenance==='1' && !recoveryId && !recoveryHash && args.length===8 && digest.test(args[7]));
+    assert.equal(enrolled,command==='installation-initialize');
+  }
+  // An interrupted cut belongs exclusively to installation recovery, even
+  // before the first directory exists or after generation one was committed.
+  if(command==='status'||command==='legacy'){
+    const active=path.join(reports,'active-deployment.jsonl');
+    if(exists(active)){
+      const raw=read(active,16*1024**2).toString();
+      if(raw.includes('biometric-installation-')){
+        assert.ok(raw.endsWith('\n'));
+        for(const line of raw.slice(0,-1).split('\n'))
+          assert.ok(!JSON.parse(line).event.startsWith('biometric-installation-'));
+      }
+    }
+  }
+  if(!enrolled && !installing){
+    assert.ok(command==='legacy' || command==='status');
+    if(command==='legacy')checkLock();
+    if(exists(session)){
+      const first=read(path.join(reports,'active-deployment.jsonl'),16*1024**2).toString().split('\n',1)[0];
+      assert.equal(JSON.parse(first).details?.protectedConfigurationRequired,undefined);
+    }
+    if(command==='status')process.stdout.write('legacy');
+    return;
+  }
+  assert.notEqual(command,'legacy');
+  checkLock();
+  let raw,expected;
+  if(recoveryId){
+    assert.ok(maintenance==='1' && /^deploy-[a-zA-Z0-9_-]{1,153}$/.test(recoveryId) && exists(session));
+    const record=JSON.parse(read(path.join(reports,'maintenance-images-'+recoveryId+'.json'),12*1024**2));
+    assert.equal(record.format,'sabalan-maintenance-image-record/v1');
+    assert.equal(record.binding.planSha256,recoveryHash);
+    raw=Buffer.from(record.planRawBase64,'base64');
+    expected=recoveryHash;
+  }else{
+    assert.ok(planFile && planHash);
+    raw=read(planFile,8*1024**2,0o400n);
+    expected=planHash;
+  }
+  assert.match(expected,digest);
+  assert.equal(hash(raw),expected);
+  const plan=JSON.parse(raw),files=plan.operations.files;
+  const runner='deploy/scripts/protected-configuration.mjs';
+  const policy='deploy/scripts/prebuilt-release-plan.mjs';
+  const verified=new Set();
+  function verify(name){
+    assert.ok(/^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*$/.test(name) &&
+      !name.split('/').some(part=>part==='.'||part==='..') && Object.hasOwn(files,name));
+    assert.match(files[name],digest);
+    const bytes=read(path.join(root,name),128*1024**2);
+    assert.equal(hash(bytes),files[name]);
+    verified.add(name);
+    return bytes;
+  }
+  if(maintenance==='1'){
+    assert.match(plan.format,/^sabalan-maintenance-image-selection\/v[12]$/);
+    if(exists(session)){
+      const saved=JSON.parse(read(session,1024**2,0o600n));
+      if(recoveryId)assert.equal(saved.deploymentId,recoveryId);
+      assert.equal(saved.maintenanceImages?.planSha256,expected);
+    }
+  }else{
+    assert.match(plan.format,/^sabalan-prebuilt-protected-release-plan\/v[12]$/);
+    const pipes=['DEPLOYMENT_ONLINE_BOOTSTRAP_REQUEST_FD','DEPLOYMENT_ONLINE_BOOTSTRAP_RESPONSE_FD'].map(key=>{
+      const value=process.env[key];
+      assert.match(value,/^[1-9][0-9]*$/);
+      const fd=Number(value);
+      assert.ok(fd>=3 && fs.fstatSync(fd).isFIFO());
+      return fd;
+    });
+    assert.notEqual(pipes[0],pipes[1]);
+    assert.match(plan.operations.receiptSha256,digest);
+    const receiptBytes=read(path.join(root,'host-pack-receipt.json'),8*1024**2);
+    assert.equal(hash(receiptBytes),plan.operations.receiptSha256);
+    const receipt=JSON.parse(receiptBytes);
+    assert.ok(receipt.format==='sabalan-online-controller-host-pack/v1' && receipt.packagingComplete===true);
+    assert.deepEqual(Object.fromEntries(Object.entries(receipt.outputs).map(([name,pin])=>[name,pin.sha256])),files);
+  }
+  // A tracked source tree alone cannot authenticate a separately compiled dist.
+  for(const service of ['biometricRegistryRecovery','biometricWorkstationRegistry',
+    'deploymentHostJournal','deploymentCheckpointStorage'])verify('backend/dist/services/'+service+'.js');
+  for(const name of ['deploy/scripts/deploy.sh',policy,'deploy/scripts/preserved-clamav.mjs',
+    'backend/scripts/preserved-clamav-policy.mjs','deploy/scripts/production-image-execution-binding.mjs'])verify(name);
+  const url=name=>pathToFileURL(path.join(root,name)).href;
+  if(installing)args.push(expected);
+  process.argv.splice(1,process.argv.length-1,path.join(root,runner),...args);
+  const {configurationImports,validateConfigurationHostFiles,registryModules,registryServices}=await import(url(policy));
+  if(maintenance!=='1')validateConfigurationHostFiles(files,{registryRequired:true});
+  const pending=new Set([runner,...registryModules]);
+  for(const name of pending)
+    for(const dependency of configurationImports(name,verify(name),true))pending.add(dependency);
+  verify('deploy/scripts/native_postgres.py');
+  for(const service of registryServices)assert.ok(verified.has('backend/dist/services/'+service+'.js'));
+  checkLock();
+  const runnerModule=await import(url(runner));
+  assert.ok(!process.exitCode);
+  checkLock();
+  for(const name of verified)verify(name);
+  if(command==='compose')runnerModule.releaseComposeResult();
+}
+try{await run();}catch{
+  console.error('Protected configuration requires the original verified operations files and deployment lock.');
+  process.exitCode=1;
+}
+CONFIGURATION_OWNER_NODE
+)
+
+legacy_configuration_only() {
+  [ "${configuration_owner_mode:-}" = legacy ] && configuration_owner legacy
+}
+
+installation_boundary() {
+  [ -n "$installation_pin" ] && [ "$installation_hold" = 1 ] &&
+    [ "$configuration_owner_mode" = legacy ] && [ "$CONFIGURATION_ACTIVE" = 0 ] &&
+    [ "$MAINTENANCE_ACTIVE" = 1 ] && [ "$DB_LEASE_ACQUIRED" = 1 ] && [ "$BOOTSTRAP" = 0 ] &&
+    prove_first_role_advisory && verify_public_maintenance && control heartbeat &&
+    configuration_owner "$1" "$installation_pin" && prove_first_role_advisory && verify_public_maintenance
+}
+
+configuration_boundary() {
+  if [ "${configuration_owner_mode}" = legacy ]; then
+    # An enrollment change cannot opt the active session into a different owner.
+    legacy_configuration_only
+    return $?
+  fi
+  [ "${configuration_owner_mode}" = protected ] && [ "${CONFIGURATION_ACTIVE}" -eq 0 ] &&
+    [ "${MAINTENANCE_ACTIVE}" -eq 1 ] && [ "${DB_LEASE_ACQUIRED}" -eq 1 ] &&
+    [ "${BOOTSTRAP}" -eq 0 ] && prove_first_role_advisory && verify_public_maintenance &&
+    control heartbeat && configuration_owner "$1" && prove_first_role_advisory &&
+    verify_public_maintenance && control heartbeat
 }
 
 cleanup_configuration_snapshot() {
@@ -1800,6 +2075,7 @@ switch_to_previous_images() {
       stop-staged-scanner "${scanner_journal}" || return 1
   fi
   if [ "${CONFIGURATION_ACTIVE}" -eq 1 ]; then
+    legacy_configuration_only || return 1
     node "${OPERATIONS_ROOT}/scripts/deployment-biometric-configuration.mjs" persist "${REPO_ROOT}" previous || return 1
     configuration_exports="$(node "${OPERATIONS_ROOT}/scripts/deployment-biometric-configuration.mjs" exports "${REPO_ROOT}" previous)" || return 1
     eval "${configuration_exports}"
@@ -1885,7 +2161,20 @@ refresh_performance_database_identity() {
   PERFORMANCE_RELEASE_SCHEMA_HASH="$(node -e 'const v=require("fs").readFileSync(process.argv[1],"utf8");const h=JSON.parse(v).schemaHash;if(!/^[a-f0-9]{64}$/.test(h))process.exit(1);process.stdout.write(h)' "${identity_path}")"
   PERFORMANCE_RELEASE_POLICY_HASH="$(node -e 'const v=require("fs").readFileSync(process.argv[1],"utf8");const h=JSON.parse(v).policyHash;if(!/^[a-f0-9]{64}$/.test(h))process.exit(1);process.stdout.write(h)' "${identity_path}")"
   export PERFORMANCE_RELEASE_SCHEMA_HASH PERFORMANCE_RELEASE_POLICY_HASH
-  PERFORMANCE_RUNTIME_INFRASTRUCTURE_HASH="$(compose config | grep -v -e 'PERFORMANCE_RUNTIME_INFRASTRUCTURE_HASH:' -e 'PERFORMANCE_RELEASE_INFRASTRUCTURE_HASH:' | node -e "const c=require('node:crypto');let b='';process.stdin.on('data',d=>b+=d);process.stdin.on('end',()=>process.stdout.write(c.createHash('sha256').update(b).digest('hex')))")"
+  # The first schema observation precedes the database lease. Complete its
+  # protected runtime hash immediately after acquisition, before maintenance.
+  if [ "$configuration_owner_mode" = protected ] && [ "$DB_LEASE_ACQUIRED" = 0 ]; then return 0; fi
+  refresh_runtime_hash
+}
+
+refresh_runtime_hash() {
+  if [ "$configuration_owner_mode" = protected ]; then
+    PERFORMANCE_RUNTIME_INFRASTRUCTURE_HASH="$(configuration_render=hash compose config)" || return 1
+    [ "${#PERFORMANCE_RUNTIME_INFRASTRUCTURE_HASH}" = 64 ] || return 1
+    case "$PERFORMANCE_RUNTIME_INFRASTRUCTURE_HASH" in *[!0-9a-f]*) return 1 ;; esac
+  else
+    PERFORMANCE_RUNTIME_INFRASTRUCTURE_HASH="$(compose config | grep -v -e 'PERFORMANCE_RUNTIME_INFRASTRUCTURE_HASH:' -e 'PERFORMANCE_RELEASE_INFRASTRUCTURE_HASH:' | node -e "const c=require('node:crypto');let b='';process.stdin.on('data',d=>b+=d);process.stdin.on('end',()=>process.stdout.write(c.createHash('sha256').update(b).digest('hex')))")"
+  fi
   if [ -n "${DEPLOYMENT_PRESERVED_CLAMAV_BINDING_HEX:-}" ]; then
     PERFORMANCE_RUNTIME_INFRASTRUCTURE_HASH="$(preserved_clamav_guard infrastructure "${PERFORMANCE_RUNTIME_INFRASTRUCTURE_HASH}")" || return 1
   fi
@@ -1973,6 +2262,14 @@ complete_capture_only() {
 recover_failure() {
   exit_code="$1"
   trap - EXIT INT TERM
+  if [ "$installation_hold" = 1 ]; then
+    # The old checkpoint cannot restore a newly enrolled registry. Do not
+    # finish, persist previous, restart old carriers or clear the marker.
+    verify_public_maintenance || control maintenance-on || true
+    echo 'Biometric installation requires dedicated recovery. Preserve the journal and both recovery references.' >&2
+    cleanup_locks
+    exit 1
+  fi
   echo "Deployment failed; entering deterministic recovery (exit ${exit_code})." >&2
   if [ "${SESSION_PREPARED}" -eq 1 ] && [ -e "${REPO_ROOT}/.deploy-state/erp-blue-green/ingress-transition.json" ]; then
     edge_recovery_transition="$(erp_edge_transition reconcile)" || {
@@ -2006,6 +2303,7 @@ recover_failure() {
 
   if [ "${SESSION_PREPARED}" -eq 0 ]; then
     if [ "${CONFIGURATION_ACTIVE}" -eq 1 ]; then
+      legacy_configuration_only || exit 1
       node "${OPERATIONS_ROOT}/scripts/deployment-biometric-configuration.mjs" persist "${REPO_ROOT}" previous || exit 1
       node "${OPERATIONS_ROOT}/scripts/deployment-biometric-configuration.mjs" cleanup "${REPO_ROOT}" || exit 1
     fi
@@ -2153,7 +2451,7 @@ recover_failure() {
     fi
     control maintenance-on || true
     MAINTENANCE_ACTIVE=1
-    switch_to_previous_images
+    switch_to_previous_images || exit 1
     if { [ "${NATIVE_RUNTIME_CLOSURE_REQUIRED}" -eq 0 ] || assert_native_runtime_closed; } \
       && start_release_services 300 \
       && verify_capture_only_configuration \
@@ -2161,7 +2459,7 @@ recover_failure() {
       && DEPLOYMENT_GATE_MODE=PREVIOUS_UNCHANGED run_backend node dist/scripts/deployment-gates.js \
       && verify_cheque_rollback_runtime \
       && { [ "${CAPTURE_ONLY}" -eq 0 ] || capture_remaining_seconds 900 >/dev/null; }; then
-      if ! control maintenance-off; then
+      if ! configuration_boundary unchanged || ! control maintenance-off; then
         DEPLOYMENT_PHASE=RECOVERY_REQUIRED; DEPLOYMENT_RESULT=RECOVERY_REQUIRED
         export DEPLOYMENT_PHASE DEPLOYMENT_RESULT
         if [ "${DB_LEASE_ACQUIRED}" -eq 1 ]; then control finish || true; fi
@@ -2204,6 +2502,7 @@ recover_failure() {
       if [ "${BOOTSTRAP}" -eq 1 ]; then control local-transition; else control transition; fi
     } \
     && verify_database_role_pin \
+    && configuration_boundary record \
     && DEPLOYMENT_RESTORE_INQUIRY_MODE="${DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY}" run_backend sh scripts/with-backend-control-ownership.sh node dist/scripts/deployment-rollback.js \
     && DEPLOYMENT_RESTORE_INQUIRY_MODE="${DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY}" run_backend sh scripts/with-backend-control-ownership.sh node dist/scripts/deployment-finalize-recovery.js \
     && switch_to_previous_images; then
@@ -2220,7 +2519,7 @@ recover_failure() {
           echo "Rollback succeeded, but durable financial-evidence referral failed; maintenance remains active." >&2
         fi
       fi
-      if [ "${referral_ready}" -eq 1 ] && verify_cheque_rollback_runtime && control maintenance-off; then
+      if [ "${referral_ready}" -eq 1 ] && verify_cheque_rollback_runtime && configuration_boundary verify && control maintenance-off; then
         MAINTENANCE_ACTIVE=0
         finish_with_notification_result ROLLED_BACK || true
         cleanup_locks
@@ -2275,7 +2574,21 @@ if [ -n "${DEPLOYMENT_QA_REHEARSAL_PLAN_FILE:-}${DEPLOYMENT_QA_REHEARSAL_PLAN_SH
   [ "${COMPOSE_FILE}" = docker-compose.rehearsal.yml ] || { echo 'QA_REHEARSAL_COMPOSE_INVALID' >&2; exit 1; }
 fi
 unset COMPOSE_PROFILES
-select_application_topology legacy-inquiry || exit 1
+# The QA recovery owner repeats the selector before the controller takes the
+# host lock. These markers only select the baseline for that environment.
+# The locked fallback still verifies the publication and support deadlines.
+qa_edge_selector_baseline() {
+  [ "${ERP_EDGE_ADOPTION}" -eq 1 ] && return 0
+  [ -f "$1/adopted.json" ] && [ ! -L "$1/adopted.json" ] \
+    && [ ! -e "$1/protected-detach.json" ] && [ ! -L "$1/protected-detach.json" ]
+}
+if [ "${COMPOSE_FILE}" = docker-compose.rehearsal.yml ] && [ "${MAINTENANCE_IMAGE_SELECTION}" -eq 1 ] \
+  && [ "$(env_value DEPLOYMENT_APPLICATION_TOPOLOGY)" = erp-only ] \
+  && qa_edge_selector_baseline "${REPO_ROOT}/.deploy-state/erp-blue-green"; then
+  select_application_topology erp-only || exit 1
+else
+  select_application_topology legacy-inquiry || exit 1
+fi
 if [ "${SYSTEM_RECOVERY_BACKUP}" -eq 1 ] && [ "${COMPOSE_FILE}" = docker-compose.prod.yml ]; then
   export COMPOSE_PROJECT_NAME=sabalanerp
 fi
@@ -2319,7 +2632,7 @@ fi
 chmod 0644 "${REPO_ROOT}/deploy/nginx/maintenance.html"
 
 mkdir -p "${REPO_ROOT}/.deploy-state"
-if [ "$NATIVE_REFRESH" = 1 ]; then
+if [ "$NATIVE_EDGE" = 1 ]; then
   python3 -IB "$SCRIPT_DIR/erp_edge_refresh.py" inherited || exit 1
 else
   exec 9>"${LOCK_FILE}"
@@ -2366,6 +2679,8 @@ if [ "${ERP_EDGE_ADOPTION}" -eq 1 ]; then
 $enrollment
 EOF
     edge_stage="/var/lib/sabalan-blue-green/$edge_sha"
+    SABALAN_NATIVE_STORAGE_OPERATOR="$OPERATIONS_ROOT"
+    SABALAN_NATIVE_STORAGE_COMMIT="$edge_sha"
     [ "$OPERATIONS_ROOT" = "/var/lib/sabalan-blue-green/operator-$edge_sha" ] &&
       [ "$(git -C "$OPERATIONS_ROOT" rev-parse HEAD)" = "$edge_sha" ] && [ "$(git rev-parse HEAD)" = "$edge_commit" ] || exit 1
     export SABALAN_POSTGRES_SOCKET_GID
@@ -2424,6 +2739,22 @@ if [ "${SYSTEM_RECOVERY_BACKUP}" -eq 1 ]; then
   exit 0
 fi
 
+configuration_owner_mode="$(configuration_owner status)" || exit 1
+if [ -n "$installation_pin" ]; then
+  [ "$configuration_owner_mode" = legacy ] && [ "$NATIVE_REFRESH" = 1 ] && [ "$NATIVE_CONTROL" = 1 ] &&
+    [ "$DEPLOYMENT_MODE" = release ] && [ "$CAPTURE_ONLY" = 0 ] && [ "$MAINTENANCE_IMAGE_SELECTION" = 1 ] &&
+    [ ! -e "$CONFIGURATION_STATE" ] && [ ! -L "$CONFIGURATION_STATE" ] &&
+    [ ! -e "$SESSION_HOST_PATH" ] && [ ! -L "$SESSION_HOST_PATH" ] &&
+    DEPLOYMENT_PHASE=PREFLIGHT configuration_owner installation-preflight "$installation_pin" || exit 1
+fi
+case "$configuration_owner_mode" in
+  protected)
+    [ "$NATIVE_CONTROL" = 1 ] && [ "$DEPLOYMENT_MODE" = release ] && [ "$CAPTURE_ONLY" -eq 0 ] &&
+      [ ! -e "$CONFIGURATION_STATE" ] && [ ! -L "$CONFIGURATION_STATE" ] || exit 1 ;;
+  legacy) ;;
+  *) exit 1 ;;
+esac
+
 if [ -f "${SESSION_HOST_PATH}" ]; then
   [ "${FIRST_ROLE_FORWARD}" -eq 0 ] || { echo 'An earlier protected operation owns the deployment session.' >&2; exit 1; }
   maintenance_resume="$(node "${OPERATIONS_ROOT}/deploy/scripts/maintenance-image-selection.mjs" resume "${SESSION_HOST_PATH}" \
@@ -2462,6 +2793,7 @@ if [ -f "${SESSION_HOST_PATH}" ]; then
   export DEPLOYMENT_PREVIOUS_BACKEND_IMAGE DEPLOYMENT_PREVIOUS_FRONTEND_IMAGE DEPLOYMENT_PREVIOUS_INQUIRY_IMAGE DEPLOYMENT_PREVIOUS_NGINX_IMAGE DEPLOYMENT_PREVIOUS_POSTGRES_IMAGE DEPLOYMENT_PREVIOUS_CLAMAV_IMAGE
   if [ -f "${CONFIGURATION_STATE}" ]; then
     CONFIGURATION_ACTIVE=1
+    legacy_configuration_only || exit 1
     configuration_traffic_state="$(node "${OPERATIONS_ROOT}/scripts/deployment-biometric-configuration.mjs" recovery-state "${REPO_ROOT}" "${DEPLOYMENT_ID}")"
     if [ "${DEPLOYMENT_PHASE}" = "TRAFFIC_OPENED" ] || [ "${configuration_traffic_state}" = "open" ]; then
       configuration_exports="$(node "${OPERATIONS_ROOT}/scripts/deployment-biometric-configuration.mjs" exports "${REPO_ROOT}")"
@@ -2491,7 +2823,7 @@ if [ -f "${SESSION_HOST_PATH}" ]; then
         ;;
     esac
   fi
-  switch_to_previous_images
+  switch_to_previous_images || exit 1
   if [ "${DEPLOYMENT_CLAMAV_OPERATION}" = incident-recovery ]; then
     retained_postgres="$(compose ps -q postgres)" || retained_postgres=
     if [ -z "${retained_postgres}" ] || [ "$(docker inspect --format '{{.Image}} {{.State.Running}}' "${retained_postgres}")" != "${DEPLOYMENT_PREVIOUS_POSTGRES_IMAGE} true" ]; then
@@ -2520,6 +2852,7 @@ if [ -f "${SESSION_HOST_PATH}" ]; then
       if start_release_services 300 \
         && DEPLOYMENT_GATE_MODE=PREVIOUS_UNCHANGED run_backend node dist/scripts/deployment-gates.js \
         && verify_cheque_rollback_runtime; then
+        configuration_boundary unchanged || exit 1
         control maintenance-off
         MAINTENANCE_ACTIVE=0
         if [ "${DEPLOYMENT_PHASE}" = "PREFLIGHT" ]; then control cancel-preflight; else DEPLOYMENT_PHASE=ABORTED control finish; fi
@@ -2957,6 +3290,7 @@ else
     echo "Configuration release requires a private biometric workstation provisioning file." >&2
     exit 1
   }
+  legacy_configuration_only || exit 1
   docker inspect "$(compose ps -q backend)" | node "${OPERATIONS_ROOT}/scripts/deployment-biometric-configuration.mjs" prepare "${REPO_ROOT}" "${ENV_FILE}" "${DEPLOYMENT_BIOMETRIC_PROVISIONING_FILE}" "${DEPLOYMENT_ID}"
   CONFIGURATION_ACTIVE=1
   configuration_exports="$(node "${OPERATIONS_ROOT}/scripts/deployment-biometric-configuration.mjs" exports "${REPO_ROOT}")"
@@ -3092,6 +3426,9 @@ else
   DEPLOYMENT_CUSTOMER_CHEQUE_QUALIFICATION="${DEPLOYMENT_CUSTOMER_CHEQUE_QUALIFICATION:-}" control prepare
 fi
 SESSION_PREPARED=1
+if [ "$configuration_owner_mode" = protected ]; then
+  DEPLOYMENT_PHASE=PREFLIGHT configuration_owner prepared || exit 1
+fi
 
 if ! try_acquire_advisory; then
   [ "$NATIVE_CONTROL" -eq 0 ] || exit 1
@@ -3135,6 +3472,7 @@ if [ "${acquire_code}" -eq 4 ]; then
   [ "${DEPLOYMENT_CLAMAV_OPERATION}" != incident-recovery ] || {
     echo 'ClamAV incident recovery requires an existing canonical DB lease schema.' >&2; exit 1
   }
+  [ "$configuration_owner_mode" = legacy ] || exit 1
   BOOTSTRAP=1
   DEPLOYMENT_INITIAL_SCHEMA_BOOTSTRAP=true
   export DEPLOYMENT_INITIAL_SCHEMA_BOOTSTRAP
@@ -3145,6 +3483,12 @@ fi
 DB_LEASE_ACQUIRED=1
 DEPLOYMENT_LEASE_TOKEN="$(session_value leaseToken)"
 export DEPLOYMENT_LEASE_TOKEN
+if [ "$configuration_owner_mode" = protected ]; then
+  DEPLOYMENT_PHASE=LEASE_ACQUIRED
+  export DEPLOYMENT_PHASE
+  configuration_render=runtime verify_database_role_pin || exit 1
+  refresh_runtime_hash || exit 1
+fi
 
 phase MAINTENANCE_REQUESTED
 if [ "${DRAINED_EARLY}" -eq 0 ]; then
@@ -3155,7 +3499,11 @@ phase TRAFFIC_BLOCKED
 if [ "${DRAINED_EARLY}" -eq 0 ]; then drain_current_services; fi
 phase SERVICES_DRAINED
 if [ "$NATIVE_REFRESH" = 1 ]; then
-  node "$SCRIPT_DIR/erp-edge-fallback.mjs" drained "$REPO_ROOT" "$(compose ps -q nginx)" || exit 1
+  verify_public_maintenance && assert_original_legacy_still_stopped || exit 1
+  native_release check-edge-quiet "$DEPLOYMENT_ID" "$ADVISORY_PID" <"$SESSION_HOST_PATH" || exit 1
+  node "$SCRIPT_DIR/erp-edge-fallback.mjs" refresh-drained "$REPO_ROOT" "$(compose ps -q nginx)" "$SESSION_HOST_PATH" || exit 1
+  verify_public_maintenance && assert_original_legacy_still_stopped || exit 1
+  native_release check-edge-quiet "$DEPLOYMENT_ID" "$ADVISORY_PID" <"$SESSION_HOST_PATH" || exit 1
 fi
 if [ "${ERP_EDGE_FALLBACK}" -eq 1 ]; then
   node "${OPERATIONS_ROOT}/deploy/scripts/erp-edge-fallback.mjs" drained "${REPO_ROOT}" "$(compose ps -q nginx)"
@@ -3188,6 +3536,7 @@ fi
 assert_qa_remote_checkpoint_mount
 run_original_owned_with_heartbeat host_backup_retention BEFORE_CHECKPOINT
 bind_host_backup_retention_receipt BEFORE_CHECKPOINT
+configuration_boundary record || exit 1
 echo "Creating, decrypt-validating, uploading, and reading back the coordinated checkpoint..."
 
 if [ "${CAPTURE_ONLY}" -eq 1 ]; then
@@ -3249,9 +3598,23 @@ if [ "${DEPLOYMENT_CLAMAV_OPERATION}" = incident-recovery ]; then
   case "${incident_capture_time}" in ''|*[!0-9]*) echo 'Invalid authenticated ClamAV capture time.' >&2; exit 1;; esac
   require_bound_incident_target "${REPO_ROOT}/.deploy-state/$(clamav_unit_name)/target.json" 900 "${incident_capture_time}"
 fi
+configuration_boundary verify || exit 1
+if [ -n "$installation_pin" ]; then
+  installation_hold=1
+  installation_boundary installation-prepare || exit 1
+fi
 phase MUTATION_STARTED
 MUTATION_STARTED=1
 mutation_started_at="$(date +%s)"
+if [ "$installation_hold" = 1 ]; then
+  installation_boundary installation-stage || exit 1
+  remaining_mutation_seconds >/dev/null || exit 1
+  installation_boundary installation-initialize || exit 1
+  remaining_mutation_seconds >/dev/null || exit 1
+  # The legacy release has no enrollment-aware publication or rollback gates.
+  echo 'Generation one bound. Dedicated enrollment handoff required under maintenance.' >&2
+  exit 1
+fi
 if [ "${CUSTOMER_ALLOCATION_CURRENT_DATA_ROLLBACK}" -eq 1 ]; then
   verify_public_maintenance || exit 1
   control heartbeat || exit 1
@@ -3279,6 +3642,7 @@ if [ "${DEPLOYMENT_CLAMAV_REPAIR}" = true ]; then
   export DEPLOYMENT_CLAMAV_IMAGE
 fi
 if [ "${CONFIGURATION_ACTIVE}" -eq 1 ]; then
+  legacy_configuration_only || exit 1
   node "${OPERATIONS_ROOT}/scripts/deployment-biometric-configuration.mjs" persist "${REPO_ROOT}"
 fi
 
@@ -3500,7 +3864,7 @@ if [ -n "${ALLOCATION_EVIDENCE_DIR}" ]; then
   run_backend_timed "${remaining}" env "DEPLOYMENT_CUSTOMER_ALLOCATION_MANIFEST_SHA256=${DEPLOYMENT_CUSTOMER_ALLOCATION_MANIFEST_SHA256}" \
     "DEPLOYMENT_CUSTOMER_ALLOCATION_RUNTIME_ADDRESS=${allocation_runtime_address}" node dist/scripts/deployment-gates.js
 else
-  run_backend_timed "${remaining}" node dist/scripts/deployment-gates.js
+  DEPLOYMENT_GATE_MODE=RELEASE run_backend_timed "${remaining}" node dist/scripts/deployment-gates.js
 fi
 if [ "${DEPLOYMENT_CLAMAV_REPAIR}" = true ] \
   || { [ "${DEPLOYMENT_MODE}" = configuration ] && [ "${LEGACY_RELEASE_GRAPH}" -eq 1 ]; } \
@@ -3546,8 +3910,10 @@ if [ -n "${DEPLOYMENT_CUSTOMER_CHEQUE_QUALIFICATION:-}" ]; then
   remaining_mutation_seconds >/dev/null || exit 1
 fi
 if [ "${CONFIGURATION_ACTIVE}" -eq 1 ]; then
+  legacy_configuration_only || exit 1
   node "${OPERATIONS_ROOT}/scripts/deployment-biometric-configuration.mjs" mark-open "${REPO_ROOT}"
 fi
+configuration_boundary verify || exit 1
 phase TRAFFIC_OPENED
 PUBLIC_TRAFFIC_OPEN=1
 control maintenance-off

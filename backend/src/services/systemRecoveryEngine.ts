@@ -128,6 +128,12 @@ export const verifyPromotedRecoveryFiles = async (manifest: RecoveryManifest, ve
 const ensureDirectories = async () => {
   await Promise.all([PACKAGES_DIR, UPLOADS_DIR, WORK_DIR, RECOVERY_COORDINATION_DIR].map((directory) =>
     fs.promises.mkdir(directory, { recursive: true, mode: 0o700 })));
+  // A synthetic staging run owns only the temporary directories it creates.
+  if (process.env.SABALAN_SYNTHETIC_MAINTENANCE_SHA256) {
+    const { syntheticIdentity } = await import('./syntheticMaintenanceIdentity');
+    if (!syntheticIdentity()) throw new Error('SYNTHETIC_WORK_DIRECTORY_UNPROVEN');
+    return;
+  }
   for (const entry of await fs.promises.readdir(WORK_DIR, { withFileTypes: true })) {
     const absolute = path.join(WORK_DIR, entry.name);
     const stat = await fs.promises.stat(absolute);
@@ -435,9 +441,9 @@ const shouldExcludeSupportTicketCheckpointFile = (
   return storageName.startsWith('staged-') && !referencedStorageNames.has(storageName);
 };
 
-const backupInquiry = async (destinationDirectory: string, sanitized: boolean) => {
+const backupInquiry = async (destinationDirectory: string, sanitized: boolean, sourceDirectory = INQUIRY_SOURCE_DIR) => {
   await fs.promises.mkdir(destinationDirectory, { recursive: true });
-  const source = path.join(INQUIRY_SOURCE_DIR, 'inquiry.db');
+  const source = path.join(sourceDirectory, 'inquiry.db');
   if (!fs.existsSync(source)) throw Object.assign(new Error('Inquiry database is unavailable for the recovery snapshot.'), { code: 'INQUIRY_DATA_MISSING' });
   const destination = path.join(destinationDirectory, 'inquiry.db');
   await execFileAsync('sqlite3', [source, `.backup '${destination.replace(/'/g, "''")}'`], { windowsHide: true });
@@ -604,6 +610,8 @@ export const createRecoveryPackage = async (input: {
   prisma: PrismaClient;
   protectedDatabaseRoles?: ProtectedDatabaseRoleRecovery;
   protectedCatalogSource?: ProtectedCatalogSource;
+  syntheticSeed?: boolean;
+  syntheticInquiry?: boolean;
   allowPendingCrmFollowUpMedia?: boolean;
   onProgress: (progress: number) => Promise<void>;
 }) => {
@@ -616,6 +624,20 @@ export const createRecoveryPackage = async (input: {
   let sanitizedDatabase: string | null = null;
   let dormantRoles: RoleSnapshot | undefined;
   try {
+    let syntheticDirectory: string | undefined;
+    if (input.syntheticInquiry) {
+      const { syntheticIdentity } = await import('./syntheticMaintenanceIdentity');
+      const binding = syntheticIdentity();
+      if (binding?.stage !== 'current' || binding.operation !== input.operationId || !input.syntheticSeed
+        || !input.protectedDatabaseRoles || sanitized || inquiryMode !== 'legacy-inquiry' || !input.recipients) {
+        throw new Error('SYNTHETIC_INQUIRY_SCOPE_INVALID');
+      }
+      syntheticDirectory = path.join(RECOVERY_ROOT,'synthetic-inquiry',binding.operation);
+      const sql = path.join(syntheticDirectory,'inquiry.db');
+      const info = await fs.promises.lstat(sql);
+      if (await fs.promises.realpath(sql) !== sql || !info.isFile() || info.nlink !== 1 || info.uid !== 0
+        || (info.mode & 0o777) !== 0o600) throw new Error('SYNTHETIC_INQUIRY_SOURCE_INVALID');
+    }
     const inquiryRetirementArchive = inquiryMode === 'erp-only'
       ? await readInquiryRetirementReceipt(RECOVERY_COORDINATION_DIR).catch(error => {
         if (error?.code === 'ENOENT') return undefined;
@@ -674,7 +696,7 @@ export const createRecoveryPackage = async (input: {
           ? () => encryptPerformanceExportArtifact(sanitizedText, performanceExportKeyFromEnvironment().key)
           : undefined,
       )),
-      ...(inquiryMode === 'legacy-inquiry' ? [backupInquiry(path.join(payloadRoot, 'inquiry'), sanitized)] : []),
+      ...(inquiryMode === 'legacy-inquiry' ? [backupInquiry(path.join(payloadRoot, 'inquiry'), sanitized, syntheticDirectory)] : []),
       copyComponent(
         RECOVERY_COORDINATION_DIR,
         path.join(payloadRoot, 'recovery-coordination'),
@@ -682,6 +704,15 @@ export const createRecoveryPackage = async (input: {
         (relative) => path.basename(relative).startsWith('deployment-'),
       ),
     ]);
+    if (input.syntheticSeed) {
+      const { syntheticIdentity, seedDigest } = await import('./syntheticMaintenanceIdentity');
+      const binding = syntheticIdentity();
+      if (binding?.stage !== 'current' || binding.operation !== input.operationId || !input.protectedDatabaseRoles
+        || input.protectedCatalogSource || sanitized) throw new Error('SYNTHETIC_SEED_PACKAGE_INVALID');
+      const file = path.join(payloadRoot, 'recovery-coordination/deployment-synthetic-seed.json');
+      await fs.promises.mkdir(path.dirname(file), { recursive: true });
+      await fs.promises.writeFile(file, JSON.stringify({ binding, seedDigest }), { mode: 0o600, flag: 'wx' });
+    }
     if (input.protectedCatalogSource) {
       const source = JSON.stringify(parseProtectedCatalogSource(input.protectedCatalogSource));
       if (Buffer.byteLength(source) > maxCatalogCertificateBytes) throw new Error('Protected catalog checkpoint exceeds its limit.');
@@ -720,7 +751,7 @@ export const createRecoveryPackage = async (input: {
     await execFileAsync('tar', ['-czf', archivePath, '-C', payloadRoot, '.'], { windowsHide: true });
     await input.onProgress(75);
     const storageName = `${input.operationId}.sabrec`;
-    const destination = path.join(PACKAGES_DIR, storageName);
+    const destination = syntheticDirectory ? path.join(syntheticDirectory, 'rollback.sabrec') : path.join(PACKAGES_DIR, storageName);
     if (input.recipients) await encryptRecoveryArchiveForRecipients(archivePath, destination, input.recipients);
     else if (input.passphrase) await encryptRecoveryArchive(archivePath, destination, input.passphrase);
     else throw Object.assign(new Error('Recovery package encryption key is required.'), { code: 'RECOVERY_ENCRYPTION_KEY_REQUIRED' });
@@ -753,6 +784,7 @@ export const validateRecoveryPackage = async (input: {
   verifyRestore?: boolean;
   protectedDatabaseRoles?: ProtectedDatabaseRoleRecovery | null;
   protectedCatalogSource?: ProtectedCatalogSource;
+  syntheticSeed?: boolean;
   protectedCatalogDrill?: ProtectedCatalogDrill;
   verifyApplicationPayloads?: boolean;
   verifyBusinessData?: boolean;
@@ -828,6 +860,15 @@ export const validateRecoveryPackage = async (input: {
       const stagedClient = new PrismaClient({ datasources: { db: { url: stagedUrl } } });
       try {
         await stagedClient.$queryRawUnsafe('SELECT 1');
+        if (input.syntheticSeed) {
+          const { assertSeedCheckpoint, syntheticIdentity, seedDigest } = await import('./syntheticMaintenanceIdentity');
+          if (syntheticIdentity()?.stage !== 'current' || catalogSource || !protectedRoles) throw new Error('SYNTHETIC_RESTORE_INVALID');
+          const file = path.join(payloadRoot, 'recovery-coordination/deployment-synthetic-seed.json');
+          if (await fs.promises.readFile(file, 'utf8') !== JSON.stringify({ binding: syntheticIdentity(), seedDigest })) {
+            throw new Error('SYNTHETIC_RESTORE_BINDING_CHANGED');
+          }
+          await assertSeedCheckpoint(stagedClient);
+        }
         if (catalogSource) await verifyProtectedCatalogCheckpointDatabase(stagedClient, catalogSource,
           catalogProjectionEnvironment(stagedUrl, input.protectedCatalogDrill, input.protectedDatabaseRoles),
           { independentDrill: Boolean(input.protectedCatalogDrill) });

@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import test from 'node:test';
+import {EventEmitter} from 'node:events';
+import {PassThrough} from 'node:stream';
+import {trackQaProvider} from '../../deploy/scripts/erp-edge-native-business.mjs';
 import {ERP_ROUTING_FORMAT,browserRoutingIdentity} from '../../deploy/scripts/browser-release-routing.mjs';
 import {readErpQaRehearsalAuthority,verifyErpNativeRehearsalEvidence} from '../../deploy/scripts/erp-edge-native-qualification.mjs';
 
@@ -62,7 +65,10 @@ function rehearsal(rotating=false,versioned=false) {
     ['green',decision.greenImage,decision.candidateCommit],
   ].map(([role,immutableImage,sourceCommit],index)=>[role,{id:String(index+1).repeat(64),image:immutableImage,
     sourceCommit,pid:1000+index,startedAt:'2026-12-14T10:00:00.000Z'}]));
-  if (versioned) runtime.api={...runtime.green,id:'b'.repeat(64),image:image('c')};
+  if (versioned) {
+    runtime.api={...runtime.green,id:'b'.repeat(64),image:image('c')};
+    runtime.backend.workerSha256='7'.repeat(64);
+  }
   if (rotating) runtime['frontend-green'] = {...runtime.blue,id:'a'.repeat(64),image:image('a')};
   const plan = {format:'sabalan-qa-rehearsal-target/v2',domain:'erp.qa.test',qaRoot:'/srv/sabalanerp-qa',
     networkNamespace:'sabalanerp-qa',networkNamespaceIdentity:'net:[145]',backupHost:'qa-backup',productionBackupHost:'prod-backup',
@@ -72,7 +78,7 @@ function rehearsal(rotating=false,versioned=false) {
     syntheticActor:'erp_road_native_fixture_admin',syntheticCustomer:'erp_road_fixture_customer'};
   const runId = 'f79415d2-8eb9-40df-828c-e40af4bef714';
   const notes = 'erp-edge-qa:'+runId+':'+promoted.sha256;
-  const contract = {notes,status:'DRAFT',id:'contract-a',contractNumber:'100001',totalAmount:23071875};
+  const contract = {notes,status:'DRAFT',id:'contract-a',customerId:database.syntheticCustomer,contractNumber:'100001',totalAmount:23071875};
   const provider = [{sequence:1,mobile:'09000000002',contractNumber:contract.contractNumber,providerMessageId:123456789,templateId:774074,
     remoteIp:'127.0.0.1',path:'/send/verify',workedAt:'2026-12-14T10:01:00.000Z'}];
   const attempt = {id:'first-attempt',sequence:1,status:'SENT',phone:'09000000002',providerMessageId:'123456789'};
@@ -83,6 +89,7 @@ function rehearsal(rotating=false,versioned=false) {
     ({method,resource,body,buildId,domain:plan.domain,status:200,remoteIp:'127.0.0.1',tlsVerifyResult:0,
       deploymentHeader:resource==='/login'?null:buildId});
   const api = (buildId,resource,data,method) => route(buildId,resource,{success:true,data},method);
+  const realtime = buildId => ({buildId,upgrade:101,engineOpen:true,namespace:true,authorizedRead:200});
   const contractURL = '/api/sales/contracts/'+contract.id;
   const products = {source:'canonical',graph:{rows:[{productRowId:'row-1'}]}};
   const before = {...row,status:'DRAFT',notices:[]};
@@ -97,22 +104,23 @@ function rehearsal(rotating=false,versioned=false) {
       slot:{...runtime.green,service,slotId:decision.slotId,buildId:greenBuild,browserManifestSha256:green.manifestSha256},
       baseline:{backend:runtime.backend,postgres:runtime.postgres,nginx:runtime.nginx,frontend:runtime.blue}}),
     runtime:{before:runtime,promoted:runtime,rolledBack:runtime,completed:runtime},
-    tls:{before:route(blueBuild,'/login','<body>dpl='+blueBuild),promoted:route(greenBuild,'/login','<body>dpl='+greenBuild),
-      rolledBack:route(blueBuild,'/login','<body>dpl='+blueBuild)},
-    publications:{before:baseline,promoted,reconciled:promoted,rolledBack},
+    tls:{before:route(blueBuild,'/login','<body>?dpl='+blueBuild),promoted:route(greenBuild,'/login','<body>?dpl='+greenBuild),
+      rolledBack:route(blueBuild,'/login','<body>?dpl='+blueBuild)},
+    publications:{before:baseline,promoted,reconciled:promoted,rolledBack,completedSha256:rolledBack.sha256},
     invocations:[{operation:'promote',predecessor:baseline.sha256,result:'acknowledgement-lost'},
       {operation:'observe',predecessor:promoted.sha256,result:promoted.sha256},
       {operation:'rollback',predecessor:promoted.sha256,result:'acknowledgement-lost'},
       {operation:'observe-rollback',predecessor:promoted.sha256,result:rolledBack.sha256}],
-    business:{green:{login:route(greenBuild,'/api/auth/login',{success:true,userId:database.syntheticActor},'POST'),
+    business:{green:{realtime:realtime(greenBuild),login:route(greenBuild,'/api/auth/login',{success:true,userId:database.syntheticActor},'POST'),
       write:{...api(greenBuild,'/api/sales/contracts',contract,'POST'),status:201},readback:api(greenBuild,contractURL,contract),
       graph:api(greenBuild,contractURL+'/product-graph',products),
       cancel:api(greenBuild,contractURL+'/cancel',{contractId:contract.id,status:'CANCELLED'},'POST'),
       before,after,provider},
-    blue:{readback:api(blueBuild,contractURL,{...contract,status:'CANCELLED'}),
+    blue:{realtime:realtime(blueBuild),readback:api(blueBuild,contractURL,{...contract,status:'CANCELLED'}),
       graph:api(blueBuild,contractURL+'/product-graph',structuredClone(products)),
       notice:api(blueBuild,contractURL+'/cancellation-notice',{...notice,contractId:contract.id,
         attempts:[{...attempt,phoneNumber:attempt.phone}]}),after,provider,
+      providerEnd:{status:'closed',receiptCount:1,stdoutDrained:true,exitCode:0},
       observedAt:'2026-12-14T10:01:05.000Z',completedAt:'2026-12-14T10:01:21.000Z'}},
   };
   return {decision,run,artifact};
@@ -138,6 +146,90 @@ test('lost acknowledgement must reconcile the exact durable publication before r
   assert.throws(() => enroll(fixture),/ERP_EDGE_QA_LOST_ACK_REPLAY_CHANGED/);
 });
 
+const receipt = rehearsal().run.business.green.provider[0];
+async function providerSession(timeout=1000,first=receipt) {
+  const child = Object.assign(new EventEmitter(),{stdin:new PassThrough(),stdout:new PassThrough()});
+  const session = trackQaProvider(child,timeout);
+  child.stdout.write('123\n{"host":"127.0.0.1","port":9}\n');
+  await session.ready();
+  child.stdout.write(JSON.stringify(first)+'\n');
+  return {child,session};
+}
+
+test('provider finish waits for the matching count, stdout EOF and successful close', async () => {
+  const {child,session} = await providerSession();
+  const result = session.finish();
+  const {finish} = JSON.parse(child.stdin.read().toString());
+  assert.match(finish,/^[a-f0-9-]{36}$/);
+  child.stdout.end(JSON.stringify({closed:finish,receiptCount:1})+'\n');
+  const pending = Symbol();
+  assert.equal(await Promise.race([result,new Promise(resolve=>setImmediate(resolve,pending))]),pending);
+  child.emit('close',0,null);
+  assert.deepEqual(await result,{provider:[receipt],
+    providerEnd:{status:'closed',receiptCount:1,stdoutDrained:true,exitCode:0}});
+});
+
+test('buffered duplicates, incorrect counts and trailing protocol data invalidate delivery', async () => {
+  for (const output of [
+    ack=>JSON.stringify({...receipt,sequence:2})+'\n'+ack,
+    ack=>ack.replace('"receiptCount":1','"receiptCount":2'),
+    ack=>ack.replace('"closed":"','"closed":"old-'),
+    ack=>ack+'{"sequence":2}\n',
+    ack=>ack+'partial',
+    ack=>ack.trimEnd(),
+    ack=>'not JSON\n'+ack,
+  ]) {
+    const {child,session} = await providerSession();
+    assert.equal(session.snapshot().length,1);
+    const result = session.finish();
+    const {finish} = JSON.parse(child.stdin.read().toString());
+    child.stdout.end(output(JSON.stringify({closed:finish,receiptCount:1})+'\n'));
+    child.emit('close',0,null);
+    await assert.rejects(result);
+  }
+});
+
+test('early EOF and a failed observer exit cannot certify a receipt', async () => {
+  const early = await providerSession();
+  early.child.stdout.end();
+  await new Promise(resolve=>early.child.stdout.once('end',resolve));
+  await assert.rejects(early.session.finish(),/PROVIDER_EOF/);
+  for (const [code,signal] of [[1,null],[null,'SIGTERM']]) {
+    const {child,session} = await providerSession();
+    const result = session.finish();
+    const {finish} = JSON.parse(child.stdin.read().toString());
+    child.stdout.end(JSON.stringify({closed:finish,receiptCount:1})+'\n');
+    child.emit('close',code,signal);
+    await assert.rejects(result,/PROVIDER_EXIT/);
+  }
+});
+
+test('missing EOF or process close times out even with a valid final count', async () => {
+  for (const missing of ['EOF','close']) {
+    const {child,session} = await providerSession(25);
+    const result = session.finish();
+    const {finish} = JSON.parse(child.stdin.read().toString());
+    child.stdout.write(JSON.stringify({closed:finish,receiptCount:1})+'\n');
+    if (missing==='EOF') child.emit('close',0,null);
+    else child.stdout.end();
+    await assert.rejects(result,/PROVIDER_TIMEOUT/);
+  }
+});
+
+test('a provider cannot send a malformed receipt as an apparent first delivery', async () => {
+  const {session} = await providerSession(25,{sequence:1,unexpected:true});
+  assert.throws(()=>session.snapshot(),/PROVIDER_RECEIPT_INVALID/);
+});
+
+test('Blue evidence requires a drained observer with one acknowledged receipt and clean exit', () => {
+  for (const change of [null,{receiptCount:2},{exitCode:1},{stdoutDrained:false},{status:'open'}]) {
+    const fixture = rehearsal();
+    const blue = fixture.run.business.blue;
+    blue.providerEnd = change && {...blue.providerEnd,...change};
+    assert.throws(() => enroll(fixture),/ERP_EDGE_QA_PROVIDER_END_UNPROVEN/);
+  }
+});
+
 test('a duplicated provider attempt or changed data after rollback refuses enrollment', () => {
   const duplicate = rehearsal();
   duplicate.run.business.blue.provider = [...duplicate.run.business.green.provider,{sequence:2}];
@@ -159,10 +251,25 @@ test('another run cannot reuse a Green contract and its matching rollback rows',
   assert.throws(() => enroll(fixture),/ERP_EDGE_QA_WRITE_NOT_BOUND_TO_PROMOTION/);
 });
 
+test('the write and both API reads must identify the customer preserved in PostgreSQL', () => {
+  for (const [phase,operation] of [['green','write'],['green','readback'],['blue','readback']]) {
+    const fixture = rehearsal();
+    const response = fixture.run.business[phase][operation].body;
+    response.data = {...response.data,customerId:'another-customer'};
+    assert.throws(() => enroll(fixture),/ERP_EDGE_QA_CONTRACT_CUSTOMER_CHANGED/);
+  }
+});
+
 test('Blue must serve the committed cancellation even when the database rows survived', () => {
   const fixture = rehearsal();
   fixture.run.business.blue.readback.body.data.status = 'DRAFT';
   assert.throws(() => enroll(fixture),/ERP_EDGE_QA_ROLLBACK_STALE_CONTRACT/);
+});
+
+test('a provider receipt from before this worker started cannot prove this delivery', () => {
+  const fixture = rehearsal(true,true);
+  fixture.run.business.green.provider[0].workedAt='2026-12-14T09:59:59.999Z';
+  assert.throws(() => enroll(fixture),/ERP_EDGE_QA_PROVIDER_TIME_CHANGED/);
 });
 
 test('the loopback receipt must match the synthetic mobile sent by the cancellation worker', () => {
@@ -191,6 +298,18 @@ test('the original backend must survive through the final rollback readback', ()
   assert.throws(() => enroll(fixture),/ERP_EDGE_QA_READBACK_REPLACED_RUNTIME/);
 });
 
+test('rollback login assets identify only the exact Blue build', () => {
+  const fixture = rehearsal();
+  const {rolledBack,promoted} = fixture.run.tls;
+  const asset = id => '<script src="/_next/static/main.js?dpl='+id+'"></script>';
+  rolledBack.body = asset(rolledBack.buildId);
+  assert.equal(enroll(fixture).slotService,'frontend-green');
+  for (const body of [asset(rolledBack.buildId+'0'),asset(rolledBack.buildId)+asset(promoted.buildId)]) {
+    rolledBack.body = body;
+    assert.throws(() => enroll(fixture),/ERP_EDGE_QA_TLS_BROWSER_CHANGED/);
+  }
+});
+
 test('a rollback must restore the exact Blue producer', () => {
   const fixture = rehearsal();
   const head = JSON.parse(fixture.run.publications.rolledBack.raw);
@@ -199,8 +318,20 @@ test('a rollback must restore the exact Blue producer', () => {
   head.registryIdentity = browserRoutingIdentity(head.registry);
   const raw = JSON.stringify(head);
   fixture.run.publications.rolledBack = {raw,sha256:hash(raw)};
+  fixture.run.publications.completedSha256 = hash(raw);
   fixture.run.invocations.at(-1).result = hash(raw);
   assert.throws(() => enroll(fixture),/ERP_EDGE_QA_ROLLBACK_PRODUCER_CHANGED/);
+});
+
+test('the reconciled rollback head must still be durable after Blue reads and the worker poll', () => {
+  for (const versioned of [false,true]) {
+    const fixture = rehearsal(true,versioned);
+    const heads = fixture.run.publications;
+    for (const stale of [undefined,heads.before.sha256,heads.promoted.sha256]) {
+      heads.completedSha256 = stale;
+      assert.throws(() => enroll(fixture),/ERP_EDGE_QA_ROLLBACK_HEAD_CHANGED/);
+    }
+  }
 });
 
 test('a lost rollback result needs a fresh protected observation of the exact Blue head', () => {
@@ -228,6 +359,19 @@ test('a shared backend rehearsal cannot certify a versioned API',()=>{
   assert.throws(()=>enroll(fixture),/API/);
 });
 
+test('paired API evidence must track the original worker claim even inside the same backend', () => {
+  const mismatched = rehearsal(true,true);
+  mismatched.run.api.workerSha256 = '8'.repeat(64);
+  assert.throws(() => enroll(mismatched),/ERP_EDGE_QA_WORKER_CHANGED/);
+  for (const phase of ['before','promoted','rolledBack','completed']) {
+    const fixture = rehearsal(true,true);
+    const snapshot = structuredClone(fixture.run.runtime[phase]);
+    snapshot.backend.workerSha256 = '9'.repeat(64);
+    fixture.run.runtime[phase] = snapshot;
+    assert.throws(() => enroll(fixture),/ERP_EDGE_QA_WORKER_CHANGED/);
+  }
+});
+
 test('the rehearsed API stays paired through rollback with one unchanged worker',()=>{
   const fixture = rehearsal(true,true);
   assert.equal(enroll(fixture).api.image,image('c'));
@@ -235,4 +379,20 @@ test('the rehearsed API stays paired through rollback with one unchanged worker'
   changed.api.id=changed.backend.id;
   fixture.run.runtime.completed=changed;
   assert.throws(()=>enroll(fixture),/READBACK_REPLACED_RUNTIME/);
+});
+
+test('enrollment requires socket and authorized read evidence for each serving build through rollback', () => {
+  for (const versioned of [false,true]) {
+    const fixture = rehearsal(true,versioned);
+    for (const phase of ['green','blue']) {
+      const other = phase==='green'?'blue':'green';
+      const proof = fixture.run.business[phase].realtime;
+      for (const invalid of [undefined,fixture.run.business[other].realtime,
+        {...proof,upgrade:200},{...proof,engineOpen:false},{...proof,namespace:false},{...proof,authorizedRead:403}]) {
+        const changed = structuredClone(fixture);
+        changed.run.business[phase].realtime = invalid;
+        assert.throws(() => enroll(changed),/ERP_EDGE_QA_REALTIME_UNPROVEN/);
+      }
+    }
+  }
 });

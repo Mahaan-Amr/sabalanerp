@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -7,7 +8,7 @@ import {BrowserOperationJournal} from './browser-operation-journal.mjs';
 import {BrowserRoutingStore} from './browser-routing-store.mjs';
 import {readPinnedContent} from './prebuilt-release-plan.mjs';
 import {assertProtectedLock} from './erp-protected-routing-owner.mjs';
-import {erpFrontendService,erpFrontendServices} from './erp-frontend-slots.mjs';
+import {assertErpLoginBuild,erpFrontendService,erpFrontendServices} from './erp-frontend-slots.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -74,6 +75,98 @@ async function prepareFallbackCarriers(repository,envFile,sessionFile) {
   }
 }
 
+// A refresh retains the original publication and all supported carriers. It must
+// never retire, acknowledge or replay an ambiguous transport. Bind this incident
+// to the original instance and keep the original journal as a retirement hold.
+async function retainedTransportFence(state,nginxId,sessionFile) {
+  const operation=JSON.parse(fs.readFileSync(sessionFile));
+  assert.equal(sessionFile,'/opt/sabalanerp/reports/deploy/active-deployment-session.json');
+  assert.match(operation.deploymentId,/^deploy-[a-zA-Z0-9_-]{1,43}$/);
+  assert.equal(operation.phase,'SERVICES_DRAINED');
+  assert.equal(operation.targetCommit,'c7cc8358d2a742f1d1623508d14060eabdbc0585');
+  assert.equal(state.publication.publicationSha256,'c0cf1150c712884753be9349c416fbdd181f218a28ff90e022a54ae826dcf211');
+  assert.equal(state.publication.generation,1);
+  assert.equal(state.adoption.deploymentId,'deploy-20261228T153353Z-f7aa9e9013212de8-release');
+  const [binding]=state.publication.registry.apiBindings;
+  assert.equal(binding.buildId,state.publication.registry.current.erp);
+  const inspect=()=>JSON.parse(execFileSync('/usr/bin/docker',['--host=unix:///var/run/docker.sock','inspect','--type=container',
+    ...['nginx','erp-release-edge','backend','frontend'].map(role=>'sabalanerp-'+role+'-1')],
+    {encoding:'utf8',timeout:12000,maxBuffer:2**20}));
+  const physical=()=>{
+    const [nginx,edge,backend,frontend]=inspect();
+    assert.equal(nginx.Id,nginxId);
+    assert.equal(edge.Id,'aede43a5697a2a3c5ea5e91a8c7c094a8e4f6720b574ec1041c5514ac2082da2');
+    assert.equal(edge.State.StartedAt,'2026-12-28T17:38:03.326242457Z');
+    assert.equal(edge.RestartCount,0);
+    assert.equal(edge.Image,state.adoption.edgeImage);
+    assert.equal(edge.State.Health.Status,'healthy');
+    assert.equal(backend.Image,binding.image);
+    assert.equal(frontend.Image,state.adoption.blueImage);
+    for(const row of [backend,frontend]) {
+      assert.equal(row.State.Status,'exited');
+      assert.equal(row.State.ExitCode,0);
+      assert.equal(row.State.Pid,0);
+      assert.equal(row.State.OOMKilled,false);
+    }
+    const pid=edge.State.Pid;
+    assert.ok(pid>1);
+    const net=fs.readlinkSync('/proc/'+pid+'/ns/net');
+    assert.notEqual(net,fs.readlinkSync('/proc/self/ns/net'));
+    const states=['tcp','tcp6'].flatMap(table=>fs.readFileSync('/proc/'+pid+'/net/'+table,'utf8')
+      .trim().split('\n').slice(1).map(row=>row.trim().split(/\s+/)[3]));
+    assert.ok(states.includes('0A'));
+    return {net,pid,worker:backend.Id,finished:backend.State.FinishedAt,
+      quiet:states.every(s=>s==='0A'||s==='06')};
+  };
+  const pending=async()=>{
+    const result=[];
+    for(const kind of ['ui','api','socket']){
+      const directory=path.join(state.root,'journals',kind);
+      const journal=new BrowserOperationJournal({directory,instanceId:'0'.repeat(64)});
+      await journal.initialize();
+      const entries=await journal.pending();
+      if(kind!=='socket')assert.equal(entries.length,0,'ERP_EDGE_PROTECTED_FALLBACK_PENDING_WORK');
+      for(const row of entries){
+        assert.equal(row.method,'GET');
+        assert.equal(row.instanceId,'1a7865f7917c25445ff8921ca4f67706fb754358ee58c9d4899cb592e2f6d65f');
+        assert.equal(row.registryIdentity,'535b25a8786ff91d9cd78143af9441aafa9ae815f90d110bb01cf03bbddcc574');
+        assert.equal(row.generation,1);
+        for(const key of ['buildId','image','slotId','manifestSha256'])assert.equal(row[key],binding[key]);
+        const raw=fs.readFileSync(path.join(directory,row.id+'.intent.json'));
+        assert.deepEqual(JSON.parse(raw),row);
+        result.push({id:row.id,sha256:createHash('sha256').update(raw).digest('hex')});
+      }
+    }
+    return result.sort((a,b)=>a.id.localeCompare(b.id));
+  };
+  let before=physical();
+  for(let n=0;!before.quiet && n<10;n++){
+    await new Promise(resolve=>setTimeout(resolve,500));
+    before=physical();
+  }
+  assert.ok(before.quiet,'ERP_EDGE_TRANSPORT_STILL_OPEN');
+  // The replacement reader must be able to open the exact same journal.
+  // Never reach checkpoint with a fresh unclosed intent, even on quiet TCP.
+  const prior=readPinnedContent(path.join(state.root,'journals','transport-hold-deploy-20261228T164831Z-259d24e4a028c1e3-release.json'),
+    '852a733038102e737b5890f18d3f2df9337de3a550454e3fd0796cca14e3f063',{privatePlan:true,maximum:1107});
+  const holds=await pending();
+  assert.deepEqual(holds,JSON.parse(prior).holds,'ERP_REFRESH_RETIREMENT_HOLDS_CHANGED');
+  assert.deepEqual(physical(),before);
+  assert.deepEqual(await pending(),holds);
+  assert.deepEqual(physical(),before);
+  assertProtectedLock('/opt/sabalanerp');
+  const receipt={format:'sabalan-incident-transport-hold/v1',operation:operation.deploymentId,
+    head:state.publication.publicationSha256,originalEdge:inspect()[1].Id,transport:before,
+    businessOutcome:'UNKNOWN',retirementAllowed:false,holds};
+  const dir='/var/lib/sabalan-blue-green';
+  const file=path.join(dir,'transport-hold-'+operation.deploymentId+'.json');
+  const fd=fs.openSync(file,'wx',0o400);
+  try{fs.writeFileSync(fd,JSON.stringify(receipt)+'\n');fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
+  const parent=fs.openSync(dir,'r');try{fs.fsyncSync(parent);}finally{fs.closeSync(parent);}
+  assert.deepEqual(JSON.parse(fs.readFileSync(file)),receipt);
+  console.log('ERP_REFRESH_TRANSPORT_CLOSED_RETAINED',holds.length);
+}
+
 async function main() {
   const [mode,repository,nginxId,sessionFile] = process.argv.slice(2);
   if (mode === 'prepare-carriers') return prepareFallbackCarriers(repository,nginxId,sessionFile);
@@ -105,6 +198,7 @@ async function main() {
     return;
   }
   const state = await inspectProtectedErpFallback(repository);
+  if (mode==='refresh-drained')assert.ok(state);
   if (!state) return;
   if (mode === 'environment') {
     const ingress = JSON.parse(readPinnedContent(path.join(state.root,'configuration','ingress.json'),undefined,{privatePlan:true,maximum:4096}));
@@ -117,13 +211,17 @@ async function main() {
     }
     return;
   }
-  assert.ok(['drained','restore','verify-detach'].includes(mode));
+  assert.ok(['drained','restore','verify-detach','refresh-drained'].includes(mode));
   assert.match(nginxId,/^[a-f0-9]{64}$/);
   const docker = args => execFileSync('docker',['--host','unix:///var/run/docker.sock','exec',nginxId,...args],
     {encoding:'utf8',timeout:30000,stdio:['ignore','pipe','pipe']});
   assert.ok(JSON.parse(docker(['cat','/app/recovery-coordination/deployment-maintenance.json'])).deploymentId,'ERP_EDGE_CANONICAL_MAINTENANCE_REQUIRED');
   const rendered = docker(['nginx','-T']);
-  if (mode !== 'drained') {
+  if(mode==='refresh-drained' && state.adoption.deploymentId==='deploy-20261228T153353Z-f7aa9e9013212de8-release'){
+    assert.equal(JSON.parse(docker(['cat','/app/recovery-coordination/deployment-maintenance.json'])).deploymentId,JSON.parse(fs.readFileSync(sessionFile)).deploymentId);
+    return retainedTransportFence(state,nginxId,sessionFile);
+  }
+  if (mode !== 'drained' && mode !== 'refresh-drained') {
     const edge = /proxy_pass\s+http:\/\/erp-routing-ingress:3199\/?;/;
     if (mode === 'restore') {
       assert.match(rendered,edge,'ERP_EDGE_RETAINED_INGRESS_REQUIRED');
@@ -132,7 +230,7 @@ async function main() {
       const probe = (resource, bound) => docker(['wget','-q','-O','-','--header','Host: '+domain,'--header','X-Forwarded-Proto: https',
         '--header','X-Forwarded-For: 127.0.0.1',...(bound ? ['--header','x-deployment-id: '+buildId] : []),
         'http://erp-routing-ingress:3199'+resource]);
-      assert.ok(probe('/login',false).includes('dpl='+buildId),'ERP_EDGE_RETAINED_PUBLICATION_REQUIRED');
+      assertErpLoginBuild(probe('/login',false),buildId,'ERP_EDGE_RETAINED_PUBLICATION_REQUIRED');
       assert.deepEqual(JSON.parse(probe('/api/ready',true)),{ready:true,runtimeRole:'standalone'},'ERP_EDGE_RETAINED_BACKEND_NOT_READY');
       return;
     }

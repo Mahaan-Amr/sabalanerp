@@ -26,8 +26,12 @@ def review(digest):
     raw = authority.read_bytes()
     require(len(raw)<=4096 and hashlib.sha256(raw).hexdigest()==digest)
     plan = json.loads(raw)
-    require(set(plan)=={'format','operations','treeSha256','arm','head','qualification','manifest','maintenancePlan'})
-    require(plan['format']=='sabalan-erp-edge-refresh-review/v1')
+    fields = {'format','operations','treeSha256','arm','head','qualification','manifest','maintenancePlan'}
+    if plan['format']=='sabalan-erp-edge-refresh-review/v2':
+        require(set(plan)==fields | {'candidate'})
+        require(re.fullmatch('[a-f0-9]{40}',plan['candidate']) and plan['candidate']!=plan['operations'])
+    else:
+        require(plan['format']=='sabalan-erp-edge-refresh-review/v1' and set(plan)==fields)
     require(re.fullmatch('[a-f0-9]{40}',plan['operations']))
     for k in ('treeSha256','arm','head','qualification','manifest','maintenancePlan'):
         require(re.fullmatch('[a-f0-9]{64}',plan[k]))
@@ -39,16 +43,39 @@ def review(digest):
         require(not os.path.lexists(EDGE/name))
     adoption = EDGE/'adopted.json'
     pg.owned(adoption,stat.S_ISREG,0o400)
-    subprocess.run(['/usr/bin/node','--input-type=module','-e',
+    result = subprocess.run(['/usr/bin/node','--input-type=module','-e',
                     'import {verifyRefreshQualification} from "./erp-edge-refresh.mjs";'
-                    'const [plan,adoption]=JSON.parse(process.argv[1]);await verifyRefreshQualification(plan,adoption);',
-                    json.dumps([plan,json.loads(adoption.read_bytes())])], cwd=release.HERE,check=True,timeout=45)
-    return plan, host
+                    'const [plan,adoption]=JSON.parse(process.argv[1]);'
+                    'console.log(JSON.stringify(await verifyRefreshQualification(plan,adoption)));',
+                    json.dumps([plan,json.loads(adoption.read_bytes())])], cwd=release.HERE,check=True,
+                    stdout=subprocess.PIPE,timeout=45)
+    require(result.stdout in (b'true\n', b'false\n'))
+    first = result.stdout == b'true\n'
+    if 'candidate' in plan:
+        policy = host.edge_policy()
+        require(first and policy['format']=='sabalan-erp-edge-recovery/v1')
+        require(policy['operations']!=plan['operations'])
+        subprocess.run(['/usr/bin/node','--input-type=module','-e',
+                        'import {verifyNativeFirstPair} from "./erp-edge-refresh.mjs";'
+                        'await verifyNativeFirstPair(...JSON.parse(process.argv[1]));',
+                        json.dumps([plan,policy])], cwd=release.HERE,check=True,timeout=60)
+    return plan, host, first
 
 
 def preflight(digest, maintenance_sha, *pin_args):
+    from erp_native_checkpoint import check_serving_catalog
     host_lock = InheritedHost()
-    plan, host = review(digest)
+    plan, host, first_pair = review(digest)
+    # No fresh Socket.IO handshakes may be stranded by stopping this worker.
+    # The protected post-drain check repeats the exact journal comparison.
+    if host.restored_edge(host.edge_policy()):
+        journal = EDGE/'journals'
+        receipt = journal/('transport-hold-'+host.RESTORE_ID+'.json')
+        require(host.file_digest(receipt)=='852a733038102e737b5890f18d3f2df9337de3a550454e3fd0796cca14e3f063')
+        holds = json.loads(receipt.read_bytes())['holds']
+        pending = {p.name.split('.')[0]:host.file_digest(p) for p in (journal/'socket').glob('*.intent.json')
+                   if not os.path.lexists(p.with_name(p.name.replace('.intent.', '.complete.')))}
+        require(pending == {row['id']:row['sha256'] for row in holds})
     require(maintenance_sha==plan['maintenancePlan'])
     host.units(True)
     host.verify_peer_names(set(os.listdir(ROOT/'deploy/runtime-peer')),True)
@@ -57,9 +84,13 @@ def preflight(digest, maintenance_sha, *pin_args):
     require(policy['format']=='sabalan-erp-edge-recovery/v1')
     require(pin['release']['erpEdge']['head']==plan['head'] and host.pin_digest(pin)==plan['arm'])
     require(host.readiness(pin,host.owner.read_state(host.authority_file(STATE,pin))[0],os.listdir(directory))=='ARMED')
-    require(set(pin['fleet'])=={'backend','frontend','frontend-green','nginx','erp-release-edge'})
+    expected_fleet = {'backend','frontend','nginx','erp-release-edge'}
+    if not first_pair:
+        expected_fleet.add('frontend-green')
+    require(set(pin['fleet']) == expected_fleet)
     require(pin['release']['heldBuyerSms']['count']==3)
     identity = pg.verify()
+    check_serving_catalog(identity)
     graph = release.transport.render_graph(ROOT/'deploy/.env.prod',identity,ROOT)
     backend = pin['fleet']['backend']['container']
     if pin_args:
@@ -75,7 +106,8 @@ def preflight(digest, maintenance_sha, *pin_args):
     if pin_args:
         _write(STATE/('database-roles-'+operation+'.sha256'),role,0o400)
     else:
-        print(postgres,identity['socketGid'],policy['operations'],pin['release']['commit'],
+        mounted = host.RECOVERY_EDGE if host.restored_edge(policy) else policy['operations']
+        print(postgres,identity['socketGid'],mounted,pin['release']['commit'],
               pin['fleet']['backend']['image'],pin['fleet']['frontend']['image'],plan['operations'])
 
 
@@ -83,7 +115,7 @@ def record(digest,operation,advisory):
     from erp_native_checkpoint import read_checkpoint
     require(re.fullmatch(release.RELEASE,operation))
     lock = InheritedHost()
-    plan, host = review(digest)
+    plan, host, _ = review(digest)
     session_file = ROOT/'reports/deploy/active-deployment-session.json'
     host.trusted(session_file)
     release.release_lock('check-edge-gates',operation,advisory,session_file)
@@ -91,6 +123,18 @@ def record(digest,operation,advisory):
     proof = read_checkpoint({key:session[key] for key in ('deploymentId','releaseId','targetCommit','leaseToken')})
     adoption = json.loads((EDGE/'adopted.json').read_bytes())
     require(session['targetCommit']==adoption['commit'])
+    if adoption['deploymentId']=='deploy-20261228T153353Z-f7aa9e9013212de8-release':
+        receipt_path = BASE/('transport-hold-'+operation+'.json')
+        pg.owned(receipt_path,stat.S_ISREG,0o400)
+        held = json.loads(receipt_path.read_bytes())
+        require(held['format']=='sabalan-incident-transport-hold/v1'
+                and held['operation']==operation and held['head']==plan['head']
+                and held['transport']['quiet'] is True and held['retirementAllowed'] is False
+                and held['businessOutcome']=='UNKNOWN')
+        for intent in held['holds']:
+            require(re.fullmatch('[a-f0-9]{32}',intent['id']))
+            path = EDGE/'journals/socket'/(intent['id']+'.intent.json')
+            require(host.file_digest(path)==intent['sha256'])
     checkpoint = proof['checkpoint']['checksum']
     require(re.fullmatch('[a-f0-9]{64}',checkpoint))
     receipt = dict(format='sabalan-erp-edge-refresh/v1',adoptionId=adoption['deploymentId'],deploymentId=operation,

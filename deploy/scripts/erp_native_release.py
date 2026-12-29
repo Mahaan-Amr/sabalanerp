@@ -20,6 +20,22 @@ from docker_engine_controller import require
 
 ROOT = Path('/opt/sabalanerp')
 STATE = ROOT / '.deploy-state'
+DIRECT_PAIR = {
+    'same-release-host.py': 'cb535b63fa27623b59adec6502321e154d0118bba0073fab4301b2283478a9de',
+    'native_postgres.py': 'e0eb82917cbfe49bdb1f5ec50c8e982f9a05b6f79134c3782e0ff285fc0d883d',
+}
+
+
+def paired_direct(recovery):
+    """Recognize only the complete reviewed host pair, never a mixed observer."""
+    installed = recovery.installed()
+    if installed['same-release-host.py'] != DIRECT_PAIR['same-release-host.py']:
+        return False
+    require(all(installed[k] == v for k, v in DIRECT_PAIR.items()))
+    require(recovery.file_digest(HERE / 'native_postgres.py') == DIRECT_PAIR['native_postgres.py'])
+    require(hashlib.sha256(recovery.SQL.encode()).hexdigest() ==
+            'b76a7cc428ac473b2ef2794bf18af963ee5cacd57a5066a4144e528c6878b303')
+    return True
 
 
 def observer():
@@ -31,6 +47,7 @@ def observer():
 
 def direct_owner():
     recovery = observer()
+    require(paired_direct(recovery))
     recovery.units(True)
     recovery.verify_peer_names(set(os.listdir(ROOT / 'deploy/runtime-peer')), True)
     pin, directory, pid = recovery.observe(False)
@@ -42,7 +59,18 @@ def direct_owner():
 
 
 def rollback_image(release, identity):
+    # The edge never exchanges databases. An exchanged OID requires separate
+    # Maintenance lineage proof, even if a checkpoint matches the new name.
+    enrolled, _, _ = pg.preflight()
+    live = pg.verify()
+    pg.check_identity(enrolled, live)
+    require(identity == enrolled or identity == live)
+    require(identity['database'] == 'sabalanerp')
+    from erp_native_checkpoint import catalog_origin
     operation = release['operation']
+    origin = '(SELECT oid::text FROM pg_database WHERE datname=current_database())'
+    if operation == 'deploy-20261228T153353Z-f7aa9e9013212de8-release':
+        origin = catalog_origin(identity)
     require(re.fullmatch(r'deploy-[a-zA-Z0-9_-]{1,43}', operation))
     require(re.fullmatch(r'[0-9a-f]{40}', release['commit']))
     require(identity['systemIdentifier'] == release['system'] and identity['databaseOid'] == release['oid'])
@@ -53,11 +81,14 @@ def rollback_image(release, identity):
             'bytes',pg_database_size(current_database()))
         FROM public.deployment_operations
         WHERE id='{operation}' AND phase='COMPLETED' AND "completedAt" IS NOT NULL AND "activeKey" IS NULL
+          AND current_database()='sabalanerp' AND NOT pg_is_in_recovery()
+          AND (pg_control_system()).system_identifier::text='{identity['systemIdentifier']}'
+          AND EXISTS (SELECT FROM pg_database WHERE datname=current_database() AND oid={identity['databaseOid']})
           AND "targetCommit"='{release['commit']}' AND "checkpointJson"->>'deploymentId'=id
           AND "checkpointJson"->>'releaseId'="releaseId"
           AND "checkpointJson"->>'targetCommit'="targetCommit"
           AND "checkpointJson"->'sourceDatabase'=jsonb_build_object('name',current_database(),
-              'oid',(SELECT oid::text FROM pg_database WHERE datname=current_database()),
+              'oid',{origin},
               'systemIdentifier',(pg_control_system()).system_identifier::text)
           AND "checkpointJson" @> '{{"localVerified":true,"remoteVerified":true,"restoreVerified":true,"manifestReadable":true}}'::jsonb
           AND NOT EXISTS (SELECT FROM public.deployment_operations WHERE "activeKey" IS NOT NULL);
@@ -79,10 +110,12 @@ def rollback_image(release, identity):
 
 
 def check_direct(expected_arm):
+    from erp_native_checkpoint import check_serving_catalog
     host = InheritedHost()
     recovery, pin, directory, pid = direct_owner()
     require(re.fullmatch('[a-f0-9]{64}', expected_arm) and recovery.pin_digest(pin) == expected_arm)
     identity = pg.verify()
+    check_serving_catalog(identity)
     graph = transport.render_graph(ROOT / 'deploy/.env.prod', identity, ROOT)
     digest = transport.verify_control_graph(pin['release']['operation'], graph, pin['fleet']['backend']['container'])
     transport.verify_runtime_login(identity, graph)
@@ -103,7 +136,18 @@ def enrollment(mode, bootstrap):
     recovery = observer()
     recovery.units(True)
     recovery.verify_peer_names(set(os.listdir(ROOT / 'deploy/runtime-peer')), True)
-    file = BASE / 'approved-handoff.json'
+    # Never overwrite the approvals of an archived edge. For a live preview
+    # derive the epoch from the installed policy, never a caller-selected path.
+    if mode == 'preview':
+        bootstrap = recovery.edge_policy()['bootstrap']
+    require(re.fullmatch('[a-f0-9]{64}', bootstrap))
+    epoch = BASE / ('qualification-' + bootstrap)
+    recovery.trusted(epoch, True)
+    approvals = epoch
+    if mode == 'preview' and not os.path.lexists(epoch / 'approved-handoff.json'):
+        # Already enrolled historical edges used the original global pins.
+        approvals = BASE
+    file = approvals / 'approved-handoff.json'
     recovery.trusted(file)
     pg.owned(file, stat.S_ISREG, 0o400)
     plan = json.loads(file.read_bytes())
@@ -117,21 +161,22 @@ def enrollment(mode, bootstrap):
         # A reviewed observer update can follow adoption. Keep the mounted
         # edge tree pinned separately and verify both trees on every use.
         rotating = recovery.rotating(recovery.edge_policy())
-        successor = BASE / ('approved-rotation.json' if rotating else 'approved-observer.json')
+        successor = approvals / ('approved-rotation.json' if rotating else 'approved-observer.json')
         recovery.trusted(successor)
         pg.owned(successor, stat.S_ISREG, 0o400)
         receipt = json.loads(successor.read_bytes())
         require(receipt['edge'] == sha and re.fullmatch('[a-f0-9]{40}', receipt['operations']))
         require(HERE.parents[1] == BASE / receipt['operations'])
         require(recovery.private_observer_tree(HERE.parents[1]) == receipt['observerTreeSha256'])
-        require(recovery.installed()['same-release-host.py'] == recovery.file_digest(HERE / 'same-release-host.py'))
+        require(paired_direct(recovery) or
+                recovery.installed()['same-release-host.py'] == recovery.file_digest(HERE / 'same-release-host.py'))
     else:
         require(HERE.parents[1] in (operator, stage))
         for name in ('erp_native_release.py','same-release-host.py','erp-protected-routing-owner.mjs'):
             require((HERE / name).read_bytes() == (stage / 'deploy/scripts' / name).read_bytes())
-    require(mode == 'preview' or policy['bootstrap'] == bootstrap)
+    require(policy['bootstrap'] == bootstrap)
     for name in ('bootstrap','promote'):
-        proof = BASE / ('qualification-' + policy['bootstrap']) / plan[name]
+        proof = epoch / plan[name]
         require(proof.name == plan[name] and recovery.file_digest(proof) == policy[name])
     if mode == 'preview':
         enrolled = recovery.edge_policy()
@@ -286,7 +331,20 @@ def read_promotion_state(query, *args):
 if __name__ == '__main__':
     try:
         require(Path.cwd() == ROOT)
-        if sys.argv[1] == 'direct':
+        if sys.argv[1] in ('synthetic-stage','synthetic-runtime'):
+            # No production fallback. A separately reviewed QA generation,
+            # existing deployment FD9 and both storage checks are mandatory.
+            from synthetic_maintenance import Stage
+            require(len(sys.argv) == 4)
+            owner = InheritedHost()
+            stage = Stage(owner, sys.argv[2], sys.argv[3], runtime=sys.argv[1]=='synthetic-runtime')
+            try:
+                stage.acquire()
+                outcome = stage.run()
+            finally:
+                stage.close()
+            print(json.dumps(outcome))
+        elif sys.argv[1] == 'direct':
             proof = check_direct(sys.argv[2])
             print(json.dumps({k:v for k,v in proof.items() if k != 'roleDigest'}))
         elif sys.argv[1:] == ['check']:

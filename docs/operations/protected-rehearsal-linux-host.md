@@ -47,6 +47,34 @@ inspection; it cannot qualify either rehearsal. Confirm the complete new
 checkpoint object by a separate SFTP readback from the QA backup endpoint
 before declaring a rehearsal successful.
 
+### Private WSL checkpoint access for synthetic QA
+
+The private WSL launcher uses a dedicated SSHFS process outside the systemd
+installer. For the plan-bound QA SFTP account with a mode 0700 checkpoint
+root, use `idmap=user` in the private mount namespace. Keep `allow_other`,
+`default_permissions`, `nosuid,nodev,noexec` and the pinned SSH wrapper with
+strict host key checking, batch mode and the dedicated identity. Verify the
+QA selector, distinct backup host, executable, key and known-hosts identities
+before connecting. Leave server ownership and permissions unchanged.
+
+Prove a separate read-only view first. Compare the original account's root
+and Inquiry directory with the mapped view, including mode and directory
+entries. Only the dedicated account should map to the local mounting user.
+Keep the original SSHFS process, mount IDs, source and receipts. With FD9
+held and no controller running, move the original private binds to reserved
+paths and bind the verified writable view into the daemon and controller.
+Refuse stacked mounts or shared propagation. If verification fails, park
+only the new binds and move the preserved originals back.
+
+Repeat the selector and three-view guard with the pinned control image.
+Require the same device and source in all views. Bind the container view
+read-only, drop all capabilities, disable networking and set no-new-privileges.
+Check the mapped root owner and mode 0700 and read the Inquiry directory
+without running migrations. Preserve private mount records, process identity,
+container events and receipt hashes separately from the original incident.
+This proves read access only. A stopped stage still requires its own recovery
+decision and all checkpoint and admission gates remain in force.
+
 ### Snapshot-time source lease in the November 12 copy
 
 The November 12 complete checkpoint was captured while its own source deployment held the database lease. Its exact copied row (`deploy-20261112T133543Z-b58c53c0f88d-release`) can therefore have `phase=SERVICES_DRAINED` and `activeKey=production` even though the later source postrun ended `ABORTED` and released the lease. Do not change the normal controller or classify the copied active row as a current QA deployment.

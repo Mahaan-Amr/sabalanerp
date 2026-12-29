@@ -10,6 +10,7 @@ import {manifestFrom} from './qualified-erp-artifacts.mjs';
 import {BrowserRoutingStore} from './browser-routing-store.mjs';
 import {verifyErpNativeQualification} from './erp-edge-native-qualification.mjs';
 import {verifyErpFrontendFleet} from './erp-frontend-slots.mjs';
+import {assertServingContext} from './erp-api-carrier.mjs';
 import {readPinnedContent} from './prebuilt-release-plan.mjs';
 
 const repository='/opt/sabalanerp';
@@ -36,7 +37,17 @@ for(const [commit,sha256] of Object.entries(qualifications)){
   const next=verifyErpNativeQualification({file,sha256,repository,operation:'promote'});
   assert.equal(next.candidateCommit,commit);
   for(const key of ['backendCommit','backendImage','postgresImage','edgeImage']) assert.equal(next[key],d[key]);
-  decisions.push(next);
+  if (commit===other.candidateCommit) {
+    // The bootstrap witness covers the browser only. The rotating policy
+    // can separately qualify the very same artifact with its private API.
+    // Keep a single owner and require both proofs to agree on the producer.
+    assert.ok(next.api && !other.api,'ERP_EDGE_PAIRED_QUALIFICATION_REQUIRED');
+    for (const key of ['artifactManifestSha256','candidateTree','candidateSourceHash','greenImage',
+      'blueImage','servingCommit','slotId','slotService']) {
+      assert.equal(next[key],other[key],'ERP_EDGE_BOOTSTRAP_PRODUCER_CHANGED');
+    }
+    decisions[0]=next;
+  } else decisions.push(next);
 }
 for(const name of ['protected-detach.json','ingress-transition.json'])
   assert.equal(fs.lstatSync(root+'/'+name,{throwIfNoEntry:false}),undefined);
@@ -61,6 +72,7 @@ const fleet=JSON.parse(docker('inspect','--type=container',...ids));
 const services=Object.fromEntries(fleet.map(row=>[row.Config.Labels['com.docker.compose.service'],row]));
 assert.equal(Object.keys(services).length,ids.length);
 const edge=services['erp-release-edge'],nginx=services.nginx,backend=services.backend;
+assertServingContext(backend);
 assert.equal(edge.Image,d.edgeImage);
 assert.equal(backend.Image,d.backendImage);
 assert.equal(backend.Config.Labels['io.sabalan.performance.source-commit'],d.backendCommit);

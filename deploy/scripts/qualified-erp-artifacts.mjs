@@ -10,7 +10,7 @@ import { assertLock, operations, source } from './maintenance-image-selection.mj
 import { validateInstalledApplicationGraph, readPinnedContent } from './prebuilt-release-plan.mjs';
 import { productionErpTarget, verifyProtectedErpTarget } from './protected-erp-target.mjs';
 import { productionImageStore } from './production-image-execution-binding.mjs';
-import { validateMaintenanceBinding } from '../../backend/scripts/maintenance-image-binding.mjs';
+import { readMaintenanceRecord, validateMaintenanceBinding } from '../../backend/scripts/maintenance-image-binding.mjs';
 
 const roles = ['backend', 'frontend'];
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -22,6 +22,26 @@ const postgresReference = /^[a-zA-Z0-9_][a-zA-Z0-9_./:-]*@sha256:[a-f0-9]{64}$/;
 const lockStdio = ['ignore', 'pipe', 'inherit', 'ignore', 'ignore', 'ignore', 'ignore', 'ignore', 'ignore', 9];
 const archiveFile = (directory, role) => path.join(directory, role + '.tar');
 const fields = (value, names) => assert.deepEqual(Object.keys(value).sort(), [...names].sort());
+
+// Only the builder supplies the reviewed pack reference. Host markers can
+// require a receipt, but can never provide its expected digest.
+function checkReceipt(reference) {
+  if (reference === undefined) return;
+  fields(reference, ['file', 'sha256']);
+  assert.match(reference.sha256, digest);
+  assert.match(reference.file, /^\/(?!\/)[^\0\r\n]+$/);
+  assert.equal(path.posix.normalize(reference.file), reference.file);
+  assert.equal(path.posix.basename(reference.file), 'host-pack-receipt.json');
+}
+
+function requireHostReceipt(sessionFile, reference) {
+  checkReceipt(reference);
+  if (reference !== undefined) return;
+  for (const file of ['/var/lib/sabalanerp/biometric-registry',
+    path.join(path.dirname(sessionFile), 'protected-configuration.current.json')]) {
+    assert.ok(!fs.lstatSync(file, { throwIfNoEntry: false }), 'MAINTENANCE_REGISTRY_RECEIPT_REQUIRED');
+  }
+}
 
 function recordDuration(stage, started) {
   console.error(JSON.stringify({ event: 'QUALIFIED_STAGE_DURATION', stage, elapsedMs: Math.round(performance.now() - started) }));
@@ -75,6 +95,10 @@ function parseManifest(raw, pin, preview) {
     assert.match(value.servingFrontend, image);
     assert.notEqual(value.servingBackend, value.servingFrontend);
   } else assert.equal(value.format, 'sabalan-qualified-erp-artifacts/v1');
+  if (!reuse && Object.hasOwn(value, 'registryReceipt')) {
+    expected.push('registryReceipt');
+    checkReceipt(value.registryReceipt);
+  }
   fields(value, expected);
   for (const key of ['commit', 'tree']) assert.match(value[key], /^[a-f0-9]{40}$/);
   assert.match(value.sourceHash, digest);
@@ -196,7 +220,9 @@ export function debianBuildMirrorArgs(environment) {
   return args;
 }
 
-async function build([directory, ref, builder, postgresRef, postgresId, host, repository, envFile, ...lane], nativeBudget) {
+async function build([directory, ref, builder, postgresRef, postgresId, host, repository, envFile, ...lane], nativeBudget,
+  registryReceipt = nativeBudget?.registryReceipt) {
+  checkReceipt(registryReceipt);
   assert.match(ref, /^refs\/(heads|tags)\/[a-zA-Z0-9_./-]+$/);
   assert.match(builder, /^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/);
   assert.match(postgresRef, postgresReference);
@@ -209,7 +235,8 @@ async function build([directory, ref, builder, postgresRef, postgresId, host, re
   const value = {
     format: 'sabalan-qualified-erp-artifacts/v1',
     commit: identity.head, tree: identity.tree, sourceHash: await performanceSourceHash(),
-    operations: preflight ? preflight.operations : sha(JSON.stringify(operations(root))), browserId: 'erp_' + randomBytes(16).toString('hex'),
+    operations: preflight ? preflight.operations : sha(JSON.stringify(operations(root, registryReceipt))),
+    registryReceipt, browserId: 'erp_' + randomBytes(16).toString('hex'),
     recoveryPostgres: postgresId, postgresRef, images: {},
   };
   let dependencies;
@@ -223,7 +250,12 @@ async function build([directory, ref, builder, postgresRef, postgresId, host, re
     assert.equal(preflight.tree,value.tree);
     assert.equal(preflight.sourceHash,value.sourceHash);
     assert.match(preflight.operations,digest);
-  } else command('ssh', remoteCommand(host, repository, envFile, lane, 'preflight', value.commit, postgresId, postgresRef), { log: true });
+    assert.deepEqual(preflight.registryReceipt, registryReceipt, 'QUALIFIED_REGISTRY_RECEIPT_CHANGED');
+  } else {
+    const proof = registryReceipt ? [Buffer.from(JSON.stringify({registryReceipt, tree:value.tree,
+      operations:value.operations})).toString('base64url')] : [];
+    command('ssh', remoteCommand(host, repository, envFile, lane, 'preflight', value.commit, postgresId, postgresRef, ...proof), { log: true });
+  }
   directory = path.resolve(directory);
   assert.ok(!directory.startsWith(root + path.sep) && directory !== root, 'ARTIFACT_DIRECTORY_MUST_BE_OUTSIDE_SOURCE');
   assert.ok(!directory.includes(','), 'ARTIFACT_DIRECTORY_MUST_NOT_CONTAIN_COMMAS');
@@ -334,8 +366,9 @@ export async function readQualifiedBundle(directory, pin) {
 }
 
 async function update([input, pin, host, repository, envFile, ...lane], nativeBudget) {
-  const { directory, raw } = await readQualifiedBundle(input, pin);
-  const args = nativeBudget ? nativeArtifactCommand(host,manifestFrom(raw,pin).commit,'native-stage',
+  const { directory, raw, value } = await readQualifiedBundle(input, pin);
+  if (nativeBudget) assert.deepEqual(nativeBudget.registryReceipt, value.registryReceipt, 'QUALIFIED_REGISTRY_RECEIPT_CHANGED');
+  const args = nativeBudget ? nativeArtifactCommand(host,value.commit,'native-stage',
     [pin,raw.toString('base64url'),Buffer.from(JSON.stringify(await measureNativeBundle(directory,pin))).toString('base64url'),
       encodeBudget(nativeBudget)]) : remoteCommand(host, repository, envFile, lane, 'receive', pin, raw.toString('base64url'));
   const ssh = spawn('ssh', args, {
@@ -632,10 +665,17 @@ async function reconcileQualifiedIngress(repository, sessionFile) {
   }
 }
 
-async function preflight(repository, envFile, commit, postgresId, postgresRef) {
+async function preflight(repository, envFile, commit, postgresId, postgresRef, encodedProof) {
   const { target, runtimeComposeFile } = validateHost(repository, envFile);
   const sessionFile = activeSessionFile(repository, envFile);
   assert.ok(!fs.lstatSync(sessionFile, { throwIfNoEntry: false }), 'ORIGINAL_DEPLOYMENT_REQUIRES_RECOVERY');
+  const proof = encodedProof === undefined ? undefined : JSON.parse(Buffer.from(encodedProof, 'base64url'));
+  requireHostReceipt(sessionFile, proof?.registryReceipt);
+  if (encodedProof !== undefined) {
+    fields(proof, ['registryReceipt', 'tree', 'operations']);
+    assert.match(proof.tree, /^[a-f0-9]{40}$/);
+    checkCandidateOperations(operations(repository, proof.registryReceipt), commit, proof);
+  }
   await reconcileQualifiedIngress(repository, sessionFile);
   const {head} = checkout(repository);
   if (head !== commit) {
@@ -739,6 +779,12 @@ export function qualifiedRecoveryDeployment(session, value, target = productionE
   return { deploymentId: session.deploymentId, planSha256 };
 }
 
+// A frontend-only checkout can still be on the serving commit. The candidate
+// checks below establish the tree independently before any switch.
+function checkCandidateOperations(identity, commit, {tree, operations: expected}) {
+  assert.equal(sha(JSON.stringify({...identity, commit, tree})), expected, 'QUALIFIED_OPERATIONS_CHANGED');
+}
+
 async function receive([repository, envFile, pin, encoded]) {
   const raw = Buffer.from(encoded, 'base64url');
   const value = manifestFrom(raw, pin);
@@ -756,15 +802,24 @@ async function receive([repository, envFile, pin, encoded]) {
   // The canonical controller owns an interrupted deployment. Leave its
   // artifacts and original journal untouched and send no new image bytes.
   const sessionFile = activeSessionFile(repository, envFile);
+  requireHostReceipt(sessionFile, value.registryReceipt);
   if (fs.lstatSync(sessionFile, { throwIfNoEntry: false })) {
     privateDirectory(directory);
     readPinnedContent(path.join(directory, 'release.json'), pin, { privatePlan: true });
-    const { deploymentId, planSha256 } = qualifiedRecoveryDeployment(JSON.parse(readPinnedContent(sessionFile)), value, target);
+    const session = JSON.parse(readPinnedContent(sessionFile));
+    const { deploymentId, planSha256 } = qualifiedRecoveryDeployment(session, value, target);
+    const record = readMaintenanceRecord(path.join(path.dirname(sessionFile), 'maintenance-images-' + deploymentId + '.json'),
+      session.maintenanceImages);
+    const saved = JSON.parse(Buffer.from(record.planRawBase64, 'base64')).operations;
+    assert.deepEqual(saved.registryReceipt, value.registryReceipt, 'QUALIFIED_REGISTRY_RECEIPT_CHANGED');
+    if (value.registryReceipt) assert.equal(sha(JSON.stringify(saved)), value.operations, 'QUALIFIED_OPERATIONS_CHANGED');
     console.log('QUALIFIED_ARCHIVES []');
     await receiveArchives(directory, value, [], process.stdin);
     runProtectedUpdate(repository, target, ['--resume-maintenance-images', envFile, deploymentId, planSha256], environment);
     return;
   }
+  const reviewed = value.registryReceipt && operations(repository, value.registryReceipt);
+  if (reviewed) checkCandidateOperations(reviewed, value.commit, value);
   await reconcileQualifiedIngress(repository, sessionFile);
   const online = await eligibleFrontendRelease(repository,value,pin);
   if (online?.alreadyServing) {
@@ -778,7 +833,7 @@ async function receive([repository, envFile, pin, encoded]) {
     return;
   }
   const actual = checkout(repository);
-  let operationIdentity = operations(repository);
+  let operationIdentity = reviewed ?? operations(repository, value.registryReceipt);
   let protectedTarget = target;
   let protectedEnvironment = environment;
   let switchCheckout = false;
@@ -914,7 +969,8 @@ async function receive([repository, envFile, pin, encoded]) {
   const verify = async () => {
     assert.equal(checkout(repository).tree, value.tree, 'QUALIFIED_TARGET_TREE_CHANGED');
     assert.equal(await performanceSourceHash(), value.sourceHash, 'QUALIFIED_SOURCE_BYTES_CHANGED');
-    assert.deepEqual(operations(repository), operationIdentity, 'QUALIFIED_OPERATIONS_CHANGED');
+    requireHostReceipt(sessionFile, value.registryReceipt);
+    assert.deepEqual(operations(repository, value.registryReceipt), operationIdentity, 'QUALIFIED_OPERATIONS_CHANGED');
     assert.deepEqual(verifyProtectedErpTarget(repository,envFile,protectedEnvironment),protectedTarget);
     const selected = command('node', [path.join(here, 'maintenance-image-selection.mjs'),
       'verify', planFile, planPin, repository, repository, protectedTarget.composeFile, protectedTarget.qaPlanSha256 ?? 'production'], {
@@ -946,6 +1002,9 @@ async function eligibleFrontendRelease(repository,value,pin) {
     return null;
   }
   if (value.commit !== decision.candidateCommit || pin !== decision.artifactManifestSha256) return null;
+  // A UI-only diff can still have a qualified, distinct API owner. Never
+  // transfer only its browser or bypass the supervised return policy.
+  assert.ok(!decision.api,'QUALIFIED_ERP_PAIRED_OPERATOR_REQUIRED');
   const store = new BrowserRoutingStore({directory:path.join(state,'publications')});
   const publication = await store.readPublication();
   const serving = publication.registry.builds.find(build => build.id === publication.registry.current.erp);
@@ -992,6 +1051,11 @@ async function main() {
   }
   if (mode === 'build' || mode === 'update') {
     const required = mode === 'build' ? 8 : 5;
+    let registryReceipt;
+    if (mode === 'build' && args.length >= required + 3 && args.at(-3) === '--registry-receipt') {
+      const [, file, sha256] = args.splice(-3);
+      registryReceipt = {file, sha256};
+    }
     if (args.length === required + 3 || mode === 'update' && args.length === required + 6) {
       const [selector, planFile, pin] = args.slice(required);
       assert.equal(selector, '--qa', 'QUALIFIED_QA_ARGUMENT_INVALID');
@@ -1007,13 +1071,13 @@ async function main() {
       assert.match(pin, digest, 'QUALIFIED_QA_ARGUMENT_INVALID');
       return update(args);
     }
-    if (args.length === required || args.length === required + 3) return mode === 'build' ? build(args) : update(args);
+    if (args.length === required || args.length === required + 3) return mode === 'build' ? build(args, undefined, registryReceipt) : update(args);
   }
   if (mode === 'load-private-frontend' && args.length === 2) return receivePrivateFrontend(...args,true);
   if (mode === 'receive-private-frontend' && args.length === 2) return receivePrivateFrontend(...args);
   if (mode === 'receive' && args.length === 4) return receive(args);
-  if (mode === 'preflight' && args.length === 5) return preflight(...args);
-  throw new Error('Usage: qualified-erp-artifacts.mjs build <new-dir> <published-ref> <builder> <postgres-ref@sha256> <postgres-id> <ssh-host> <repo> <env> | update <dir> <manifest-sha256> <ssh-host> <repo> <env> [--qa <remote-plan-file> <sha256>] (both build and update)');
+  if (mode === 'preflight' && [5, 6].includes(args.length)) return preflight(...args);
+  throw new Error('Usage: qualified-erp-artifacts.mjs build <new-dir> <published-ref> <builder> <postgres-ref@sha256> <postgres-id> <ssh-host> <repo> <env> [--qa <remote-plan-file> <sha256>] [--registry-receipt <absolute-host-pack-receipt.json> <sha256>] | update <dir> <manifest-sha256> <ssh-host> <repo> <env> [--qa <remote-plan-file> <sha256>]');
 }
 
 if (path.resolve(process.argv[1] ?? '') === fileURLToPath(import.meta.url)) {
@@ -1064,7 +1128,10 @@ export async function stageNativeBundle({raw,pin,layers,budget,stream,expectedCo
   const present = name=>Boolean(fs.lstatSync(name,{throwIfNoEntry:false}));
   const current = ()=>{
     assertLock(repository);
-    for (const file of [activeSessionFile(repository,envFile),path.join(state,'system-recovery-backup-active.json'),
+    const sessionFile = activeSessionFile(repository,envFile);
+    requireHostReceipt(sessionFile, value.registryReceipt);
+    assert.deepEqual(budget.registryReceipt, value.registryReceipt, 'QUALIFIED_REGISTRY_RECEIPT_CHANGED');
+    for (const file of [sessionFile,path.join(state,'system-recovery-backup-active.json'),
       path.join(state,'engine.active'),path.join(state,'erp-blue-green/ingress-transition.json'),
       path.join(state,'erp-blue-green/protected-detach.json')]) assert.ok(!present(file));
     assert.ok(present(path.join(state,'erp-blue-green/adopted.json')));
@@ -1072,7 +1139,7 @@ export async function stageNativeBundle({raw,pin,layers,budget,stream,expectedCo
     assert.equal(identity.head,expectedCommit);
     assert.equal(value.commit,expectedCommit);
     assert.equal(identity.tree,value.tree);
-    assert.equal(sha(JSON.stringify(operations(root))),value.operations);
+    assert.equal(sha(JSON.stringify(operations(root, value.registryReceipt))),value.operations);
     assert.equal(inspect(value.postgresRef)?.Id,value.recoveryPostgres);
     assert.equal(productionImageStore(JSON.parse(command('docker',['info','--format','{{json .}}']))),'containerd');
   };
@@ -1184,6 +1251,7 @@ async function nativeBuildPreflight(commit,postgresId,postgresRef,encoded) {
   for (const key of ['DOCKER_HOST','DOCKER_CONTEXT','DOCKER_CONFIG','SABALAN_STORAGE_MANAGE']) assert.ok(!process.env[key]);
   const identity=checkout(root);
   assert.equal(identity.head,commit);
+  requireHostReceipt(activeSessionFile(repository,envFile), budget.registryReceipt);
   assert.match(postgresId,image);
   assert.match(postgresRef,postgresReference);
   assert.equal(inspect(postgresRef)?.Id,postgresId);
@@ -1211,7 +1279,10 @@ async function nativeBuildPreflight(commit,postgresId,postgresRef,encoded) {
     env:{...process.env,DEPLOYMENT_APPLICATION_TOPOLOGY:'erp-only',DEPLOYMENT_STORAGE_STAGE:'native-build'}});
   verifyNativeBudget(receipts,budget);
   assertLock(repository);
-  console.log(JSON.stringify({commit,tree:identity.tree,dependencies,operations:sha(JSON.stringify(operations(root))),
+  requireHostReceipt(activeSessionFile(repository,envFile), budget.registryReceipt);
+  const operationIdentity = operations(root, budget.registryReceipt);
+  console.log(JSON.stringify({commit,tree:identity.tree,dependencies,registryReceipt:budget.registryReceipt,
+    operations:sha(JSON.stringify(operationIdentity)),
     sourceHash:await performanceSourceHash()}));
 }
 

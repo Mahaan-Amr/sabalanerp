@@ -44,7 +44,10 @@ try{
    }
    catalog.append(input.endpoints);ingress.append(input.trustedProxyIPs);
    store=new BrowserRoutingStore({directory:input.publicationDirectory});
-   edge=createCommonReleaseEdge({loadSnapshot:async()=>{const head=await store.readPublication();return {...apiRoutingSnapshot(head.registry),publicationSha256:head.publicationSha256};},
+   edge=createCommonReleaseEdge({loadSnapshot:async()=>{
+     const head=await store.readPublication();
+     return {...apiRoutingSnapshot(head.registry),publicationSha256:head.publicationSha256,rollbackBuildId:head.rollbackBuildId};
+    },
     endpointCatalog:catalog.catalog,ingressTrust:ingress.trust,applicationsByHost:input.applicationsByHost,journals,bodyLimit:26*1024*1024});
    await new Promise((resolve,reject)=>{edge.server.once('error',reject);edge.server.listen(input.port,input.host,resolve);});
    emit('LISTENING',{instanceId,address:edge.server.address(),publicAdmissionGranted:false});

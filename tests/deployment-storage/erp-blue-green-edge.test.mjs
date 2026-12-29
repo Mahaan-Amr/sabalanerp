@@ -14,7 +14,7 @@ import {BrowserOperationJournal} from '../../deploy/scripts/browser-operation-jo
 import {apiRoutingSnapshot} from '../../deploy/scripts/api-release-routing.mjs';
 import {createCommonReleaseEdge} from '../../deploy/scripts/common-release-edge.mjs';
 import {createReleaseEndpointCatalog} from '../../deploy/scripts/release-endpoint-catalog.mjs';
-import {BROWSER_SUPPORT_MS} from '../../deploy/scripts/browser-release-routing.mjs';
+import {BROWSER_SUPPORT_MS,erpApiService,erpApiSlot} from '../../deploy/scripts/browser-release-routing.mjs';
 import {readBrowserServingImages} from '../../deploy/scripts/storage-preflight.mjs';
 import {planStorageCleanup} from '../../scripts/deployment-storage.mjs';
 import {inspectQualifiedRetention, retireQualifiedRole} from '../../deploy/scripts/qualified-erp-retention.mjs';
@@ -22,7 +22,7 @@ import {sha} from '../../deploy/scripts/qualified-erp-artifacts.mjs';
 import {openNativeErpRetirementChannel, listenForErpRetirementProof} from '../../deploy/scripts/erp-edge-retirement-channel.mjs';
 import {erpFrontendRotationPlan,erpFrontendService,erpFrontendSlotId} from '../../deploy/scripts/erp-frontend-slots.mjs';
 
-async function exerciseCutover(backendHandler, exerciseBackend) {
+async function exerciseCutover(backendHandler, exerciseBackend, pairedHandler) {
   const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'erp-cutover-'));
   const directory = path.join(temp, '.deploy-state/erp-blue-green/publications');
   await fs.mkdir(directory,{mode:0o700,recursive:true});
@@ -106,7 +106,15 @@ async function exerciseCutover(backendHandler, exerciseBackend) {
       return content;
     }
     assert.equal(await request('/'), 'blue');
-    const second = await store.promoteErpFrontend(green.build,backend,first.publicationSha256);
+    let target = backend;
+    if (pairedHandler) {
+      target = {slotId:erpApiSlot(green.build.id),image:'sha256:'+'4'.repeat(64),manifestSha256:'5'.repeat(64)};
+      const host = erpApiService({...target,buildId:green.build.id});
+      hosts.add(host);
+      const pairedPort = await listen(http.createServer(pairedHandler));
+      catalog.append({backend:[{...target,host,port:pairedPort}]});
+    }
+    const second = await store.promoteErpFrontend(green.build,target,first.publicationSha256);
     assert.equal(await request('/'), 'green');
     assert.equal(await request('/',blue.build.id), 'blue');
     const undo = async () => {
@@ -133,6 +141,36 @@ async function exerciseCutover(backendHandler, exerciseBackend) {
     await fs.rm(temp,{recursive:true,force:true,maxRetries:5,retryDelay:30});
   }
 }
+
+test('unversioned attendance follows the published API once while browser writes stay pinned',
+  {skip:process.platform !== 'linux'}, async () => {
+    const seen = [];
+    const punches = '/api/attendance-device/connector/terminal_1/punches';
+    const headers = {authorization:'Bearer '+'a'.repeat(64)};
+    const handler = role => async (req,res) => {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const build = req.headers['x-deployment-id'];
+      seen.push([role,build,req.url,Buffer.concat(chunks).toString(),req.headers.authorization]);
+      res.end(role);
+    };
+    await exerciseCutover(handler('blue'), async (request,undo,blue,green) => {
+      const body = '{"punches":[]}';
+      assert.equal(await request('/api/health'),'green');
+      assert.equal(await request(punches,undefined,body,200,headers),'green');
+      assert.equal(await request(punches,blue,body,200,headers),'blue');
+      await undo();
+      assert.equal(await request(punches,undefined,body,200,headers),'blue');
+      assert.equal(await request(punches,green,body,200,headers),'green');
+      assert.deepEqual(seen,[
+        ['green',green,'/api/health','',undefined],
+        ['green',green,punches,body,headers.authorization],
+        ['blue',blue,punches,body,headers.authorization],
+        ['blue',blue,punches,body,headers.authorization],
+        ['green',green,punches,body,headers.authorization],
+      ]);
+    },handler('green'));
+  });
 
 test('private edge routes both UI slots through one write owner before and after durable rollback', {skip: process.platform !== 'linux'}, async () => {
   const writes = [];

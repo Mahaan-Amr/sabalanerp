@@ -1,3 +1,5 @@
+import { retireSyntheticInquiry, verifySyntheticArchive } from '../services/syntheticInquiryRetirement';
+import { syntheticIdentity, assertSeedCheckpoint, seedDigest } from '../services/syntheticMaintenanceIdentity';
 import { directMaintenance, directCatalogReceipt } from '../services/directMaintenanceCatalog';
 import fs from 'node:fs';
 import { boundIncidentTarget, verifyUnit } from '../../scripts/clamav-checkpoint.mjs';
@@ -77,7 +79,10 @@ const main = async () => {
   const previousTopology = recoveryApplicationTopology(process.env.DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY);
   const targetTopology = recoveryApplicationTopology(process.env.DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY);
   const retiringInquiry = previousTopology === 'legacy-inquiry' && targetTopology === 'erp-only';
-  const retainedArchive = previousTopology === 'erp-only' ? await verifyArchivedInquiry(RECOVERY_COORDINATION_DIR, remoteRoot) : undefined;
+  const isolated = syntheticIdentity();
+  const syntheticSeed = isolated?.stage === 'current';
+  let retainedArchive = previousTopology === 'erp-only' && !syntheticSeed
+    ? isolated ? await verifySyntheticArchive() : await verifyArchivedInquiry(RECOVERY_COORDINATION_DIR, remoteRoot) : undefined;
   const inquiryBytes = previousTopology === 'legacy-inquiry'
     ? await directorySize(process.env.INQUIRY_RECOVERY_SOURCE_DIR || path.join(process.cwd(), 'recovery-sources', 'inquiry')) : 0;
   const clamavUnit = path.join(RECOVERY_COORDINATION_DIR, `clamav-checkpoint-${deploymentId}`);
@@ -116,7 +121,7 @@ const main = async () => {
   await configuration.assertCurrent();
   const localCapacity = await ensureLocalCapacity({
     root: RECOVERY_ROOT,
-    requiredBytes: capacity.requiredLocalBytes,
+    requiredBytes: capacity.requiredLocalBytes + (syntheticSeed ? capacity.requiredRemoteBytes + 1024 ** 2 : 0),
     artifacts: await loadLocalArtifacts(packagesRoot),
     activeDeploymentId: deploymentId,
     auditPath,
@@ -124,13 +129,27 @@ const main = async () => {
   const remote = new FilesystemRemoteCheckpointStore(remoteRoot);
   const preUploadRemoteRetention = await inspectOriginalHostRemoteRetention(remoteRoot, deploymentId, packagesRoot, 'BEFORE_CHECKPOINT');
   const preUploadLocalRetention = await enforceLocalCheckpointRetention(packagesRoot, remoteRoot, deploymentId, preUploadRemoteRetention);
-  const remoteCapacity = await remote.assertAvailable(capacity.requiredRemoteBytes + (retiringInquiry ? inquiryBytes + 65536 : 0));
+  const remoteCapacity = await remote.assertAvailable(capacity.requiredRemoteBytes + (syntheticSeed ? capacity.requiredRemoteBytes + 1024 ** 2 : 0) + (retiringInquiry ? inquiryBytes + 65536 : 0));
 
   await assertRoleCheckpointBoundary();
   const protectedCatalogSource = process.env.DEPLOYMENT_INITIAL_SCHEMA_BOOTSTRAP === 'true'
     ? undefined : await captureProtectedCatalogSource(prisma, deploymentId);
   if (protectedCatalogSource && !sameCatalogDatabase(protectedCatalogSource.database, sourceDatabase)) {
     throw new Error('Protected catalog and checkpoint database identities differ.');
+  }
+  if (isolated) {
+    if (!protectedDatabaseRoles || sourceDatabase.name !== isolated.database || sourceDatabase.oid !== isolated.oid
+      || sourceDatabase.systemIdentifier !== isolated.system || isolated.operation !== deploymentId
+      || (syntheticSeed ? !!protectedCatalogSource : !protectedCatalogSource)
+      || (isolated.stage === 'accounting' && !protectedCatalogSource?.accountingRowsSha256)) {
+      throw new Error('SYNTHETIC_CHECKPOINT_SOURCE_INVALID');
+    }
+    if (syntheticSeed) {
+      await assertSeedCheckpoint(prisma);
+      retainedArchive = await retireSyntheticInquiry({ prisma, roles: protectedDatabaseRoles,
+        localKey, remotePublicKey, boundary:assertRoleCheckpointBoundary,
+        reserve:capacity.requiredRemoteBytes, localReserve:capacity.requiredLocalBytes });
+    }
   }
   const directReceipt = directMaintenance(targetCommit) ? directCatalogReceipt(protectedCatalogSource) : undefined;
   if (protectedCatalogSource) await assertRoleCheckpointBoundary();
@@ -145,12 +164,12 @@ const main = async () => {
     ],
     prisma,
     protectedDatabaseRoles,
-    protectedCatalogSource,
+    protectedCatalogSource, syntheticSeed,
     allowPendingCrmFollowUpMedia: true,
     onProgress: async (progress) => console.log(JSON.stringify({ event: 'checkpoint-progress', progress })),
   });
   const localValidation = await validateRecoveryPackage({ sourcePath: result.destination, expectedChecksum: result.sha256,
-    passphrase: localKey, prisma, verifyRestore: true, protectedDatabaseRoles, protectedCatalogSource });
+    passphrase: localKey, prisma, verifyRestore: true, protectedDatabaseRoles, protectedCatalogSource, syntheticSeed });
   if (protectedDatabaseRoles || protectedCatalogSource) await assertRoleCheckpointBoundary();
   if (!localValidation.compatibility.compatible) throw new Error('DEPLOYMENT_CHECKPOINT_INCOMPATIBLE');
 
@@ -180,6 +199,8 @@ const main = async () => {
     releaseId,
     targetCommit,
     sourceDatabase,
+    ...(isolated && { syntheticBinding: process.env.SABALAN_SYNTHETIC_MAINTENANCE_SHA256,
+      ...(syntheticSeed && { syntheticSeedDigest: seedDigest, syntheticPrefixSha256: isolated.prefixPin }) }),
     ...(directReceipt && { directCatalogReceiptSha256: directReceipt }),
     ...(protectedCatalogSource?.accountingRowsSha256 && {
       accountingRowsSha256: protectedCatalogSource.accountingRowsSha256,

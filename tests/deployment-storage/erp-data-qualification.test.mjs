@@ -13,7 +13,7 @@ const schema = 'backend/prisma/schema.prisma';
 const model = 'model Orders {\n  id Int @id\n}\n';
 const api = 'backend/src/routes/orders.ts';
 
-function fixture(t) {
+function fixture(t, originalModel=model) {
   const repo = mkdtempSync(path.join(tmpdir(), 'erp-data-'));
   t.after(() => rmSync(repo, {recursive:true, force:true}));
   const git = (...args) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com',
@@ -28,7 +28,7 @@ function fixture(t) {
     git('commit', '-qm', 'change');
     return git('rev-parse', 'HEAD');
   }
-  const servingCommit = commit({[api]:'v1', [schema]:model,
+  const servingCommit = commit({[api]:'v1', [schema]:originalModel,
     'backend/prisma/migrations/20260101000000_orders/migration.sql':'CREATE TABLE "Orders" (id INTEGER PRIMARY KEY);'});
   function plan(candidateCommit, changes={}, pin) {
     const raw = JSON.stringify({format:'erp-data-review/v1', servingCommit, candidateCommit, stage:'api',
@@ -59,6 +59,63 @@ const migration = '20261215000000_expand_orders';
 const sqlFile = 'backend/prisma/migrations/' + migration + '/migration.sql';
 const sql = 'ALTER TABLE "Orders" ADD COLUMN "externalId" TEXT;\n';
 const expanded = model.replace('}', '  externalId String?\n}');
+
+test('migration review binds all producers and both ledger states to the reviewed Git blobs',async t=>{
+  const {reviewMigrationFleet,reconcileMigrationLedger}=await import('../../deploy/scripts/erp-migration-review.mjs');
+  const {repo,commit,servingCommit,plan}=fixture(t);
+  const candidate=commit({[schema]:expanded,[sqlFile]:sql});
+  const fleet={api:servingCommit,worker:servingCommit,retainedApis:[],candidate};
+  const review=[path.join(repo,'review.json'),plan(candidate,{stage:'expand'}).reviewSha256];
+  assert.equal(reviewMigrationFleet(repo,fleet).route,'protected-maintenance');
+  assert.throws(()=>reviewMigrationFleet(repo,fleet,review[0],sha('other')));
+  for (const change of [{worker:candidate},{retainedApis:[candidate]}]) {
+    assert.equal(reviewMigrationFleet(repo,{...fleet,...change},...review).route,'protected-maintenance');
+  }
+  const report=reviewMigrationFleet(repo,fleet,...review);
+  assert.equal(report.route,'private-expansion-only');
+  assert.equal(report.productionAdmission,false);
+  assert.equal(report.onlineMutation,false);
+  const old={migration_name:'20260101000000_orders',finished:true,rolled_back:false,
+    checksum:sha('CREATE TABLE "Orders" (id INTEGER PRIMARY KEY);')};
+  const next={...old,migration_name:migration,checksum:sha(sql),applied_steps_count:1,logs:null};
+  assert.deepEqual(report.before,{count:1,sha256:sha(old.migration_name+':'+old.checksum)});
+  assert.deepEqual(report.after,{count:2,sha256:sha(old.migration_name+':'+old.checksum+'\n'+migration+':'+sha(sql))});
+  assert.equal(reconcileMigrationLedger(report,[old]),'baseline');
+  assert.equal(reconcileMigrationLedger(report,[next,old]),'expanded');
+  for (const bad of [[old,old],[old,{...next,rolled_back:true}],[{...old,checksum:sha('other')}],[next]]) {
+    assert.throws(()=>reconcileMigrationLedger(report,bad),/ERP_MIGRATION_HISTORY/);
+  }
+  const unchanged=reviewMigrationFleet(repo,{...fleet,candidate:commit({[api]:'v3'}),api:candidate,
+    worker:candidate});
+  assert.equal(unchanged.route,'no-migration');
+  assert.deepEqual(unchanged.before,report.after);
+  assert.throws(()=>reconcileMigrationLedger(unchanged,[old]),/ERP_MIGRATION_HISTORY/);
+});
+for (const timestamp of ['20251231000000', '20260101000000']) {
+  test('private expansion refuses a migration at or before the latest serving timestamp ' + timestamp, t => {
+    const {commit, plan} = fixture(t);
+    const target = commit({[schema]:expanded, ['backend/prisma/migrations/' + timestamp + '_zexpand_orders/migration.sql']:sql});
+    assert.equal(plan(target, {stage:'expand'}).route, 'protected-maintenance');
+  });
+}
+
+for (const conflict of ['externalId String?', 'legacy String? @map("externalId")', '@@schema("other")',
+  '@@map("Orders")\n  @@map("Other")']) {
+  test('private expansion rejects ambiguous Prisma ownership ' + conflict, t => {
+    const original = model.replace('}', '  ' + conflict + '\n}');
+    const {commit, plan} = fixture(t, original);
+    const target = commit({[schema]:original.replace('}', '  externalId String?\n}'), [sqlFile]:sql});
+    assert.equal(plan(target, {stage:'expand'}).route, 'protected-maintenance');
+  });
+}
+
+test('private expansion rejects a field inserted inside a block comment', t => {
+  const original = model.replace('}', '  /*\n  */\n}');
+  const {commit, plan} = fixture(t, original);
+  const target = commit({[schema]:original.replace('  */', '  externalId String?\n  */'), [sqlFile]:sql});
+  assert.equal(plan(target, {stage:'expand'}).route, 'protected-maintenance');
+});
+
 test('expansion pairs one nullable Prisma field with exact new DDL and defers contract', t => {
   const {commit, plan} = fixture(t);
   const target = commit({[schema]:expanded, [sqlFile]:sql});
@@ -106,6 +163,7 @@ async function privateFixture(t, database=databaseName, review={}) {
       if (statement.includes('deployment_operations')) return [{checkpointJson:state.checkpoint,
         database:databaseName, oid:'123', system:state.system}];
       if (statement.includes('_prisma_migrations')) return state.ledger;
+      if (statement.includes('pg_inherits')) return [{eligible:state.eligible ?? true}];
       if (statement.includes('pg_attribute')) return state.columns;
       assert.fail(statement);
     },
@@ -208,6 +266,13 @@ test('rejects a different checkpoint even if both controller and database report
   await runner.expand();
   state.checkpoint.captureId='replacement';
   await assert.rejects(runner.expand(),/ERP_PRIVATE_CHECKPOINT_CHANGED/);
+});
+
+test('private migration refuses an unproven physical target before DDL',async t=>{
+  const {runner,state}=await privateFixture(t);
+  state.eligible=false;
+  await assert.rejects(runner.expand(),/ERP_EXPANSION_TARGET_UNPROVEN/);
+  assert.equal(state.ddl,0);
 });
 
 test('missing independent recovery, untracked columns and partial migration history block DDL',async t=>{
@@ -485,4 +550,23 @@ test('backfill resumes from committed rows and preserves intervening writes unde
   assert.equal(state.rows[201].externalId,'202');
   state.system='999';
   await assert.rejects(resumed.backfill(),/OWNERSHIP_CHANGED/);
+});
+
+test('offline review cannot fetch a missing commit or migration blob from a promisor', t => {
+  const {repo, commit, servingCommit} = fixture(t);
+  const target = commit({[schema]:expanded, [sqlFile]:sql});
+  const partial = mkdtempSync(path.join(tmpdir(), 'erp-partial-'));
+  t.after(() => rmSync(partial, {recursive:true, force:true}));
+  // A local promisor makes any accidental fetch succeed without network access.
+  execFileSync('git', ['config', 'uploadpack.allowFilter', 'true'], {cwd:repo});
+  execFileSync('git', ['clone', '-q', '--no-local', '--no-checkout', '--filter=blob:none', repo, partial]);
+  const later = commit({[api]:'v3'});
+  for (const [candidateCommit, stage] of [[later, 'api'], [target, 'expand']]) {
+    const raw = JSON.stringify({format:'erp-data-review/v1', servingCommit, candidateCommit, stage,
+      supportedClients:'all', writes:'bidirectional', worker:'serving-only'});
+    const file = path.join(partial, 'review.json');
+    writeFileSync(file, raw);
+    assert.throws(() => execFileSync(process.execPath, [cli, partial, servingCommit, candidateCommit, file, sha(raw)],
+      {stdio:'pipe'}), /ERP_DATA_COMPARISON_UNAVAILABLE/);
+  }
 });

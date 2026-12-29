@@ -1,0 +1,174 @@
+// Offline planning is the default. Use the same inventory and optional pinned review as
+// erp-migration-review.mjs, adding browser and the reviewed operations commit.
+// node deploy/scripts/erp-next-release-plan.mjs . "$inventory" [review sha256]
+// Explicit on-host diagnostic only: --operator <operations> <candidate> api-readiness <request-sha256>
+import path from 'node:path';
+import assert from 'node:assert/strict';
+import {lstatSync} from 'node:fs';
+import {execFileSync,spawnSync} from 'node:child_process';
+import {readPinnedContent} from './prebuilt-release-plan.mjs';
+import {fileURLToPath} from 'node:url';
+import {candidateGit} from './erp-blue-green-candidate.mjs';
+import {reviewErpFleet} from './erp-fleet-review.mjs';
+import {reviewMigrationFleet} from './erp-migration-review.mjs';
+
+const diagnostic = {
+  format:'sabalan-erp-next-release-plan/v1',
+  productionAdmission:false, onlineMutation:false, imageReuseVerified:false,
+  // The native operator checks the active rotation policy and exact pair.
+  controllerPairVerified:false,
+  route:'protected-maintenance',
+  stopBeforeMutation:true, publicMigrationAuthorized:false,
+  maintenanceReviewRequired:true, migrationStatus:'uncertain',
+  reason:'review-unavailable',
+};
+
+// Describe the migration review separately from the release route. A
+// private expansion never supplies an operator command for a public change.
+function migrationStatus(migration) {
+  if (migration.route==='no-migration' || migration.route==='private-expansion-only') return migration.route;
+  return migration.classification ?? 'uncertain';
+}
+
+export function nextReleasePlan(repository, inventory, ...review) {
+  const fleet = reviewErpFleet(repository, inventory);
+  const migration = reviewMigrationFleet(repository, inventory, ...review);
+  const {browser, api, worker, candidate} = fleet;
+  const git = candidateGit(repository);
+  // Directory comparisons describe source only. Shared inputs and retained
+  // producers remain subject to the full controller decisions below.
+  const tree = (commit, dir) => git('rev-parse','--verify',commit+':'+dir).trim();
+  const changed = (commit, dir) => tree(commit,dir) !== tree(candidate,dir);
+  const sourceChanged = {
+    frontend:changed(browser,'frontend'),
+    api:changed(api,'backend'),
+    worker:changed(worker,'backend'),
+  };
+  const route = migration.route === 'no-migration' && fleet.route === 'private-qualification-only'
+    ? fleet.route : diagnostic.route;
+  // Only identify the private preview check. The artifact owner must still
+  // verify the pinned manifest, installed images and live serving topology.
+  const preview = route === 'private-qualification-only' && fleet.source.reason === 'same-runtime-first-pair';
+  const {operations} = inventory;
+  const pairing = fleet.source.route === 'paired-ui-qualification' ? 'paired-ui-qualification'
+    : preview ? 'same-runtime-first-pair' : fleet.source.route;
+  let blocker = null;
+  if (migration.route === 'private-expansion-only') blocker = 'private-expansion-not-publicly-authorized';
+  else if (migration.route !== 'no-migration') blocker = migration.reason || 'migration-review-unproven';
+  else if (route !== 'private-qualification-only') blocker = fleet.blockers[0] || 'fleet-review-unproven';
+  else if (typeof operations !== 'string' || !/^[a-f0-9]{40}$/.test(operations)) {
+    blocker = 'exact-operations-commit-required';
+  } else if (operations !== candidate && !preview) {
+    blocker = 'separate-controller-first-pair-only';
+  } else if (git('cat-file','-t',operations).trim() !== 'commit' ||
+      !/^100(?:644|755) blob /.test(git('ls-tree',operations,'--','deploy/scripts/erp_release_operator.py'))) {
+    blocker = 'operator-source-unavailable';
+  }
+  // The offline result is never an input to the supervised operator.
+  const operator = blocker ? null : {
+    prefix:['--operator',operations,candidate],
+    release:['release','<reviewed-request-digest>'],
+    observe:['observe','<reviewed-request-digest>','<current-head>'],
+    return:['return','<reviewed-request-digest>','<promoted-head>'],
+  };
+  return {...diagnostic, route:blocker ? diagnostic.route : route,
+    migrationStatus:migrationStatus(migration), maintenanceReviewRequired:blocker !== null,
+    reason:blocker ?? 'private-qualification-only', sourceChanged, fleet, migration,
+    controller:{candidate,operations:operations ?? null,pairing,blocker,operator},
+    backendImageReuseCheck:!blocker && preview ? 'private-preview-only' : null};
+}
+
+// One reviewed set. Operator, preview and readiness from e3ada17d936d4020bfffc9578b78216220d3fd45.
+// Imported prebuilt-release-plan.mjs from f6dd655eb9534367b702cbbc02f0454e36a450a1.
+// The installed operations checkout may differ from both this planner and
+// the application. Do not infer support from a filename or run a help probe.
+const readinessFiles = {
+  'erp_release_operator.py':'0c4b71e1443c5592c6e91a81206f820c6a8a674c0d4d19b71d557613f1e333ba',
+  'erp-blue-green-preview.mjs':'60468cd5568d08e14d129f1109d94da371be8fd32026d8580a8a4c030987955d',
+  'erp-api-readiness.mjs':'96e86a55d3ea5780b24c74e4b4e29c8396282be789a94d29d7ea9c8ca8cef1c0',
+  'prebuilt-release-plan.mjs':'ae74922524d732e95ed90a48e21eafe34036127b6183763073a6bd571ed0f721',
+};
+
+function verifyReadiness(base,operations,candidate,digest,pinned) {
+  const request = pinned('api-readiness',digest);
+  assert.deepEqual(Object.keys(request).sort(),['arm','candidate','format','manifest','operations','treeSha256']);
+  assert.equal(request.format,'sabalan-api-readiness-request/v1');
+  assert.equal(request.operations,operations);
+  assert.equal(request.candidate,candidate);
+  for (const hash of [request.arm,request.treeSha256,request.manifest]) assert.match(hash,/^[a-f0-9]{64}$/);
+  const artifact = pinned('api-artifact',request.manifest);
+  assert.equal(artifact.format,'sabalan-qualified-erp-artifacts/v1');
+  assert.equal(artifact.commit,candidate);
+
+  const checkout = base+'/operator-'+operations;
+  const git = (...args) => execFileSync('/usr/bin/git',['--no-replace-objects',...args],{
+    cwd:checkout,stdio:['ignore','pipe','pipe'],timeout:10000,
+    env:{PATH:'/usr/bin:/bin',GIT_ALLOW_PROTOCOL:'',GIT_NO_LAZY_FETCH:'1',GIT_TERMINAL_PROMPT:'0'},
+  });
+  assert.equal(git('rev-parse','--verify','HEAD').toString().trim(),operations);
+  for (const [file,hash] of Object.entries(readinessFiles)) {
+    const relative = 'deploy/scripts/'+file;
+    const installed = readPinnedContent(checkout+'/'+relative,hash,{maximum:1024*1024});
+    assert.ok(installed.equals(git('cat-file','blob',operations+':'+relative)));
+    if (file !== 'erp_release_operator.py') {
+      readPinnedContent(base+'/'+operations+'/'+relative,hash,{maximum:1024*1024});
+    }
+  }
+  // The supervised operator owns FD9, the complete observer tree, ARMED
+  // state and before/after observations. Its report remains in the private log.
+}
+
+// Explicit on-host forwarding only. A successful exit means the supervisor
+// accepted the launch. Its journal and observer own the actual outcome.
+function forward([operations,candidate,action,digest,...heads]) {
+  assert.ok(process.platform === 'linux' && process.getuid() === 0 && process.getgid() === 0);
+  for (const id of [operations,candidate]) assert.match(id,/^[a-f0-9]{40}$/);
+  assert.ok(['api-readiness','release','observe','return'].includes(action));
+  assert.equal(heads.length,action === 'observe' || action === 'return' ? 1 : 0);
+  for (const head of heads) assert.match(head,/^[a-f0-9]{64}$/);
+  const base = '/var/lib/sabalan-blue-green';
+  const script = base+'/operator-'+operations+'/deploy/scripts/erp_release_operator.py';
+  for (let dir = path.dirname(script); dir !== '/'; dir = path.dirname(dir)) {
+    const stat = lstatSync(dir);
+    assert.ok(stat.isDirectory() && stat.uid === 0 && !(stat.mode & 0o022));
+  }
+  const pinned = (name,pin) => {
+    assert.match(pin,/^[a-f0-9]{64}$/);
+    return JSON.parse(readPinnedContent(base+'/'+name+'-'+pin+'.json',pin,{privatePlan:true,maximum:65536}));
+  };
+  if (action === 'api-readiness') {
+    verifyReadiness(base,operations,candidate,digest,pinned);
+  } else {
+    const request = pinned('release',digest);
+    const plan = pinned('refresh',request.refresh);
+    assert.equal(plan.operations,operations);
+    assert.equal(Object.hasOwn(plan,'candidate') ? plan.candidate : operations,candidate);
+    readPinnedContent(script,undefined,{maximum:1024*1024});
+  }
+  const child = spawnSync('/usr/bin/python3',['-IB',script,action,digest,...heads],{
+    cwd:'/opt/sabalanerp',stdio:['ignore','inherit','inherit'],
+    env:{PATH:'/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin',HOME:'/root',LC_ALL:'C'},
+  });
+  assert.ifError(child.error);
+  return child.status ?? 1;
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  if (process.argv[2] === '--operator') {
+    try {
+      process.exitCode = forward(process.argv.slice(3));
+    } catch {
+      console.error(process.argv[5] === 'api-readiness' ? 'ERP_API_READINESS_UNAVAILABLE' : 'ERP_OPERATOR_FORWARDING_FAILED');
+      process.exitCode = 1;
+    }
+  } else {
+    try {
+      const [repository,input,...review] = process.argv.slice(2);
+      if (![0,2].includes(review.length)) throw Error('ERP_RELEASE_PLAN_ARGUMENTS_INVALID');
+      console.log(JSON.stringify(nextReleasePlan(repository,JSON.parse(input),...review),null,2));
+    } catch {
+      console.log(JSON.stringify({...diagnostic, error:'ERP_NEXT_RELEASE_REVIEW_UNAVAILABLE'}));
+      process.exitCode = 1;
+    }
+  }
+}

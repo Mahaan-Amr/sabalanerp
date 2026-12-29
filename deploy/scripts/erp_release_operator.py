@@ -9,6 +9,7 @@ import re
 import stat
 import subprocess
 import sys
+import time
 
 
 def require(ok):
@@ -47,6 +48,10 @@ def next_action(action, heads, initial, expected):
 
 def successor_policy(prior, plan, mounted, active=None):
     commit = plan['operations']
+    candidate = plan.get('candidate', commit)
+    if 'candidate' in plan:
+        require(plan['format']=='sabalan-erp-edge-refresh-review/v2' and candidate!=commit
+                and prior['format']=='sabalan-erp-edge-recovery/v1' and re.fullmatch('[a-f0-9]{40}',candidate))
     if prior['format'] == 'sabalan-erp-edge-recovery/v2':
         require(mounted == prior['mounted'] and prior['mountedSha256'] == prior['observerSha256'] == plan['treeSha256'])
         require(commit not in prior['qualifications'])
@@ -56,7 +61,7 @@ def successor_policy(prior, plan, mounted, active=None):
     require(prior['format'] == 'sabalan-erp-edge-recovery/v1' and mounted in (prior['operations'], commit))
     return dict(prior, format='sabalan-erp-edge-recovery/v2', observer=commit, observerSha256=plan['treeSha256'],
                 mounted=mounted, mountedSha256=plan['treeSha256'] if mounted == commit else prior['observerTreeSha256'],
-                qualifications={commit: plan['qualification']} if mounted == commit else {})
+                qualifications={candidate: plan['qualification']} if mounted == commit else {})
 
 
 HERE = Path(__file__).resolve().parent
@@ -71,11 +76,11 @@ HASH = '[a-f0-9]{64}'
 ENV = dict(PATH='/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin', LC_ALL='C', HOME='/root')
 
 
-def reviewed(host, path, digest):
+def reviewed(host, path, digest, *, maximum=65536):
     import native_postgres as pg
     require(re.fullmatch(HASH, digest) and path.is_absolute())
     pg.owned(path, stat.S_ISREG, 0o400)
-    require(path.stat().st_size <= 65536 and host.file_digest(path) == digest)
+    require(0 < path.stat().st_size <= maximum and host.file_digest(path) == digest)
     return json.loads(path.read_bytes())
 
 
@@ -93,9 +98,35 @@ def active_commits(host, policy, prior):
             if reviewed(host, EDGE / 'qualifications' / (commit + '.json'), digest)['greenImage'] in images}
 
 
+def rotation_approval(host, policy):
+    approval = dict(edge=policy['operations'], operations=policy['observer'],
+                    observerTreeSha256=policy['observerSha256'])
+    require(re.fullmatch(HASH, policy['bootstrap']))
+    epoch = BASE / ('qualification-' + policy['bootstrap'])
+    host.trusted(epoch, True)
+    handoff = epoch / 'approved-handoff.json'
+    host.trusted(handoff)
+    require(stat.S_IMODE(handoff.stat().st_mode) == 0o400 and handoff.stat().st_size <= 65536)
+    enrolled = json.loads(handoff.read_bytes())['policy']
+    require(all(enrolled[key] == policy[key] for key in ('operations','observerTreeSha256','bootstrap','promote')))
+    path = epoch / 'approved-rotation.json'
+    data = host.owner.encode(approval)
+    if os.path.lexists(path):
+        host.trusted(path)
+        require(stat.S_IMODE(path.stat().st_mode) == 0o400 and path.read_bytes() == data)
+    return path, data
+
+
 def install(host, prior, policy, stage, archive):
     """Replace only the explicitly reviewed observer files, retaining each predecessor byte."""
+    import erp_native_release as release
     files = {name: (stage / name).read_bytes() for name in ('native_postgres.py', 'native_postgres_transport.py', 'same-release-host.py')}
+    if prior['release']['host']['same-release-host.py'] == release.DIRECT_PAIR['same-release-host.py']:
+        require(release.paired_direct(host))
+        require(host.file_digest(stage / 'native_postgres_transport.py') == prior['release']['host']['native_postgres_transport.py'])
+        # This generation already has a v2-capable host. Rotate only the edge
+        # policy, leaving the direct observer and its SQL reader in custody.
+        files = {}
     files['erp-edge.json'] = host.owner.encode(policy)
     for name, digest in prior['release']['host'].items():
         target = RUNTIME / name
@@ -108,9 +139,7 @@ def install(host, prior, policy, stage, archive):
             exclusive(host, archive / name, target.read_bytes())
         require(host.file_digest(archive / name) == digest)
     require(files.keys() <= prior['release']['host'].keys())
-    approval = dict(edge=policy['operations'], operations=policy['observer'],
-                    observerTreeSha256=policy['observerSha256'])
-    exclusive(host, BASE / 'approved-rotation.json', host.owner.encode(approval))
+    exclusive(host, *rotation_approval(host, policy))
     for name, data in files.items():
         target = RUNTIME / name
         if data != target.read_bytes():
@@ -123,6 +152,7 @@ def install(host, prior, policy, stage, archive):
     spec = importlib.util.spec_from_file_location('installed', RUNTIME / 'same-release-host.py')
     installed = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(installed)
+    require(installed.SQL == host.SQL)
     return installed
 
 
@@ -166,7 +196,7 @@ def arm(host, lock, expected_head, *, verify_only=False, previous=None):
 
 def preserve_holds(host, lock, prior, held_sha, mounted):
     old = prior['release']
-    receipt = STATE / ('buyer-sms-hold-' + old['operation'] + '.json')
+    receipt = host.sms_path(STATE, old)
     approved, raw = host.owner.read_state(receipt)
     require(hashlib.sha256(raw).hexdigest() == old['buyerSmsReviewSha256'])
     first = host.collect(False, listening=True)
@@ -211,12 +241,20 @@ def heads(host, plan, build):
     return transition_heads(rows, build)
 
 
-def checked_source(commit, decision):
+def checked_source(operations, decision, candidate=None):
     def git(repo, *args):
         return subprocess.check_output(['/usr/bin/git', '--no-replace-objects', *args], cwd=repo,
                                        env=ENV, timeout=30, text=True).strip()
-    require(CHECKOUT == BASE / ('operator-' + commit))
-    require(git(CHECKOUT, 'rev-parse', 'HEAD') == commit)
+    commit = candidate if candidate is not None else operations
+    require(re.fullmatch('[a-f0-9]{40}',commit) and decision['candidateCommit']==commit)
+    require(CHECKOUT == BASE / ('operator-' + operations))
+    require(git(CHECKOUT, 'rev-parse', 'HEAD') == operations)
+    require(not git(CHECKOUT, 'ls-tree', operations, '--', 'apps/sabalan-inquiry'))
+    if candidate is not None:
+        application = BASE / ('operator-' + candidate)
+        require(candidate!=operations and git(application,'rev-parse','HEAD')==candidate)
+        require(not git(application,'status','--porcelain','--ignored'))
+        require(git(application,'rev-parse','HEAD^{tree}')==decision['candidateTree'])
     require(not git(CHECKOUT, 'status', '--porcelain', '--untracked-files=all', '--ignore-submodules=none'))
     require(not git(CHECKOUT, 'ls-tree', commit, '--', 'apps/sabalan-inquiry'))
     for repo in (ROOT, CHECKOUT):
@@ -232,6 +270,10 @@ def checked_source(commit, decision):
             print('DEFERRED_PROTECTED_MAINTENANCE_REQUIRED', flush=True)
             raise ValueError('ERP_NATIVE_APPLICATION_MAINTENANCE_UNPROVEN')
     require(all(route[k] == decision['api'][k] for k in ('operationsTree', 'backendTree')))
+    if candidate is not None:
+        require(route['route']=='versioned-api-qualification' and route.get('reason')=='same-runtime-first-pair')
+    if route.get('reason') == 'same-runtime-first-pair':
+        return 'same-runtime-first-pair'
     return route['route']
 
 
@@ -240,6 +282,170 @@ def run(lock, *command, **kwargs):
     result = subprocess.run(command, cwd=ROOT, pass_fds=(9,), **kwargs)
     lock.check()
     return result
+
+
+def checked_modules(host, operations, tree_sha256, *, readiness=False):
+    require(re.fullmatch('[a-f0-9]{40}', operations) and re.fullmatch(HASH, tree_sha256))
+    stage = BASE / operations / 'deploy/scripts'
+    require(host.private_observer_tree(BASE / operations) == tree_sha256)
+    if readiness:
+        require(host.file_digest(stage / 'erp-api-readiness.mjs') == host.file_digest(HERE / 'erp-api-readiness.mjs'))
+    for name in ('same-release-host.py', 'native_postgres.py', 'native_postgres_transport.py', 'erp_native_release.py',
+                 'erp-native-recovery.mjs', 'erp-blue-green-candidate.mjs', 'erp-blue-green-preview.mjs', 'erp-protected-routing-owner.mjs',
+                 'erp-fleet-review.mjs', 'erp-schema-compatibility.mjs', 'erp-data-qualification.mjs', 'prebuilt-release-plan.mjs',
+                 'browser-release-proxy.mjs', 'common-release-edge.mjs', 'socket-release-proxy.mjs',
+                 'erp-edge-retirement-channel.mjs', 'erp-edge-native-qualification.mjs',
+                 'erp-edge-refresh.mjs', 'erp-frontend-slots.mjs', 'erp_native_checkpoint.py',
+                 'erp_preview_capacity.py', 'erp-frontend-observation.cjs',
+                 'erp-api-carrier.mjs', 'erp-preview-carriers.mjs'):
+        require(host.file_digest(stage / name) == host.file_digest(HERE / name))
+    return stage
+
+
+def observe_api_storage(host, lock, request, report, digest, manifest):
+    """Consume only the live forecast stream inside this locked observation."""
+    commit = request['operations']
+    require(CHECKOUT == BASE / ('operator-' + commit))
+    host.trusted(CHECKOUT, True)
+    images = report['images']
+    selected = [images['api'], images['green']]
+    for role, image in zip(('backend', 'frontend'), selected):
+        graph = manifest['images'][role]['archiveGraph']
+        require(re.fullmatch('sha256:' + HASH, image) and image in (graph['config'], graph['index']))
+
+    def identity():
+        def git(*args):
+            return subprocess.check_output(['/usr/bin/git', '--no-optional-locks', '--no-replace-objects', *args],
+                                           cwd=CHECKOUT, env=dict(ENV, GIT_ALLOW_PROTOCOL='', GIT_NO_LAZY_FETCH='1'),
+                                           timeout=30).decode().strip()
+        require(git('rev-parse', 'HEAD') == commit and not git('status', '--porcelain', '--ignored'))
+        require(host.docker('image', 'inspect', '--format', '{{.Id}}', *selected).decode().splitlines() == selected)
+        env_pin = host.file_digest(ENV_FILE)
+        settings = ENV_FILE.read_text().splitlines()
+
+        def setting(key):
+            value, = [line.split('=', 1)[1] for line in settings if line.startswith(key + '=')]
+            require(value and value == value.strip())
+            return value
+        known = Path(setting('DEPLOYMENT_BACKUP_KNOWN_HOSTS_FILE'))
+        require(known.is_absolute())
+        # Host keys and the SSHFS target are checked by the forecast itself.
+        # Compare identity inputs on both sides without logging private settings.
+        return (host.file_digest(Path('/etc/machine-id')), env_pin, setting('DEPLOYMENT_BACKUP_HOST'),
+                setting('DEPLOYMENT_REMOTE_MOUNT_HOST'), host.file_digest(known))
+
+    before = identity()
+    started = time.time_ns()
+    # native-backup uses mode=plan, which appends a local audit record. Use
+    # the storage watcher's forecast path only, never --manage or --apply.
+    sample = run(lock, '/bin/sh', HERE / 'storage-preflight.sh', ENV_FILE, ROOT, CHECKOUT,
+                 '0', '0', 'docker-compose.prod.yml', images['api'], images['green'], '',
+                 env=dict(ENV, DEPLOYMENT_APPLICATION_TOPOLOGY='erp-only',
+                          DEPLOYMENT_STORAGE_STAGE='forecast', SABALAN_STORAGE_WATCH='1'),
+                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=180)
+    ended = time.time_ns()
+    require(ended >= started and identity() == before)
+    if sample.returncode != 0:
+        # Leave capacity unknown. Failed or partial output is never evidence.
+        return
+    checked = run(lock, '/usr/bin/node', HERE / 'storage-preflight.mjs', '--watch',
+                  input=sample.stdout, env=ENV, stdout=subprocess.PIPE, timeout=30)
+    if checked.returncode not in (0, 2):
+        return
+    budget = json.loads(checked.stdout)
+    event = budget['event']
+    require(event in ('STORAGE_FORECAST_OK', 'STORAGE_NEXT_RELEASE_CAPACITY', 'STORAGE_BELOW_FREE_SPACE_FLOOR')
+            and (checked.returncode == 0) == (event == 'STORAGE_FORECAST_OK'))
+    # The forecast sizes transfers from the serving images. Candidate image
+    # IDs protect the observed inventory but do not change that calculation.
+    report['storageObservation'] = dict(
+        scope='serving-checkpoint-and-serving-image-forecast', requestSha256=digest, arm=request['arm'],
+        startedAtMs=started // 1000000, endedAtMs=ended // 1000000,
+        candidate=request['candidate'], manifest=request['manifest'], publicationSha256=report['publicationSha256'],
+        workerSha256=report['workerSha256'], apiImage=images['api'], frontendImage=images['green'],
+        event=event, production=budget['production'], backup=budget['backup'], headroom=budget['headroom'])
+    for key in ('unknown', 'blockers'):
+        report[key].remove('backup-host-capacity-unobserved')
+    report['observations'].append('two-host-serving-storage-forecast')
+    failed = []
+    if budget['backup']['shortfallBytes']:
+        failed.append('backup-checkpoint-forecast-shortfall')
+    if any(row['shortfallBytes'] for row in budget['production']):
+        failed.append('production-serving-forecast-shortfall')
+    if budget['headroom']['toFloorBytes']:
+        failed.append('production-root-below-storage-floor')
+    report['rejected'].extend(failed)
+    report['blockers'].extend(failed)
+
+
+def private_api_review(host, lock, digest, *, readiness=False):
+    """Compare the installed artifact and armed fleet without staging or routing."""
+    prefix = 'api-readiness-' if readiness else 'api-review-'
+    request_file = BASE / (prefix + digest + '.json')
+    request = reviewed(host, request_file, digest)
+    fields = {'format', 'operations', 'treeSha256', 'candidate', 'manifest', 'arm'}
+    if readiness:
+        require(set(request) == fields and request['format'] == 'sabalan-api-readiness-request/v1')
+    else:
+        require(set(request) == fields | {'approvalSha256'} and re.fullmatch(HASH, request['approvalSha256'])
+                and request['format'] == 'sabalan-private-api-review-request/v1')
+    candidate = request['candidate']
+    require(re.fullmatch('[a-f0-9]{40}', candidate)
+            and all(re.fullmatch(HASH, request[k]) for k in ('manifest', 'arm')))
+    stage = checked_modules(host, request['operations'], request['treeSha256'], readiness=readiness)
+    artifact = BASE / ('api-artifact-' + request['manifest'] + '.json')
+    manifest = reviewed(host, artifact, request['manifest'])
+    require(manifest['format'] == 'sabalan-qualified-erp-artifacts/v1' and manifest['commit'] == candidate)
+    if readiness:
+        prior = observe(host, lock)
+        pin, _, _, status = prior
+        require(status == 'ARMED' and host.pin_digest(pin) == request['arm'])
+        result = run(lock, '/usr/bin/node', stage / 'erp-blue-green-preview.mjs', 'api-readiness',
+                     ROOT, ENV_FILE, artifact, request['manifest'], env=ENV, check=True,
+                     stdout=subprocess.PIPE, timeout=180)
+        report = json.loads(result.stdout)
+        require(report['format'] == 'sabalan-api-readiness/v1' and report['candidate'] == candidate
+                and report['artifactManifestSha256'] == request['manifest']
+                and report['publicationSha256'] == pin['release']['erpEdge']['head']
+                and report['workerSha256'] == pin['activeSha256']
+                and report['route'] in ('blocked', 'protected-maintenance')
+                and report['blockers'] and all(report[key] is False for key in
+                    ('releaseAdmission', 'productionAdmission', 'onlineMutation')))
+        if report['route'] == 'blocked':
+            require(observe(host, lock) == prior)
+            observe_api_storage(host, lock, request, report, digest, manifest)
+        require(reviewed(host, request_file, digest) == request and reviewed(host, artifact, request['manifest']) == manifest
+                and checked_modules(host, request['operations'], request['treeSha256'], readiness=True) == stage
+                and observe(host, lock) == prior)
+        lock.check()
+        print('PUBLIC_API_BLOCKED', json.dumps(report, sort_keys=True), flush=True)
+        return
+    directory = RUNTIME / 'erp-api-reviews'
+    host.trusted(directory, True)
+    approval_file = directory / (candidate + '.json')
+    approval = reviewed(host, approval_file, request['approvalSha256'], maximum=4096)
+    require(re.fullmatch(HASH, approval['reviewSha256']) and approval == dict(
+        format='sabalan-independent-api-approval/v1', candidate=candidate, qaPlanSha256=None,
+        artifactManifestSha256=request['manifest'], reviewSha256=approval['reviewSha256'],
+        decision='approve-private-qualification'))
+    prior = observe(host, lock)
+    pin, _, _, status = prior
+    require(status == 'ARMED' and host.pin_digest(pin) == request['arm'])
+    result = run(lock, '/usr/bin/node', stage / 'erp-blue-green-preview.mjs', 'review-api',
+                 ROOT, ENV_FILE, artifact, request['manifest'], env=ENV, check=True,
+                 stdout=subprocess.PIPE, timeout=180)
+    report = json.loads(result.stdout)
+    require(report == dict(format='sabalan-private-api-source-review/v1', candidate=candidate,
+                           releaseAdmission=False, productionAdmission=False, onlineMutation=False,
+                           publicationSha256=pin['release']['erpEdge']['head'], workerSha256=pin['activeSha256'],
+                           approvalSha256=request['approvalSha256'], reviewSha256=approval['reviewSha256']))
+    require(reviewed(host, request_file, digest) == request
+            and reviewed(host, approval_file, request['approvalSha256'], maximum=4096) == approval
+            and reviewed(host, artifact, request['manifest']) == manifest
+            and checked_modules(host, request['operations'], request['treeSha256']) == stage
+            and observe(host, lock) == prior)
+    lock.check()
+    print('PRIVATE_API_REVIEW_ONLY', json.dumps(report, sort_keys=True), flush=True)
 
 
 def publish(lock, operation, qualification, plan, expected):
@@ -257,6 +463,49 @@ def publish(lock, operation, qualification, plan, expected):
     return result.stdout.strip() if result.returncode == 0 else None
 
 
+def verify_return(host, lock, expected, artifact, history):
+    # A committed promotion may have failed before enrolling its new head.
+    # The protected publisher proves the exact source and destination again.
+    returning = dict(head=expected,build=artifact['browserId'])
+    pin, _, _, status = observe(host, lock, returning)
+    anchor_pin = return_anchor(pin, history)
+    if status != 'ARMED':
+        require(status == 'READY_UNARMED')
+        require(host.owner.read_state(host.authority_file(STATE, anchor_pin))[0] == anchor_pin)
+
+
+def monitor_promotion(host, lock, plan, qualification, artifact, decision, stage, current, receipt, *, fresh):
+    """A repeated release must prove health again but cannot initiate an automatic return."""
+    promoted = current[1]
+    require(receipt == promoted or (fresh and receipt is None))
+    pin = None
+    for sample in range(4):
+        if sample:
+            time.sleep(10)
+        lock.check()
+        require(heads(host, plan, artifact['browserId']) == current)
+        # Reconcile a lost acknowledgement immediately, without replaying
+        # promotion. A failed protected observation follows the same return
+        # path as a later unhealthy sample. Local exceptions stop the owner.
+        if sample or receipt is None:
+            result = publish(lock, 'observe', qualification, plan, promoted)
+            if result is None and fresh:
+                lock.check()
+                host.check_recovery_state(STATE, ROOT / 'reports/deploy')
+                require(heads(host, plan, artifact['browserId']) == current)
+                verify_return(host, lock, promoted, artifact, current)
+                checked_source(plan['operations'], decision, plan.get('candidate'))
+                route(host, lock, 'return', promoted, plan, qualification, artifact, decision, stage)
+                raise ValueError('ERP_RELEASE_HEALTH_RETURNED')
+            require(result == promoted)
+        if sample:
+            require(arm(host, lock, promoted, verify_only=True) == pin)
+            print('HEALTH_VERIFIED', sample, promoted, flush=True)
+        else:
+            pin = arm(host, lock, promoted, verify_only=not fresh)
+    return pin
+
+
 def route(host, lock, action, expected, plan, qualification, artifact, decision, stage):
     build = artifact['browserId']
     history = heads(host, plan, build)
@@ -268,7 +517,7 @@ def route(host, lock, action, expected, plan, qualification, artifact, decision,
                          ENV_FILE, str(qualification)+'.artifact', plan['manifest'], decision['slotService'],
                          env=ENV, stdout=subprocess.PIPE, check=True)
             preview = json.loads(result.stdout)
-            require(preview['api'] == decision['api'] and preview['candidateCommit'] == plan['operations']
+            require(preview['api'] == decision['api'] and preview['candidateCommit'] == decision['candidateCommit']
                     and preview['publicationSha256'] == plan['head'] and preview['slot']['buildId'] == build)
         finally:
             # Even an interrupted launch can leave a qualified private browser.
@@ -286,17 +535,343 @@ def route(host, lock, action, expected, plan, qualification, artifact, decision,
         require(len(current) > len(history))
         # Never replay a switch after response loss. Confirm its exact successor
         # through the protected owner, including a possible automatic return.
-        if result is None:
+        if result is None and not (operation == 'promote' and len(current) == 2):
             confirmation = next_action('observe', current, plan['head'], current[-1])
             before = current[1] if confirmation == 'observe-rollback' else current[-1]
             result = publish(lock, confirmation, qualification, plan, before)
     else:
         require(current == history)
-    require(result == current[-1])
-    pin = arm(host, lock, result, verify_only=action == 'observe')
+    if action == 'release' and len(current) == 2:
+        pin = monitor_promotion(host, lock, plan, qualification, artifact, decision, stage, current, result,
+                                fresh=operation == 'promote')
+        result = current[-1]
+    else:
+        require(result == current[-1])
+        pin = arm(host, lock, result, verify_only=action == 'observe')
     state = 'RETURNED' if len(current) == 3 else 'PROMOTED'
     print(state, result, 'worker', pin['fleet']['backend']['container'], 'held', 3, flush=True)
     require(action != 'release' or state == 'PROMOTED')
+
+
+def adopt(host, lock, digest):
+    """Same-image Maintenance only. No preview, promotion or retry on an uncertain exit."""
+    import erp_native_release as release
+    from erp_native_checkpoint import check_serving_catalog
+    request = reviewed(host, BASE / ('adopt-' + digest + '.json'), digest)
+    require(set(request) == {'format', 'bootstrap', 'handoff', 'maintenancePlanFile',
+                             'maintenancePlan', 'heldSha256'}
+            and request['format'] == 'sabalan-erp-adopt/v1')
+    bootstrap = request['bootstrap']
+    require(re.fullmatch(HASH, bootstrap))
+    epoch = BASE / ('qualification-' + bootstrap)
+    host.trusted(epoch, True)
+    handoff = reviewed(host, epoch / 'approved-handoff.json', request['handoff'])
+    policy = handoff['policy']
+    require(set(policy) == {'format', 'operations', 'observerTreeSha256', 'bootstrap', 'promote'}
+            and policy['format'] == 'sabalan-erp-edge-recovery/v1'
+            and policy['bootstrap'] == bootstrap and handoff['bootstrap'] == 'bootstrap.json')
+    commit = policy['operations']
+    require(re.fullmatch('[a-f0-9]{40}', commit) and CHECKOUT == BASE / ('operator-' + commit))
+    stage = BASE / commit
+    require(host.private_observer_tree(stage) == policy['observerTreeSha256'])
+    for path in stage.rglob('*'):
+        if path.is_file():
+            require(host.file_digest(path) == host.file_digest(CHECKOUT / path.relative_to(stage)))
+    proof = epoch / 'bootstrap.json'
+    decision = reviewed(host, proof, bootstrap)
+    candidate = decision['candidateCommit']
+    require(re.fullmatch('[a-f0-9]{40}', candidate) and handoff['promote'] == candidate + '.json')
+    promotion = epoch / handoff['promote']
+    require(reviewed(host, promotion, policy['promote']) == dict(decision, operation='promote'))
+    subprocess.run(['/usr/bin/node', '--input-type=module', '-e',
+                    'import {verifyErpNativeQualification as verify} from "./erp-edge-native-qualification.mjs";'
+                    'for(const [file,sha256,operation] of JSON.parse(process.argv[1]))'
+                    'verify({file,sha256,operation,repository:"/opt/sabalanerp"});',
+                    json.dumps([[str(proof), bootstrap, 'bootstrap'],
+                                [str(promotion), policy['promote'], 'promote']])],
+                   cwd=stage / 'deploy/scripts', env=ENV, check=True, timeout=60)
+    maintenance = Path(request['maintenancePlanFile'])
+    host.trusted(maintenance)
+    # The Maintenance selector carries the full operations file map. Match
+    # its 8 MiB bound only for this attestation, keeping review files small.
+    plan = reviewed(host, maintenance, request['maintenancePlan'], maximum=8 * 1024**2)
+    require(plan['operations']['commit'] == commit and plan['inquirySourceCommit'] is None)
+    require(not os.path.lexists(EDGE) and host.edge_policy() is None)
+    direct = release.check_direct(handoff['arm'])
+    require(plan['applicationCommit'] == direct['commit'] == decision['servingCommit'] == decision['backendCommit'])
+    require(plan['images']['backend']['image'] == direct['backend'] == decision['backendImage'])
+    require(plan['images']['frontend']['image'] == direct['frontend'] == decision['blueImage'])
+    require(direct['postgres'] == decision['postgresImage'])
+    prior, _, _, status = observe(host, lock)
+    old = prior['release']
+    require(status == 'ARMED' and host.pin_digest(prior) == handoff['arm']
+            and prior['activeSha256'] == handoff['active']
+            and old['heldBuyerSms'] == dict(count=3, sha256=request['heldSha256']))
+    # Keep the installed native observer and its SQL allowlist paired.
+    spec = importlib.util.spec_from_file_location('installed', RUNTIME / 'same-release-host.py')
+    installed = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(installed)
+    require(installed.SQL == host.SQL and release.paired_direct(host))
+    require(observe(installed, lock)[0] == prior)
+    receipt = STATE / ('buyer-sms-hold-' + old['operation'] + '.json')
+    approved, raw = host.owner.read_state(receipt)
+    require(hashlib.sha256(raw).hexdigest() == old['buyerSmsReviewSha256'])
+    archive = BASE / ('adoption-' + digest)
+    archive.mkdir(mode=0o700)
+    host.sync(BASE)
+    exclusive(host, archive / 'prior.json', host.owner.encode(prior))
+    run(lock, '/bin/sh', HERE / 'deploy.sh', '--adopt-erp-edge', proof, bootstrap,
+        '--maintenance-images', ENV_FILE, maintenance, request['maintenancePlan'],
+        env=dict(ENV, DEPLOYMENT_REPO_ROOT=str(ROOT)), check=True)
+    host.trusted(EDGE, True)
+    record = EDGE / 'adopted.json'
+    host.trusted(record)
+    adoption = json.loads(record.read_bytes())
+    head = adoption['publicationSha256']
+    require(adoption['qualificationSha'] == bootstrap and adoption['commit'] == old['commit']
+            and adoption['deploymentId'] != old['operation']
+            and head == host.file_digest(EDGE / 'publications/published-00000001.json'))
+    require(host.installed() == old['host'] and host.edge_policy() is None)
+    check_serving_catalog(release.pg.verify())
+    lock.check()
+    exclusive(host, RUNTIME / 'erp-edge.json', host.owner.encode(policy))
+    first = installed.collect(False, listening=True)
+    require(first == installed.collect(False, listening=True) == host.collect(False, listening=True))
+    pin, directory, _, observed = first
+    installed.readiness(pin, None, os.listdir(directory))
+    current = pin['release']
+    require(current['operation'] == adoption['deploymentId'] and current['erpEdge']['head'] == head
+            and current['erpEdge']['adoption'] == host.file_digest(record)
+            and current.get('retirement') == old.get('retirement'))
+    require(set(pin['fleet']) == set(prior['fleet']) | {'erp-release-edge'})
+    require(pin['fleet']['erp-release-edge']['image'] == decision['edgeImage'])
+    for name, row in prior['fleet'].items():
+        require(pin['fleet'][name]['image'] == row['image'])
+    successor = successor_receipt(approved, observed, request['heldSha256'])
+    lock.check()
+    installed.publish(STATE / ('buyer-sms-hold-' + current['operation'] + '.json'), successor)
+    armed = arm(installed, lock, head)
+    require(arm(host, lock, head, verify_only=True) == armed)
+    exclusive(host, archive / 'armed.json', host.owner.encode(armed))
+
+
+def first_private(host, lock, action, digest):
+    """One direct UI-only observation, never publish or promote. Close is replay-safe."""
+    import erp_native_release as release
+    request = reviewed(host, BASE / ('first-' + digest + '.json'), digest)
+    require(set(request) == {'format', 'operations', 'observerTreeSha256', 'arm', 'active',
+                             'artifact', 'candidate', 'image', 'heldSha256', 'expires', 'pairReceipt'}
+            and request['format'] == 'sabalan-first-private/v1'
+            and all(re.fullmatch(HASH, request[k]) for k in
+                    ('observerTreeSha256', 'arm', 'active', 'artifact', 'heldSha256', 'pairReceipt'))
+            and all(re.fullmatch('[a-f0-9]{40}', request[k]) for k in ('operations', 'candidate'))
+            and re.fullmatch('sha256:' + HASH, request['image']))
+    commit = request['operations']
+    stage = BASE / commit
+    require(CHECKOUT == BASE / ('operator-' + commit))
+    host.trusted(CHECKOUT, True)
+
+    def git(*args):
+        return subprocess.check_output(['/usr/bin/git', '--no-replace-objects', *args],
+                                       cwd=CHECKOUT, env=ENV, timeout=30).decode().strip()
+    require(git('rev-parse', 'HEAD') == commit and not git('status', '--porcelain', '--ignored'))
+    require(git('ls-files', '--stage', 'apps/sabalan-inquiry') == '')
+    require(host.private_observer_tree(stage) == request['observerTreeSha256'])
+    for file in stage.rglob('*'):
+        if file.is_file():
+            require(host.file_digest(file) == host.file_digest(CHECKOUT / file.relative_to(stage)))
+    observer = Path('deploy/scripts/erp-private-green-recovery.mjs')
+    host.trusted(stage / observer)
+    artifact = request['artifact']
+    manifest = STATE / ('private-frontend-' + artifact) / 'preview.json'
+    host.trusted(manifest)
+    data = reviewed(host, manifest, artifact)
+    require(data['format'] == 'sabalan-erp-private-frontend/v1'
+            and data['commit'] == request['candidate']
+            and data['images']['frontend']['archiveGraph']['index'] == request['image'])
+    from erp_native_checkpoint import LEDGER_SHA256
+    pair = reviewed(host, BASE / ('first-input-' + request['pairReceipt'] + '.json'), request['pairReceipt'])
+    history = pair['privateHistoryResult']
+    blue, green, returned = history['defaultBuilds']
+    require(pair['format'] == 'sabalan-first-pair-input/v1' and pair['productionAdmission'] is False
+            and pair['privateRouting'] == 'verified' and pair['arm'] == request['arm']
+            and pair['ledger'] == LEDGER_SHA256 and pair['expected'] == data['servingCommit']
+            and pair['candidate'] == data['commit'] and pair['green'] == request['image']
+            and pair['blue'] == data['servingFrontend'] and pair['backend'] == data['servingBackend']
+            and history['format'] == 'sabalan-private-routing-history/v1'
+            and history['productionAdmission'] is False and blue == returned != green
+            and green == data['browserId'] and len(history['heads']) == len(set(history['heads'])) == 3
+            and all(re.fullmatch(HASH, h) for h in history['heads']))
+    active = BASE / 'first-active.json'
+    policy = RUNTIME / 'private-green.json'
+    archive = BASE / ('first-run-' + digest)
+    saved = STATE / ('first-closed-' + digest)
+    require(not os.path.lexists(RUNTIME / 'erp-edge.json') and release.paired_direct(host))
+    # Every journal/policy move below must be atomic, including on interruption.
+    require(RUNTIME.stat().st_dev == BASE.stat().st_dev == STATE.stat().st_dev)
+    spec = importlib.util.spec_from_file_location('installed', RUNTIME / 'same-release-host.py')
+    installed = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(installed)
+    require(installed.SQL == host.SQL)
+    evidence = dict(format='sabalan-private-green-recovery/v1', operations=commit,
+                    observerTreeSha256=request['observerTreeSha256'], artifactSha256=artifact,
+                    servingCommit=data['servingCommit'])
+    encode = host.owner.encode
+
+    def invoke(mode):
+        result = run(lock, '/usr/bin/node', HERE / 'erp-blue-green-preview.mjs', mode, ROOT,
+                     ENV_FILE, manifest, artifact, digest, stdout=subprocess.PIPE,
+                     env=ENV, check=True, timeout=300)
+        row = json.loads(result.stdout)
+        require(row['releaseAdmission'] is False)
+        return row
+
+    def direct():
+        require(not os.path.lexists(EDGE) and not os.path.lexists(policy))
+        checked = release.check_direct(request['arm'])
+        require(checked['commit'] == data['servingCommit'] and checked['backend'] == data['servingBackend']
+                and checked['frontend'] == data['servingFrontend'] and checked['postgres'] == data['recoveryPostgres'])
+        prior, directory, pid, status = observe(host, lock)
+        require(status == 'ARMED' and host.pin_digest(prior) == request['arm']
+                and prior['activeSha256'] == request['active']
+                and prior['release']['heldBuyerSms'] == dict(count=3, sha256=request['heldSha256'])
+                and installed.observe(False) == (prior, directory, pid))
+        return prior
+
+    def owned():
+        lock.check()
+        host.trusted(active)
+        require(active.read_bytes() == encode(dict(review=digest)))
+
+    def close():
+        owned()
+        host.trusted(archive, True)
+        require(not os.path.lexists(archive / 'complete.json'))
+        prior = reviewed(host, archive / 'prior.json', request['arm'])
+        require(prior['activeSha256'] == request['active'])
+        if os.path.lexists(policy):
+            host.trusted(policy)
+            require(policy.read_bytes() == encode(evidence))
+        if os.path.lexists(EDGE):
+            host.trusted(EDGE, True)
+            require(not os.path.lexists(saved) and set(os.listdir(EDGE)) <= {'preview-carriers'})
+            folder = EDGE / 'preview-carriers'
+            if os.path.lexists(folder):
+                host.trusted(folder, True)
+                # A partial is never authority. Preserve it in this run's
+                # archive before the normal owner checks and birth readback.
+                for part in folder.glob('*.partial'):
+                    host.trusted(part)
+                    require(re.fullmatch(r'(?:frontend-green\.json|[a-f0-9]{64}\.(?:artifact|birth\.json))\.partial',
+                                         part.name) and part.stat().st_size <= 65536)
+                    target = archive / part.name
+                    require(not os.path.lexists(target) and not os.path.lexists(part.with_suffix('')))
+                    os.rename(part, target)
+                    host.sync(archive)
+                    host.sync(folder)
+                owner = folder / 'frontend-green.json'
+                if os.path.lexists(owner):
+                    host.trusted(owner)
+                    intent = json.loads(owner.read_bytes())
+                    require(intent['spec']['pin'] == artifact and intent['spec']['image'] == request['image'])
+                    require(invoke('private-close')['closed'] == intent['nonce'])
+                files = set(os.listdir(folder))
+                if files:
+                    nonces = {name.split('.')[0] for name in files}
+                    require(len(nonces) == 1)
+                    nonce, = nonces
+                    require(re.fullmatch(HASH, nonce) and files <= {nonce + suffix for suffix in
+                            ('.artifact', '.birth.json', '.closed.json')})
+                    for name in files:
+                        host.trusted(folder / name)
+                    require(host.file_digest(folder / (nonce + '.artifact')) == artifact)
+                    if len(files) > 1:
+                        require(json.loads((folder / (nonce + '.closed.json')).read_bytes())['spec']['pin'] == artifact)
+            remaining = run(lock, '/usr/bin/docker', '--host=unix:///var/run/docker.sock', 'ps', '-aq',
+                            '--filter', 'label=com.docker.compose.project=sabalanerp',
+                            '--filter', 'label=com.docker.compose.service=frontend-green',
+                            stdout=subprocess.PIPE, timeout=20, check=True, env=ENV)
+            require(not remaining.stdout.strip())
+            os.rename(EDGE, saved)
+            host.sync(STATE)
+        if os.path.lexists(policy):
+            require(os.path.lexists(saved) and policy.read_bytes() == encode(evidence))
+            retired = archive / 'retired-policy.json'
+            require(not os.path.lexists(retired))
+            os.rename(policy, retired)
+            host.sync(archive)
+            host.sync(RUNTIME)
+        require(direct() == prior)
+        owned()
+        exclusive(host, archive / 'closed.json', encode(prior))
+        require(not os.path.lexists(archive / 'owner.json'))
+        os.rename(active, archive / 'owner.json')
+        host.sync(archive)
+        host.sync(BASE)
+
+    if action == 'private-close':
+        return close()
+    require(action == 'private-pair' and type(request['expires']) is int
+            and time.time() < request['expires'] <= time.time() + 1800)
+    require(not os.path.lexists(active) and not os.path.lexists(saved) and not os.path.lexists(archive))
+    # Reserve both hosts in plan mode before adding even the temporary
+    # read-only carrier. No cleanup or release admission follows this receipt.
+    receipts = run(lock, '/bin/sh', HERE / 'storage-preflight.sh', ENV_FILE, ROOT, CHECKOUT,
+                   '0', '0', 'docker-compose.prod.yml', stdout=subprocess.PIPE, timeout=180, check=True,
+                   env=dict(ENV, DEPLOYMENT_APPLICATION_TOPOLOGY='erp-only',
+                            DEPLOYMENT_STORAGE_STAGE='native-backup'))
+    budget = run(lock, '/usr/bin/python3', '-IB', HERE / 'erp_release_budget.py',
+                 '--readbacks', '1', '--retained-read-bytes', '0', input=receipts.stdout,
+                 stdout=subprocess.PIPE, check=True, timeout=30, env=ENV)
+    require(json.loads(budget.stdout)['decision'] == 'within-plan')
+    prior = direct()
+    archive.mkdir(mode=0o700)
+    host.sync(BASE)
+    exclusive(host, archive / 'prior.json', encode(prior))
+    pending = archive / 'opening.json'
+    exclusive(host, pending, encode(dict(review=digest)))
+    require(not os.path.lexists(active))
+    os.rename(pending, active)
+    host.sync(BASE)
+    host.sync(archive)
+    try:
+        owned()
+        require(time.time() < request['expires'])
+        exclusive(host, archive / 'capacity.json', budget.stdout)
+        preview = invoke('private-first')
+        observed = preview['recovery']
+        require(observed['artifactSha256'] == artifact and observed['image'] == request['image']
+                and observed['commit'] == request['candidate'] and preview['publicationSha256'] is None)
+        exclusive(host, archive / 'preview.json', encode(preview))
+        require(not os.path.lexists(policy) and host.private_observer_tree(stage) == request['observerTreeSha256'])
+        owned()
+        require(time.time() < request['expires'])
+        pending_policy = archive / 'pending-policy.json'
+        exclusive(host, pending_policy, encode(evidence))
+        require(not os.path.lexists(policy))
+        os.rename(pending_policy, policy)
+        host.sync(archive)
+        host.sync(RUNTIME)
+        expected = dict(prior, release=dict(prior['release'], privateGreen=observed,
+                        host={**prior['release']['host'], 'private-green.json': host.file_digest(policy)}))
+        pin, directory, pid, status = observe(host, lock)
+        require(pin == expected and status == 'READY_UNARMED'
+                and installed.observe(False) == (pin, directory, pid))
+        file = host.authority_file(STATE, pin)
+        require(file == installed.authority_file(STATE, pin) and file != host.authority_file(STATE, prior))
+        owned()
+        require(time.time() < request['expires'])
+        installed.publish(file, pin)
+        require(observe(host, lock) == (pin, directory, pid, 'ARMED')
+                and installed.observe(False) == (pin, directory, pid))
+        exclusive(host, archive / 'armed.json', encode(pin))
+    finally:
+        close()
+    require(time.time() < request['expires'])
+    exclusive(host, archive / 'complete.json', encode(dict(
+        format='sabalan-first-private-completed/v1', arm=request['arm'], artifact=artifact,
+        preview=host.file_digest(archive / 'preview.json'), privateArm=host.pin_digest(pin),
+        returned=host.file_digest(archive / 'closed.json'), productionAdmission=False)))
 
 
 def supervise(action, digest, expected):
@@ -312,26 +887,33 @@ def supervise(action, digest, expected):
         os.dup2(fd, 9)
         os.close(fd)
     lock = InheritedHost()
+    if action in ('review-api', 'api-readiness'):
+        return private_api_review(host, lock, digest, readiness=action == 'api-readiness')
+    if action in ('private-pair', 'private-close'):
+        return first_private(host, lock, action, digest)
+    if action == 'adopt':
+        return adopt(host, lock, digest)
     request = reviewed(host, BASE / ('release-' + digest + '.json'), digest)
-    require(set(request) == {'format', 'refresh', 'maintenancePlanFile', 'heldSha256'}
-            and request['format'] == 'sabalan-erp-release/v1')
+    fields = {'format', 'refresh', 'maintenancePlanFile', 'heldSha256'}
+    if request['format'] == 'sabalan-erp-release/v2':
+        require(set(request) == fields | {'automaticReturn'}
+                and request['automaticReturn'] == 'protected-observe-3x10s/v1')
+    else:
+        require(action != 'release' and set(request) == fields
+                and request['format'] == 'sabalan-erp-release/v1')
     review = request['refresh']
     plan = reviewed(host, BASE / ('refresh-' + review + '.json'), review)
     commit = plan['operations']
-    require(re.fullmatch('[a-f0-9]{40}', commit))
-    stage = BASE / commit / 'deploy/scripts'
-    require(host.private_observer_tree(BASE / commit) == plan['treeSha256'])
-    for name in ('same-release-host.py', 'native_postgres.py', 'native_postgres_transport.py', 'erp_native_release.py',
-                 'erp-native-recovery.mjs', 'erp-blue-green-preview.mjs', 'erp-protected-routing-owner.mjs',
-                 'erp-edge-refresh.mjs', 'erp_preview_capacity.py', 'erp-frontend-observation.cjs',
-                 'erp-api-carrier.mjs', 'erp-preview-carriers.mjs'):
-        require(host.file_digest(stage / name) == host.file_digest(HERE / name))
-    qualification = EDGE / 'qualifications' / (commit + '.json')
+    stage = checked_modules(host, commit, plan['treeSha256'])
+    candidate = plan.get('candidate', commit)
+    require(re.fullmatch('[a-f0-9]{40}',candidate))
+    require(('candidate' in plan)==(plan['format']=='sabalan-erp-edge-refresh-review/v2'))
+    qualification = EDGE / 'qualifications' / (candidate + '.json')
     decision = reviewed(host, qualification, plan['qualification'])
     artifact = reviewed(host, Path(str(qualification) + '.artifact'), plan['manifest'])
-    require(decision['candidateCommit'] == artifact['commit'] == commit)
+    require(decision['candidateCommit'] == artifact['commit'] == candidate)
     require(decision['artifactManifestSha256'] == plan['manifest'] and decision['slotService'] in host.BROWSER_SERVICES)
-    source_route = checked_source(commit, decision)
+    source_route = checked_source(commit, decision, plan.get('candidate'))
     run(lock, '/usr/bin/node', CHECKOUT / 'scripts/deployment-storage.mjs', '--engine-idle', ROOT,
         env=ENV, check=True)
     archive = BASE / ('operation-' + digest)
@@ -354,10 +936,13 @@ def supervise(action, digest, expected):
         require(prior['release']['heldBuyerSms'] == dict(count=3, sha256=request['heldSha256']))
         policy = host.edge_policy()
         if host.rotating(policy):
-            require(source_route == 'paired-ui-qualification')
-            successor_policy(policy, plan, policy['mounted'], active_commits(host, policy, prior))
+            require(source_route in ('paired-ui-qualification', 'same-runtime-first-pair'))
+            successor = successor_policy(policy, plan, policy['mounted'], active_commits(host, policy, prior))
         else:
-            require(policy['format'] == 'sabalan-erp-edge-recovery/v1' and source_route == 'versioned-api-qualification')
+            require(policy['format'] == 'sabalan-erp-edge-recovery/v1' and
+                    source_route in ('versioned-api-qualification', 'same-runtime-first-pair'))
+            successor = successor_policy(policy, plan, commit)
+        rotation_approval(host, successor)
         archive.mkdir(mode=0o700, exist_ok=True)
         host.trusted(archive, True)
         host.sync(BASE)
@@ -385,7 +970,7 @@ def supervise(action, digest, expected):
     require(mount['Source'] == str(BASE / mounted / 'deploy/scripts') and mount['RW'] is False)
     followup = host.rotating(original)
     if followup:
-        require(source_route == 'paired-ui-qualification')
+        require(source_route in ('paired-ui-qualification', 'same-runtime-first-pair'))
         stage = BASE / original['observer'] / 'deploy/scripts'
         require(host.private_observer_tree(stage.parents[1]) == plan['treeSha256'])
     policy = successor_policy(original, plan, mounted, active_commits(host, original, prior))
@@ -410,17 +995,10 @@ def supervise(action, digest, expected):
     elif action != 'return' or len(history) == 3:
         arm(host, lock, history[-1], verify_only=action == 'observe')
     else:
-        # A committed promotion may have failed before enrolling its new head.
-        # The protected publisher proves the exact source and destination again.
-        returning = dict(head=expected,build=artifact['browserId'])
-        pin, _, _, status = observe(host, lock, returning)
-        anchor_pin = return_anchor(pin, history)
-        if status != 'ARMED':
-            require(status == 'READY_UNARMED')
-            require(host.owner.read_state(host.authority_file(STATE, anchor_pin))[0] == anchor_pin)
+        verify_return(host, lock, expected, artifact, history)
     require(refresh_exit in (None, 0))
     if action != 'rearm':
-        checked_source(commit, decision)
+        checked_source(commit, decision, plan.get('candidate'))
         route(host, lock, action, expected, plan, qualification, artifact, decision, stage)
     lock.check()
 
@@ -430,7 +1008,7 @@ def main():
     os.umask(0o077)
     worker = sys.argv[1:2] == ['check']
     action, digest, *args = sys.argv[2 if worker else 1:]
-    require(re.fullmatch(HASH, digest) and action in ('release', 'observe', 'return', 'rearm', 'retire'))
+    require(re.fullmatch(HASH, digest) and action in ('api-readiness', 'review-api', 'private-pair', 'private-close', 'adopt', 'release', 'observe', 'return', 'rearm', 'retire'))
     require(len(args) == (1 if action in ('return', 'observe', 'retire') else 0))
     expected = args[0] if args else None
     require(not args or re.fullmatch(HASH, expected))

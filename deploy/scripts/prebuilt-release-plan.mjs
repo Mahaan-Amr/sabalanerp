@@ -3,14 +3,92 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
+import {isBuiltin} from 'node:module';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
-import {validateSelection,selectionBinding,canonical,preservationSources} from './preserved-clamav.mjs';
-import {productionImageStore} from './production-image-execution-binding.mjs';
 
 const roles=['backend','frontend','inquiry'],digest=/^[a-f0-9]{64}$/,commit=/^[a-f0-9]{40}$/,image=/^sha256:[a-f0-9]{64}$/;
 const sha=raw=>createHash('sha256').update(raw).digest('hex');
 const keys=(value,expected)=>assert.deepEqual(Object.keys(value).sort(),expected.slice().sort());
+// Shared by the packer and both admission paths. A shell invocation, Python
+// child and computed createRequire targets cannot be inferred from JS imports.
+const scripts = names => names.map(name => 'deploy/scripts/' + name);
+export const configurationRunner = 'deploy/scripts/protected-configuration.mjs';
+export const registryModules = Object.freeze(scripts([
+ 'binding','checkpoint','controller','host','operations','review','state',
+].map(name => 'biometric-registry-' + name + '.mjs')));
+export const registryServices = Object.freeze([
+ 'biometricRegistryRecovery','biometricWorkstationRegistry','deploymentHostJournal','deploymentCheckpointStorage',
+]);
+const registryFiles = [...registryModules,'deploy/scripts/native_postgres.py',
+ ...registryServices.map(name => 'backend/dist/services/' + name + '.js')];
+const readiness = 'deploy/scripts/erp-api-readiness.mjs';
+const routingOwner = 'deploy/scripts/erp-protected-routing-owner.mjs';
+const configurationFiles = [
+ configurationRunner, routingOwner, 'backend/scripts/maintenance-image-binding.mjs',
+ 'backend/scripts/preserved-clamav-policy.mjs','scripts/deployment-storage.mjs','scripts/performance-source-identity.mjs',
+ ...scripts([
+  'api-release-routing','browser-operation-journal','browser-release-proxy','browser-release-routing',
+  'browser-routing-store','common-release-edge','erp-api-carrier','erp-blue-green-candidate',
+  'erp-edge-epochs','erp-edge-fallback','erp-edge-native-business','erp-edge-native-qualification',
+  'erp-edge-qa-runtime','erp-edge-qa-socket','erp-edge-refresh','erp-edge-retirement-channel',
+  'erp-edge-transition','erp-frontend-slots','erp-layer-reserve','erp-preview-carriers',
+  'legacy-scanner-retention','maintenance-image-selection','prebuilt-release-plan','preserved-clamav',
+  'production-image-execution-binding','protected-erp-target','qa-remote-mount-guard','qualified-erp-artifacts',
+  'qualified-erp-retention','release-endpoint-catalog','release-forwarding','serving-application-topology',
+  'socket-release-proxy',
+ ].map(name => name + '.mjs')),
+];
+
+const readinessFiles=[readiness,...scripts(['erp-fleet-review.mjs','erp-schema-compatibility.mjs','erp-data-qualification.mjs'])];
+const configurationModules=new Set([...configurationFiles,...registryModules,...readinessFiles]);
+
+// Limit the dependency walker to reviewed identities, even if a future
+// relative import happens to resolve to another file in the checkout.
+export function configurationImports(file,bytes,includeRegistry){
+ if(!configurationModules.has(file))return undefined;
+ const text=bytes.toString('utf8'),result=new Set();
+ assert.doesNotMatch(text,/\b(?:import|require)\s*\((?!\s*['"][^'"]+['"]\s*\))/,
+  'Unresolved configuration module dependency: '+file);
+ for(const expression of [/(?:\bimport|\bexport)\s[^;]*?\bfrom\s*['"]([^'"]+)['"]/g,
+  /\b(?:import|require)\s*\(?\s*['"]([^'"]+)['"]/g]){
+  for(const [,reference] of text.matchAll(expression)){
+   if(reference.startsWith('node:') && isBuiltin(reference))continue;
+   assert.ok(reference.startsWith('.'),'External configuration dependency: '+reference);
+   const name=path.posix.normalize(path.posix.join(path.posix.dirname(file),reference));
+   assert.ok(configurationModules.has(name),'Unreviewed configuration dependency: '+name);
+   if(file===configurationRunner && !includeRegistry && registryModules.includes(name))continue;
+   result.add(name);
+  }
+ }
+ return result;
+}
+
+// This namespace belongs to the primary executable pack only. Maintenance
+// independently hashes its whole Git tree, including issuer-only source.
+export function assertPrimaryHostFile(name){
+ if(/^(?:deploy\/scripts\/(?:biometric-registry|protected-configuration|erp-api-readiness)|backend\/dist\/)/i.test(name))
+  assert.ok(name===configurationRunner || name===readiness || registryFiles.includes(name),'UNKNOWN_CONFIGURATION_HOST_FILE');
+}
+
+export function validateConfigurationHostFiles(files, {registryRequired=false, readinessRequired=false}={}) {
+ assert.ok(files && typeof files==='object' && !Array.isArray(files));
+ for(const [name,hash] of Object.entries(files)){
+  assert.ok(/^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*$/.test(name) &&
+   !name.split('/').some(part=>['.','..','__proto__','constructor','prototype'].includes(part)));
+  assert.match(hash,digest);
+  assertPrimaryHostFile(name);
+ }
+ const requireFiles=names=>{
+  for(const name of names)assert.ok(Object.hasOwn(files,name),'Missing pinned host file: '+name);
+ };
+ requireFiles(configurationFiles);
+ if(registryRequired || registryFiles.some(name=>name!=='deploy/scripts/native_postgres.py' && Object.hasOwn(files,name)))
+  requireFiles(registryFiles);
+ if(readinessRequired || Object.hasOwn(files,readiness))
+  requireFiles(readinessFiles);
+}
+
 const graphKeys=['index','platform','config','rootfsDiffIds','archiveSha256','archiveBytes'];
 export function validateImmutableApplicationGraph(selected,observed,archiveReceipt,store){
   keys(selected.archiveGraph,graphKeys);const graph=selected.archiveGraph;
@@ -42,6 +120,7 @@ export function validatePrebuiltReleasePlan(plan,actual){
  assert.equal(actual.status,'','PREBUILT_APPLICATION_CHECKOUT_DIRTY');assert.equal(actual.inquiryStatus,'','PREBUILT_INQUIRY_CHECKOUT_DIRTY');
  assert.equal(actual.inquiryGitlink,plan.inquirySourceCommit);assert.equal(actual.inquiryHead,plan.inquirySourceCommit);
  assert.deepEqual(actual.operations,plan.operations,'PREBUILT_OPERATIONS_CHANGED');
+ validateConfigurationHostFiles(plan.operations.files);
  for(const name of ['deploy/scripts/deploy.sh','deploy/scripts/dispatch-volume-preflight.mjs','deploy/scripts/dispatch-volume-transition.py','deploy/scripts/online-release-launcher.py','deploy/scripts/prebuilt-release-plan.mjs','deploy/scripts/storage-preflight.sh','deploy/scripts/storage-preflight.mjs','scripts/deployment-storage.mjs','scripts/deployment-capacity.mjs'])assert.match(plan.operations.files[name],digest);
  for(const role of roles){
   const selected=plan.images[role],observed=actual.images[role],receipt=actual.buildReceipts[role];
@@ -90,10 +169,32 @@ export function prebuiltReleaseExports(value){
  for(const [key,value] of Object.entries(entries))assert.match(value,key.endsWith('_INQUIRY_IMAGE')||key==='DEPLOYMENT_PREBUILT_INQUIRY_EXECUTION_IMAGE'?/^[a-zA-Z0-9_:-]*$/:/^[a-zA-Z0-9_:-]+$/);
  return Object.entries(entries).map(([key,value])=>`export ${key}='${value}'`).join('\n')+'\n';
 }
-if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url)){
+// When invoked directly, verify the reviewed plan and its local import
+// closure before evaluating those modules. Library consumers (including
+// Maintenance) retain their own selection and trust boundary.
+const direct=process.argv[1] && path.resolve(process.argv[1])===fileURLToPath(import.meta.url);
+let pinnedPlan;
+if(direct){
  assert.equal(process.platform,'linux');assert.equal(process.getuid(),0);assert.equal(process.argv.length,6);originalPipes();
- const [planFile,expected,repository,operationsRoot]=process.argv.slice(2);assert.equal(fs.realpathSync(repository),repository);assert.equal(fs.realpathSync(operationsRoot),operationsRoot);
- const plan=JSON.parse(readPinnedContent(planFile,expected,{privatePlan:true,maximum:8*1024**2})),actual={};
+ const [planFile,expected,,operationsRoot]=process.argv.slice(2);
+ assert.match(expected,digest);
+ assert.equal(operationsRoot,path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../..'));
+ pinnedPlan=JSON.parse(readPinnedContent(planFile,expected,{privatePlan:true,maximum:8*1024**2}));
+ const files=pinnedPlan.operations.files;
+ assert.match(pinnedPlan.operations.receiptSha256,digest);
+ validateConfigurationHostFiles(files);
+ const pending=new Set(['deploy/scripts/prebuilt-release-plan.mjs']);
+ for(const name of pending){
+  assert.match(files[name],digest);
+  const bytes=readPinnedContent(path.join(operationsRoot,name),files[name]);
+  for(const dependency of configurationImports(name,bytes,true))pending.add(dependency);
+ }
+}
+const {validateSelection,selectionBinding,canonical,preservationSources}=await import('./preserved-clamav.mjs');
+const {productionImageStore}=await import('./production-image-execution-binding.mjs');
+if(direct){
+ const [,expected,repository,operationsRoot]=process.argv.slice(2);assert.equal(fs.realpathSync(repository),repository);assert.equal(fs.realpathSync(operationsRoot),operationsRoot);
+ const plan=pinnedPlan,actual={};
  if(plan.format==='sabalan-prebuilt-protected-release-plan/v1')requirePrebuiltScannerSelection(plan);
  else assert.equal(plan.format,'sabalan-prebuilt-protected-release-plan/v2');
  keys(plan.images,roles);assert.ok(plan.operations?.files);
@@ -102,7 +203,47 @@ if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.ur
  // Git tree identity and build-input byte identity are separate namespaces:
  // Windows CRLF build hashes must never be equated to Linux checkout bytes.
  const receipt=JSON.parse(readPinnedContent(path.join(operationsRoot,'host-pack-receipt.json'),plan.operations.receiptSha256));assert.equal(receipt.format,'sabalan-online-controller-host-pack/v1');assert.equal(receipt.packagingComplete,true);
- actual.operations={receiptSha256:plan.operations.receiptSha256,files:{}};for(const [relative,pin]of Object.entries(receipt.outputs)){assert.ok(/^[a-zA-Z0-9_.-]+(?:\/[a-zA-Z0-9_.-]+)*$/.test(relative)&&!relative.split('/').includes('..'));actual.operations.files[relative]=sha(readPinnedContent(path.join(operationsRoot,relative),pin.sha256));}
+ const pins=Object.fromEntries(Object.entries(receipt.outputs).map(([name,pin])=>[name,pin.sha256]));
+ const present=file=>Boolean(fs.lstatSync(file,{throwIfNoEntry:false}));
+ // A legacy pack cannot acquire an enrolled registry or load loose modules
+ // from the operations checkout that were omitted from its receipt.
+ const registryRequired=present('/var/lib/sabalanerp/biometric-registry') ||
+  registryModules.some(name=>present(path.join(operationsRoot,name)));
+ validateConfigurationHostFiles(pins,{registryRequired});
+ assert.deepEqual(pins,plan.operations.files,'PREBUILT_OPERATIONS_CHANGED');
+ // Only these generated artifacts lack a byte-for-byte checkout source.
+ // Generated client entries must originate in the pinned Prisma inventory.
+ const generated=new Set(['host-crypto-metafile.json','host-kernel-metafile.json','backup-retention-metafile.json',
+  'native-process-owner-artifact.json','host-prisma-artifact.json','deploy/scripts/native-process-owner',
+  'deploy/scripts/online-release-host-kernel.cjs','deploy/scripts/online-release-host-crypto.cjs',
+  'deploy/scripts/backup-checkpoint-retention.cjs',...registryServices.map(name=>'backend/dist/services/'+name+'.js')]);
+ const clientRoot='deploy/scripts/online-release-host-dependencies/node_modules/@prisma/client/';
+ if(Object.keys(pins).some(name=>name.startsWith(clientRoot))){
+  assert.match(pins['host-prisma-artifact.json'],digest);
+  const proof=JSON.parse(readPinnedContent(path.join(operationsRoot,'host-prisma-artifact.json'),pins['host-prisma-artifact.json']));
+  for(const entry of proof.entries){
+   const name=clientRoot+entry.target;
+   assert.ok(!generated.has(name) && Object.hasOwn(pins,name) && pins[name]===entry.sha256);
+   generated.add(name);
+  }
+ }
+ actual.operations={receiptSha256:plan.operations.receiptSha256,files:{}};
+ for(const [relative,pin] of Object.entries(receipt.outputs)){
+  if(!generated.has(relative)){
+   assert.ok(!relative.startsWith(clientRoot) && Object.hasOwn(receipt.sources,relative),'Unknown host output: '+relative);
+   const source=receipt.sources[relative];
+   if(relative.endsWith('.sh')){
+    const projection=receipt.shellSourceProjections[relative];
+    assert.equal(projection.sourceSha256,source.sha256);
+    assert.equal(projection.outputSha256,pin.sha256);
+   }else assert.equal(source.sha256,pin.sha256,'Host source differs from packaged module');
+  }
+  const bytes=readPinnedContent(path.join(operationsRoot,relative),pin.sha256);
+  assert.equal(bytes.length,pin.bytes);
+  const imports=configurationImports(relative,bytes,registryRequired || Object.hasOwn(pins,registryModules[0]));
+  for(const name of imports??[])assert.ok(Object.hasOwn(pins,name),'Unpinned host dependency: '+name);
+  actual.operations.files[relative]=sha(bytes);
+ }
  actual.buildReceipts={};actual.archiveReceipts={};actual.images={};
  actual.imageStore=productionImageStore(JSON.parse(contentCommand('docker',['info','--format','{{json .}}'],repository)));
  for(const role of roles){const selected=plan.images[role];actual.buildReceipts[role]=JSON.parse(readPinnedContent(selected.buildReceipt.file,selected.buildReceipt.sha256,{privatePlan:true}));actual.archiveReceipts[role]=JSON.parse(readPinnedContent(selected.archiveReceipt.file,selected.archiveReceipt.sha256,{privatePlan:true}));

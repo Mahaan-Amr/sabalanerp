@@ -33,8 +33,10 @@ export async function readDurableErpEdge({routingDirectory, journalDirectory, do
   })]));
   await Promise.all(Object.values(journals).map(journal => journal.initialize()));
   // Restarting cannot make unknown writes or surviving transport work disappear.
-  const pending = await Promise.all(Object.values(journals).map(journal => journal.pending()));
-  assert.ok(pending.every(batch => batch.length === 0), 'ERP_EDGE_PENDING_WORK');
+  await journals.socket.bindRetainedSockets(routingDirectory);
+  const pending = await Promise.all([journals.ui.pending(),journals.api.pending()]);
+  assert.ok(pending.every(batch=>batch.length===0),'ERP_EDGE_PENDING_WORK');
+  await journals.socket.socketAdmissionHolds();
 
   async function snapshot() {
     let head;
@@ -50,7 +52,7 @@ export async function readDurableErpEdge({routingDirectory, journalDirectory, do
       return {slotId:binding.slotId, host:erpApiService(binding), port:5000, image:binding.image, manifestSha256:binding.manifestSha256};
     });
     catalog.append({backend});
-    return {...apiRoutingSnapshot(head.registry),publicationSha256:head.publicationSha256};
+    return {...apiRoutingSnapshot(head.registry),publicationSha256:head.publicationSha256,rollbackBuildId:head.rollbackBuildId};
   }
   try {await snapshot();}
   catch(error) {if (!allowUnpublished || error.code !== 'BROWSER_ROUTING_NOT_PUBLISHED') throw error;}

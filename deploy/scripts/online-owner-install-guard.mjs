@@ -7,10 +7,6 @@ import {createHash} from 'node:crypto';
 import {createRequire} from 'node:module';
 import {fileURLToPath} from 'node:url';
 import {spawn} from 'node:child_process';
-import {validatePrebuiltReleasePlan} from './prebuilt-release-plan.mjs';
-import {productionImageStore} from './production-image-execution-binding.mjs';
-import {releaseServices} from '../../scripts/deployment-existing-release.mjs';
-
 const require=createRequire(import.meta.url),root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../..');
 const canonical=value=>value instanceof Date?value.toISOString():Array.isArray(value)?value.map(canonical):value&&typeof value==='object'?Object.fromEntries(Object.keys(value).sort().map(key=>[key,canonical(value[key])])):value;
 const bytes=value=>Buffer.from(JSON.stringify(canonical(value)));
@@ -30,7 +26,7 @@ function absent(file){try{fs.lstatSync(file);}catch(error){if(error.code==='ENOE
 export async function observeOriginalOwnerInstall(configurationFile,configurationSha256){
  assert.equal(process.platform,'linux');assert.equal(process.getuid(),0);
  assert.match(configurationFile,/^\/opt\/sabalanerp\/\.deploy-state\/online-control-[a-f0-9]{32}\/launcher-config\.json$/);
- assert.ok(!Object.keys(process.env).some(key=>key.startsWith('LD_')||key.startsWith('DOCKER_')||key.startsWith('GIT_')||key==='NODE_OPTIONS'||key.startsWith('NODE_PRELOAD')));
+ assert.ok(!Object.keys(process.env).some(key=>key.startsWith('LD_')||key.startsWith('DOCKER_')||key.startsWith('GIT_')||key==='NODE_OPTIONS'||key==='NODE_PATH'||key.startsWith('NODE_PRELOAD')));
  const configuration=JSON.parse(read(configurationFile,configurationSha256,0o600,8*1024**2));
  assert.equal(configuration.format,'sabalan-online-original-launcher/v1');assert.equal(configuration.repositoryRoot,'/opt/sabalanerp');
  assert.equal(configuration.environmentFile,'/opt/sabalanerp/deploy/.env.prod');assert.equal(configuration.sessionFile,'/opt/sabalanerp/reports/deploy/active-deployment-session.json');
@@ -64,13 +60,41 @@ export async function observeOriginalOwnerInstall(configurationFile,configuratio
   const plan=JSON.parse(read(selected.file,selected.sha256,0o400,8*1024**2));
   assert.equal(plan.format,'sabalan-prebuilt-protected-release-plan/v1');assert.equal(plan.operations.receiptSha256,configuration.hostPackReceiptSha256);
   const receipt=JSON.parse(read(path.join(root,'host-pack-receipt.json'),configuration.hostPackReceiptSha256));assert.equal(receipt.format,'sabalan-online-controller-host-pack/v1');assert.equal(receipt.packagingComplete,true);
+  // The original installer pins the launcher configuration and this guard.
+  // Authenticate the full inventory before evaluating any checkout module.
+  const pins=Object.fromEntries(Object.entries(receipt.outputs).map(([name,item])=>[name,item.sha256]));
+  assert.deepEqual(pins,plan.operations.files);
+  const files={};
+  for(const [relative,reference] of Object.entries(receipt.outputs)){
+   assert.match(relative,/^[a-zA-Z0-9_.-]+(?:\/[a-zA-Z0-9_.-]+)*$/);
+   assert.ok(!relative.split('/').some(part=>['.','..','__proto__','constructor','prototype'].includes(part)));
+   const raw=read(path.join(root,relative),reference.sha256);
+   assert.equal(raw.length,reference.bytes);files[relative]=sha(raw);
+  }
+  const client='deploy/scripts/online-release-host-dependencies/node_modules/@prisma/client/';
+  const imports=['deploy/scripts/online-owner-install-guard.mjs','deploy/scripts/prebuilt-release-plan.mjs',
+   'deploy/scripts/preserved-clamav.mjs','backend/scripts/preserved-clamav-policy.mjs',
+   'deploy/scripts/production-image-execution-binding.mjs','scripts/deployment-existing-release.mjs',
+   'scripts/performance-deployment-environment.mjs'];
+  const clientFiles=['index.js','package.json','runtime/library.js','schema.prisma',
+   'libquery_engine-debian-openssl-3.0.x.so.node'].map(name=>client+name);
+  const verify=names=>{
+   guard();
+   for(const name of names){
+    assert.ok(Object.hasOwn(files,name),'Missing pinned installation dependency');
+    read(path.join(root,name),files[name]);
+   }
+  };
+  verify(imports);
+  const {validatePrebuiltReleasePlan,validateConfigurationHostFiles}=await import('./prebuilt-release-plan.mjs');
+  validateConfigurationHostFiles(files);
+  const {productionImageStore}=await import('./production-image-execution-binding.mjs');
+  const {releaseServices}=await import('../../scripts/deployment-existing-release.mjs');
+  verify(imports);
+  verify(clientFiles);
   const actual={head:await git('rev-parse','HEAD'),tree:await git('rev-parse','HEAD^{tree}'),status:await git('status','--porcelain','--untracked-files=all'),
    inquiryGitlink:await git('rev-parse','HEAD:apps/sabalan-inquiry'),inquiryHead:await git('-C','apps/sabalan-inquiry','rev-parse','HEAD'),inquiryStatus:await git('-C','apps/sabalan-inquiry','status','--porcelain','--untracked-files=all'),
-   operations:{receiptSha256:configuration.hostPackReceiptSha256,files:{}},buildReceipts:{},archiveReceipts:{},images:{}};
-  for(const[relative,reference]of Object.entries(receipt.outputs)){
-   assert.match(relative,/^[a-zA-Z0-9_.-]+(?:\/[a-zA-Z0-9_.-]+)*$/);assert.ok(!relative.split('/').includes('..'));
-   const raw=read(path.join(root,relative),reference.sha256);assert.equal(raw.length,reference.bytes);actual.operations.files[relative]=sha(raw);
-  }
+   operations:{receiptSha256:configuration.hostPackReceiptSha256,files},buildReceipts:{},archiveReceipts:{},images:{}};
   actual.imageStore=productionImageStore(JSON.parse(await docker(['info','--format','{{json .}}'])));
   for(const role of ['backend','frontend','inquiry']){
    const selection=plan.images[role];assert.match(selection.image,/^sha256:[a-f0-9]{64}$/);
@@ -89,7 +113,8 @@ export async function observeOriginalOwnerInstall(configurationFile,configuratio
   const coordinationRoot=coordination[0].Source;assert.equal(fs.realpathSync(coordinationRoot),coordinationRoot);const directory=fs.lstatSync(coordinationRoot,{bigint:true});assert.ok(directory.isDirectory()&&directory.uid===0n&&!(directory.mode&0o022n));
   absent(path.join(coordinationRoot,'deployment-maintenance.json'));
   const url=new URL(configuration.databaseUrl);assert.equal(url.protocol,'postgresql:');assert.equal(url.searchParams.get('connection_limit'),'1');assert.equal(url.searchParams.get('pool_timeout'),'10');
-  const {PrismaClient}=require('./online-release-host-dependencies/node_modules/@prisma/client');database=new PrismaClient({datasources:{db:{url:url.href}}});
+  verify(clientFiles);
+  const {PrismaClient}=require(path.join(root,client,'index.js'));database=new PrismaClient({datasources:{db:{url:url.href}}});
   const active=await database.$queryRaw`SELECT id FROM deployment_operations WHERE "activeKey" IS NOT NULL`;assert.equal(active.length,0,'ONLINE_INSTALL_ACTIVE_DATABASE_OPERATION');
   const[identity]=await database.$queryRaw`SELECT current_database() AS name,(pg_control_system()).system_identifier::text AS system`;
   assert.equal(identity.name,decodeURIComponent(url.pathname.slice(1)));assert.match(identity.system,/^[0-9]+$/);

@@ -132,7 +132,7 @@ test('statement exports warn even when there are no posted movements and do not 
   assert.match(statementHtml(statement), /۱ سابقه تجاری نیازمند بررسی/);
   const xlsx = await import('xlsx');
   const book = xlsx.read(statementWorkbook(statement));
-  assert.match(xlsx.utils.sheet_to_csv(book.Sheets['خلاصه تومانی']), /۱ سابقه تجاری نیازمند بررسی/);
+  assert.match(xlsx.utils.sheet_to_csv(book.Sheets['خلاصه ریالی']), /۱ سابقه تجاری نیازمند بررسی/);
 });
 
 test('equal fractional rial sources require a precision decision, not a Sepidar discrepancy', async () => {

@@ -786,7 +786,7 @@ test('statement shows pending departures only in records and posts only the sele
   await page.getByRole('button',{name:'گردش حساب',exact:true}).click();
   const panel=page.getByRole('region',{name:'خروج‌های در انتظار ثبت'});
   await expect(page.getByRole('heading',{name:'خلاصه گردش',exact:true})).toBeVisible();
-  await expect(page.getByRole('heading',{name:'ریزگردش',exact:true})).toBeVisible();
+  await expect(page.getByRole('heading',{name:'گردش حساب عادی',exact:true})).toBeVisible();
   const summary = page.getByRole('group',{name:'شاخص‌های گردش حساب'});
   for (const label of ['مانده اول دوره','جمع بدهکار','جمع بستانکار','مانده پایان دوره'])
     await expect(summary.getByText(label,{exact:true})).toBeVisible();
@@ -819,20 +819,20 @@ test('statement shows pending balance, linked return and directs settlement to t
       kind:'SALE',dispatchNumber:'2',unpaidRials:'700000000',relatedItemIds:['return1'],
     }]}}}));
   await page.getByRole('button',{name:'گردش حساب',exact:true}).click();
-  await expect(page.getByRole('region',{name:'جدول ریزگردش'})).toContainText('۵۰۰ تومان · بستانکار');
+  await expect(page.getByRole('region',{name:'جدول ریزگردش'})).toContainText('۵٬۰۰۰ ریال · بستانکار');
   const table=page.getByRole('region',{name:'جدول ریزگردش'});
-  await expect(table).toContainText('فروش · فاکتور خروج ۲');
+  await expect(table).toContainText('فاکتور خروج ۲');
   await expect(table).toContainText('بارنامه ۱');
   await expect(table).not.toContainText(/TRIP-|ACC-/);
-  const cells = table.locator('tbody tr').first().getByRole('cell');
-  await expect(cells).toHaveCount(7);
+  const cells = table.locator('tbody tr').filter({hasText:'فاکتور خروج ۲'}).first().getByRole('cell');
+  await expect(cells).toHaveCount(9);
   await expect(cells.nth(1).getByRole('button')).toHaveCount(0);
   await expect(cells.last().getByRole('button')).toHaveCount(2);
   for(const cell of await cells.all()){
     await expect(cell).toHaveCSS('vertical-align','middle');
     await expect(cell).toHaveCSS('text-align','right');
   }
-  const buttons = table.getByRole('button');
+  const buttons = cells.last().getByRole('button');
   await expect(buttons).toHaveCount(2);
   for (const action of await buttons.all()) {
     const metrics = await action.evaluate(el=>[el.getBoundingClientRect().height,parseFloat(getComputedStyle(el).borderTopLeftRadius)]);
@@ -840,7 +840,7 @@ test('statement shows pending balance, linked return and directs settlement to t
     expect(metrics[1]).toBeLessThanOrEqual(12);
   }
   await page.getByRole('button',{name:/جزئیات بار و فاکتور/}).click();
-  await expect(page.getByRole('button',{name:/برگشت فروش ۵۰۰ تومان/})).toBeVisible();
+  await expect(page.getByRole('button',{name:/برگشت فروش ۵٬۰۰۰ ریال/})).toBeVisible();
   await page.getByRole('button',{name:/برگشت فروش ۵۰۰ تومان/}).click();
   await expect(page.getByText('سند آزمایشی برگشت فروش',{exact:true})).toBeVisible();
   await page.keyboard.press('Escape');

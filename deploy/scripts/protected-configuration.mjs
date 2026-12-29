@@ -499,7 +499,9 @@ const inspectInterruptedDrain = Symbol('inspect-interrupted-drain');
 
 // Keep Docker inspect output in memory only. Persist no environment, command,
 // mount paths, credentials or runtime claim bytes, even on a failed census.
-async function readerInventory(request, rollbackReleaseSetSha256, guard, recorded = null, closed = false, recovering = false) {
+async function readerInventory(request, rollbackReleaseSetSha256, guard, recorded = null, closed = false, originalWorker = null) {
+  const recovering = originalWorker !== null;
+  if (recovering) assert.ok(digest(originalWorker) && closed instanceof Set);
   // Preserve the original inventory hash without replacing the live request
   // heartbeat used by the guard and independent drain decision.
   if (recorded) assert.ok(digest(recorded.heartbeat) && recorded.heartbeat !== request.heartbeat);
@@ -581,7 +583,9 @@ async function readerInventory(request, rollbackReleaseSetSha256, guard, recorde
           assert.deepEqual(values('BACKEND_RUNTIME_ROLE'), ['erp-api']);
           assert.deepEqual(values('ERP_API_BUILD_ID'), [reader.buildId]);
           assert.deepEqual(values('ERP_API_IMAGE'), [reader.image]);
-          assert.deepEqual(values('ERP_API_WORKER_SHA256'), [recorded.priorWorker]);
+          // Starting an existing container does not rewrite its environment.
+          assert.deepEqual(values('ERP_API_WORKER_SHA256'), [originalWorker]);
+          if (recorded.priorWorker !== originalWorker) assert.equal(row.Config.Hostname, row.Id.slice(0, 12));
           bind('/run/sabalan-api-grants', '/var/lib/sabalan-blue-green/api-grants/' + slot, false);
           bind('/app/recovery-coordination/erp-api/' + slot, path.join(coordination, 'erp-api', slot), true);
         }
@@ -613,7 +617,9 @@ async function readerInventory(request, rollbackReleaseSetSha256, guard, recorde
       const addresses = row.Config.Env.filter(line => line.startsWith('ERP_API_EDGE_IPV4='));
       assert.equal(addresses.length, 1);
       if (!isStopped(row)) verifyErpApiCarrier({ row, binding, workerSha256: priorWorker, edgeAddress: addresses[0].split('=')[1] });
-      claims.set(service, readerClaim(binding.buildId, priorWorker, isStopped(row),
+      // A stopped API's terminal claim still belongs to the drained Worker.
+      const claimWorker = recovering && isStopped(row) ? originalWorker : priorWorker;
+      claims.set(service, readerClaim(binding.buildId, claimWorker, isStopped(row),
         claim => verifyRetiredApi(binding, recorded.carriers.find(c => c.service === service).id, row, claim)));
       expected.add(service);
     }
@@ -831,6 +837,47 @@ async function interruptedReaderRecovery(owner, request, mode) {
     apis: Object.freeze(measured.stopped.filter(id => id !== worker.id)) });
 }
 
+// Start watching only after the new Worker has passed independent review
+// and the live census. The issuer must publish after this absence check.
+function watchApiRebind(inventory, id, workerSha256) {
+  assert.ok(digest(workerSha256) && workerSha256 !== inventory.priorWorker && digest(id));
+  const { service, image } = inventory.carriers.find(row => row.id === id);
+  const reader = inventory.readers.find(row => row.service === service);
+  const slot = bytesDigest(reader.buildId);
+  assert.ok(service === 'backend-api-' + slot.slice(0, 48) && image === reader.image);
+  const directory = path.join('/var/lib/sabalan-blue-green/api-grants', slot);
+  const file = path.join(directory, workerSha256 + '.json');
+  const directoryIdentity = () => {
+    for (let parent = directory; ; parent = path.dirname(parent)) {
+      const current = fs.lstatSync(parent);
+      assert.ok(current.isDirectory() && current.uid === 0 && !(current.mode & 0o022));
+      if (parent === '/') break;
+    }
+    const current = fs.lstatSync(directory, { bigint: true });
+    assert.ok(current.isDirectory() && current.uid === 0n && !(current.mode & 0o077n));
+    return [current.dev, current.ino];
+  };
+  const root = directoryIdentity();
+  assert.ok(!stat(file));
+  // Match backend-runtime-owner.py encode(): sorted keys, compact JSON, LF.
+  const bytes = Buffer.from(JSON.stringify({ container: id, format: 'sabalan-api-rebind/v1',
+    image, service, workerSha256 }) + '\n');
+  const digestPin = bytesDigest(bytes);
+  let identity;
+  return signedPin => {
+    assert.equal(signedPin, digestPin);
+    assert.deepEqual(directoryIdentity(), root);
+    const current = fs.lstatSync(file, { bigint: true });
+    assert.ok(current.isFile() && current.uid === 0n && current.nlink === 1n && !(current.mode & 0o077n));
+    identity ??= [current.dev, current.ino, current.ctimeNs, current.mtimeNs];
+    assert.deepEqual([current.dev, current.ino, current.ctimeNs, current.mtimeNs], identity);
+    assert.ok(readPinnedContent(file, signedPin, { maximum: 16384 }).equals(bytes));
+    const after = fs.lstatSync(file, { bigint: true });
+    assert.deepEqual([after.dev, after.ino, after.ctimeNs, after.mtimeNs], identity);
+    assert.deepEqual(directoryIdentity(), root);
+  };
+}
+
 // No dispatch from main(), install() or the observation callback. A separate
 // recovery owner must authenticate the exact intent and each transition.
 // A durable intent is never removed or interpreted as permission to resume.
@@ -859,6 +906,8 @@ async function recoverInterruptedReaders(owner, request) {
     independentReadback: proof.independentReadback, order }) + '\n');
   const pin = bytesDigest(bytes);
   const expected = structuredClone(inventory);
+  const rebindChecks = new Map();
+  const admittedGrants = new Map();
   let fence;
   const fenceIdentity = () => {
     const { dev, ino, ctimeNs } = fs.lstatSync(file, { bigint: true });
@@ -878,7 +927,7 @@ async function recoverInterruptedReaders(owner, request) {
   const census = async () => {
     verifyMaintenance();
     await check();
-    const exited = await readerInventory(request, rollbackReleaseSetSha256, check, expected, remaining, true);
+    const exited = await readerInventory(request, rollbackReleaseSetSha256, check, expected, remaining, inventory.priorWorker);
     assert.equal(exited.length, remaining.size);
     for (const { id, terminal, finished } of exited) {
       const index = measured.stopped.indexOf(id);
@@ -920,6 +969,19 @@ async function recoverInterruptedReaders(owner, request) {
     } else assert.deepEqual(carrier, expected.carriers.find(row => row.id === order[index]));
     assert.deepEqual(await recoveryHandoff(owner, request, rollbackReleaseSetSha256, predecessor), handoff);
     await census();
+    if (expected.priorWorker !== inventory.priorWorker) {
+      assert.equal(readerClaim(null, expected.priorWorker, false).active, expected.priorWorker);
+      const id = order[index];
+      if (stage === 'after' && id === worker.id) {
+        for (const api of apis) rebindChecks.set(api, watchApiRebind(inventory, api, expected.priorWorker));
+      } else if (stage === 'before') {
+        assert.ok(id !== worker.id && rebindChecks.has(id) && !admittedGrants.has(id) &&
+          digest(decision.rebindGrantSha256));
+        admittedGrants.set(id, decision.rebindGrantSha256);
+      }
+      // Pin the exact grant through the API start and all later reviews.
+      for (const [api, grant] of admittedGrants) rebindChecks.get(api)(grant);
+    }
     assert.ok(decision.expiresAt > Date.now() + 30000);
     return decision.expiresAt;
   };

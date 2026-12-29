@@ -90,6 +90,11 @@ def _sms_checkpoint_control(*, session, identity, graph, image_inspect, retentio
                        binding, ensure_ascii=False, separators=(',', ':'), allow_nan=False).encode().hex(),
                    DEPLOYMENT_REMOTE_RETENTION_RECEIPT=f'/app/deployment-reports/remote-retention-{operation}-BEFORE_CHECKPOINT.json',
                    DEPLOYMENT_REMOTE_RETENTION_RECEIPT_SHA256=retention_sha256)
+        if 'preservedClamav' in session:
+            scanner = json.dumps(session['preservedClamav'], separators=(',', ':'), ensure_ascii=False,
+                                 allow_nan=False).encode()
+            _require(0 < len(scanner) <= 16384)
+            env['DEPLOYMENT_PRESERVED_CLAMAV_BINDING_HEX'] = scanner.hex()
         for role in ('backend', 'frontend', 'nginx', 'postgres', 'clamav'):
             if role == 'clamav' and not previous.get(role):
                 continue

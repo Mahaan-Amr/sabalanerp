@@ -47,7 +47,7 @@ def _render_checkpoint(argv, env, graph, identity):
     require(resolved == dict(original, image=env['DEPLOYMENT_BACKEND_IMAGE'], environment=expected))
 
 
-def _owned_checkpoint(*, heartbeat, deadline, lock, session, identity, pin, advisory_pid, plan_raw, operator_commit):
+def _owned_checkpoint(*, deadline, lock, session, identity, pin, advisory_pid, plan_raw, operator_commit):
     """Single-threaded original owner only, after admission and retention.
 
     The private control heartbeat must confirm success explicitly. No renewal
@@ -55,9 +55,12 @@ def _owned_checkpoint(*, heartbeat, deadline, lock, session, identity, pin, advi
     """
     import time
     from erp_sms_checkpoint_sync import _checkpoint_sync
+    from erp_sms_heartbeat import _sms_heartbeat
 
     held = lock.check()
     sources = _source_guard(plan_raw=plan_raw, operator_commit=operator_commit, lock=lock, session=session)
+    heartbeat = _sms_heartbeat(lock=lock, session=session, identity=identity, pin=pin,
+                               advisory_pid=advisory_pid, plan_raw=plan_raw, operator_commit=operator_commit)
     require(session['phase'] == 'SERVICES_DRAINED' and len(os.listdir('/proc/self/task')) == 1
             and heartbeat() is True and lock.check() == held)
     sources()

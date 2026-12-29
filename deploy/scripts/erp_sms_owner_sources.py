@@ -32,6 +32,7 @@ _SOURCES = (
     'erp_sms_custody.py',
     'erp_sms_drain.py',
     'erp_sms_drained_lease.py',
+    'erp_sms_heartbeat.py',
     'erp_sms_inputs.py',
     'erp_sms_install_compare.py',
     'erp_sms_installation.py',

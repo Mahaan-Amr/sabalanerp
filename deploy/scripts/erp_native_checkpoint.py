@@ -364,6 +364,99 @@ def read_checkpoint(authority):
     return dict(identity=identity, checkpoint=row)
 
 
+def read_sms_return_checkpoint(owner, operation):
+    """Completed 559 only. Private in-process observation, never a routing mode.
+
+    The native observer must authenticate the latest checkpoint and the
+    original install receipt and activation readback independently of this
+    query. A routing request, including a holder name, cannot supply them.
+    """
+    from native_advisory import NativeAdvisory
+    from native_lease import holder_sql
+    from erp_native_release import observer
+
+    pg.require(type(owner) is NativeAdvisory and re.fullmatch('edge-[0-9a-f]{32}', operation),
+               'live SMS return owner required')
+    lock, session, pin = owner.binding(operation)
+    identity = pg.verify()
+    pg.check_identity(pin, identity)
+    pg.require(lock == _lock() and identity['database'] == 'sabalanerp'
+               and identity['auth'] == 'scram' and identity['operator'] == identity['peerRole']
+               and callable(globals().get('catalog_origin')), 'SMS return lineage unavailable')
+    from erp_sms_return import sms_return_catalog_sql, sms_return_observation
+
+    # No issuer in the legacy observer. Do not recover missing evidence
+    # from the ledger being checked, a worker claim, or the routing payload.
+    verify = getattr(observer(), 'verified_sms_return_evidence', None)
+    pg.require(callable(verify), 'independent SMS return evidence unavailable')
+
+    def evidence():
+        proof = verify(identity, operation, session)
+        pg.require(type(proof) is dict and set(proof) == {
+            'deployment_id', 'target_commit', 'receipt_sha256', 'activation_micros',
+            'latest_deployment_id', 'latest_target_commit', 'checkpoint_sha256',
+        } and all(type(value) is str for value in proof.values())
+            and re.fullmatch('deploy-[a-zA-Z0-9_-]{1,43}', proof['latest_deployment_id'])
+            and re.fullmatch('[a-f0-9]{40}', proof['latest_target_commit'])
+            and re.fullmatch('[a-f0-9]{64}', proof['checkpoint_sha256']),
+            'invalid SMS return evidence')
+        return proof.copy()
+
+    proof = evidence()
+    latest = proof['latest_deployment_id']
+    fragment = sms_return_catalog_sql(identity, deployment_id=proof['deployment_id'],
+                                      target_commit=proof['target_commit'],
+                                      receipt_sha256=proof['receipt_sha256'],
+                                      activation_micros=proof['activation_micros'])
+    # One SELECT ties the original installation, retained 558 history, latest
+    # completed release, live database and exact advisory session together.
+    sql = f"""BEGIN READ ONLY;
+    SET LOCAL search_path=pg_catalog;
+    SET LOCAL lock_timeout='1s';
+    SET LOCAL statement_timeout='5s';
+    SELECT json_build_object('id',d.id,'releaseId',d."releaseId",
+      'dispatchEffectiveAt',(SELECT to_char("effectiveAt",'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+          FROM public.dispatch_delivery_receipt_activation WHERE id=1),
+      'readerReceipt',(SELECT encode(sha256(convert_to(logs,'UTF8')),'hex')
+          FROM public._prisma_migrations WHERE migration_name='{READER}' AND rolled_back_at IS NULL),
+      'paperReceipt',(SELECT encode(sha256(convert_to(logs,'UTF8')),'hex')
+          FROM public._prisma_migrations WHERE migration_name='{PAPER}' AND rolled_back_at IS NULL),
+      'checksum',meta.c->>'checksum','size',meta.c->>'size','databaseOid',db.oid::text,
+      'systemIdentifier',(pg_control_system()).system_identifier::text,'operator',current_user,
+      'lockPid',a.pid,'lockBirth',extract(epoch FROM a.backend_start)::text,
+      'ledger',sms_return.ledger,'smsActivationMicros',sms_return."smsActivationMicros")
+    FROM public.deployment_operations d
+    CROSS JOIN LATERAL ({fragment}) AS sms_return
+    CROSS JOIN LATERAL (SELECT d."checkpointJson" AS c) meta
+    CROSS JOIN pg_database db CROSS JOIN pg_stat_activity a
+    WHERE ({holder_sql(operation, pin, session)})
+      AND db.datname=current_database() AND current_setting('listen_addresses')=''
+      AND a.pid={session[0]} AND a.client_addr IS NULL
+      AND d.id='{latest}' AND d."releaseId"='{latest[7:]}' AND d."targetCommit"='{proof['latest_target_commit']}'
+      AND d."reportJson"->>'deploymentId'=d.id AND d."reportJson"->>'releaseId'=d."releaseId"
+      AND current_setting('max_connections')::integer - current_setting('superuser_reserved_connections')::integer
+          - (SELECT count(*) FROM pg_stat_activity WHERE backend_type='client backend') >= 10
+      AND meta.c @> '{{"localVerified":true,"remoteVerified":true,"restoreVerified":true,"manifestReadable":true}}'::jsonb
+      AND meta.c->>'id'=d.id AND meta.c->>'deploymentId'=d.id
+      AND meta.c->>'releaseId'=d."releaseId" AND meta.c->>'targetCommit'=d."targetCommit"
+      AND meta.c->>'checksum'='{proof['checkpoint_sha256']}' AND meta.c->>'size' ~ '^[1-9][0-9]*$'
+      AND meta.c->'sourceDatabase'=jsonb_build_object('name',current_database(),'oid',db.oid::text,
+          'systemIdentifier',(pg_control_system()).system_identifier::text)
+      AND meta.c->'manifest'->>'formatVersion'='2' AND meta.c->'manifest'->>'applicationTopology'='erp-only';
+    ROLLBACK;"""
+    row = pg.bounded_query([pg.PSQL, '-XwqAt', '-v', 'ON_ERROR_STOP=1', '-h', pg.SOCKET,
+                            '-p', '5432', '-U', identity['operator'], '-d',
+                            f"dbname=sabalanerp require_auth=scram-sha-256 passfile={pg.BASE}/pgpass",
+                            '-c', sql])
+    observation = sms_return_observation(row, activation_micros=proof['activation_micros'])
+    pg.require(row['lockPid'] == session[0] and row['lockBirth'] == session[1]
+               and all(row.pop(k) == identity[k] for k in ('systemIdentifier', 'databaseOid', 'operator'))
+               and evidence() == proof and identity == pg.verify() and lock == _lock()
+               and owner.binding(operation) == (lock, session, pin), 'SMS return owner changed')
+    return dict(identity=identity, checkpoint=row, productionAdmission=observation['productionAdmission'],
+                rollbackAllowed=observation['rollbackAllowed'], workerStartAllowed=observation['workerStartAllowed'])
+
+
 def hold_online():
     import os
     from native_advisory import InheritedHost, NativeAdvisory

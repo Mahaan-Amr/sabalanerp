@@ -574,6 +574,9 @@ if __name__ == "__main__":
         if sys.argv[1:] == ["hold-online"]:
             hold_online()
             sys.exit(0)
+        if sys.argv[1:] == ["hold-sms-return"]:
+            hold_sms_return()
+            sys.exit(0)
         pg.require(len(sys.argv) == 1, "unexpected arguments")
         request = sys.stdin.buffer.read(2049)
         pg.require(len(request) <= 2048, "oversize authority")

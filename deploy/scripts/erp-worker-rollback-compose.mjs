@@ -1,0 +1,100 @@
+import { createHash } from 'node:crypto';
+import { isDeepStrictEqual as same } from 'node:util';
+import { registrySource, registryTarget } from './biometric-registry-binding.mjs';
+import { withWorkerStagingCompose } from './erp-worker-staging-compose.mjs';
+
+const setting = 'BIOMETRIC_WORKSTATION_REGISTRY_DIR';
+const sha = data => createHash('sha256').update(data).digest('hex');
+const failure = () => new Error('ERP_WORKER_ROLLBACK_COMPOSE_UNPROVEN');
+function check(ok) {
+  if (!ok) throw failure();
+}
+
+// Only the two additions made by withWorkerRestoration may be absent from
+// the legacy document. Use the already escaped Compose values exactly once.
+function originalDocument(input, original, staged) {
+  const document = JSON.parse(input.toString('utf8'));
+  const backend = document.services.backend;
+  check(document.name === 'sabalanerp' && same(Object.keys(document.services), ['backend']) &&
+    backend.image === original.identity.imageId && backend.restart === 'no' && backend.pull_policy === 'never' &&
+    backend.environment[setting] === registryTarget && same(backend.volumes.at(-1), staged.registry));
+  delete backend.environment[setting];
+  backend.volumes.pop();
+
+  const escaped = value => value.replaceAll('$', () => '$$');
+  const env = original.config.Env.map(line => {
+    const split = line.indexOf('=');
+    check(split > 0 && line.slice(0, split) !== setting);
+    return [line.slice(0, split), escaped(line.slice(split + 1))];
+  });
+  check(env.length === Object.keys(backend.environment).length &&
+    same(backend.environment, Object.fromEntries(env)));
+
+  // The shared renderer already checked propagation, named volumes, native
+  // socket, modes and exact source paths. Reconcile the final legacy set.
+  const remaining = new Map(original.mounts.map(tuple => [tuple[3], tuple]));
+  check(remaining.size === original.mounts.length);
+  for (const mount of backend.volumes) {
+    const [type, name, source, target, rw] = remaining.get(mount.target);
+    check(remaining.delete(target) && target !== registryTarget && source !== registrySource &&
+      mount.type === type && mount.read_only === !rw);
+    if (type === 'bind') {
+      check(mount.source === escaped(source) && mount.bind.create_host_path === false);
+    } else {
+      check(type === 'volume' && same(document.volumes[mount.source], { external: true, name }));
+    }
+  }
+  check(!remaining.size);
+  return Buffer.from(JSON.stringify(document));
+}
+
+// Called only inside capturePreviousWorker.checkRestoration, before drain
+// admission. The owner's live guard and pin reader own that boundary. This
+// comparison cannot decide enrollment state or authorize a later rollback.
+export async function withWorkerRollbackCompose(owner, bytes, canonicalService, staged, consume) {
+  try {
+    const { inventory, guard, readVerifiedDefinitionPin } = owner;
+    check(Buffer.isBuffer(bytes) && bytes.length > 0 && bytes.length <= 525000 && typeof consume === 'function');
+    const definitionSha256 = sha(bytes);
+    const inventorySha256 = sha(JSON.stringify(inventory));
+    async function verifyOwner() {
+      check(await guard() === true);
+      try {
+        const pin = await readVerifiedDefinitionPin();
+        check(pin.definitionSha256 === definitionSha256 && pin.inventorySha256 === inventorySha256);
+      } finally {
+        check(await guard() === true && sha(bytes) === definitionSha256 &&
+          sha(JSON.stringify(inventory)) === inventorySha256);
+      }
+    }
+    await verifyOwner();
+    const original = JSON.parse(bytes.toString('utf8'));
+    const workers = inventory.carriers.filter(item => item.service === 'backend');
+    check(original.format === 'sabalan-erp-worker-definition/v1' && workers.length === 1 &&
+      original.inventorySha256 === inventorySha256 && original.deploymentId === inventory.deploymentId &&
+      original.identity.containerId === workers[0].id && original.identity.imageId === workers[0].image &&
+      original.activeClaimSha256 === inventory.priorWorker && workers[0].activeClaimSha256 === inventory.priorWorker &&
+      original.identity.imageId === inventory.previousBackend && staged.image === inventory.previousBackend &&
+      original.config.Image === staged.image && original.config.Env.includes('APP_COMMIT=' + original.sourceCommit) &&
+      original.config.Env.includes('DEPLOYMENT_RELEASE_ID=' + original.releaseId) &&
+      original.config.Env.every(line => line.split('=', 1)[0] !== setting) &&
+      same(staged.config, { ...original.config, Env: [...original.config.Env, setting + '=' + registryTarget] }) &&
+      ['no', 'unless-stopped'].includes(original.hostConfig.RestartPolicy.Name) &&
+      same(staged.hostConfig, { ...original.hostConfig,
+        RestartPolicy: { ...original.hostConfig.RestartPolicy, Name: 'no' } }) &&
+      same(staged.mounts, original.mounts));
+
+    await withWorkerStagingCompose(canonicalService, staged, async input => {
+      const rollback = originalDocument(input, original, staged);
+      try {
+        await verifyOwner();
+        await consume(rollback);
+      } finally {
+        rollback.fill(0);
+        await verifyOwner();
+      }
+    });
+  } catch {
+    throw failure();
+  }
+}

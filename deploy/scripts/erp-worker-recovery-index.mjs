@@ -53,7 +53,7 @@ function readPrivate(file, directory, mode, limit) {
 
 // The private installation owner supplies the same guarded store and verified
 // pin reader as capture. Never accept a path, plaintext or pin from the index.
-async function withIndex(owner, install, observation, inputs) {
+async function withIndex(owner, install, observation, inputs, consume) {
   let dir;
   try {
     requireIndex(process.platform === 'linux' && process.geteuid() === 0);
@@ -95,8 +95,13 @@ async function withIndex(owner, install, observation, inputs) {
       return pin;
     });
     const pins = objects();
-    if (!install) await readWorkerRecoveryMember({ guard, storage, inventory, readVerifiedDefinitionPin }, reference, bytes => {
+    if (!install) await readWorkerRecoveryMember({ guard, storage, inventory, readVerifiedDefinitionPin }, reference, async bytes => {
       requireIndex(sha(bytes) === definitionSha256);
+      if (consume !== undefined) {
+        requireIndex(typeof consume === 'function' && same(objects(), pins) && same(read(), original));
+        await check();
+        requireIndex(await consume(bytes) === undefined && sha(bytes) === definitionSha256);
+      }
     });
     await check();
     requireIndex(same(objects(), pins));
@@ -137,6 +142,6 @@ export function captureIndexedWorker(owner, observation, inputs) {
 
 // Resolves an existing reference only. Neither read proves remote decryption,
 // restore readiness, stop authority or permission to replace a carrier.
-export function readWorkerRecoveryIndex(owner) {
-  return withIndex(owner, false);
+export function readWorkerRecoveryIndex(owner, consume) {
+  return withIndex(owner, false, undefined, undefined, consume);
 }

@@ -1300,7 +1300,8 @@ function inspectInstallationGate(operationId, kind, root, uid, held) {
   const r = json(request);
   const early = kind === 'early-interruption';
   const expires = early ? r.leaseExpiresAt : r.reviewExpiresAt;
-  const policy = json(capture(root + '/' + kind + '.policy.json', 0, 0o400, 16384));
+  const policyBytes = capture(root + '/' + kind + '.policy.json', 0, 0o400, 16384);
+  const policy = json(policyBytes);
   const fresh = () => {
     const now = Date.now();
     check([policy.validFrom, policy.validUntil, expires].every(Number.isSafeInteger) &&
@@ -1362,6 +1363,17 @@ function inspectInstallationGate(operationId, kind, root, uid, held) {
   // No independently qualified installation recovery executor or rebind
   // writer is installed. A policy digest cannot confer either capability.
   if (recovering(r)) throw new Error('BIOMETRIC_READER_RECOVERY_EXECUTOR_UNAVAILABLE');
+  if (kind === 'installation-gate' && r.command === 'installation-preflight') {
+    // Keep these facts inside the lock owner. No decision or authorization
+    // is inferred from the request or the existence of a policy file.
+    const binding = {...r};
+    for (const key of ['format', 'kind', 'operationId']) delete binding[key];
+    return Object.freeze({operationId, kind, requestSha256:sha(request),
+      policySha256:sha(policyBytes), sourceSha256:policy.sourceSha256,
+      binding:Object.freeze(binding), manifest:Object.freeze(policy.manifest),
+      recoveryHandoff:policy.recoveryHandoff, rollbackReleaseSetSha256:policy.rollbackReleaseSetSha256,
+      validFrom:policy.validFrom, expiresAt:policy.validUntil});
+  }
 }
 
 // No path, expected checksum, approval flag or decision object is accepted
@@ -1487,4 +1499,25 @@ function inspect(operationId, kind) {
 export function validateIndependentBiometricRequest(operationId, kind) {
   try { inspect(operationId, kind); }
   catch { throw new Error('BIOMETRIC_INDEPENDENT_EVIDENCE_UNPROVEN'); }
+}
+
+// Independent host only. The synchronous consumer may prepare an unsigned
+// proposal in memory. It must not publish, sign or release the storage lock.
+// Re-read the same custody files before allowing the owner to proceed.
+export function withIndependentBiometricPreflight(operationId, consume) {
+  try {
+    check(typeof consume === 'function');
+    const held = storageLock();
+    const readFresh = () => {
+      const facts = inspect(operationId, 'installation-gate');
+      check(facts?.binding.command === 'installation-preflight' && facts.expiresAt > Date.now() + 30000 &&
+        same(storageLock(), held));
+      return facts;
+    };
+    const facts = readFresh();
+    check(consume(facts) === undefined);
+    check(same(readFresh(), facts));
+  } catch {
+    throw new Error('BIOMETRIC_INDEPENDENT_EVIDENCE_UNPROVEN');
+  }
 }

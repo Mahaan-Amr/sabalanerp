@@ -639,6 +639,15 @@ Never use a successful comparison as an authorization or as a transferable
 receipt. The issuer must retain ownership, prevent replay and independently
 decide whether any response is allowed.
 
+For the initial installation preflight, the same independent owner can call
+`withIndependentBiometricPreflight(operationId, consume)` under that lock.
+The synchronous callback receives the validated request binding, policy and
+source digests, validity window and recovery manifest. It may prepare a private
+proposal in memory only. Discard it on any error, including a failed second
+read. The owner must retain the lock, decide independently and check freshness
+and replay before issuing anything. This interface cannot sign or publish a
+decision and does not apply to a drain, migration or switch.
+
 Transfer-owned input is untrusted. The validator reads the bounded request
 from the biometric-registry subdirectory of the independent checkpoints tree,
 replays both pinned journals and checks the exact lease, phase, generation,

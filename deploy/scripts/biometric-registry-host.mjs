@@ -624,6 +624,17 @@ function inspectCreatedReaders(context, plan, comparisons) {
 // Render only. Compose interpolation must preserve the entire effective
 // environment. Never return the private document or Docker diagnostics.
 function verifyStagingInput(bytes, service, image, lines) {
+  return verifyReaderRender(bytes, service, image, lines, null);
+}
+
+// Before enrollment, restoration must use the exact legacy environment and
+// original storage. A registry-bound reader cannot stand in for that backup.
+function verifyRollbackInput(bytes, service, image, lines, mounts) {
+  required(Array.isArray(mounts) && mounts.length > 0);
+  return verifyReaderRender(bytes, service, image, lines, mounts);
+}
+
+function verifyReaderRender(bytes, service, image, lines, legacy) {
   try {
     const rendered = JSON.parse(execute('/usr/bin/docker', ['--host=unix:///var/run/docker.sock',
       'compose','--env-file','/dev/null','-p','sabalanerp','-f','-','config','--format','json'], bytes));
@@ -633,13 +644,29 @@ function verifyStagingInput(bytes, service, image, lines) {
       required(split > 0);
       return [line.slice(0,split), line.slice(split+1)];
     }));
-    required(Object.keys(expected).length === lines.length && expected.BIOMETRIC_WORKSTATION_REGISTRY_DIR === registryTarget &&
+    if (legacy) {
+      required(!Object.hasOwn(expected, 'BIOMETRIC_WORKSTATION_REGISTRY_DIR'));
+      const prior = new Map(legacy.map(m => [m.Destination,m]));
+      required(prior.size === legacy.length && item.volumes.length === prior.size);
+      for (const mount of item.volumes) {
+        const old = prior.get(mount.target);
+        required(old && prior.delete(mount.target) && mount.target !== registryTarget &&
+          mount.type === old.Type && (mount.read_only ?? false) === !old.RW);
+        if (mount.type === 'volume') {
+          const volume = rendered.volumes[mount.source];
+          required(volume.external === true && volume.name === old.Name);
+        } else required(mount.type === 'bind' && mount.source !== registrySource &&
+          mount.source === old.Source && (mount.bind?.propagation ?? 'rprivate') === old.Propagation);
+      }
+      required(!prior.size);
+    } else required(expected.BIOMETRIC_WORKSTATION_REGISTRY_DIR === registryTarget &&
+      item.volumes.filter(m => m.target === registryTarget && m.type === 'bind' &&
+        m.source === registrySource && m.read_only === true && m.bind?.propagation === 'rprivate').length === 1);
+    required(Object.keys(expected).length === lines.length &&
       rendered.name === 'sabalanerp' && isDeepStrictEqual(Object.keys(rendered.services), [service]) &&
       item.image === image && item.restart === 'no' && item.pull_policy === 'never' &&
       isDeepStrictEqual(item.environment, expected) && item.volumes.every(m => m.type === 'volume' ||
-        m.type === 'bind' && m.bind?.create_host_path !== true) &&
-      item.volumes.filter(m => m.target === registryTarget && m.type === 'bind' &&
-        m.source === registrySource && m.read_only === true && m.bind?.propagation === 'rprivate').length === 1);
+        m.type === 'bind' && m.bind?.create_host_path !== true));
     const [name, hash, ...extra] = execute('/usr/bin/docker', ['--host=unix:///var/run/docker.sock',
       'compose','--env-file','/dev/null','-p','sabalanerp','-f','-','config','--hash',service], bytes).split(/\s+/);
     required(name === service && digest(hash) && !extra.length);
@@ -751,8 +778,12 @@ async function createInstallationReaders(context, plan, privateApis, comparisons
         'image','inspect',old.image]));
       required(images.length === 1 && images[0].Id === old.image && privateApis.has(old.service));
       let hash;
-      await withRetainedApiStaging({...privateApis.get(old.service), plan, row, immutableImageInspect:images[0],
-        assertOwnership}, bytes => {
+      const input = {...privateApis.get(old.service), plan, row, immutableImageInspect:images[0], assertOwnership};
+      const {withRetainedApiRollback} = await import('./erp-retained-api-rollback.mjs');
+      await withRetainedApiRollback(input, bytes => {
+        verifyRollbackInput(bytes, old.service, old.image, config.Env, row.Mounts);
+      });
+      await withRetainedApiStaging(input, bytes => {
           hash = verifyStagingInput(bytes, old.service, old.image,
             [...config.Env, 'BIOMETRIC_WORKSTATION_REGISTRY_DIR=' + registryTarget]);
         });
@@ -1425,6 +1456,10 @@ async function withInstallationOwner(input, work, observationOnly, recoverySteps
                 isDeepStrictEqual(staged.registry, {type:'bind', source:registrySource, target:registryTarget,
                   read_only:true, bind:{create_host_path:false, propagation:'rprivate'}}) &&
                 sha(JSON.stringify(staged.mounts.map(tuple => sha(JSON.stringify(tuple))).sort())) === old.mountsSha256);
+              const {withWorkerRollbackCompose} = await import('./erp-worker-rollback-compose.mjs');
+              await withWorkerRollbackCompose(context, bytes, canonicalService, staged, input => {
+                verifyRollbackInput(input, 'backend', old.image, fresh.Config.Env, fresh.Mounts);
+              });
               if (inventory.candidateBackend === inventory.previousBackend) {
                 const {withWorkerStagingCompose} = await import('./erp-worker-staging-compose.mjs');
                 await guard();
@@ -1529,7 +1564,27 @@ async function withInstallationOwner(input, work, observationOnly, recoverySteps
               return true;
             };
             await guard();
-            gate.workerReference = await readWorkerRecoveryIndex(workerMemberContext(inventory, guard));
+            const context = workerMemberContext(inventory, guard);
+            const old = inventory.carriers.find(item => item.service === 'backend');
+            gate.workerReference = await readWorkerRecoveryIndex(context, async bytes => {
+              // This interruption resumes the original container. Compare
+              // its effective state without requiring a replacement render.
+              const saved = JSON.parse(bytes.toString('utf8'));
+              const matches = readerRows().filter(row => row.Id === old.id);
+              const [row] = matches;
+              required(matches.length === 1 && row.Name === '/sabalanerp-backend-1' &&
+                row.Image === old.image && row.State.Status === 'exited' && row.State.Pid === 0 &&
+                row.State.Running === false && row.State.Error === '' && row.State.ExitCode === 0 &&
+                !row.State.Restarting && !row.State.Paused && !row.State.OOMKilled && !row.State.Dead &&
+                saved.format === 'sabalan-erp-worker-definition/v1' && saved.deploymentId === inventory.deploymentId &&
+                saved.inventorySha256 === approval.inventorySha256 && saved.activeClaimSha256 === inventory.priorWorker &&
+                saved.identity.containerId === old.id && saved.identity.imageId === old.image &&
+                saved.identity.startedAt === row.State.StartedAt &&
+                sha(JSON.stringify([row.State.StartedAt, row.RestartCount])) === old.lifetimeSha256 &&
+                isDeepStrictEqual(row.Config, saved.config) && isDeepStrictEqual(row.HostConfig, saved.hostConfig));
+              preservedReaderMounts(row, old, false);
+              required(sha(JSON.stringify(saved.mounts.map(tuple => sha(JSON.stringify(tuple))).sort())) === old.mountsSha256);
+            });
             required(digest(gate.workerReference) && await guard());
           }
           const {erpWorkerSha256} = await import('./erp-api-carrier.mjs');

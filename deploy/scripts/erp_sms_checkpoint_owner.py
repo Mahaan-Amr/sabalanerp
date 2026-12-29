@@ -47,7 +47,7 @@ def _render_checkpoint(argv, env, graph, identity):
     require(resolved == dict(original, image=env['DEPLOYMENT_BACKEND_IMAGE'], environment=expected))
 
 
-def _owned_checkpoint(*, deadline, lock, session, identity, pin, advisory_pid, plan_raw, operator_commit):
+def _owned_checkpoint(*, deadline, lock, session, identity, pin, advisory_pid, operator_commit):
     """Single-threaded original owner only, after admission and retention.
 
     The private control heartbeat must confirm success explicitly. No renewal
@@ -56,8 +56,10 @@ def _owned_checkpoint(*, deadline, lock, session, identity, pin, advisory_pid, p
     import time
     from erp_sms_checkpoint_sync import _checkpoint_sync
     from erp_sms_heartbeat import _sms_heartbeat
+    from erp_sms_saved_plan import _sms_saved_plan
 
     held = lock.check()
+    plan_raw = _sms_saved_plan(lock=lock, session=session, operator_commit=operator_commit, phase='SERVICES_DRAINED')
     sources = _source_guard(plan_raw=plan_raw, operator_commit=operator_commit, lock=lock, session=session)
     heartbeat = _sms_heartbeat(lock=lock, session=session, identity=identity, pin=pin,
                                advisory_pid=advisory_pid, plan_raw=plan_raw, operator_commit=operator_commit)
@@ -105,6 +107,8 @@ def _owned_checkpoint(*, deadline, lock, session, identity, pin, advisory_pid, p
         except BaseException:
             failed = True
     require(not failed and os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0 and lock.check() == held)
+    require(_sms_saved_plan(lock=lock, session=session, operator_commit=operator_commit,
+                            phase='SERVICES_DRAINED') == plan_raw)
 
 
 def _capture_checkpoint(*, lock, session, identity, pin, advisory_pid, plan_raw, operator_commit, notify_running):

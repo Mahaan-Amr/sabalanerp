@@ -41,6 +41,7 @@ _SOURCES = (
     'erp_sms_plan.py',
     'erp_sms_postcommit.py',
     'erp_sms_return.py',
+    'erp_sms_saved_plan.py',
     'erp_sms_supervisor.py',
     'erp_sms_transaction_readback.py',
     'host_postgres.py',
@@ -144,7 +145,9 @@ def _source_guard(*, plan_raw, operator_commit, lock, session):
     return sources
 
 
-def _check_sms_before_mutation(*, plan_raw, operator_commit, lock, session, identity, pin, advisory_pid, deadline):
+def _check_sms_before_mutation(*, operator_commit, lock, session, identity, pin, advisory_pid, deadline):
+    from erp_sms_saved_plan import _sms_saved_plan
+    plan_raw = _sms_saved_plan(lock=lock, session=session, operator_commit=operator_commit, phase='REMOTE_CHECKPOINT_VERIFIED')
     sources = _source_guard(plan_raw=plan_raw, operator_commit=operator_commit, lock=lock, session=session)
     from erp_sms_before_mutation import _verify_sms_before_mutation
     sources()
@@ -153,7 +156,9 @@ def _check_sms_before_mutation(*, plan_raw, operator_commit, lock, session, iden
     sources()
 
 
-def _open_sms_owner(*, plan_raw, operator_commit, lock, session, identity, pin, advisory_pid, deadline):
+def _open_sms_owner(*, operator_commit, lock, session, identity, pin, advisory_pid, deadline):
+    from erp_sms_saved_plan import _sms_saved_plan
+    plan_raw = _sms_saved_plan(lock=lock, session=session, operator_commit=operator_commit, phase='MUTATION_STARTED')
     sources = _source_guard(plan_raw=plan_raw, operator_commit=operator_commit, lock=lock, session=session)
     from erp_sms_supervisor import _supervised_sms_boundary
     sources()

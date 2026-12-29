@@ -159,7 +159,7 @@ export function pointerEvidence({local, remote, trust, challenge, rows, record, 
 // The request contains no environment, key material, workstation data or lease token.
 export function independentRegistryReview({trust, store, local, remote, guard, challenge}) {
   const operationId = randomBytes(32).toString('hex');
-  const gate = kind => kind === 'installation-gate' || kind === 'installation-completion';
+  const gate = kind => ['installation-gate','installation-staged','installation-completion'].includes(kind);
   const transient = kind => gate(kind) || kind === 'compose' || kind === 'early-interruption';
   const requests = new Map();
   const decisions = new Map();

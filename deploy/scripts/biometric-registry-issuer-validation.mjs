@@ -430,6 +430,28 @@ function checkRollbackImages(r, source) {
     source.previousApplicationTopology === 'erp-only' && source.targetApplicationTopology === 'erp-only');
 }
 
+function stagedReaders(r, policy, source) {
+  const services = new Set();
+  const identities = source.fleet.map(item => {
+    const {container, service, image, buildId, state, restartPolicy} = item;
+    check(!services.has(service) && item.project === 'sabalanerp' && item.oneoff === false &&
+      state.status === 'created' && state.pid === 0 && state.running === false && state.paused === false &&
+      state.restarting === false && state.dead === false && state.oomKilled === false &&
+      state.exitCode === 0 && state.error === '' && state.startedAt === '0001-01-01T00:00:00Z' &&
+      state.finishedAt === state.startedAt && item.restartCount === 0 && restartPolicy.name === 'no' &&
+      restartPolicy.maximumRetryCount === 0 && item.autoRemove === false && item.publishAllPorts === false &&
+      ['none','sabalanerp_app_network'].includes(item.networkMode) &&
+      [item.portBindings, item.ports].every(ports => ports === null || same(ports, {})));
+    services.add(service);
+    if (service === 'backend') check(image === source.controlImage && buildId === null && item.role === 'standalone');
+    else check(id(buildId) && item.role === 'erp-api' && service === 'backend-api-' + sha(buildId).slice(0,48));
+    return [container, service, image, buildId];
+  });
+  check(services.has('backend') && source.fleet.some(item => item.image === source.rollbackReleaseSet.backend) &&
+    digest(r.stagedFleetSha256) && policy.stagedFleetSha256 === r.stagedFleetSha256 &&
+    sha(JSON.stringify(identities.sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0))) === r.stagedFleetSha256);
+}
+
 // The request omits both host paths. Rebuild the exact host digest from
 // independent custody, never from a transfer-owned file or a caller path.
 function gateRequest(r, policy, source) {
@@ -437,11 +459,16 @@ function gateRequest(r, policy, source) {
   const preparing = r.command === 'installation-prepare';
   const initializing = r.command === 'installation-initialize';
   const completing = r.kind === 'installation-completion';
+  const staged = r.kind === 'installation-staged';
   const fields = ['format','kind','operationId','command','phase','approvalSha256','maintenanceSha256',
     'installationRequestSha256','rollbackReleaseSetSha256','reviewExpiresAt'];
   const identity = ['deploymentId','releaseId','targetCommit','heartbeat','installation'];
   if (!preflight) fields.push(...identity, 'databaseOid', 'systemIdentifier');
   if (completing) fields.push('completed');
+  if (staged) {
+    check(r.command === 'installation-stage');
+    fields.push('stagedFleetSha256');
+  }
   check(same(Object.keys(r).sort(), fields.sort()) && (preflight || preparing || initializing ||
     r.command === 'installation-stage') && (!completing || initializing) &&
     r.phase === (preflight ? 'PREFLIGHT' : preparing ? 'REMOTE_CHECKPOINT_VERIFIED' : 'MUTATION_STARTED') &&
@@ -458,7 +485,7 @@ function gateRequest(r, policy, source) {
   if (!preflight) keys.push(...identity);
   const input = {...r, repository: source.repository, sessionPath: source.sessionPath};
   check(sha(JSON.stringify(keys.sort().map(key => [key, input[key]]))) === r.installationRequestSha256);
-  check(source.registry === (completing ? 'published-empty' : initializing ? 'empty' : 'absent') &&
+  check(source.registry === (completing ? 'published-empty' : initializing || staged ? 'empty' : 'absent') &&
     source.generation === Number(completing) && source.priorEnrollment === 'absent');
   if (!completing) check(source.recoveryReference === null && source.journalAnchor === null &&
     policy.registryJournalSha256 === null);
@@ -477,12 +504,13 @@ function gateRequest(r, policy, source) {
   const {deploymentId, releaseId, targetCommit, phase, databaseOid, systemIdentifier} = r;
   check(same(source.cut, {deploymentId, releaseId, targetCommit, phase, databaseOid, systemIdentifier,
     leaseExpiresAt: r.reviewExpiresAt}));
-  if (initializing) {
+  if (initializing || staged) {
     const containers = source.fleet.map(item => item.container).sort();
     const images = [...new Set(source.fleet.map(item => item.image))].sort();
     checkSource({...r, containers, images, leaseExpiresAt: r.reviewExpiresAt,
       generation: Number(completing), recoveryReference: completing ? r.completed.recoveryReference : null,
       journalAnchor: completing ? r.completed.journalAnchor : null}, source);
+    if (staged) stagedReaders(r, policy, source);
   }
 }
 
@@ -530,7 +558,7 @@ function gateCut(r, rows, policy, source, restore) {
 // The independent owner must authenticate the previous decision before pinning
 // its exact envelope. A transfer-side "approved" field alone proves nothing.
 function priorGate(r, policy, source, root, uid, capture) {
-  const {completed, format, kind, operationId, ...binding} = r;
+  const {completed, stagedFleetSha256, format, kind, operationId, ...binding} = r;
   const prefix = storage + '/' + operationId + '-installation-gate';
   const prior = capture(prefix + '.json', uid, 0o600, 65536);
   const envelope = capture(prefix + '.signed', uid, 0o600, 65536);
@@ -565,7 +593,23 @@ function priorGate(r, policy, source, root, uid, capture) {
   check(sha(bytes) === original.sourceSha256);
   const before = json(bytes);
   gateRequest(json(prior), original, before);
-  check(['fleet','cut','pid','birth','initialMemberSha256','rollbackInventory','legacyCheckpoint','controlImage','rollbackReleaseSet']
+  if (kind === 'installation-staged') {
+    // Container IDs change on recreation. Account for each drained service
+    // exactly once and keep every retained API on its original image.
+    const remaining = new Map(source.fleet.map(item => [item.service, item]));
+    const ids = new Set(source.fleet.map(item => item.container));
+    check(Array.isArray(before.fleet) && before.fleet.length === remaining.size);
+    for (const old of before.fleet) {
+      const next = remaining.get(old.service);
+      check(next && remaining.delete(old.service) && digest(old.container) && !ids.has(old.container) &&
+        old.registry === 'absent' && old.state.status === 'exited' && old.state.pid === 0 &&
+        old.state.running === false && old.role === next.role && old.buildId === next.buildId &&
+        old.image === (old.service === 'backend' ? source.rollbackReleaseSet.backend : next.image));
+      ids.add(old.container);
+    }
+    check(!remaining.size);
+  } else check(same(before.fleet, source.fleet));
+  check(['cut','pid','birth','initialMemberSha256','rollbackInventory','legacyCheckpoint','controlImage','rollbackReleaseSet']
     .every(key => same(before[key], source[key])));
 }
 
@@ -743,7 +787,10 @@ function inspectInstallationGate(operationId, kind, root, uid, held) {
     else if (kind === 'installation-completion') {
       priorGate(r, policy, source, root, uid, capture);
       gateCompletion(r, journal(pinned('registryJournalSha256', 'registry.jsonl', 65536)), source, restore, uid, capture);
-    } else check(same(restore.members, {}));
+    } else {
+      if (kind === 'installation-staged') priorGate(r, policy, source, root, uid, capture);
+      check(same(restore.members, {}));
+    }
   }
   for (const {args, bytes} of captured) check(read(...args).equals(bytes));
   if (early) check(listing && same(listing(), r.early.independent === null ? null : r.early.independent.map(file => file.name)));
@@ -754,7 +801,7 @@ function inspectInstallationGate(operationId, kind, root, uid, held) {
 // No path, expected checksum, approval flag or decision object is accepted
 // from the caller. The two selectors locate a request and its separate custody.
 function inspect(operationId, kind) {
-  const gate = kind === 'installation-gate' || kind === 'installation-completion' || kind === 'early-interruption';
+  const gate = ['installation-gate','installation-staged','installation-completion','early-interruption'].includes(kind);
   const inspecting = kind === 'interruption' || kind === 'pointer-recovery';
   const installing = kind === 'installation' || kind === 'initial' || inspecting;
   check(digest(operationId) && (gate || installing || ['carrier','deployment','compose'].includes(kind)));

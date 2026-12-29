@@ -1866,7 +1866,30 @@ assert_original_legacy_still_stopped() {
     "${REPO_ROOT}/.deploy-state/legacy-backend-drain-${DEPLOYMENT_ID}.json" "${SESSION_HOST_PATH}"
 }
 
+# Installation may not fall through to a service-name based Compose stop.
+# A future executor must hold the live admission across every exact-ID stop,
+# durably fence retries and stop retained APIs before their standalone owner.
+drain_installation_readers() {
+  echo 'BIOMETRIC_INSTALLATION_DRAIN_UNAVAILABLE' >&2
+  return 1
+}
+
 drain_current_services() {
+  if [ -n "$installation_pin" ]; then
+    [ "$installation_hold" = 1 ] && [ "$DRAINED_EARLY" = 0 ] && [ "$NATIVE_REFRESH" = 1 ] &&
+      [ "$NATIVE_CONTROL" = 1 ] && [ "$DEPLOYMENT_PHASE" = TRAFFIC_BLOCKED ] || return 1
+    installation_boundary installation-drain-check || return 1
+    NATIVE_RUNTIME_CLOSURE_REQUIRED=1
+    LEGACY_BACKEND_SIGNAL_PENDING=1
+    drain_installation_readers || return 1
+    assert_original_legacy_still_stopped && assert_native_runtime_closed || return 1
+    native_release check-edge-quiet "$DEPLOYMENT_ID" "$ADVISORY_PID" <"$SESSION_HOST_PATH" || return 1
+    installation_boundary installation-drained || return 1
+    assert_original_legacy_still_stopped && assert_native_runtime_closed || return 1
+    native_release check-edge-quiet "$DEPLOYMENT_ID" "$ADVISORY_PID" <"$SESSION_HOST_PATH" || return 1
+    LEGACY_BACKEND_SIGNAL_PENDING=0
+    return 0
+  fi
   if [ "${DB_LEASE_ACQUIRED}" -eq 0 ]; then
     python3 "${OPERATIONS_ROOT}/deploy/scripts/legacy-backend-signal.py" --assert-unleased-drain-allowed \
       "${REPO_ROOT}/${COMPOSE_FILE}" "${ENV_FILE}" "${DEPLOYMENT_PREVIOUS_BACKEND_IMAGE:-}" \
@@ -2069,7 +2092,7 @@ async function run(){
       !exists(path.join(reports,'protected-configuration.current.json')) && enrolled);
     checkLock();
   }
-  const installing=['installation-preflight','installation-inventory','installation-prepare','installation-stage','installation-initialize'].includes(command);
+  const installing=['installation-preflight','installation-inventory','installation-drain-check','installation-drained','installation-prepare','installation-stage','installation-initialize'].includes(command);
   if(installing){
     assert.ok(maintenance==='1' && !recoveryId && !recoveryHash && args.length===8 && digest.test(args[7]));
     assert.equal(enrolled,command==='installation-initialize');
@@ -3714,10 +3737,6 @@ if [ -n "$installation_pin" ]; then
   installation_hold=1
   [ "$DRAINED_EARLY" = 0 ] && [ "$NATIVE_REFRESH" = 1 ] && [ "$NATIVE_CONTROL" = 1 ] || exit 1
   installation_boundary installation-inventory || exit 1
-  # Capturing a predecessor is not permission to stop it. A dedicated
-  # whole-fleet drain and recovery executor is still unavailable.
-  echo 'BIOMETRIC_INSTALLATION_DRAIN_UNAVAILABLE' >&2
-  exit 1
 fi
 if [ "${DRAINED_EARLY}" -eq 0 ]; then drain_current_services; fi
 phase SERVICES_DRAINED

@@ -16,6 +16,9 @@ import { registrySource, registryTarget, verifyBiometricFleet, withStagedReaderV
 import { readBack, snapshot } from './biometric-registry-checkpoint.mjs';
 import { runProtectedBiometricOperation } from './biometric-registry-operations.mjs';
 
+import { verifyCreatedRestoredWorker } from './erp-worker-created.mjs';
+import { verifyRetainedApiCreated } from './erp-retained-api-created.mjs';
+
 const liveOwners = new WeakSet();
 export const isLiveDeploymentOwner = owner => liveOwners.has(owner);
 const repository = '/opt/sabalanerp';
@@ -544,7 +547,7 @@ function inspectCreatedWorker(row, worker) {
 
 // A created container has never served traffic. Only the installation boundary
 // can inspect this state. Do not feed these rows to the runtime admission path.
-function inspectCreatedReaders(context, plan) {
+function inspectCreatedReaders(context, plan, comparisons) {
   const gate = installationGate.getStore();
   required(gate?.live && gate.ready && gate.started && gate.inspectingCreated &&
     gate.assertOwnership === context.assertOwnership && context.request.command === 'installation-stage' &&
@@ -580,6 +583,13 @@ function inspectCreatedReaders(context, plan) {
       config.Labels['com.docker.compose.oneoff'] === 'False');
     priorIds.add(row.Id);
     preservedReaderMounts(row, predecessor, true);
+    if (plan.previousBackend === plan.candidateBackend) {
+      const expected = comparisons.get(service);
+      required(expected && expected.id === predecessor.id && comparisons.size === plan.predecessors.length);
+      const metadata = Object.fromEntries(Object.entries(config.Labels).filter(([k]) => k.startsWith('com.docker.compose.')));
+      required(isDeepStrictEqual(metadata, expected.labels));
+      expected.compare(row);
+    }
     const values = key => config.Env.filter(line => line.startsWith(key + '=')).map(line => line.slice(key.length + 1));
     if (service === 'backend') inspectCreatedWorker(row, plan.worker);
     else {
@@ -630,12 +640,63 @@ function verifyStagingInput(bytes, service, image, lines) {
         m.type === 'bind' && m.bind?.create_host_path !== true) &&
       item.volumes.filter(m => m.target === registryTarget && m.type === 'bind' &&
         m.source === registrySource && m.read_only === true && m.bind?.propagation === 'rprivate').length === 1);
+    const [name, hash, ...extra] = execute('/usr/bin/docker', ['--host=unix:///var/run/docker.sock',
+      'compose','--env-file','/dev/null','-p','sabalanerp','-f','-','config','--hash',service], bytes).split(/\s+/);
+    required(name === service && digest(hash) && !extra.length);
+    return hash;
   } catch {
     throw new Error('ERP_STAGING_INPUT_UNPROVEN');
   }
 }
 
-async function createInstallationReaders(context, plan, privateApis) {
+// Match the existing stdin-based API Compose owner. Expect a clean create,
+// never inherit a historical replacement label or trust the new row's hash.
+function stagingLabels(service, image, hash, previous) {
+  const version = execute('/usr/bin/docker', ['--host=unix:///var/run/docker.sock',
+    'compose','version','--short']).replace(/^v/, '');
+  required(digest(hash) && version === previous.Config.Labels['com.docker.compose.version']);
+  return Object.fromEntries(Object.entries({
+    project:'sabalanerp', service, image, 'container-number':'1', oneoff:'False', version,
+    'config-hash':hash, 'project.config_files':'-', 'project.environment_file':'/dev/null',
+    'project.working_dir':repository, depends_on:'',
+  }).map(([key,value]) => ['com.docker.compose.' + key, value]));
+}
+
+async function prepareStoppedWorker(context, plan, row) {
+  const {renderPreviousWorker} = await import('./erp-worker-previous-release.mjs');
+  const {withWorkerStagingCompose} = await import('./erp-worker-staging-compose.mjs');
+  const config = structuredClone(row.Config);
+  const hostConfig = structuredClone(row.HostConfig);
+  const releases = config.Env.filter(line => line.startsWith('DEPLOYMENT_RELEASE_ID='));
+  required(releases.length === 1 && row.Image === plan.previousBackend && plan.worker.image === row.Image &&
+    config.Labels['io.sabalan.performance.source-commit'] === plan.worker.commit);
+  context.settings.check();
+  const envBytes = readPinnedContent(envFile, undefined, {maximum:1024 ** 2});
+  const environmentBindSha256 = sha(envBytes);
+  envBytes.fill(0);
+  const {canonicalService, configHash} = renderPreviousWorker({reports:context.reports,
+    releaseId:releases[0].slice('DEPLOYMENT_RELEASE_ID='.length), sourceCommit:plan.worker.commit,
+    backendImage:row.Image, nginxImage:context.session.rollbackReleaseSet.nginx,
+    socketGid:context.pin.socketGid, environmentBindSha256});
+  required(configHash === config.Labels['com.docker.compose.config-hash']);
+  const mounts = row.Mounts.map(m => [m.Type,m.Name ?? null,m.Source,m.Destination,m.RW,m.Mode,m.Propagation ?? null])
+    .sort((a,b) => a[3] < b[3] ? -1 : a[3] > b[3] ? 1 : 0);
+  config.Env.push('BIOMETRIC_WORKSTATION_REGISTRY_DIR=' + registryTarget);
+  hostConfig.RestartPolicy.Name = 'no';
+  const staged = {image:row.Image, config, hostConfig, mounts,
+    registry:plan.definitions.find(item => item.service === 'backend').staged.registry};
+  let hash;
+  await withWorkerStagingCompose(canonicalService, staged, bytes => {
+    hash = verifyStagingInput(bytes, 'backend', row.Image, config.Env);
+  });
+  const labels = stagingLabels('backend', row.Image, hash, row);
+  context.settings.check();
+  const expectedIdentity = {containerId:row.Id, imageId:row.Image};
+  return {id:row.Id, labels, compare:created => verifyCreatedRestoredWorker({
+    row:created, staged, expectedIdentity, expectedComposeLabels:labels})};
+}
+
+async function createInstallationReaders(context, plan, privateApis, comparisons) {
   const gate = installationGate.getStore();
   required(gate?.live && gate.ready && gate.started && !gate.inspectingCreated &&
     gate.assertOwnership === context.assertOwnership && context.request.command === 'installation-stage' &&
@@ -674,7 +735,11 @@ async function createInstallationReaders(context, plan, privateApis) {
       ({Type, Name, Source, Destination, RW, Mode, Propagation}));
     const byDestination = (a, b) => a.Destination < b.Destination ? -1 : a.Destination > b.Destination ? 1 : 0;
     required(isDeepStrictEqual(mounts.sort(byDestination), [...definition.prior.mounts].sort(byDestination)));
-    if (old.service !== 'backend' && plan.candidateBackend === plan.previousBackend) {
+    if (old.service === 'backend' && plan.candidateBackend === plan.previousBackend) {
+      await context.assertOwnership();
+      comparisons.set(old.service, await prepareStoppedWorker(context, plan, row));
+      await context.assertOwnership();
+    } else if (old.service !== 'backend' && plan.candidateBackend === plan.previousBackend) {
       const {withRetainedApiStaging} = await import('./erp-retained-api-staging.mjs');
       const assertOwnership = async () => {
         required(installationGate.getStore() === gate && gate.live && gate.ready && gate.started);
@@ -685,9 +750,16 @@ async function createInstallationReaders(context, plan, privateApis) {
       const images = JSON.parse(execute('/usr/bin/docker', ['--host=unix:///var/run/docker.sock',
         'image','inspect',old.image]));
       required(images.length === 1 && images[0].Id === old.image && privateApis.has(old.service));
+      let hash;
       await withRetainedApiStaging({...privateApis.get(old.service), plan, row, immutableImageInspect:images[0],
-        assertOwnership}, bytes => verifyStagingInput(bytes, old.service, old.image,
-          [...config.Env, 'BIOMETRIC_WORKSTATION_REGISTRY_DIR=' + registryTarget]));
+        assertOwnership}, bytes => {
+          hash = verifyStagingInput(bytes, old.service, old.image,
+            [...config.Env, 'BIOMETRIC_WORKSTATION_REGISTRY_DIR=' + registryTarget]);
+        });
+      const api = plan.apiPlans.find(item => item.service === old.service);
+      const labels = stagingLabels(old.service, old.image, hash, row);
+      comparisons.set(old.service, {id:old.id, labels,
+        compare:created => verifyRetainedApiCreated({api, previous:row, created})});
     }
   }
   required(!remaining.size);
@@ -709,11 +781,12 @@ async function stageInstallationFleet(context) {
   await context.assertOwnership();
   const gate = installationGate.getStore();
   required(gate?.live && gate.ready && gate.started && gate.assertOwnership === context.assertOwnership);
-  try { await createInstallationReaders(context, before, privateApis); }
+  const comparisons = new Map();
+  try { await createInstallationReaders(context, before, privateApis, comparisons); }
   finally { privateApis.clear(); }
   gate.inspectingCreated = true;
   await context.assertOwnership();
-  const inspected = inspectCreatedReaders(context, before);
+  const inspected = inspectCreatedReaders(context, before, comparisons);
   const {stagedFleetSha256} = inspected;
   await context.review.request('installation-staged', {stagedFleetSha256});
   const proof = await context.review.read('installation-staged');
@@ -738,7 +811,7 @@ async function stageInstallationFleet(context) {
     assertCurrent();
     await context.assertOwnership();
     required(isDeepStrictEqual(await prepareInstallationReaders(context), before));
-    const current = inspectCreatedReaders(context, before);
+    const current = inspectCreatedReaders(context, before, comparisons);
     required(current.stagedFleetSha256 === stagedFleetSha256 && current.registry === inspected.registry &&
       isDeepStrictEqual(current.base, inspected.base) && isDeepStrictEqual(current.rows, inspected.rows) &&
       isDeepStrictEqual(await context.review.read('installation-staged'), proof));

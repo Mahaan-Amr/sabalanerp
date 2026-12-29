@@ -132,6 +132,7 @@ export default function CustomerAccountDetailPage() {
   const evidenceRequest = useRef(0);
   const [evidencePending, setEvidenceLoading] = useState(false);
   const evidenceLoading = evidencePending || !data?.capabilities.canViewEvidence;
+  const [settlementPending,setSettlementPending]=useState(false);
   const [settlementId,setSettlementId]=useState<string>();
   const [discountOpen, setDiscountOpen] = useState(false);
   const [operationsOpen, setOperationsOpen] = useState(false);
@@ -320,8 +321,8 @@ export default function CustomerAccountDetailPage() {
       }} />}
       {(tab === 'overview' || tab === 'records' || (tab === 'statement' && !data.profile)) &&
         <CommercialReconciliation rows={data.reconciliation?.commercial} />}
-      {tab === 'balances' && <CustomerBalances key={accountId+':'+statementVersion}
-        customerId={accountId} initialKind={searchParams.get('kind')} onEvidence={data.capabilities.canViewEvidence ? openEvidence : undefined} canEdit={data.capabilities.canManageTreasury} canManage={!!data.capabilities.canReviewDispatch}
+      {tab === 'balances' && <CustomerBalances key={accountId} statementVersion={statementVersion}
+        customerId={data.profile?.id ?? accountId} initialKind={searchParams.get('kind')} onEvidence={data.capabilities.canViewEvidence ? openEvidence : undefined} canEdit={data.capabilities.canManageTreasury} canManage={!!data.capabilities.canReviewDispatch}
         canRefund={data.capabilities.canRefund} canExport={data.capabilities.canExport}
         onNavigate={(row,action)=>{
           setError(null);
@@ -349,8 +350,8 @@ export default function CustomerAccountDetailPage() {
           }
         }}/>}
       {settlement && data.capabilities.canReviewDispatch && <ErpSheet open presentation="modal" appearance="form"
-        title={'تخفیف تسویه · قرارداد '+accountText(contractName(settlement.contractId))} onClose={()=>setSettlementId(undefined)}>
-        <Discounts posting={settlement} manage remaining={data.openItems.reduce((sum,i)=>
+        pending={settlementPending} title={'تخفیف تسویه · قرارداد '+accountText(contractName(settlement.contractId))} onClose={()=>setSettlementId(undefined)}>
+        <Discounts pending={settlementPending} onPendingChange={setSettlementPending} posting={settlement} manage remaining={data.openItems.reduce((sum,i)=>
           (i.invoiceId===settlement.id || i.correctionInvoiceId===settlement.id) && i.kind==='RECEIVABLE'?sum+BigInt(i.remainingRials):sum,BigInt(0))}
           refresh={async()=>{await refreshAllocation();setSettlementId(undefined);}}/>
       </ErpSheet>}

@@ -9,9 +9,9 @@ const settlement = (amountRials: bigint) => ({ occurredAt:at, lines:[{openItemId
 const receipt = {id:'cash',source:{type:'BANK'},componentKind:'BANK',occurredAt:at,
   effectiveAmountRials:450n, freeRials:50n, refundedRials:0n, designatedRials:100n, reservedRials:40n,
   refundableRials:50n, allocatedRials:300n, adjustments:[], allocations:[settlement(300n),{...settlement(50n),reversedAt:at}]};
-const project = (account:object,contracts:object[]=[]) => customerBalanceRows({
+const project = (account:object,contracts:object[]=[],checks=new Map()) => customerBalanceRows({
   customerId:'profile',customerName:'الف',account:{activityItems:[],receipts:[],advanceMovements:[],creditAllocations:[],...account},
-  contracts,dispatch:new Map(['sale','other'].map(id=>[id,{id:'doc',number:'123'}])),checks:new Map(),
+  contracts,dispatch:new Map(['sale','other'].map(id=>[id,{id:'doc',number:'123'}])),checks,
 } as unknown as Parameters<typeof customerBalanceRows>[0]);
 
 test('one dispatch groups contract postings, active receipts, corrections, discounts and returns without reopening a bounced settlement',()=>{
@@ -40,6 +40,12 @@ test('free receipt excludes designations while the unspent share offsets goods p
   assert.equal(rows.find(row=>row.kind==='receipt')?.remaining,'50');
   assert.equal(rows.find(row=>row.kind==='advance')?.reserved,'40');
   assert.equal(rows.find(row=>row.kind==='advance')?.remaining,'100');
+});
+
+test('a partially settled cheque shows its known status alongside the free balance',()=>{
+  const {rows}=project({receipts:[{...receipt,componentKind:'CHECK',checkInstrumentId:'c'}]},[],
+    new Map([['c',{serialNumber:'123',status:'PARTIAL_SETTLED'}]]));
+  assert.equal(rows.find(row=>row.kind==='receipt')?.status,'بخشی وصول، بخشی پرداخت‌نشده');
 });
 
 test('report day closes at Tehran midnight and never silently falls back to today',async()=>{

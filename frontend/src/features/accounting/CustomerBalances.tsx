@@ -47,6 +47,7 @@ const categories: Record<Kind, string> = {
 };
 type Props = {
   customerId?: string;
+  statementVersion?: number;
   initialKind?: string | null;
   onEvidence?: (voucherId: string) => void;
   canEdit?: boolean;
@@ -223,7 +224,7 @@ export function CustomerBalances(props: Props) {
         <ErpButton label="به‌روزرسانی" tone="neutral" onClick={() => setRefresh(previous => previous + 1)} />
       </div>
     </ErpCard>
-    <BalanceQuery key={JSON.stringify([props.customerId, query, asOf, refresh])}
+    <BalanceQuery key={JSON.stringify([props.customerId, query, asOf, refresh, props.statementVersion])}
       {...props} search={query} asOf={asOf} kind={kind} />
   </div>;
 }

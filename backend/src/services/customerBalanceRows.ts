@@ -135,7 +135,7 @@ export function customerBalanceRows({customerId,customerName,account,contracts,d
       invoices:String(invoices),designated:String(advance.designatedRials),details:[...debts,...movementDetails.get(id) ?? []]});
   }
   const statuses:Record<string,string> = {RECEIVED:'دریافت شده',CLEARED:'وصول شده',DEPOSITED:'در جریان وصول',
-    ENDORSED:'واگذار شده',BOUNCED:'برگشتی',RETURNED:'مسترد شده',CANCELLED:'باطل شده',REPLACED:'جایگزین شده'};
+    PARTIAL_SETTLED:'بخشی وصول، بخشی پرداخت‌نشده',ENDORSED:'واگذار شده',BOUNCED:'برگشتی',RETURNED:'مسترد شده',CANCELLED:'باطل شده',REPLACED:'جایگزین شده'};
   for (const receipt of receiptById.values()) {
     if (receipt.freeRials<=0n) continue;
     const cheque = receipt.componentKind==='CHECK' || receipt.source.type==='CHECK_INSTRUMENT';

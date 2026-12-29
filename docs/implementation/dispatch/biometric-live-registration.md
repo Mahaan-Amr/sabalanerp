@@ -95,7 +95,7 @@ needs protected restore before this scope. Never reopen traffic on failure.
 
 ## Private operation interface
 
-Call runBiometricOperation(controller, registry, action, request) from
+Call runProtectedBiometricOperation(controller, registry, recovery, action, request) from
 biometric-registry-operations.mjs. For check/add only, request contains
 workstationId and transportKeyId independently confirmed by the operator and
 input (one private Buffer, at most 8192 bytes). Use a bounded anonymous pipe
@@ -107,8 +107,11 @@ The controller implements withProtectedLease(action, workstationId, callback).
 Authenticate and authorize the actor and action, journal denials, bind the active
 immutable release and hold the canonical host/database and recovery exclusion
 through callback completion. Reuse an existing owning lease during maintenance.
-Refuse pending recovery or unresolved publication. No public registration route.
-The callback receives these trusted lease members.
+Refuse unresolved publication except for authorized reconcile under recovery
+ownership. No public registration route. Pin recovery to the compiled backend
+biometricRegistryRecovery.js and its dependencies. Use a fresh operationId per
+action even within one deployment. The bridge combines these lease members
+with the concrete storage and journal methods supplied by the adapter.
 
 | Member | Required behavior |
 | --- | --- |
@@ -125,8 +128,59 @@ The module compares full readbacks byte for byte. The encrypted member is compac
 UTF-8 JSON with schema sabalan-biometric-registry/v1, base and entries. Include
 it in recovery manifests, capacity, retention and incident holds. Retain two
 verified recovery points and all live, prepared and rollback dependencies.
-The controller owns encryption, independent transport and journal durability.
-These shared adapters are still required.
+The adapter uses deploymentHostJournal, recoveryCrypto and
+deploymentCheckpointStorage. The shared controller still owns admission, the
+lease lifetime, custody, capacity on both hosts and protected manifest updates.
+
+### Controller handoff
+
+The owner passed by withProtectedLease supplies actor, operationId, releaseId,
+baseJson, inspectFleet(), assertFirstInstallation(), assertOwnership(),
+biometricCustody() and sealBiometricPreparation(evidence). Authorize the exact
+action and workstation under the live release, fence concurrent recovery and
+enforce the phase, deadline, advisory ownership and independent storage identity
+on each assertOwnership(). Pass the inherited exclusive deployment.lock file
+description as FD 9 to the protected Linux host process. The adapter checks
+/proc/self/fdinfo/9 and the named inode using the same contract as InheritedHost.
+It never acquires or unlocks a second lease.
+
+biometricCustody() returns the following trusted in-memory inputs.
+
+- store is the existing PrismaDeploymentStore backed by the sole runtime
+  client, or its bound findActive port. Supply deploymentId, deploymentReleaseId
+  and leaseToken from the owning controller. The adapter verifies the active
+  production row and more than 30 seconds remaining. The shared owner renews it.
+  A routing-only session without an active deployment row cannot use this port.
+- journalRoot, localRoot, remoteRoot and memoryRoot are dedicated, disjoint,
+  canonical root-owned 0700 directories outside all API mounts. The last three
+  require distinct devices. Attest an independent remote mount, private
+  operation-lifetime tmpfs with no plaintext swap, and owner-controlled parent
+  directories before use. Tear down the private tmpfs on exit including crashes.
+  Pass localKey and remotePublicKey through the approved private provider only.
+  No credential is read from requests or journal entries.
+- journalAnchor is the latest trusted hash from the protected custody record.
+  Only first installation with no history accepts null. Preserve the dedicated
+  biometric-registry.jsonl with the release cut. A missing chain, broken prefix
+  or torn record requires controlled recovery. Never truncate it on retry.
+
+Before rename, sealBiometricPreparation must durably pin the validated journal
+prefix and return true for {journalAnchor, operationId, previous, reference}.
+Preserve both objects and all holds. The encrypted object name is its ciphertext
+SHA-256 plus .sabrec. Its authenticated payload starts with one JSON binding
+line for the operation, deployment, release, actor, action, previous reference
+and phase, followed by the registry member. Both stores are read and decrypted
+separately. Remote decryption here uses the local rollback recipient against
+fresh remote bytes. It does not certify independent restore capability.
+
+On success seal the returned journalAnchor and recoveryReference alongside
+the protected journal and immutable encrypted members. A checkpoint also returns
+reference for its fresh member. Keep both references in the release manifest.
+The completed journal entry itself commits the current reference. After a
+crash use a fresh authorized reconcile operation with the sealed prefix. It
+compares both readbacks with the live registry under the same exclusion,
+records resolved or unpublished and never replays input. A divergent registry,
+unknown lock or unreadable copy blocks recovery. If completion was already
+durable, use verify. Reopen only after all ordinary release gates succeed.
 
 1. Run initialize once with an empty provisioned directory and the complete
    compatible fleet under maintenance. Protect the initial state before rename.

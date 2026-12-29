@@ -106,3 +106,44 @@ export async function runBiometricOperation(controller, registry, action, reques
     throw new Error('Biometric operation incomplete. Reconcile the protected journal before retrying.');
   }
 }
+
+// Bridge the shared lease to the pinned backend adapter. The controller supplies
+// real custody and authorization, never a request-selected store or credential.
+export async function runProtectedBiometricOperation(controller, registry, recovery, action, request = {}) {
+  try {
+    const bound = {
+      async withProtectedLease(operation, workstationId, work) {
+        return controller.withProtectedLease(operation, workstationId, async owner => {
+          const adapter = await recovery.createBiometricRecoveryAdapter({
+            ...await owner.biometricCustody(),
+            actor: owner.actor, operationId: owner.operationId, releaseId: owner.releaseId,
+            action: operation, workstationId, baseJson: owner.baseJson,
+            assertFirstInstallation: () => owner.assertFirstInstallation(),
+            assertControllerOwnership: () => owner.assertOwnership(),
+            sealPreparation: evidence => owner.sealBiometricPreparation(evidence),
+          });
+          const lease = {
+            ...adapter, baseJson: owner.baseJson,
+            inspectFleet: () => owner.inspectFleet(),
+            assertFirstInstallation: () => owner.assertFirstInstallation(),
+          };
+          const result = await work(lease);
+          return { ...result, ...await adapter.evidence() };
+        });
+      },
+    };
+    if (action !== 'reconcile') return await runBiometricOperation(bound, registry, action, request);
+    return await bound.withProtectedLease(action, undefined, async lease => {
+      const inventory = await lease.inspectFleet();
+      const base = registry.parseRegistryBase(lease.baseJson);
+      verifyBiometricFleet(registry, base, inventory.expectedIds, inventory.rows);
+      const result = await lease.reconcile();
+      const observed = await lease.inspectFleet();
+      verifyBiometricFleet(registry, base, inventory.expectedIds, observed.rows);
+      requireSafe(isDeepStrictEqual([...inventory.expectedIds].sort(), [...observed.expectedIds].sort()));
+      return result;
+    });
+  } catch {
+    throw new Error('Protected biometric operation incomplete. Inspect the recovery journal.');
+  }
+}

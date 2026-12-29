@@ -78,14 +78,14 @@ export function nextReleasePlan(repository, inventory, ...review) {
     backendImageReuseCheck:!blocker && preview ? 'private-preview-only' : null};
 }
 
-// One reviewed set. All four Git blobs from c334d9fcd156890488457c2463f4ed2cf757a2c0.
+// One reviewed set. All four Git blobs from ce32d9387c21486c350b6e3e519905a891fdec00.
 // The installed operations checkout may differ from both this planner and
 // the application. Do not infer support from a filename or run a help probe.
 const readinessFiles = {
   'erp_release_operator.py':'f259d01f4f4854d383a781376c40765d4e8340a00926dbb142eea2d565c4e997',
   'erp-blue-green-preview.mjs':'60468cd5568d08e14d129f1109d94da371be8fd32026d8580a8a4c030987955d',
   'erp-api-readiness.mjs':'96e86a55d3ea5780b24c74e4b4e29c8396282be789a94d29d7ea9c8ca8cef1c0',
-  'prebuilt-release-plan.mjs':'578f038ef522de80a12c785326963dd5a26a2676f88954d41c51788c186e4eff',
+  'prebuilt-release-plan.mjs':'2f980d4dfd6a9bef9f5b053a99f924937a901fb4deeaf51a5ee24b4c189afa0e',
 };
 
 function verifyReadiness(base,operations,candidate,digest,pinned) {

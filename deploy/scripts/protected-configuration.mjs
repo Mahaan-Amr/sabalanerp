@@ -664,6 +664,13 @@ function drainIntentBytes(predecessor, handoff, heartbeat, executorSha256, admis
     executorSha256, admission, order }) + '\n');
 }
 
+function admittedDrainIntent(predecessor, handoff, request, proof) {
+  const bytes = drainIntentBytes(predecessor, handoff, request.heartbeat, proof.executorSha256, proof.independentReadback);
+  assert.ok(digest(proof.drainIntentSha256));
+  assert.equal(bytesDigest(bytes), proof.drainIntentSha256);
+  return bytes;
+}
+
 function verifyDrainIntent(before, predecessor, handoff, request, proof) {
   const raw = readPinnedContent(drainIntentPath(), undefined, { privatePlan: true, maximum: 65536 });
   const intent = JSON.parse(raw);
@@ -675,12 +682,18 @@ function verifyDrainIntent(before, predecessor, handoff, request, proof) {
     closingBeat?.event === 'lease-heartbeat' && closingBeat.phase === 'TRAFFIC_BLOCKED' &&
     beat.sequence > entry.sequence && beat.sequence < closingBeat.sequence);
   assert.ok(raw.equals(drainIntentBytes(predecessor, handoff, beat.hash, intent.executorSha256, intent.admission)));
+  const pin = bytesDigest(raw);
   if (proof) {
+    // The closure authority must attest the original admission and its exact
+    // intent bytes, including the earlier heartbeat and terminating newline.
+    assert.ok(digest(proof.drainIntentSha256));
+    assert.equal(pin, proof.drainIntentSha256);
+    assert.equal(intent.admission, proof.admission);
     assert.equal(intent.executorSha256, proof.executorSha256);
     assert.equal(intent.recoveryReadySha256, proof.recoveryReadySha256);
     assert.notEqual(intent.admission, proof.independentReadback);
   }
-  return bytesDigest(raw);
+  return pin;
 }
 
 // Deliberately not a CLI entry. The check command is observation-only.
@@ -723,15 +736,16 @@ async function orderedReaderDrain({ owner, request, before, predecessor, proof, 
   await observe();
   const file = drainIntentPath();
   await recheckRecovery();
-  const intent = drainIntentBytes(predecessor, handoff, request.heartbeat, proof.executorSha256, proof.independentReadback);
-  const pin = bytesDigest(intent);
+  const intent = admittedDrainIntent(predecessor, handoff, request, proof);
+  const pin = proof.drainIntentSha256;
   const fd = fs.openSync(file, 'wx', 0o400);
   try { fs.writeFileSync(fd, intent); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
   const directory = fs.openSync(reports, fs.constants.O_DIRECTORY | fs.constants.O_RDONLY);
   try { fs.fsyncSync(directory); } finally { fs.closeSync(directory); }
   const assertIntent = () => {
     const raw = readPinnedContent(file, pin, { privatePlan: true, maximum: 65536 });
-    assert.ok(raw.equals(drainIntentBytes(predecessor, handoff, request.heartbeat, proof.executorSha256, proof.independentReadback)));
+    assert.equal(bytesDigest(raw), proof.drainIntentSha256);
+    assert.ok(raw.equals(admittedDrainIntent(predecessor, handoff, request, proof)));
     assert.deepEqual(JSON.parse(raw).order, order.map(row => row.id));
   };
   for (const row of order) {
@@ -861,7 +875,12 @@ async function install() {
       assert.ok(proof.expiresAt > Date.now() + 30000);
       if (checking) {
         assert.ok(proof.unknownCount === 0 && digest(proof.executorSha256) && digest(proof.recoveryReadySha256));
-        if (executing) await orderedReaderDrain({ owner, request, before, predecessor, proof, handoff, expires, guard });
+        if (executing) {
+          admittedDrainIntent(predecessor, handoff, request, proof);
+          await orderedReaderDrain({ owner, request, before, predecessor, proof, handoff, expires, guard });
+        } else {
+          assert.ok(!Object.hasOwn(proof, 'drainIntentSha256'));
+        }
       } else {
         assert.equal(verifyDrainIntent(before, predecessor, handoff, request, proof), intentPin);
         const { terminalClaims, descendantClosureSha256, sqlQuietSha256, independentReadback } = proof;

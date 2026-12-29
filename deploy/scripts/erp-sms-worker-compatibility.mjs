@@ -56,7 +56,10 @@ function compareQueues(before, after, holds, conflicts) {
  * request: {action:'handoff'|'rollback', image, cutSha256}. The cut binds the
  * operation, database incarnation, publication, lease and observation window.
  * The owner supplies separately verified manifest, qualification, incident,
- * database (before/after), and native supervisor evidence for the same cut.
+ * database (before/after), supervisor and native evidence for the same cut.
+ * native.observation is backend-runtime-owner.py:sms_worker_observation.
+ * Independently bind supervisor identity to the running image and guardian.
+ * Both DB receipts include database:{system,sourceOid} as decimal strings.
  * before/after are adjacent observations, not the original deployment backup.
  * Rollback means code return with current rows, never reversal of migration 559.
  */
@@ -72,8 +75,8 @@ export function assessSmsWorkerCompatibility(request, evidence) {
     conflicts.push('invalid-worker-request');
     return result();
   }
-  const {manifest,qualification,incident,before,after,supervisor}=evidence ?? {};
-  const records=[manifest,qualification,incident,before,after,supervisor];
+  const {manifest,qualification,incident,before,after,supervisor,native}=evidence ?? {};
+  const records=[manifest,qualification,incident,before,after,supervisor,native];
   if (records.some(row=>row?.cutSha256!==request.cutSha256 || !digest(row?.receiptSha256))
       || new Set(records.map(row=>row.receiptSha256)).size!==records.length) {
     conflicts.push('independent-cut-evidence-required');
@@ -103,12 +106,32 @@ export function assessSmsWorkerCompatibility(request, evidence) {
   // A rollback keeps the exact armed owner. A handoff needs an empty interval
   // and terminal proof for the old guardian, descendants and tagged SQL.
   const owners=supervisor.owners;
+  const observed=native.observation;
+  const identity=rollback ? owners?.[0] : supervisor.retired;
+  const decimal=value=>typeof value==='string' && /^[1-9][0-9]*$/.test(value);
+  if (observed?.format!=='sabalan-sms-native-observation/v1'
+      || !digest(observed.claimSha256) || observed.claimSha256!==identity?.claimSha256
+      || typeof observed.commit!=='string' || !/^[a-f0-9]{40}$/.test(observed.commit)
+      || observed.commit!==identity.commit || (rollback && observed.commit!==source.commit)
+      || !decimal(observed.database?.system) || !decimal(observed.database?.sourceOid)
+      || !same(observed.database,before.database) || !same(observed.database,after.database)
+      || !decimal(observed.controlLock?.inode) || typeof observed.controlLock.device!=='string'
+      || !/^[0-9]+$/.test(observed.controlLock.device) || !same(observed.controlLock,identity.controlLock)
+      || !digest(observed.processSha256) || observed.processSha256!==identity.processSha256) {
+    conflicts.push('standalone-process-or-native-claim-unproven');
+  }
+  // The terminal bytes cover both native barriers. They precede actual FD9
+  // release. Keep the independent closure and lock witnesses mandatory.
+  if (rollback ? observed?.terminalSha256!==null
+    : !digest(observed?.terminalSha256) || observed.terminalSha256!==identity?.terminalSha256) {
+    conflicts.push('native-terminal-state-mismatch');
+  }
   // Strict ordinals from one verified, fenced journal, never host clocks.
   // Cover the whole interval so an intermediate restart cannot disappear
   // between two endpoint observations. The prior claim is already drained
-  // at the first SMS snapshot, but its guardian still owns the lock.
+  // at the first SMS snapshot. closedSequence includes verified FD9 release.
   const order=rollback ? [before.sequence,after.sequence,supervisor.sequence]
-    : [before.sequence,supervisor.retired?.closedSequence,after.activationSequence,
+    : [native.drainedSequence,before.sequence,supervisor.retired?.closedSequence,after.activationSequence,
        after.sequence,supervisor.sequence];
   if (!order.every((n,i)=>count(n) && (!i || n>order[i-1]))
       || !digest(supervisor.ownershipHistorySha256) || supervisor.peakOwners!==1

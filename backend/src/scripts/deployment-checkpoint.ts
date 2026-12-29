@@ -1,6 +1,6 @@
 import { retireSyntheticInquiry, verifySyntheticArchive } from '../services/syntheticInquiryRetirement';
 import { syntheticIdentity, assertSeedCheckpoint, seedDigest } from '../services/syntheticMaintenanceIdentity';
-import { directMaintenance, directCatalogReceipt } from '../services/directMaintenanceCatalog';
+import { directMaintenance, directDeploymentReceipt } from '../services/directMaintenanceCatalog';
 import fs from 'node:fs';
 import { boundIncidentTarget, verifyUnit } from '../../scripts/clamav-checkpoint.mjs';
 import path from 'node:path';
@@ -151,7 +151,7 @@ const main = async () => {
         reserve:capacity.requiredRemoteBytes, localReserve:capacity.requiredLocalBytes });
     }
   }
-  const directReceipt = directMaintenance(targetCommit) ? directCatalogReceipt(protectedCatalogSource) : undefined;
+  const directReceipt = directMaintenance(targetCommit) ? directDeploymentReceipt(protectedCatalogSource) : undefined;
   if (protectedCatalogSource) await assertRoleCheckpointBoundary();
   await configuration.assertCurrent();
   const result = await createRecoveryPackage({

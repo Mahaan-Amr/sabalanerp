@@ -1,4 +1,4 @@
-import { directMaintenance, directCatalogReceipt } from './directMaintenanceCatalog';
+import { directMaintenance, directDeploymentReceipt } from './directMaintenanceCatalog';
 import type { ProtectedCatalogRestore } from './protectedCatalogPortability';
 import fs from 'node:fs/promises';
 import { createHash, createHmac, pbkdf2Sync, randomBytes, timingSafeEqual } from 'node:crypto';
@@ -810,7 +810,7 @@ export async function promoteProtectedDatabaseStage(databaseUrl: string, staged:
     return fail('Protected database promotion requires the designated stage and safety databases.');
   }
   const direct = directMaintenance(process.env.DEPLOYMENT_TARGET_COMMIT);
-  if (direct) directCatalogReceipt(catalog?.source);
+  if (direct) directDeploymentReceipt(catalog?.source);
   const advisory = (direct || catalog?.source.accountingRowsSha256) && !process.env.SYSTEM_RECOVERY_OPERATION_ID
     && process.env.SABALAN_DATABASE_TRANSPORT === 'native-postgres-v1'
     ? await nativeExchangeOwner(catalog!, staged, safety) : undefined;

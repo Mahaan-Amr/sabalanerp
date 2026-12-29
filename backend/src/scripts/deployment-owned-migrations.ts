@@ -13,17 +13,19 @@ const required = (key: string) => {
 };
 
 async function main() {
+  const smsPlan = process.argv.length === 3 && process.argv[2] === '--verify-native-sms-plan';
   const paper = process.argv.length === 3 && process.argv[2] === '--apply-native-paper-receipt';
   const reader = process.argv.length === 3 && process.argv[2] === '--apply-native-reader';
   const nativeAccounting = process.argv.length === 3 && process.argv[2] === '--apply-native-accounting';
   const verifyCurrent = process.argv.length === 3 && process.argv[2] === '--verify-current';
   const verifyPlan = process.argv.length === 3 && process.argv[2] === '--verify-plan';
   const inspectAccounting = process.argv.length === 3 && process.argv[2] === '--inspect-accounting-source';
-  if (!paper && !reader && !nativeAccounting && !inspectAccounting && !verifyCurrent && !verifyPlan && process.argv.length !== 2) fail('PROTECTED_MIGRATION_ARGUMENTS_UNSUPPORTED');
+  if (!smsPlan && !paper && !reader && !nativeAccounting && !inspectAccounting && !verifyCurrent && !verifyPlan && process.argv.length !== 2) fail('PROTECTED_MIGRATION_ARGUMENTS_UNSUPPORTED');
   const direct = directMaintenance(process.env.DEPLOYMENT_TARGET_COMMIT);
   // No generic DDL command is admitted for a direct release.
-  if (reader || (paper && !direct) || (direct && !paper && !verifyPlan && !verifyCurrent)) fail('DIRECT_DDL_FORBIDDEN');
-  const owner = verifyCurrent || verifyPlan || inspectAccounting ? null : {
+  if (smsPlan && (!direct || process.env.SABALAN_SYNTHETIC_MAINTENANCE_SHA256 !== undefined)) fail('SMS_PLAN_CONTEXT_INVALID');
+  if (reader || (paper && !direct) || (direct && !smsPlan && !paper && !verifyPlan && !verifyCurrent)) fail('DIRECT_DDL_FORBIDDEN');
+  const owner = smsPlan || verifyCurrent || verifyPlan || inspectAccounting ? null : {
     deploymentId: required('DEPLOYMENT_ID'), releaseId: required('DEPLOYMENT_RELEASE_ID'), leaseToken: required('DEPLOYMENT_LEASE_TOKEN'),
   };
   const migrations = verifyCurrent ? null : await import('../services/protectedBridgeMigrations');
@@ -47,6 +49,12 @@ async function main() {
       fail('PROTECTED_MIGRATION_HISTORY_REQUIRES_INSPECTION');
     }
     applied.add(row.name);
+  }
+  if (smsPlan) {
+    const { verifySmsPredecessor } = await import('../services/protectedSmsMigration');
+    const plan = await verifySmsPredecessor(files, applied);
+    console.log(JSON.stringify({ ...plan, pending: [plan.migration], maintenanceRequired: true }));
+    return;
   }
   if (direct || applied.has('20261223080000_attendance_reader_diagnostics')) {
     const bridge = migrations ?? await import('../services/protectedBridgeMigrations');

@@ -1,3 +1,7 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { protectedMigrationDirectory } from './protectedMigrationDirectory';
+import { reviewProtectedSmsSources } from './protectedSmsMigration';
 import { syntheticIdentity } from './syntheticMaintenanceIdentity';
 import type { ProtectedCatalogSource } from './protectedCatalogPortability';
 
@@ -19,10 +23,33 @@ export function directMaintenance(target: unknown) {
 }
 
 export function directCatalogReceipt(source: ProtectedCatalogSource | undefined) {
+  return checkedReceipt(source, completedEpoch);
+}
+
+// A checkpoint and its return must agree on the exact packaged successor.
+// A Paper receipt alone does not select SMS, and no flag grants DDL authority.
+export function directDeploymentReceipt(source: ProtectedCatalogSource | undefined) {
+  if (source?.migrationName !== '20261227100000_paper_delivery_receipt') return directCatalogReceipt(source);
+  if (syntheticIdentity() || !directMaintenance(process.env.DEPLOYMENT_TARGET_COMMIT)) {
+    throw new Error('DIRECT_MAINTENANCE_CATALOG_UNPROVEN');
+  }
+  const sources = new Map<string, Buffer>();
+  for (const entry of fs.readdirSync(protectedMigrationDirectory, { withFileTypes: true })) {
+    if (entry.isFile() && entry.name === 'migration_lock.toml') continue;
+    if (!entry.isDirectory()) throw new Error('SMS_MIGRATION_SOURCE_INVALID');
+    const file = path.join(protectedMigrationDirectory, entry.name, 'migration.sql');
+    if (!fs.lstatSync(file).isFile()) throw new Error('SMS_MIGRATION_SOURCE_INVALID');
+    sources.set(entry.name, fs.readFileSync(file));
+  }
+  reviewProtectedSmsSources(sources);
+  return checkedReceipt(source, '20261227100000_paper_delivery_receipt');
+}
+
+function checkedReceipt(source: ProtectedCatalogSource | undefined, expected: string) {
   const isolated = syntheticIdentity();
   if (isolated && (isolated.stage !== 'reader' || source?.database.oid !== isolated.oid
     || source.database.systemIdentifier !== isolated.system)) throw new Error('DIRECT_MAINTENANCE_CATALOG_UNPROVEN');
-  if (!source || source.format !== 'sabalan-protected-catalog-source/v1' || source.deploymentId !== process.env.DEPLOYMENT_ID || source.migrationName !== (isolated ? '20261221160100_project_return_posting_runtime_permission' : completedEpoch)
+  if (!source || source.format !== 'sabalan-protected-catalog-source/v1' || source.deploymentId !== process.env.DEPLOYMENT_ID || source.migrationName !== (isolated ? '20261221160100_project_return_posting_runtime_permission' : expected)
     || source.accountingRowsSha256 !== undefined || !/^[a-f0-9]{64}$/.test(source.receiptSha256)
     || source.database.name !== (isolated?.database ?? 'sabalanerp') || source.physicalColumns !== null) {
     throw new Error('DIRECT_MAINTENANCE_CATALOG_UNPROVEN');

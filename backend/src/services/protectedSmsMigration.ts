@@ -1,7 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import type { Prisma } from '@prisma/client';
-import type { catalogProjection, compileProtectedCurrentRelease } from './protectedBridgeMigrations';
 import {
   LOGICAL_CATALOG_RECEIPT, catalogHash, isCatalogDatabaseIdentity, logicalCatalogHash, sameCatalogDatabase,
   type CatalogDatabaseIdentity,
@@ -16,7 +15,6 @@ const runtime = 'sabalan_application_runtime';
 const sha = (bytes: Buffer | string) => createHash('sha256').update(bytes).digest('hex');
 type Sources = ReadonlyMap<string, Buffer>;
 type Tx = Prisma.TransactionClient;
-type Owner = { deploymentId: string; releaseId: string; leaseToken: string };
 
 function requireSms(ok: unknown, code: string): asserts ok {
   if (!ok) throw Object.assign(new Error(code), { code });
@@ -53,15 +51,19 @@ export function reviewProtectedSmsSources(sources: Sources) {
   return { migration: sms, sqlSha256, before, after, productionAdmission: false } as const;
 }
 
-// The 0804b08c bridge owns these functions. Some are private there and the
-// earlier branch lacks Paper entirely. Do not substitute caller callbacks.
-type Files = ReturnType<typeof compileProtectedCurrentRelease>;
-type PaperBridge = {
-  assertLease: (tx: Tx, owner: Owner, shareLock: boolean) => Promise<Record<string, unknown>>;
-  planPaperReceipt: (sources: Sources, applied: ReadonlySet<string>) => { files: Files; pending: string[] };
-  paperState: (tx: Tx, files: Files, installed: true, owner: Owner) => Promise<void>;
-  currentCatalogScope: (files: Files, through: number) => Parameters<typeof catalogProjection>[1];
-};
+// The host must request this specific plan. It never grants DDL permission.
+export async function verifySmsPredecessor(input: Sources, applied: ReadonlySet<string>) {
+  const { hashes } = pinnedSource(input);
+  requireSms(applied.size === hashes.size && [...hashes.keys()].every(name => applied.has(name)),
+    'SMS_PAPER_HISTORY_REQUIRED');
+  const predecessors = new Map(input);
+  predecessors.delete(sms);
+  const { verifyPaperReceipt } = await import('./protectedBridgeMigrations');
+  const { prisma } = await import('../lib/prisma');
+  const pending = await verifyPaperReceipt(prisma, predecessors, applied);
+  requireSms(pending.length === 0, 'SMS_PAPER_HISTORY_REQUIRED');
+  return { migration: sms, sqlSha256, before, after, productionAdmission: false } as const;
+}
 
 async function history(tx: Tx, receipt?: string) {
   const rows = await tx.$queryRaw<Array<{
@@ -81,17 +83,23 @@ async function history(tx: Tx, receipt?: string) {
   return prior.logs;
 }
 
+// Paper is the last receipt understood by the previous catalog reader.
+// Never mistake a 559 database or partial SMS install for that predecessor.
+export async function assertSmsBaseline(tx: Tx, paperLogs: string) {
+  requireSms(await history(tx) === paperLogs, 'SMS_PAPER_RECEIPT_CHANGED');
+  const [schema] = await tx.$queryRaw<Array<{ absent: boolean }>>`SELECT
+    to_regclass('public.sms_tracking_activation') IS NULL
+    AND to_regclass('public.sms_delivery_records') IS NULL AS absent`;
+  requireSms(schema?.absent === true, 'SMS_BASELINE_SCHEMA_CHANGED');
+}
+
 // Private by design. Only immutable source bytes enter; no injected client,
 // lease, grant verifier, precomputed catalog, or preselected transaction.
 async function applyProtectedSmsMigration(input: Sources) {
   const sources = new Map([...input].map(([name, bytes]) => [name, Buffer.from(bytes)] as const));
   const { text, hashes } = pinnedSource(sources);
-  const bridge: typeof import('./protectedBridgeMigrations') & Partial<PaperBridge> =
+  const { protectedBoundary, smsCheckpointUnderLease, inspectSmsPredecessor, catalogProjection } =
     await import('./protectedBridgeMigrations');
-  const { protectedBoundary, assertLease, planPaperReceipt, paperState, currentCatalogScope } = bridge;
-  requireSms(typeof assertLease === 'function' && typeof planPaperReceipt === 'function'
-    && typeof paperState === 'function' && typeof currentCatalogScope === 'function',
-    'SMS_PAPER_OWNER_UNAVAILABLE');
   const owner = Object.freeze({ deploymentId: process.env.DEPLOYMENT_ID ?? '',
     releaseId: process.env.DEPLOYMENT_RELEASE_ID ?? '', leaseToken: process.env.DEPLOYMENT_LEASE_TOKEN ?? '' });
   const { nativeSmsAuthority } = await import('./nativeSmsAuthority');
@@ -105,10 +113,9 @@ async function applyProtectedSmsMigration(input: Sources) {
     const [lock] = await tx.$queryRaw<Array<{ owned: boolean }>>`
       SELECT pg_try_advisory_xact_lock(741936426::bigint) AS owned`;
     requireSms(lock?.owned === true, 'SMS_TRANSACTION_LOCK_UNAVAILABLE');
-    const { catalogProjection } = bridge;
     const checkOwner = async (final: boolean) => {
       boundary();
-      const checkpoint = await assertLease(tx, owner, final);
+      const checkpoint = await smsCheckpointUnderLease(tx, owner, final);
       const remote = checkpoint.remoteFingerprint as { size?: number; mtimeMs?: number } | undefined;
       const compatibility = checkpoint.compatibility as { local?: { compatible?: boolean }; remote?: { compatible?: boolean } } | undefined;
       requireSms(checkpoint.id === owner.deploymentId && checkpoint.deploymentId === owner.deploymentId
@@ -149,10 +156,8 @@ async function applyProtectedSmsMigration(input: Sources) {
     // history() just proved all 558 names and checksums under the ledger lock.
     const predecessors = new Map(sources);
     predecessors.delete(sms);
-    const { files: paperFiles, pending } = planPaperReceipt(predecessors, new Set(hashes.keys()));
-    requireSms(pending.length === 0, 'SMS_PAPER_HISTORY_REQUIRED');
-    await paperState(tx, paperFiles, true, owner);
-    const paperScope = currentCatalogScope(paperFiles, paperFiles.length - 1);
+    const { files: paperFiles, scope: paperScope } =
+      await inspectSmsPredecessor(tx, owner, predecessors, new Set(hashes.keys()));
     const prior = JSON.parse(logs);
     const [catalogDatabase] = await tx.$queryRaw<CatalogDatabaseIdentity[]>`
       SELECT current_database() AS name, oid::text AS oid,

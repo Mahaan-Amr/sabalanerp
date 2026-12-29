@@ -1038,6 +1038,10 @@ export async function captureProtectedCatalogSource(database: PrismaClient, depl
   return database.$transaction(async tx => {
     const latest = await reviewedLatestCatalogReceipt(tx);
     if (!latest) return undefined;
+    if (latest.migrationName === paperName) {
+      const { assertSmsBaseline } = await import('./protectedSmsMigration');
+      await assertSmsBaseline(tx, latest.logs);
+    }
     const physicalColumns = await verifyCatalogReceipt(tx, currentCatalogScope(latest.files, latest.index),
       latest.receipt, latest.migrationName, latest.logs);
     return { format: 'sabalan-protected-catalog-source/v1', deploymentId, database: await catalogDatabaseIdentity(tx),
@@ -1054,6 +1058,10 @@ export async function verifyProtectedCatalogCheckpointDatabase(database: PrismaC
     const latest = await reviewedLatestCatalogReceipt(tx);
     if (!latest || latest.migrationName !== source.migrationName || catalogHash(latest.logs) !== source.receiptSha256) {
       failure('PROTECTED_CATALOG_RESTORE_UNPROVEN');
+    }
+    if (latest.migrationName === paperName) {
+      const { assertSmsBaseline } = await import('./protectedSmsMigration');
+      await assertSmsBaseline(tx, latest.logs);
     }
     await tx.$queryRaw`SELECT set_config('search_path','public',true)`;
     const projection = await catalogProjection(tx, currentCatalogScope(latest.files, latest.index), environment);
@@ -2059,6 +2067,25 @@ async function paperState(tx: Prisma.TransactionClient, files: CurrentFile[], in
   const [history] = await tx.$queryRaw<{ count: number }[]>`
     SELECT count(*)::int AS count FROM public._prisma_migrations WHERE migration_name=${paperName}`;
   if (history?.count !== Number(installed)) failure('PAPER_HISTORY_INVALID');
+}
+
+// Keep the Paper implementation private. SMS can only inspect a fully installed
+// predecessor inside the existing protected transaction.
+export async function inspectSmsPredecessor(tx: Prisma.TransactionClient, owner: Owner,
+  sources: ReadonlyMap<string, Buffer>, applied: ReadonlySet<string>) {
+  const boundary = protectedBoundary(owner);
+  boundary();
+  await assertLease(tx, owner, false);
+  const { files, pending } = planPaperReceipt(sources, applied);
+  if (pending.length || files.at(-1)?.name !== paperName) failure('SMS_PAPER_HISTORY_REQUIRED');
+  await paperState(tx, files, true, owner);
+  boundary();
+  return { files, scope: currentCatalogScope(files, files.length - 1) };
+}
+
+export async function smsCheckpointUnderLease(tx: Prisma.TransactionClient, owner: Owner, final: boolean) {
+  protectedBoundary(owner)();
+  return assertLease(tx, owner, final);
 }
 
 export async function verifyPaperReceipt(database: PrismaClient, sources: ReadonlyMap<string, Buffer>,

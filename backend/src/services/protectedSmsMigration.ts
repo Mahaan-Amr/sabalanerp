@@ -148,6 +148,34 @@ async function readSmsState(tx: Tx, installing: boolean) {
 
 // Only for a caller that has authenticated the installation reference and
 // checked the full catalog projection. This check grants no release authority.
+// Compare the frozen source rows inside the DDL transaction. Only aggregate
+// digests leave PostgreSQL. Independent Worker admission still requires its
+// own census, including eligibility, incident holds and external effects.
+async function frozenSmsQueues(tx: Tx) {
+  return tx.$queryRaw<Array<{ kind: string; total: string; digest: string }>>`
+    WITH items(kind, payload) AS (
+      SELECT 'buyer', jsonb_build_array(to_jsonb(b), e."occurredAt", m."actualOccurredAt")
+        FROM public.dispatch_buyer_sms_intents b
+        LEFT JOIN public.guard_physical_exits e ON e.id=b."physicalExitId"
+        LEFT JOIN public.manual_outage_exits m ON m.id=b."manualOutageExitId"
+      UNION ALL
+      SELECT 'delivery', jsonb_build_array(to_jsonb(d), r."createdAt", e."occurredAt", m."actualOccurredAt")
+        FROM public.dispatch_delivery_code_deliveries d
+        LEFT JOIN public.dispatch_delivery_receipts r ON r.id=d."receiptId"
+        LEFT JOIN public.guard_physical_exits e ON e.id=r."physicalExitId"
+        LEFT JOIN public.manual_outage_exits m ON m.id=r."manualOutageExitId"
+      UNION ALL SELECT 'recovery', to_jsonb(r) FROM public.dispatch_delivery_code_recoveries r
+      UNION ALL SELECT 'cancellation', to_jsonb(n) FROM public.contract_cancellation_notices n
+      UNION ALL SELECT 'attempt', to_jsonb(a) FROM public.contract_cancellation_notice_attempts a
+      UNION ALL SELECT 'hiring', to_jsonb(h) FROM public.hr_candidate_sms_attempts h
+    ), fingerprints AS (
+      SELECT kind, sha256(convert_to(payload::text,'UTF8')) AS fingerprint FROM items
+    )
+    SELECT kind, count(*)::text AS total,
+      encode(sha256(string_agg(fingerprint, ''::bytea ORDER BY fingerprint)), 'hex') AS digest
+    FROM fingerprints GROUP BY kind ORDER BY kind COLLATE "C"`;
+}
+
 async function assertMeasurementConstraint(tx: Tx) {
   const [basis] = await tx.$queryRaw<Array<{ valid: boolean }>>`SELECT
     count(*)=1 AND bool_and(conname='project_return_item_calculation_basis_check'
@@ -307,6 +335,12 @@ async function applyProtectedSmsMigration(input: Sources) {
     const lines = text.trimEnd().split('\n');
     requireSms(lines.length === 30, 'SMS_MIGRATION_SOURCE_CHANGED');
     requireSms(isDeepStrictEqual(await checkOwner(false), checkpoint), 'SMS_CHECKPOINT_CHANGED');
+    await tx.$executeRaw`LOCK TABLE public.dispatch_buyer_sms_intents, public.dispatch_delivery_code_deliveries,
+      public.dispatch_delivery_receipts, public.guard_physical_exits, public.manual_outage_exits,
+      public.dispatch_delivery_code_recoveries, public.contract_cancellation_notices,
+      public.contract_cancellation_notice_attempts, public.hr_candidate_sms_attempts IN SHARE MODE`;
+    const frozen = await frozenSmsQueues(tx);
+    boundary();
     let measurementLogs: string | undefined;
     if (measured !== undefined) {
       // Only the pinned 31-line source can reach this transaction. Validate
@@ -335,6 +369,20 @@ async function applyProtectedSmsMigration(input: Sources) {
       await tx.$executeRawUnsafe(lines.slice(start, end).join('\n'));
     }
     const activationMicros = await readSmsState(tx, true);
+    // Prisma stores these createdAt values as UTC timestamp without time zone.
+    // A scheduled retry date is not a creation date. Equality stays frozen.
+    const [cut] = await tx.$queryRaw<Array<{ safe: boolean }>>`
+      SELECT NOT EXISTS (
+        SELECT FROM (
+          SELECT "createdAt" FROM public.dispatch_buyer_sms_intents
+          UNION ALL SELECT "createdAt" FROM public.dispatch_delivery_code_deliveries
+          UNION ALL SELECT "createdAt" FROM public.contract_cancellation_notices
+          UNION ALL SELECT "createdAt" FROM public.hr_candidate_sms_attempts
+        ) q WHERE q."createdAt" > (a."effectiveAt" AT TIME ZONE 'UTC')
+      ) AS safe FROM public.sms_tracking_activation a WHERE a.id=1`;
+    requireSms(cut?.safe === true, 'SMS_LEGACY_WORK_AFTER_ACTIVATION');
+    requireSms(isDeepStrictEqual(frozen, await frozenSmsQueues(tx)), 'SMS_FROZEN_QUEUES_CHANGED');
+    boundary();
     const scope = { ...paperScope, appliedNames: new Set([...(paperScope.appliedNames ?? []), sms]),
       tables: [...new Set([...paperScope.tables, 'sms_tracking_activation', 'sms_delivery_records'])].sort() };
     const receipt = JSON.stringify({ format: LOGICAL_CATALOG_RECEIPT, sqlSha256, order: digests.length,

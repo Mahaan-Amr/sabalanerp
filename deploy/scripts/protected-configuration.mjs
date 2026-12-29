@@ -27,7 +27,7 @@ function enrollment() {
   return pin;
 }
 
-function observe() {
+function observeSession() {
   assertProtectedLock(repository);
   const session = JSON.parse(readPinnedContent(sessionPath, undefined, { maximum: 1024 ** 2 }));
   assert.ok(session.deploymentId === deploymentId && session.releaseId === releaseId &&
@@ -43,8 +43,15 @@ function observe() {
       row.previousHash === previousHash && hash(row) === digest);
     previousHash = digest;
   }
-  assert.ok(rows[0].event === 'deployment-prepared' && rows[0].details.protectedConfigurationRequired === true);
+  assert.equal(rows[0].event, 'deployment-prepared');
   assert.equal(rows.at(-1).phase, phase);
+  return { rows, previousHash, dev: file.dev, ino: file.ino, size: file.size };
+}
+
+function observe() {
+  const snapshot = observeSession();
+  const { rows } = snapshot;
+  assert.equal(rows[0].details.protectedConfigurationRequired, true);
   const current = enrollment();
   const initial = rows[0].details.protectedConfiguration;
   assert.ok(current && valid(initial.recoveryReference) && Number.isSafeInteger(initial.generation) && initial.generation > 0);
@@ -52,24 +59,25 @@ function observe() {
     assert.ok(current.generation >= initial.generation &&
       (current.generation === initial.generation) === (current.recoveryReference === initial.recoveryReference));
   } else assert.deepEqual(current, initial);
-  return { current, initial, rows, previousHash, dev: file.dev, ino: file.ino, size: file.size };
+  return { current, initial, ...snapshot };
 }
 
 // Same wire format as deploymentHostJournal.ts. No caller-supplied receipt,
 // staging file or detached writer. The synchronous append runs inside both leases.
-function append(before, details) {
-  assert.deepEqual(observe(), before);
+function append(before, details, event = receipt, expiresAt = details.expiresAt) {
+  const read = event === receipt ? observe : observeSession;
+  assert.deepEqual(read(), before);
   const fd = fs.openSync(journal, fs.constants.O_WRONLY | fs.constants.O_APPEND | fs.constants.O_NOFOLLOW);
   try {
     const file = fs.fstatSync(fd);
     assert.ok(file.dev === before.dev && file.ino === before.ino && file.size === before.size);
     const now = Date.now();
-    assert.ok(details.expiresAt > now);
+    assert.ok(Number.isSafeInteger(expiresAt) && expiresAt > now);
     const row = { sequence: before.rows.length + 1, at: new Date(now).toISOString(),
-      deploymentId, phase, event: receipt, previousHash: before.previousHash, details };
+      deploymentId, phase, event, previousHash: before.previousHash, details };
     fs.writeFileSync(fd, JSON.stringify({ ...row, hash: hash(row) }) + '\n');
     fs.fsyncSync(fd);
-    assert.equal(observe().previousHash, hash(row));
+    assert.equal(read().previousHash, hash(row));
   } finally { fs.closeSync(fd); }
 }
 
@@ -183,7 +191,119 @@ async function composeUnderLease(withVerifiedBiometricCompose, before) {
   composeResult = output;
 }
 
+const installationPrepared = 'biometric-installation-prepared';
+const digest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+
+function installationCut(preparing) {
+  const before = observeSession();
+  const { rows } = before;
+  const first = rows[0].details;
+  assert.ok(!Object.hasOwn(first, 'protectedConfigurationRequired') &&
+    !Object.hasOwn(first, 'protectedConfiguration'));
+  const transitions = rows.filter(row => row.event === 'phase-transition');
+  const expected = ['TRAFFIC_BLOCKED', 'SERVICES_DRAINED', 'LOCAL_CHECKPOINT_VERIFIED', 'REMOTE_CHECKPOINT_VERIFIED'];
+  if (!preparing) expected.push('MUTATION_STARTED');
+  assert.deepEqual(transitions.slice(-expected.length).map(row => row.phase), expected);
+  assert.ok(!rows.some(row => ['ROLLBACK_STARTED', 'TRAFFIC_OPENED', 'RELEASE_STARTED'].includes(row.phase) ||
+    row.event === receipt || (row.event.startsWith('biometric-installation-') && row.event !== installationPrepared)));
+  const cuts = rows.filter(row => row.event === installationPrepared);
+  assert.equal(cuts.length, preparing ? 0 : 1);
+  const cut = cuts[0];
+  if (cut) {
+    assert.ok(cut.phase === 'REMOTE_CHECKPOINT_VERIFIED' && cut.sequence > transitions.at(-2).sequence &&
+      cut.sequence < transitions.at(-1).sequence && cut.details.format === 'sabalan-biometric-installation/v1' &&
+      cut.details.releaseId === releaseId && cut.details.targetCommit === targetCommit &&
+      [cut.details.legacyCheckpoint, cut.details.rollbackInventory, cut.details.independentReadback].every(digest));
+  }
+  const last = rows.at(-1);
+  assert.equal(last.event, 'lease-heartbeat');
+  const expires = Date.parse(last.details.leaseExpiresAt);
+  assert.ok(expires > Date.now() + 30000);
+  return { before, cut, expires };
+}
+
+// This separate authority must verify the signed pre-staging decision, the
+// independently restored legacy cut and the recovery handoff. The host's
+// 'installation' review binds already staged container IDs and cannot do this.
+async function install() {
+  const [approvalSha256, maintenanceSha256, ...extra] = process.argv.slice(9);
+  assert.ok(!extra.length && digest(approvalSha256) && digest(maintenanceSha256) &&
+    repository === '/opt/sabalanerp' && sessionPath === path.join(reports, 'active-deployment-session.json'));
+  assertProtectedLock(repository);
+  const { withVerifiedBiometricInstallation, initializeBiometricMaintenance } =
+    await import('./biometric-registry-controller.mjs');
+  if (typeof withVerifiedBiometricInstallation !== 'function' || typeof initializeBiometricMaintenance !== 'function')
+    throw new Error('BIOMETRIC_HOST_AUTHORITY_UNAVAILABLE');
+  const binding = { repository, sessionPath, phase, command, approvalSha256, maintenanceSha256 };
+  const preflight = command === 'installation-preflight';
+  const preparing = command === 'installation-prepare';
+  const staging = command === 'installation-stage';
+  assert.ok(preflight || preparing || staging || command === 'installation-initialize');
+  assert.equal(phase, preflight ? 'PREFLIGHT' : preparing ? 'REMOTE_CHECKPOINT_VERIFIED' : 'MUTATION_STARTED');
+  assert.ok(!stat(pointer) && !stat(path.join(reports, 'biometric-registry.prepared.json')));
+  assert.equal(Boolean(stat(registryRoot)), !preflight && !preparing && !staging);
+  if (preflight) assert.ok(!stat(sessionPath));
+  else assert.ok(valid(deploymentId) && valid(releaseId) && /^[a-f0-9]{40}$/.test(targetCommit));
+  const { before, cut, expires } = preflight ? {} : installationCut(preparing);
+  const identity = { repository, sessionPath, deploymentId, releaseId, targetCommit, phase };
+  const request = Object.freeze(preflight ? binding : { ...binding, ...identity,
+    heartbeat: before.previousHash, installation: cut?.hash ?? null });
+  let entered = false, done = false;
+  await withVerifiedBiometricInstallation(request, async owner => {
+    assert.ok(!entered);
+    entered = true;
+    const guard = async () => {
+      assert.equal(await owner.assertOwnership(), true);
+      assertProtectedLock(repository);
+      if (!preflight) {
+        assert.deepEqual(observeSession(), before);
+        assert.ok(expires > Date.now() + 30000);
+      }
+    };
+    await guard();
+    assert.equal(await owner.assertRecoveryReady(), true);
+    await guard();
+    if (preflight) {
+      assert.ok(!stat(sessionPath) && !stat(pointer) && !stat(registryRoot));
+    } else if (preparing) {
+      const proof = await owner.readVerifiedInstallationPreparation();
+      const { legacyCheckpoint, rollbackInventory, independentReadback, expiresAt } = proof;
+      assert.ok([legacyCheckpoint, rollbackInventory, independentReadback].every(digest) &&
+        Number.isSafeInteger(expiresAt));
+      await guard();
+      assert.ok(!stat(pointer) && !stat(registryRoot));
+      append(before, { format: 'sabalan-biometric-installation/v1', releaseId, targetCommit,
+        legacyCheckpoint, rollbackInventory, independentReadback }, installationPrepared, Math.min(expiresAt, expires));
+    } else if (staging) {
+      // The authorized stager owns the entire fleet, including retained and
+      // rollback readers. It must leave the registry and recovery roots empty.
+      assert.equal(await owner.stageApprovedCarriers(), true);
+      await guard();
+      assert.ok(!stat(pointer) && stat(registryRoot)?.isDirectory() && !fs.readdirSync(registryRoot).length);
+    } else {
+      const result = await initializeBiometricMaintenance(Object.freeze({ ...identity,
+        action: 'initialize', command: 'initialize' }));
+      await guard();
+      const { operationId, generation, recoveryReference, journalAnchor } = result;
+      assert.ok(valid(operationId) && generation === 1 && digest(journalAnchor) && digest(recoveryReference) &&
+        result.reference === recoveryReference && recoveryReference !== cut.details.legacyCheckpoint);
+      const completed = Object.freeze({ installation: cut.hash, operationId, generation, recoveryReference, journalAnchor });
+      const proof = await owner.readVerifiedInstallationCompletion(completed);
+      assert.deepEqual(proof.completed, completed);
+      assert.ok(digest(proof.independentReadback) && Number.isSafeInteger(proof.expiresAt));
+      await guard();
+      assert.deepEqual(enrollment(), { generation, recoveryReference });
+      append(before, { format: 'sabalan-biometric-installation-completed/v1', releaseId, targetCommit,
+        ...completed, independentReadback: proof.independentReadback }, 'biometric-installation-completed',
+        Math.min(proof.expiresAt, expires));
+    }
+    done = true;
+  });
+  assert.ok(done);
+}
+
 async function main() {
+  if (command.startsWith('installation-')) return install();
   const current = enrollment();
   if (command === 'legacy' || (command === 'status' && !current)) {
     assert.equal(current, null);

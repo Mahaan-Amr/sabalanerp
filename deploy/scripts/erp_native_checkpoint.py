@@ -256,18 +256,27 @@ def _sms_shape_sql():
           AND c.oid IN ('{activation}'::regclass,'{records}'::regclass))"""
 
 
-def check_sms_catalog(identity, deployment_id, target_commit, receipt_sha256):
-    """Post-migration readback only, before reopening. The protected owner must
-    supply the independent transaction receipt digest, never one read here.
-    No fallback from the 558 preflight and no admission or lease acquisition.
+def check_sms_catalog(identity, deployment_id, target_commit, *, reference):
+    """Active lease only. The protected owner supplies its operation and the
+    separately authenticated post-commit result of applyProtectedSmsMigration.
+    Never take the reference from routing input or reconstruct it from SQL.
     """
+    pg.require(type(reference) is dict and set(reference) == {
+        'deploymentId', 'targetCommit', 'receiptSha256', 'activationMicros', 'productionAdmission',
+    } and reference['productionAdmission'] is False
+        and reference['deploymentId'] == deployment_id and reference['targetCommit'] == target_commit,
+        'independent SMS transaction reference required')
+    receipt_sha256 = reference['receiptSha256']
+    activation_micros = reference['activationMicros']
+    pg.require(all(type(v) is str for v in (deployment_id, target_commit, receipt_sha256, activation_micros))
+               and re.fullmatch(r'deploy-[A-Za-z0-9_-]{1,43}', deployment_id)
+               and re.fullmatch('[a-f0-9]{40}', target_commit)
+               and re.fullmatch('[a-f0-9]{64}', receipt_sha256)
+               and re.fullmatch('[1-9][0-9]{0,15}000', activation_micros), 'invalid SMS readback binding')
     lock = _lock()
     pg.require(identity == pg.verify() and identity['database'] == 'sabalanerp'
                and identity['auth'] == 'scram' and identity['operator'] == identity['peerRole'],
                'unexpected SMS database')
-    pg.require(re.fullmatch(r'deploy-[A-Za-z0-9_-]{1,43}', deployment_id)
-               and re.fullmatch('[a-f0-9]{40}', target_commit)
-               and re.fullmatch('[a-f0-9]{64}', receipt_sha256), 'invalid SMS readback binding')
     sql = f"""BEGIN READ ONLY;
       SET LOCAL search_path=pg_catalog;
       SET LOCAL lock_timeout='1s';
@@ -276,7 +285,11 @@ def check_sms_catalog(identity, deployment_id, target_commit, receipt_sha256):
         SELECT migration_name, checksum, finished_at, migration_name || ':' || checksum AS entry
         FROM public._prisma_migrations WHERE rolled_back_at IS NULL
       ), sms AS MATERIALIZED (
-        SELECT * FROM public._prisma_migrations WHERE migration_name='{SMS}'
+        SELECT *, encode(sha256(convert_to(logs,'UTF8')),'hex') AS receipt_digest
+        FROM public._prisma_migrations WHERE migration_name='{SMS}'
+      ), activation AS MATERIALIZED (
+        SELECT id, "effectiveAt", (extract(epoch FROM "effectiveAt") * 1000000)::bigint::text AS micros
+        FROM public.sms_tracking_activation
       )
       SELECT json_build_object('ready',
         (SELECT count(*)=559 AND count(DISTINCT migration_name)=559
@@ -286,18 +299,21 @@ def check_sms_catalog(identity, deployment_id, target_commit, receipt_sha256):
           AND encode(sha256(convert_to(string_agg(entry,chr(10) ORDER BY migration_name COLLATE "C")
             FILTER (WHERE migration_name<>'{SMS}'),'UTF8')),'hex')='{LEDGER_SHA256}' FROM history)
         AND (SELECT count(*)=1 FROM sms)
-        AND (SELECT count(*)=1 FROM public.sms_tracking_activation)
+        AND (SELECT count(*)=1 FROM activation)
         AND EXISTS (SELECT FROM sms m JOIN public.deployment_operations d ON d.id='{deployment_id}'
-          CROSS JOIN public.sms_tracking_activation a
+          CROSS JOIN activation a
           WHERE m.rolled_back_at IS NULL AND m.applied_steps_count=1 AND m.checksum='{SMS_SHA256}'
             AND d."releaseId"='{deployment_id[7:]}' AND d."targetCommit"='{target_commit}'
+            AND d."checkpointJson"->>'deploymentId'=d.id AND d."checkpointJson"->>'releaseId'=d."releaseId"
+            AND d."checkpointJson"->>'targetCommit'=d."targetCommit"
+            AND d."checkpointJson"->'sourceDatabase'=m.logs::jsonb->'catalogDatabase'
             AND d.phase IN ('MUTATION_STARTED','MIGRATIONS_APPLIED','RELEASE_STARTED','GATES_PASSED')
             AND d."activeKey"='production' AND d."completedAt" IS NULL
             AND d."leaseExpiresAt">(clock_timestamp() AT TIME ZONE 'UTC')
             AND a.id=1 AND isfinite(a."effectiveAt")
             AND a."effectiveAt">=(d."startedAt" AT TIME ZONE 'UTC')
             AND a."effectiveAt"<=m.finished_at::timestamptz(3) AND m.finished_at<=clock_timestamp()
-            AND encode(sha256(convert_to(m.logs,'UTF8')),'hex')='{receipt_sha256}'
+            AND m.receipt_digest='{receipt_sha256}' AND a.micros='{activation_micros}'
             AND m.logs::jsonb->>'format'='sabalan-protected-current-release/v2'
             AND m.logs::jsonb->>'deploymentId'=d.id AND m.logs::jsonb->>'releaseId'=d."releaseId"
             AND m.logs::jsonb->>'sqlSha256'=m.checksum
@@ -307,6 +323,8 @@ def check_sms_catalog(identity, deployment_id, target_commit, receipt_sha256):
               'oid',(SELECT oid::text FROM pg_database WHERE datname=current_database()),
               'systemIdentifier',(pg_control_system()).system_identifier::text))
         AND {_sms_shape_sql()},
+        'receiptSha256',(SELECT receipt_digest FROM sms),
+        'activationMicros',(SELECT micros FROM activation WHERE id=1),
         'oid',(SELECT oid::text FROM pg_database WHERE datname=current_database()),
         'system',(pg_control_system()).system_identifier::text);
       ROLLBACK;"""
@@ -316,7 +334,11 @@ def check_sms_catalog(identity, deployment_id, target_commit, receipt_sha256):
                             '-c', sql])
     pg.require(row['ready'] is True and row['oid'] == identity['databaseOid']
                and row['system'] == identity['systemIdentifier']
+               and row['receiptSha256'] == receipt_sha256 and row['activationMicros'] == activation_micros
                and identity == pg.verify() and lock == _lock(), 'SMS catalog unproven')
+    return dict(deploymentId=deployment_id, targetCommit=target_commit,
+                receiptSha256=row['receiptSha256'], activationMicros=row['activationMicros'],
+                productionAdmission=False)
 
 
 def read_checkpoint(authority):

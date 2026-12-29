@@ -223,16 +223,34 @@ fails with BIOMETRIC_INDEPENDENT_VERIFIER_REQUIRED before work or credential acc
 
 The shared runner calls withDeploymentRegistry(context, work) in
 biometric-registry-controller.mjs. Supply repository, sessionPath, deploymentId,
-releaseId, targetCommit and phase. The authority supplies the same protected
+releaseId, targetCommit, phase and action. The scope is single-use. The
+bootstrap and consumer must await the same module instance on the same async
+call chain with the inherited FD 9. Spawning another Node process does not
+transfer the authority. The command comes from the matching consumer argv,
+or authority.command for an embedded runner. The authority supplies the protected
 owner services described above, the pinned registry and recovery modules,
-validateDeploymentHostJournal, readVerifiedCarrierProof() and
-readVerifiedDeploymentProof(). Both proof readers must independently validate
+validateDeploymentHostJournal, sealBiometricEvidence(evidence),
+readVerifiedCarrierProof() and readVerifiedDeploymentProof(). The seal must
+durably retain the biometric journal anchor, generation and recovery reference
+and return true without changing active-deployment.jsonl. It is not a deployment
+receipt. Both proof readers must independently validate
 issuer trust, signatures, evidence, expiry and revocation. No verifier or trust
 root is provisioned by this module.
 
-Work receives {lease, registry}. Use runBiometricOperation with this already
-owned lease for checkpoint at SERVICES_DRAINED or verify at ROLLBACK_STARTED.
-Then call lease.verifyBiometricAdmission(binding). Its deployment claim must
+Work receives {lease, registry}. Pass the owned lease through withBiometricCarriers
+and runBiometricOperation. Return the exact lease.evidence() after completion.
+currentBiometricReference() checks the journal and the live pointer. The fresh
+checkpoint encrypts the original verified member bytes so its decrypted content
+matches the initial reference even if equivalent JSON keys changed order.
+
+| Command | Phase | Registry action and deployment receipt |
+| --- | --- | --- |
+| record | SERVICES_DRAINED | checkpoint and append the first receipt |
+| record | ROLLBACK_STARTED | verify the latest generation and append a second receipt with the original checkpoint reference |
+| verify | REMOTE_CHECKPOINT_VERIFIED, GATES_PASSED or ROLLBACK_STARTED | verify using the first checkpoint reference and leave the deployment journal unchanged |
+| unchanged | LEASE_ACQUIRED through REMOTE_CHECKPOINT_VERIFIED before mutation | verify only, with zero or one existing receipt. No new cut or deployment proof |
+
+For record and verify call lease.verifyBiometricAdmission(binding). Its deployment claim must
 exactly match deploymentId, releaseId, targetCommit, phase, checkpointReference,
 generation and recoveryReference. The optional requestDeploymentReview port
 may submit the fresh reference for review. The separate proof reader takes no

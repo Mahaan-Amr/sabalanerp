@@ -36,7 +36,7 @@ export function biometricHostIdentity() {
   const held = fs.fstatSync(9, { bigint: true });
   requireRegistry(process.platform === 'linux' && process.geteuid!() === 0 &&
     fs.realpathSync(lock) === lock && stat.isFile() && stat.nlink === 1n && stat.uid === 0n &&
-    stat.dev === held.dev && stat.ino === held.ino &&
+    (stat.mode & 0o022n) === 0n && stat.dev === held.dev && stat.ino === held.ino &&
     fs.readFileSync('/proc/self/fdinfo/9', 'utf8').split('\n').some(line =>
       /^lock:\s+\d+:\s+FLOCK\s+ADVISORY\s+WRITE\s+\d+\s+[0-9a-f]+:[0-9a-f]+:\d+\s+0\s+EOF$/.test(line) &&
       line.endsWith(':' + stat.ino + ' 0 EOF')));

@@ -57,15 +57,15 @@ export async function runBiometricOperation(controller, registry, action, reques
         const current = registry.readRegistry(registrySource, base, !missing);
         const before = missing ? null : JSON.stringify(current);
         // A syntactically valid but truncated registry must never become the new baseline.
-        let after;
+        let after, committedBytes;
         if (initializing) {
           requireSafe(missing);
           after = {};
           reference = await protect(lease, 'initial', snapshot(base, after));
         } else {
-          const bytes = await readBack(lease, committed);
-          const saved = JSON.parse(bytes.toString('utf8'));
-          requireSafe(snapshot(saved.base, saved.entries).equals(bytes) && isDeepStrictEqual(saved.base, base));
+          committedBytes = await readBack(lease, committed);
+          const saved = JSON.parse(committedBytes.toString('utf8'));
+          requireSafe(snapshot(saved.base, saved.entries).equals(committedBytes) && isDeepStrictEqual(saved.base, base));
           if (action === 'restore') after = registry.parseRegistrySnapshot(JSON.stringify(saved.entries), base);
           else requireSafe(isDeepStrictEqual(saved.entries, current));
         }
@@ -79,7 +79,8 @@ export async function runBiometricOperation(controller, registry, action, reques
           registry.parseRegistrySnapshot(JSON.stringify(after), base);
         }
         if (action === 'add' || action === 'checkpoint') {
-          reference = await protect(lease, 'current', snapshot(base, current));
+          // Preserve the original member bytes even when equivalent base keys changed order.
+          reference = await protect(lease, 'current', committedBytes);
           if (action === 'add') {
             await audit('protected', reference);
             reference = await protect(lease, 'proposed', snapshot(base, after), reference);

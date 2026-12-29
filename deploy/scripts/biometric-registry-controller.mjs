@@ -13,7 +13,9 @@ const owners = new AsyncLocalStorage();
 export async function withBiometricDeploymentAuthority(authority, work) {
   required(!owners.getStore() && typeof authority?.readVerifiedDeploymentProof === 'function',
     'BIOMETRIC_INDEPENDENT_VERIFIER_REQUIRED');
-  const scope = { authority, live: true };
+  required(typeof authority.readVerifiedCarrierProof === 'function' &&
+    typeof authority.sealBiometricEvidence === 'function', 'BIOMETRIC_EVIDENCE_OWNER_REQUIRED');
+  const scope = { authority, live: true, pid: process.pid, lock: authority.recovery.biometricHostIdentity() };
   try { return await owners.run(scope, work); }
   finally { scope.live = false; }
 }
@@ -55,16 +57,64 @@ export function biometricOwner(owner) {
   };
 }
 
+function commandFor(context, runtime) {
+  // 962939ae passes action, not the command. At REMOTE_CHECKPOINT_VERIFIED
+  // both unchanged and verify use action=verify. Never infer one from missing proof.
+  const [command, ...args] = process.argv.slice(2);
+  const { repository, sessionPath, deploymentId, releaseId, targetCommit, phase } = context;
+  if (isDeepStrictEqual(args, [repository, sessionPath, deploymentId, releaseId, targetCommit, phase])) {
+    required(runtime.command === undefined || runtime.command === command);
+    return command;
+  }
+  // An embedded bootstrap can bind the original command in the owning scope.
+  return runtime.command;
+}
+
+function checkCut(command, cut, action, entries, pinned) {
+  const {phase, releaseId, targetCommit} = cut;
+  const rollback = phase === 'ROLLBACK_STARTED';
+  const initial = entries[0].details.protectedConfiguration;
+  required(digest(initial?.recoveryReference) && Number.isSafeInteger(initial.generation) && initial.generation > 0);
+  if (rollback) {
+    required(pinned.generation >= initial.generation &&
+      (pinned.generation === initial.generation) === (pinned.recoveryReference === initial.recoveryReference));
+  } else required(isDeepStrictEqual(initial, pinned));
+  const receipts = entries.filter(row => row.event === 'protected-configuration-verified');
+  if (command === 'unchanged') {
+    required(['LEASE_ACQUIRED', 'MAINTENANCE_REQUESTED', 'TRAFFIC_BLOCKED', 'SERVICES_DRAINED',
+      'LOCAL_CHECKPOINT_VERIFIED', 'REMOTE_CHECKPOINT_VERIFIED'].includes(phase) && receipts.length <= 1 &&
+      !entries.some(row => ['MUTATION_STARTED', 'ROLLBACK_STARTED', 'TRAFFIC_OPENED'].includes(row.phase)));
+  } else {
+    required(command === 'record' ? rollback || phase === 'SERVICES_DRAINED' :
+      command === 'verify' && (rollback || ['REMOTE_CHECKPOINT_VERIFIED', 'GATES_PASSED'].includes(phase)));
+    required(entries.filter(row => row.event === 'phase-transition').at(-1)?.phase === phase &&
+      receipts.length === Number(rollback) + Number(command === 'verify'));
+  }
+  required(action === (command === 'unchanged' || receipts.length ? 'verify' : 'checkpoint'));
+  for (const [index, row] of receipts.entries()) {
+    const pin = index ? pinned : initial;
+    const proof = row.details;
+    required(row.phase === (index ? 'ROLLBACK_STARTED' : 'SERVICES_DRAINED') &&
+      proof?.format === 'sabalan-protected-configuration/v1' && proof.releaseId === releaseId &&
+      proof.targetCommit === targetCommit && proof.generation === pin.generation &&
+      proof.recoveryReference === pin.recoveryReference && digest(proof.checkpointReference) &&
+      proof.checkpointReference === receipts[0].details.checkpointReference &&
+      proof.checkpointReference !== initial.recoveryReference && proof.checkpointReference !== pinned.recoveryReference);
+  }
+  return receipts[0]?.details.checkpointReference;
+}
+
 async function deploymentRegistry(context, work, scope) {
   const runtime = scope.authority;
   const { repository, sessionPath, deploymentId, releaseId, targetCommit, phase } = context;
   const reports = path.dirname(sessionPath);
-  const rollback = phase === 'ROLLBACK_STARTED';
+  const { action } = context;
+  const command = commandFor(context, runtime);
   required(repository === '/opt/sabalanerp' && reports === runtime.reports &&
     sessionPath === path.join(reports, 'active-deployment-session.json') &&
-    (rollback || phase === 'SERVICES_DRAINED') && /^[a-f0-9]{40}$/.test(targetCommit));
+    /^[a-f0-9]{40}$/.test(targetCommit));
   const { registry, recovery, store } = runtime;
-  const lock = recovery.biometricHostIdentity();
+  const lock = scope.lock;
   const state = configurationState(reports);
   const pinned = state.current();
   required(pinned, 'BIOMETRIC_CURRENT_GENERATION_REQUIRED');
@@ -76,7 +126,8 @@ async function deploymentRegistry(context, work, scope) {
   let live = true;
   let admitted;
   async function guard() {
-    required(live && scope.live && recovery.biometricHostIdentity() === lock &&
+    required(live && scope.live && process.pid === scope.pid && owners.getStore() === scope &&
+      recovery.biometricHostIdentity() === lock &&
       isDeepStrictEqual(privateDocument(sessionPath, 0o600, 1024 * 1024), session) &&
       isDeepStrictEqual(state.current(), pinned) && await runtime.assertOwnership() === true);
     const active = await store.findActive();
@@ -88,24 +139,17 @@ async function deploymentRegistry(context, work, scope) {
       fs.realpathSync(journal) === journal);
     const entries = await runtime.validateDeploymentHostJournal(journal);
     required(entries[0]?.event === 'deployment-prepared' && entries[0].details?.protectedConfigurationRequired === true &&
-      entries.every(row => row.deploymentId === deploymentId) && entries.at(-1)?.phase === phase &&
-      entries.filter(row => row.event === 'phase-transition').at(-1)?.phase === phase);
+      entries.every(row => row.deploymentId === deploymentId) && entries.at(-1)?.phase === phase);
+    required(live && scope.live && owners.getStore() === scope && recovery.biometricHostIdentity() === lock);
     if (admitted) validProof(admitted, runtime, pinned.recoveryReference);
     return entries;
   }
   try {
     const entries = await guard();
-    const receipts = entries.filter(row => row.event === 'protected-configuration-verified');
-    required(receipts.length === Number(rollback) && runtime.releaseId === releaseId && runtime.deploymentId === deploymentId);
-    if (rollback) {
-      const first = receipts[0].details;
-      required(receipts[0].phase === 'SERVICES_DRAINED' && first?.format === 'sabalan-protected-configuration/v1' &&
-        first.releaseId === releaseId && first.targetCommit === targetCommit &&
-        Number.isSafeInteger(first.generation) && first.generation > 0 && first.generation <= pinned.generation &&
-        digest(first.checkpointReference) && digest(first.recoveryReference) &&
-        first.checkpointReference !== first.recoveryReference &&
-        (first.generation === pinned.generation) === (first.recoveryReference === pinned.recoveryReference));
-    }
+    const heartbeat = entries.at(-1);
+    required(heartbeat.event === 'lease-heartbeat' && Date.parse(heartbeat.details.leaseExpiresAt) > Date.now() &&
+      runtime.releaseId === releaseId && runtime.deploymentId === deploymentId);
+    let checkpoint = checkCut(command, cut, action, entries, pinned);
     admitted = structuredClone(await runtime.readVerifiedCarrierProof());
     validProof(admitted, runtime, pinned.recoveryReference);
     const owner = biometricOwner({
@@ -117,7 +161,7 @@ async function deploymentRegistry(context, work, scope) {
     });
     const adapter = await recovery.createBiometricRecoveryAdapter({
       ...await owner.biometricCustody(), actor: owner.actor, operationId: owner.operationId, releaseId,
-      action: rollback ? 'verify' : 'checkpoint', baseJson: owner.baseJson,
+      action, baseJson: owner.baseJson,
       assertControllerOwnership: owner.assertOwnership, assertFirstInstallation: async () => false,
       sealPreparation: async () => false,
     });
@@ -135,7 +179,7 @@ async function deploymentRegistry(context, work, scope) {
       await adapter.assertOwnership();
     }
     await check();
-    let checkpoint = rollback ? receipts[0].details.checkpointReference : undefined;
+    let sealed;
     let verified;
     let completed = false;
     const lease = {
@@ -144,14 +188,33 @@ async function deploymentRegistry(context, work, scope) {
         const accepted = await adapter.audit(event);
         if (event.result === 'completed') {
           completed = true;
-          if (!rollback) checkpoint = event.reference;
+          if (action === 'checkpoint') checkpoint = event.reference;
+          else required(event.reference === pinned.recoveryReference);
         }
         return accepted;
+      },
+      async evidence() {
+        required(completed);
+        const evidence = await adapter.evidence();
+        required(digest(evidence.journalAnchor) && evidence.generation === pinned.generation &&
+          evidence.recoveryReference === pinned.recoveryReference);
+        if (!sealed) {
+          required(await runtime.sealBiometricEvidence(structuredClone(evidence)) === true);
+          sealed = structuredClone(evidence);
+        }
+        required(isDeepStrictEqual(sealed, evidence));
+        await adapter.assertOwnership();
+        return evidence;
+      },
+      async currentBiometricReference() {
+        const ref = await adapter.currentBiometricReference();
+        required(ref === pinned.recoveryReference && isDeepStrictEqual(state.current(), pinned));
+        return ref;
       },
       async verifyBiometricAdmission(binding) {
         await guard();
         if (binding === undefined) return structuredClone(admitted);
-        required(completed && digest(checkpoint) && checkpoint !== pinned.recoveryReference &&
+        required(command !== 'unchanged' && sealed && digest(checkpoint) && checkpoint !== pinned.recoveryReference &&
           isDeepStrictEqual(binding, { ...cut, checkpointReference: checkpoint, ...pinned }));
         // An independent issuer needs the fresh ciphertext reference to locate its evidence.
         // Its verifier reads the signed decision through a separate trusted channel.
@@ -167,12 +230,24 @@ async function deploymentRegistry(context, work, scope) {
         return structuredClone(proof);
       },
     };
-    const result = await work({ lease, registry });
-    validProof(verified, runtime, pinned.recoveryReference);
+    const result = await work({ lease: Object.freeze(lease), registry });
+    required(sealed && isDeepStrictEqual(result, sealed) && isDeepStrictEqual(await adapter.evidence(), sealed));
     await check();
-    required(isDeepStrictEqual(await runtime.readVerifiedDeploymentProof(), verified));
-    validProof(verified, runtime, pinned.recoveryReference);
-    await guard();
+    if (command !== 'unchanged') {
+      required(verified && isDeepStrictEqual(await runtime.readVerifiedDeploymentProof(), verified));
+      validProof(verified, runtime, pinned.recoveryReference);
+    }
+    const final = await guard();
+    if (command === 'record') {
+      const row = final.at(-1);
+      required(isDeepStrictEqual(final.slice(0, -1), entries) && row.event === 'protected-configuration-verified' &&
+        row.phase === phase && row.details?.format === 'sabalan-protected-configuration/v1' &&
+        row.details.releaseId === releaseId && row.details.targetCommit === targetCommit &&
+        row.details.checkpointReference === checkpoint && row.details.generation === pinned.generation &&
+        row.details.recoveryReference === pinned.recoveryReference &&
+        ['encryptedBackup', 'independentReadback', 'restore', 'independentAdmission', 'expiresAt']
+          .every(key => row.details[key] === verified[key]));
+    } else required(isDeepStrictEqual(final, entries));
     return result;
   } finally { live = false; }
 }
@@ -180,6 +255,8 @@ async function deploymentRegistry(context, work, scope) {
 export async function withDeploymentRegistry(context, work) {
   const scope = owners.getStore();
   required(scope?.live, 'BIOMETRIC_INDEPENDENT_VERIFIER_REQUIRED');
+  required(!scope.entered, 'BIOMETRIC_DEPLOYMENT_SCOPE_REUSED');
+  scope.entered = true;
   try { return await deploymentRegistry(context, work, scope); }
   catch { throw new Error('BIOMETRIC_DEPLOYMENT_REGISTRY_UNPROVEN'); }
 }

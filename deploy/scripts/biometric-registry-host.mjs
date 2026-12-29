@@ -162,8 +162,8 @@ async function withHost(request, work, compose) {
     const { reports, remote, backupHost, checkpointStorage } = settings;
     const {command, phase, deploymentId, releaseId, targetCommit, action, sessionPath} = request;
     required(sessionPath === path.join(reports, 'active-deployment-session.json') &&
-      (compose ? ['config','up'].includes(request.composeAction) && action === 'verify' &&
-        ['compose','verify','unchanged'].includes(command) :
+      (compose ? ['config','hash','create','rollback'].includes(request.composeAction) && action === 'verify' &&
+        ['verify','unchanged'].includes(command) :
         ['record','verify','unchanged'].includes(command) && ['checkpoint','verify'].includes(action)));
     const session = privateDocument(sessionPath, 0o600, 1024 ** 2);
     required(session.bootstrap === false && digest(session.leaseToken) &&
@@ -322,15 +322,22 @@ function composeTarget(request, session, rows, current) {
   const original = rows[0].details.protectedConfiguration;
   const receipts = rows.filter(row => row.event === 'protected-configuration-verified');
   const rollback = phase === 'ROLLBACK_STARTED';
+  const forward = phase === 'RELEASE_STARTED';
+  const initial = phase === 'LEASE_ACQUIRED';
   const unchanged = command === 'unchanged';
+  // Match composeUnderLease. A pre-mutation rollback restores the old backend
+  // without claiming a post-mutation rollback receipt.
+  required(unchanged === (!forward && !rollback));
+  if (composeAction === 'hash') required(initial || forward);
+  if (composeAction === 'create') required(forward);
+  if (composeAction === 'rollback') required(rollback || unchanged);
   required(digest(original?.recoveryReference) && Number.isSafeInteger(original.generation) && original.generation > 0);
   if (unchanged) {
     required(['LEASE_ACQUIRED','MAINTENANCE_REQUESTED','TRAFFIC_BLOCKED','SERVICES_DRAINED',
       'LOCAL_CHECKPOINT_VERIFIED','REMOTE_CHECKPOINT_VERIFIED'].includes(phase) && receipts.length <= 1 &&
       !rows.some(row => ['MUTATION_STARTED','ROLLBACK_STARTED','TRAFFIC_OPENED'].includes(row.phase)));
   } else {
-    required((rollback || phase === 'RELEASE_STARTED' ||
-      (composeAction === 'config' && phase === 'GATES_PASSED')) && receipts.length === (rollback ? 2 : 1) &&
+    required((rollback || forward) && receipts.length === (rollback ? 2 : 1) &&
       rows.filter(row => row.event === 'phase-transition').at(-1)?.phase === phase);
   }
   required(current.generation >= original.generation && (rollback || current.generation === original.generation) &&
@@ -344,10 +351,12 @@ function composeTarget(request, session, rows, current) {
       d.generation === expected.generation && d.recoveryReference === expected.recoveryReference &&
       [d.encryptedBackup,d.independentReadback,d.restore,d.independentAdmission].every(digest));
   }
-  const image = rollback || unchanged ? previous : session.controlImage;
+  const restoring = rollback || (unchanged && (!initial || composeAction === 'rollback' ||
+    process.env.DEPLOYMENT_BACKEND_IMAGE === previous));
+  const image = restoring ? previous : session.controlImage;
   required(/^sha256:[a-f0-9]{64}$/.test(image) && deploymentId === session.deploymentId &&
-    (!process.env.DEPLOYMENT_BACKEND_IMAGE || process.env.DEPLOYMENT_BACKEND_IMAGE === image));
-  return {image, direction: rollback ? 'rollback' : unchanged ? 'unchanged' : 'release',
+    process.env.DEPLOYMENT_BACKEND_IMAGE === image);
+  return {image, direction: rollback ? 'rollback' : restoring ? 'unchanged' : 'release',
     checkpointReference: receipts[0]?.details.checkpointReference ?? null};
 }
 
@@ -386,7 +395,8 @@ async function composeScope({effectiveBaseJson, request, session, rows, current,
   const proof = readComposeAdmission(remoteRoot, trust, binding);
   const assertOwnership = async () => {
     await guard();
-    required(isDeepStrictEqual(readComposeAdmission(remoteRoot, trust, binding), proof) &&
+    required(process.env.DEPLOYMENT_BACKEND_IMAGE === image &&
+      isDeepStrictEqual(readComposeAdmission(remoteRoot, trust, binding), proof) &&
       isDeepStrictEqual(await validateDeploymentHostJournal(active), rows) &&
       (await validateDeploymentHostJournal(journalFile)).at(-1)?.hash === journalAnchor);
     return true;
@@ -402,8 +412,8 @@ async function composeScope({effectiveBaseJson, request, session, rows, current,
     const observed = inventory();
     required(isDeepStrictEqual(retained(observed), baseline));
     const standalone = observed.rows.find(backend);
-    if (finished && composeAction === 'up') {
-      required(standalone.Image === image && standalone.State.Running === true &&
+    if (finished && (composeAction === 'create' || composeAction === 'rollback')) {
+      required(standalone.Id !== prior.Id && standalone.Image === image && standalone.State.Running === true &&
         standalone.State.Health?.Status === 'healthy');
     } else required(standalone.Id === prior.Id && standalone.Image === prior.Image);
     verifyBiometricFleet(registry, base, observed.expectedIds, observed.rows);

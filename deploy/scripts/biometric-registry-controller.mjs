@@ -271,15 +271,24 @@ export async function withVerifiedBiometricCompose(request, work) {
     'BIOMETRIC_INITIAL_INSTALLATION_UNAVAILABLE');
   return withComposeOwner(Object.freeze({...request}), async ({lease, registry, image, effectiveBaseJson, finish}) =>
     withBiometricCarriers(lease, registry, async () => {
-      const overlay = freezeOverlay(biometricProductionOverlay(image, effectiveBaseJson));
+      let rendered = false;
       let live = true;
       const assertOwnership = async () => {
         required(live && await lease.assertOwnership() === true && live);
         return true;
       };
+      const overlay = async (selected, baseJson) => {
+        await assertOwnership();
+        required(!rendered && selected === image && typeof baseJson === 'string' &&
+          isDeepStrictEqual(registry.parseRegistryBase(baseJson), registry.parseRegistryBase(effectiveBaseJson)));
+        const binding = freezeOverlay(biometricProductionOverlay(image, baseJson));
+        rendered = true;
+        return binding;
+      };
       try {
         await assertOwnership();
         const result = await work(Object.freeze({overlay, assertOwnership}));
+        required(rendered);
         await assertOwnership();
         finish();
         return result;

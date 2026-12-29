@@ -49,7 +49,8 @@ An error after rename may mean the addition was already published.
   biometric-registry-controller.mjs inside the authenticated Node process.
   Only the protected owner may pass its frozen overlay as the final private
   Compose input after docker-compose.prod.yml and native overrides. Keep the
-  same approved inputs for config and up. The base Compose file stays inactive.
+  same pinned inputs for rendering and recreation, with a separate approval
+  for each action. The base Compose file stays inactive.
   erpApiCompose copies the verified whole-directory bind into each API and
   assertServingContext checks the binding in launch and recovery paths.
   The private Linux host directory /var/lib/sabalanerp/biometric-registry maps
@@ -96,22 +97,37 @@ needs protected restore before this scope. Never reopen traffic on failure.
 Call withVerifiedBiometricCompose directly inside the verified host bootstrap,
 outside any other admission scope. Pass repository, sessionPath, deploymentId,
 releaseId, targetCommit, phase, command, action and composeAction. Use action
-verify and composeAction config or up. The callback receives only overlay and
-an async assertOwnership. Await it immediately before invoking Compose and
-after completion. Keep all rendering in memory. Do not return or log the merged
+verify. The callback receives only two async functions. Invoke
+overlay(image, baseJson) once with the rendered backend image and base
+environment to obtain the frozen binding. Await assertOwnership immediately
+before invoking Compose and after completion. Keep all rendering in memory.
+Do not return or log the merged
 configuration. Never launch a detached command. The caller must enforce which
 command runs and verify the fully merged graph, including control service
 isolation. This helper does not run Compose.
 
-| Command | Phase and selected image |
-| --- | --- |
-| compose or verify | RELEASE_STARTED uses session.controlImage after the protected cut. GATES_PASSED permits config only. |
-| compose or verify | ROLLBACK_STARTED uses rollbackReleaseSet.backend after both receipts, retaining the current registry generation. |
-| unchanged | Only the permitted pre-mutation phases with no mutation history. Use rollbackReleaseSet.backend. |
+Alignment with composeUnderLease in e5f6e09a requires the following exact
+combinations. Each action needs its own signed composeAction, including
+config and hash when they render the same image. The selected image must
+equal DEPLOYMENT_BACKEND_IMAGE. Old means session.rollbackReleaseSet.backend
+and candidate means session.controlImage.
 
-Only the standalone backend can be replaced during up. The retained API IDs
-and images stay pinned. Every running carrier must expose the same directory
-and member inodes under a read-only mount. A replacement must be healthy.
+| Phase | command | composeAction | direction and image |
+| --- | --- | --- | --- |
+| LEASE_ACQUIRED | unchanged | config, hash | unchanged for old, otherwise release for candidate |
+| LEASE_ACQUIRED | unchanged | rollback | unchanged, old |
+| MAINTENANCE_REQUESTED, TRAFFIC_BLOCKED, SERVICES_DRAINED, LOCAL_CHECKPOINT_VERIFIED, REMOTE_CHECKPOINT_VERIFIED | unchanged | config, rollback | unchanged, old |
+| RELEASE_STARTED | verify | config, hash, create | release, candidate |
+| ROLLBACK_STARTED | verify | config, rollback | rollback, old |
+
+Unchanged requires no mutation history and at most one protected receipt.
+Release requires one receipt and rollback after mutation requires both,
+preserving the current generation. GATES_PASSED grants no Compose action.
+Config and hash preserve the standalone backend ID and image. Create and
+rollback must produce a new, healthy, running standalone backend with the
+selected image. Retained API IDs and images stay pinned. Every running
+carrier must expose the same directory and member inodes under a read-only
+mount before and after the callback.
 Recheck the original lease, file lock and journals through completion.
 
 No Compose request, overlay, evidence or log is written by this scope. Existing

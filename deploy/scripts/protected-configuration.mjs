@@ -223,7 +223,7 @@ function rollbackBinding(first) {
   return hash(roles.map(role => [role, images[role]]));
 }
 
-function installationCut(preparing, inspecting = false) {
+function installationCut(preparing, allowCompletion = false) {
   const before = observeSession();
   const { rows } = before;
   const first = rows[0].details;
@@ -231,21 +231,23 @@ function installationCut(preparing, inspecting = false) {
     !Object.hasOwn(first, 'protectedConfiguration'));
   const transitions = rows.filter(row => row.event === 'phase-transition');
   const expected = ['TRAFFIC_BLOCKED', 'SERVICES_DRAINED', 'LOCAL_CHECKPOINT_VERIFIED', 'REMOTE_CHECKPOINT_VERIFIED'];
-  if (!preparing) expected.push('MUTATION_STARTED');
+  const beforeMutation = phase === 'REMOTE_CHECKPOINT_VERIFIED';
+  if (!beforeMutation) expected.push('MUTATION_STARTED');
+  else assert.ok(!rows.some(row => row.phase === 'MUTATION_STARTED'));
   assert.deepEqual(transitions.slice(-expected.length).map(row => row.phase), expected);
   const completion = 'biometric-installation-completed';
   assert.ok(!rows.some(row => ['ROLLBACK_STARTED', 'TRAFFIC_OPENED', 'RELEASE_STARTED'].includes(row.phase) ||
     row.event === receipt || (row.event.startsWith('biometric-installation-') &&
-      row.event !== installationPrepared && !(inspecting && row.event === completion))));
+      row.event !== installationPrepared && !(allowCompletion && row.event === completion))));
   const cuts = rows.filter(row => row.event === installationPrepared);
   assert.equal(cuts.length, preparing ? 0 : 1);
   const cut = cuts[0];
   if (cut) {
-    assertInstallationAppend(rows, cut, transitions.at(-2));
+    assertInstallationAppend(rows, cut, transitions.at(beforeMutation ? -1 : -2));
     assert.deepEqual(Object.keys(cut.details).sort(), ['format', 'independentReadback', 'legacyCheckpoint',
       'releaseId', 'rollbackInventory', 'targetCommit']);
-    assert.ok(cut.phase === 'REMOTE_CHECKPOINT_VERIFIED' && cut.sequence > transitions.at(-2).sequence &&
-      cut.sequence < transitions.at(-1).sequence && cut.details.format === 'sabalan-biometric-installation/v1' &&
+    assert.ok(cut.phase === 'REMOTE_CHECKPOINT_VERIFIED' && (beforeMutation || cut.sequence < transitions.at(-1).sequence) &&
+      cut.details.format === 'sabalan-biometric-installation/v1' &&
       cut.details.releaseId === releaseId && cut.details.targetCommit === targetCommit &&
       [cut.details.legacyCheckpoint, cut.details.rollbackInventory, cut.details.independentReadback].every(digest));
   }
@@ -262,11 +264,30 @@ function installationCut(preparing, inspecting = false) {
 // Never export the recovery reference, challenge or proof. The launcher
 // releases only a classification after rechecking FD 9 and all executable pins.
 let inspection;
+function checkEarlyObservation(result, cut) {
+  const { status, staged, operationId, reviewOperationId, journalAnchor, storedReference } = result;
+  assert.ok(['no-registration', 'started-incomplete', 'storage-incomplete', 'stored-unsealed'].includes(status));
+  assert.ok(typeof staged === 'boolean' && result.generation === 0 && result.recoveryReference === null);
+  if (phase === 'REMOTE_CHECKPOINT_VERIFIED') assert.ok(!staged && status === 'no-registration');
+  if (status === 'no-registration') assert.ok(operationId === null && journalAnchor === null);
+  else assert.ok(staged && digest(operationId) && digest(journalAnchor) && operationId !== reviewOperationId);
+  if (status === 'stored-unsealed') {
+    assert.ok(digest(storedReference) && storedReference !== cut.details.legacyCheckpoint);
+  } else assert.equal(storedReference, null);
+  assert.ok(!stat(pointer) && !stat(path.join(reports, 'biometric-registry.prepared.json')));
+  const root = stat(registryRoot);
+  if (staged) {
+    assert.ok(root?.isDirectory() && fs.realpathSync(registryRoot) === registryRoot && !fs.readdirSync(registryRoot).length);
+  } else assert.ok(!root);
+}
+
 async function inspectInstallation() {
+  const early = command === 'inspect-early-installation';
   assert.ok(process.argv.length === 9 && repository === '/opt/sabalanerp' &&
-    sessionPath === path.join(reports, 'active-deployment-session.json') && phase === 'MUTATION_STARTED' &&
+    sessionPath === path.join(reports, 'active-deployment-session.json') &&
+    (phase === 'MUTATION_STARTED' || (early && phase === 'REMOTE_CHECKPOINT_VERIFIED')) &&
     valid(deploymentId) && valid(releaseId) && /^[a-f0-9]{40}$/.test(targetCommit));
-  const { before, cut, expires, completion, rollbackReleaseSetSha256 } = installationCut(false, true);
+  const { before, cut, expires, completion, rollbackReleaseSetSha256 } = installationCut(false, !early);
   // Check both public origins without changing ingress. Recheck the same
   // heartbeat after network waits, including the final executable pin check.
   const envFile = path.join(repository, 'deploy/.env.prod');
@@ -289,39 +310,46 @@ async function inspectInstallation() {
     assert.ok(expires > Date.now() + 30000);
   }
   verifyMaintenance();
-  const { inspectBiometricInstallation } = await import('./biometric-registry-controller.mjs');
-  const result = await inspectBiometricInstallation(Object.freeze({ repository, sessionPath, deploymentId,
-    releaseId, targetCommit, phase, command: 'inspect-installation', action: 'verify' }));
+  const controller = await import('./biometric-registry-controller.mjs');
+  // Select exactly one authenticated operation. A failed review is terminal.
+  const inspect = early ? controller.inspectEarlyBiometricInstallation : controller.inspectBiometricInstallation;
+  const result = await inspect(Object.freeze({ repository, sessionPath, deploymentId,
+    releaseId, targetCommit, phase, command, action: 'verify' }));
   const { status, installation, heartbeat, operationId, reviewOperationId, journalAnchor,
     generation, recoveryReference, preparedReference, expiresAt } = result;
   assert.ok(Object.isFrozen(result) && installation === cut.hash && heartbeat === before.previousHash &&
-    ['sealed-absent', 'published-pending', 'pointer-pending', 'committed'].includes(status) &&
-    [operationId, reviewOperationId, journalAnchor, preparedReference].every(digest) &&
-    operationId !== reviewOperationId && preparedReference !== cut.details.legacyCheckpoint &&
-    Number.isSafeInteger(expiresAt) && expiresAt <= expires && expiresAt > Date.now());
+    digest(reviewOperationId) && Number.isSafeInteger(expiresAt) && expiresAt <= expires && expiresAt > Date.now());
   const committed = status === 'committed';
-  assert.equal(generation, committed ? 1 : 0);
-  assert.equal(recoveryReference, committed ? preparedReference : null);
-  if (completion) {
-    assert.ok(committed && completion.phase === phase && completion.sequence > cut.sequence &&
-      digest(completion.details.independentReadback));
-    assert.deepEqual(completion.details, { format: 'sabalan-biometric-installation-completed/v1',
-      releaseId, targetCommit, installation, operationId, generation, recoveryReference, journalAnchor,
-      independentReadback: completion.details.independentReadback });
+  if (early) {
+    checkEarlyObservation(result, cut);
+  } else {
+    assert.ok(['sealed-absent', 'published-pending', 'pointer-pending', 'committed'].includes(status) &&
+      [operationId, journalAnchor, preparedReference].every(digest) &&
+      operationId !== reviewOperationId && preparedReference !== cut.details.legacyCheckpoint);
+    assert.equal(generation, committed ? 1 : 0);
+    assert.equal(recoveryReference, committed ? preparedReference : null);
+    if (completion) {
+      assert.ok(committed && completion.phase === phase && completion.sequence > cut.sequence &&
+        digest(completion.details.independentReadback));
+      assert.deepEqual(completion.details, { format: 'sabalan-biometric-installation-completed/v1',
+        releaseId, targetCommit, installation, operationId, generation, recoveryReference, journalAnchor,
+        independentReadback: completion.details.independentReadback });
+    }
   }
   verifyMaintenance();
   inspection = () => {
     assert.deepEqual(observeSession(), before);
     assert.equal(rollbackBinding(before.rows[0].details), rollbackReleaseSetSha256);
-    if (committed) assert.deepEqual(enrollment(), { generation, recoveryReference });
+    if (early) checkEarlyObservation(result, cut);
+    else if (committed) assert.deepEqual(enrollment(), { generation, recoveryReference });
     else assert.ok(!stat(pointer));
-    assert.ok(expires > Date.now() + 30000 && expiresAt > Date.now());
+    assert.ok(expires > Date.now() + 30000 && expiresAt > Date.now() + (early ? 30000 : 0));
     return status;
   };
 }
 
 export function releaseInstallationInspection() {
-  assert.ok(command === 'inspect-installation' && !process.exitCode && inspection);
+  assert.ok(['inspect-installation', 'inspect-early-installation'].includes(command) && !process.exitCode && inspection);
   const status = inspection();
   inspection = undefined;
   process.stdout.write(status);
@@ -439,7 +467,7 @@ async function install() {
 }
 
 async function main() {
-  if (command === 'inspect-installation') return inspectInstallation();
+  if (command === 'inspect-installation' || command === 'inspect-early-installation') return inspectInstallation();
   // Also reject direct invocations of the authenticated runner. Enabling
   // staging alone cannot supply enrollment-aware publication and rollback.
   if (command.startsWith('installation-')) throw new Error('BIOMETRIC_INSTALLATION_HANDOFF_UNAVAILABLE');

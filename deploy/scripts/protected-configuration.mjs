@@ -488,6 +488,8 @@ function beforeReaderDrain(capturing) {
   return { before, expires, rollbackReleaseSetSha256: rollbackBinding(first) };
 }
 
+const inspectInterruptedDrain = Symbol('inspect-interrupted-drain');
+
 // Keep Docker inspect output in memory only. Persist no environment, command,
 // mount paths, credentials or runtime claim bytes, even on a failed census.
 async function readerInventory(request, rollbackReleaseSetSha256, guard, recorded = null, closed = false) {
@@ -498,7 +500,7 @@ async function readerInventory(request, rollbackReleaseSetSha256, guard, recorde
   // During an ordered drain, only the exact prefix already stopped may
   // have terminal claims. All remaining identities must still be live.
   const stopped = closed === true ? new Set(recorded.carriers.map(row => row.id)) :
-    closed === false ? new Set() : closed;
+    closed === false || closed === inspectInterruptedDrain ? new Set() : closed;
   const isStopped = row => stopped.has(row.Id);
   const { verifyRetiredApi } = await import('./erp-frontend-slots.mjs');
   const { BrowserRoutingStore } = await import('./browser-routing-store.mjs');
@@ -536,7 +538,12 @@ async function readerInventory(request, rollbackReleaseSetSha256, guard, recorde
     }
     assert.ok(!rows.has(service) && row.Name === '/sabalanerp-' + service + '-1' &&
       !row.State.Restarting && !row.State.Paused && !row.State.OOMKilled && !row.HostConfig.Privileged);
-    if (command === 'installation-drain') {
+    if (closed === inspectInterruptedDrain) {
+      assert.ok(row.State.Restarting === false && row.State.Paused === false && row.State.OOMKilled === false &&
+        row.State.Dead === false && row.State.Error === '');
+      if (row.State.Status === 'exited') stopped.add(row.Id);
+    }
+    if (command === 'installation-drain' || closed === inspectInterruptedDrain) {
       assert.ok(['', 'SIGTERM', 'TERM', '15'].includes(row.Config.StopSignal ?? '') &&
         row.HostConfig.AutoRemove === false && ['no', 'unless-stopped'].includes(row.HostConfig.RestartPolicy.Name));
     }
@@ -602,6 +609,12 @@ async function readerInventory(request, rollbackReleaseSetSha256, guard, recorde
     return rest;
   }) });
   assert.deepEqual(identity(observed), identity(recorded));
+  if (closed === inspectInterruptedDrain) {
+    // Keep service-to-claim association even when only some APIs have exited.
+    return carriers.filter(row => stopped.has(row.id)).map(row => ({
+      id: row.id, terminal: claims.get(row.service).terminal, finished: Date.parse(rows.get(row.service).State.FinishedAt),
+    }));
+  }
   // Match prepareInstallationReaders' standalone-first order.
   return [claims.get('backend').terminal, ...readers.filter(row => row.service !== 'backend')
     .map(row => claims.get(row.service).terminal)];
@@ -694,6 +707,82 @@ function verifyDrainIntent(before, predecessor, handoff, request, proof) {
     assert.notEqual(intent.admission, proof.independentReadback);
   }
   return pin;
+}
+
+// Internal observation only. Never infer permission to start a container
+// from this plan, an expired drain approval or a failed closure check.
+async function interruptedReaderRecovery(owner, request) {
+  assert.ok(phase === 'TRAFFIC_BLOCKED' && request.phase === phase &&
+    request.command === 'installation-drain-recovery-check' && request.command === command &&
+    request.repository === repository && request.sessionPath === sessionPath && request.deploymentId === deploymentId &&
+    request.releaseId === releaseId && request.targetCommit === targetCommit && request.installation === null);
+  const { before, expires, rollbackReleaseSetSha256 } = beforeReaderDrain(false);
+  assert.equal(request.heartbeat, before.previousHash);
+  const predecessor = recordedReaderInventory(before, request, rollbackReleaseSetSha256);
+  const { inventory, inventorySha256, rollbackInventory } = predecessor;
+  const verifyMaintenance = maintenanceGuard(before, expires);
+  const guard = async () => {
+    assert.equal(await owner.assertOwnership(), true);
+    assertProtectedLock(repository);
+    assert.deepEqual(observeSession(), before);
+    assert.equal(rollbackBinding(before.rows[0].details), rollbackReleaseSetSha256);
+    assert.ok(expires > Date.now() + 30000 && !stat(pointer) && !stat(registryRoot) &&
+      !stat(path.join(reports, 'biometric-registry.prepared.json')));
+  };
+  await guard();
+  const handoff = await recoveryHandoff(owner, request, rollbackReleaseSetSha256, predecessor);
+  assert.ok(!predecessor.closure && !handoff.closureSha256);
+  const pin = verifyDrainIntent(before, predecessor, handoff, request);
+  const intentIdentity = () => {
+    const { dev, ino, ctimeNs } = fs.lstatSync(drainIntentPath(), { bigint: true });
+    return { dev, ino, ctimeNs };
+  };
+  const identity = intentIdentity();
+  const { order, heartbeat } = JSON.parse(readPinnedContent(drainIntentPath(), pin, { privatePlan: true, maximum: 65536 }));
+  const written = Number(identity.ctimeNs / 1000000n);
+  const observedAt = Date.parse(before.rows.at(-1).at);
+  assert.ok(written >= Date.parse(before.rows.find(row => row.hash === heartbeat).at) && written <= observedAt);
+  const snapshot = async () => {
+    await guard();
+    verifyMaintenance();
+    const exited = await readerInventory(request, rollbackReleaseSetSha256, guard, inventory, inspectInterruptedDrain);
+    const terminals = new Map(exited.map(row => [row.id, row.terminal]));
+    const stopped = order.slice(0, exited.length);
+    assert.ok(stopped.length > 0 && terminals.size === stopped.length &&
+      stopped.every(id => digest(terminals.get(id))) && new Set(terminals.values()).size === stopped.length);
+    const finished = stopped.map(id => exited.find(row => row.id === id).finished);
+    assert.ok(finished.every((at, index) => at > (index ? finished[index - 1] : written) && at <= observedAt));
+    assert.deepEqual(intentIdentity(), identity);
+    return { stopped, terminalClaims: stopped.map(id => terminals.get(id)), finished };
+  };
+  const measured = await snapshot();
+  // The host independently verifies the prior decision, stopped processes
+  // and SQL ownership for the exited prefix, excluding still-live readers.
+  const proof = await owner.readVerifiedInterruptedDrain();
+  assert.ok(proof.heartbeat === request.heartbeat && proof.inventorySha256 === inventorySha256 &&
+    proof.rollbackInventory === rollbackInventory && proof.recoveryHandoff === handoff.recoveryHandoff &&
+    digest(proof.independentReadback) && proof.independentReadback !== predecessor.independentReadback &&
+    digest(proof.descendantClosureSha256) && digest(proof.sqlQuietSha256) && proof.unknownCount === 0 &&
+    proof.remainingDescendants === 0 && proof.remainingSessions === 0 && proof.preparedTransactions === 0 &&
+    Number.isSafeInteger(proof.expiresAt) && proof.expiresAt <= expires);
+  assert.deepEqual(proof.stopped, measured.stopped);
+  assert.deepEqual(proof.terminalClaims, measured.terminalClaims);
+  assert.equal(verifyDrainIntent(before, predecessor, handoff, request, proof), pin);
+  assert.deepEqual(await recoveryHandoff(owner, request, rollbackReleaseSetSha256, predecessor), handoff);
+  assert.deepEqual(await snapshot(), measured);
+  await guard();
+  assert.equal(verifyDrainIntent(before, predecessor, handoff, request, proof), pin);
+  assert.deepEqual(intentIdentity(), identity);
+  const expiresAt = Math.min(proof.expiresAt, handoff.expiresAt, expires);
+  assert.ok(expiresAt > Date.now() + 30000);
+  // A live original worker is never a restart target. If it exited, it
+  // must be recovered and independently requalified before any API.
+  const worker = inventory.carriers.find(row => row.service === 'backend');
+  assert.equal(order.at(-1), worker.id);
+  return Object.freeze({ heartbeat: request.heartbeat, inventorySha256, rollbackInventory,
+    drainIntentSha256: pin, independentReadback: proof.independentReadback, expiresAt,
+    worker: measured.stopped.includes(worker.id) ? worker.id : null,
+    apis: Object.freeze(measured.stopped.filter(id => id !== worker.id)) });
 }
 
 // Deliberately not a CLI entry. The check command is observation-only.

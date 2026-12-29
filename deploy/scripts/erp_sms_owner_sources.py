@@ -19,6 +19,7 @@ _SOURCES = (
     'erp_native_release.py',
     'erp_release_operator.py',
     'erp_sms_attempt.py',
+    'erp_sms_before_mutation.py',
     'erp_sms_boundary.py',
     'erp_sms_checkpoint.py',
     'erp_sms_control.py',
@@ -94,7 +95,7 @@ def _check_sms_owner_sources(*, operations, operator_commit):
             require(digest.hexdigest() == expected)
 
 
-def _open_sms_owner(*, plan_raw, operator_commit, lock, session, identity, pin, advisory_pid, deadline):
+def _source_guard(*, plan_raw, operator_commit, lock, session):
     """Use the protected session's exact saved Maintenance plan, never a path
     or a digest issued by the caller. Bootstrap authenticates this file first.
     """
@@ -126,6 +127,20 @@ def _open_sms_owner(*, plan_raw, operator_commit, lock, session, identity, pin, 
 
     require(sys.flags.isolated and sys.dont_write_bytecode and sys.path[0] == str(scripts))
     sources()
+    return sources
+
+
+def _check_sms_before_mutation(*, plan_raw, operator_commit, lock, session, identity, pin, advisory_pid, deadline):
+    sources = _source_guard(plan_raw=plan_raw, operator_commit=operator_commit, lock=lock, session=session)
+    from erp_sms_before_mutation import _verify_sms_before_mutation
+    sources()
+    _verify_sms_before_mutation(lock=lock, session=session, identity=identity, pin=pin,
+                                advisory_pid=advisory_pid, deadline=deadline)
+    sources()
+
+
+def _open_sms_owner(*, plan_raw, operator_commit, lock, session, identity, pin, advisory_pid, deadline):
+    sources = _source_guard(plan_raw=plan_raw, operator_commit=operator_commit, lock=lock, session=session)
     from erp_sms_supervisor import _supervised_sms_boundary
     sources()
     drain, grant, execute = _supervised_sms_boundary(lock=lock, session=session, identity=identity,

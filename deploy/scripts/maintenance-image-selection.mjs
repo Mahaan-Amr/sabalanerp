@@ -141,7 +141,7 @@ function bindRegistryBundles(root,files,reference){
  }
 }
 export function operations(root,registryReceipt){
- const git=(...args)=>contentCommand('git',args,root).trim();assert.equal(git('status','--porcelain','--untracked-files=all'),'','MAINTENANCE_OPERATIONS_DIRTY');
+ const git=(...args)=>contentCommand('git',args,root).trim();assert.equal(git('--no-optional-locks','status','--porcelain','--untracked-files=all'),'','MAINTENANCE_OPERATIONS_DIRTY');
  // Keep the Git inventory intact. The optional receipt adds only the four
  // generated content pins and carries no online authority.
  const files={};for(const relative of git('ls-files','--','deploy','scripts','backend/scripts','docker-compose*.yml','package.json','package-lock.json').split('\n')){

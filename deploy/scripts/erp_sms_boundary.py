@@ -29,7 +29,7 @@ def _sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def _archives(session, checkpoint, identity, pin, paper, guard):
+def _read_archives(session, checkpoint, identity, pin, guard):
     """Use the verified DB row as the expected contents, never the sidecar."""
     host = observer()
     operation = session['deploymentId']
@@ -93,6 +93,12 @@ def _archives(session, checkpoint, identity, pin, paper, guard):
     archive._verify(*paths, current, current=checkpoint)
     require(coordination.stat().st_size <= 64 * 1024**2)
     metadata = archive._parse(coordination.read_bytes())['canonicalMetadata']
+    current()
+    return current, metadata
+
+
+def _archives(session, checkpoint, identity, pin, paper, guard):
+    current, metadata = _read_archives(session, checkpoint, identity, pin, guard)
     check_sms_checkpoint(session=session, checkpoint=checkpoint, identity=identity, metadata=metadata,
                          pin=pin, paper_receipt=paper)
     current()

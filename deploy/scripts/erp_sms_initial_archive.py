@@ -1,5 +1,5 @@
 """Read back the pre-SMS COMPLETE archive under the independent storage owner."""
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 import hashlib
 import json
 import os
@@ -72,10 +72,17 @@ def _expected(operation, identity, checkpoint):
 
 
 def _verify_initial_archive(*, operation, identity, checkpoint, guard):
+    with _hold_initial_archive(operation=operation, identity=identity, checkpoint=checkpoint, guard=guard):
+        pass
+
+
+@contextmanager
+def _hold_initial_archive(*, operation, identity, checkpoint, guard):
     """Compare only. The caller authenticates the original 558 checkpoint and
     keeps its independent session live through guard() inside hold_locks.
     This neither decrypts the payload nor authorizes storage of a receipt.
     """
+    entered = False
     try:
         owner = storage_owner()
 
@@ -141,9 +148,20 @@ def _verify_initial_archive(*, operation, identity, checkpoint, guard):
                     current()
                     last = time.monotonic()
             _require(not os.read(fd, 1) and digest.hexdigest() == original['checksum'])
-            current()
-            _require(metadata() == side_pin)
-            current()
+
+            def revalidate():
+                current()
+                _require(metadata() == side_pin)
+                current()
+
+            revalidate()
+            entered = True
+            try:
+                yield revalidate
+            finally:
+                revalidate()
         held()
     except Exception:
+        if entered:
+            raise
         raise ValueError('ERP_SMS_INITIAL_ARCHIVE_UNPROVEN') from None

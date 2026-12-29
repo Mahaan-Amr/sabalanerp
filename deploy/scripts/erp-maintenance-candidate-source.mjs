@@ -60,7 +60,8 @@ function candidateSource(directory) {
 
 // Both pins come from the caller's independently authenticated candidate.
 // This observation is for initial plan construction only, never release admission.
-export async function reviewMaintenanceCandidate({ applicationCommit, manifestSha256, registryReceipt, operatorCommit }) {
+export async function reviewMaintenanceCandidate({ applicationCommit, manifestSha256, registryReceipt, operatorCommit }, onVerifiedPlan) {
+  assert.ok(onVerifiedPlan === undefined || typeof onVerifiedPlan === 'function');
   assert.ok(process.platform === 'linux' && process.getuid() === 0);
   assert.match(operatorCommit, /^[a-f0-9]{40}$/);
   assert.match(applicationCommit, /^[a-f0-9]{40}$/);
@@ -92,10 +93,11 @@ export async function reviewMaintenanceCandidate({ applicationCommit, manifestSh
   assert.deepEqual(before, { head: applicationCommit, tree: value.tree, status: '',
     inquiryGitlink: null, inquiryHead: null, inquiryStatus: '', applicationSourceHash: value.sourceHash });
   assert.deepEqual(inspect(), initial);
-  const review = observe({root:directory, identity:before, directory:bundle, value, registryReceipt, operatorCommit});
+  const {review, bytes} = observe({root:directory, identity:before, directory:bundle, value, registryReceipt, operatorCommit});
   assert.deepEqual(candidateSource(directory), before);
   assert.deepEqual(inspect(), initial);
   assertLock(serving);
+  if (onVerifiedPlan) onVerifiedPlan(Buffer.from(bytes));
   return Object.freeze(review);
 }
 
@@ -153,11 +155,12 @@ function observe({root, identity, directory, value, registryReceipt, operatorCom
   const selected = validateMaintenanceSelection(plan, actual);
   assert.equal(selected.releaseAdmission, false);
   assert.equal(selected.frontendBuildId, value.browserId);
-  const planSha256 = sha(JSON.stringify(plan) + '\n');
+  const bytes = Buffer.from(JSON.stringify(plan) + '\n');
+  const planSha256 = sha(bytes);
   maintenanceImageBinding(plan, planSha256);
   assert.deepEqual(trustedDirectory(operator, true), owner);
   assert.deepEqual(operations(operator, registryReceipt), current);
   assert.deepEqual(verifyProtectedErpTarget(repository, envFile), target);
   assertLock(repository);
-  return {...selected, operatorCommit, planSha256};
+  return {review:{...selected, operatorCommit, planSha256}, bytes};
 }

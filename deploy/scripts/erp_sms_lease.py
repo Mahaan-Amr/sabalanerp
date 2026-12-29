@@ -1,4 +1,4 @@
-"""Private SMS owner check at the quiet boundaries of MUTATION_STARTED.
+"""Private SMS owner check at the verified remote checkpoint and mutation boundaries.
 
 Call before spawning the migration, then after the child has exited. A
 parallel observer would violate nativeSmsAuthority's exclusive client check.
@@ -49,8 +49,18 @@ def _private(host, file, mode, limit):
 
 
 def _sms_lease(*, lock, session, identity, advisory_pid):
+    return _read_sms_lease(lock, session, identity, advisory_pid, before=False)
+
+
+def _sms_remote_lease(*, lock, session, identity, advisory_pid):
+    return _read_sms_lease(lock, session, identity, advisory_pid, before=True)
+
+
+def _read_sms_lease(lock, session, identity, advisory_pid, *, before):
     """Read the live checkpoint once. Return its private facts and a recheck bound to this owner."""
     try:
+        _require(type(before) is bool)
+        phase = 'REMOTE_CHECKPOINT_VERIFIED' if before else 'MUTATION_STARTED'
         _require(type(lock) is InheritedHost and type(session) is dict and type(identity) is dict
                  and type(advisory_pid) is int and advisory_pid > 1)
         held = lock.check()
@@ -60,7 +70,7 @@ def _sms_lease(*, lock, session, identity, advisory_pid):
         previous = session['rollbackReleaseSet']['backend']
         _require(re.fullmatch(r'deploy-[A-Za-z0-9_-]{1,43}', operation)
                  and session['releaseId'] == operation[7:] and re.fullmatch('[a-f0-9]{40}', target)
-                 and session['phase'] == 'MUTATION_STARTED' and session['bootstrap'] is False
+                 and session['phase'] == phase and session['bootstrap'] is False
                  and type(session['owner']) is str and session['owner']
                  and re.fullmatch('[a-f0-9]{64}', session['leaseToken'])
                  and re.fullmatch('sha256:[a-f0-9]{64}', previous)
@@ -116,7 +126,7 @@ def _sms_lease(*, lock, session, identity, advisory_pid):
             AND NOT EXISTS (SELECT FROM pg_stat_activity WHERE pid NOT IN (pg_backend_pid(),{pid})
               AND backend_type IN ('client backend','logical replication worker','parallel worker','walsender'))
             AND d.id='{operation}' AND d."releaseId"='{operation[7:]}' AND d."targetCommit"='{target}'
-            AND d.phase='MUTATION_STARTED' AND d."activeKey"='production' AND d."completedAt" IS NULL
+            AND d.phase='{phase}' AND d."activeKey"='production' AND d."completedAt" IS NULL
             AND sha256(convert_to(d.owner,'UTF8'))=decode('{owner}','hex')
             AND sha256(convert_to(d."leaseToken",'UTF8'))=decode('{token}','hex')
             AND d."leaseExpiresAt" > (clock_timestamp() AT TIME ZONE 'UTC') + interval '30 seconds'

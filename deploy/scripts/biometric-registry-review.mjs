@@ -44,6 +44,37 @@ function readDecision(file, trust) {
   return JSON.parse(payload.toString('utf8'));
 }
 
+// The archived execution decision authenticates the intent, never a retry.
+// The closing decision is separately signed under the next live heartbeat.
+export function drainHistory(remote, trust, binding, closing, intent) {
+  const operationId = closing.drainOperationId;
+  required(digest(operationId) && operationId !== closing.operationId &&
+    binding.command === 'installation-drain' && closing.heartbeat !== binding.heartbeat);
+  const prefix = path.join(remote, operationId + '-installation-gate');
+  const raw = Buffer.from(JSON.stringify({format: 'sabalan-biometric-review/v1', kind: 'installation-gate',
+    operationId, ...binding}) + '\n');
+  const file = prefix + '.json';
+  const stat = fs.lstatSync(file);
+  required(stat.isFile() && stat.nlink === 1 && stat.size === raw.length &&
+    fs.realpathSync(file) === file && fs.readFileSync(file).equals(raw));
+  const signed = readDecision(prefix + '.signed', trust);
+  const p = signed.proof;
+  required(signed.format === 'sabalan-biometric-independent/v1' && signed.kind === 'installation-gate' &&
+    signed.approved === true && signed.requestSha256 === sha(raw) &&
+    sha(JSON.stringify(signed)) === closing.drainDecisionSha256 &&
+    p.operationId === operationId && p.target === 'production' && p.format === closing.format &&
+    isDeepStrictEqual(p.binding, binding) && p.heartbeat === intent.heartbeat && p.unknownCount === 0 &&
+    p.independentReadback === intent.admission && p.independentReadback !== closing.independentReadback &&
+    p.recoveryReadySha256 === intent.recoveryReadySha256 && p.executorSha256 === intent.executorSha256 &&
+    ['inventorySha256','rollbackInventory','recoveryHandoff','executorSha256','recoveryReadySha256',
+      'drainIntentSha256','independentAdmission','rollbackReleaseSetSha256'].every(key => digest(p[key]) && p[key] === closing[key]) &&
+    isDeepStrictEqual(p.manifest, closing.manifest) &&
+    [p.validFrom,p.observedAt,p.readBackAt,p.expiresAt].every(Number.isSafeInteger) &&
+    p.validFrom <= p.observedAt && p.observedAt < p.readBackAt && p.readBackAt < p.expiresAt &&
+    p.expiresAt <= binding.reviewExpiresAt && p.readBackAt < closing.observedAt);
+  return p;
+}
+
 // Historical signatures establish provenance only. A fresh interruption
 // decision is mandatory even if both old decisions have yet to expire.
 export function installationHistory(remote, trust, challenge, rows, preparation, cut, member) {

@@ -525,7 +525,7 @@ function stagedReaders(r, policy, source) {
 
 // The request omits both host paths. Rebuild the exact host digest from
 // independent custody, never from a transfer-owned file or a caller path.
-const beforeDrain = r => ['installation-inventory','installation-drain-check','installation-drained'].includes(r.command);
+const beforeDrain = r => ['installation-inventory','installation-drain-check','installation-drain','installation-drained'].includes(r.command);
 function gateRequest(r, policy, source) {
   const preflight = r.command === 'installation-preflight';
   const capturing = beforeDrain(r);
@@ -586,6 +586,75 @@ function gateRequest(r, policy, source) {
       journalAnchor: completing ? r.completed.journalAnchor : null}, source);
     if (staged) stagedReaders(r, policy, source);
   }
+}
+
+function drainIntent(r, inventory, policy) {
+  const {deploymentId, releaseId, targetCommit, heartbeat} = r;
+  const {inventorySha256, rollbackInventory, recoveryHandoff, recoveryReadySha256, executorSha256, independentReadback} = policy;
+  const order = inventory.carriers.filter(item => item.service !== 'backend').map(item => item.id);
+  order.push(inventory.carriers.find(item => item.service === 'backend').id);
+  return Buffer.from(JSON.stringify({format: 'sabalan-biometric-reader-drain/v1', deploymentId, releaseId,
+    targetCommit, heartbeat, inventorySha256, rollbackInventory, recoveryHandoff, recoveryReadySha256, executorSha256,
+    admission: independentReadback, order}) + '\n');
+}
+
+// Independently pin the original execution decision in root custody. The
+// host also authenticates its signature. An old decision grants no authority.
+function priorDrain(r, rows, policy, source, root, uid, capture) {
+  const op = policy.drainOperationId;
+  check(digest(op) && op !== r.operationId && digest(policy.drainDecisionSha256) &&
+    source.drainIntentSha256 === policy.drainIntentSha256);
+  const intent = capture(root + '/installation-gate.intent.json', 0, 0o400, 65536);
+  check(sha(intent) === policy.drainIntentSha256);
+  const prefix = storage + '/' + op + '-installation-gate';
+  const raw = capture(prefix + '.json', uid, 0o600, 65536);
+  const original = json(raw);
+  const beat = rows.find(row => row.hash === original.heartbeat);
+  check(original.command === 'installation-drain' && original.format === r.format &&
+    original.kind === 'installation-gate' && original.operationId === op && beat?.event === 'lease-heartbeat' &&
+    beat.sequence < rows.at(-1).sequence && original.heartbeat !== r.heartbeat &&
+    ['phase','deploymentId','releaseId','targetCommit','approvalSha256','maintenanceSha256',
+      'rollbackReleaseSetSha256','databaseOid','systemIdentifier'].every(key => original[key] === r[key]));
+  const base = custody + '/' + op;
+  directory(base, 0);
+  const file = base + '/installation-gate.';
+  const prior = json(capture(file + 'policy.json', 0, 0o400, 16384));
+  check(prior.format === policy.format && prior.target === 'production' && prior.kind === original.kind &&
+    prior.operationId === op && prior.requestSha256 === sha(raw) && same(prior.manifest, policy.manifest) &&
+    prior.validUntil <= original.reviewExpiresAt && prior.validUntil > prior.readBackAt + 30000 &&
+    prior.readBackAt <= Date.parse(rows.at(-1).at) && prior.independentReadback !== policy.independentReadback &&
+    ['inventorySha256','rollbackInventory','recoveryHandoff','executorSha256','recoveryReadySha256',
+      'drainIntentSha256','sessionPath'].every(key => prior[key] === policy[key]));
+  const pinned = (name, key, limit = 65536) => {
+    const bytes = capture(file + name, 0, 0o400, limit);
+    check(sha(bytes) === prior[key]);
+    return bytes;
+  };
+  const before = json(pinned('source.json','sourceSha256'));
+  const past = journal(pinned('deployment.jsonl','deploymentJournalSha256',16 * 1024 ** 2));
+  check(same(past, rows.slice(0, beat.sequence)) && before.pid === source.pid && before.birth === source.birth);
+  gateRequest(original, prior, before);
+  gateCut(original, past, prior, before, null);
+  readerObservations(original, past, prior, before, json(pinned('readback.json','independentReadback')));
+  const inventory = past.find(row => row.event === 'biometric-reader-inventory').details.inventory;
+  check(intent.equals(drainIntent(original, inventory, prior)));
+  const envelope = JSON.parse(capture(prefix + '.signed', uid, 0o600, 65536));
+  const payload = Buffer.from(envelope.payload, 'base64');
+  const decision = JSON.parse(payload);
+  const {format, kind, operationId, ...binding} = original;
+  const p = decision.proof;
+  check(payload.toString('base64') === envelope.payload && Buffer.from(envelope.signature, 'base64').length === 64 &&
+    sha(JSON.stringify(decision)) === policy.drainDecisionSha256 && decision.approved === true &&
+    decision.format === 'sabalan-biometric-independent/v1' && decision.kind === kind &&
+    decision.requestSha256 === sha(raw) && p.format === 'sabalan-biometric-installation-gate/v1' &&
+    p.operationId === operationId && p.target === 'production' && same(p.binding, binding) &&
+    p.independentAdmission === r.approvalSha256 && same(p.manifest, policy.manifest) &&
+    Number.isSafeInteger(p.validFrom) && Number.isSafeInteger(p.expiresAt) &&
+    p.validFrom >= prior.validFrom && p.validFrom <= p.observedAt &&
+    p.expiresAt > p.readBackAt + 30000 && p.expiresAt <= prior.validUntil &&
+    ['inventorySha256','rollbackInventory','recoveryHandoff','executorSha256','recoveryReadySha256',
+      'drainIntentSha256','independentReadback','sourceSha256','heartbeat','observedAt','readBackAt',
+      'unknownCount','rollbackReleaseSetSha256'].every(key => p[key] === prior[key]));
 }
 
 // Reconstruct the controller's inventory from two independent-custody captures.
@@ -666,6 +735,7 @@ function readerObservations(r, rows, policy, source, second) {
     previousBackend, candidateBackend, readers, carriers};
   check(sha(JSON.stringify(inventory)) === policy.inventorySha256);
   if (!prior) return;
+  if (!closed) check(source.drainIntentSha256 === null);
   checkReaderRecovery(r, prior, policy, source, source.readerRecovery);
   check(same(prior.inventory, inventory) && policy.independentReadback !== prior.independentReadback &&
     digest(policy.executorSha256) && source.executorSha256 === policy.executorSha256 &&
@@ -679,6 +749,11 @@ function readerObservations(r, rows, policy, source, second) {
       plan.snapshot.container.kind === 'NATIVE_WRAPPER_NOT_REQUIRED' &&
       plan.snapshot.container.containerId === carriers[0].id && plan.snapshot.container.image === previousBackend &&
       same(source.unknownReaders, []) && policy.unknownCount === 0);
+    if (r.command === 'installation-drain') {
+      check(fleet.every(item => ['', 'SIGTERM', 'TERM', '15'].includes(item.stopSignal ?? '') &&
+        item.autoRemove === false && ['no','unless-stopped'].includes(item.restartPolicy.name)) &&
+        sha(drainIntent(r, inventory, policy)) === policy.drainIntentSha256);
+    } else check(r.command === 'installation-drain-check' && !Object.hasOwn(policy, 'drainIntentSha256'));
     return;
   }
   const terminalClaims = servicesInOrder.map(service => terminals.get(service));
@@ -998,6 +1073,7 @@ function inspectInstallationGate(operationId, kind, root, uid, held) {
     gateCut(early ? {...r, reviewExpiresAt: expires} : r, rows, policy, source, restore);
     if (capturing) {
       readerObservations(r, rows, policy, source, json(pinned('independentReadback', 'readback.json')));
+      if (r.command === 'installation-drained') priorDrain(r, rows, policy, source, root, uid, capture);
     } else if (early) {
       if (r.journalAnchor === null) check(!fs.lstatSync(root + '/' + kind + '.registry.jsonl', {throwIfNoEntry: false}));
       listing = checkEarly(r, rows, policy, source, restore, pinned, uid, capture);

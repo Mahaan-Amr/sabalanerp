@@ -1,7 +1,7 @@
 'use strict';
 const fs = require('node:fs');
 const { join } = require('node:path');
-const { execFileSync } = require('node:child_process');
+const { execFileSync, spawn } = require('node:child_process');
 const { createHash, randomUUID } = require('node:crypto');
 const { isDeepStrictEqual } = require('node:util');
 
@@ -150,6 +150,40 @@ function checkSmsInstallation(source, metadata) {
   return digest(installationBytes(metadata));
 }
 
+// The archive can exceed the manifest buffer. Verify its actual bytes in
+// the authenticated COMPLETE package without writing plaintext or unpacking
+// any journal-supplied path. Legacy checkpoints have no edge component.
+async function verifyEdgeArchive(tar, manifest, id) {
+  const prefix = 'recovery-coordination/erp-edge-' + id + '/';
+  const matches = manifest.components.filter(entry => entry.path.startsWith(prefix));
+  if (!matches.length) return;
+  phase = 'EDGE_ARCHIVE';
+  check(matches.length === 1);
+  const [entry] = matches;
+  check(/^[a-f0-9]{64}$/.test(entry.sha256) && entry.path === prefix + 'state-' + entry.sha256 + '.tar'
+    && Number.isSafeInteger(entry.size) && entry.size > 0 && entry.size % 10240 === 0);
+  const child = spawn('tar', ['-xOzf', tar, './' + entry.path], {
+    stdio: ['ignore', 'pipe', 'ignore'], env: { PATH: process.env.PATH }, timeout: 300000,
+  });
+  const result = new Promise(resolve => {
+    child.once('error', () => resolve(false));
+    child.once('close', (code, signal) => resolve(code === 0 && signal === null));
+  });
+  const hash = createHash('sha256');
+  let length = 0;
+  try {
+    for await (const chunk of child.stdout) {
+      length += chunk.length;
+      check(length <= entry.size);
+      hash.update(chunk);
+    }
+    check(await result && length === entry.size && hash.digest('hex') === entry.sha256);
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    await result;
+  }
+}
+
 async function extract(files, pin, metadata, tar, crypto) {
   const { id, size, manifest, sourceDatabase } = metadata;
   phase = 'DECRYPT';
@@ -160,6 +194,7 @@ async function extract(files, pin, metadata, tar, crypto) {
     { maxBuffer, stdio: ['ignore', 'pipe', 'pipe'], env: { PATH: process.env.PATH } });
   phase = 'MANIFEST';
   check(manifest.packageType === 'COMPLETE' && isDeepStrictEqual(JSON.parse(member('manifest.json')), manifest));
+  await verifyEdgeArchive(tar, manifest, id);
   phase = 'COMPONENT';
   const verified = (entry, limit) => {
     const bytes = member(entry.path, limit);
@@ -321,7 +356,7 @@ async function main(args) {
 
 if (require.main === module) main(process.argv.slice(2)).catch(error => {
   if (phase === 'WORKER') {
-    const child = /^INDEPENDENT_ROLE_INVENTORY_REJECTED (METADATA|DIGEST|DECRYPT|MANIFEST|COMPONENT|SMS_INSTALLATION_PIN_REQUIRED|ROLES|OUTPUT|CLEANUP)$/m.exec(error.stderr?.toString());
+    const child = /^INDEPENDENT_ROLE_INVENTORY_REJECTED (METADATA|DIGEST|DECRYPT|MANIFEST|EDGE_ARCHIVE|COMPONENT|SMS_INSTALLATION_PIN_REQUIRED|ROLES|OUTPUT|CLEANUP)$/m.exec(error.stderr?.toString());
     if (child) phase = child[1];
   }
   console.error('INDEPENDENT_ROLE_INVENTORY_REJECTED ' + phase);

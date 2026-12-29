@@ -3793,12 +3793,14 @@ phase SERVICES_DRAINED
 if [ "$NATIVE_REFRESH" = 1 ]; then
   verify_public_maintenance && assert_original_legacy_still_stopped || exit 1
   native_release check-edge-quiet "$DEPLOYMENT_ID" "$ADVISORY_PID" <"$SESSION_HOST_PATH" || exit 1
-  node "$SCRIPT_DIR/erp-edge-fallback.mjs" refresh-drained "$REPO_ROOT" "$(compose ps -q nginx)" "$SESSION_HOST_PATH" || exit 1
+  edge_checkpoint_script="$SCRIPT_DIR/erp-edge-fallback.mjs"
+  edge_checkpoint_name="$(run_original_owned_with_heartbeat node "$SCRIPT_DIR/erp-edge-fallback.mjs" refresh-drained "$REPO_ROOT" "$(compose ps -q nginx)" "$SESSION_HOST_PATH")" || exit 1
   verify_public_maintenance && assert_original_legacy_still_stopped || exit 1
   native_release check-edge-quiet "$DEPLOYMENT_ID" "$ADVISORY_PID" <"$SESSION_HOST_PATH" || exit 1
 fi
 if [ "${ERP_EDGE_FALLBACK}" -eq 1 ]; then
-  node "${OPERATIONS_ROOT}/deploy/scripts/erp-edge-fallback.mjs" drained "${REPO_ROOT}" "$(compose ps -q nginx)" "$SESSION_HOST_PATH" || exit 1
+  edge_checkpoint_script="${OPERATIONS_ROOT}/deploy/scripts/erp-edge-fallback.mjs"
+  edge_checkpoint_name="$(run_original_owned_with_heartbeat node "${OPERATIONS_ROOT}/deploy/scripts/erp-edge-fallback.mjs" drained "${REPO_ROOT}" "$(compose ps -q nginx)" "$SESSION_HOST_PATH")" || exit 1
   erp_edge_transition begin-detach
   ERP_EDGE_TRANSITION=DETACH_PENDING
 fi
@@ -3848,6 +3850,9 @@ fi
 assert_original_legacy_still_stopped
 LEGACY_BACKEND_SIGNAL_PENDING=0
 assert_qa_remote_checkpoint_mount
+if [ "$NATIVE_REFRESH" = 1 ] || [ "$ERP_EDGE_FALLBACK" = 1 ]; then
+  node "$edge_checkpoint_script" verify-checkpoint "$REPO_ROOT" "$(compose ps -q nginx)" "$SESSION_HOST_PATH" "$edge_checkpoint_name" || exit 1
+fi
 phase LOCAL_CHECKPOINT_VERIFIED
 phase REMOTE_CHECKPOINT_VERIFIED
 run_original_owned_with_heartbeat host_backup_retention AFTER_CHECKPOINT

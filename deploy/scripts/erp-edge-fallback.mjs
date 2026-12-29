@@ -217,6 +217,50 @@ function edgeInventory(root,destination,capacity) {
   return {bytes:hash.digest('hex'),identity:identity.digest('hex')};
 }
 
+// A single literal archive keeps the COMPLETE manifest bounded even for
+// large journals. Only the newly copied private staging tree enters tar.
+function packageEdge(stage,parent,recheck) {
+  const temp=path.join(parent,'deployment-archive.tmp');
+  const fd=fs.openSync(temp,'wx+',0o400);
+  const options={cwd:stage,env:{LC_ALL:'C',PATH:'/usr/bin:/bin'},timeout:300000};
+  try {
+    execFileSync('/usr/bin/tar',['--create','--format=ustar','--numeric-owner','--sort=name',
+      '--file=-','journals','publications'],{...options,stdio:['ignore',fd,'pipe']});
+    fs.fsyncSync(fd);
+    const pin=()=>{
+      const st=fs.fstatSync(fd,{bigint:true});
+      assert.ok(st.isFile() && st.nlink===1n && st.uid===0n && st.size>0n && st.size%10240n===0n);
+      return st;
+    };
+    const original=pin();
+    const verify=file=>{
+      const st=fs.lstatSync(file,{bigint:true});
+      assert.ok(st.dev===original.dev && st.ino===original.ino && st.size===original.size &&
+        st.mtimeNs===original.mtimeNs && st.nlink===1n && fs.realpathSync(file)===file);
+    };
+    verify(temp);
+    execFileSync('/usr/bin/tar',['--compare','--numeric-owner','--file',temp],
+      {...options,stdio:['ignore','pipe','pipe']});
+    const digest=createHash('sha256'),buffer=Buffer.alloc(1024**2);
+    let offset=0;
+    for(;;){
+      const size=fs.readSync(fd,buffer,0,buffer.length,offset);
+      if(!size)break;
+      digest.update(buffer.subarray(0,size));
+      offset+=size;
+    }
+    assert.equal(BigInt(offset),original.size);
+    recheck();
+    verify(temp);
+    const target=path.join(parent,'state-'+digest.digest('hex')+'.tar');
+    assert.ok(!fs.lstatSync(target,{throwIfNoEntry:false}));
+    fs.renameSync(temp,target);
+    syncEdgeDirectory(parent);
+    verify(target);
+    return path.basename(target);
+  } finally {fs.closeSync(fd);}
+}
+
 async function checkpointEdge(repository,state,sessionFile,nginxId,retained=false) {
   try {
     const owner=checkpointOwner(repository,sessionFile,nginxId);
@@ -232,7 +276,7 @@ async function checkpointEdge(repository,state,sessionFile,nginxId,retained=fals
     };
     const recheck=()=>assert.deepEqual(checkpointOwner(repository,sessionFile,nginxId),owner);
     const parent=path.join(owner.directory,'erp-edge-'+owner.deploymentId);
-    const stage=path.join(parent,'deployment-pending'),target=path.join(parent,'state');
+    const stage=path.join(parent,'deployment-pending');
     const capacity=edgeCheckpointCapacity(owner.directory);
     const before=edgeInventory(state.root,undefined,capacity);
     await check(state.root);
@@ -249,13 +293,24 @@ async function checkpointEdge(repository,state,sessionFile,nginxId,retained=fals
     assert.deepEqual(edgeInventory(state.root),before);
     recheck();
     capacity.check(false);
-    assert.ok(!fs.lstatSync(target,{throwIfNoEntry:false}));
-    fs.renameSync(stage,target);
+    const copy=edgeInventory(stage);
+    assert.equal(copy.bytes,before.bytes);
+    const name=packageEdge(stage,parent,()=>{
+      assert.deepEqual(edgeInventory(stage),copy);
+      assert.deepEqual(edgeInventory(state.root),before);
+      recheck();
+    });
+    // Discard only the private copies made by this invocation. Never follow
+    // a link, remove a pre-existing directory, or touch the live journal.
+    assert.deepEqual(edgeInventory(stage),copy);
+    assert.equal(fs.realpathSync(stage),stage);
+    assert.equal(path.dirname(stage),parent);
+    assert.equal(path.basename(stage),'deployment-pending');
+    fs.rmSync(stage,{recursive:true,force:false});
     syncEdgeDirectory(parent);
-    assert.equal(edgeInventory(target).bytes,before.bytes);
     assert.deepEqual(edgeInventory(state.root),before);
     recheck();
-    capacity.check(false);
+    console.log(name);
   } catch(error) {
     if(error.message==='ERP_EDGE_CHECKPOINT_CAPACITY_UNPROVEN')throw error;
     throw Error('ERP_EDGE_CHECKPOINT_UNPROVEN');
@@ -350,11 +405,39 @@ async function retainedTransportFence(state,nginxId,sessionFile) {
   try{fs.writeFileSync(fd,JSON.stringify(receipt)+'\n');fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
   const parent=fs.openSync(dir,'r');try{fs.fsyncSync(parent);}finally{fs.closeSync(parent);}
   assert.deepEqual(JSON.parse(fs.readFileSync(file)),receipt);
-  console.log('ERP_REFRESH_TRANSPORT_CLOSED_RETAINED',holds.length);
+  console.error('ERP_REFRESH_TRANSPORT_CLOSED_RETAINED',holds.length);
 }
 
 async function main() {
   const [mode,repository,nginxId,sessionFile] = process.argv.slice(2);
+  if(mode==='verify-checkpoint'){
+    try{
+      const name=process.argv[6];
+      assert.match(name,/^state-[a-f0-9]{64}\.tar$/);
+      assert.match(nginxId,/^[a-f0-9]{64}$/);
+      const owner=checkpointOwner(repository,sessionFile,nginxId);
+      const {directory,deploymentId,releaseId,targetCommit}=owner;
+      const relative='erp-edge-'+deploymentId;
+      const parent=path.join(directory,relative);
+      assert.deepEqual(fs.readdirSync(parent),[name]);
+      const file=path.join(parent,name),stat=fs.lstatSync(file);
+      assert.ok(stat.isFile() && stat.uid===0 && stat.nlink===1 && (stat.mode&0o7777)===0o400 &&
+        stat.size>0 && stat.size%10240===0 && fs.realpathSync(file)===file);
+      const metadata=JSON.parse(readPinnedContent(path.join(directory,'deployment-checkpoint.json'),
+        undefined,{maximum:32*1024**2}));
+      assert.ok(metadata.id===deploymentId && metadata.deploymentId===deploymentId &&
+        metadata.releaseId===releaseId && metadata.targetCommit===targetCommit &&
+        metadata.remoteVerified===true && metadata.localVerified===true &&
+        metadata.restoreVerified===true && metadata.manifest.packageType==='COMPLETE');
+      const prefix='recovery-coordination/'+relative+'/';
+      const entries=metadata.manifest.components.filter(row=>row.path.startsWith(prefix));
+      assert.equal(entries.length,1);
+      assert.ok(entries[0].path===prefix+name && entries[0].sha256===name.slice(6,-4) &&
+        entries[0].size===stat.size);
+      assert.deepEqual(checkpointOwner(repository,sessionFile,nginxId),owner);
+      return;
+    } catch {throw Error('ERP_EDGE_CHECKPOINT_MANIFEST_UNPROVEN');}
+  }
   if (mode === 'prepare-carriers') return prepareFallbackCarriers(repository,nginxId,sessionFile);
   if (mode === 'frontend-image') {
     assertProtectedLock(repository);

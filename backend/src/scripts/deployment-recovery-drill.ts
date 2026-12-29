@@ -146,6 +146,7 @@ const main = async () => {
     deploymentId: metadata.deploymentId,
     sourceDatabase: roleTarget.plan.sourceDatabase,
     sourceComponentSha256: catalogComponent.sha256,
+    ...(metadata.smsInstallation && { smsTarget: roleTarget.plan }),
     ...(roleComponent?.path === PROTECTED_DORMANT_ACL_COMPONENT ? { dormantAclComponentSha256: roleComponent.sha256 } : {}),
     assertBoundary: assertRoleTarget,
   } : undefined;

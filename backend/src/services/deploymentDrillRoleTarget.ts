@@ -33,6 +33,8 @@ function unproven(): never {
 const oid = (value: unknown) => typeof value === 'string' && /^[1-9][0-9]*$/.test(value);
 const sha = (value: unknown) => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 
+const verifiedTargets = new WeakMap<RoleDrillTarget, string>();
+
 export async function loadRoleDrillTarget(source: Source, snapshotSha256: string, host: RecoveryHost) {
   const targetPath = process.env.DEPLOYMENT_DRILL_ROLE_TARGET_FILE;
   const sha256 = process.env.DEPLOYMENT_DRILL_ROLE_TARGET_SHA256;
@@ -67,6 +69,10 @@ export async function loadRoleDrillTarget(source: Source, snapshotSha256: string
     || typeof target?.owner !== 'string' || !target.owner || !oid(target.oid)
     || !oid(target.systemIdentifier) || target.systemIdentifier === plan.sourceDatabase.systemIdentifier) return unproven();
 
+  Object.freeze(plan.sourceDatabase);
+  Object.freeze(plan.targetDatabase);
+  Object.freeze(plan.recoveryHost);
+  verifiedTargets.set(Object.freeze(plan), sha256!);
   return { plan, sha256: sha256! };
 }
 
@@ -106,7 +112,9 @@ export async function replaceRoleDrillSidecar(file: string, expected: string, ne
 // checkpoint-specific target seal. Neither the archive nor its sidecar is a pin.
 export function assertDrillSmsInstallation(plan: RoleDrillTarget, installation?: SmsInstallation) {
   if (installation === undefined && plan.smsInstallationSha256 === undefined) return;
-  if (!installation || !sha(plan.smsInstallationSha256) || process.env.NODE_ENV !== 'test'
+  if (!installation || !verifiedTargets.has(plan)
+    || verifiedTargets.get(plan) !== process.env.DEPLOYMENT_DRILL_ROLE_TARGET_SHA256
+    || !sha(plan.smsInstallationSha256) || process.env.NODE_ENV !== 'test'
     || process.env.BACKEND_RUNTIME_ROLE !== 'control' || process.env.DEPLOYMENT_DRILL_ISOLATED !== 'true'
     || process.env.DEPLOYMENT_SMS_INSTALLATION_SHA256 !== undefined
     || plan.sourceDatabase.name !== 'sabalanerp' || plan.sourceDatabase.systemIdentifier === plan.targetDatabase.systemIdentifier

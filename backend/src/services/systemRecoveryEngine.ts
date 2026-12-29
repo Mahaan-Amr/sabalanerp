@@ -563,6 +563,7 @@ async function readProtectedCatalogSource(payloadRoot: string, manifest: Recover
 }
 
 export type ProtectedCatalogDrill = {
+  smsTarget?: import('./deploymentDrillRoleTarget').RoleDrillTarget;
   deploymentId: string;
   sourceDatabase: CatalogDatabaseIdentity;
   sourceComponentSha256: string;
@@ -575,6 +576,7 @@ async function readDrilledCatalogSource(payloadRoot: string, manifest: RecoveryM
   const source = await readProtectedCatalogSource(payloadRoot, manifest);
   const sourceComponent = manifest.components.find(item => item.path === PROTECTED_CATALOG_COMPONENT);
   const dormantComponent = manifest.components.find(item => item.path === PROTECTED_DORMANT_ACL_COMPONENT);
+  if (Boolean(source?.smsInstallation) !== Boolean(scope.smsTarget)) throw new Error('DRILL_SMS_SOURCE_CHANGED');
   if (!source || source.deploymentId !== scope.deploymentId || !sameCatalogDatabase(source.database, scope.sourceDatabase)
     || sourceComponent?.sha256 !== scope.sourceComponentSha256 || dormantComponent?.sha256 !== scope.dormantAclComponentSha256) {
     throw new Error('Independent protected catalog restore is outside the verified checkpoint scope.');
@@ -872,7 +874,7 @@ export const validateRecoveryPackage = async (input: {
         }
         if (catalogSource) await verifyProtectedCatalogCheckpointDatabase(stagedClient, catalogSource,
           catalogProjectionEnvironment(stagedUrl, input.protectedCatalogDrill, input.protectedDatabaseRoles),
-          { independentDrill: Boolean(input.protectedCatalogDrill) });
+          { independentDrill: Boolean(input.protectedCatalogDrill), smsTarget: input.protectedCatalogDrill?.smsTarget });
         await validateStoredFileReferences(stagedClient, payloadRoot);
         if (input.verifyApplicationPayloads) await verifyRecoveredApplicationPayloads(stagedClient);
         if (input.verifyBusinessData) businessDataProof = await captureRecoveryBusinessProof(stagedClient);
@@ -1412,7 +1414,7 @@ export const stageAndPromoteRecovery = async (input: {
       if (catalogSource) {
         const staged = await verifyProtectedCatalogCheckpointDatabase(stagedClient, catalogSource,
           catalogProjectionEnvironment(stagedUrl, input.protectedCatalogDrill, input.protectedDatabaseRoles),
-          { independentDrill: Boolean(input.protectedCatalogDrill) });
+          { independentDrill: Boolean(input.protectedCatalogDrill), smsTarget: input.protectedCatalogDrill?.smsTarget });
         if (input.protectedCatalogRollback) {
           journal.protectedCatalogRestore = parseProtectedCatalogRestore({
             format: 'sabalan-protected-catalog-restore/v1', operationId: input.operationId, checkpointSha256: input.checksum,
@@ -1426,7 +1428,7 @@ export const stageAndPromoteRecovery = async (input: {
             await drill.assertBoundary(true);
             const environment = catalogProjectionEnvironment(process.env.DATABASE_URL || '', drill, input.protectedDatabaseRoles);
             const actual = await withSystemRecoveryDatabaseClient(config.database, database =>
-              verifyProtectedCatalogCheckpointDatabase(database, catalogSource, environment, { independentDrill: true }));
+              verifyProtectedCatalogCheckpointDatabase(database, catalogSource, environment, { independentDrill: true, smsTarget: drill.smsTarget }));
             if (!sameCatalogDatabase(actual, expected)) {
               throw new Error('Independent protected catalog restore did not promote the verified stage database.');
             }

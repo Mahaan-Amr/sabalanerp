@@ -1035,7 +1035,12 @@ async function verifyCatalogReceipt(tx: Prisma.TransactionClient, input: Paramet
   return source.physicalColumns;
 }
 
-async function checkpointCatalog(tx: Prisma.TransactionClient) {
+type CatalogVerification = {
+  independentDrill?: boolean;
+  smsTarget?: import('./deploymentDrillRoleTarget').RoleDrillTarget;
+};
+
+async function checkpointCatalog(tx: Prisma.TransactionClient, options: CatalogVerification = {}, source?: ProtectedCatalogSource) {
   const latest = await reviewedLatestCatalogReceipt(tx);
   const marker = await tx.$queryRaw<Array<{ present: boolean }>>`SELECT EXISTS (
     SELECT FROM public._prisma_migrations WHERE migration_name='20261228170000_sms_tracking') AS present`;
@@ -1050,10 +1055,21 @@ async function checkpointCatalog(tx: Prisma.TransactionClient) {
     return { ...latest, scope: currentCatalogScope(latest.files, latest.index), smsInstallation: undefined };
   }
   if (!latest || latest.migrationName !== paperName) failure('SMS_PAPER_HISTORY_REQUIRED');
-  const { originalSmsInstallation } = await import('./nativeSmsAuthority');
+  let original;
+  if (options.independentDrill) {
+    const plan = options.smsTarget;
+    if (!plan || !source?.smsInstallation || plan.checkpointId !== source.deploymentId
+      || !sameCatalogDatabase(plan.sourceDatabase, source.database)) failure('DRILL_SMS_SOURCE_UNPROVEN');
+    const { assertDrillSmsInstallation } = await import('./deploymentDrillRoleTarget');
+    const installation = Object.freeze({ ...source.smsInstallation });
+    assertDrillSmsInstallation(plan, installation);
+    original = { database: plan.sourceDatabase, installation };
+  } else {
+    if (options.smsTarget) failure('DRILL_SMS_SOURCE_UNPROVEN');
+    original = (await import('./nativeSmsAuthority')).originalSmsInstallation();
+  }
   const { packagedSmsSources } = await import('./directMaintenanceCatalog');
   const { readInstalledSmsReceipt } = await import('./protectedSmsMigration');
-  const original = originalSmsInstallation();
   const sms = await readInstalledSmsReceipt(tx, packagedSmsSources(), latest.logs, latest.files, original.installation);
   if (!sameCatalogDatabase(original.database, sms.receipt.catalogDatabase)) failure('SMS_RECEIPT_CHANGED');
   const scope = currentCatalogScope(latest.files, latest.index);
@@ -1078,9 +1094,9 @@ export async function captureProtectedCatalogSource(database: PrismaClient, depl
 }
 
 export async function verifyProtectedCatalogCheckpointDatabase(database: PrismaClient, source: ProtectedCatalogSource,
-  environment: NodeJS.ProcessEnv, options: { independentDrill?: boolean } = {}): Promise<CatalogDatabaseIdentity> {
+  environment: NodeJS.ProcessEnv, options: CatalogVerification = {}): Promise<CatalogDatabaseIdentity> {
   return database.$transaction(async tx => {
-    const latest = await checkpointCatalog(tx);
+    const latest = await checkpointCatalog(tx, options, source);
     if (!latest || latest.migrationName !== source.migrationName || catalogHash(latest.logs) !== source.receiptSha256
       || !isDeepStrictEqual(latest.smsInstallation, source.smsInstallation)) {
       failure('PROTECTED_CATALOG_RESTORE_UNPROVEN');
@@ -1100,6 +1116,9 @@ export async function verifyProtectedCatalogCheckpointDatabase(database: PrismaC
       failure('PROTECTED_ACCOUNTING_CHECKPOINT_ROWS_CHANGED');
     }
     const identity = await catalogDatabaseIdentity(tx);
+    if (options.smsTarget && (!latest.smsInstallation || !options.independentDrill
+      || identity.systemIdentifier !== options.smsTarget.targetDatabase.systemIdentifier
+      || identity.oid === options.smsTarget.targetDatabase.oid)) failure('DRILL_SMS_TARGET_CHANGED');
     if (!options.independentDrill && identity.systemIdentifier !== source.database.systemIdentifier) failure('PROTECTED_CATALOG_RESTORE_UNPROVEN');
     return identity;
   }, { maxWait: 1000, timeout: 30000 });

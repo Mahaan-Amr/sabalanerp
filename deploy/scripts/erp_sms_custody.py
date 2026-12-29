@@ -128,7 +128,7 @@ def _validated_pair(pair, operation, identity, *, checkpoint_checksum=None):
     return 'checkpoint-' + records['latest']['latest_deployment_id'] + '.json', pair['latest_bytes']
 
 
-def inventory_installation_sha256(*, checkpoint_id, checksum, source_database):
+def inventory_installation_sha256(*, checkpoint_id, checksum, source_database, storage_owner):
     """Compare inventory id/checksum/sourceDatabase against one owner-selected generation.
 
     The three arguments are comparison keys only. The session must already
@@ -137,6 +137,10 @@ def inventory_installation_sha256(*, checkpoint_id, checksum, source_database):
     """
     custodian = _current_custodian('inventory')
     binding = _owner_binding(custodian, 'inventory')
+    # The independently authenticated owner must be holding the exact lock
+    # acquired by this restore or retirement. A lock is never receipt evidence.
+    _require(type(storage_owner) is tuple and len(storage_owner) == 4
+             and all(type(value) is int for value in storage_owner) and binding[2] == storage_owner)
     operation, _, _, identity = binding
     _require(type(checkpoint_id) is str and checkpoint_id == operation
              and type(checksum) is str and re.fullmatch('[a-f0-9]{64}', checksum)

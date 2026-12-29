@@ -370,11 +370,24 @@ async function prepareInstallationReaders({session, rows, reports, request, pin,
     return claim;
   };
   const backend = claimAt(coordination);
-  required(backend.role === 'standalone' && backend.commandSha256 === sha('["sh","scripts/start-backend.sh"]\n') &&
+  const command = ['sh', 'scripts/start-backend.sh'];
+  required(backend.role === 'standalone' && backend.commandSha256 === sha(JSON.stringify(command) + '\n') &&
     isDeepStrictEqual(backend.connection, {host: '/run/sabalan-postgres', port: 5432, user: 'sabalan_application_runtime'}));
   const slots = path.join(coordination, 'erp-api');
   const expectedSlots = [];
   const prior = recordedReaders(rows, request, session, approval);
+  const predecessor = prior.carriers.find(item => item.service === 'backend');
+  const cut = rows.find(row => row.event === 'biometric-installation-prepared');
+  required(cut?.hash === request.installation && cut.phase === 'REMOTE_CHECKPOINT_VERIFIED' &&
+    ['legacyCheckpoint','rollbackInventory','independentReadback'].every(key =>
+      digest(approval[key]) && cut.details[key] === approval[key]) &&
+    predecessor?.activeClaimSha256 === backend.activeClaimSha256 && predecessor.image === rollbackReleaseSet.backend &&
+    binding.content.applicationCommit === request.targetCommit && binding.content.images.backend.image === prior.candidateBackend);
+  const worker = Object.freeze({
+    image: binding.content.images.backend.image, buildId: null, commit: binding.content.applicationCommit,
+    role: backend.role, command: Object.freeze(['sh', 'scripts/with-backend-control-ownership.sh', ...command]),
+    coordination, socket: backend.connection.host, predecessor,
+  });
   const apiPlans = [];
   const terminalClaims = [sha(JSON.stringify(backend))];
   const readers = [];
@@ -407,7 +420,61 @@ async function prepareInstallationReaders({session, rows, reports, request, pin,
     priorWorker: backend.activeClaimSha256, previousBackend: rollbackReleaseSet.backend,
     candidateBackend: binding.content.images.backend.image};
   required(Object.keys(observed).every(key => isDeepStrictEqual(observed[key], prior[key])));
-  return {...observed, terminalClaims, apiPlans: Object.freeze(apiPlans)};
+  return {...observed, worker, terminalClaims, apiPlans: Object.freeze(apiPlans), predecessors: prior.carriers};
+}
+
+function preservedReaderMounts(row, predecessor, staged) {
+  const mounts = row.Mounts.filter(m => m.Destination !== registryTarget);
+  required(mounts.length === row.Mounts.length - Number(staged) &&
+    new Set(row.Mounts.map(m => m.Destination)).size === row.Mounts.length);
+  const pins = mounts.map(m => sha(JSON.stringify([m.Type, m.Name ?? null, m.Source ?? null,
+    m.Destination, m.RW, m.Mode ?? null, m.Propagation ?? null])));
+  // The checkpoint commits to absolute sources. It cannot authorize a
+  // different release directory just because the destination is unchanged.
+  required(sha(JSON.stringify(pins.sort())) === predecessor.mountsSha256);
+}
+
+function inspectCreatedWorker(row, worker) {
+  const {Config: config, HostConfig: host, Mounts: mounts} = row;
+  const names = config.Env.map(line => line.split('=', 1)[0]);
+  required(row.Id !== worker.predecessor.id && row.Name === '/sabalanerp-backend-1' &&
+    config.Labels['io.sabalan.performance.source-commit'] === worker.commit &&
+    !Object.hasOwn(config.Labels, 'io.sabalan.browser.build-id') &&
+    isDeepStrictEqual(config.Cmd, worker.command) &&
+    (config.Entrypoint === null || isDeepStrictEqual(config.Entrypoint, ['docker-entrypoint.sh'])) &&
+    !host.PidMode && !host.Init && host.Privileged === false &&
+    Object.keys(row.NetworkSettings.Networks).every(name => name === host.NetworkMode) &&
+    new Set(names).size === names.length && !names.some(name =>
+      name.startsWith('ERP_API_') || name.startsWith('DEPLOYMENT_SMS_') ||
+      ['SABALAN_DIRECT_TARGET','DEPLOYMENT_ACCOUNTING_GRANT_SHA256','DEPLOYMENT_LEASE_TOKEN'].includes(name)) &&
+    (!names.includes('BACKEND_RUNTIME_ROLE') || config.Env.includes('BACKEND_RUNTIME_ROLE=' + worker.role)) &&
+    config.Env.includes('APP_COMMIT=' + worker.commit) &&
+    config.Env.includes('SABALAN_DATABASE_TRANSPORT=native-postgres-v1'));
+  // Match native_postgres_transport.FLEET.backend and the production Compose
+  // binds. The authenticated predecessor hash still covers every source and mode.
+  const volumes = new Map([
+    ['/app/uploads','backend_uploads'], ['/app/storage/recovery','backend_recovery'],
+    ['/app/recovery-coordination','recovery_coordination'],
+    ...['contracts','hr-hiring','accounting-contracts','dispatch-documents','support-tickets','performance-exports']
+      .map(folder => ['/app/storage/' + folder, 'backend_storage_' + folder.replaceAll('-', '_')]),
+  ]);
+  const binds = new Set([worker.socket, registryTarget, '/run/sabalan-runtime',
+    '/run/deployment-secrets/system-recovery-owner-public.pem','/run/deployment-secrets/partner-release-trust-public.der']);
+  for (const mount of mounts) {
+    const target = mount.Destination;
+    if (volumes.has(target)) {
+      const name = 'sabalanerp_' + volumes.get(target);
+      const source = target === '/app/recovery-coordination' ? worker.coordination :
+        '/var/lib/docker/volumes/' + name + '/_data';
+      required(mount.Type === 'volume' && mount.Driver === 'local' && mount.Name === name &&
+        mount.Source === source && mount.RW === true);
+      volumes.delete(target);
+    } else {
+      required(binds.delete(target) && mount.Type === 'bind' && mount.RW === false && mount.Propagation === 'rprivate' &&
+        (target !== worker.socket || mount.Source === worker.socket));
+    }
+  }
+  required(!volumes.size && !binds.size);
 }
 
 // A created container has never served traffic. Only the installation boundary
@@ -422,7 +489,9 @@ function inspectCreatedReaders(context, plan) {
   registry.readRegistry(registrySource, base);
   required(fs.readdirSync(registrySource).length === 0);
   const rows = readerRows();
-  const expected = new Map([['backend', {image: plan.candidateBackend, buildId: null}]]);
+  const priorIds = new Set(plan.predecessors.map(item => item.id));
+  required(rows.length === plan.predecessors.length && priorIds.size === rows.length);
+  const expected = new Map([['backend', plan.worker]]);
   for (const reader of plan.readers) {
     if (reader.service === 'backend') {
       required(reader.image === plan.candidateBackend);
@@ -436,15 +505,19 @@ function inspectCreatedReaders(context, plan) {
     const {State: s, HostConfig: host, Config: config} = row;
     const service = config.Labels['com.docker.compose.service'];
     const reader = expected.get(service);
-    required(reader && expected.delete(service) && row.Image === reader.image &&
+    const predecessor = plan.predecessors.find(item => item.service === service);
+    required(predecessor && !priorIds.has(row.Id) && digest(row.Id) &&
+      reader && expected.delete(service) && row.Image === reader.image &&
       config.Labels['com.docker.compose.project'] === 'sabalanerp' &&
       config.Labels['com.docker.compose.oneoff'] === 'False');
+    priorIds.add(row.Id);
+    preservedReaderMounts(row, predecessor, true);
     const values = key => config.Env.filter(line => line.startsWith(key + '=')).map(line => line.slice(key.length + 1));
-    const roles = values('BACKEND_RUNTIME_ROLE');
-    if (service === 'backend') required(!roles.length || isDeepStrictEqual(roles, ['standalone']));
+    if (service === 'backend') inspectCreatedWorker(row, plan.worker);
     else {
       const api = plan.apiPlans.find(item => item.service === service);
-      required(api && row.Id !== api.predecessor.id && host.NetworkMode === api.networkMode &&
+      required(api && row.Name === api.name && isDeepStrictEqual(config.Cmd, api.command) &&
+        row.Id !== api.predecessor.id && host.NetworkMode === api.networkMode &&
         Object.entries(api.requiredLabels).every(([key, value]) => config.Labels[key] === value) &&
         Object.entries(api.requiredEnvironment).every(([key, value]) => isDeepStrictEqual(values(key), [value])));
       for (const mount of api.requiredMounts) {
@@ -454,10 +527,6 @@ function inspectCreatedReaders(context, plan) {
           (mount.type === 'volume' ? actual.Name === mount.name :
             actual.Source === mount.source && actual.Propagation === mount.propagation));
       }
-      // The registry is the sole addition to this API's original mount set.
-      const preserved = row.Mounts.filter(m => m.Destination !== registryTarget).map(m =>
-        sha(JSON.stringify([m.Type, m.Name ?? null, m.Source ?? null, m.Destination, m.RW, m.Mode ?? null, m.Propagation ?? null])));
-      required(sha(JSON.stringify(preserved.sort())) === api.predecessor.mountsSha256);
     }
     required(s.Status === 'created' && s.Pid === 0 && s.Running === false && s.Paused === false &&
       s.Restarting === false && s.Dead === false && s.OOMKilled === false && s.ExitCode === 0 &&
@@ -474,9 +543,41 @@ function inspectCreatedReaders(context, plan) {
   return {stagedFleetSha256, rows, registry, base};
 }
 
-function createInstallationReaders() {
-  // launchErpApiCarrier requires an ACTIVE Worker and uses --no-recreate.
-  // It cannot replace existing binds or supply a fenced, whole-fleet cut.
+async function createInstallationReaders(context, plan) {
+  const gate = installationGate.getStore();
+  required(gate?.live && gate.ready && gate.started && !gate.inspectingCreated &&
+    gate.assertOwnership === context.assertOwnership && context.request.command === 'installation-stage' &&
+    context.request.phase === 'MUTATION_STARTED');
+  await context.assertOwnership();
+  const prior = recordedReaders(context.rows, context.request, context.session, context.approval);
+  required(isDeepStrictEqual(plan.predecessors, prior.carriers) &&
+    plan.apiPlans.length + 1 === prior.carriers.length &&
+    plan.readers.every(reader => reader.service !== 'backend' || reader.image === plan.candidateBackend) &&
+    (plan.candidateBackend === plan.previousBackend || plan.apiPlans.some(api => api.image === plan.previousBackend)));
+  const targets = new Set(['/sabalanerp-backend-1', ...plan.apiPlans.map(api => api.name)]);
+  const remaining = new Map(prior.carriers.map(item => [item.id, item]));
+  const rows = readerRows();
+  required(targets.size === remaining.size && rows.length === remaining.size);
+  for (const row of rows) {
+    const old = remaining.get(row.Id);
+    const {State: state, HostConfig: host, Config: config} = row;
+    required(old && remaining.delete(row.Id) && row.Image === old.image &&
+      config.Labels['com.docker.compose.service'] === old.service &&
+      config.Labels['com.docker.compose.project'] === 'sabalanerp' &&
+      config.Labels['com.docker.compose.oneoff'] === 'False' &&
+      state.Status === 'exited' && state.Pid === 0 && state.ExitCode === 0 && state.Error === '' &&
+      state.Running === false && state.Restarting === false && state.Paused === false &&
+      state.Dead === false && state.OOMKilled === false && host.AutoRemove === false && host.Privileged === false &&
+      sha(JSON.stringify([state.StartedAt, row.RestartCount])) === old.lifetimeSha256);
+    preservedReaderMounts(row, old, false);
+  }
+  required(!remaining.size);
+  await context.assertOwnership();
+  // Exited containers still own their Compose names. Never rename or remove
+  // them, and never treat missing predecessors as permission to create.
+  required(rows.every(row => !targets.has(row.Name)), 'BIOMETRIC_INSTALLATION_STAGER_UNAVAILABLE');
+  // A renamed predecessor would still be counted by the service-label census.
+  // There is no independently bound, non-colliding Worker definition here.
   throw new Error('BIOMETRIC_INSTALLATION_STAGER_UNAVAILABLE');
 }
 

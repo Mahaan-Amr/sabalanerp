@@ -1,6 +1,6 @@
 "use client";
-import { accountMoney, normalizeAccountAmount } from "@/features/accounting/customerAccountModel";
-import { receiptAccountOptions, previewRials, treasuryTomanPayload } from "@/features/accounting/customerFinanceDraft";
+import { tomanDisplay as accountMoney, normalizeAccountAmount } from "@/features/accounting/customerAccountModel";
+import { receiptAccountOptions, treasuryPreviewRials, treasuryTomanPayload } from "@/features/accounting/customerFinanceDraft";
 import { ErpPersianDateField } from "@/components/erp";
 
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -34,7 +34,7 @@ import {
 } from "@/features/accounting/accountingUi";
 
 function customerAmountHint(text: string) {
-  const rials = previewRials(text);
+  const rials = treasuryPreviewRials(text);
   return !text ? undefined : rials === null ? 'حداکثر یک رقم اعشار وارد کنید.' : accountMoney(rials.toString());
 }
 

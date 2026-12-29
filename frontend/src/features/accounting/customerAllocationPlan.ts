@@ -4,6 +4,15 @@ import { dateFa } from './accountingUi';
 
 export const shareKey = (destination: string, source: string) => `share:${destination}:${source}`;
 export const ZERO = BigInt(0);
+export function parseRials(text: string): bigint | null {
+  const value = normalizeAccountAmount(text);
+  if (!value) return ZERO;
+  return /^\d+$/.test(value) ? BigInt(value) : null;
+}
+export const rialNumber = (rials: bigint) => rials < ZERO ? '−' + (-rials).toLocaleString('fa-IR') : rials.toLocaleString('fa-IR');
+export const rialMoney = (rials: bigint) => rialNumber(rials) + ' ریال';
+
+// Treasury, trip reservations and project returns still use toman drafts.
 const TEN = BigInt(10);
 export function tomanRials(text: string): bigint | null {
   const value = normalizeAccountAmount(text).replace(/٫/g, '.');
@@ -107,17 +116,17 @@ export function customerAllocationPlan(data: ReturnType<typeof customerAllocatio
   if (draft.enabled.some(key => !data.sources.some(row => row.key === key))) sourceErrors.missing = 'بعضی منابع انتخاب‌شده دیگر مانده آزاد ندارند؛ منابع را بررسی کنید.';
   let total = ZERO;
   for (const debt of selectedDebts) {
-    const amount = tomanRials(draft.amounts[debt.item.id] || '');
-    if (amount === null) debtErrors[debt.item.id] = 'مبلغ تومان باید نامنفی و حداکثر یک رقم اعشار داشته باشد.';
+    const amount = parseRials(draft.amounts[debt.item.id] || '');
+    if (amount === null) debtErrors[debt.item.id] = 'مبلغ ریالی باید نامنفی و بدون اعشار باشد.';
     else if (!debt.advance && amount > debt.remaining) debtErrors[debt.item.id] = 'مبلغ از مانده بدهی بیشتر است.';
     if (amount !== null) total += amount;
   }
   let capacity = ZERO;
   const remainingBySource = new Map<string, bigint>();
   for (const source of enabledSources) {
-    const amount = tomanRials(draft.budgets[source.key] ?? tomanInput(source.remaining));
+    const amount = parseRials(draft.budgets[source.key] ?? String(source.remaining));
     if (source.unavailable) sourceErrors[source.key] = source.unavailable;
-    else if (amount === null) sourceErrors[source.key] = 'سقف مصرف باید نامنفی و حداکثر یک رقم اعشار داشته باشد.';
+    else if (amount === null) sourceErrors[source.key] = 'سقف مصرف باید نامنفی و بدون اعشار باشد.';
     else if (amount > source.remaining) sourceErrors[source.key] = 'سقف مصرف از مانده منبع بیشتر است.';
     const usable = sourceErrors[source.key] ? ZERO : amount ?? ZERO;
     capacity += usable;
@@ -128,11 +137,11 @@ export function customerAllocationPlan(data: ReturnType<typeof customerAllocatio
   const unmet = new Map<string, bigint>();
   for (const debt of selectedDebts) {
     const id = debt.item.id;
-    let needed = tomanRials(draft.amounts[id] || '') ?? ZERO;
+    let needed = parseRials(draft.amounts[id] || '') ?? ZERO;
     for (const source of enabledSources) {
       const value = draft.amounts[shareKey(id, source.key)];
       if (!value) continue;
-      const share = tomanRials(value);
+      const share = parseRials(value);
       const free = remainingBySource.get(source.key) ?? ZERO;
       if (share === null || share > free || share > needed) {
         debtErrors[id] = 'سهم واردشده با مبلغ مقصد یا مانده منبع سازگار نیست.';
@@ -162,7 +171,7 @@ export function customerAllocationPlan(data: ReturnType<typeof customerAllocatio
   const designations = selectedDebts.flatMap(debt => {
     const advance = debt.advance;
     if (!advance) return [];
-    const amount = tomanRials(draft.amounts[debt.item.id] || '') ?? ZERO;
+    const amount = parseRials(draft.amounts[debt.item.id] || '') ?? ZERO;
     const balances = allocationBalances(debt, amount);
     if (amount > ZERO && balances.excess > ZERO) excess[debt.item.id] = balances.excess;
     return shares.filter(row => row.debtId === debt.item.id).map(row => {
@@ -186,7 +195,7 @@ export function fillCustomerAllocation(data: ReturnType<typeof customerAllocatio
   for (const debt of plan.selectedDebts) {
     const suggested = allocationBalances(debt, ZERO).before;
     const amount = suggested < remaining ? suggested : remaining;
-    amounts[debt.item.id] = tomanInput(amount);
+    amounts[debt.item.id] = String(amount);
     remaining -= amount;
   }
   return { ...draft, amounts };
@@ -196,7 +205,7 @@ export type RedirectDraft = { originId: string; destination: string; amount: str
 export function redirectPlan(account: CustomerAccount, draft: RedirectDraft) {
   const origin = account.advanceMovements?.find(row => row.id === draft.originId);
   const target = account.contracts.find(row => row.id === draft.destination)?.advance;
-  const amount = tomanRials(draft.amount);
+  const amount = parseRials(draft.amount);
   if (!origin || !amount || amount > BigInt(origin.availableRials ?? '0') || !account.allocationVersion
     || (draft.destination && (!target || draft.destination === origin.contractId))) return;
   const after = target ? BigInt(target.designatedRials) + amount : amount;

@@ -6,7 +6,7 @@ import api, { accountingAPI } from '@/lib/api';
 import { toPersianDigits as fa } from '@/lib/numberFormat';
 import { accountingFailureMessage, dateFa } from './accountingUi';
 import { accountMoney, type CustomerAccount, type DispatchTrip } from './customerAccountModel';
-import { tomanInput, tomanRials, ZERO } from './customerAllocationPlan';
+import { parseRials, ZERO } from './customerAllocationPlan';
 import { dispatchDocumentApiPaths } from './dispatch-documents/dispatchDocumentApiPaths';
 import { assignedShares, type InvoiceRelease } from './customerAssigned';
 
@@ -131,7 +131,7 @@ function DiscountForm({posting,remaining,refresh,reverse}:{posting:Posting;remai
   const [failure,setFailure]=useState('');
   const lock=useRef(false);
   const command=useRef<{key:string;id:string}|null>(null);
-  const amount=reverse ? BigInt(reverse.amountRials) : tomanRials(value);
+  const amount=reverse ? BigInt(reverse.amountRials) : parseRials(value);
   const valid=amount!==null && amount>ZERO && (reverse || amount<=remaining);
   const action=reverse?'برگشت تخفیف تسویه':'ثبت تخفیف تسویه';
   async function submit() {
@@ -155,10 +155,10 @@ function DiscountForm({posting,remaining,refresh,reverse}:{posting:Posting;remai
   return <ErpDisclosure title={action}>
     <div className="space-y-3">
       {!reverse && <>
-        <ErpField label="مبلغ تخفیف (تومان)" required>
+        <ErpField label="مبلغ تخفیف (ریال)" required>
           <ErpInput numberFormat="persian-money" value={value} disabled={busy} onChange={e=>setValue(e.target.value)}/>
         </ErpField>
-        <ErpButton label="کل مانده" tone="neutral" disabled={busy} onClick={()=>setValue(tomanInput(remaining))}/>
+        <ErpButton label="کل مانده" tone="neutral" disabled={busy} onClick={()=>setValue(String(remaining))}/>
         {amount!==null && amount>remaining && <ErpInlineState kind="error" title="مبلغ تخفیف بیشتر از مانده فاکتور است."/>}
       </>}
       <ErpField label={reverse?'دلیل برگشت تخفیف':'دلیل تخفیف'} required>
@@ -204,7 +204,7 @@ export function SaleActions({account,invoiceId,receive,allocate,release,refresh}
   const items=account.activityItems.filter(i=>i.invoiceId===invoiceId || i.correctionInvoiceId===invoiceId);
   const debts=items.filter(i=>i.kind==='RECEIVABLE' && BigInt(i.remainingRials)>ZERO).map(i=>i.id);
   const shares=assignedShares(account).filter(row=>items.some(i=>row.key.endsWith(':'+i.id)));
-  const total=tomanRials(value);
+  const total=parseRials(value);
   async function correct() {
     if (!posting || !total || total<=ZERO || total===BigInt(posting.grossRials) || reason.trim().length<8 || lock.current) return;
     lock.current=true;setBusy(true);setFailure('');
@@ -237,8 +237,8 @@ export function SaleActions({account,invoiceId,receive,allocate,release,refresh}
       {account.capabilities.canReviewDispatch && <ErpDisclosure title="اصلاح مبلغ فروش">
         <div className="space-y-2">
           <p>مبلغ فعلی سهم قرارداد {accountMoney(posting.grossRials)}</p>
-          <ErpField label="مبلغ صحیح سهم قرارداد (تومان)" required>
-            <ErpInput numberFormat="persian-money" value={value} placeholder={fa(tomanInput(BigInt(posting.grossRials)))} disabled={busy} onChange={e=>setValue(e.target.value)}/>
+          <ErpField label="مبلغ صحیح سهم قرارداد (ریال)" required>
+            <ErpInput numberFormat="persian-money" value={value} placeholder={fa(String(BigInt(posting.grossRials)))} disabled={busy} onChange={e=>setValue(e.target.value)}/>
           </ErpField>
           <ErpField label="دلیل اصلاح" required><ErpTextarea value={reason} required disabled={busy} minLength={8} onChange={e=>setReason(e.target.value)}/></ErpField>
           {total!==null && total>ZERO && <p>اختلاف {accountMoney(String(total-BigInt(posting.grossRials)))}</p>}

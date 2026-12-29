@@ -5,20 +5,20 @@ import assert from 'node:assert/strict';
 import CustomerReceiptPartsFields from './CustomerReceiptPartsFields';
 import { newReceiptPart, receiptPartsPayload } from './customerFinanceDraft';
 
-test('ورود و تأیید تومان و تاریخ شمسی در دریافت و تطبیق ابزار قبلی', () => {
+test('ورود و تأیید ریال و تاریخ شمسی در دریافت و تطبیق ابزار قبلی', () => {
   const context = { sourceShareWrites: { status: 'AVAILABLE' as const }, periods: [], rules: [], accounts: [], financialAccounts: [] };
   const parts = [
-    { ...newReceiptPart('a'), amount: '123.4', fee: '۰٫۱' },
-    { ...newReceiptPart('b'), kind: 'CHECK' as const, amount: '۰٫۱', due: '2026-03-21' },
+    { ...newReceiptPart('a'), amount: '1234', fee: '۱' },
+    { ...newReceiptPart('b'), kind: 'CHECK' as const, amount: '۱', due: '2026-03-21' },
   ];
   for (const resolution of [false, true]) {
     const draft = resolution ? parts.map(part => ({ ...part, fee: '' })) : parts;
     const html = renderToStaticMarkup(<CustomerReceiptPartsFields date="2026-03-21" parts={draft} context={context} onChange={() => {}} resolution={resolution} />);
-    assert.match(html, /value="۱۲۳٫۴"/);
-    assert.match(html, /۱۲۳٫۵ تومان/);
+    assert.match(html, /value="۱٬۲۳۴"/);
+    assert.match(html, /۱٬۲۳۵ ریال/);
     assert.match(html, /۱۴۰۵/);
-    assert.doesNotMatch(html, /ریال/);
-    if (!resolution) assert.match(html, /۰٫۱ تومان/);
+    assert.doesNotMatch(html, /تومان/);
+    if (!resolution) assert.match(html, /۱ ریال/);
     const payload = receiptPartsPayload(draft, resolution);
     assert.deepEqual(payload.map(item => item.amountRials), ['1234', '1']);
     assert.equal(payload[1].check?.dueAt, '2026-03-21T00:00:00.000Z');
@@ -28,7 +28,7 @@ test('ورود و تأیید تومان و تاریخ شمسی در دریافت
 
 test('دریافت چهار ابزار و کارمزد شرکت بدون گرد کردن بازنمایی می‌شود', () => {
   const parts = (['BANK', 'CASH', 'CARD', 'CHECK'] as const).map(kind => ({
-    ...newReceiptPart(kind), kind, amount: '۱۲۳٫۴', fee: kind === 'CARD' ? '۰٫۱' : '', due: '2026-03-21',
+    ...newReceiptPart(kind), kind, amount: '۱٬۲۳۴', fee: kind === 'CARD' ? '۱' : '', due: '2026-03-21',
   }));
   const payload = receiptPartsPayload(parts);
   assert.deepEqual(payload.map(row => [row.kind, row.amountRials, row.feeRials]), [

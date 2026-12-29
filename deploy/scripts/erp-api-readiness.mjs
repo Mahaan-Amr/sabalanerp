@@ -57,9 +57,9 @@ function currentEvidence({workerSha256,worker,images,measureCapacity,checkpoint}
       } else record('unknown','local-capacity-unverified');
     }
   }
-  // storage-preflight.sh and erp_release_budget.py feed first_private only.
-  // Neither caller provides their candidate-bound two-host budget or a
-  // retained-checkpoint-pair inventory. Never reuse that earlier archive.
+  // Only the locked operator can replace the missing backup measurement
+  // with a fresh two-host forecast. Its transfer estimate uses serving images,
+  // not the candidate archive graph. Keep overlap and retention unproven.
   record('unknown','backup-host-capacity-unobserved');
   record('unknown','two-host-release-overlap-budget-unobserved');
   record('unknown','retained-recovery-pairs-and-holds-unobserved');

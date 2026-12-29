@@ -302,6 +302,82 @@ def checked_modules(host, operations, tree_sha256, *, readiness=False):
     return stage
 
 
+def observe_api_storage(host, lock, request, report, digest, manifest):
+    """Consume only the live forecast stream inside this locked observation."""
+    commit = request['operations']
+    require(CHECKOUT == BASE / ('operator-' + commit))
+    host.trusted(CHECKOUT, True)
+    images = report['images']
+    selected = [images['api'], images['green']]
+    for role, image in zip(('backend', 'frontend'), selected):
+        graph = manifest['images'][role]['archiveGraph']
+        require(re.fullmatch('sha256:' + HASH, image) and image in (graph['config'], graph['index']))
+
+    def identity():
+        def git(*args):
+            return subprocess.check_output(['/usr/bin/git', '--no-optional-locks', '--no-replace-objects', *args],
+                                           cwd=CHECKOUT, env=dict(ENV, GIT_ALLOW_PROTOCOL='', GIT_NO_LAZY_FETCH='1'),
+                                           timeout=30).decode().strip()
+        require(git('rev-parse', 'HEAD') == commit and not git('status', '--porcelain', '--ignored'))
+        require(host.docker('image', 'inspect', '--format', '{{.Id}}', *selected).decode().splitlines() == selected)
+        env_pin = host.file_digest(ENV_FILE)
+        settings = ENV_FILE.read_text().splitlines()
+
+        def setting(key):
+            value, = [line.split('=', 1)[1] for line in settings if line.startswith(key + '=')]
+            require(value and value == value.strip())
+            return value
+        known = Path(setting('DEPLOYMENT_BACKUP_KNOWN_HOSTS_FILE'))
+        require(known.is_absolute())
+        # Host keys and the SSHFS target are checked by the forecast itself.
+        # Compare identity inputs on both sides without logging private settings.
+        return (host.file_digest(Path('/etc/machine-id')), env_pin, setting('DEPLOYMENT_BACKUP_HOST'),
+                setting('DEPLOYMENT_REMOTE_MOUNT_HOST'), host.file_digest(known))
+
+    before = identity()
+    started = time.time_ns()
+    # native-backup uses mode=plan, which appends a local audit record. Use
+    # the storage watcher's forecast path only, never --manage or --apply.
+    sample = run(lock, '/bin/sh', HERE / 'storage-preflight.sh', ENV_FILE, ROOT, CHECKOUT,
+                 '0', '0', 'docker-compose.prod.yml', images['api'], images['green'], '',
+                 env=dict(ENV, DEPLOYMENT_APPLICATION_TOPOLOGY='erp-only',
+                          DEPLOYMENT_STORAGE_STAGE='forecast', SABALAN_STORAGE_WATCH='1'),
+                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=180)
+    ended = time.time_ns()
+    require(ended >= started and identity() == before)
+    if sample.returncode != 0:
+        # Leave capacity unknown. Failed or partial output is never evidence.
+        return
+    checked = run(lock, '/usr/bin/node', HERE / 'storage-preflight.mjs', '--watch',
+                  input=sample.stdout, env=ENV, stdout=subprocess.PIPE, timeout=30)
+    if checked.returncode not in (0, 2):
+        return
+    budget = json.loads(checked.stdout)
+    event = budget['event']
+    require(event in ('STORAGE_FORECAST_OK', 'STORAGE_NEXT_RELEASE_CAPACITY', 'STORAGE_BELOW_FREE_SPACE_FLOOR')
+            and (checked.returncode == 0) == (event == 'STORAGE_FORECAST_OK'))
+    # The forecast sizes transfers from the serving images. Candidate image
+    # IDs protect the observed inventory but do not change that calculation.
+    report['storageObservation'] = dict(
+        scope='serving-checkpoint-and-serving-image-forecast', requestSha256=digest, arm=request['arm'],
+        startedAtMs=started // 1000000, endedAtMs=ended // 1000000,
+        candidate=request['candidate'], manifest=request['manifest'], publicationSha256=report['publicationSha256'],
+        workerSha256=report['workerSha256'], apiImage=images['api'], frontendImage=images['green'],
+        event=event, production=budget['production'], backup=budget['backup'], headroom=budget['headroom'])
+    for key in ('unknown', 'blockers'):
+        report[key].remove('backup-host-capacity-unobserved')
+    report['observations'].append('two-host-serving-storage-forecast')
+    failed = []
+    if budget['backup']['shortfallBytes']:
+        failed.append('backup-checkpoint-forecast-shortfall')
+    if any(row['shortfallBytes'] for row in budget['production']):
+        failed.append('production-serving-forecast-shortfall')
+    if budget['headroom']['toFloorBytes']:
+        failed.append('production-root-below-storage-floor')
+    report['rejected'].extend(failed)
+    report['blockers'].extend(failed)
+
+
 def private_api_review(host, lock, digest, *, readiness=False):
     """Compare the installed artifact and armed fleet without staging or routing."""
     prefix = 'api-readiness-' if readiness else 'api-review-'
@@ -335,6 +411,9 @@ def private_api_review(host, lock, digest, *, readiness=False):
                 and report['route'] in ('blocked', 'protected-maintenance')
                 and report['blockers'] and all(report[key] is False for key in
                     ('releaseAdmission', 'productionAdmission', 'onlineMutation')))
+        if report['route'] == 'blocked':
+            require(observe(host, lock) == prior)
+            observe_api_storage(host, lock, request, report, digest, manifest)
         require(reviewed(host, request_file, digest) == request and reviewed(host, artifact, request['manifest']) == manifest
                 and checked_modules(host, request['operations'], request['treeSha256'], readiness=True) == stage
                 and observe(host, lock) == prior)

@@ -44,8 +44,24 @@ function readDecision(file, trust) {
 
 function verifyDecisionEnvelope(envelope, trust) {
   const payload = decode(envelope.payload, 45000);
-  required(verify(null, Buffer.concat([domain, payload]), trust.key, decode(envelope.signature, 64)));
+  const signature = decode(envelope.signature, 64);
+  required(signature.length === 64 && verify(null, Buffer.concat([domain, payload]), trust.key, signature));
   return JSON.parse(payload.toString('utf8'));
+}
+
+// Use one locally authorized public key for the entire archived chain.
+// Neither the archive nor the caller can select a verification key.
+export function admissionHistoryVerifier() {
+  const trust = admissionTrust();
+  return Object.freeze({
+    current: trust.current,
+    verify(envelope) {
+      trust.current();
+      const decision = verifyDecisionEnvelope(envelope, trust);
+      trust.current();
+      return decision;
+    },
+  });
 }
 
 // This controller receives no operation selector. Only a unique, already

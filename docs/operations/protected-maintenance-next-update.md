@@ -100,6 +100,16 @@ both copies of the saved plan before acquiring the database lease. Keep
 partial files for reconciliation. Never invoke this function as a standalone
 preflight. It creates durable state and does not authorize service drain.
 
+Keep `_acquire_sms_release` open under FD9 through terminal handling.
+The native owner checks for unresolved recovery and notification failures
+before prepare and again under the original advisory holder. A pending
+notification requires the existing retry procedure before a fresh attempt.
+The acquisition path cannot replace an expired lease or bootstrap a schema.
+It compares the database lease with the host session, expiry, journal and
+live advisory lock. Only invoke its one-shot traffic block after preflight
+and recovery readiness. It checks the shared marker and both origins while
+the original Worker is running. It never stops a reader.
+
 Before draining, `_pin_sms_roles` binds the standing Worker identity to
 the original allocation and cheque queries. Pass its exact qualification
 to control prepare as `DEPLOYMENT_CUSTOMER_CHEQUE_QUALIFICATION`. Keep the

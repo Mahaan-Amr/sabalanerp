@@ -1,4 +1,4 @@
-"""Read-only comparison around one original checkpoint transition and heartbeat."""
+"""Read-only comparison around one original Maintenance transition and heartbeat."""
 
 from datetime import datetime, timedelta, timezone
 import hashlib
@@ -68,7 +68,9 @@ def _sms_phase_readback(*, lock, session):
         owner, held, original = os.getpid(), lock.check(), encoded(session)
         operation = session['deploymentId']
         prior = session['phase']
-        target = {'SERVICES_DRAINED': 'LOCAL_CHECKPOINT_VERIFIED',
+        target = {'LEASE_ACQUIRED': 'MAINTENANCE_REQUESTED',
+                  'MAINTENANCE_REQUESTED': 'TRAFFIC_BLOCKED',
+                  'SERVICES_DRAINED': 'LOCAL_CHECKPOINT_VERIFIED',
                   'LOCAL_CHECKPOINT_VERIFIED': 'REMOTE_CHECKPOINT_VERIFIED'}[prior]
         require(re.fullmatch(RELEASE, operation) and operation == 'deploy-' + session['releaseId']
                 and session['bootstrap'] is False

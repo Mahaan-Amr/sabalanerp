@@ -1,4 +1,4 @@
-"""Private native checkpoint arguments only. No lease, admission or process."""
+"""Private native Maintenance arguments only. No lease, admission or process."""
 import json
 import re
 
@@ -16,7 +16,7 @@ def _sms_checkpoint_control(*, session, identity, graph, image_inspect, retentio
 
 
 def _drained_command(*, session, identity, graph, image_inspect, action, retention_sha256=None, after_retention=False):
-    """Only the original two verified backup transitions are supported.
+    """Use only the original pre-drain and verified checkpoint commands.
 
     The owner must keep the same production project, overlays, mounts, image,
     role pin, receipt and drained lease guarded across Compose resolution and
@@ -27,9 +27,20 @@ def _drained_command(*, session, identity, graph, image_inspect, action, retenti
         drained = 'SERVICES_DRAINED'
         remote = 'REMOTE_CHECKPOINT_VERIFIED'
         transitions = {drained: 'LOCAL_CHECKPOINT_VERIFIED', 'LOCAL_CHECKPOINT_VERIFIED': remote}
+        early = {'LEASE_ACQUIRED': 'MAINTENANCE_REQUESTED', 'MAINTENANCE_REQUESTED': 'TRAFFIC_BLOCKED'}
+        serving = phase in (*early, 'TRAFFIC_BLOCKED')
         preparing = action == 'prepare'
+        acquiring = action == 'acquire'
         if preparing:
             _require(phase == 'PREFLIGHT' and 'leaseToken' not in session and retention_sha256 is None)
+        elif serving:
+            _require(retention_sha256 is None and re.fullmatch('[a-f0-9]{64}', session['leaseToken']))
+            _require((action == 'maintenance-on' and phase == 'MAINTENANCE_REQUESTED')
+                     or (action == 'transition' and phase in early)
+                     or (action == 'heartbeat' and phase in early.values()))
+        elif acquiring:
+            _require(phase == 'PREFLIGHT' and retention_sha256 is None
+                     and re.fullmatch('[a-f0-9]{64}', session['leaseToken']))
         else:
             _require(phase in (*transitions, remote) and action in
                      ('checkpoint', 'heartbeat', 'export-holds', 'transition', 'apply'))
@@ -39,7 +50,10 @@ def _drained_command(*, session, identity, graph, image_inspect, action, retenti
         if after_retention:
             _require(action == 'heartbeat' and phase == remote and retention_sha256 is not None)
             stage = 'AFTER_CHECKPOINT'
-        if action == 'checkpoint':
+        if serving:
+            if action == 'transition':
+                phase = early[phase]
+        elif action == 'checkpoint':
             _require(phase == drained and retention_sha256 is not None)
         elif action == 'transition':
             _require(retention_sha256 is not None)
@@ -50,7 +64,7 @@ def _drained_command(*, session, identity, graph, image_inspect, action, retenti
         elif action == 'export-holds':
             stage = {drained: 'BEFORE_CHECKPOINT', remote: 'AFTER_CHECKPOINT'}[phase]
         else:
-            _require(preparing or phase == drained or retention_sha256 is not None)
+            _require(preparing or acquiring or phase == drained or retention_sha256 is not None)
         if action == 'export-holds':
             _require(retention_sha256 is None)
         if retention_sha256 is not None:
@@ -131,6 +145,8 @@ def _drained_command(*, session, identity, graph, image_inspect, action, retenti
                 env[key] = json.dumps(session[field], separators=(',', ':'), allow_nan=False)
         else:
             env['DEPLOYMENT_LEASE_TOKEN'] = session['leaseToken']
+            if acquiring:
+                env['DEPLOYMENT_RECOVERY_PREFLIGHT_PASSED'] = 'false'
         if retention_sha256 is not None:
             env['DEPLOYMENT_REMOTE_RETENTION_RECEIPT'] = (
                 f'/app/deployment-reports/remote-retention-{operation}-{stage}.json')
@@ -166,7 +182,7 @@ def _drained_command(*, session, identity, graph, image_inspect, action, retenti
         argv.append('deployment')
         if action == 'checkpoint':
             argv.extend(['scripts/with-backend-control-ownership.sh', 'node', 'dist/scripts/deployment-checkpoint.js'])
-        elif action in ('prepare', 'transition', 'heartbeat'):
+        elif action in ('prepare', 'acquire', 'transition', 'heartbeat', 'maintenance-on'):
             argv.extend(['node', 'dist/scripts/deployment-control.js', action])
         else:
             argv.extend(['node', 'dist/scripts/deployment-retention-local.js', action, stage])

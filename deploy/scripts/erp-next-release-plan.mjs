@@ -88,7 +88,7 @@ const readinessFiles = {
   'prebuilt-release-plan.mjs':'2f980d4dfd6a9bef9f5b053a99f924937a901fb4deeaf51a5ee24b4c189afa0e',
 };
 
-function verifyReadiness(base,operations,candidate,digest,pinned) {
+function verifyReadiness(operations,candidate,digest,pinned) {
   const request = pinned('api-readiness',digest);
   assert.deepEqual(Object.keys(request).sort(),['arm','candidate','format','manifest','operations','treeSha256']);
   assert.equal(request.format,'sabalan-api-readiness-request/v1');
@@ -98,15 +98,24 @@ function verifyReadiness(base,operations,candidate,digest,pinned) {
   const artifact = pinned('api-artifact',request.manifest);
   assert.equal(artifact.format,'sabalan-qualified-erp-artifacts/v1');
   assert.equal(artifact.commit,candidate);
+}
 
+function verifyOperatorFiles(base,operations,readiness) {
   const checkout = base+'/operator-'+operations;
   const git = (...args) => execFileSync('/usr/bin/git',['--no-replace-objects',...args],{
     cwd:checkout,stdio:['ignore','pipe','pipe'],timeout:10000,
     env:{PATH:'/usr/bin:/bin',GIT_ALLOW_PROTOCOL:'',GIT_NO_LAZY_FETCH:'1',GIT_TERMINAL_PROMPT:'0'},
   });
+  assert.equal(git('rev-parse','--show-toplevel').toString(),checkout+'\n');
   assert.equal(git('rev-parse','--verify','HEAD').toString().trim(),operations);
-  for (const [file,hash] of Object.entries(readinessFiles)) {
+  assert.equal(git('cat-file','-t',operations).toString().trim(),'commit');
+  const files = readiness ? Object.keys(readinessFiles) : ['erp_release_operator.py'];
+  for (const file of files) {
     const relative = 'deploy/scripts/'+file;
+    const entry = git('ls-tree','-z',operations,'--',relative).toString();
+    assert.match(entry,/^100(?:644|755) blob [a-f0-9]{40}\t/);
+    assert.equal(entry.slice(entry.indexOf('\t')+1),relative+'\0');
+    const hash = readiness ? readinessFiles[file] : undefined;
     const installed = readPinnedContent(checkout+'/'+relative,hash,{maximum:1024*1024});
     assert.ok(installed.equals(git('cat-file','blob',operations+':'+relative)));
     if (file !== 'erp_release_operator.py') {
@@ -136,14 +145,14 @@ function forward([operations,candidate,action,digest,...heads]) {
     return JSON.parse(readPinnedContent(base+'/'+name+'-'+pin+'.json',pin,{privatePlan:true,maximum:65536}));
   };
   if (action === 'api-readiness') {
-    verifyReadiness(base,operations,candidate,digest,pinned);
+    verifyReadiness(operations,candidate,digest,pinned);
   } else {
     const request = pinned('release',digest);
     const plan = pinned('refresh',request.refresh);
     assert.equal(plan.operations,operations);
     assert.equal(Object.hasOwn(plan,'candidate') ? plan.candidate : operations,candidate);
-    readPinnedContent(script,undefined,{maximum:1024*1024});
   }
+  verifyOperatorFiles(base,operations,action === 'api-readiness');
   const child = spawnSync('/usr/bin/python3',['-IB',script,action,digest,...heads],{
     cwd:'/opt/sabalanerp',stdio:['ignore','inherit','inherit'],
     env:{PATH:'/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin',HOME:'/root',LC_ALL:'C'},

@@ -1,6 +1,7 @@
 import { lstatSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 import { registrySource, verifyBiometricFleet } from './biometric-registry-binding.mjs';
+import { biometricOwner } from './biometric-registry-controller.mjs';
 import { readBack, snapshot } from './biometric-registry-checkpoint.mjs';
 
 const safeId = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(value);
@@ -113,7 +114,8 @@ export async function runProtectedBiometricOperation(controller, registry, recov
   try {
     const bound = {
       async withProtectedLease(operation, workstationId, work) {
-        return controller.withProtectedLease(operation, workstationId, async owner => {
+        return controller.withProtectedLease(operation, workstationId, async authority => {
+          const owner = biometricOwner(authority);
           const adapter = await recovery.createBiometricRecoveryAdapter({
             ...await owner.biometricCustody(),
             actor: owner.actor, operationId: owner.operationId, releaseId: owner.releaseId,
@@ -122,13 +124,23 @@ export async function runProtectedBiometricOperation(controller, registry, recov
             assertControllerOwnership: () => owner.assertOwnership(),
             sealPreparation: evidence => owner.sealBiometricPreparation(evidence),
           });
+          const current = owner.currentConfiguration();
+          const matches = (current?.generation ?? 0) === adapter.generation &&
+            (current?.recoveryReference ?? null) === adapter.recoveryReference;
+          // A sealed publication can precede a crash before the pointer rename.
+          // Only a private verification may finish that last step.
+          requireSafe(matches || (operation === 'verify' && await authority.assertRecovery() === true));
           const lease = {
             ...adapter, baseJson: owner.baseJson,
             inspectFleet: () => owner.inspectFleet(),
             assertFirstInstallation: () => owner.assertFirstInstallation(),
           };
           const result = await work(lease);
-          return { ...result, ...await adapter.evidence() };
+          const evidence = await adapter.evidence();
+          await adapter.assertOwnership();
+          await owner.commitBiometricEvidence(evidence);
+          await adapter.assertOwnership();
+          return { ...result, ...evidence };
         });
       },
     };

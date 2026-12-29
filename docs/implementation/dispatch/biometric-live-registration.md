@@ -136,7 +136,10 @@ lease lifetime, custody, capacity on both hosts and protected manifest updates.
 
 The owner passed by withProtectedLease supplies actor, operationId, releaseId,
 baseJson, inspectFleet(), assertFirstInstallation(), assertOwnership(),
-biometricCustody() and sealBiometricPreparation(evidence). Authorize the exact
+reports, deploymentId, leaseToken, store, checkpointStorage, verifiedStorage(),
+pinPreparation(record), verifyPreparation(record, evidence) and assertRecovery().
+biometricOwner supplies biometricCustody and sealBiometricPreparation.
+Authorize the exact
 action and workstation under the live release, fence concurrent recovery and
 enforce the phase, deadline, advisory ownership and independent storage identity
 on each assertOwnership(). Pass the inherited exclusive deployment.lock file
@@ -144,7 +147,10 @@ description as FD 9 to the protected Linux host process. The adapter checks
 /proc/self/fdinfo/9 and the named inode using the same contract as InheritedHost.
 It never acquires or unlocks a second lease.
 
-biometricCustody() returns the following trusted in-memory inputs.
+verifiedStorage() must attest the roots, independent mount and latest journal
+anchor. checkpointStorage is the pinned deploymentCheckpointStorage module.
+biometricCustody() uses its readSecret and readConfiguredFile ports for the
+existing rollback and remote recovery recipients and returns these inputs.
 
 - store is the existing PrismaDeploymentStore backed by the sole runtime
   client, or its bound findActive port. Supply deploymentId, deploymentReleaseId
@@ -163,8 +169,11 @@ biometricCustody() returns the following trusted in-memory inputs.
   biometric-registry.jsonl with the release cut. A missing chain, broken prefix
   or torn record requires controlled recovery. Never truncate it on retry.
 
-Before rename, sealBiometricPreparation must durably pin the validated journal
-prefix and return true for {journalAnchor, operationId, previous, reference}.
+Before rename, sealBiometricPreparation calls pinPreparation with generation,
+journalAnchor, operationId, previous and reference. Only a durable independent
+pin may return true. A separate 0400 biometric-registry.prepared.json records
+that preparation. verifyPreparation must match the independent pin to the
+terminal journal evidence before generation advances.
 Preserve both objects and all holds. The encrypted object name is its ciphertext
 SHA-256 plus .sabrec. Its authenticated payload starts with one JSON binding
 line for the operation, deployment, release, actor, action, previous reference
@@ -203,3 +212,38 @@ durable, use verify. Reopen only after all ordinary release gates succeed.
 
 Signed health from the intended and existing workstations and authorized workflow
 acceptance remain separate. No enrollment or business document is part of this flow.
+
+## Protected configuration cut
+
+The reviewed host bootstrap must wrap the shared runner in
+withBiometricDeploymentAuthority(authority, work) in the same Node process.
+No authority is derived from environment flags, paths in JSON or the caller's
+requested binding. Without the independently trusted provider, the entry point
+fails with BIOMETRIC_INDEPENDENT_VERIFIER_REQUIRED before work or credential access.
+
+The shared runner calls withDeploymentRegistry(context, work) in
+biometric-registry-controller.mjs. Supply repository, sessionPath, deploymentId,
+releaseId, targetCommit and phase. The authority supplies the same protected
+owner services described above, the pinned registry and recovery modules,
+validateDeploymentHostJournal, readVerifiedCarrierProof() and
+readVerifiedDeploymentProof(). Both proof readers must independently validate
+issuer trust, signatures, evidence, expiry and revocation. No verifier or trust
+root is provisioned by this module.
+
+Work receives {lease, registry}. Use runBiometricOperation with this already
+owned lease for checkpoint at SERVICES_DRAINED or verify at ROLLBACK_STARTED.
+Then call lease.verifyBiometricAdmission(binding). Its deployment claim must
+exactly match deploymentId, releaseId, targetCommit, phase, checkpointReference,
+generation and recoveryReference. The optional requestDeploymentReview port
+may submit the fresh reference for review. The separate proof reader takes no
+arguments. The shared controller owns the protected-configuration-verified
+journal append and the bindConfigurationCheckpoint gates. Never emit a receipt
+from a request or an unverified carrier claim.
+
+Only a changed committed registry reference advances generation. The private
+operator atomically replaces protected-configuration.current.json in the reports
+directory with exactly generation and recoveryReference, root-owned 0400.
+A crash after terminal journal sync but before pointer rename requires a
+recovery-authorized private verify with the surviving sealed preparation.
+The deployment cut never repairs the pointer. Rollback reuses the original
+checkpointReference and independently verifies the current generation.

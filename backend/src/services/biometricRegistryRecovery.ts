@@ -31,7 +31,7 @@ interface Owner extends BiometricStorage {
   assertFirstInstallation(): Promise<boolean>;
 }
 
-function hostIdentity() {
+export function biometricHostIdentity() {
   const stat = fs.lstatSync(lock, { bigint: true });
   const held = fs.fstatSync(9, { bigint: true });
   requireRegistry(process.platform === 'linux' && process.geteuid!() === 0 &&
@@ -52,14 +52,14 @@ async function create(owner: Owner) {
     requireRegistry(root !== '/' && roots.slice(i + 1).every(other =>
       root !== other && !root.startsWith(other + '/') && !other.startsWith(root + '/')));
   }
-  const identity = hostIdentity();
+  const identity = biometricHostIdentity();
   async function assertOwnership(): Promise<true> {
     requireRegistry(await owner.assertControllerOwnership() === true);
     const active = await owner.store.findActive();
     requireRegistry(active && active.deploymentId === deploymentId && active.releaseId === owner.deploymentReleaseId &&
       owner.leaseToken && active.leaseToken === owner.leaseToken && active.leaseExpiresAt.getTime() > Date.now() + 30000 &&
       !['COMPLETED', 'ABORTED', 'ROLLED_BACK', 'COMPLETED_WITH_NOTIFICATION_FAILURE'].includes(active.phase) &&
-      hostIdentity() === identity);
+      biometricHostIdentity() === identity);
     return true;
   }
   await assertOwnership();
@@ -79,6 +79,11 @@ async function create(owner: Owner) {
   }
   let head: string | null = entries.at(-1)?.hash ?? null;
   let committed: string | null = null;
+  let generation = 0;
+  function commit(ref: string) {
+    if (ref !== committed) generation++;
+    committed = ref;
+  }
   let pending: { sequence: number; operationId: string; reference: string; previous: string | null } | undefined;
   const bindings = new Map<string, Record<string, unknown>>();
   for (const entry of entries) {
@@ -103,7 +108,7 @@ async function create(owner: Owner) {
       if (pending) {
         requireRegistry(d.reference === pending.reference && (entry.event === 'completed'
           ? d.operationId === pending.operationId : d.interrupted === pending.operationId));
-        if (entry.event !== 'unpublished') committed = pending.reference;
+        if (entry.event !== 'unpublished') commit(pending.reference);
         pending = undefined;
       } else requireRegistry(entry.event === 'completed' && ['check', 'checkpoint', 'verify'].includes(String(d.action)));
     }
@@ -179,7 +184,7 @@ async function create(owner: Owner) {
       await assertOwnership();
     }
     state = result;
-    if (result === 'completed' && prepared) committed = prepared;
+    if (result === 'completed' && prepared) commit(prepared);
     return true;
   }
 
@@ -215,7 +220,7 @@ async function create(owner: Owner) {
     }
     const result = published ? 'resolved' : 'unpublished';
     await append(result, { interrupted, reference: pending.reference });
-    if (published) committed = pending.reference;
+    if (published) commit(pending.reference);
     state = 'completed';
     return { result, recoveryReference: committed, journalAnchor: head };
   }
@@ -225,10 +230,10 @@ async function create(owner: Owner) {
     await privateRegistryPath(journal);
     const entries = await validateDeploymentHostJournal(journal);
     requireRegistry(entries.at(-1)?.hash === head && (!(pending || prepared) || state === 'completed'));
-    return { recoveryReference: committed, journalAnchor: head };
+    return { generation, recoveryReference: committed, journalAnchor: head };
   }
 
-  return { actor, releaseId, operationId, recoveryReference, assertOwnership, saveEncrypted, audit, reconcile,
+  return { actor, releaseId, operationId, generation, recoveryReference, assertOwnership, saveEncrypted, audit, reconcile,
     openLocal: (ref: string) => open(ref, false),
     openIndependent: (ref: string) => open(ref, true),
     currentBiometricReference: async () => (await evidence()).recoveryReference, evidence };

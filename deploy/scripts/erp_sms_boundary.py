@@ -20,7 +20,7 @@ from erp_native_checkpoint import (LEDGER_SHA256, MEASURED_SMS_LEDGER_SHA256,
 from erp_native_release import observer
 from erp_release_operator import BASE, ENV_FILE, ROOT, require
 from erp_sms_checkpoint import check_sms_checkpoint
-from erp_sms_drain import _nanos, _stopped, sms_drain_bytes
+from erp_sms_drain import _nanos, _persist_drain, _stopped, sms_drain_bytes
 from erp_sms_lease import _sms_lease
 from erp_sms_transaction_readback import _sms_transaction_reader
 
@@ -152,12 +152,15 @@ def _transaction_boundary(*, lock, session, identity, pin, advisory_pid, deadlin
                     and time.monotonic() < deadline)
             return installation, reference
 
-        quiet()
+        # The independent owner needs this exact time-bound observation.
+        # It alone publishes the grant. Never derive admission from the file.
+        _persist_drain(lock=lock, guard=quiet, operation=session['deploymentId'],
+                       drain=drain, hold_digest=expected['hold'])
         attempted = False
 
         def run(*, grant_digest, drain_digest, hold_digest, supervise):
             # One attempt only. The caller has independently authorized and
-            # published the three files and owns the child's entire lifetime.
+            # published the grant and owns the child's entire lifetime.
             nonlocal attempted
             require(not attempted and callable(supervise))
             attempted = True

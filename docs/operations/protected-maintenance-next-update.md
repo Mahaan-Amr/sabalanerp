@@ -100,6 +100,13 @@ both encrypted archives and the coordination metadata, and reconciles the
 Paper receipt with the witnessed restore. It checks the original stopped
 Worker and the three held messages before preparing the expected inputs.
 
+The transaction boundary creates the original Worker observation once in
+`sms-drain-<deploymentId>.json` under the private host directory. Keep the
+same in-memory owner while obtaining independent admission within the
+180-second observation window. Only the independent issuer supplies the
+grant. An existing grant, drain or attempt at preparation time requires
+reconciliation. Never replace the observation or extend its timestamp.
+
 The owner must obtain independent admission and retain the same deployment
 lock throughout the operation. Never use the comparison bytes returned by
 the boundary as proof of approval. The supervisor must own the complete

@@ -98,6 +98,56 @@ def _held(host, release, operation, image, source):
     return digest
 
 
+def _persist_drain(*, lock, guard, operation, drain, hold_digest):
+    """Retain the actual observation before handing it to the independent owner.
+
+    Never write the expected grant. A prior or partial publication requires
+    reconciliation, even when its bytes happen to match a new observation.
+    """
+    from contextlib import ExitStack
+    from erp_sms_inputs import _base, _reader, _identity
+
+    require(type(lock) is InheritedHost and lock.fd == 9 and os.geteuid() == os.getegid() == 0
+            and re.fullmatch(r'deploy-[0-9]{8}T[0-9]{6}Z-[a-f0-9]{16}-release', operation)
+            and re.fullmatch(HASH, hold_digest) and type(drain) is bytes and 0 < len(drain) <= 65536)
+    held = lock.check()
+    observed = json.loads(drain)
+    require(observed['operation'] == operation and observed['hold'] == hold_digest
+            and observed['format'] == 'sabalan-native-sms-drain/v1')
+    with ExitStack() as stack:
+        directory, check_base = _base(stack)
+        hold, check_hold = _reader(stack, directory, 'sms-hold-' + hold_digest + '.json', hold_digest, 16384)
+
+        def current():
+            guard()
+            check_base()
+            check_hold()
+            require(hold()['backendImage'] == observed['image'] and lock.check() == held)
+            for prefix in ('sms-attempt-', 'sms-grant-'):
+                try:
+                    os.stat(prefix + operation + '.json', dir_fd=directory, follow_symlinks=False)
+                except FileNotFoundError:
+                    continue
+                raise RuntimeError('ERP_SMS_PRIOR_PUBLICATION_HOLD')
+
+        current()
+        name = 'sms-drain-' + operation + '.json'
+        fd = os.open(name, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC,
+                     0o400, dir_fd=directory)
+        stack.callback(os.close, fd)
+        os.fsync(directory)
+        require(os.write(fd, drain) == len(drain))
+        os.fsync(fd)
+        os.fsync(directory)
+        written = _identity(os.fstat(fd), len(drain))
+        read, check = _reader(stack, directory, name, hashlib.sha256(drain).hexdigest(), len(drain))
+        require(read() == observed and written[0] == os.fstat(directory).st_dev)
+        current()
+        check()
+        require(written == _identity(os.stat(name, dir_fd=directory, follow_symlinks=False), len(drain))
+                == _identity(os.fstat(fd), len(drain)))
+
+
 def sms_drain_bytes(lock, guard, *, pin, checkpoint, started_at):
     """Borrow the native owner's FD9 and live fail-on-loss guard.
 

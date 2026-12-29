@@ -95,18 +95,21 @@ console.log(JSON.stringify([review.planSha256, review.fleetSha256, review.releas
     if recheck_only:
         program = """import { _recheckSmsMaintenancePlan } from './erp-sms-maintenance-plan.mjs';
 import fs from 'node:fs';
-const binding = await _recheckSmsMaintenancePlan(JSON.parse(fs.readFileSync(0,'utf8')));
-process.stdout.write(JSON.stringify(binding));"""
+const result = await _recheckSmsMaintenancePlan(JSON.parse(fs.readFileSync(0,'utf8')));
+process.stdout.write(JSON.stringify(result));"""
     proc = subprocess.run(['/usr/bin/node', '--input-type=module', '-e', program], cwd=scripts,
                           env={**ENV, 'GIT_OPTIONAL_LOCKS':'0', 'GIT_NO_REPLACE_OBJECTS':'1',
                                'GIT_NO_LAZY_FETCH':'1', 'GIT_ALLOW_PROTOCOL':'', 'GIT_TERMINAL_PROMPT':'0'},
                           input=json.dumps(args).encode(), pass_fds=(9,), capture_output=True, timeout=360)
     if recheck_only:
         require(proc.returncode == 0 and not proc.stderr and 0 < len(proc.stdout) <= 65535)
-        binding = json.loads(proc.stdout)
+        result = json.loads(proc.stdout)
+        binding, rollback = result['binding'], result['rollback']
+        require(rollback['backend'] == fleet['previousBackendImage']
+                and re.fullmatch('sha256:' + HASH, rollback['frontend']))
         require(binding['planSha256'] == prior_plan and binding['content']['applicationCommit'] == plan['applicationCommit']
                 and inputs() == (plan, fleet, active) and lock.check() == held)
-        return binding
+        return binding, rollback
     require(proc.returncode == 0 and not proc.stderr and len(proc.stdout) <= 256)
     maintenance, comparison, admission = json.loads(proc.stdout)
     require(admission is False and all(re.fullmatch(HASH, h) for h in (maintenance, comparison)))

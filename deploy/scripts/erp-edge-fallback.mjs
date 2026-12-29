@@ -415,17 +415,12 @@ async function retainedTransportFence(state,nginxId,sessionFile,mixed) {
   console.error('ERP_REFRESH_TRANSPORT_CLOSED_RETAINED',holds.length);
 }
 
-// The original unresolved socket intents belong to the first publication.
-// The pre-drain owner authenticates the current publication and all carriers.
-// This entry only archives that state. It cannot change the active route.
-export async function _captureSmsEdge({nginxId, target, head}) {
+// Inspect the exact rollback pair before Maintenance and again at capture.
+// Expiry ends browser support only. Keep the original API binding and journal.
+export async function _smsFallbackPair({target,head}) {
   const repository='/opt/sabalanerp';
-  const sessionFile=path.join(repository,'reports/deploy/active-deployment-session.json');
-  assert.match(nginxId,/^[a-f0-9]{64}$/);
   assert.equal(target,'d9eac8a0a5333587c8693afd4536f417079442a9');
   assert.equal(head,'636020c4bf71e243b4eb19ea3695fdf1d6855357d1d0089505a7f19ce921cb78');
-  const owner=checkpointOwner(repository,sessionFile,nginxId);
-  assert.equal(owner.targetCommit,target);
   const state=await inspectProtectedErpFallback(repository);
   assert.equal(state.publication.publicationSha256,head);
   const {registry,rollbackBuildId}=state.publication;
@@ -439,6 +434,25 @@ export async function _captureSmsEdge({nginxId, target, head}) {
   assert.match(service,/^backend-api-[a-f0-9]{48}$/);
   const current=registry.builds.find(row=>row.id===active.buildId);
   assert.equal(erpFrontendService(current.slotId,current.id),'frontend-green');
+  const previous=registry.builds.find(row=>row.id===old.buildId);
+  assert.equal(previous.id,registry.legacy.erp);
+  assert.ok(previous.retiredAt && Date.parse(previous.supportUntil)<=Date.now());
+  assert.equal(current.retiredAt,null);
+  assert.equal(current.supportUntil,null);
+  assertProtectedLock(repository);
+  return {state,old,service,active,current,previous};
+}
+
+// The original unresolved socket intents belong to the first publication.
+// The pre-drain owner authenticates the current publication and all carriers.
+// This entry only archives that state. It cannot change the active route.
+export async function _captureSmsEdge({nginxId, target, head}) {
+  const repository='/opt/sabalanerp';
+  const sessionFile=path.join(repository,'reports/deploy/active-deployment-session.json');
+  assert.match(nginxId,/^[a-f0-9]{64}$/);
+  const owner=checkpointOwner(repository,sessionFile,nginxId);
+  assert.equal(owner.targetCommit,target);
+  const {state,old,service,active,current,previous}=await _smsFallbackPair({target,head});
   const recheck=async()=>{
     assertProtectedLock(repository);
     assert.deepEqual(checkpointOwner(repository,sessionFile,nginxId),owner);
@@ -449,6 +463,7 @@ export async function _captureSmsEdge({nginxId, target, head}) {
     assert.equal(session.maintenanceImages.content.applicationCommit,target);
     assert.equal(session.maintenanceImages.content.images.backend.image,session.controlImage);
     assert.equal(session.rollbackReleaseSet.backend,old.image);
+    assert.equal(session.rollbackReleaseSet.frontend,previous.image);
     assert.notEqual(session.controlImage,old.image);
     assert.equal(session.previousApplicationTopology,'erp-only');
     assert.equal(session.targetApplicationTopology,'erp-only');

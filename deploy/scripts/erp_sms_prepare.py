@@ -94,9 +94,10 @@ def _prepare_sms_release(*, lock, operation, maintenance, comparison, operator_c
                     rollbackPerformanceEnvironment=previous)
     config = dict(lock=lock, session=expected, plan_raw=raw, maintenance=maintenance, mode='legacy')
     _configuration_cut(**config, action='status')
-    binding = _refresh_review(operator_commit=operator_commit, registry_digest=registry_digest,
-                              manifest_digest=manifest_digest, prior_plan=maintenance,
-                              prior_fleet=comparison, recheck_only=True)
+    binding, pair = _refresh_review(operator_commit=operator_commit, registry_digest=registry_digest,
+                                    manifest_digest=manifest_digest, prior_plan=maintenance,
+                                    prior_fleet=comparison, recheck_only=True)
+    require(pair == {role: rollback[role] for role in ('backend', 'frontend')})
     idle()
     graph = transport.render_graph(ENV_FILE, database, ROOT)
     pin, identity, qualification, recheck = _pin_sms_roles(

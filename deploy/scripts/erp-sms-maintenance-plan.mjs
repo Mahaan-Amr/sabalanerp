@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { reviewMaintenanceCandidate } from './erp-maintenance-candidate-source.mjs';
+import { _smsFallbackPair } from './erp-edge-fallback.mjs';
 import { _observeSmsFleet } from './erp-blue-green-preview.mjs';
 import { assertLock } from './maintenance-image-selection.mjs';
 import { readPinnedContent } from './prebuilt-release-plan.mjs';
@@ -25,11 +26,20 @@ export async function _storeSmsMaintenancePlan(input) {
 // Reopen both reviews against the live fleet and the original OCI archives.
 // No publication or admission. A new operator must refresh the reviews first.
 export async function _recheckSmsMaintenancePlan(input) {
-  const {bytes, review} = await observePlan(input);
+  const {bytes, review, live} = await observePlan(input);
   assert.equal(review.planSha256, input.priorPlan);
   assert.equal(review.fleetSha256, input.priorFleet);
   assertLock(serving);
-  return maintenanceImageBinding(JSON.parse(bytes), review.planSha256);
+  const {old,previous,active} = await _smsFallbackPair({
+    target:live.fleet.candidate, head:live.publicationSha256
+  });
+  assert.equal(old.image,live.previousBackendImage);
+  assert.equal(old.manifestSha256,sha(Buffer.from(old.image + ':' + live.fleet.worker)));
+  assert.equal(active.manifestSha256,sha(Buffer.from(active.image + ':' + live.fleet.api)));
+  const binding = maintenanceImageBinding(JSON.parse(bytes), review.planSha256);
+  assert.notEqual(binding.content.images.backend.image,old.image);
+  assertLock(serving);
+  return {binding,rollback:{backend:old.image,frontend:previous.image}};
 }
 
 async function observePlan({
@@ -72,7 +82,7 @@ async function observePlan({
   const fleetBytes = Buffer.from(JSON.stringify(comparison) + '\n');
   const fleetSha256 = sha(fleetBytes);
   assertLock(serving);
-  return {bytes, fleetBytes, review:{...review, fleetSha256}};
+  return {bytes, fleetBytes, live, review:{...review, fleetSha256}};
 }
 
 function store(kind, bytes, digest) {

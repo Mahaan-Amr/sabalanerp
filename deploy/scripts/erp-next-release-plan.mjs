@@ -78,13 +78,14 @@ export function nextReleasePlan(repository, inventory, ...review) {
     backendImageReuseCheck:!blocker && preview ? 'private-preview-only' : null};
 }
 
-// Reviewed diagnostic contract at 8fe6df31e7bad10220873a82a38c8041b4ae47fb.
+// Reviewed diagnostic contract at e3ada17d936d4020bfffc9578b78216220d3fd45.
 // The installed operations checkout may differ from both this planner and
 // the application. Do not infer support from a filename or run a help probe.
 const readinessFiles = {
-  'erp_release_operator.py':'cf834974d8493ee59ff13ddeea9085113d21ec9c34e3e8357b61962898e242c4',
+  'erp_release_operator.py':'0c4b71e1443c5592c6e91a81206f820c6a8a674c0d4d19b71d557613f1e333ba',
   'erp-blue-green-preview.mjs':'60468cd5568d08e14d129f1109d94da371be8fd32026d8580a8a4c030987955d',
   'erp-api-readiness.mjs':'96e86a55d3ea5780b24c74e4b4e29c8396282be789a94d29d7ea9c8ca8cef1c0',
+  'prebuilt-release-plan.mjs':'1a8afa6f8e188961baa3a2286341803f5f5d2677ea5d6f5375497d6022816de2',
 };
 
 function verifyReadiness(base,operations,candidate,digest,pinned) {

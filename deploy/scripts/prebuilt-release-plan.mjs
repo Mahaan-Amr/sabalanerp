@@ -6,8 +6,6 @@ import {createHash} from 'node:crypto';
 import {isBuiltin} from 'node:module';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
-import {validateSelection,selectionBinding,canonical,preservationSources} from './preserved-clamav.mjs';
-import {productionImageStore} from './production-image-execution-binding.mjs';
 
 const roles=['backend','frontend','inquiry'],digest=/^[a-f0-9]{64}$/,commit=/^[a-f0-9]{40}$/,image=/^sha256:[a-f0-9]{64}$/;
 const sha=raw=>createHash('sha256').update(raw).digest('hex');
@@ -66,14 +64,20 @@ export function configurationImports(file,bytes,includeRegistry){
  return result;
 }
 
+// This namespace belongs to the primary executable pack only. Maintenance
+// independently hashes its whole Git tree, including issuer-only source.
+export function assertPrimaryHostFile(name){
+ if(/^(?:deploy\/scripts\/(?:biometric-registry|protected-configuration|erp-api-readiness)|backend\/dist\/)/i.test(name))
+  assert.ok(name===configurationRunner || name===readiness || registryFiles.includes(name),'UNKNOWN_CONFIGURATION_HOST_FILE');
+}
+
 export function validateConfigurationHostFiles(files, {registryRequired=false, readinessRequired=false}={}) {
  assert.ok(files && typeof files==='object' && !Array.isArray(files));
  for(const [name,hash] of Object.entries(files)){
   assert.ok(/^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*$/.test(name) &&
    !name.split('/').some(part=>['.','..','__proto__','constructor','prototype'].includes(part)));
   assert.match(hash,digest);
-  if(/^(?:deploy\/scripts\/(?:biometric-registry|protected-configuration|erp-api-readiness)|backend\/dist\/)/i.test(name))
-   assert.ok(name===configurationRunner || name===readiness || registryFiles.includes(name),'UNKNOWN_CONFIGURATION_HOST_FILE');
+  assertPrimaryHostFile(name);
  }
  const requireFiles=names=>{
   for(const name of names)assert.ok(Object.hasOwn(files,name),'Missing pinned host file: '+name);
@@ -165,10 +169,32 @@ export function prebuiltReleaseExports(value){
  for(const [key,value] of Object.entries(entries))assert.match(value,key.endsWith('_INQUIRY_IMAGE')||key==='DEPLOYMENT_PREBUILT_INQUIRY_EXECUTION_IMAGE'?/^[a-zA-Z0-9_:-]*$/:/^[a-zA-Z0-9_:-]+$/);
  return Object.entries(entries).map(([key,value])=>`export ${key}='${value}'`).join('\n')+'\n';
 }
-if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url)){
+// When invoked directly, verify the reviewed plan and its local import
+// closure before evaluating those modules. Library consumers (including
+// Maintenance) retain their own selection and trust boundary.
+const direct=process.argv[1] && path.resolve(process.argv[1])===fileURLToPath(import.meta.url);
+let pinnedPlan;
+if(direct){
  assert.equal(process.platform,'linux');assert.equal(process.getuid(),0);assert.equal(process.argv.length,6);originalPipes();
- const [planFile,expected,repository,operationsRoot]=process.argv.slice(2);assert.equal(fs.realpathSync(repository),repository);assert.equal(fs.realpathSync(operationsRoot),operationsRoot);
- const plan=JSON.parse(readPinnedContent(planFile,expected,{privatePlan:true,maximum:8*1024**2})),actual={};
+ const [planFile,expected,,operationsRoot]=process.argv.slice(2);
+ assert.match(expected,digest);
+ assert.equal(operationsRoot,path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../..'));
+ pinnedPlan=JSON.parse(readPinnedContent(planFile,expected,{privatePlan:true,maximum:8*1024**2}));
+ const files=pinnedPlan.operations.files;
+ assert.match(pinnedPlan.operations.receiptSha256,digest);
+ validateConfigurationHostFiles(files);
+ const pending=new Set(['deploy/scripts/prebuilt-release-plan.mjs']);
+ for(const name of pending){
+  assert.match(files[name],digest);
+  const bytes=readPinnedContent(path.join(operationsRoot,name),files[name]);
+  for(const dependency of configurationImports(name,bytes,true))pending.add(dependency);
+ }
+}
+const {validateSelection,selectionBinding,canonical,preservationSources}=await import('./preserved-clamav.mjs');
+const {productionImageStore}=await import('./production-image-execution-binding.mjs');
+if(direct){
+ const [,expected,repository,operationsRoot]=process.argv.slice(2);assert.equal(fs.realpathSync(repository),repository);assert.equal(fs.realpathSync(operationsRoot),operationsRoot);
+ const plan=pinnedPlan,actual={};
  if(plan.format==='sabalan-prebuilt-protected-release-plan/v1')requirePrebuiltScannerSelection(plan);
  else assert.equal(plan.format,'sabalan-prebuilt-protected-release-plan/v2');
  keys(plan.images,roles);assert.ok(plan.operations?.files);

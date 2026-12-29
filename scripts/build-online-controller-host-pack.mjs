@@ -11,10 +11,32 @@ import {collectHostPrismaArtifacts} from './lib/application-native-host-prisma-a
 import {stableBackendBaseFile} from './lib/production-backend-base-artifacts.mjs';
 import {collectNativeProcessOwnerElfArtifacts} from './lib/native-process-owner-elf-artifacts.mjs';
 
-import {configurationRunner, configurationImports, registryModules, registryServices, validateConfigurationHostFiles}
- from '../deploy/scripts/prebuilt-release-plan.mjs';
-
 const repository=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
+const sha=value=>createHash('sha256').update(value).digest('hex');
+const args=process.argv.slice(2),build=args[0]==='--build';
+const sources=new Map(),external=new Map();
+function read(file,inventory,maximum=256*1024**2){
+ file=path.resolve(file);const before=stableBackendBaseFile(file,maximum),bytes=fs.readFileSync(file);
+ assert.deepEqual(stableBackendBaseFile(file,maximum),before);assert.equal(sha(bytes),before.sha256);
+ const prior=inventory.get(file);if(prior)assert.deepEqual(before,prior);
+ else inventory.set(file,before);
+ return bytes;
+}
+const captureSource=relative=>{
+ const file=path.resolve(repository,relative),within=path.relative(repository,file);
+ assert.ok(within&&!within.startsWith('..'+path.sep)&&!path.isAbsolute(within));
+ return read(file,sources);
+};
+const captureExternalSource=file=>read(file,external);
+// Bind the shared inventory code before importing it. captureSource compares
+// these same identities again during traversal and before receipt publication.
+const packPolicy=['deploy/scripts/prebuilt-release-plan.mjs','deploy/scripts/preserved-clamav.mjs',
+ 'backend/scripts/preserved-clamav-policy.mjs','deploy/scripts/production-image-execution-binding.mjs'];
+if(build)for(const name of packPolicy)captureSource(name);
+const {configurationRunner,configurationImports,registryModules,registryServices,
+ assertPrimaryHostFile,validateConfigurationHostFiles}=await import('../deploy/scripts/prebuilt-release-plan.mjs');
+if(build)for(const name of packPolicy)captureSource(name);
+
 const entry='backend/src/scripts/online-release-host-kernel.ts';
 // A checkout predating the registry can still produce a legacy pack. Once
 // any implementation file exists the entire capability must be built.
@@ -54,14 +76,12 @@ const hostFiles=[configurationRunner,...(includeRegistry?[...registryModules,'de
  'deploy/scripts/protected-bootstrap-owner.py','deploy/scripts/protected-bootstrap-state.py','scripts/postgres-recovery-coverage.mjs',
  'deploy/scripts/protected-dispatch-root-prepare.py','deploy/scripts/protected-file-adoption-owner.py','deploy/scripts/protected-file-adoption-state.py',
  'docker-compose.online.yml','docker-compose.online-storage.yml','deploy/nginx/online-app.conf.template','deploy/trust/online-qualification-public-key.pem'];
-const sha=value=>createHash('sha256').update(value).digest('hex');
 export function projectHostShellSource(relative,bytes){
  if(!relative.endsWith('.sh'))return bytes;
  const text=bytes.toString('utf8');assert.ok(Buffer.from(text).equals(bytes),'Host shell must be UTF-8');
  const projected=Buffer.from(text.replaceAll('\r\n','\n'));
  assert.ok(!projected.includes(13),'Bare CR in host shell source');return projected;
 }
-const args=process.argv.slice(2),build=args[0]==='--build';
 if(!build){
  assert.ok(args.length===0||(args.length===1&&args[0]==='--inspect'),'Unsupported inspect arguments');
  console.log(JSON.stringify({format:'sabalan-online-host-pack-plan/v1',entry,hostFiles,
@@ -79,20 +99,6 @@ if(!build){
  assert.ok(relative==='..'||relative.startsWith('..'+path.sep)||path.isAbsolute(relative),'Never package into the shared checkout');
  assert.ok(!fs.existsSync(output),'Fresh output directory required');
  assert.ok(os.freemem()>=1024*1024**2,'HOST_PACK_FREE_MEMORY_REFUSED');
- const sources=new Map(),external=new Map();
- function read(file,inventory,maximum=256*1024**2){
-  file=path.resolve(file);const before=stableBackendBaseFile(file,maximum),bytes=fs.readFileSync(file);
-  assert.deepEqual(stableBackendBaseFile(file,maximum),before);assert.equal(sha(bytes),before.sha256);
-  const prior=inventory.get(file);if(prior)assert.deepEqual(before,prior);
-  else inventory.set(file,before);
-  return bytes;
- }
- const captureSource=relative=>{
-  const file=path.resolve(repository,relative),within=path.relative(repository,file);
-  assert.ok(within&&!within.startsWith('..'+path.sep)&&!path.isAbsolute(within));
-  return read(file,sources);
- };
- const captureExternalSource=file=>read(file,external);
  captureSource('scripts/build-online-controller-host-pack.mjs');
  captureSource('scripts/lib/application-native-host-prisma-artifacts.mjs');
  captureSource('scripts/lib/private-linux-prisma-receipt.mjs');
@@ -122,6 +128,9 @@ if(!build){
  const originals=new Map(),pending=[...hostFiles];
  for(let index=0;index<pending.length;index++){
   const file=pending[index];if(originals.has(file))continue;
+  // Reject independent issuer code even if a generic host script starts
+  // referencing it. No bytes from it may be staged in a failed build.
+  assertPrimaryHostFile(file);
   const raw=captureSource(file);originals.set(file,raw);
   if(!/\.(?:mjs|cjs|js)$/.test(file))continue;
   const dependencies=configurationImports(file,raw,includeRegistry);

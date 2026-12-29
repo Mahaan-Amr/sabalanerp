@@ -50,7 +50,7 @@ export function DestinationDutyClaimAction({
     <>
       {error && <ErpInlineState kind="error" title={error} action={{ label: 'تلاش دوباره', onClick: requestClaim }} />}
       <ErpButton
-        label={pending ? 'در حال دریافت…' : duty.claimRequiresReason ? 'دریافت با دسترسی مدیر سیستم' : 'دریافت وظیفه'}
+        label={pending ? 'در حال پذیرش…' : duty.claimRequiresReason ? 'پذیرش با دسترسی مدیر سیستم' : 'پذیرش وظیفه'}
         icon={FaUserCheck}
         tone={duty.claimRequiresReason ? 'warning' : 'success'}
         variant="solid"
@@ -60,14 +60,14 @@ export function DestinationDutyClaimAction({
       <ErpSheet
         open={overrideOpen}
         onClose={() => { if (!pending) setOverrideOpen(false); }}
-        title="دریافت با دسترسی مدیر سیستم"
+        title="پذیرش با دسترسی مدیر سیستم"
         presentation="modal"
         pending={pending}
         footer={(
           <div className="flex flex-wrap justify-end gap-2">
             <ErpButton label="انصراف" variant="ghost" disabled={pending} onClick={() => setOverrideOpen(false)} />
             <ErpButton
-              label={pending ? 'در حال ثبت…' : 'ثبت دلیل و دریافت'}
+              label={pending ? 'در حال ثبت…' : 'ثبت دلیل و پذیرش'}
               tone="warning"
               variant="solid"
               disabled={pending || reason.trim().length < 3}

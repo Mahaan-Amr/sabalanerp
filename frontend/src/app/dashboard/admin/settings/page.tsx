@@ -1,7 +1,8 @@
 'use client';
 import { useState } from 'react';
-import { FaCog, FaInfoCircle, FaSave, FaUndo } from 'react-icons/fa';
-import { ErpButton, ErpCheckbox, ErpField, ErpInlineState, ErpInput, ErpPage, ErpSearchableSelect, ErpSection } from '@/components/erp';
+import { FaUndo } from 'react-icons/fa';
+import { useAuth } from '@/contexts/AuthContext';
+import { ErpLoading, ErpButton, ErpCheckbox, ErpField, ErpInlineState, ErpInput, ErpPage, ErpSearchableSelect, ErpSection } from '@/components/erp';
 
 interface SystemSettings {
   companyName: string;
@@ -14,11 +15,11 @@ interface SystemSettings {
   emailNotifications: boolean;
   smsNotifications: boolean;
   autoBackup: boolean;
-  sessionTimeout: number;
+  sessionTimeout: string;
 }
 
 const defaultSettings: SystemSettings = {
-  companyName: 'Soblan Stone',
+  companyName: 'Sabalan Stone',
   companyNamePersian: 'سنگ سبلان',
   defaultCurrency: 'IRR',
   defaultLanguage: 'fa',
@@ -28,44 +29,25 @@ const defaultSettings: SystemSettings = {
   emailNotifications: true,
   smsNotifications: false,
   autoBackup: true,
-  sessionTimeout: 30,
+  sessionTimeout: '30',
 };
 
 
-export default function AdminSettingsPage() {
+function SettingsPreview() {
   const [settings, setSettings] = useState<SystemSettings>(defaultSettings);
-  const [loading, setLoading] = useState(false);
-  const [saved, setSaved] = useState(false);
-
-  const handleSave = async () => {
-    setLoading(true);
-    try {
-      await new Promise((resolve) => setTimeout(resolve, 1000));
-      setSaved(true);
-      setTimeout(() => setSaved(false), 3000);
-    } catch (error) {
-      console.error('Error saving settings:', error);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleReset = () => {
-    setSettings(defaultSettings);
-  };
+  const handleReset = () => setSettings(defaultSettings);
 
   return (
     <ErpPage
-      eyebrow="مدیریت سیستم"
+      eyebrow="مدیریت سیستم · پیش‌نمایش"
       title="تنظیمات سیستم"
-      actions={[
-        { label: loading ? 'در حال ذخیره...' : 'ذخیره تنظیمات', onClick: handleSave, icon: FaSave, tone: 'primary', variant: 'solid', disabled: loading },
-        { label: 'بازنشانی', onClick: handleReset, icon: FaUndo, tone: 'neutral', variant: 'outline' },
-      ]}
     >
-      {saved && <ErpInlineState kind="success" title="تنظیمات با موفقیت ذخیره شد" />}
+      <ErpInlineState
+        kind="empty"
+        title="این مقادیر نمونه‌اند. تغییرات ذخیره نمی‌شوند و روی سامانه اثری ندارند."
+      />
 
-      <ErpSection title="اطلاعات شرکت" actions={[]}>
+      <ErpSection title="اطلاعات شرکت">
         <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
           <ErpField label="نام شرکت (انگلیسی)">
             <ErpInput type="text" value={settings.companyName} onChange={(event) => setSettings({ ...settings, companyName: event.target.value })} />
@@ -132,20 +114,20 @@ export default function AdminSettingsPage() {
               min="5"
               max="480"
               value={settings.sessionTimeout}
-              onChange={(event) => setSettings({ ...settings, sessionTimeout: parseInt(event.target.value, 10) })}
+              onChange={(event) => setSettings({ ...settings, sessionTimeout: event.target.value })}
             />
           </ErpField>
         </div>
-        <div className="mt-4 flex flex-wrap items-center gap-2 text-sm text-[var(--sds-text-secondary)] dark:text-[var(--sds-text-muted)]">
-          <FaInfoCircle className="h-4 w-4" />
-          <span>این صفحه هنوز از داده شبیه‌سازی‌شده استفاده می‌کند؛ فقط پوسته و خوانایی آن به الگوی ERP منتقل شده است.</span>
-        </div>
       </ErpSection>
 
-      <div className="flex flex-wrap gap-2">
-        <ErpButton label={loading ? 'در حال ذخیره...' : 'ذخیره تنظیمات'} onClick={handleSave} icon={FaCog} tone="primary" variant="solid" disabled={loading} />
-        <ErpButton label="بازنشانی" onClick={handleReset} icon={FaUndo} tone="neutral" variant="outline" />
-      </div>
+      <ErpButton label="بازنشانی مقادیر نمونه" onClick={handleReset} icon={FaUndo} tone="neutral" variant="outline" />
     </ErpPage>
   );
+}
+
+export default function AdminSettingsPage() {
+  const { user, loading } = useAuth();
+  if (loading) return <ErpLoading />;
+  if (user?.role !== 'ADMIN') return <ErpInlineState kind="permission" title="دسترسی به تنظیمات سیستم ندارید." />;
+  return <SettingsPreview key={user.id} />;
 }

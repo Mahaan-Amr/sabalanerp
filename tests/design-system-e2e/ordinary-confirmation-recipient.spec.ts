@@ -44,11 +44,11 @@ for (const width of [1280, 390]) test(`recipient selection, failed-send retry an
   await expect(topbar.getByRole('heading', { level: 1, name: /QA-RECIPIENT/ })).toBeVisible();
   await expect(topbar.getByRole('button', { name: 'بازگشت', exact: true })).toBeVisible();
   await expect(page.getByRole('heading', { level: 1 })).toHaveCount(1);
-  const approval = page.locator('main.sds-workspace > header').getByRole('button', { name: 'تأیید قرارداد', exact: true });
+  const approval = page.locator('section.sds-workspace[aria-labelledby] > header').getByRole('button', { name: 'تأیید قرارداد', exact: true });
   await expect(approval).toBeVisible();
   const openResend = async () => {
     const resend = page.getByRole('button', { name: 'ارسال دوباره کد تایید', exact: true });
-    const direct = page.locator('main.sds-workspace > header').getByRole('button', { name: 'ارسال دوباره کد تایید', exact: true });
+    const direct = page.locator('section.sds-workspace[aria-labelledby] > header').getByRole('button', { name: 'ارسال دوباره کد تایید', exact: true });
     await expect(direct.or(page.getByRole('button', { name: 'اقدامات بیشتر', exact: true })).first()).toBeVisible();
     if (!await direct.isVisible()) {
       await page.getByRole('button', { name: 'اقدامات بیشتر', exact: true }).click();

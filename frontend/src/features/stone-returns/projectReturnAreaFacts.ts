@@ -12,33 +12,29 @@ export function projectReturnDetailsText(details: ProjectReturnProduct['productD
   ].filter(Boolean).join(' · ');
 }
 
-function lineFacts(label: string, includeLineSummary: boolean, calculation?: ProjectReturnLinearCalculation | null) {
-  if (!calculation?.pieceCount) return [];
-  return [{
-    label: `قطعات ${label}`, value: displayStoneReturnQuantity(calculation.pieceCount, 'count'),
-  }, ...(includeLineSummary && 'rows' in calculation && calculation.rows.length ? [{
-    label: `خط رأس ${label}`, value: calculation.rows.map(row =>
-      `${displayStoneReturnQuantity(row.length, 'متر')} × ${displayStoneReturnQuantity(row.pieceCount, 'count')}`).join('، '),
-  }] : [])];
-}
-
 export function projectReturnQuantityFacts(item: Pick<ProjectReturnItem,
   'unit' | 'healthyQuantity' | 'damagedQuantity' | 'healthyAreaSquareMeters' | 'damagedAreaSquareMeters'
   | 'healthyCalculation' | 'damagedCalculation'>, { includeLineSummary = true } = {}) {
-  const damaged = !/^0(?:\.0+)?$/.test(item.damagedQuantity);
-  const areaValue = (value: string | null | undefined) => value == null ? '—' : displayStoneReturnQuantity(value, 'squareMeter');
-  if (item.unit === 'squareMeter') return [
-    { label: healthyProjectReturnAreaLabel, value: areaValue(item.healthyAreaSquareMeters ?? item.healthyQuantity) },
-    ...(damaged ? [{ label: damagedProjectReturnAreaLabel, value: areaValue(item.damagedAreaSquareMeters ?? item.damagedQuantity) }] : []),
-  ];
-  return [
-    { label: 'مقدار سالم', value: displayStoneReturnQuantity(item.healthyQuantity, item.unit) },
-    ...(item.unit === 'meter' ? [{ label: healthyProjectReturnAreaLabel, value: areaValue(item.healthyAreaSquareMeters) }] : []),
-    ...lineFacts('سالم', includeLineSummary, item.healthyCalculation),
-    ...(damaged ? [
-      { label: 'مقدار آسیب‌دیده', value: displayStoneReturnQuantity(item.damagedQuantity, item.unit) },
-      ...(item.unit === 'meter' ? [{ label: damagedProjectReturnAreaLabel, value: areaValue(item.damagedAreaSquareMeters) }] : []),
-      ...lineFacts('آسیب‌دیده', includeLineSummary, item.damagedCalculation),
-    ] : []),
-  ];
+  const facts: Array<{ label: string; value: string }> = [];
+  function add(label: string, areaLabel: string, quantity: string, area?: string | null, calculation?: ProjectReturnLinearCalculation | null) {
+    if (item.unit !== 'squareMeter') facts.push({ label: `مقدار ${label}`, value: displayStoneReturnQuantity(quantity, item.unit) });
+    if (item.unit === 'meter' || item.unit === 'squareMeter') {
+      const squareMeters = area ?? (item.unit === 'squareMeter' ? quantity : null);
+      facts.push({ label: areaLabel, value: squareMeters == null ? '—' : displayStoneReturnQuantity(squareMeters, 'squareMeter') });
+    }
+    if (!calculation?.pieceCount) return;
+    if ('rows' in calculation && calculation.lengthMeters) {
+      facts.push({ label: `طول ${label}`, value: displayStoneReturnQuantity(calculation.lengthMeters, 'meter') });
+    }
+    if (item.unit !== 'count') facts.push({ label: `قطعات ${label}`, value: displayStoneReturnQuantity(calculation.pieceCount, 'count') });
+    if (includeLineSummary && 'rows' in calculation && calculation.rows.length) {
+      facts.push({ label: `خط رأس ${label}`, value: calculation.rows.map(row =>
+        `${displayStoneReturnQuantity(row.length, 'متر')} × ${displayStoneReturnQuantity(row.pieceCount, 'count')}`).join('، ') });
+    }
+  }
+  add('سالم', healthyProjectReturnAreaLabel, item.healthyQuantity, item.healthyAreaSquareMeters, item.healthyCalculation);
+  if (!/^0(?:\.0+)?$/.test(item.damagedQuantity)) {
+    add('آسیب‌دیده', damagedProjectReturnAreaLabel, item.damagedQuantity, item.damagedAreaSquareMeters, item.damagedCalculation);
+  }
+  return facts;
 }

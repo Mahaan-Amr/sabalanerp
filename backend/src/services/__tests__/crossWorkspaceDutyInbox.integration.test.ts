@@ -9,6 +9,8 @@ import {
   markCrossWorkspaceDutyHistorySeen,
 } from '../crossWorkspaceDutyInbox';
 import {
+  claimCrossWorkspaceDuty,
+  reassignCrossWorkspaceDuty,
   CROSS_WORKSPACE_DUTY_DEFINITIONS as HR_DUTY_DEFINITIONS,
   synchronizeCrossWorkspaceDutyDefinitions as syncHrDutyEnvelopeDefinitions,
 } from '../crossWorkspaceDutyModule';
@@ -99,6 +101,28 @@ test('generic destination Inbox returns the minimum HR Work Item projection to i
       assert.equal(managerAvailable.some(({ id }) => id === unclaimable.id), false,
         'manager triage access must not advertise an unclaimable duty as Available');
       const now = new Date('2026-08-16T08:00:00.000Z');
+      const release = {
+        dutyId: duty.id, actorUserId: manager.id, expectedAssigneeUserId: actor.id,
+        targetUserId: null, reason: 'بازگشت به صف واحد', policyVersion: 1, now,
+      };
+      await assert.rejects(reassignCrossWorkspaceDuty(tx, { ...release, reason: '  ' }), /REASON_REQUIRED/);
+      await assert.rejects(reassignCrossWorkspaceDuty(tx, { ...release, actorUserId: actor.id }), /DUTY_REASSIGN_FORBIDDEN/);
+      const released = await reassignCrossWorkspaceDuty(tx, release);
+      assert.equal(released.currentAssigneeUserId, null);
+      assert.equal(released.status, 'OPEN');
+      assert.deepEqual(released.dueAt, duty.dueAt);
+      await assert.rejects(reassignCrossWorkspaceDuty(tx, release), /ASSIGNEE_CHANGED/);
+      const available = await listCrossWorkspaceDuties(tx, {
+        actorUserId: manager.id, workspaceCode: 'ACCOUNTING', view: 'available', now,
+      });
+      assert.equal(available.find(row => row.id === duty.id)?.access, 'AVAILABLE');
+      const reclaimed = await claimCrossWorkspaceDuty(tx, {
+        dutyId: duty.id, actorUserId: manager.id, policyVersion: 1, now,
+      });
+      assert.equal(reclaimed.currentAssigneeUserId, manager.id);
+      assert.equal(await tx.crossWorkspaceDutyAuditVersion.count({
+        where: { dutyId: duty.id, eventCode: 'UNASSIGNED', actorUserId: manager.id, reason: release.reason },
+      }), 1);
       for (const user of [actor, manager]) {
         const summary = await getCrossWorkspaceDutySummary(tx, { actorUserId: user.id, workspaceCode: 'ACCOUNTING', now });
         for (const view of ['assigned', 'available', ...(summary.canManageTriage ? ['triage'] : [])] as const) {

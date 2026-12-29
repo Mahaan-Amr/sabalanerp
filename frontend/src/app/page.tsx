@@ -58,8 +58,8 @@ export default function Home() {
       <PublicHeader />
 
       <main className="sds-workspace">
-        <section className="public-grid-band overflow-hidden">
-          <div className="public-container grid min-h-[calc(100vh-84px)] items-center gap-12 py-14 lg:grid-cols-[0.95fr_1.05fr]">
+        <section className="public-grid-band">
+          <div className="public-container public-hero-layout grid grid-cols-1 min-h-[calc(100vh-84px)] items-center gap-12 py-14">
             <div>
               <MotionDiv>
                 <p className="public-eyebrow">پلتفرم رسمی عملیات دیجیتال سنگ سبلان</p>
@@ -69,7 +69,7 @@ export default function Home() {
                 <p className="public-lead mt-6 max-w-2xl">
                   سبلان ERP برای نظم دادن به فرآیندهای واقعی سنگ سبلان ساخته شده است: از شناخت مشتری و انتخاب محصول تا قرارداد، تحویل، پرداخت و کنترل دسترسی.
                 </p>
-                <div className="mt-8 flex flex-col gap-3 sm:flex-row">
+                <div className="public-hero-actions mt-8">
                   <Link href="/login" className="public-button public-button-primary">
                     ورود به سامانه
                   </Link>
@@ -86,7 +86,7 @@ export default function Home() {
 
         <section className="public-section">
           <div className="public-container">
-            <Reveal className="grid gap-6 md:grid-cols-4">
+            <Reveal className="public-statistics grid gap-6">
               {stats.map((item) => (
                 <div key={item.label} className="public-card p-6">
                   <p className="text-3xl font-black text-[var(--sds-text-primary)]">{item.value}</p>
@@ -97,7 +97,7 @@ export default function Home() {
           </div>
         </section>
 
-        <section id="features" className="public-section bg-[var(--sds-surface-raised)] text-[var(--sds-text-primary)]">
+        <section id="features" tabIndex={-1} className="public-section bg-[var(--sds-surface-raised)] text-[var(--sds-text-primary)]">
           <div className="public-container">
             <Reveal className="max-w-3xl">
               <p className="mb-3 text-sm font-black text-[var(--sds-accent)]">امکانات اصلی</p>
@@ -154,7 +154,7 @@ export default function Home() {
           </div>
         </section>
 
-        <section id="roadmap" className="public-section bg-[var(--sds-surface-subtle)]">
+        <section id="roadmap" tabIndex={-1} className="public-section bg-[var(--sds-surface-subtle)]">
           <div className="public-container grid gap-10 lg:grid-cols-[0.8fr_1.2fr]">
             <Reveal>
               <p className="public-eyebrow">مسیر توسعه سامانه</p>

@@ -392,11 +392,16 @@ test.describe('task-scoped HR duty surfaces', () => {
     const context = await browser.newContext({ storageState: env('HR_E2E_DUTY_MANAGER_STORAGE') });
     const page = await context.newPage();
     await page.goto(`/dashboard/${workspace}/duties`);
-    await page.getByText('نیازمند تعیین مسئول').click();
+    await page.getByRole('button', { name: /وظایف واحد/ }).click();
     const triageLink = page.locator(`main a[href="/dashboard/${workspace}/duties/${env('HR_E2E_DUTY_TRIAGE_ID')}"]`);
+    await expect(triageLink).toBeAttached();
+    const category = triageLink.locator('xpath=ancestor::div[@aria-labelledby and @id][1]');
+    if (await category.isHidden()) {
+      await page.locator(`button[aria-controls="${await category.getAttribute('id')}"]`).click();
+    }
     await expect(triageLink).toBeVisible();
     await triageLink.click();
-    await expect(page.getByText('دسترسی محدود به همین وظیفه')).toBeVisible();
+    await expect(page.getByText('این صفحه فقط اطلاعات مجاز و لازم برای همین اقدام را نمایش می‌دهد.')).toBeVisible();
     await expect(page.getByRole('button', { name: /تأیید|رد|بازگرداندن|درخواست توضیح/ })).toHaveCount(0);
     await expect(page.locator('main a[href^="/dashboard/hr/"]')).toHaveCount(0);
     const visibleText = await page.locator('main').innerText();

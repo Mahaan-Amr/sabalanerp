@@ -129,5 +129,5 @@ test('Accounting assigns a finalized correction and Logistics revises the same c
   await expect(page.getByText('اصلاح ارسال شد', { exact: true })).toBeVisible();
   await page.reload();
   await expect(page.getByText(/^۳۴ مترمربع$/)).toBeVisible();
-  expect(await page.locator('main.sds-workspace').evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+  expect(await page.locator('section.sds-workspace[aria-labelledby]').evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
 });

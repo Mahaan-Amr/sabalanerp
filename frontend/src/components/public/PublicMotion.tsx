@@ -1,6 +1,6 @@
 'use client';
-import { motion, useReducedMotion } from 'framer-motion';
-import type { ReactNode } from 'react';
+import { useInView } from 'framer-motion';
+import { useRef, type ReactNode } from 'react';
 
 type RevealProps = {
   children: ReactNode;
@@ -9,36 +9,25 @@ type RevealProps = {
 };
 
 export function Reveal({ children, className = '', delay = 0 }: RevealProps) {
-  const shouldReduceMotion = useReducedMotion();
+  const ref = useRef<HTMLDivElement>(null);
+  const visible = useInView(ref, { once: true, margin: '-80px' });
 
   return (
-    <motion.div
-      className={className}
-      initial={shouldReduceMotion ? false : { opacity: 0, y: 28 }}
-      whileInView={shouldReduceMotion ? undefined : { opacity: 1, y: 0 }}
-      viewport={{ once: true, margin: '-80px' }}
-      transition={{ duration: 0.7, ease: [0.22, 1, 0.36, 1], delay }}
+    <div
+      ref={ref}
+      className={`public-reveal ${className}`}
+      data-visible={visible}
+      style={{ animationDelay: `${delay}s` }}
     >
       {children}
-    </motion.div>
+    </div>
   );
 }
 
-export function MotionDiv({
-  children,
-  className = '',
-  delay = 0,
-}: RevealProps) {
-  const shouldReduceMotion = useReducedMotion();
-
+export function MotionDiv({ children, className = '', delay = 0 }: RevealProps) {
   return (
-    <motion.div
-      className={className}
-      initial={shouldReduceMotion ? false : { opacity: 0, scale: 0.96 }}
-      animate={shouldReduceMotion ? undefined : { opacity: 1, scale: 1 }}
-      transition={{ duration: 0.8, ease: [0.22, 1, 0.36, 1], delay }}
-    >
+    <div className={`public-intro ${className}`} style={{ animationDelay: `${delay}s` }}>
       {children}
-    </motion.div>
+    </div>
   );
 }

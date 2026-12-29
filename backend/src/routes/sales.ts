@@ -294,10 +294,16 @@ const validateDiscountRangeBounds = async ({
   excludeId?: string;
 }) => {
   if (!Number.isFinite(minAmount) || minAmount < 0) {
-    return 'Minimum amount must be zero or greater';
+    return {
+      error: 'Minimum amount must be zero or greater',
+      details: [{ path: 'minAmount', msg: 'حداقل مبلغ را صفر یا بیشتر وارد کنید.' }],
+    };
   }
   if (maxAmount !== null && maxAmount !== undefined && (!Number.isFinite(maxAmount) || maxAmount <= minAmount)) {
-    return 'Maximum amount must be greater than minimum amount';
+    return {
+      error: 'Maximum amount must be greater than minimum amount',
+      details: [{ path: 'maxAmount', msg: 'حد بالای بازه باید بیشتر از حد پایین باشد.' }],
+    };
   }
 
   const ranges = await prisma.contractDiscountRange.findMany({
@@ -314,7 +320,12 @@ const validateDiscountRangeBounds = async ({
     return minAmount < existingMax && existingMin < nextMax;
   });
 
-  return overlaps ? 'Discount ranges cannot overlap' : null;
+  return overlaps ? {
+    error: 'Discount ranges cannot overlap',
+    details: ['minAmount', 'maxAmount'].map(path => ({
+      path, msg: 'این بازه با بازهٔ فعال دیگری هم‌پوشانی دارد.',
+    })),
+  } : null;
 };
 
 // @desc    Get contract discount ranges
@@ -372,7 +383,7 @@ router.post('/discount-ranges', protect, [
     if (isActive) {
       const rangeError = await validateDiscountRangeBounds({ minAmount, maxAmount });
       if (rangeError) {
-        return res.status(400).json({ success: false, error: rangeError });
+        return res.status(400).json({ success: false, ...rangeError });
       }
     }
 
@@ -429,7 +440,7 @@ router.put('/discount-ranges/:id', protect, [
     if (isActive) {
       const rangeError = await validateDiscountRangeBounds({ minAmount, maxAmount, excludeId: req.params.id });
       if (rangeError) {
-        return res.status(400).json({ success: false, error: rangeError });
+        return res.status(400).json({ success: false, ...rangeError });
       }
     }
 

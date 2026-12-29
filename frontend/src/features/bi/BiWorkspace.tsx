@@ -137,15 +137,15 @@ function ServerEvidence({ view, filters }: { view: string; filters: BiFilters })
 }
 
 function FilterBar({ draft, onDraft, onApply, applying, report, departments }: { draft: BiFilters; onDraft: (next: BiFilters) => void; onApply: () => void; applying: boolean; report: BiSnapshot; departments: Array<{ id: string; name?: string; namePersian?: string }> }) {
-  return <ErpSection><div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5 xl:items-end">
+  return <ErpSection><div className="sds-report-filters grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-5 xl:items-end">
     <label className="block text-xs font-bold text-[var(--sds-text-secondary)]">بازه
       <ErpSearchableSelect aria-label="بازه" value={draft.period} onChange={(event) => onDraft({ ...draft, period: event.target.value })} className="mt-2">
         {periods.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
       </ErpSearchableSelect>
     </label>
     {draft.period === 'custom' && <>
-      <label className="block text-xs font-bold text-[var(--sds-text-secondary)]">از<PersianCalendarPicker value={draft.from || ''} onChange={(from) => onDraft({ ...draft, from })} /></label>
-      <label className="block text-xs font-bold text-[var(--sds-text-secondary)]">تا<PersianCalendarPicker value={draft.to || ''} onChange={(to) => onDraft({ ...draft, to })} /></label>
+      <label className="block text-xs font-bold text-[var(--sds-text-secondary)]">از<PersianCalendarPicker className="sds-report-date" value={draft.from || ''} onChange={(from) => onDraft({ ...draft, from })} /></label>
+      <label className="block text-xs font-bold text-[var(--sds-text-secondary)]">تا<PersianCalendarPicker className="sds-report-date" value={draft.to || ''} onChange={(to) => onDraft({ ...draft, to })} /></label>
     </>}
     {report.permissions.canCompany && <label className="block text-xs font-bold text-[var(--sds-text-secondary)]">دپارتمان
       <ErpSearchableSelect aria-label="دپارتمان" value={draft.departmentId} onChange={(event) => onDraft({ ...draft, departmentId: event.target.value, sellerId: '' })} className="mt-2"><option value="">کل شرکت</option>{departments.map((department) => <option key={department.id} value={department.id}>{department.namePersian || department.name}</option>)}</ErpSearchableSelect>
@@ -153,7 +153,7 @@ function FilterBar({ draft, onDraft, onApply, applying, report, departments }: {
     {report.permissions.canSelectSeller && <label className="block text-xs font-bold text-[var(--sds-text-secondary)]">فروشنده
       <ErpSearchableSelect aria-label="فروشنده" value={draft.sellerId} onChange={(event) => onDraft({ ...draft, sellerId: event.target.value })} className="mt-2"><option value="">همه فروشندگان مجاز</option>{report.sellers.filter((seller) => seller.id !== 'legacy-unassigned').map((seller) => <option key={seller.id} value={seller.id}>{seller.name}</option>)}</ErpSearchableSelect>
     </label>}
-    <ErpButton label="اعمال فیلتر" icon={FaFilter} onClick={onApply} disabled={applying} variant="solid" />
+    <ErpButton className="sds-multiline-action" label="اعمال فیلتر" icon={FaFilter} onClick={onApply} disabled={applying} variant="solid" />
   </div></ErpSection>;
 }
 
@@ -263,8 +263,8 @@ export default function BiWorkspace({ view = 'overview' }: { view?: BiView }) {
       { label: 'خروجی', icon: FaDownload, onClick: () => setExportOpen(true), disabled: exporting, variant: 'outline' as const },
     ] : []),
   ];
-  if (!state.data && state.refreshing) return <main className="sds-workspace mx-auto w-full max-w-7xl space-y-4"><ErpSkeleton lines={4} /><ErpSkeleton lines={6} /></main>;
   const pageTitle = view === 'overview' ? 'داشبورد هوش تجاری' : viewNames[view];
+  if (!state.data && state.refreshing) return <section aria-label={pageTitle} aria-busy="true" className="sds-workspace mx-auto w-full max-w-7xl space-y-4"><ErpSkeleton lines={4} /><ErpSkeleton lines={6} /></section>;
   if (!state.data) return <ErpPage title={pageTitle} actions={actions}><ErpInlineState kind="error" title={state.error || 'داده‌های هوش تجاری در دسترس نیست'} action={{ label: 'تلاش دوباره', onClick: () => load(committed) }} /></ErpPage>;
   return <>
     <ErpPage title={pageTitle} description={`${state.data.scope.label} · ${state.data.period.label} · به‌روزرسانی ${state.data.generatedAtLabel}`} actions={actions} backHref={view === 'overview' ? undefined : `/dashboard/bi?${queryFor(committed)}`}>

@@ -32,7 +32,7 @@ test('Partner contract header exposes Sales toolbar actions with the preserved S
     }] } }),
   }));
   await page.goto('/dashboard/sales/contracts/partner-toolbar-e2e');
-  const header = page.locator('main.sds-glass-workflow > header');
+  const header = page.locator('section.sds-glass-workflow[aria-labelledby] > header');
   await expect(page.locator('[data-dashboard-topbar]').getByRole('heading', { name: /شماره قرارداد/ })).toBeVisible();
   for (const name of ['درخواست اصلاح', 'دانلود PDF', 'پرینت', 'ارسال پیامک تأیید']) {
     await expect(header.getByRole('button', { name, exact: true })).toBeVisible();
@@ -76,7 +76,7 @@ test('Partner creation consumes the shared eight-step date, customer, and projec
   });
 
   await page.goto('/dashboard/sales/contracts/create?newInquiry=1');
-  const workflow = page.locator('main.sds-workspace.sds-glass-workflow');
+  const workflow = page.locator('section.sds-workspace[aria-labelledby].sds-glass-workflow');
   await expect(workflow.getByRole('heading', { name: 'ایجاد قرارداد همکار', exact: true })).toBeVisible();
   const progress = workflow.getByRole('navigation', { name: 'مراحل ایجاد قرارداد' });
   await expect(progress.getByRole('button')).toHaveCount(8);
@@ -190,7 +190,7 @@ test('a resumed Partner product draft stays inside the shared eight-step contrac
   } }));
   await page.goto('/dashboard/sales/contracts/create?draftId=partner-recovery-e2e');
   await setTheme(page, 'light');
-  const workflow = page.locator('main.sds-workspace.sds-glass-workflow');
+  const workflow = page.locator('section.sds-workspace[aria-labelledby].sds-glass-workflow');
   await expect(workflow.getByRole('heading', { name: 'ایجاد قرارداد همکار', exact: true })).toBeVisible();
   await expect(workflow.getByRole('navigation', { name: 'مراحل ایجاد قرارداد' }).getByRole('button')).toHaveCount(8);
   await expect(workflow).toHaveCSS('direction', 'rtl');

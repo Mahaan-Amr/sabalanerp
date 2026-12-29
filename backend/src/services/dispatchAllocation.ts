@@ -45,7 +45,8 @@ import type { PartnerLoadingSource } from './partnerSales/fulfillment/repository
 import { readPartnerLoadingSnapshot, readPartnerSnapshot } from './partnerSales/authorization/readSnapshot';
 import { preparePartnerLoadingQueueChange, type ReservationSource } from './partnerSales/fulfillment/loadingQueue';
 import { PartnerLoadingCommandError } from './partnerSales/fulfillment/loadingAuthority';
-import { buildPartnerAllocationDraftRows, readPartnerAllocationDrafts, readPartnerLoadingWidths, type PartnerAllocationLineInput } from './partnerSales/fulfillment/allocationDraft';
+import { allocateCutArea, cutAreaShare, type CutAreaShare, finishedQuantity, readPartnerLoadingMeasures, remainingFinished } from './partnerSales/fulfillment/cutArea';
+import { buildPartnerAllocationDraftRows, readPartnerAllocationDrafts, verifyAreaCalculation, type PartnerAllocationLineInput } from './partnerSales/fulfillment/allocationDraft';
 import { randomUUID } from 'node:crypto';
 import { hasManagerialLoadingAuthority } from './managerialLoadingAuthority';
 import { PartnerShipmentPricingConflictError, readPartnerApprovedShipmentPricing } from './partnerSales/fulfillment/approvedPricing';
@@ -154,6 +155,7 @@ export const isRetryableDispatchTransactionError = (error: unknown) => error ins
 type PartnerLoadingRead = { partnerName: string | null; contractNumber: string; personalTurnId: string | null; loadingId: string; loadingNumber: string; status: string; source: PartnerLoadingSource;
   notes: string | null; selectedRowIds: string[] | null; remainingRows: Array<{ productRowId: string; quantity: string }>;
   areaWidthsMeters: Record<string, string>;
+  finishedAreas: Record<string, { planned: string; remaining: string; conflict: boolean }>;
   detail: Awaited<ReturnType<typeof readPartnerLoadingDetail>> | null;
   allocations: Extract<Awaited<ReturnType<typeof readPartnerAllocationDrafts>>, { ok: true }>['value'] };
 
@@ -166,12 +168,12 @@ async function readPartnerLoadingDetail(tx: Tx, loading: { id: string; loadingDa
     select: { id: true, revisionNumber: true, snapshot: true,
       physicalExit: { select: { occurredAt: true } },
       candidate: { select: { waybills: { select: { number: true } } } },
-      lines: { select: { productRowId: true, quantity: true, unit: true } } },
+      lines: { select: { productRowId: true, quantity: true, unit: true, snapshot: true } } },
   });
   const quantities = new Map<string, Prisma.Decimal>();
   const drivers = revisions.map(revision => {
     for (const line of revision.lines) {
-      quantities.set(line.productRowId, (quantities.get(line.productRowId) ?? new ExactQuantityDecimal(0)).add(line.quantity));
+      quantities.set(line.productRowId, (quantities.get(line.productRowId) ?? new ExactQuantityDecimal(0)).add(finishedQuantity(line)));
     }
     const summary = projectAccountingDispatchCandidateSummary(revision.snapshot);
     const snapshot = revision.snapshot as { queueTurn?: { admissionSnapshot?: { driver?: { phone?: unknown } } } } | null;
@@ -181,7 +183,7 @@ async function readPartnerLoadingDetail(tx: Tx, loading: { id: string; loadingDa
       allocation: { id: revision.id, revisionNumber: revision.revisionNumber,
         exitedAt: revision.physicalExit?.occurredAt.toISOString() ?? null,
         waybillNumbers: revision.candidate?.waybills.map(waybill => waybill.number.toString()) ?? [],
-        lines: revision.lines.map(line => ({ productRowId: line.productRowId, quantity: line.quantity.toFixed(), unit: line.unit })) } };
+        lines: revision.lines.map(line => ({ productRowId: line.productRowId, quantity: finishedQuantity(line).toFixed(), unit: line.unit })) } };
   });
   const lines = source.rows.flatMap(row => {
     const quantity = quantities.get(row.productRowId);
@@ -328,7 +330,8 @@ export const readPartnerCaseLoading = (prisma: Database, input: PartnerLoadingAc
   if (!source.ok) return source;
   if (loading.partnerSourceHash !== await canonicalHash(source.value) ||
       canonicalJson(loading.partnerSourceSnapshot) !== canonicalJson(source.value)) return partnerFailure('INTEGRITY_CONFLICT');
-  const allocations = await readPartnerAllocationDrafts(tx, adapter, loading.id, source.value);
+  const measures = await readPartnerLoadingMeasures(tx, source.value);
+  const allocations = await readPartnerAllocationDrafts(tx, adapter, loading.id, source.value, measures);
   if (!allocations.ok) return allocations;
   const selectedRowIds = loading.partnerDraftRowIds;
   if (selectedRowIds !== null && (!Array.isArray(selectedRowIds) ||
@@ -341,7 +344,11 @@ export const readPartnerCaseLoading = (prisma: Database, input: PartnerLoadingAc
     partnerName: [loading.partnerCase?.profile.user.firstName, loading.partnerCase?.profile.user.lastName].filter(Boolean).join(' ') || null,
     contractNumber: loading.partnerCase?.customerContract?.contractNumber ?? '',
     notes: loading.notes, selectedRowIds, remainingRows: delivery?.remainingRows ?? [],
-    areaWidthsMeters: Object.fromEntries(loading.status === 'DRAFT' ? await readPartnerLoadingWidths(tx, source.value) : []),
+    areaWidthsMeters: Object.fromEntries(loading.status === 'DRAFT' ? measures.widths : []),
+    finishedAreas: Object.fromEntries([...measures.areas].map(([id, area]) => [id, {
+      planned: area.plannedFinished.toFixed(), conflict: Boolean(area.conflict),
+      remaining: remainingFinished(area, delivery?.remainingRows.find(row => row.productRowId === id)?.quantity ?? '0'),
+    }])),
     detail: loading.status === 'DRAFT' ? null : await readPartnerLoadingDetail(tx, loading, source.value),
     personalTurnId: loading.guardQueueTurns[0]?.id ?? null, source: source.value, allocations: allocations.value } };
 });
@@ -439,6 +446,7 @@ const persistFinalizedAllocationRevision = async (tx: Tx, input: {
     productRowId: string; quantity: string; unit: string;
   }> = [];
   const partnerPricedLines: PartnerPricedRevisionLine[] = [];
+  const cutAreas = new Map<string, CutAreaShare>();
   const shipmentEvidence = revisionLines.map(({ line, data }): Prisma.ShipmentQuantityEvidenceCreateManyInput => {
     const revisionLineId = lineIds.get(data.integrityHash);
     if (!revisionLineId) throw new Error('Shipment evidence is missing its allocation revision line');
@@ -453,6 +461,8 @@ const persistFinalizedAllocationRevision = async (tx: Tx, input: {
       effectiveAt: input.finalizedAt, recordedAt: input.finalizedAt, sourceId: revisionLineId, sourceVersion: 1,
     };
     if ('sourceKind' in line) {
+      const cut = cutAreaShare(line.snapshot, quantity);
+      if (cut) cutAreas.set(revisionLineId, cut);
       partnerPricedLines.push({ sourceKind: 'PARTNER_CASE', caseId: line.partnerCaseId,
         internalRecordId: String(input.revisionData.partnerInternalRecordId), allocationRevisionLineId: revisionLineId,
         productRowId: line.productRowId, quantity, unit: line.unit });
@@ -511,7 +521,7 @@ const persistFinalizedAllocationRevision = async (tx: Tx, input: {
         ledgerSequence: sequence, integrityVerified: Number.isSafeInteger(sequence) && sequence > 0 &&
           row.integrityHash === pricedAllocationIntegrityHash(payload) };
     });
-    const calculated = allocatePricedRevision({ versions: [pricing], priorEvents: prior, lines: partnerPricedLines });
+    const calculated = allocatePricedRevision({ versions: [pricing], priorEvents: prior, lines: partnerPricedLines, cutAreas });
     const partnerEventHashes: string[] = [];
     for (const event of calculated.events) {
       const { ledgerSequence: _sequence, ...hashPayload } = event;
@@ -934,16 +944,19 @@ export const savePartnerLoadingWizardDraft = (prisma: Database, input: PartnerLo
   const deliveries = await readLoadablePartnerDraftDeliveries(tx, binding.owner.caseId);
   const remaining = new Map(deliveries.find(delivery => delivery.deliveryId === binding.deliveryId)?.remainingRows
     .map(row => [row.productRowId, row.quantity]));
+  const measures = await readPartnerLoadingMeasures(tx, source.value);
   const totals = new Map<string, Prisma.Decimal>();
   const drafts: Array<{ queueTurnId: string; lines: Array<Omit<Prisma.LogisticsAllocationDraftLineCreateManyInput, 'draftId'>> }> = [];
   for (const allocation of input.allocations) {
     if (!allocation.lines.length) continue;
-    const rows = await buildPartnerAllocationDraftRows(tx, source.value, allocation.lines);
+    const rows = await buildPartnerAllocationDraftRows(tx, source.value, allocation.lines, measures);
     if (!rows.ok) return rows;
     for (const row of rows.value) {
       if (!rowIds.has(row.productRowId)) return partnerFailure('INVALID_PAYLOAD');
       const total = (totals.get(row.productRowId) ?? new ExactQuantityDecimal(0)).add(String(row.quantity));
-      if (total.gt(remaining.get(row.productRowId) ?? 0)) return partnerFailure('STATE_CONFLICT');
+      const cut = measures.areas.get(row.productRowId);
+      const available = remaining.get(row.productRowId) ?? '0';
+      if (total.gt(cut ? remainingFinished(cut, available) : available)) return partnerFailure('STATE_CONFLICT');
       totals.set(row.productRowId, total);
     }
     drafts.push({ queueTurnId: allocation.queueTurnId, lines: rows.value });
@@ -1014,6 +1027,7 @@ const finalizePartnerLoadingAllocations = async (tx: Tx, input: {
     include: { lines: true, queueTurn: true }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] });
   if (locked.length !== active.length) throw new DispatchAllocationConflictError('تخصیص راننده در هنگام نهایی‌سازی تغییر کرد.');
   const byRow = new Map(source.rows.map(row => [row.productRowId, row]));
+  const measures = await readPartnerLoadingMeasures(tx, source);
   const requested = new Map<string, Prisma.Decimal>();
   for (const draft of locked) {
     if (draft.queueTurn.loadingId !== loading.id || draft.queueTurn.status !== GuardDriverQueueTurnStatus.RESERVED_FOR_LOADING ||
@@ -1027,6 +1041,25 @@ const finalizePartnerLoadingAllocations = async (tx: Tx, input: {
           line.partnerDeliveryId !== source.deliveryId || line.partnerLineageId !== canonical?.lineageId ||
           line.sourceContractId !== null || line.sourceContractItemId !== null || line.productId !== null ||
           line.unit !== canonical.unit || line.quantity.lte(0)) throw new DispatchAllocationConflictError('شواهد ردیف تخصیص با تحویل انتخابی همخوان نیست.');
+      const cut = measures.areas.get(line.productRowId);
+      if (cut) {
+        const saved = line.snapshot as Prisma.JsonObject | null;
+        if (!saved || saved.cutArea !== undefined || saved.sourceHash !== loading.partnerSourceHash ||
+            canonicalJson(saved.row) !== canonicalJson(canonical)) {
+          throw new DispatchAllocationConflictError('شواهد اندازه‌گیری با تحویل انتخابی همخوان نیست.');
+        }
+        const calculation = verifyAreaCalculation(saved.areaCalculation, measures.widths.get(line.productRowId), line.quantity.toFixed());
+        if ((saved.areaCalculation && !calculation) ||
+            (!calculation && saved.measurement !== 'finished-area-v1' && !cut.material.eq(cut.finished))) {
+          throw new DispatchAllocationConflictError('متراژ قطعه آماده را برای این پیش‌نویس دوباره بررسی و ذخیره کنید.');
+        }
+        const area = allocateCutArea(cut, line.quantity, calculation?.pieceCount);
+        if (!area) throw new DispatchAllocationConflictError('تعداد یا متراژ قطعات با مانده بارگیری یا سوابق سنگ مصرفی مطابقت ندارد.');
+        // Only the in-memory copy used to seal the revision changes. The draft
+        // keeps the original measured input for reopening and audit.
+        line.quantity = new ExactQuantityDecimal(area.material);
+        line.snapshot = { ...saved, cutArea: area };
+      }
       requested.set(line.productRowId, (requested.get(line.productRowId) || new ExactQuantityDecimal(0)).add(line.quantity));
     }
   }

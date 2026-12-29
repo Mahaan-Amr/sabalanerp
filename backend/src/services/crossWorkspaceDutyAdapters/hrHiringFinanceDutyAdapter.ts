@@ -3,7 +3,7 @@ import type { CrossWorkspaceDutySourceAdapter } from './types';
 import { activeHrActionPermissionsForUser } from '../hrAuthorizationService';
 import { addTehranWorkingDays, tehranCivilDateKey } from '../tehranBusinessCalendar';
 import { lockCrossWorkspaceDuty } from '../crossWorkspaceDutyLock';
-import { reassignIndividualDuty } from '../crossWorkspaceDutyReassignment';
+import { nextAssignmentSequence, reassignIndividualDuty } from '../crossWorkspaceDutyReassignment';
 import { getEffectiveUserAccess } from '../effectiveAccessService';
 import { resolveWorkspaceDutyAuthority } from '../crossWorkspaceDutyAuthority';
 import { assertCandidatePersonnelIdentityConsistent } from '../hrCandidatePersonnelIdentityConflict';
@@ -336,7 +336,7 @@ const claim: CrossWorkspaceDutySourceAdapter['claim'] = async (database, input) 
   if (!changed.count) throw new Error('DUTY_CLAIM_CONFLICT');
   await database.crossWorkspaceDutyAssignmentHistory.updateMany({ where: { dutyId: duty.id, endedAt: null }, data: { endedAt: now, endReason: 'REASSIGNED', changedByUserId: input.actorUserId } });
   await database.crossWorkspaceDutyAssignmentHistory.create({ data: {
-    dutyId: duty.id, sequence: 2, assignedUserId: input.actorUserId, destinationWorkspaceCode: 'ACCOUNTING',
+    dutyId: duty.id, sequence: await nextAssignmentSequence(database, duty.id), assignedUserId: input.actorUserId, destinationWorkspaceCode: 'ACCOUNTING',
     destinationQueueCode: duty.destinationQueueCode, startedAt: now, changedByUserId: input.actorUserId, policyVersion: input.policyVersion,
   } });
   await database.crossWorkspaceDutyAuditVersion.create({ data: {
@@ -609,6 +609,7 @@ const reassign: CrossWorkspaceDutySourceAdapter['reassign'] = (database, input) 
     const now = input.now ?? new Date();
     const feature = definitionFor(duty.sourceActionCode).actionPermissionCode;
     await assertHiringReassignmentManager(database, input.actorUserId, feature, now);
+    if (input.targetUserId === null) return;
     if (!(await activeHrActionPermissionsForUser(database, input.targetUserId, now)).includes(feature)) {
       throw new Error('DUTY_ASSIGNEE_INELIGIBLE');
     }

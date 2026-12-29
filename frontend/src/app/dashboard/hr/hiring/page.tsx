@@ -1,5 +1,5 @@
 "use client";
-import { ErpEmptyState, ErpListContent, ErpCheckbox, ErpField, ErpInput, ErpPressable, ErpSegmentedControl, ErpSearchableSelect } from "@/components/erp";
+import { ErpEmptyState, ErpListContent, ErpCheckbox, ErpField, ErpInput, ErpPagination, ErpSegmentedControl, ErpSearchableSelect } from "@/components/erp";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
@@ -676,37 +676,13 @@ export default function HiringCasesPage() {
             emptyState={<ErpEmptyState icon={FaSearch} title="پرونده‌ای مطابق فیلترها وجود ندارد" />}
           />
         </div>
-        <div className="mt-3 flex items-center justify-between gap-3">
-          <span className="text-xs text-[var(--sds-text-secondary)]">
-            {meta.total.toLocaleString("fa-IR")} پرونده · صفحه{" "}
-            {meta.page.toLocaleString("fa-IR")} از{" "}
-            {meta.totalPages.toLocaleString("fa-IR")}
-          </span>
-          <div className="flex gap-2">
-            <ErpPressable
-              type="submit"
-              className="rounded-lg border px-3 py-2 text-xs disabled:opacity-50"
-              disabled={loading || meta.page <= 1}
-              onClick={() => {
-                const next = { ...filters, page: meta.page - 1 };
-                commitContext(next);
-              }}
-            >
-              صفحه قبل
-            </ErpPressable>
-            <ErpPressable
-              type="submit"
-              className="rounded-lg border px-3 py-2 text-xs disabled:opacity-50"
-              disabled={loading || meta.page >= meta.totalPages}
-              onClick={() => {
-                const next = { ...filters, page: meta.page + 1 };
-                commitContext(next);
-              }}
-            >
-              صفحه بعد
-            </ErpPressable>
+        {meta.total > 0 && (
+          <div className="mt-3">
+            <ErpPagination simple disabled={loading} currentPage={meta.page} totalPages={meta.totalPages}
+              totalItems={meta.total} itemLabel="پرونده"
+              onPageChange={(page) => commitContext({ ...filters, page })} />
           </div>
-        </div>
+        )}
       </ErpSection>
       <ErpSheet
         open={Boolean(decisionDetail)}

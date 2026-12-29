@@ -1,5 +1,5 @@
 import { Prisma } from '@prisma/client';
-import type { CanonicalProductGraph, CanonicalProductRow } from '@sabalanerp/contract-product-graph';
+import { parseCanonicalProductGraph, type CanonicalProductGraph, type CanonicalProductRow } from '@sabalanerp/contract-product-graph';
 import type { WholesalePricingBreakdown } from '@sabalanerp/partner-sales-contracts';
 import { readWholesaleMandatory } from '../cases/canonicalWholesale';
 
@@ -11,6 +11,22 @@ const cutLabels: Record<string, string> = {
   'slab-cut-square-meter': 'برش اسلب بر اساس مساحت', 'slab-cut-vertical': 'برش عمودی اسلب',
 };
 const cutLabel = (id: string) => cutLabels[id];
+
+/** Some approved revisions retained only the component total. Reuse the
+ * frozen operations only when the entire Sabalan breakdown reconciles. */
+export function approvedWholesaleBreakdown(graph: unknown) {
+  let canonical: CanonicalProductGraph | undefined;
+  try { if (graph) canonical = parseCanonicalProductGraph(graph); } catch { /* No verifiable breakdown. */ }
+  return (productRowId: string, pricing?: WholesalePricingBreakdown) => {
+    if (!pricing || pricing.ancillaryCharges || !canonical) return pricing;
+    const row = canonical.rows.find(row => row.productRowId === productRowId);
+    if (!row) return pricing;
+    const mandatory = pricing.mandatoryCharges.find(charge => charge.subjectId === productRowId);
+    const charges = describeWholesaleAncillaryCharges(row, canonical, pricing,
+      { enabled: Boolean(mandatory), percentage: mandatory?.percentage ?? '0' });
+    return charges ? { ...pricing, ancillaryCharges: charges } : pricing;
+  };
+}
 
 /** Names and amounts come only from frozen operations. A complete sum is required;
  * a missing witness must never be disguised as a named fee or reprice the quote. */

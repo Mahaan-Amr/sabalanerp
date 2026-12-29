@@ -152,10 +152,10 @@ test('conditional duty confirmations retain the same modal presentation as Sales
     { id: 'review-staff', displayName: 'کارشناس آزمایشی عملیات منابع انسانی', username: 'qa-operator' },
   ] } }));
   await page.goto('/dashboard/hr/duties/review-claim');
-  await page.getByRole('button', { name: 'دریافت با دسترسی مدیر سیستم', exact: true }).click();
-  const claim = dialogNamed(page, 'دریافت با دسترسی مدیر سیستم');
+  await page.getByRole('button', { name: 'پذیرش با دسترسی مدیر سیستم', exact: true }).click();
+  const claim = dialogNamed(page, 'پذیرش با دسترسی مدیر سیستم');
   await expect(claim.locator('xpath=..')).toHaveAttribute('data-erp-material', salesPresentation!);
-  await expect(claim.getByRole('button', { name: 'ثبت دلیل و دریافت' })).toBeDisabled();
+  await expect(claim.getByRole('button', { name: 'ثبت دلیل و پذیرش' })).toBeDisabled();
   await captureDialog(page, claim, testInfo, 'duty-manager-claim');
   await closeDialog(page, claim);
 

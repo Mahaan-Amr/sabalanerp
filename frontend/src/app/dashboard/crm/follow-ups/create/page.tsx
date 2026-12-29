@@ -244,7 +244,7 @@ export default function CreateFollowUpPage() {
             <div className="space-y-4">
               <ErpCheckbox label="اقدام بعدی ندارد" checked={!form.hasNextAction}
                 onChange={event => update('hasNextAction', !event.target.checked)} />
-              {form.hasNextAction && <div className="grid gap-4 md:grid-cols-2">
+              {form.hasNextAction && <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                 {fullReport && <>
                   <ErpField label="عنوان اقدام بعدی" required>
                     <ErpInput value={form.nextTitle} maxLength={180} required onChange={event => update('nextTitle', event.target.value)} />

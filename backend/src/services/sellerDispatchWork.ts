@@ -86,6 +86,7 @@ export function sellerDispatchLoadingParts(loading: NonNullable<Awaited<ReturnTy
       id: revision.candidate.id, queueTurnId: revision.queueTurnId, source: revision.queueTurn.driverSource, driverName, plate, vehicleType, lines,
       pickupVerified: Boolean(revision.candidate.pickupVerification?.verifiedAt),
       waybills: revision.candidate.waybills.map(waybill => ({ id: waybill.id, number: waybill.number.toString(),
+        exitRecorded: waybill.status === 'EXIT_RECORDED',
         closed: waybill.status === 'EXIT_RECORDED' || waybill.exitAuthorizations.length > 0 })),
     }];
   });

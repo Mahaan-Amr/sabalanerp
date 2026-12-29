@@ -274,8 +274,8 @@ export class DispatchConfirmationService {
     });
   }
 
-  private async loadWaybill(waybillId: string) {
-    return this.prisma.accountingDispatchWaybill.findUnique({ where: { id: waybillId }, include: { candidate: { include: {
+  private async loadWaybill(waybillId: string, db: Tx = this.prisma) {
+    return db.accountingDispatchWaybill.findUnique({ where: { id: waybillId }, include: { candidate: { include: {
       allocationRevision: { include: { queueTurn: { include: { internalDriver: { include: { personnel: true } }, externalDriver: true } } } }
     } } } });
   }
@@ -326,18 +326,19 @@ export class DispatchConfirmationService {
     return { expiresAt, resendAfter };
   }
 
-  async startSession(input: { waybillId: string; actorId: string; workstationId: string; sellerDelegation?: boolean }) {
+  async startSession(input: { waybillId: string; actorId: string; workstationId: string; sellerDelegation?: boolean }, pickupTx?: Tx) {
     const accountingActorId = required(input.actorId, 'actorId');
     const workstationId = required(input.workstationId, 'workstationId');
     const at = this.now();
-    const waybill = await this.loadWaybill(input.waybillId);
+    const waybill = await this.loadWaybill(input.waybillId, pickupTx);
     if (!waybill || waybill.status !== 'ISSUED') throw new DispatchConfirmationConflictError('An issued waybill is required.');
     const turn = waybill.candidate.allocationRevision.queueTurn;
     const driverId = queueTurnDriverIdentity(turn);
     const customerPickup = turn.driverSource === 'CUSTOMER_PICKUP';
     const personalPickup = turn.driverSource === 'PERSONAL_PICKUP';
     if (!driverId) throw new DispatchConfirmationConflictError('The waybill has no immutable driver identity.');
-    await this.prisma.$transaction(async (tx) => {
+    if (pickupTx && !customerPickup) throw new DispatchConfirmationConflictError('بارنامه متعلق به راننده متفرقه نیست.');
+    const expire = async (tx: Tx) => {
       await assertCanonicalDispatchCommandAllowed(tx);
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`ACCOUNTING_DISPATCH_WAYBILL:${waybill.id}`}))`;
       const staleSessions = await tx.dispatchConfirmationSession.findMany({ where: { waybillId: waybill.id, status: 'ACTIVE', expiresAt: { lte: at } } });
@@ -350,8 +351,8 @@ export class DispatchConfirmationService {
         await tx.dispatchExitAuthorization.update({ where: { id: stale.id }, data: { status: 'EXPIRED' } });
         await appendAudit(tx, { aggregateType: 'DISPATCH_EXIT_AUTHORIZATION', aggregateId: stale.id, eventType: 'EXPIRED', payload: {}, actorId: input.actorId, at });
       }
-    });
-    const started = await this.prisma.$transaction(async (tx) => {
+    };
+    const start = async (tx: Tx) => {
       await assertCanonicalDispatchCommandAllowed(tx);
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`ACCOUNTING_DISPATCH_WAYBILL:${waybill.id}`}))`;
       const loadingId = waybill.candidate.allocationRevision.loadingId;
@@ -406,7 +407,7 @@ export class DispatchConfirmationService {
           active.waybillIntegrityHash !== waybill.integrityHash) {
           throw new DispatchConfirmationConflictError('برای این بارنامه نوبت فعال دیگری وجود دارد. از همان حساب کاربری و ایستگاه شروع‌کننده ادامه دهید یا تا پایان مهلت نوبت صبر کنید.');
         }
-        if (personalPickup) {
+        if (personalPickup || customerPickup) {
           const authorization = await this.createAuthorizationLocked(tx, active.id, accountingActorId, at, input.sellerDelegation);
           return { ...active, status: 'CONFIRMED', authorization: { id: authorization.id } };
         }
@@ -422,7 +423,13 @@ export class DispatchConfirmationService {
         return { ...created, status: 'CONFIRMED', authorization: { id: authorization.id } };
       }
       return created;
-    }, personalPickup ? { timeout: 30_000 } : undefined);
+    };
+    if (pickupTx) {
+      await expire(pickupTx);
+      return start(pickupTx);
+    }
+    await this.prisma.$transaction(expire);
+    const started = await this.prisma.$transaction(start, personalPickup ? { timeout: 30_000 } : undefined);
     if (started.status === 'ACTIVE' && 'continuityRevision' in started && started.continuityRevision !== null) {
       await this.createOtp({ id: started.id, driverSource: started.driverSource, driverId, waybill }, true, input.sellerDelegation ? input.actorId : undefined);
     }
@@ -592,19 +599,19 @@ export class DispatchConfirmationService {
       return value.match?.state !== 'NO_MATCH' || value.captureQuality?.state !== 'ACCEPTED' || value.liveness?.state !== 'LIVE';
     });
     const nonMatchCount = consecutiveNonMatches === -1 ? attempts.length : consecutiveNonMatches;
-    const qualifyingFailure = ['DEVICE_DISCONNECTED', 'CAPTURE_TIMEOUT', 'SDK_LICENSE_INVALID'].includes(input.result.errorCategory);
-    const fallbackEligible = nonMatchCount >= 2 || qualifyingFailure;
-    if (fallbackEligible) await this.prisma.$transaction(async (tx) => {
+    await this.prisma.$transaction(async (tx) => {
       await assertCanonicalDispatchCommandAllowed(tx);
-      await tx.dispatchConfirmationSession.update({ where: { id: session.id }, data: {
-        fallbackEligibleAt: at, fallbackFailure: json({ errorCategory: input.result.errorCategory, nonMatchCount, device: input.result.device }) } });
+      await tx.dispatchConfirmationSession.updateMany({
+        where: { id: session.id, status: 'ACTIVE', method: session.method },
+        data: { fallbackFailure: json({ errorCategory: input.result.errorCategory, nonMatchCount, device: input.result.device }) },
+      });
     });
-    return { result: safeResult, fallbackEligible };
+    return { result: safeResult, fallbackEligible: true };
   }
 
   async beginInternalFallback(input: { sessionId: string; actorId: string }) {
     const session = await this.activeSession(input.sessionId, input.actorId);
-    if (session.method !== `${session.driverSource}_BIOMETRIC`) throw new DispatchConfirmationConflictError('A qualifying biometric failure is required.');
+    if (session.method !== `${session.driverSource}_BIOMETRIC`) throw new DispatchConfirmationConflictError('This session does not accept biometric verification.');
     if (session.accountingActorId !== input.actorId)
       throw new DispatchConfirmationConflictError('از همان حساب کاربری حسابداری که نوبت را آغاز کرده ادامه دهید.');
     const method = session.driverSource === GuardDriverSource.INTERNAL ? 'INTERNAL_FALLBACK' : 'EXTERNAL_FALLBACK';
@@ -613,16 +620,14 @@ export class DispatchConfirmationService {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`DISPATCH_CONFIRMATION:${session.id}`}))`;
       const at = this.now();
       const current = await tx.dispatchConfirmationSession.findUniqueOrThrow({
-        where: { id: session.id }, select: { fallbackEligibleAt: true, fallbackFailure: true },
+        where: { id: session.id }, select: { fallbackFailure: true },
       });
-      let authority: 'ADMIN' | 'COMPANY_MANAGER' | null = null;
-      if (!current.fallbackEligibleAt) {
-        const actor = await tx.user.findFirst({
-          where: { id: input.actorId, isActive: true, erasedAt: null }, select: { id: true, role: true },
-        });
-        authority = actor && await companyManagementAuthority(tx, actor, at);
-        if (!authority) throw new DispatchConfirmationConflictError('A qualifying biometric failure is required.');
-      }
+      const actor = await tx.user.findFirst({
+        where: { id: input.actorId, isActive: true, erasedAt: null }, select: { id: true, role: true },
+      });
+      if (!actor) throw new DispatchConfirmationConflictError('حساب کاربری حسابداری فعال نیست.');
+      // Management authority is audit context only. Dispatch access is checked by the route.
+      const authority = await companyManagementAuthority(tx, actor, at);
       const subject = await this.sessionSubject(session, tx);
       const enrollment = await tx.driverBiometricEnrollment.findFirst({ where: { ...subject.where, status: 'ACTIVE' }, select: { id: true } });
       if (!enrollment) throw new DispatchConfirmationConflictError('The protected enrollment is unavailable.');
@@ -640,7 +645,7 @@ export class DispatchConfirmationService {
 
   async resendOtp(sessionId: string, sellerActorId?: string) {
     const session = await this.activeSession(sessionId);
-    if (session.method !== `${session.driverSource}_FALLBACK`) throw new DispatchConfirmationConflictError('ابتدا مسیر جایگزین بیومتریک را با خطای معتبر فعال کنید.');
+    if (session.method !== `${session.driverSource}_FALLBACK`) throw new DispatchConfirmationConflictError('ابتدا مسیر جایگزین را انتخاب کنید.');
     if (sellerActorId && session.accountingActorId !== sellerActorId)
       throw new DispatchConfirmationConflictError('وظیفه فروشنده برای این بار فعال نیست.');
     return this.createOtp(session, false, sellerActorId);

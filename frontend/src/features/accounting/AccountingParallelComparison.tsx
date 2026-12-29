@@ -92,7 +92,7 @@ export default function AccountingParallelComparison({ bookId, snapshots, refres
   };
   return <ErpSection title="تطبیق رویدادهای اجرای موازی" description="سند عملیاتی مستقل سبلان را به همان رویداد سپیدار پیوند دهید. نتیجهٔ مقایسه به‌تنهایی پذیرش یک ماه یا بستن کامل دوره نیست.">
     <ErpCard>
-      <div className="grid gap-3 md:grid-cols-2">
+      <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
         <ErpField label="دوره"><ErpSearchableSelect value={periodId} disabled={pending} onChange={(event) => { resetComparison(); setPeriodId(event.target.value); }}><option value="">انتخاب دوره</option>{context.periods.map((period) => <option key={period.id} value={period.id}>{period.title}</option>)}</ErpSearchableSelect></ErpField>
         <ErpField label="نسخهٔ کامل سپیدار"><ErpSearchableSelect value={snapshotId} disabled={pending} onChange={(event) => { resetComparison(); setSnapshotId(event.target.value); }}><option value="">انتخاب نسخه</option>{snapshots.filter((snapshot) => snapshot.status === 'COMPLETE').map((snapshot) => <option key={snapshot.id} value={snapshot.id}>{new Date(snapshot.completedAt).toLocaleString('fa-IR')}</option>)}</ErpSearchableSelect></ErpField>
         <ErpField label="شناسهٔ سند منبع سپیدار"><ErpInput value={sourceKey} disabled={pending} onChange={(event) => setSourceKey(event.target.value)} /></ErpField>

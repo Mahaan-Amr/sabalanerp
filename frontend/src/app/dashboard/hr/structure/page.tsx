@@ -947,14 +947,14 @@ function ItemCard({
 }) {
   return (
     <ErpCard className="p-4">
-      <div className="flex items-start justify-between gap-3">
-        {href ? <Link href={href} className="min-w-0 flex-1 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--sds-focus-ring)]">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        {href ? <Link href={href} className="min-h-11 min-w-0 flex-[1_1_10rem] break-words rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--sds-focus-ring)]">
           <p className="font-bold">{title}</p>
           <p className="mt-1 text-xs text-[var(--sds-text-secondary)]">
             {meta}
           </p>
         </Link> : <div className="min-w-0 flex-1"><p className="font-bold">{title}</p><p className="mt-1 text-xs text-[var(--sds-text-secondary)]">{meta}</p></div>}
-        <div className="flex items-center gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
           <ErpBadge tone={active ? "success" : "neutral"}>
             {active ? "فعال" : "غیرفعال"}
           </ErpBadge>

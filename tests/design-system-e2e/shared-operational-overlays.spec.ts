@@ -93,7 +93,9 @@ test('Catalog Excel Sync is responsive, accessible, and cannot dismiss or repeat
   await page.keyboard.press('Tab');
   await expect(receiptDialog).toContainText('روش دریافت');
   expect(await receiptDialog.evaluate((element) => element.contains(document.activeElement))).toBe(true);
-  await search.focus();
+  await expect(search).toBeHidden();
+  await method.click();
+  await expect(search).toBeFocused();
   await page.keyboard.press('Escape');
   await expect(page.getByRole('listbox')).toBeHidden();
   await expect(method).toBeFocused();

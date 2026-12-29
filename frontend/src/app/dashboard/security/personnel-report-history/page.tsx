@@ -185,7 +185,7 @@ export default function PersonnelReportDirectoryPage() {
           cell: (row) => (
             <div>
               <Link
-                className="font-bold text-[var(--sds-text-primary)] hover:text-[var(--sds-accent)]"
+                className="inline-flex min-h-11 min-w-11 max-w-full items-center font-bold text-[var(--sds-text-primary)] [overflow-wrap:anywhere] hover:text-[var(--sds-accent)]"
                 href={`/dashboard/security/personnel-report-history/${row.id}`}
               >
                 {personName(row)}

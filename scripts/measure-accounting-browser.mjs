@@ -290,23 +290,32 @@ async function readyDashboard(page, data, queueReady) {
 async function readyDutyQueue(page, duties) {
   if (!Array.isArray(duties)) throw Error('INVALID_READ_DATA');
   if (duties.length) {
-    await page.getByRole('link', { name: 'مشاهده وظیفه', exact: true }).first().click({ trial: true });
+    const groups = page.getByRole('region', { name: 'دسته‌بندی وظایف' });
+    const firstGroup = groups.getByRole('button', { expanded: false }).first();
+    await visible(groups);
+    // A user can deliberately leave every category closed between visits.
+    const target = await groups.getByRole('button', { expanded: true }).count()
+      ? groups.getByRole('link', { name: 'مشاهده وظیفه', exact: true }).first()
+      : firstGroup;
+    await target.click({ trial: true });
   } else {
-    await visible(page.getByText('وظیفه بازی ندارید', { exact: true }));
+    await visible(page.getByText('کاری در انتظار اقدام شما نیست', { exact: true }));
   }
   return { state: duties.length ? 'rows' : 'empty', rows: duties.length };
 }
 
 async function readyDutySummary(page, summary) {
-  const badges = [['وظایف من', summary.open], ['قابل دریافت', summary.available], ['تاریخچه', summary.historyUnseen]];
-  if (summary.canManageTriage) badges.push(['بدون مسئول', summary.triage]);
+  const badges = [['برای اقدام من', summary.open], ['پذیرش کار', summary.available], ['سوابق', summary.historyUnseen, ' جدید']];
+  if (summary.canManageTriage) badges.push(['تعیین مسئول', summary.triage]);
   if (typeof summary.canManageTriage !== 'boolean'
     || ![summary.dueSoon, summary.overdue, summary.triage, ...badges.map(([, value]) => value)].every(count)) {
     throw Error('INVALID_READ_DATA');
   }
   await Promise.all([
-    ...['باز', 'تا ۲۴ ساعت', 'گذشته از موعد', 'قابل دریافت'].map(label => visible(page.getByText(label, { exact: true }).first())),
-    ...badges.map(([label, value]) => visible(page.getByRole('button', { name: value ? `${label} ${fa(value)}` : label, exact: true }))),
+    ...['مهلت در ۲۴ ساعت آینده', 'گذشته از موعد'].map(label => visible(page.getByText(label, { exact: true }).first())),
+    ...badges.map(([label, value, suffix = '']) => visible(page.getByRole('button', {
+      name: value ? `${label} ${fa(value)}${suffix}` : label, exact: true,
+    }))),
   ]);
 }
 

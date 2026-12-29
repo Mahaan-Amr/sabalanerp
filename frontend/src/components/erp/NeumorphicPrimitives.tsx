@@ -547,8 +547,8 @@ export function ErpMobileBottomNavigation({
       aria-label={ariaLabel}
       data-erp-material="glass"
       className={cx(
-        "sds-mobile-nav-glass fixed bottom-[max(.75rem,env(safe-area-inset-bottom))] z-30 grid lg:hidden",
-        compact ? "sds-mobile-nav-compact" : "inset-x-3 grid-cols-5 p-1.5",
+        "sds-mobile-nav-glass fixed bottom-[max(.75rem,env(safe-area-inset-bottom))] z-30 lg:hidden",
+        compact ? "sds-mobile-nav-compact flex flex-wrap" : "inset-x-3 grid grid-cols-5 p-1.5",
       )}
     >
       <span className="sds-mobile-nav-surface" aria-hidden="true"><ErpDropdownOptics /></span>
@@ -562,6 +562,7 @@ export function ErpMobileBottomNavigation({
           <Link
             key={item.id}
             href={item.href}
+            tabIndex={0}
             aria-current={active ? "page" : undefined}
             aria-label={compact ? item.label : undefined}
             title={compact ? item.label : undefined}

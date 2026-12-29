@@ -1,3 +1,5 @@
+import { invoiceMaterialArea } from './measurementDisplay';
+import type { CutAreaShare } from '../partnerSales/fulfillment/cutArea';
 import { Prisma } from '@prisma/client';
 import { parsePrintNumber, printDigits } from '../../documents/dispatch/dispatchPrintLayout';
 import type { DispatchProductPrintRow } from '../../utils/printTemplate';
@@ -17,7 +19,7 @@ const unknown = (row: DispatchProductPrintRow) => ({ ...row, count: '—', linea
  */
 export function projectLoadedMaterialRows(
   rows: DispatchProductPrintRow[], product: any,
-  loaded: { quantity: string; unit: string }, basis?: AllocationQuantityBasis,
+  loaded: { quantity: string; unit: string; cutArea?: CutAreaShare }, basis?: AllocationQuantityBasis,
 ): DispatchProductPrintRow[] {
   const material = rows.filter(row => row.category === 'سنگ مصرفی');
   if (!material.length) return rows;
@@ -56,6 +58,14 @@ export function projectLoadedMaterialRows(
     const count = parsePrintNumber(row.count);
     const area = parsePrintNumber(row.squareMeasurement);
     const linear = parsePrintNumber(row.linearMeasurement);
+    if (loaded.cutArea && area && area.eq(contracted)) {
+      // A billable share is not a fractional physical mother stone. Expose
+      // the area used for the charge without inventing a source-piece count.
+      const pieces = count?.mul(shipped).div(contracted);
+      return { ...row, count: pieces?.isInteger() ? display(pieces) : '—',
+        squareMeasurement: invoiceMaterialArea(loaded.cutArea),
+        linearMeasurement: linear ? display(linear.mul(ratio)) : row.linearMeasurement };
+    }
     const exactCount = count?.mul(ratio);
     const physicalCount = consumed ?? (exactCount?.isInteger() ? exactCount : undefined);
     // Geometry belongs to physical mother pieces. A fractional proportional

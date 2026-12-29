@@ -10,7 +10,10 @@ export type ProjectReturnProduct = {
   unit: string;
   suggestedWidthMeters?: string | null;
   configurationKey?: string;
-  productDetails?: { tools: string[]; finishings: string[]; motherWidthMeters: string | null } | null;
+  productDetails?: {
+    tools: string[]; finishings: string[]; motherWidthMeters: string | null;
+    requestedWidthMeters?: string | null;
+  } | null;
   partnerContractId?: string | null;
 };
 

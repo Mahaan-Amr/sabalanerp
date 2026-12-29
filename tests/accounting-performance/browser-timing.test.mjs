@@ -137,11 +137,11 @@ test('browser receipts attribute complete responses and aborted transfers indepe
       res.end(`<main><script>
         fetch('/api/duties/workspaces/accounting/duties?view=available');
         fetch('/api/duties/workspaces/accounting/duties?view=assigned').then(r => r.json()).then(() => {
-          document.querySelector('main').insertAdjacentHTML('beforeend', '<p>وظیفه بازی ندارید</p>');
+          document.querySelector('main').insertAdjacentHTML('beforeend', '<p>کاری در انتظار اقدام شما نیست</p>');
         });
         fetch('/api/duties/workspaces/accounting/summary').then(r => r.json()).then(() => {
           document.querySelector('main').insertAdjacentHTML('beforeend',
-            '<p>باز</p><p>تا ۲۴ ساعت</p><p>گذشته از موعد</p><p>قابل دریافت</p><button>وظایف من</button><button>قابل دریافت ۱</button><button>تاریخچه</button>');
+            '<p>مهلت در ۲۴ ساعت آینده</p><p>گذشته از موعد</p><button>برای اقدام من</button><button>پذیرش کار ۱</button><button>سوابق</button>');
         });
       </script></main>`);
     } else res.end('');

@@ -1,9 +1,9 @@
 'use client';
-import { ErpInput } from '@/components/erp';
-import { useEffect, useState } from 'react';
+import { useCallback, useState } from 'react';
+import { useLatestRead } from '@/hooks/useLatestRead';
 import { useSearchParams } from 'next/navigation';
 import { FaEye, FaPlus, FaProjectDiagram } from 'react-icons/fa';
-import { ErpBadge, ErpEmptyState, ErpListPage, ErpPagination, ErpSection, type ErpColumn } from '@/components/erp';
+import { ErpBadge, ErpEmptyState, ErpInlineState, ErpInput, ErpListPage, ErpPagination, ErpSection, type ErpColumn } from '@/components/erp';
 import EnhancedDropdown from '@/components/EnhancedDropdown';
 import { crmAPI } from '@/lib/api';
 import { crmPersonName, crmUserName, formatToman, potentialProjectStatusTone, POTENTIAL_PROJECT_STATUSES, CRM_WORK_TYPES } from '@/lib/crmPipeline';
@@ -28,38 +28,33 @@ const filterLabelClass = 'block text-sm font-semibold text-[var(--sds-text-prima
 export default function PotentialProjectsPage() {
   const searchParams = useSearchParams();
   const scope = searchParams.get('scope') === 'pipeline' ? 'pipeline' : undefined;
-  const [rows, setRows] = useState<Project[]>([]);
-  const [loading, setLoading] = useState(true);
+  return <ProjectList key={scope ?? 'all'} scope={scope} />;
+}
+
+function ProjectList({ scope }: { scope?: 'pipeline' }) {
   const [search, setSearch] = useState('');
   const [status, setStatus] = useState('');
   const [workType, setWorkType] = useState('');
-  const [pagination, setPagination] = useState({ page: 1, limit: 20, total: 0, pages: 1 });
-
-  useEffect(() => {
-    fetchProjects();
-  }, [search, status, workType, scope, pagination.page]);
-
-  const fetchProjects = async () => {
-    setLoading(true);
-    try {
-      const response = await crmAPI.getPotentialProjects({
-        scope,
-        page: pagination.page,
-        limit: pagination.limit,
-        search: search || undefined,
-        status: status || undefined,
-        workType: workType || undefined,
-      });
-      if (response.data.success) {
-        setRows(response.data.data);
-        setPagination((prev) => ({ ...prev, ...response.data.pagination }));
-      }
-    } finally {
-      setLoading(false);
+  const [page, setPage] = useState(1);
+  const read = useCallback(async (signal: AbortSignal) => {
+    const { data } = await crmAPI.getPotentialProjects({
+      scope, page, limit: 20,
+      search: search || undefined,
+      status: status || undefined,
+      workType: workType || undefined,
+    }, signal, 30_000);
+    const pagination = data?.pagination;
+    if (data?.success !== true || !Array.isArray(data.data) || !data.data.every((row: Project) => row?.id && typeof row.title === 'string')
+      || pagination?.page !== page || !Number.isInteger(pagination.total) || pagination.total < 0
+      || !Number.isInteger(pagination.pages) || pagination.pages < 0 || !Number.isInteger(pagination.limit) || pagination.limit < 1) {
+      throw new Error('Invalid project list');
     }
-  };
-
-  const resetToFirstPage = () => setPagination((prev) => ({ ...prev, page: 1 }));
+    return { rows: data.data as Project[], pagination };
+  }, [scope, page, search, status, workType]);
+  const { result, retry } = useLatestRead(read);
+  const projects = result?.state === 'ready' ? result.data : undefined;
+  const filtered = Boolean(search || status || workType || scope);
+  const missingPage = projects && page > 1 && projects.rows.length === 0;
 
   const columns: ErpColumn<Project>[] = [
     {
@@ -88,13 +83,25 @@ export default function PotentialProjectsPage() {
         { label: 'پروژه جدید', href: '/dashboard/crm/potential-projects/create', icon: FaPlus, tone: 'primary', variant: 'solid' },
       ]}
       metrics={[]}
-      rows={rows}
+      rows={projects?.rows ?? []}
       rowKey={(row) => row.id}
       columns={columns}
-      isLoading={loading}
-      emptyState={<ErpEmptyState icon={FaProjectDiagram} title="پروژه احتمالی ثبت نشده است" action={{ label: 'ثبت پروژه جدید', href: '/dashboard/crm/potential-projects/create', icon: FaPlus, tone: 'primary', variant: 'solid' }} />}
+      isLoading={!result}
+      emptyState={result?.state === 'failed' ? (
+        <ErpInlineState kind="error" title={result.message || 'دریافت پروژه‌ها انجام نشد.'}
+          action={{ label: 'تلاش مجدد', onClick: retry }} />
+      ) : missingPage ? (
+        <ErpEmptyState icon={FaProjectDiagram} title="این صفحه دیگر نتیجه‌ای ندارد"
+          action={{ label: 'بازگشت به صفحه اول', onClick: () => setPage(1) }} />
+      ) : filtered ? (
+        <ErpEmptyState icon={FaProjectDiagram} title="پروژه‌ای با این فیلترها پیدا نشد" />
+      ) : (
+        <ErpEmptyState icon={FaProjectDiagram} title="پروژه احتمالی ثبت نشده است"
+          action={{ label: 'ثبت پروژه جدید', href: '/dashboard/crm/potential-projects/create', icon: FaPlus, tone: 'primary', variant: 'solid' }} />
+      )}
       rowActions={(row) => [{ label: 'مشاهده', href: `/dashboard/crm/potential-projects/${row.id}`, icon: FaEye, tone: 'primary' }]}
-      footer={<ErpPagination currentPage={pagination.page} totalPages={pagination.pages} totalItems={pagination.total} itemsPerPage={pagination.limit} onPageChange={(page) => setPagination((prev) => ({ ...prev, page }))} itemLabel="پروژه" />}
+      footer={projects && !missingPage && <ErpPagination currentPage={page} totalPages={projects.pagination.pages}
+        totalItems={projects.pagination.total} itemsPerPage={projects.pagination.limit} onPageChange={setPage} itemLabel="پروژه" />}
     >
 
       <ErpSection className="p-4">
@@ -106,7 +113,7 @@ export default function PotentialProjectsPage() {
               value={search}
               onChange={(event) => {
                 setSearch(event.target.value);
-                resetToFirstPage();
+                setPage(1);
               }}
               placeholder="نام پروژه، مخاطب یا توضیح"
             />
@@ -118,7 +125,7 @@ export default function PotentialProjectsPage() {
               value={status}
               onChange={(value) => {
                 setStatus(value);
-                resetToFirstPage();
+                setPage(1);
               }}
               placeholder="همه وضعیت‌ها"
               options={[{ label: 'همه وضعیت‌ها', value: '' }, ...POTENTIAL_PROJECT_STATUSES.map((item) => ({ label: item, value: item }))]}
@@ -132,7 +139,7 @@ export default function PotentialProjectsPage() {
               value={workType}
               onChange={(value) => {
                 setWorkType(value);
-                resetToFirstPage();
+                setPage(1);
               }}
               placeholder="همه نوع‌ها"
               options={[{ label: 'همه نوع‌ها', value: '' }, ...CRM_WORK_TYPES.map((item) => ({ label: item, value: item }))]}

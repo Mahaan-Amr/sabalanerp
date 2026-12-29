@@ -8,7 +8,7 @@ import {
 import type { CrossWorkspaceDutySourceAdapter } from './types';
 import { authorizeHrUser } from '../hrAuthorizationService';
 import { getEffectiveUserAccess } from '../effectiveAccessService';
-import { reassignIndividualDuty } from '../crossWorkspaceDutyReassignment';
+import { reassignIndividualDuty, wasReleasedByManager } from '../crossWorkspaceDutyReassignment';
 import { resolveWorkspaceDutyAuthority } from '../crossWorkspaceDutyAuthority';
 
 const definitionFor = (code: string) => Object.values(HR_DUTY_DEFINITIONS)
@@ -31,6 +31,7 @@ const reassign: CrossWorkspaceDutySourceAdapter['reassign'] = (database, input) 
     }
     const now = input.now ?? new Date();
     await assertReassignmentManager(database, duty, input.actorUserId, now);
+    if (input.targetUserId === null) return;
     if (definition.actionPermissionCode && !(await authorizeHrUser(database, input.targetUserId, {
       actionPermissionCodes: [definition.actionPermissionCode],
     }, now)).allowed) throw new Error('DUTY_ASSIGNEE_INELIGIBLE');
@@ -56,6 +57,24 @@ const listEligibleAssignees: CrossWorkspaceDutySourceAdapter['listEligibleAssign
   }));
 };
 
+const canClaim: CrossWorkspaceDutySourceAdapter['canClaim'] = async (database, input) => {
+  const duty = await database.crossWorkspaceDuty.findUnique({ where: { id: input.dutyId } });
+  if (!duty || duty.status !== 'OPEN' || duty.sourceType !== 'HR_WORK_ITEM'
+    || duty.currentAssigneeUserId !== null || duty.sourceActorUserId === input.actorUserId) return false;
+  const definition = definitionFor(duty.sourceActionCode);
+  if (definition?.accountabilityModel !== 'INDIVIDUAL_EXECUTION' || !definition.actionPermissionCode
+    || duty.destinationWorkspaceCode !== definition.destinationWorkspaceCode
+    || !await wasReleasedByManager(database, duty.id)) return false;
+  const source = await database.hrWorkItem.findUnique({ where: { id: duty.sourceId }, select: { status: true } });
+  if (!source || !['PENDING', 'IN_PROGRESS'].includes(source.status)) return false;
+  const revisions = await database.hrWorkItemAudit.count({
+    where: { workItemId: duty.sourceId, NOT: { eventType: { startsWith: 'DUTY_' } } },
+  });
+  return revisions + 1 === duty.sourceVersion && (await authorizeHrUser(database, input.actorUserId, {
+    actionPermissionCodes: [definition.actionPermissionCode],
+  }, input.now ?? new Date())).allowed;
+};
+
 export const hrWorkItemDutyAdapter = {
   sourceType: 'HR_WORK_ITEM',
   synchronize: (database, input) => createHrDutyFromLegacyWorkItem(database, {
@@ -66,8 +85,12 @@ export const hrWorkItemDutyAdapter = {
     now: input.now,
   }),
   respond: (database, input) => respondToHrDuty(database, input),
-  claim: async () => { throw new Error('DUTY_CLAIM_NOT_SUPPORTED'); },
-  canClaim: async () => false,
+  claim: (database, input) => reassignIndividualDuty(database, {
+    ...input, targetUserId: input.actorUserId, expectedAssigneeUserId: null,
+  }, async () => {
+    if (!await canClaim(database, input)) throw new Error('DUTY_CLAIM_NOT_ALLOWED');
+  }, 'CLAIMED'),
+  canClaim,
   claimRequiresReason: async () => false,
   responseRequiresReason: async () => false,
   canAccessSharedDecision: (database, input) => canAccessHrWorkItemSharedDecision(database, input),

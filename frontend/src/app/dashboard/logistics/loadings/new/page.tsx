@@ -1,7 +1,8 @@
 "use client";
-import { LoadingDriverPicker, type LoadingDriver } from "@/features/logistics/LoadingDriverPicker";
+import { useLoadingDrivers } from "@/features/logistics/useLoadingDrivers";
+import { LoadingDriverPicker, type LoadingDriver, type LoadingDriverSummary } from "@/features/logistics/LoadingDriverPicker";
 import { exceedsLoadingQuantity, loadingQuantity, normalizeLoadingMetres, sumLoadingQuantities } from "@/features/logistics/loadingQuantity";
-import { partnerAreaCalculation, partnerLoadingProject, partnerWizardQuantity, type PartnerLoadingRead } from "@/features/logistics/partnerLoadingWizard";
+import { loadingQuantityLabel, partnerAreaCalculation, partnerLoadingProject, partnerWizardQuantity, type PartnerLoadingRead } from "@/features/logistics/partnerLoadingWizard";
 import {
   ErpCheckboxControl,
   ErpField,
@@ -39,6 +40,7 @@ import {
   ErpCard,
   ErpEmptyState,
   ErpInlineState,
+  ErpPageHeadingContext,
   ErpLoading,
   ErpSummaryGrid,
   ErpSection,
@@ -278,8 +280,10 @@ export default function NewLoadingPage() {
     {},
   );
   const [lines, setLines] = useState<DraftLine[]>([]);
-  const [drivers, setDrivers] = useState<any[]>([]);
-  const driverRequest = useRef(0);
+  const [draftRetry, setDraftRetry] = useState(0);
+  const driverScope = draft?.id || draftId || undefined;
+  const { list: driverList, loadDrivers, cancel: cancelDrivers } = useLoadingDrivers(driverScope);
+  const drivers = driverList.rows;
   const [driverSearch, setDriverSearch] = useState("");
   const [selectedDriverIds, setSelectedDriverIds] = useState<string[]>([]);
   const [driverLineInputs, setDriverLineInputs] = useState<
@@ -319,12 +323,12 @@ export default function NewLoadingPage() {
     () => new Set(lines.map((line) => line.source.contractItemId)),
     [lines],
   );
-  const selectedDrivers = useMemo(
+  const selectedDrivers = useMemo<LoadingDriverSummary[]>(
     () =>
       selectedDriverIds
         .map((id) => drivers.find((driver) => driver.id === id) ||
           (personalTurnId === id ? { id, source: "PERSONAL_PICKUP", firstName: "راننده شخصی", lastName: "", vehicleType: "سواری" } : null))
-        .filter(Boolean),
+        .filter(driver => driver !== null),
     [drivers, selectedDriverIds, personalTurnId],
   );
 
@@ -425,14 +429,6 @@ export default function NewLoadingPage() {
     if (response.data.success) setRemaining(response.data.data);
   };
 
-  const loadDrivers = async (loadingId?: string) => {
-    const request = ++driverRequest.current;
-    const response = await logisticsAPI.getDrivers(
-      loadingId ? { loadingId } : undefined,
-    );
-    if (request === driverRequest.current && response.data.success) setDrivers(response.data.data);
-  };
-
   const syncDriverState = (loadingDraft: any, draftLines: DraftLine[]) => {
     const canonicalIds = (loadingDraft?.guardQueueTurns || [])
       .filter(
@@ -481,17 +477,17 @@ export default function NewLoadingPage() {
 
   useEffect(() => {
     if (!draftId) void loadDrivers();
-    return () => { driverRequest.current++; };
-  }, [draftId]);
+    return cancelDrivers;
+  }, [draftId, cancelDrivers, loadDrivers]);
 
   useEffect(() => {
-    if (!draft?.id || step !== "driver") return undefined;
+    if (loading || !draft?.id || step !== "driver") return;
     void loadDrivers(draft.id);
     const handle = window.setInterval(() => {
-      void loadDrivers(draft.id);
+      void loadDrivers(draft.id, true);
     }, 5000);
     return () => window.clearInterval(handle);
-  }, [draft?.id, step]);
+  }, [draft?.id, loading, step, loadDrivers]);
 
   useEffect(() => {
     if (!draftId) return;
@@ -512,18 +508,21 @@ export default function NewLoadingPage() {
           }
           const project = partnerLoadingProject(loading);
           const fromProject = partnerOpenedFromProject.current === loading.loadingId;
-          partnerOpenedFromProject.current = null;
           const activeAllocations = loading.allocations.filter(allocation => allocation.reservationActive);
           const chosenRows = new Set(loading.selectedRowIds ?? activeAllocations.flatMap(allocation =>
             allocation.lines.map(line => line.productRowId)));
           const available = new Map(loading.remainingRows?.map(row => [row.productRowId, row.quantity]));
           const groups = loading.source.rows.map(row => {
-            const productSnapshot = { name: row.description };
+            const finished = loading.finishedAreas?.[row.productRowId];
+            const productSnapshot = { name: row.description, ...(finished && {
+              squareMeters: loadingQuantityLabel(finished.planned),
+            }) };
             return { groupKey: row.productRowId, displayName: row.description, productSnapshot, sources: [{
               contractId: loading.source.owner.caseId, contractItemId: row.productRowId,
-              contractNumber: loading.contractNumber, contractedQuantity: row.plannedQuantity,
-              remainingQuantity: loading.remainingRows ? available.get(row.productRowId) ?? "0" : row.plannedQuantity,
-              unit: row.unit, unitLabel: unitLabels[row.unit] || row.unit, productSnapshot,
+              contractNumber: loading.contractNumber, contractedQuantity: finished?.planned ?? row.plannedQuantity,
+              finishedArea: finished,
+              remainingQuantity: finished?.remaining ?? (loading.remainingRows ? available.get(row.productRowId) ?? "0" : row.plannedQuantity),
+              unit: row.unit, unitLabel: finished ? "متر مربع قطعه آماده" : unitLabels[row.unit] || row.unit, productSnapshot,
               areaWidthMeters: loading.areaWidthsMeters?.[row.productRowId],
             }] };
           });
@@ -539,9 +538,14 @@ export default function NewLoadingPage() {
                 : { mode: "direct" as const, quantity: line.quantity }]] : [];
             })),
           ]));
-          const queue = await logisticsAPI.getDrivers({ loadingId: loading.loadingId });
+          const queueDrivers = await loadDrivers(loading.loadingId);
+          // Restoring this draft requires its actual reservations, never an empty fallback.
           if (!active) return;
-          const queueDrivers: LoadingDriver[] = queue.data.data || [];
+          if (!queueDrivers) {
+            setDraft(null);
+            return;
+          }
+          partnerOpenedFromProject.current = null;
           const selectedIds = loading.personalTurnId ? [loading.personalTurnId] : queueDrivers
             .filter(driver => driver.canonicalQueueStatus === "RESERVED_FOR_LOADING").map(driver => driver.id);
           setDraft({ ...loading, id: loading.loadingId, projectId: project.id, project });
@@ -553,7 +557,6 @@ export default function NewLoadingPage() {
           setRemaining({ project, groups });
           setNotes(loading.notes || "");
           setLines(draftLines);
-          setDrivers(queueDrivers);
           setSelectedDriverIds(selectedIds);
           setDriverLineInputs(restored);
           setStep(fromProject || !draftLines.length ? "contracts" : selectedIds.length ? "quantities" : "driver");
@@ -580,21 +583,20 @@ export default function NewLoadingPage() {
         const draftLines = (loadingDraft.lines || []).map(lineFromLoadingLine);
         syncDriverState(loadingDraft, draftLines);
         setLines(draftLines);
-        await loadDrivers(loadingDraft.id);
-        await loadRemaining(loadingDraft.projectId);
-        setMessage("پیش‌نویس بارگیری برای ویرایش باز شد.");
         const hasReservedDriver = (loadingDraft.guardQueueTurns || []).some(
           (turn: any) =>
             turn.status === "RESERVED_FOR_LOADING" &&
             turn.loadingId === loadingDraft.id,
         );
-        setStep(
-          (loadingDraft.lines || []).length
-            ? hasReservedDriver || loadingDraft.vehiclePairId
-              ? "quantities"
-              : "driver"
-            : "contracts",
-        );
+        const nextStep = !draftLines.length ? "contracts"
+          : hasReservedDriver || loadingDraft.vehiclePairId ? "quantities" : "driver";
+        // Opening the driver step already starts a lookup and polling.
+        if (nextStep !== "driver") await loadDrivers(loadingDraft.id);
+        if (!active) return;
+        await loadRemaining(loadingDraft.projectId);
+        if (!active) return;
+        setMessage("پیش‌نویس بارگیری برای ویرایش باز شد.");
+        setStep(nextStep);
       } catch (err: any) {
         if (active) setError(userFacingError(err, "دریافت پیش‌نویس ناموفق بود."));
       } finally {
@@ -603,7 +605,7 @@ export default function NewLoadingPage() {
     };
     loadDraft();
     return () => { active = false; };
-  }, [draftId]);
+  }, [draftId, draftRetry, loadDrivers, router]);
 
   const selectPartnerDelivery = async (project: ReturnType<typeof partnerLoadingProject>) => {
     if (partnerProjectLock.current || selectingProjectId) return;
@@ -733,6 +735,13 @@ export default function NewLoadingPage() {
     sumLoadingQuantities(driverAmounts(line).map(amount => amount ?? "0"));
 
   const calculateTotalLineQuantity = (line: DraftLine) => Number(totalQuantityText(line));
+
+  const driverQuantityLabel = (id: string, line: DraftLine) => line.source.finishedArea
+    ? loadingQuantityLabel(partnerWizardQuantity(lineWithDriverInput(id, line), line.source.areaWidthMeters) ?? "—")
+    : numberFa(calculateDriverLineQuantity(id, line));
+
+  const totalQuantityLabel = (line: DraftLine) => line.source.finishedArea
+    ? loadingQuantityLabel(totalQuantityText(line)) : numberFa(calculateTotalLineQuantity(line));
 
   const driverCarriesAny = (driverIdValue: string) =>
     lines.some((line) => calculateDriverLineQuantity(driverIdValue, line) > 0);
@@ -1341,7 +1350,7 @@ export default function NewLoadingPage() {
                               <td className="px-3 py-4 text-center">
                                 <ErpBadge tone="success">
                                   <span className="whitespace-nowrap">
-                                    {numberFa(source.remainingQuantity, !partnerDraft && isLinearUnit(source.unit) ? 2 : 3)}{" "}{source.unitLabel}
+                                    {source.finishedArea ? loadingQuantityLabel(source.remainingQuantity) : numberFa(source.remainingQuantity, !partnerDraft && isLinearUnit(source.unit) ? 2 : 3)}{" "}{source.unitLabel}
                                   </span>
                                 </ErpBadge>
                               </td>
@@ -1373,7 +1382,7 @@ export default function NewLoadingPage() {
             قرارداد {line.source.contractNumber}
           </p>
           <p className="mt-1 text-xs text-[var(--sds-text-secondary)]">
-            مانده قابل بارگیری: {numberFa(remainingFor(line))}{" "}
+            مانده قابل بارگیری: {line.source.finishedArea ? loadingQuantityLabel(remainingFor(line)) : numberFa(remainingFor(line))}{" "}
             {line.source.unitLabel}
           </p>
         </div>
@@ -1477,7 +1486,7 @@ export default function NewLoadingPage() {
               قرارداد {line.source.contractNumber}
             </p>
             <p className="mt-1 text-xs text-[var(--sds-text-secondary)]">
-              مانده قابل بارگیری: {numberFa(remainingFor(line))}{" "}
+              مانده قابل بارگیری: {line.source.finishedArea ? loadingQuantityLabel(remainingFor(line)) : numberFa(remainingFor(line))}{" "}
               {line.source.unitLabel}
             </p>
           </div>
@@ -1489,7 +1498,7 @@ export default function NewLoadingPage() {
             }
           >
             مقدار این راننده:{" "}
-            {numberFa(calculateDriverLineQuantity(driver.id, line))}{" "}
+            {driverQuantityLabel(driver.id, line)}{" "}
             {unitLabels[line.source.unit] || "واحد ثبت‌شده"}
           </ErpBadge>
         </div>
@@ -1551,7 +1560,7 @@ export default function NewLoadingPage() {
               </ErpField>
             </>
           ) : (
-            <ErpField label="مقدار مستقیم">
+            <ErpField label={line.source.finishedArea ? "متراژ قطعه آماده (متر مربع)" : "مقدار مستقیم"}>
               <ErpInput
                 inputMode="decimal"
                 value={driverLine.quantity}
@@ -1660,7 +1669,7 @@ export default function NewLoadingPage() {
                     {line.groupDisplayName}
                   </span>
                   <span className="font-semibold text-[var(--sds-accent)] dark:text-[var(--sds-accent)]">
-                    {numberFa(calculateTotalLineQuantity(line))}{" "}
+                    {totalQuantityLabel(line)}{" "}
                     {unitLabels[line.source.unit] || "واحد ثبت‌شده"}
                   </span>
                 </div>
@@ -1670,6 +1679,19 @@ export default function NewLoadingPage() {
         </div>
       )}
     </ErpSection>
+  );
+
+  const refreshDrivers = () => {
+    if (draftId && !draft?.id) setDraftRetry(value => value + 1);
+    else void loadDrivers(driverScope);
+  };
+  const driverFailure = driverList.failed && (
+    <ErpInlineState kind="error"
+      title={driverList.receivedAt
+        ? `فهرست رانندگان به‌روز نشد. آخرین دریافت موفق در ${driverList.receivedAt.toLocaleString("fa-IR", { timeZone: "Asia/Tehran" })} به وقت تهران بود.`
+        : "دریافت فهرست رانندگان انجام نشد."}
+      action={{ label: "تلاش مجدد", onClick: refreshDrivers, disabled: driverList.pending || saving }}
+    />
   );
 
   const renderDriverStep = () => (
@@ -1682,7 +1704,10 @@ export default function NewLoadingPage() {
       pending={saving}
       driverSearch={driverSearch}
       onSearchChange={setDriverSearch}
-      onRefresh={() => void loadDrivers(draft?.id)}
+      onRefresh={refreshDrivers}
+      failure={driverFailure}
+      refreshing={driverList.pending}
+      hasSnapshot={!!driverList.receivedAt}
       onTogglePersonal={() => void changeTransport(personalPickup ? "DRIVERS" : "PERSONAL")}
       onToggleDriver={(driver) => void toggleSelectedDriver(driver)}
     />
@@ -1701,7 +1726,7 @@ export default function NewLoadingPage() {
           ]} />
           <div className="overflow-x-auto"><table className="w-full text-right text-sm">
             <thead><tr className="sds-text-secondary"><th className="p-3">محصول / قرارداد</th>{selectedDrivers.map(driver => <th key={driver.id} className="p-3">{driver.firstName} {driver.lastName}</th>)}<th className="p-3">جمع</th></tr></thead>
-            <tbody>{lines.map(line => <tr key={line.key} className="border-t border-[var(--sds-border-subtle)]"><td className="p-3">{line.groupDisplayName}<p className="text-xs sds-text-secondary">قرارداد {line.source.contractNumber}</p></td>{selectedDrivers.map(driver => <td key={driver.id} className="p-3">{numberFa(calculateDriverLineQuantity(driver.id, line))}</td>)}<td className="p-3">{numberFa(calculateTotalLineQuantity(line))} {unitLabels[line.source.unit] || "واحد ثبت‌شده"}</td></tr>)}</tbody>
+            <tbody>{lines.map(line => <tr key={line.key} className="border-t border-[var(--sds-border-subtle)]"><td className="p-3">{line.groupDisplayName}<p className="text-xs sds-text-secondary">قرارداد {line.source.contractNumber}</p></td>{selectedDrivers.map(driver => <td key={driver.id} className="p-3">{driverQuantityLabel(driver.id, line)}</td>)}<td className="p-3">{totalQuantityLabel(line)} {unitLabels[line.source.unit] || "واحد ثبت‌شده"}</td></tr>)}</tbody>
           </table></div>
           <ErpField label="یادداشت">
             <ErpTextarea
@@ -1731,11 +1756,26 @@ export default function NewLoadingPage() {
 
   if (loading || (partnerDraft && partnerDraft.status !== "DRAFT")) return <ErpLoading />;
 
+  if (draftId && !draft?.id && driverFailure) {
+    return (
+      <ErpPageHeadingContext.Provider value={false}>
+        <ErpNeumorphicWorkflowLayout appearance="glass" title="باز کردن پیش‌نویس بارگیری" backHref="/dashboard/logistics/loadings">
+          {driverFailure}
+          {error && <ErpInlineState kind="error" title={error} />}
+        </ErpNeumorphicWorkflowLayout>
+      </ErpPageHeadingContext.Provider>
+    );
+  }
+
   return (
     <ErpNeumorphicWorkflowLayout appearance="glass" title="بارگیری جدید" backHref="/dashboard/logistics/loadings"
       context={<ErpButton label={saving ? "در حال ذخیره…" : "ذخیره پیش‌نویس"} icon={FaSave}
         disabled={saving || !draft?.id} onClick={() => void saveDraft()} variant="outline" />}>
       {renderStepNav()}
+      {partnerDraft?.source.rows.filter(row => partnerDraft.finishedAreas?.[row.productRowId]?.conflict).map(row =>
+        <ErpInlineState key={row.productRowId} kind="stale"
+          title={`ماندهٔ ${row.description} به بررسی حسابداری نیاز دارد. متراژ قطعه و سنگ مصرفی در بارگیری قبلی قابل تطبیق نیست.`} />
+      )}
       {unsaved && <ErpInlineState kind="stale" title="تغییرات پیش‌نویس هنوز ذخیره نشده است." />}
       {message && <ErpInlineState kind="success" title={message} />}
       {error && <ErpInlineState kind="error" title={error} action={finalizationUncertain && draft?.id
@@ -1749,6 +1789,7 @@ export default function NewLoadingPage() {
           {draft?.loadingNumber && <div>{dispatchCaseReference(draft.loadingNumber)}</div>}
         </div>
       )}
+      {step !== "driver" && driverFailure}
       {step === "customer" && renderCustomerStep()}
       {step === "project" && renderProjectStep()}
       {step === "contracts" && renderContractsStep()}

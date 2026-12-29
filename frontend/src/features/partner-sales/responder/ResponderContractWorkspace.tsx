@@ -114,7 +114,7 @@ export function ResponderContractWorkspace({ contractId, inquiryId, queryPort, i
     <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-2">{groups.map((group, index) => {
       const members = group.rows.filter(row => editable.has(row.rowId));
       const draft = members.map(row => drafts[row.rowId]).find(Boolean) ?? { outcome: 'APPROVED' as const, amount: '', note: '', mandatoryEnabled: false, mandatoryPercentage: WHOLESALE_MANDATORY_DEFAULT_PERCENTAGE };
-      return <ResponseRow key={group.key} row={group.display} number={index + 1} draft={draft} pending={locked || fresh.blocked || resource.loading || Boolean(resource.error)}
+      return <ResponseRow key={group.key} heading="h2" row={group.display} number={index + 1} draft={draft} pending={locked || fresh.blocked || resource.loading || Boolean(resource.error)}
         canRespond={members.length > 0} error={group.rows.map(row => errors[row.rowId]).find(Boolean)}
         onChange={next => setDrafts(previous => ({ ...previous, ...Object.fromEntries(members.map(row => [row.rowId, next])) }))}
         status={<ErpDisclosure hoverEffect="shadow" title={`جزئیات ${group.rows.length.toLocaleString('fa-IR')} ردیف اصلی`}>

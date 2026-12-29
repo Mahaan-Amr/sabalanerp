@@ -1,6 +1,6 @@
 import { ExactQuantityDecimal, exactQuantityText } from '../../exactQuantity';
 import { Prisma } from '@prisma/client';
-import { parseCanonicalProductGraph } from '@sabalanerp/contract-product-graph';
+import { cutAreaShare, readPartnerLoadingMeasures, type LoadingMeasures } from './cutArea';
 import { canonicalHash, canonicalJson, IdSchema, RevisionRefSchema, partnerError, type Result } from '@sabalanerp/partner-sales-contracts';
 import { canonicalPartnerQuantity } from './lineage';
 import type { PartnerLoadingSource } from './repository';
@@ -15,21 +15,7 @@ const failure = (code: Parameters<typeof partnerError>[0]): Result<never> => ({ 
 
 const isAreaUnit = (unit: string) => ['squareMeter', 'm2'].includes(unit);
 
-export async function readPartnerLoadingWidths(tx: Prisma.TransactionClient, source: PartnerLoadingSource) {
-  const rows = new Set(source.rows.filter(row => isAreaUnit(row.unit)).map(row => row.productRowId));
-  if (!rows.size) return new Map<string, string>();
-  const revision = await tx.partnerCaseRevision.findUnique({
-    where: { caseId_revision: { caseId: source.owner.caseId, revision: source.owner.revision } },
-    select: { graph: true, integrityHash: true },
-  });
-  if (!revision || revision.integrityHash !== source.owner.integrityHash) return new Map<string, string>();
-  return new Map<string, string>(parseCanonicalProductGraph(revision.graph).rows.flatMap(row => {
-    const width = row.commercial.requestedWidthMeters;
-    return rows.has(row.productRowId) && width && new ExactQuantityDecimal(width).gt(0) ? [[row.productRowId, width]] : [];
-  }));
-}
-
-function verifyAreaCalculation(value: unknown, width: string | undefined, quantity: string): AreaCalculation | undefined {
+export function verifyAreaCalculation(value: unknown, width: string | undefined, quantity: string): AreaCalculation | undefined {
   if (!width || !value || typeof value !== 'object' || Array.isArray(value)) return;
   const { khatRas, pieceCount, plus, minus } = value as Record<string, unknown>;
   if (typeof pieceCount !== 'string' || !/^[1-9]\d{0,14}$/.test(pieceCount) ||
@@ -44,19 +30,23 @@ function verifyAreaCalculation(value: unknown, width: string | undefined, quanti
 // Only carry counts consistent with the final allocation. For area orders
 // the draft records (khatRas × pieces + plus − minus) × width.
 export function partnerLoadedPieceCount(snapshot: Record<string, unknown>, line: { unit: string; quantity: string }, width?: string) {
-  if (isAreaUnit(line.unit)) return verifyAreaCalculation(snapshot.areaCalculation, width, line.quantity)?.pieceCount;
+  if (isAreaUnit(line.unit)) {
+    const area = cutAreaShare(snapshot, line.quantity);
+    return area?.pieceCount ?? verifyAreaCalculation(snapshot.areaCalculation, width, area?.finished ?? line.quantity)?.pieceCount;
+  }
   return typeof snapshot.loadedPieceCount === 'string' ? snapshot.loadedPieceCount : undefined;
 }
 
 /** Draft quantities are intent, not a stock reservation. The canonical
  * finalizer must recheck the selected delivery and the aggregate ledger. */
-export async function buildPartnerAllocationDraftRows(tx: Prisma.TransactionClient, source: PartnerLoadingSource, lines: unknown):
+export async function buildPartnerAllocationDraftRows(tx: Prisma.TransactionClient, source: PartnerLoadingSource, lines: unknown,
+  measured?: LoadingMeasures, historical = false):
 Promise<Result<Array<Omit<Prisma.LogisticsAllocationDraftLineCreateManyInput, 'draftId'>>>> {
   if (!Array.isArray(lines) || !lines.length || lines.length > source.rows.length) return failure('INVALID_PAYLOAD');
   const seen = new Set<string>();
   const rows: Array<Omit<Prisma.LogisticsAllocationDraftLineCreateManyInput, 'draftId'>> = [];
   const sourceHash = await canonicalHash(source);
-  let widths: Awaited<ReturnType<typeof readPartnerLoadingWidths>> | undefined;
+  const measures = measured ?? await readPartnerLoadingMeasures(tx, source);
   for (const line of lines) {
     if (!line || typeof line !== 'object' || Array.isArray(line) ||
         Object.keys(line).some(key => !['sourceKind', 'productRowId', 'quantity', 'unit', 'pieceCount', 'areaCalculation'].includes(key)) ||
@@ -70,18 +60,18 @@ Promise<Result<Array<Omit<Prisma.LogisticsAllocationDraftLineCreateManyInput, 'd
     let areaCalculation: AreaCalculation | undefined;
     if (line.areaCalculation !== undefined) {
       if (!isAreaUnit(row.unit)) return failure('INVALID_PAYLOAD');
-      widths ??= await readPartnerLoadingWidths(tx, source);
-      areaCalculation = verifyAreaCalculation(line.areaCalculation, widths.get(row.productRowId), quantity);
+      areaCalculation = verifyAreaCalculation(line.areaCalculation, measures.widths.get(row.productRowId), quantity);
       if (!areaCalculation) return failure('INVALID_PAYLOAD');
     }
     // The decimal storage boundary is explicit; no database rounding or overflow.
-    if (quantity.split('.')[0].length > 15 || new Prisma.Decimal(quantity).gt(row.plannedQuantity)) return failure('STATE_CONFLICT');
+    const cut = !historical && measures.areas.get(row.productRowId);
+    if (quantity.split('.')[0].length > 15 || new ExactQuantityDecimal(quantity).gt(cut ? cut.plannedFinished : row.plannedQuantity)) return failure('STATE_CONFLICT');
     seen.add(line.productRowId);
     rows.push({ sourceKind: 'PARTNER_CASE', sourceContractId: null, sourceContractItemId: null, productId: null,
       partnerCaseId: source.owner.caseId, partnerCaseRevision: source.owner.revision,
       partnerIntegrityHash: source.owner.integrityHash, partnerDeliveryId: source.deliveryId,
       partnerLineageId: row.lineageId, productRowId: row.productRowId, quantity, unit: row.unit,
-      snapshot: { schemaVersion: 1, sourceHash, row,
+      snapshot: { schemaVersion: 1, sourceHash, row, ...(cut ? { measurement: 'finished-area-v1' } : {}),
         ...(line.pieceCount === undefined ? {} : { loadedPieceCount: line.pieceCount }),
         ...(areaCalculation ? { areaCalculation } : {}) } });
   }
@@ -92,7 +82,7 @@ Promise<Result<Array<Omit<Prisma.LogisticsAllocationDraftLineCreateManyInput, 'd
  * retained draft source before presenting a price-free, allowlisted view. */
 export async function readPartnerAllocationDrafts(tx: Prisma.TransactionClient,
   adapter: Pick<ReturnType<typeof createPartnerFulfillmentAdapter>, 'readLoadingEvidence'>,
-  loadingId: string, loadingSource: PartnerLoadingSource) {
+  loadingId: string, loadingSource: PartnerLoadingSource, measures: LoadingMeasures) {
   const drafts = await tx.logisticsAllocationDraft.findMany({ where: { loadingId },
     include: { lines: true, queueTurn: true }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] });
   const result: Array<{ id: string; queueTurnId: string; queueStatus: string; reservationActive: boolean; lines: Array<{
@@ -115,7 +105,7 @@ export async function readPartnerAllocationDrafts(tx: Prisma.TransactionClient,
       const rebuilt = await buildPartnerAllocationDraftRows(tx, source.value, [{ sourceKind: 'PARTNER_CASE',
         productRowId: line.productRowId, quantity: exactQuantityText(line.quantity), unit: line.unit,
         ...(snapshot?.loadedPieceCount === undefined ? {} : { pieceCount: snapshot.loadedPieceCount }),
-        ...(snapshot?.areaCalculation === undefined ? {} : { areaCalculation: snapshot.areaCalculation }) }]);
+        ...(snapshot?.areaCalculation === undefined ? {} : { areaCalculation: snapshot.areaCalculation }) }], measures, snapshot?.measurement === undefined);
       if (!rebuilt.ok || rebuilt.value[0].partnerLineageId !== line.partnerLineageId ||
           canonicalJson(rebuilt.value[0].snapshot) !== canonicalJson(line.snapshot)) return failure('INTEGRITY_CONFLICT');
       seen.add(line.productRowId);

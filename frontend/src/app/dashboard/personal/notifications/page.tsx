@@ -290,7 +290,7 @@ function ScopedNotificationCenterPage({ userId }: { userId: string }) {
               ]} />
               <ErpButton label="خواندن همه" icon={FaCheckDouble} variant="outline" onClick={() => void markAllRead()} disabled={busy === 'read-all'} />
             </div>
-            <div className="grid gap-3 md:grid-cols-3">
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
               <label className="relative md:col-span-1">
                 <span className="sr-only">جست‌وجو</span><FaSearch className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 sds-text-muted" />
                 <ErpInput value={search} onChange={(event) => setSearch(event.target.value)} placeholder="جست‌وجوی عنوان یا متن" className="pr-10" />

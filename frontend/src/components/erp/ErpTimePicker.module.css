@@ -29,6 +29,12 @@
   outline: none;
   --erp-dropdown-opacity: 74%;
   --row: 44px;
+  container: time-picker / inline-size;
+}
+.panel[data-compact] {
+  --erp-dropdown-opacity: 97%;
+  padding-inline: .25rem;
+  border-radius: var(--sds-radius-dialog);
 }
 .columns, .wheels {
   position: relative;
@@ -118,4 +124,22 @@
   font-size: 1.75rem;
   font-weight: 700;
   color: var(--sds-accent);
+}
+
+@container time-picker (width < 15rem) {
+  .columns, .wheels { gap: .5rem; }
+  .columns label + label::before, .track + .track::before {
+    left: -.5rem;
+    width: .5rem;
+    font-size: 1rem;
+  }
+  .panel .columns input,
+  .panel .track .wheel button[data-selected="true"] { font-size: clamp(1.125rem, 12cqi, 1.625rem); }
+  .panel .track .wheel button { font-size: 1rem; }
+}
+
+@container time-picker (width < 9.5rem) {
+  .columns, .wheels { gap: 1px; }
+  .columns label + label::before, .track + .track::before { content: none; }
+  .columns label { font-size: .75rem; }
 }

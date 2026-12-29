@@ -49,7 +49,7 @@ const InvoiceDecimal = Prisma.Decimal.clone({ precision: 100 });
 
 export function correctInvoiceArea(source: InvoiceSource, correction: NonNullable<InvoiceSource['areaCorrection']>): InvoiceSource {
   const line = source.lines[0];
-  if (source.lines.length !== 1 || !['squareMeter','m2'].includes(line.unit) || invoiceSourceHash(source) !== correction.basisHash) {
+  if (source.lines.length !== 1 || line.cutArea || !['squareMeter','m2'].includes(line.unit) || invoiceSourceHash(source) !== correction.basisHash) {
     throw new SalesInvoiceError('مبنای مصوب این فاکتور با اصلاحیه مطابقت ندارد.', 409);
   }
   const length = new InvoiceDecimal(line.quantity);
@@ -450,7 +450,7 @@ export function createSalesInvoiceService(
           replacementNeedsCorrection,
           areaReplacement: replacementNeedsCorrection && ctx.workspace === 'accounting' &&
             (role === 'ADMIN' || role === 'MANAGER') && allDriversExited(revisions) &&
-            source?.lines.length === 1 && ['squareMeter','m2'].includes(source.lines[0].unit) && !source.areaCorrection
+            source?.lines.length === 1 && !source.lines[0].cutArea && ['squareMeter','m2'].includes(source.lines[0].unit) && !source.areaCorrection
             ? { invoiceId: rows[0].id, number: rows[0].number.toString(), length: source.lines[0].quantity }
             : null,
           canVoidAfterExit: ctx.workspace === 'accounting' &&
@@ -781,9 +781,9 @@ export function createSalesInvoiceService(
         if (invoiceSourceHash(issuedSource) !== invoice.sourceHash)
           throw new SalesInvoiceError('نسخه ذخیره‌شده فاکتور با شاهد صدور مطابقت ندارد.');
         let print = snapshot.print;
-        // Version 6 already froze all measurement inputs. Reformat those without reloading prices.
+        // Versions 6 and 7 already froze all measurement inputs. Reformat those without reloading prices.
         if (!original && !snapshot.areaCorrection && snapshot.pdfLayoutVersion !== salesInvoicePdfLayoutVersion &&
-            snapshot.pdfLayoutVersion !== 6) {
+            snapshot.pdfLayoutVersion !== 6 && snapshot.pdfLayoutVersion !== 7) {
           if (snapshot.pdfLayoutVersion === 5) {
             // Only quantity cells changed since v5. Keep the issued monetary breakdown intact.
             if (print && hasCountedProducts(snapshot)) {

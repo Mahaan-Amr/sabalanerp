@@ -35,9 +35,9 @@ export type ClaimCrossWorkspaceDutyInput = {
 export type ReassignCrossWorkspaceDutyInput = {
   dutyId: string;
   actorUserId: string;
-  targetUserId: string;
+  targetUserId: string | null;
   expectedAssigneeUserId: string | null;
-  reason: string;
+  reason?: string | null;
   policyVersion: number;
   now?: Date;
 };

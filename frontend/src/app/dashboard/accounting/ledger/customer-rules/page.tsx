@@ -72,7 +72,7 @@ export default function CustomerPostingRulesPage() {
       </ErpSection>
       {context.accessProfile !== 'ACCOUNTING_MANAGER' ? <ErpInlineState kind="permission" title="تعریف قاعده فقط برای مدیر حسابداری مجاز است." /> : <ErpSection title="تعریف قاعده مشتری" description="هر نقش، معین مستقل می‌خواهد. تعریف قاعده به‌تنهایی سند یا مانده مشتری ایجاد نمی‌کند؛ قواعد قبلی بازنویسی نمی‌شوند.">
         <ErpInlineState kind="empty" title="دریافتنی و پیش‌دریافت باید طرف حساب اجباری داشته باشند؛ معین بانک باید حساب مالی اجباری داشته باشد." action={{ label: 'بررسی و افزودن معین در کدینگ', href: '/dashboard/accounting/ledger?tab=chart' }} />
-        <form onSubmit={save} className="space-y-4"><fieldset disabled={pending} className="space-y-4"><div className="grid gap-4 md:grid-cols-2">
+        <form onSubmit={save} className="space-y-4"><fieldset disabled={pending} className="min-w-0 space-y-4"><div className="grid grid-cols-1 gap-4 md:grid-cols-2">
           <ErpField label="کد قاعده" required><ErpInput required value={code} onChange={event => setCode(event.target.value)} /></ErpField>
           <ErpField label="نسخه قاعده" required><ErpInput required inputMode="numeric" value={version} onChange={event => setVersion(event.target.value.replace(/[۰-۹]/g, digit => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(digit))))} /></ErpField>
           <ErpPersianDateField label="تاریخ شروع اثر قاعده" value={date} onChange={value => { setDate(value); setSelected(empty()); }} valueFormat="iso-date" required />

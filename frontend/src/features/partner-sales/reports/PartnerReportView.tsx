@@ -54,30 +54,37 @@ export const partnerReportReceivable = (sales: string | null, collected: string 
   subtractPartnerDecimal(sales, collected);
 
 function PartnerFinancialCharts({ points, currency, onOpenPoint }: { points: MonthlyPoint[]; currency: Currency; onOpenPoint: (point: MonthlyPoint) => void }) {
+  const id = React.useId();
   const chartPoints = points.map(point => ({ ...point, label: point.jalaliMonth,
     debt: partnerChartMagnitude(point.debtBalance), receivable: partnerChartMagnitude(point.receivableBalance),
     receiptValue: partnerChartMagnitude(point.receipts) }));
-  const chart = (title: string, series: Array<{ key: string; label: string; color: string }>) => <ErpCard className="overflow-hidden">
+  const chart = (key: string, title: string, series: Array<{ key: string; label: string; color: string }>) => <ErpCard className="overflow-hidden">
     <div className="flex items-start justify-between gap-3 p-4 sm:p-5">
-      <div><h3 className="sds-text-primary text-base font-semibold">{title}</h3>
-        <p className="sds-text-muted mt-1 text-sm">روند ماهانه · {currency === 'IRT' ? 'تومان' : 'ریال'}</p></div>
+      <div><h2 id={`${id}-${key}-title`} className="sds-text-primary text-base font-semibold">{title}</h2>
+        <p className="sds-text-muted mt-1 text-sm">روند ماهانه · <span id={`${id}-${key}-currency`}>{currency === 'IRT' ? 'تومان' : 'ریال'}</span></p></div>
       <span className="sds-neumorphic-icon sds-tone-primary inline-flex h-11 w-11 shrink-0 items-center justify-center" aria-hidden="true"><FaChartLine className="h-4 w-4" /></span>
     </div>
-    <div className="px-2 pb-4 sm:px-4" aria-label={title}>
+    <div className="px-2 pb-4 sm:px-4">
       <FinancialTrendChart points={chartPoints} series={series} onSelect={onOpenPoint}
         formatValue={(_value, key, point) => formatPartnerMoney(key === 'debt' ? point.debtBalance
           : key === 'receivable' ? point.receivableBalance : point.receipts, currency)} />
-      <div className="mt-3 flex max-h-40 flex-wrap gap-2 overflow-y-auto rounded-[var(--sds-radius-card)] border border-[var(--sds-border-subtle)] bg-[var(--sds-surface-subtle)] p-2" aria-label={`جزئیات ماه‌های ${title}`}>
-        {points.map(point => <ErpButton key={point.jalaliMonth} variant="ghost" label={`جزئیات ${point.jalaliMonth}`} onClick={() => onOpenPoint(point)} />)}
-      </div>
+      {points.length > 0 && <div
+        role="group"
+        aria-labelledby={`${id}-${key}-months ${id}-${key}-title ${id}-${key}-currency`}
+        className="mt-3 flex max-h-40 flex-wrap gap-2 overflow-y-auto rounded-[var(--sds-radius-card)] border border-[var(--sds-border-subtle)] bg-[var(--sds-surface-subtle)] p-2"
+      >
+        <span className="sr-only" id={`${id}-${key}-months`}>جزئیات ماه‌های</span>
+        {points.map(point => <ErpButton key={point.jalaliMonth} variant="ghost" opensDialog
+          label={`جزئیات ${point.jalaliMonth}`} onClick={() => onOpenPoint(point)} />)}
+      </div>}
     </div>
   </ErpCard>;
   return <div className="grid gap-4 xl:grid-cols-2">
-    {chart('نمودار مانده‌ها', [
+    {chart('balances', 'نمودار مانده‌ها', [
       { key: 'debt', label: 'بدهی به سبلان', color: 'var(--sds-warning)' },
       { key: 'receivable', label: 'مطالبات مشتری', color: 'var(--sds-accent)' },
     ])}
-    {chart('نمودار دریافتی‌ها', [{ key: 'receiptValue', label: 'دریافتی مشتری', color: 'var(--sds-success)' }])}
+    {chart('receipts', 'نمودار دریافتی‌ها', [{ key: 'receiptValue', label: 'دریافتی مشتری', color: 'var(--sds-success)' }])}
   </div>;
 }
 
@@ -90,12 +97,14 @@ const transactionLabel: Record<ChartTransaction['kind'], string> = {
 export function PartnerReportContent({ report, onOpenCase }: { report: PartnerReportPresentation; onOpenCase: (row: PartnerReportRow) => void }) {
   const [selectedPoint, setSelectedPoint] = React.useState<{ currency: Currency; point: MonthlyPoint } | null>(null);
   return <div className="space-y-5">
-    {report.totals.map(total => { const accounting = accountingBalancePresentation(total); return <section key={total.currency} aria-label={`جمع‌های ${total.currency}`} className="space-y-3">
-      <ErpBadge tone="neutral">{total.currency === 'IRT' ? 'تومان' : 'ریال'}</ErpBadge>
-      <ErpMetricGrid items={[
+    {report.totals.map(total => { const accounting = accountingBalancePresentation(total);
+      const unit = total.currency === 'IRT' ? 'تومان' : 'ریال';
+      return <section key={total.currency} aria-label={`جمع‌های ${unit}`} className="space-y-3">
+      <ErpBadge tone="neutral">{unit}</ErpBadge>
+      <ErpMetricGrid label={`شاخص‌های کلیدی به ${unit}`} items={[
         { label: 'مطالبات فعلی از مشتریان', value: metricPresentation(partnerReportReceivable(total.metrics.retailSales, total.metrics.retailCollected), total.currency), icon: FaChartLine, tone: 'primary', hint: 'فروش منهای دریافتی‌ها' },
         { label: 'دریافتی واقعی از مشتریان', value: metricPresentation(total.metrics.retailCollected, total.currency), icon: FaWallet, tone: 'success', hint: 'فقط وصول‌های تأییدشده' },
-        { label: 'خرید از سبلان', value: metricPresentation(total.metrics.wholesalePurchases, total.currency), icon: FaFileInvoiceDollar, tone: 'info', hint: 'wholesale قطعی' },
+        { label: 'خرید از سبلان', value: metricPresentation(total.metrics.wholesalePurchases, total.currency), icon: FaFileInvoiceDollar, tone: 'info', hint: 'مبلغ خرید قطعی دوره' },
         { label: 'سود بازفروش من', value: metricPresentation(total.metrics.netComparableMargin, total.currency), icon: FaWallet, tone: total.metrics.netComparableMargin === null ? 'neutral' : 'success', hint: 'خصوصی حساب من' },
         { label: 'بدهی فعلی به سبلان', value: accounting.value, icon: FaFileInvoiceDollar, tone: 'warning', hint: accounting.hint },
       ]} />
@@ -109,9 +118,9 @@ export function PartnerReportContent({ report, onOpenCase }: { report: PartnerRe
       const status = cancelled ? ['لغو شده', 'danger'] as const : row.collectionStatus ? collectionCopy[row.collectionStatus] : null; return <ErpCard key={`${row.caseId}:${row.revision}`} className="p-4">
       <div className="flex flex-wrap items-center justify-between gap-3"><div><strong>{row.customerContractNumber ? 'شماره قرارداد' : 'کد پیگیری'} {partnerCustomerContractLabel(row.caseNumber, row.customerContractNumber, row.trackingNumber)}</strong><p className="mt-1 text-xs text-[var(--sds-text-secondary)]">قرارداد مشتری {partnerCustomerContractLabel('', row.customerContractNumber)} · نسخه {row.revision.toLocaleString('fa-IR')}</p></div>
         <div className="flex flex-wrap gap-2">{status && <ErpBadge tone={status[1]}>{status[0]}</ErpBadge>}{row.history?.superseded && <ErpBadge tone="purple">نسخه جایگزین‌شده</ErpBadge>}</div></div>
-      <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4"><ErpFieldView label="فروش retail" value={metricPresentation(row.metrics.retailSales, row.currency)} />
+      <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4"><ErpFieldView label="فروش به مشتری" value={metricPresentation(row.metrics.retailSales, row.currency)} />
         <ErpFieldView label="وصول مشتری" value={metricPresentation(row.metrics.retailCollected, row.currency)} tone={row.metrics.retailCollected === null ? 'neutral' : 'success'} />
-        <ErpFieldView label="خرید wholesale" value={metricPresentation(row.metrics.wholesalePurchases, row.currency)} />
+        <ErpFieldView label="خرید از سبلان" value={metricPresentation(row.metrics.wholesalePurchases, row.currency)} />
         <ErpFieldView label="سود خالص قابل‌مقایسه" value={metricPresentation(row.metrics.netComparableMargin, row.currency)} tone={row.metrics.netComparableMargin === null ? 'neutral' : 'primary'} /></div>
       {row.history && <p className="mt-3 text-xs text-[var(--sds-text-muted)]">{row.history.receiptCount.toLocaleString('fa-IR')} رخداد وصول · {row.history.revisionCount.toLocaleString('fa-IR')} نسخه پرونده</p>}
       <div className="mt-3 flex justify-end"><ErpButton size="compact" label="مشاهده پرونده" onClick={() => onOpenCase(row)} variant="ghost" /></div>

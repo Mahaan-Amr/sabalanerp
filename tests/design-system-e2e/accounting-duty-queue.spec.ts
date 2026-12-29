@@ -13,8 +13,8 @@ const duty = {
   updatedAt: '2026-11-23T11:00:00Z',
 };
 const summary = {
-  open: 1, available: 1, availableUnseen: 1, attention: 2, dueSoon: 0,
-  overdue: 0, triage: 0, historyUnseen: 0, canManageTriage: true,
+  open: 2, available: 1, availableUnseen: 1, attention: 3, dueSoon: 1,
+  overdue: 1, triage: 0, historyUnseen: 3, canManageTriage: true,
 };
 
 test('Accounting queue stays actionable while summary and receipt requests are pending', async ({ page }) => {
@@ -34,7 +34,12 @@ test('Accounting queue stays actionable while summary and receipt requests are p
   });
   await page.route(url => url.pathname === endpoint + '/duties', route => {
     const available = new URL(route.request().url()).searchParams.get('view') === 'available';
-    return route.fulfill({ json: { success: true, data: [available ? { ...duty, access: 'AVAILABLE' } : duty] } });
+    const data = available ? [{ ...duty, id: 'claimable', access: 'AVAILABLE' }] : [duty, {
+      ...duty, id: 'late-review', sourceActionCode: 'ACCOUNTING_VERIFY_CONTRACT_CORRECTION',
+      fields: { title: 'اصلاح قرارداد آزمایشی' }, access: 'SHARED', overdue: true,
+      dueAtDisplay: '۲ آذر ۱۴۰۵',
+    }];
+    return route.fulfill({ json: { success: true, data } });
   });
   await page.route(url => url.pathname === endpoint + '/available-seen', async route => {
     await receiptPending;
@@ -48,7 +53,22 @@ test('Accounting queue stays actionable while summary and receipt requests are p
     await expect(page.getByRole('link', { name: 'مشاهده وظیفه' })).toBeVisible();
     await expect(page.getByLabel('در حال بارگذاری شمارش وظایف')).toBeVisible();
     releaseSummary();
-    await expect(page.getByRole('button', { name: /بدون مسئول/ })).toBeVisible();
+    await expect(page.getByRole('button', { name: /تعیین مسئول/ })).toBeVisible();
+    await expect(page.getByRole('button', { name: /سوابق.*۳ جدید/ })).toBeVisible();
+    const finance = page.getByRole('button', { name: /امور مالی منابع انسانی/ });
+    const correction = page.getByRole('button', { name: /اصلاح قرارداد.*۱ معوق/ });
+    await expect(finance).toHaveAttribute('aria-expanded', 'true');
+    await expect(correction).toHaveAttribute('aria-expanded', 'false');
+    await correction.click();
+    await expect(finance).toHaveAttribute('aria-expanded', 'false');
+    await expect(correction).toHaveAttribute('aria-expanded', 'true');
+    await expect(page.getByText('تصمیم مشترک', { exact: true })).toBeVisible();
+    await page.reload();
+    await expect(correction).toHaveAttribute('aria-expanded', 'true');
+    await expect(finance).toHaveAttribute('aria-expanded', 'false');
+    await correction.click();
+    await expect(correction).toHaveAttribute('aria-expanded', 'false');
+    await expect(page.getByRole('link', { name: 'مشاهده وظیفه' })).toHaveCount(0);
     const tabs = page.locator('.sds-segmented-mobile-compact').getByRole('button');
     await expect(tabs).toHaveCount(4);
     const bounds = await tabs.evaluateAll(items => items.map(item => {
@@ -57,9 +77,9 @@ test('Accounting queue stays actionable while summary and receipt requests are p
     }));
     expect(bounds.every(({ height, top }) => height >= 44 && height <= 50 && top === bounds[0].top)).toBe(true);
     const acknowledgement = page.waitForRequest(request => new URL(request.url()).pathname === endpoint + '/available-seen');
-    await page.getByRole('button', { name: /قابل دریافت/ }).click();
+    await page.getByRole('button', { name: /پذیرش کار/ }).click();
     await acknowledgement;
-    await expect(page.getByRole('button', { name: 'دریافت وظیفه', exact: true })).toBeEnabled();
+    await expect(page.getByRole('button', { name: 'پذیرش وظیفه', exact: true })).toBeEnabled();
   } finally {
     releaseSummary();
     releaseReceipt();

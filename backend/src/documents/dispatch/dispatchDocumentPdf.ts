@@ -289,7 +289,8 @@ function renderShipmentWaybill(input: Extract<DispatchDocumentRenderData, { kind
   const group = (reference: string, lines: Array<PartnerQuantityLine>, contractId?: string) => lines.map((line, lineIndex) => {
     const printKey = contractId ? `${contractId}:${line.productRowId}` : line.productRowId;
     const [saved, ...services] = print.rows[printKey] || [];
-    const measurements = loadedProductMeasurements(line, saved, print.loadedPieceCounts?.[printKey]);
+    const physical = { ...line, quantity: print.finishedAreas?.[printKey] ?? line.quantity };
+    const measurements = loadedProductMeasurements(physical, saved, print.loadedPieceCounts?.[printKey]);
     return {
       reference: lineIndex === 0 ? reference : undefined,
       rows: [{

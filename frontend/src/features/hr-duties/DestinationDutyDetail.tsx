@@ -27,6 +27,7 @@ import {
   uniqueAccessProvenance,
 } from './destinationDutyState';
 import { announceCrossWorkspaceDutyChanged } from '@/features/cross-workspace-duties/crossWorkspaceDutyApi';
+import { DutyAssignment } from './DutyAssignment';
 import { DestinationDutyClaimAction } from './DestinationDutyClaimAction';
 import { getSalesOperationalErrorMessage } from '@/features/sales/salesOperationalError';
 import { downloadBlobResponse } from '@/lib/downloadFile';
@@ -52,6 +53,7 @@ const evidenceLabel: Record<string, string> = {
 };
 const eventLabel: Record<string, string> = {
   ASSIGNED: 'واگذاری وظیفه', UNASSIGNED_TRIAGE: 'ارسال به صف تعیین مسئول',
+  UNASSIGNED: 'حذف مسئول و بازگشت به وظایف واحد', CLAIMED: 'پذیرش وظیفه',
   REASSIGNED: 'واگذاری مجدد', WAIVED: 'جایگزینی وظیفه', COMPLETED: 'تکمیل وظیفه',
   CANCELLED: 'لغو وظیفه', OVERDUE: 'عبور از مهلت', MANAGER_ESCALATION: 'ارجاع به مدیر',
   QUEUED: 'ارسال به صف مشترک', MIGRATED_TO_SHARED_DECISION: 'تبدیل به تصمیم مشترک',
@@ -95,10 +97,6 @@ export function DestinationDutyDetail({ workspace, dutyId, overlayScope = 'defau
   const [pendingAction, setPendingAction] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [reasonError, setReasonError] = useState<string | null>(null);
-  const [eligibleAssignees, setEligibleAssignees] = useState<Array<{ id: string; displayName: string; username: string }>>([]);
-  const [reassignmentTarget, setReassignmentTarget] = useState('');
-  const [reassignmentReason, setReassignmentReason] = useState('');
-  const [reassignmentConfirmationOpen, setReassignmentConfirmationOpen] = useState(false);
   const [financeContext, setFinanceContext] = useState<any>(null);
   const [receipt, setReceipt] = useState({ amountRials: '', identifier: '', issuerOrGuarantor: '', custodyLocation: '', receivedAt: '', file: null as File | null });
   const [originalReturn, setOriginalReturn] = useState({ returnedTo: '', evidenceNote: '', file: null as File | null });
@@ -112,12 +110,6 @@ export function DestinationDutyDetail({ workspace, dutyId, overlayScope = 'defau
         setFinanceContext(context.data.data);
         setReceipt((current) => ({ ...current, amountRials: context.data.data.amountRials || '' }));
       } else setFinanceContext(null);
-      if (response.data.data.canReassign) {
-        const eligible = await hrDutyApi.eligibleAssignees(workspace, dutyId);
-        setEligibleAssignees(eligible.data.data);
-      } else {
-        setEligibleAssignees([]);
-      }
     } catch (error) {
       dispatch({ type: 'failure', message: failureMessage(error) });
     }
@@ -154,36 +146,6 @@ export function DestinationDutyDetail({ workspace, dutyId, overlayScope = 'defau
     void submitResponse(actionCode);
   };
 
-  const reassign = async () => {
-    if (!state.data || pendingAction) return;
-    if (!reassignmentTarget || reassignmentReason.trim().length < 3) {
-      setActionError('کاربر مقصد و دلیل واگذاری مجدد را مشخص کنید.');
-      return;
-    }
-    setPendingAction('REASSIGN');
-    setActionError(null);
-    try {
-      await hrDutyApi.reassign(state.data, reassignmentTarget, reassignmentReason.trim());
-      announceCrossWorkspaceDutyChanged();
-      setReassignmentTarget('');
-      setReassignmentReason('');
-      setReassignmentConfirmationOpen(false);
-      await load();
-    } catch (error) {
-      setActionError(failureMessage(error));
-      await load();
-    } finally {
-      setPendingAction(null);
-    }
-  };
-  const requestReassignment = () => {
-    if (!reassignmentTarget || reassignmentReason.trim().length < 3) {
-      setActionError('کاربر مقصد و دلیل واگذاری مجدد را مشخص کنید.');
-      return;
-    }
-    setActionError(null);
-    setReassignmentConfirmationOpen(true);
-  };
   const recordReceipt = async () => {
     if (!state.data || !receipt.file || !receipt.receivedAt || !receipt.custodyLocation.trim()) return;
     setPendingAction('RECORD_RECEIPT');
@@ -237,6 +199,7 @@ export function DestinationDutyDetail({ workspace, dutyId, overlayScope = 'defau
   }
 
   const duty = state.data;
+  const assignmentLabel = duty.currentAssigneeUserId ? 'مدیریت مسئول' : 'تعیین مسئول';
   const loadingCancellationDecision = duty.sourceActionCode === 'LOADING_CANCELLATION_REVIEW';
   const contractDispatchDecision = duty.sourceActionCode === 'CONTRACT_DISPATCH_DECISION' && !!duty.destinationHref;
   const isCollateralVerificationDecision = ['HIRING_COLLATERAL_VERIFY_RECEIPT', 'HIRING_COLLATERAL_VERIFY_ORIGINAL_RETURN'].includes(duty.sourceActionCode);
@@ -271,7 +234,7 @@ export function DestinationDutyDetail({ workspace, dutyId, overlayScope = 'defau
         </ErpSection>
       )}
       {duty.access === 'AVAILABLE' && (
-        <ErpSection title="دریافت مسئولیت" description="پس از دریافت، تصمیم و نتیجه این درخواست به نام شما ثبت می‌شود.">
+        <ErpSection title="پذیرش مسئولیت" description="با پذیرش این وظیفه، مسئول انجام آن می‌شوید و نتیجه به نام شما ثبت می‌شود.">
           <DestinationDutyClaimAction duty={duty} disabled={state.loading || state.stale} onClaimed={load} />
         </ErpSection>
       )}
@@ -428,44 +391,15 @@ export function DestinationDutyDetail({ workspace, dutyId, overlayScope = 'defau
         </ErpSection>
       )}
       {duty.canReassign && (
-        <ErpSection title="واگذاری مجدد" description="مهلت و نسخه پرونده تغییر نمی‌کند و این اقدام در تاریخچه ثبت می‌شود.">
+        <ErpSection title={assignmentLabel} description="مهلت و نسخه پرونده تغییر نمی‌کند و این اقدام در تاریخچه ثبت می‌شود.">
           <ErpFieldView
             label="مسئول فعلی"
             value={duty.currentAssignee ? `${duty.currentAssignee.displayName} · @${duty.currentAssignee.username}` : 'بدون مسئول'}
           />
-          {eligibleAssignees.length > 0 ? (
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-              <div>
-                <label className="sds-text-secondary mb-2 block text-sm font-semibold" htmlFor="duty-reassignment-target">مسئول جدید</label>
-                <ErpAdaptiveSelect
-                  id="duty-reassignment-target"
-                  label="مسئول جدید"
-                  value={reassignmentTarget}
-                  onValueChange={setReassignmentTarget}
-                  disabled={Boolean(pendingAction)}
-                >
-                  <option value="">انتخاب کنید</option>
-                  {eligibleAssignees.map((user) => <option key={user.id} value={user.id}>{user.displayName} · @{user.username}</option>)}
-                </ErpAdaptiveSelect>
-              </div>
-              <div>
-                <label className="sds-text-secondary mb-2 block text-sm font-semibold" htmlFor="duty-reassignment-reason">دلیل واگذاری</label>
-                <ErpTextarea
-                  id="duty-reassignment-reason"
-                  value={reassignmentReason}
-                  onChange={(event) => setReassignmentReason(event.target.value)}
-                  disabled={Boolean(pendingAction)}
-                />
-              </div>
-              <ErpButton
-                label={pendingAction === 'REASSIGN' ? 'در حال واگذاری…' : 'واگذاری مجدد'}
-                tone="warning"
-                variant="solid"
-                disabled={Boolean(pendingAction)}
-                onClick={requestReassignment}
-              />
-            </div>
-          ) : <ErpInlineState kind="empty" title="کاربر واجد شرایط دیگری وجود ندارد" />}
+          <div className="flex flex-wrap gap-2">
+            <DutyAssignment duty={duty} workspace={workspace} scope={overlayScope} onRefresh={load}
+              disabled={Boolean(pendingAction) || state.loading || state.stale} />
+          </div>
         </ErpSection>
       )}
       {duty.accessProvenance.length > 0 && (
@@ -496,26 +430,6 @@ export function DestinationDutyDetail({ workspace, dutyId, overlayScope = 'defau
           <p className="sds-text-secondary">اسناد این درخواست باطل و بار آزاد می‌شود. پذیرش راننده و خودرو در گارد باز می‌ماند.</p>
         </ErpSheet>
       )}
-      <ErpSheet
-        open={reassignmentConfirmationOpen}
-        onClose={() => setReassignmentConfirmationOpen(false)}
-        title="تأیید انتقال مسئولیت"
-        appearance={workspace === 'logistics' ? 'form' : undefined} presentation="modal"
-        scope={overlayScope}
-        pending={pendingAction === 'REASSIGN'}
-        footer={(
-          <div className="flex gap-2">
-            <ErpButton label="انصراف" variant="soft" onClick={() => setReassignmentConfirmationOpen(false)} disabled={Boolean(pendingAction)} />
-            <ErpButton label="تأیید و انتقال مسئولیت" tone="warning" variant="solid" onClick={() => void reassign()} disabled={Boolean(pendingAction)} />
-          </div>
-        )}
-      >
-        <ErpSummaryGrid columns={2} items={[
-          { label: 'مسئول فعلی', value: duty.currentAssignee?.displayName || 'بدون مسئول' },
-          { label: 'مسئول جدید', value: eligibleAssignees.find((user) => user.id === reassignmentTarget)?.displayName || '—' },
-          { label: 'دلیل واگذاری', value: reassignmentReason },
-        ]} />
-      </ErpSheet>
       {duty.history.length > 0 && (
         <ErpSection title="تاریخچه وظیفه">
           <div className="space-y-3">

@@ -11,26 +11,49 @@ import {
 } from "@/components/erp";
 import { dateFa, dateTimeFa } from "@/features/hr/hrUi";
 import { hrDisplayLabel } from "@/features/hr/hrDisplay";
+import { applicantInformationGroupLabels } from "./applicantInformationPresentation";
 import { hiringAPI, hiringError } from "@/lib/hiringApi";
+import { isAxiosError } from "axios";
 
 const groupLabels: Record<string, string> = {
+  ...applicantInformationGroupLabels,
   PROFILE_IDENTITY: "هویت، تماس، سکونت و خانواده",
   EXPERIENCE_QUALIFICATIONS: "تجربه و صلاحیت‌ها",
-  APPLICATION_ANSWERS: "پاسخ‌های فرم درخواست",
   DOCUMENT_EVIDENCE: "مدارک و شواهد",
 };
 
 export function ApplicantCaseOverview({ applicationId, returnTo }: { applicationId: string; returnTo?: string }) {
   const [overview, setOverview] = useState<any>();
+  const [overviewError, setOverviewError] = useState("");
+  const [attempt, setAttempt] = useState(0);
   const [closure, setClosure] = useState<any>();
   const [closureOpen, setClosureOpen] = useState(false);
   const [error, setError] = useState("");
 
   useEffect(() => {
-    hiringAPI.getOverview(applicationId, returnTo)
-      .then((response) => setOverview(response.data.data))
-      .catch((cause) => setError(hiringError(cause)));
-  }, [applicationId, returnTo]);
+    const request = new AbortController();
+    setOverview(undefined);
+    setOverviewError("");
+    hiringAPI.getOverview(applicationId, returnTo, request.signal)
+      .then(({ data }) => {
+        if (request.signal.aborted) return;
+        const record = data?.data;
+        if (data?.success === false || !Array.isArray(record?.informationGroups) ||
+            (record.id != null && record.id !== applicationId)) {
+          setOverviewError("دریافت نمای کلی انجام نشد.");
+          return;
+        }
+        setOverview(record);
+      })
+      .catch((cause) => {
+        if (request.signal.aborted) return;
+        const status = isAxiosError(cause) ? cause.response?.status : undefined;
+        setOverviewError(status === 403 || status === 401
+          ? "دسترسی به نمای کلی این پرونده ممکن نیست."
+          : status === 404 ? "پرونده متقاضی پیدا نشد." : "دریافت نمای کلی انجام نشد.");
+      });
+    return () => request.abort();
+  }, [applicationId, returnTo, attempt]);
 
   const openClosure = async () => {
     try {
@@ -49,7 +72,7 @@ export function ApplicantCaseOverview({ applicationId, returnTo }: { application
         <div>
           <p className="text-xs font-bold text-[var(--sds-text-secondary)]">نمای کلی پرونده متقاضی</p>
           <h2 className="mt-1 text-lg font-black text-[var(--sds-text-primary)]">
-            {overview?.candidateName || "در حال بارگذاری…"}
+            {overview ? overview.candidateName || "—" : overviewError ? "نمای کلی در دسترس نیست" : "در حال بارگذاری…"}
           </h2>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -63,6 +86,10 @@ export function ApplicantCaseOverview({ applicationId, returnTo }: { application
           />
         </div>
       </div>
+      {overviewError && (
+        <ErpInlineState kind="error" title={overviewError}
+          action={{ label: "دریافت دوبارهٔ نمای کلی", onClick: () => setAttempt(value => value + 1) }} />
+      )}
       {error && <ErpInlineState kind="error" title={error} />}
       {overview && (
         <>

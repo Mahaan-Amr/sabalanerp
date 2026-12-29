@@ -5,7 +5,7 @@ import { ErpButton, ErpCheckbox, ErpField, ErpInlineState, ErpSection, ErpSearch
 import { userFacingError } from '@/features/dispatch/userFacingError';
 import { ProjectReturnMeasurement, ProjectReturnWidth } from './ProjectReturnMeasurement';
 import { damagedProjectReturnAreaLabel, healthyProjectReturnAreaLabel, projectReturnDetailsText } from './projectReturnAreaFacts';
-import { emptyProjectReturnQuantity, resolveProjectReturnQuantity, resolveProjectReturnWidth, projectReturnQuantityDraft } from './projectReturnQuantity';
+import { emptyProjectReturnQuantity, projectReturnMeasurements, projectReturnQuantityDraft } from './projectReturnQuantity';
 import { projectReturnReceiptApi, type ProjectReturnProduct, type ProjectReturnReceipt } from './projectReturnReceiptApi';
 import { StoneReturnLookup } from './StoneReturnLookup';
 import type { StoneReturnOption } from './stoneReturnApi';
@@ -17,16 +17,17 @@ export function ProjectReturnCorrectionForm({ receipt, onSubmitted }: {
   const item = receipt.version.items[0];
   const [projects, setProjects] = useState<StoneReturnOption[]>(() =>
     receipt.version.projects.map(project => ({ id: project.projectId, label: project.projectName })));
-  const [healthy, setHealthy] = useState(() => projectReturnQuantityDraft(item.healthyQuantity, item.healthyCalculation));
-  const [damaged, setDamaged] = useState(() => projectReturnQuantityDraft(item.damagedQuantity, item.damagedCalculation));
+  const [healthy, setHealthy] = useState(() => projectReturnQuantityDraft(item.unit, item.healthyQuantity, item.healthyCalculation));
+  const [damaged, setDamaged] = useState(() => projectReturnQuantityDraft(item.unit, item.damagedQuantity, item.damagedCalculation));
   const [hasDamage, setHasDamage] = useState(Number(item.damagedQuantity) > 0);
   const [manualWidth, setManualWidth] = useState(item.configurationKey ? item.effectiveWidthMeters ?? '' : '');
   const [configurations, setConfigurations] = useState<ProjectReturnProduct[]>([]);
   const [configurationKey, setConfigurationKey] = useState(item.configurationKey ?? '');
   const [loadingWidth, setLoadingWidth] = useState(true);
   const [widthError, setWidthError] = useState('');
-  const suggestedWidth = configurations.find(option => option.configurationKey === configurationKey)?.suggestedWidthMeters;
-  const widthMeters = suggestedWidth ?? resolveProjectReturnWidth(manualWidth);
+  const selected = configurations.find(option => option.configurationKey === configurationKey);
+  const { widthMeters, requiresWidth, healthy: accepted, damaged: rejected } =
+    projectReturnMeasurements(selected ?? { unit: item.unit }, manualWidth, healthy, hasDamage ? damaged : emptyProjectReturnQuantity());
   const [pending, setPending] = useState(false);
   const [validate, setValidate] = useState(false);
   const [error, setError] = useState('');
@@ -70,13 +71,11 @@ export function ProjectReturnCorrectionForm({ receipt, onSubmitted }: {
     setError('');
     setValidate(true);
     if (!projects.length) return setError('حداقل یک پروژهٔ این مشتری را انتخاب کنید.');
-    const accepted = resolveProjectReturnQuantity(healthy, item.unit);
-    const rejected = resolveProjectReturnQuantity(hasDamage ? damaged : emptyProjectReturnQuantity(), item.unit);
+    if (!configurationKey) return setError('مشخصات سنگ را انتخاب کنید.');
+    if (requiresWidth && !widthMeters) return setError('عرض مادر سنگ باید بزرگ‌تر از صفر باشد.');
     if (!accepted || !rejected || [accepted.value, rejected.value].every(value => /^0(?:\.0+)?$/.test(value))) {
       return setError('مقدار سالم یا آسیب‌دیده را وارد کنید.');
     }
-    if (!configurationKey) return setError('مشخصات سنگ را انتخاب کنید.');
-    if (item.unit === 'meter' && !widthMeters) return setError('عرض مادر سنگ باید بزرگ‌تر از صفر باشد.');
     busy.current = true;
     setPending(true);
     try {
@@ -123,7 +122,8 @@ export function ProjectReturnCorrectionForm({ receipt, onSubmitted }: {
           </option>)}
         </ErpSearchableSelect>
       </ErpField>}
-      {item.unit === 'meter' && !loadingWidth && <ProjectReturnWidth recorded={suggestedWidth} manual={manualWidth}
+      {!loadingWidth && <ProjectReturnWidth recorded={selected?.suggestedWidthMeters} manual={manualWidth}
+        requested={selected?.productDetails?.requestedWidthMeters} requiresWidth={requiresWidth}
         onChange={setManualWidth} validate={validate} />}
       <div className="grid gap-4 md:grid-cols-2">
         <ProjectReturnMeasurement label="مقدار سالم" productName={item.productName} unit={item.unit} draft={healthy}

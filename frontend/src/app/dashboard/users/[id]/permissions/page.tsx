@@ -11,8 +11,8 @@ export default function UserPermissionsRedirectPage(props: { params: Promise<{ i
   }, [params.id, router]);
 
   return (
-    <main className="sds-workspace text-center">
+    <section aria-label="انتقال به مدیریت دسترسی‌ها" className="sds-workspace text-center">
       <p className="text-secondary">در حال انتقال به صفحه مدیریت دسترسی‌ها...</p>
-    </main>
+    </section>
   );
 }

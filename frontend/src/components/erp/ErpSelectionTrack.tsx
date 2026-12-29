@@ -20,7 +20,12 @@ function measureTrack(root: HTMLDivElement, layer: HTMLElement) {
   });
   const min = Math.min(...options.map(option => option.left));
   const max = Math.max(...options.map(option => option.left + option.width));
-  return { options, min, max, rtl, scale };
+  const top = Math.min(...options.map(option => option.top));
+  const bottom = Math.max(...options.map(option => option.top + option.height));
+  // Buttons on separate rows have non-overlapping vertical ranges.
+  const firstRowEnd = Math.min(...options.filter(option => option.height > 0).map(option => option.top + option.height));
+  const wrapped = options.some(option => option.height > 0 && option.top >= firstRowEnd);
+  return { options, min, max, top, bottom, wrapped, rtl, scale };
 }
 
 export function ErpSelectionTrack({ children, className, compact, ...props }: React.ComponentPropsWithoutRef<'div'> & { compact?: boolean }) {
@@ -31,6 +36,7 @@ export function ErpSelectionTrack({ children, className, compact, ...props }: Re
   const drag = React.useRef<{
     id: number; x: number; left: number; origin: number; scale: number;
     min: number; max: number; position: number; frame: number | null; active: boolean;
+    y: number; top: number; minTop: number; maxTop: number; positionY: number; wrapped: boolean;
   } | null>(null);
   const dragClick = React.useRef(false);
 
@@ -45,7 +51,8 @@ export function ErpSelectionTrack({ children, className, compact, ...props }: Re
     }
     const layer = indicator.parentElement;
     if (!layer) return;
-    const { options, min, max, rtl } = measureTrack(root, layer);
+    const { options, min, max, wrapped, rtl } = measureTrack(root, layer);
+    root.toggleAttribute('data-wrapped', wrapped);
     const box = options.find(option => option.button === active);
     if (!box?.width || !box.height) {
       delete root.dataset.lensReady;
@@ -84,7 +91,10 @@ export function ErpSelectionTrack({ children, className, compact, ...props }: Re
     drag.current = null;
     if (start.frame != null) cancelAnimationFrame(start.frame);
     const root = event.currentTarget;
-    if (start.active) root.style.setProperty('--lens-left', `${start.position}px`);
+    if (start.active) {
+      root.style.setProperty('--lens-left', `${start.position}px`);
+      root.style.setProperty('--lens-top', `${start.positionY}px`);
+    }
     delete root.dataset.dragging;
     if (!cancelled && start.active) {
       const target = Array.from(root.querySelectorAll<HTMLButtonElement>(optionSelector)).find(button => {
@@ -129,7 +139,7 @@ export function ErpSelectionTrack({ children, className, compact, ...props }: Re
       if (active && active.contains(event.target as Node) && !active.disabled) {
         const layer = lens.current?.parentElement;
         if (!layer) return;
-        const { options, min, max, rtl, scale } = measureTrack(root, layer);
+        const { options, min, max, top, bottom, wrapped, rtl, scale } = measureTrack(root, layer);
         const box = options.find(option => option.button === active);
         if (!box) return;
         const { left, width } = box;
@@ -137,6 +147,7 @@ export function ErpSelectionTrack({ children, className, compact, ...props }: Re
         drag.current = {
           id: event.pointerId, x: event.clientX, left, origin, scale,
           min, max: max - width,
+          y: event.clientY, top: box.top, minTop: top, maxTop: bottom - box.height, positionY: box.top, wrapped,
           position: left + origin, frame: null, active: false,
         };
       }
@@ -146,7 +157,8 @@ export function ErpSelectionTrack({ children, className, compact, ...props }: Re
       if (!start || start.id !== event.pointerId) return;
       const root = event.currentTarget;
       const movement = event.clientX - start.x;
-      if (!start.active && Math.abs(movement) < 6) return;
+      const vertical = start.wrapped ? event.clientY - start.y : 0;
+      if (!start.active && Math.hypot(movement, vertical) < 6) return;
       if (!start.active) {
         start.active = true;
         root.dataset.dragging = '';
@@ -154,9 +166,11 @@ export function ErpSelectionTrack({ children, className, compact, ...props }: Re
       }
       const left = Math.max(start.min, Math.min(start.max, start.left + movement / start.scale));
       start.position = left + start.origin;
+      start.positionY = Math.max(start.minTop, Math.min(start.maxTop, start.top + vertical / start.scale));
       if (start.frame == null) start.frame = requestAnimationFrame(() => {
         start.frame = null;
         root.style.setProperty('--lens-left', `${start.position}px`);
+        root.style.setProperty('--lens-top', `${start.positionY}px`);
       });
     }}
     onPointerUp={event => finish(event, false)}

@@ -137,7 +137,7 @@ export function ScoreControl({
   return (
     <div className="space-y-2">
       <div
-        className="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-6"
+        className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,7rem),1fr))] gap-2"
         role="group"
         aria-label="امتیاز معیار"
       >
@@ -151,7 +151,7 @@ export function ScoreControl({
                 onClick={() => onChange(numericScore)}
                 variant={value === numericScore ? "solid" : "soft"}
                 tone={value === numericScore ? "primary" : "neutral"}
-                className="min-h-11"
+                className="sds-multiline-action min-h-11 min-w-0 !px-1"
               />
             );
           },
@@ -161,7 +161,7 @@ export function ScoreControl({
           onClick={() => onChange("UNASSESSED")}
           variant={value === "UNASSESSED" ? "outline" : "ghost"}
           tone="neutral"
-          className="min-h-11"
+          className="sds-multiline-action min-h-11 min-w-0 !px-1"
         />}
       </div>
       <div className="flex min-h-11 items-center justify-end">
@@ -394,6 +394,7 @@ function CriterionEditor({
               دلیل ارزیابی
             </FieldLabel>
             <ErpTextarea
+              aria-label={`دلیل ارزیابی ${criterion.title}`}
               rows={2}
               value={answer.note}
               onChange={(event) => update("note", event.target.value)}
@@ -430,6 +431,7 @@ function CriterionEditor({
               دلیل ارزیابی
             </FieldLabel>
             <ErpTextarea
+              aria-label={`دلیل ارزیابی ${criterion.title}`}
               rows={2}
               value={answer.note}
               onChange={(event) => update("note", event.target.value)}
@@ -724,7 +726,7 @@ function WorksheetVariant({
       <ProgressSummary state={state} />
       {worksheetGroups.map((group) => (
         <ErpSection key={group.title} title={group.title}>
-          <div className="grid gap-4 xl:grid-cols-2">
+          <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
             {group.ids.map((id) => {
               const criterion = interviewCriteria.find(
                 (item) => item.id === id,
@@ -811,7 +813,7 @@ function DecisionDeskVariant({
 
   return (
     <div className="space-y-4">
-      <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_22rem]">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_22rem]">
         <ErpSection
           title="شواهد مصاحبه"
           description="معیارها بر اساس وضعیت ثبت مرتب شده‌اند."
@@ -1332,27 +1334,35 @@ function PrototypeSwitcher({
   }, [cycle]);
 
   return (
-    <div className="fixed bottom-4 left-1/2 z-[100] flex -translate-x-1/2 items-center gap-2 rounded-full border border-[var(--sds-border-strong)] bg-[var(--sds-surface-raised)] p-2 shadow-[var(--sds-shadow-raised)]">
-      <ErpButton
-        label="طرح قبلی"
-        icon={FaArrowRight}
-        onClick={() => cycle(-1)}
-        variant="ghost"
-        tone="neutral"
-        className="min-h-11"
-      />
-      <span className="min-w-36 text-center text-sm font-bold text-[var(--sds-text-primary)]">
-        {variant} · {variantNames[variant]}
-      </span>
-      <ErpButton
-        label="طرح بعدی"
-        icon={FaArrowLeft}
-        onClick={() => cycle(1)}
-        variant="ghost"
-        tone="neutral"
-        className="min-h-11"
-      />
-    </div>
+    <nav
+      aria-label="تغییر طرح مصاحبه"
+      className="fixed inset-x-2 bottom-4 z-[100] mx-auto max-w-[25rem] rounded-2xl border border-[var(--sds-border-strong)] bg-[var(--sds-surface-raised)] p-1 shadow-[var(--sds-shadow-raised)] [container-type:inline-size]"
+    >
+      <div className="grid grid-cols-2 items-center gap-1 [@container(min-width:22rem)]:grid-cols-[1fr_auto_1fr]">
+        <ErpButton
+          label="طرح قبلی"
+          icon={FaArrowRight}
+          onClick={() => cycle(-1)}
+          variant="ghost"
+          tone="neutral"
+          className="min-h-11 !px-1 [@container(max-width:9rem)]:text-xs [@container(max-width:13rem)]:[&>svg]:hidden"
+        />
+        <span
+          aria-live="polite"
+          className="sds-text-primary order-first col-span-2 text-center text-sm font-bold [@container(min-width:22rem)]:order-none [@container(min-width:22rem)]:col-span-1"
+        >
+          {variant} · {variantNames[variant]}
+        </span>
+        <ErpButton
+          label="طرح بعدی"
+          icon={FaArrowLeft}
+          onClick={() => cycle(1)}
+          variant="ghost"
+          tone="neutral"
+          className="min-h-11 !px-1 [@container(max-width:9rem)]:text-xs [@container(max-width:13rem)]:[&>svg]:hidden"
+        />
+      </div>
+    </nav>
   );
 }
 
@@ -1854,7 +1864,7 @@ export default function HrInterviewPrototype() {
   );
 
   return (
-    <div dir="rtl" className="pb-24">
+    <div dir="rtl" className="pb-24 [overflow-wrap:anywhere]">
       <ErpPage appearance="glass"
         eyebrow="نمونه آزمایشی · اطلاعات ذخیره نمی‌شود"
         title="مصاحبه اولیه HR و بررسی‌های مدیریت"

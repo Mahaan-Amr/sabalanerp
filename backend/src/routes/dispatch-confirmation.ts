@@ -1,3 +1,5 @@
+import { DeterministicBiometricSimulator } from '../services/biometricSimulator';
+import { createDispatchConfirmationService as service, simulatorEnabled, templateVault } from '../services/dispatchConfirmationRuntime';
 import { managerialLoadingReason } from '../services/managerialLoadingAuthority';
 import { reportAccountingRequestFailure } from '../middleware/accountingRequestObserver';
 import { prisma } from '../lib/prisma';
@@ -6,13 +8,9 @@ import express, { Response } from 'express';
 import { PrismaClient } from '@prisma/client';
 import { protect, AuthRequest } from '../middleware/auth';
 import { FEATURE_PERMISSIONS, FEATURES, requireNarrowFeatureAccess } from '../middleware/feature';
-import { DeterministicBiometricSimulator } from '../services/biometricSimulator';
-import { ProtectedTemplateVault } from '../services/biometricTemplateVault';
-import { DispatchConfirmationConflictError, DispatchConfirmationService, DispatchConfirmationValidationError } from '../services/dispatchConfirmation';
+import { DispatchConfirmationConflictError, DispatchConfirmationValidationError } from '../services/dispatchConfirmation';
 import { SalesInvoiceError } from '../services/salesDispatchInvoice/source';
-import smsService from '../services/smsService';
 import { listLocalDispatchSms, localDispatchSmsInboxEnabled } from '../services/localDispatchSmsInbox';
-import { BiometricConnector } from '../services/biometricProtocol';
 import { createHmac, randomUUID } from 'node:crypto';
 import { PilotSafetyPauseError } from '../services/dispatchCutover';
 import { resolveNarrowFeatureAccess } from '../services/narrowFeatureAccess';
@@ -30,31 +28,9 @@ router.get('/sandbox/sms-inbox', (req: AuthRequest, res, next) =>
 });
 
 const subjectKey = (req: AuthRequest) => req.path.startsWith('/external-drivers/') ? `external:${req.params.personnelId}` : req.params.personnelId;
-const simulatorEnabled = () => process.env.NODE_ENV !== 'production' && process.env.BIOMETRIC_CONNECTOR_MODE === 'simulator';
 const workstationGateway = () => {
   try { return new BiometricWorkstationGateway(prisma, readBiometricWorkstationConfig()); }
   catch { throw new DispatchConfirmationConflictError('Biometric workstations are not configured.'); }
-};
-const unavailableConnector: BiometricConnector = { execute: async (command) => ({ commandId: command.commandId, operation: command.operation,
-  availability: 'UNAVAILABLE', device: { model: 'UNCONFIGURED', serial: 'UNCONFIGURED', connectorVersion: 'none', sdkVersion: 'none' },
-  captureQuality: { state: 'NOT_EVALUATED' }, liveness: { state: 'NOT_EVALUATED' }, match: { state: 'NOT_EVALUATED' },
-  fallback: { goodQualityLiveNonMatchCount: 0, eligible: false }, errorCategory: 'INVALID_COMMAND', retryable: false }) };
-
-const templateVault = () => {
-  const encodedKey = process.env.BIOMETRIC_TEMPLATE_KEY_BASE64 || '';
-  const key = Buffer.from(encodedKey, 'base64');
-  if (key.length !== 32) throw new DispatchConfirmationConflictError('Biometric template protection is not configured.');
-  return new ProtectedTemplateVault({ activeKeyId: 'dispatch-v1', keys: { 'dispatch-v1': key } });
-};
-const service = () => {
-  const simulatorAllowed = simulatorEnabled();
-  return new DispatchConfirmationService(prisma, { connector: simulatorAllowed ? new DeterministicBiometricSimulator() : unavailableConnector,
-    vault: templateVault(),
-    otpSecret: process.env.DISPATCH_CONFIRMATION_OTP_SECRET || '',
-    sendOtp: async ({ phone, code, dispatchNumber, expiresAt }) => {
-      const result = await smsService.sendDispatchConfirmationOtp({ phoneNumber: phone, code, dispatchNumber, expiresAt });
-      if (!result.success) throw new Error(result.error || 'OTP delivery failed');
-    } });
 };
 const biometricErrorText = (message: string) => ({
   'At least two distinct fingers are required.': 'برای ثبت بیومتریک، اثر دو انگشت متفاوت لازم است.',
@@ -63,7 +39,6 @@ const biometricErrorText = (message: string) => ({
   'Fingerprint capture image was not found.': 'تصویر اثر انگشت برای این ثبت موجود نیست.',
   'The protected enrollment is unavailable.': 'اثر انگشت فعال در دسترس نیست؛ ثبت بیومتریک راننده را بررسی کنید.',
   'This session does not accept biometric verification.': 'این نوبت برای بررسی اثر انگشت فعال نیست؛ تأیید هویت را دوباره آغاز کنید.',
-  'A qualifying biometric failure is required.': 'روش جایگزین فقط پس از خطای معتبر حسگر یا دو عدم تطبیق معتبر پیاپی در همین نوبت مجاز است.',
   'The confirmation session is not active.': 'این نوبت تأیید هویت فعال نیست؛ وضعیت بارنامه را بررسی و نوبت جدید آغاز کنید.',
   'The confirmation session expired.': 'مهلت تأیید هویت تمام شده است؛ نوبت جدید آغاز کنید.',
   'Physical enrollment commands are disabled in simulator mode.': 'محیط محلی در حالت شبیه‌سازی است و فرمان حسگر واقعی صادر نمی‌کند.',

@@ -74,9 +74,10 @@ export default function EnhancedDropdown({
   const listboxId = useId();
   const [searchTerm, setSearchTerm] = useState('');
   useEffect(() => { onSearchChange?.(searchTerm); }, [searchTerm, onSearchChange]);
-  const [highlightedIndex, setHighlightedIndex] = useState(-1);
+  const [highlightedValue, setHighlightedValue] = useState<string | null>(null);
   const [portalPosition, setPortalPosition] = useState({
-    top: 0,
+    anchor: 0,
+    openAbove: false,
     left: 0,
     width: 0,
     maxHeight: 0,
@@ -86,9 +87,20 @@ export default function EnhancedDropdown({
   const dropdownRef = useRef<HTMLButtonElement>(null);
   const portalRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
-  const optionRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const listRef = useRef<HTMLDivElement>(null);
+
+  const close = React.useCallback(() => {
+    setIsOpen(false);
+    setSearchTerm('');
+    setHighlightedValue(null);
+  }, []);
+
+  useEffect(() => {
+    if (disabled) close();
+  }, [disabled, close]);
 
   const filteredOptions = useMemo(() => {
+    if (loading || disabled) return [];
     if (!filterLocally || !searchable || !searchTerm.trim()) {
       return options;
     }
@@ -97,10 +109,10 @@ export default function EnhancedDropdown({
     return options.filter(
       (option) => normalizeDropdownSearch(option.label).includes(q) || normalizeDropdownSearch(option.value).includes(q)
     );
-  }, [filterLocally, options, searchTerm, searchable]);
+  }, [disabled, filterLocally, loading, options, searchTerm, searchable]);
 
   const groupedOptions = useMemo(() => {
-    const groups: Record<string, DropdownOption[]> = {};
+    const groups: Record<string, DropdownOption[]> = Object.create(null);
     const ungrouped: DropdownOption[] = [];
 
     filteredOptions.forEach((option) => {
@@ -117,9 +129,20 @@ export default function EnhancedDropdown({
     return { groups, ungrouped };
   }, [filteredOptions]);
 
-  const keyboardOptions = useMemo(() => [
+  const orderedOptions = useMemo(() => [
     ...groupedOptions.ungrouped, ...Object.values(groupedOptions.groups).flat(),
   ], [groupedOptions]);
+
+  // Keep the identity, not a row number that a new response could reuse.
+  const enabledOptions = orderedOptions.filter(option => !option.disabled);
+  const activeIndex = orderedOptions.findIndex(option => option.value === highlightedValue && !option.disabled);
+  const activeOption = orderedOptions[activeIndex];
+  const activeId = activeOption ? `${listboxId}-option-${activeIndex}` : undefined;
+  const name = ariaLabel || label || placeholder;
+
+  useEffect(() => {
+    if (!activeOption && highlightedValue !== null) setHighlightedValue(null);
+  }, [activeOption, highlightedValue]);
 
   const selectedOption = options.find((option) => option.value === value);
   const displayValue = selectedOption ? selectedOption.label : '';
@@ -131,7 +154,7 @@ export default function EnhancedDropdown({
 
     const rect = dropdownRef.current.getBoundingClientRect();
     if (!rect.width || !rect.height) {
-      setIsOpen(false);
+      close();
       return;
     }
     // Bounding rectangles use viewport pixels while the fixed portal inherits CSS zoom.
@@ -155,27 +178,31 @@ export default function EnhancedDropdown({
     const spaceAbove = rect.top / zoom - viewportTop - 16;
     const openAbove = spaceBelow < requiredHeight && spaceAbove > spaceBelow;
 
-    let top = openAbove ? rect.top / zoom - Math.min(maxHeight, spaceAbove) - 8 : rect.bottom / zoom + 8;
+    // Anchor the near edge even when a short list shrinks further during a search.
+    const anchor = openAbove
+      ? Math.min(rect.top / zoom, viewportBottom) - 8
+      : Math.max(rect.bottom / zoom, viewportTop) + 8;
     const anchorLeft = getComputedStyle(dropdownRef.current).direction === 'rtl'
       ? rect.right / zoom - dropdownWidth
       : rect.left / zoom;
     const left = Math.max(viewportLeft + 8, Math.min(anchorLeft, viewportLeft + viewportWidth - dropdownWidth - 8));
 
-    const availableHeight = Math.max(0, Math.min(maxHeight, openAbove ? spaceAbove : spaceBelow));
+    // Keep the scrollport on the same CSS pixel grid as clientHeight and offsetTop.
+    // A fractional last pixel can clip the highlighted row at double zoom in WebKit.
+    const availableHeight = Math.max(0, Math.floor(Math.min(maxHeight, openAbove ? spaceAbove : spaceBelow)));
     const optionsMaxHeight = Math.max(0, availableHeight - searchHeight);
 
-    top = Math.max(top, viewportTop + 8);
-
     setPortalPosition({
-      top,
+      anchor,
+      openAbove,
       left,
       width: dropdownWidth,
       maxHeight: availableHeight,
       optionsMaxHeight
     });
-  }, [glass, maxHeight, searchable]);
+  }, [close, glass, maxHeight, searchable]);
 
-  useEffect(() => {
+  React.useLayoutEffect(() => {
     if (!isOpen) {
       return;
     }
@@ -185,24 +212,21 @@ export default function EnhancedDropdown({
     if (portalRef.current?.popover === 'manual') portalRef.current.showPopover();
     updatePortalPosition();
 
-    const handleClickOutside = (event: MouseEvent) => {
-      const target = event.target as Node;
-      if (
-        dropdownRef.current &&
-        !dropdownRef.current.contains(target) &&
-        portalRef.current &&
-        !portalRef.current.contains(target)
-      ) {
-        setIsOpen(false);
-        setSearchTerm('');
-        setHighlightedIndex(-1);
+    const handleOutside = (event: Event) => {
+      const target = event.target;
+      if (target instanceof Node && !dropdownRef.current?.contains(target) && !portalRef.current?.contains(target)) {
+        close();
       }
     };
 
     const handleResize = () => updatePortalPosition();
-    const handleScroll = () => updatePortalPosition();
+    const handleScroll = (event: Event) => {
+      if (event.target instanceof Node && portalRef.current?.contains(event.target)) return;
+      updatePortalPosition();
+    };
 
-    document.addEventListener('mousedown', handleClickOutside);
+    document.addEventListener('pointerdown', handleOutside, true);
+    document.addEventListener('focusin', handleOutside, true);
     window.addEventListener('resize', handleResize);
     window.addEventListener('scroll', handleScroll, true);
     const viewport = searchable ? window.visualViewport : undefined;
@@ -210,31 +234,32 @@ export default function EnhancedDropdown({
     viewport?.addEventListener('scroll', handleScroll);
 
     return () => {
-      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('pointerdown', handleOutside, true);
+      document.removeEventListener('focusin', handleOutside, true);
       window.removeEventListener('resize', handleResize);
       window.removeEventListener('scroll', handleScroll, true);
       viewport?.removeEventListener('resize', handleResize);
       viewport?.removeEventListener('scroll', handleScroll);
     };
-  }, [isOpen, searchable, updatePortalPosition]);
+  }, [close, isOpen, searchable, updatePortalPosition]);
 
-  useEffect(() => {
-    if (!isOpen || !searchable) return;
-    const timer = window.setTimeout(() => searchRef.current?.focus({ preventScroll: true }), 50);
-    return () => window.clearTimeout(timer);
+  React.useLayoutEffect(() => {
+    if (isOpen && searchable) searchRef.current?.focus({ preventScroll: true });
   }, [isOpen, searchable]);
 
-  const handleOptionSelect = (optionValue: string) => {
-    if (glass) dropdownRef.current?.focus({ preventScroll: true });
-    onChange(optionValue);
-    setIsOpen(false);
-    setSearchTerm('');
-    setHighlightedIndex(-1);
+  const restoreFocus = () => dropdownRef.current?.focus({ preventScroll: true });
+
+  const handleOptionSelect = (option: DropdownOption) => {
+    if (!isOpen || loading || disabled || option.disabled) return;
+    restoreFocus();
+    close();
+    onChange(option.value);
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (disabled || e.nativeEvent.isComposing) return;
     if (!isOpen) {
-      if (e.key === 'Enter' || e.key === ' ' || e.key === 'ArrowDown') {
+      if (['Enter', ' ', 'ArrowDown', 'ArrowUp'].includes(e.key)) {
         e.preventDefault();
         setIsOpen(true);
       }
@@ -243,28 +268,29 @@ export default function EnhancedDropdown({
 
     switch (e.key) {
       case 'ArrowDown':
+      case 'ArrowUp': {
         e.preventDefault();
-        setHighlightedIndex((prev) => (prev < keyboardOptions.length - 1 ? prev + 1 : 0));
+        const count = enabledOptions.length;
+        if (!count) return;
+        const index = enabledOptions.indexOf(activeOption);
+        const next = e.key === 'ArrowDown' ? (index + 1) % count : (index <= 0 ? count - 1 : index - 1);
+        setHighlightedValue(enabledOptions[next].value);
         break;
-      case 'ArrowUp':
-        e.preventDefault();
-        setHighlightedIndex((prev) => (prev > 0 ? prev - 1 : keyboardOptions.length - 1));
-        break;
+      }
       case 'Enter':
         e.preventDefault();
-        if (highlightedIndex >= 0 && keyboardOptions[highlightedIndex] && !keyboardOptions[highlightedIndex].disabled) {
-          handleOptionSelect(keyboardOptions[highlightedIndex].value);
-        }
+        if (activeOption) handleOptionSelect(activeOption);
+        break;
+      case 'Tab':
+        // Native Tab must resume from the field, not from the portal at the end of the document.
+        restoreFocus();
+        close();
         break;
       case 'Escape':
         e.preventDefault();
         e.stopPropagation();
-        setIsOpen(false);
-        setSearchTerm('');
-        setHighlightedIndex(-1);
-        window.requestAnimationFrame(() => dropdownRef.current?.focus());
-        break;
-      default:
+        restoreFocus();
+        close();
         break;
     }
   };
@@ -276,99 +302,69 @@ export default function EnhancedDropdown({
     </span>
   ) : <span className="min-w-0 [overflow-wrap:anywhere]">{label}</span>;
 
+  const renderOption = (option: DropdownOption, index: number) => (
+    <ErpPressable
+      key={option.value}
+      id={`${listboxId}-option-${index}`}
+      onMouseDown={event => event.preventDefault()}
+      onClick={() => handleOptionSelect(option)}
+      disabled={option.disabled}
+      tabIndex={-1}
+      role="option"
+      aria-selected={value === option.value}
+      data-highlighted={activeIndex === index || undefined}
+      className={`flex min-h-10 w-full cursor-pointer items-center justify-between gap-2 text-start rounded-lg px-3 py-2 text-sm transition-colors ${
+        option.disabled
+          ? 'cursor-not-allowed sds-text-muted opacity-60'
+          : activeIndex === index
+          ? 'bg-[var(--sds-accent-soft)] text-[var(--sds-accent)]'
+          : 'sds-text-primary hover:bg-[var(--sds-surface-subtle)]'
+      }`}
+    >
+      {renderOptionLabel(option)}
+      {value === option.value && <FaCheck className="shrink-0 text-[var(--sds-accent)] text-sm" />}
+    </ErpPressable>
+  );
+
   const renderOptions = () => {
-    if (loading) {
-      return (
-        <div className="p-4 text-center text-sm sds-text-muted ">
-          <div className="animate-spin w-6 h-6 border-2 border-[var(--sds-accent)] border-t-transparent rounded-full mx-auto mb-2" />
-          در حال دریافت…
-        </div>
-      );
-    }
-
-    if (filteredOptions.length === 0) {
-      return <div className="p-4 text-center text-sm sds-text-muted ">{noOptionsText}</div>;
-    }
-
+    let offset = groupedOptions.ungrouped.length;
     return (
-      <div>
-        {groupedOptions.ungrouped.map((option, index) => (
-          <ErpPressable
-              key={option.value}
-              id={`${listboxId}-option-${index}`}
-            ref={(el) => {
-              optionRefs.current[index] = el;
-            }}
-            onClick={() => !option.disabled && handleOptionSelect(option.value)}
-            disabled={option.disabled}
-            tabIndex={-1}
-            role="option"
-            aria-selected={value === option.value}
-            data-highlighted={highlightedIndex === index || undefined}
-            className={`flex min-h-10 w-full cursor-pointer items-center justify-between gap-2 text-start rounded-lg px-3 py-2 text-sm transition-colors ${
-              option.disabled
-                ? 'cursor-not-allowed sds-text-muted opacity-60 '
-                : highlightedIndex === index
-                ? 'bg-[var(--sds-accent-soft)] text-[var(--sds-accent)] dark:bg-[var(--sds-accent-soft)] '
-                : 'sds-text-primary hover:bg-[var(--sds-surface-subtle)]'
-            }`}
-          >
-            {renderOptionLabel(option)}
-            {value === option.value && <FaCheck className="shrink-0 text-[var(--sds-accent)] text-sm" />}
-          </ErpPressable>
-        ))}
-
-        {Object.entries(groupedOptions.groups).map(([groupName, groupOptions]) => (
-          <div key={groupName}>
-            <div className="px-3 py-2 text-xs font-semibold sds-text-muted ">{groupName}</div>
-            {groupOptions.map((option, index) => {
-              const globalIndex =
-                groupedOptions.ungrouped.length +
-                Object.entries(groupedOptions.groups)
-                  .slice(0, Object.keys(groupedOptions.groups).indexOf(groupName))
-                  .reduce((acc, [, opts]) => acc + opts.length, 0) +
-                index;
-
-              return (
-                <ErpPressable
-                  key={option.value}
-                  id={`${listboxId}-option-${globalIndex}`}
-                  ref={(el) => {
-                    optionRefs.current[globalIndex] = el;
-                  }}
-                  onClick={() => !option.disabled && handleOptionSelect(option.value)}
-                  disabled={option.disabled}
-                  tabIndex={-1}
-                  role="option"
-                  aria-selected={value === option.value}
-                  data-highlighted={highlightedIndex === globalIndex || undefined}
-                  className={`flex min-h-10 w-full cursor-pointer items-center justify-between gap-2 text-start rounded-lg px-3 py-2 text-sm transition-colors ${
-                    option.disabled
-                      ? 'cursor-not-allowed sds-text-muted opacity-60 '
-                      : highlightedIndex === globalIndex
-                      ? 'bg-[var(--sds-accent-soft)] text-[var(--sds-accent)] dark:bg-[var(--sds-accent-soft)] '
-                      : 'sds-text-primary hover:bg-[var(--sds-surface-subtle)]'
-                  }`}
-                >
-                  {renderOptionLabel(option)}
-                  {value === option.value && <FaCheck className="shrink-0 text-[var(--sds-accent)] text-sm" />}
-                </ErpPressable>
-              );
-            })}
-          </div>
-        ))}
-      </div>
+      <>
+        {groupedOptions.ungrouped.map(renderOption)}
+        {Object.entries(groupedOptions.groups).map(([groupName, groupOptions]) => {
+          const start = offset;
+          offset += groupOptions.length;
+          return (
+            <div key={groupName} role="group" aria-label={groupName}>
+              <div aria-hidden="true" className="px-3 py-2 text-xs font-semibold sds-text-muted">{groupName}</div>
+              {groupOptions.map((option, index) => renderOption(option, start + index))}
+            </div>
+          );
+        })}
+      </>
     );
   };
 
-  useEffect(() => {
-    if (highlightedIndex >= 0 && optionRefs.current[highlightedIndex]) {
-      optionRefs.current[highlightedIndex]?.scrollIntoView({
-        block: 'nearest',
-        behavior: 'smooth'
-      });
+  React.useLayoutEffect(() => {
+    const list = listRef.current;
+    const row = list?.querySelector<HTMLElement>('[data-highlighted]');
+    if (!list || !row || !activeId) return;
+    // Scroll only the option pane. Moving the document would also move the anchor.
+    const reveal = (behavior: ScrollBehavior) => {
+      const top = row.offsetTop - list.scrollTop;
+      const bottom = top + row.offsetHeight - list.clientHeight;
+      const delta = top < 0 ? top : Math.max(0, bottom);
+      // An instant scroll to the current position cancels any animation still in flight.
+      list.scrollTo({ top: list.scrollTop + delta, behavior: delta ? behavior : 'instant' });
+    };
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      reveal('instant');
+      return;
     }
-  }, [highlightedIndex]);
+    // When keys change direction within one frame, only scroll to the last target.
+    const frame = requestAnimationFrame(() => reveal('smooth'));
+    return () => cancelAnimationFrame(frame);
+  }, [activeId, portalPosition.optionsMaxHeight]);
 
   return (
     <div className={`relative ${className}`}>
@@ -393,21 +389,22 @@ export default function EnhancedDropdown({
           } ${triggerClassName}`}
           onClick={event => {
             // WebKit can leave focus outside a button activated by touch.
-            if (glass && !isOpen) event.currentTarget.focus({ preventScroll: true });
-            if (isOpen) { setSearchTerm(''); setHighlightedIndex(-1); }
-            setIsOpen(!isOpen);
+            if (isOpen) return close();
+            event.currentTarget.focus({ preventScroll: true });
+            setIsOpen(true);
           }}
           onKeyDown={handleKeyDown}
           disabled={disabled}
+          tabIndex={disabled ? -1 : 0}
           role="combobox"
           aria-expanded={isOpen}
-          aria-controls={listboxId}
-          aria-activedescendant={isOpen && highlightedIndex >= 0 ? `${listboxId}-option-${highlightedIndex}` : undefined}
+          aria-controls={isOpen ? listboxId : undefined}
+          aria-activedescendant={isOpen && !searchable ? activeId : undefined}
           aria-haspopup="listbox"
           aria-describedby={ariaDescribedBy}
           aria-invalid={ariaInvalid}
           aria-required={required || undefined}
-          aria-label={ariaLabel || label || placeholder}
+          aria-label={name}
         >
           <div className={`flex min-w-0 flex-1 items-center ${triggerContext ? 'gap-2 text-start' : ''}`}>
             {triggerContext && <span className="sds-text-secondary shrink-0 whitespace-nowrap text-xs">{triggerContext}</span>}
@@ -417,7 +414,7 @@ export default function EnhancedDropdown({
           </div>
 
           <div className="absolute left-3 top-1/2 flex -translate-y-1/2 items-center">
-            <FaChevronDown className={`text-xs sds-text-muted transition-transform duration-200 ${isOpen ? 'rotate-180' : ''}`} />
+            <FaChevronDown className={`text-xs sds-text-muted motion-safe:transition-transform motion-safe:duration-200 ${isOpen ? 'rotate-180' : ''}`} />
           </div>
         </ErpPressable>
 
@@ -437,15 +434,13 @@ export default function EnhancedDropdown({
             data-erp-warning-palette={complementWarnings ? 'complement' : undefined}
             data-persian-calendar-owned-overlay={calendarOwned ? 'true' : undefined}
             onKeyDown={handleKeyDown}
-            id={listboxId}
-            role="listbox"
-            aria-label={ariaLabel || label || placeholder}
+            data-erp-select-overlay
             className={`enhanced-dropdown-portal fixed z-[99999] overflow-hidden rounded-[var(--sds-radius-dialog)] border p-1 ${glass ? '' : 'border-[var(--sds-border-default)] bg-[var(--sds-dropdown-surface)] shadow-[var(--sds-shadow-raised)]'} ${presentationScope === 'workspace' ? 'sds-neumorphic-scope sds-neumorphic-workflow-scope' : ''}`}
             style={{
               margin: 0,
               right: 'auto',
-              bottom: 'auto',
-              top: `${portalPosition.top}px`,
+              bottom: portalPosition.openAbove ? `calc(100% - ${portalPosition.anchor}px)` : 'auto',
+              top: portalPosition.openAbove ? 'auto' : portalPosition.anchor,
               left: `${portalPosition.left}px`,
               width: `${portalPosition.width}px`,
               maxHeight: `${portalPosition.maxHeight}px`,
@@ -461,9 +456,12 @@ export default function EnhancedDropdown({
                     ref={searchRef}
                     type="text"
                     value={searchTerm}
-                    onChange={(e) => { setSearchTerm(e.target.value); setHighlightedIndex(-1); }}
+                    onChange={(e) => { setSearchTerm(e.target.value); setHighlightedValue(null); }}
                     placeholder="جستجو..."
                     aria-label="جستجوی گزینه‌ها"
+                    aria-controls={listboxId}
+                    aria-autocomplete="list"
+                    aria-activedescendant={activeId}
                     className="pr-10"
                   />
                 </div>
@@ -471,12 +469,24 @@ export default function EnhancedDropdown({
             )}
 
             <div
-              className="min-h-0 space-y-0.5 overflow-x-hidden overflow-y-auto overscroll-contain"
+              ref={listRef}
+              id={listboxId}
+              role="listbox"
+              aria-label={name}
+              aria-busy={loading || undefined}
+              data-erp-dropdown-material={glass ? 'glass' : undefined}
+              className="sds-dropdown-options relative min-h-0 space-y-0.5 overflow-x-hidden overflow-y-auto overscroll-contain"
               style={{ maxHeight: `${portalPosition.optionsMaxHeight}px` }}
               onWheelCapture={(e) => e.stopPropagation()}
             >
               {renderOptions()}
             </div>
+            {(loading || !filteredOptions.length) && (
+              <div role="status" className="overflow-y-auto p-4 text-center text-sm sds-text-muted">
+                {loading && <div aria-hidden="true" className="mx-auto mb-2 h-6 w-6 rounded-full border-2 border-[var(--sds-accent)] border-t-transparent motion-safe:animate-spin motion-reduce:hidden" />}
+                {loading ? 'در حال دریافت…' : noOptionsText}
+              </div>
+            )}
           </div>,
           overlayPortalContainer?.current || document.body
         )}

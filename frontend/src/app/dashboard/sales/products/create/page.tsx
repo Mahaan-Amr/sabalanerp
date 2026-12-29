@@ -217,9 +217,9 @@ const SearchableDropdown = ({
             >
               <div className="flex justify-between items-start">
                 <div>
-                  <h4 className="font-medium text-[var(--sds-text-primary)] dark:text-[var(--sds-text-primary)]">
+                  <span className="block font-medium text-[var(--sds-text-primary)]">
                     {item.namePersian}
-                  </h4>
+                  </span>
                   <p className="text-sm text-[var(--sds-text-secondary)] dark:text-[var(--sds-text-muted)]">
                     کد: <bdi dir="ltr">{item.code}</bdi>
                     {item.value != null && item.unit && <> · <bdi>{formatInventoryMeasurement(item.value, item.unit)}</bdi></>}
@@ -242,7 +242,7 @@ const SearchableDropdown = ({
 
     {selectedItem && (
       <ErpCard tone="primary" className="p-4">
-        <h4 className="font-medium text-[var(--sds-accent)] dark:text-[var(--sds-accent)] mb-2">انتخاب شده:</h4>
+        <h3 className="mb-2 font-medium text-[var(--sds-accent)]">انتخاب شده</h3>
         <p className="text-[var(--sds-accent)] dark:text-[var(--sds-accent)]">
           <strong>{selectedItem.namePersian}</strong> (<bdi dir="ltr">{selectedItem.code}</bdi>)
           {selectedItem.value != null && selectedItem.unit && <> · <bdi>{formatInventoryMeasurement(selectedItem.value, selectedItem.unit)}</bdi></>}

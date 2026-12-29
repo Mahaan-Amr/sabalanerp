@@ -19,7 +19,7 @@ import { normalizeStoneReturnQuantity, stoneReturnQuantityAtoms } from './stoneR
 import { ProjectReturnSettlementPreview } from './ProjectReturnSettlementPreview';
 import { ProjectReturnFacts } from './ProjectReturnFacts';
 import { projectReturnDetailsText, projectReturnQuantityFacts } from './projectReturnAreaFacts';
-import type { ProjectReturnLinearCalculation } from './projectReturnQuantity';
+import { ProjectReturnLineRows } from './ProjectReturnLineRows';
 import { ProjectReturnPriorPosting } from './ProjectReturnPriorPosting';
 
 
@@ -55,32 +55,23 @@ function unavailableRows(item: ReviewItem, fields: DraftFields) {
   return item.rows.filter(row => !available.has(sourceKey(row)) && fields.quantities[sourceKey(row)]);
 }
 
-function ProjectReturnLineRows({ label, calculation, width }: {
-  label: string;
-  calculation?: ProjectReturnLinearCalculation | null;
-  width?: string | null;
-}) {
-  if (!calculation || !('rows' in calculation) || !calculation.rows.length) return null;
-
-  return <table className="w-full text-start text-sm">
-    <caption className="py-2 text-start font-semibold sds-text-primary">{label}</caption>
-    <thead className="border-b border-[var(--sds-border-subtle)] text-xs sds-text-secondary">
-      <tr>
-        <th scope="col" className="py-2 pe-2 text-start">ردیف</th>
-        <th scope="col" className="py-2 pe-2 text-start">طول قطعه (متر)</th>
-        <th scope="col" className="py-2 pe-2 text-start">عرض مادر (متر)</th>
-        <th scope="col" className="py-2 text-start">تعداد قطعات</th>
-      </tr>
-    </thead>
-    <tbody className="divide-y divide-[var(--sds-border-subtle)] sds-text-primary">
-      {calculation.rows.map((row, index) => <tr key={index}>
-        <th scope="row" className="py-2 pe-2 text-start font-medium">{displayExactDecimal(String(index + 1))}</th>
-        <td className="break-all py-2 pe-2">{displayExactDecimal(row.length)}</td>
-        <td className="break-all py-2 pe-2">{width ? displayExactDecimal(width) : '—'}</td>
-        <td className="break-all py-2">{displayExactDecimal(row.pieceCount)}</td>
-      </tr>)}
-    </tbody>
-  </table>;
+// A receipt groups stock by mother width. Multiple sale rows need not
+// share the customer's cut width, and no length group identifies a sale.
+function reviewWidths(item: ReviewItem) {
+  const sources = item.rows.length
+    ? item.rows.map(row => item.candidates.find(candidate => sourceKey(candidate) === sourceKey(row)))
+    : item.candidates;
+  const common = (key: 'motherWidthMeters' | 'requestedWidthMeters') => {
+    const values = sources.map(source => source?.productDetails?.[key]);
+    if (!values.some(Boolean)) return item.productDetails?.[key];
+    return values.every(value => value === values[0]) ? values[0] : null;
+  };
+  const requested = common('requestedWidthMeters');
+  return {
+    mother: (item.configurationKey ? item.effectiveWidthMeters : null) ?? item.productDetails?.motherWidthMeters ?? common('motherWidthMeters'),
+    requested,
+    bySource: !requested && sources.some(source => source?.productDetails?.requestedWidthMeters),
+  };
 }
 
 function ItemReview({ item, projects, fields, errors, editable, pending, previewBlocked, onChange }: {
@@ -95,6 +86,8 @@ function ItemReview({ item, projects, fields, errors, editable, pending, preview
 }) {
   const quantity = (value: string) => displayStoneReturnQuantity(value, item.unit);
   const healthy = nonzero(item.healthyQuantity);
+  const widths = reviewWidths(item);
+  const unit = stoneReturnUnitLabels[item.unit] ?? item.unit;
   const linear = agreedRateBasis(item.unit) === 'HEALTHY_SQUARE_METER';
   const fieldsChanged = item.candidates.some(candidate => {
       const key = sourceKey(candidate);
@@ -109,30 +102,36 @@ function ItemReview({ item, projects, fields, errors, editable, pending, preview
   const savedRows = new Map(item.rows.map(row => [sourceKey(row), row.quantity]));
   const changeQuantity = (key: string, value: string) => onChange({ ...fields, quantities: { ...fields.quantities, [key]: value } });
 
-  return <div className="min-w-0 space-y-2 py-3 first:pt-0 last:pb-0">
+  return <div className="min-w-0 space-y-4 py-4 first:pt-0 last:pb-0">
       <div className="min-w-0">
         <h3 className="break-words text-sm font-semibold">{item.productName}</h3>
         <p className="text-xs sds-text-secondary"><bdi dir="ltr">{item.productCode}</bdi> · {stoneReturnUnitLabels[item.unit] ?? item.unit}</p>
       </div>
       <ProjectReturnFacts className="grid-cols-2 md:grid-cols-4" items={[
         ...projectReturnQuantityFacts(item, { includeLineSummary: false }),
-        ...(item.configurationKey && item.effectiveWidthMeters
-          ? [{ label: 'عرض مادر', value: displayStoneReturnQuantity(item.effectiveWidthMeters, 'متر') }] : []),
+        ...(!item.configurationKey && item.effectiveWidthMeters ? [{ label: 'عرض مبنای رسید',
+          value: displayStoneReturnQuantity(item.effectiveWidthMeters, 'متر') }] : []),
+        ...(widths.mother ? [{ label: item.configurationKey && item.effectiveWidthMeters ? 'عرض مادر' : 'عرض مادر مرجع',
+          value: displayStoneReturnQuantity(widths.mother, 'متر') }] : []),
+        ...(widths.requested ? [{ label: 'عرض محصول سفارشی', value: displayStoneReturnQuantity(widths.requested, 'متر') }] : []),
         ...(projectReturnDetailsText(item.productDetails) ? [{ label: 'ابزار و پرداخت', value: projectReturnDetailsText(item.productDetails) }] : []),
         ...(healthy ? [
           { label: 'تخصیص ذخیره‌شده', value: quantity(item.allocatedQuantity) },
           { label: item.candidates.length ? 'تخصیص‌نیافته' : 'فاقد مرجع', value: quantity(item.unallocatedQuantity) },
         ] : []),
       ]} />
-      <ProjectReturnLineRows label="خط رأس سالم" calculation={item.healthyCalculation} width={item.effectiveWidthMeters} />
+      {widths.bySource && <p className="text-xs sds-text-secondary">عرض محصول سفارشی را در مشخصات هر قرارداد ببینید.</p>}
+      <ProjectReturnLineRows label="خط رأس سالم" calculation={item.healthyCalculation}
+        width={item.effectiveWidthMeters} legacyWidth={!item.configurationKey} requestedWidth={widths.requested} />
       {nonzero(item.damagedQuantity) && <ProjectReturnLineRows
-        label="خط رأس آسیب‌دیده" calculation={item.damagedCalculation} width={item.effectiveWidthMeters} />}
+        label="خط رأس آسیب‌دیده" calculation={item.damagedCalculation}
+        width={item.effectiveWidthMeters} legacyWidth={!item.configurationKey} requestedWidth={widths.requested} />}
       {healthy && <>
-        {editable ? <ErpField label="هماهنگی با فروشنده">
-          <ErpInput maxLength={500} disabled={pending} value={fields.sellerConsultation}
-            onChange={event => onChange({ ...fields, sellerConsultation: event.target.value })} />
-        </ErpField> : <ErpFieldView label="هماهنگی با فروشنده" value={fields.sellerConsultation || '—'} />}
-        <div className="grid gap-2 sm:grid-cols-2">
+        <div className={`grid min-w-0 gap-3 ${item.agreedUnitRateRials ? 'lg:grid-cols-[2fr_1fr_1fr]' : 'sm:grid-cols-[2fr_1fr]'}`}>
+          {editable ? <ErpField label="هماهنگی با فروشنده">
+            <ErpInput maxLength={500} disabled={pending} value={fields.sellerConsultation} placeholder="نتیجهٔ هماهنگی را وارد کنید"
+              onChange={event => onChange({ ...fields, sellerConsultation: event.target.value })} />
+          </ErpField> : <ErpFieldView label="هماهنگی با فروشنده" value={fields.sellerConsultation || '—'} />}
           {item.agreedUnitRateRials && <ErpFieldView label="نرخ توافقی پیشین"
             value={displayReturnToman(item.agreedUnitRateRials)} />}
           <ErpFieldView label="مبلغ پیش‌نویس تخصیص"
@@ -149,62 +148,73 @@ function ItemReview({ item, projects, fields, errors, editable, pending, preview
           ?? (item.hasUnlinkedOriginals
             ? 'برای فروش شناسایی‌شده، ردیف مالی معتبر یا پیوند قابل تأیید به ارسال پیدا نشد.'
             : 'برای این مشتری، پروژه، محصول و واحد، مرجع فروش دارای پشتوانهٔ مالی معتبر پیدا نشد.')}</p>}
-        {item.candidates.length > 0 && <ul aria-label="مراجع فروش"
-          className="divide-y divide-[var(--sds-border-subtle)] border-y border-[var(--sds-border-subtle)]">
+        {item.candidates.length > 0 && <ul aria-label="مراجع فروش" className="min-w-0 space-y-3">
           {item.candidates.map(candidate => {
             const key = sourceKey(candidate);
             const entered = fields.quantities[key] ?? '';
             const project = projects.size > 1 ? projects.get(candidate.projectId) : undefined;
             const financial = 'financialRecordId' in candidate;
             const delivery = financial ? null : candidate.loadingNumber ?? dateText(candidate.deliveredAt);
-            return <li key={key} className="grid min-w-0 gap-2 py-3 sm:grid-cols-[minmax(0,1fr)_minmax(9rem,13rem)] sm:items-start sm:gap-4">
-              <div className="min-w-0 space-y-0.5 text-sm">
-                <h4 className="break-words font-semibold">{financial ? 'رکورد مالی' : 'صورتحساب'} <bdi dir="ltr">{candidate.originalInvoiceNumber}</bdi></h4>
-                <p className="break-words sds-text-secondary">قرارداد <bdi dir="ltr">{candidate.contractNumber}</bdi>
-                  {project && <> · {project}</>}
-                </p>
-                {projectReturnDetailsText(candidate.productDetails) && <p className="break-words sds-text-secondary">
-                  {projectReturnDetailsText(candidate.productDetails)}
-                </p>}
-                {candidate.mandatory?.map((charge, index) => <p key={index} className="flex flex-wrap gap-x-3 text-xs sds-text-secondary">
-                  <span>درصد حکمی {displayExactDecimal(charge.percent)}٪</span>
-                  <span>نرخ سنگ پس از حکمی {charge.rateRials === null ? '—' : `${displayReturnToman(charge.rateRials)} / ${stoneReturnUnitLabels[charge.unit] ?? charge.unit}`}</span>
-                  <span>مبلغ افزایش حکمی {charge.increaseRials === null ? '—' : `${displayReturnToman(charge.increaseRials)}`}</span>
-                </p>)}
-                <p className="flex flex-wrap items-baseline gap-x-3 text-xs sds-text-secondary">
-                  <span>ماندهٔ فروش <strong className="font-semibold">{quantity(candidate.draftRemainingQuantity)}</strong></span>
-                  <span>نرخ خالص هر {linear ? 'مترمربع' : stoneReturnUnitLabels[item.unit] ?? item.unit} <strong className="font-semibold">{candidate.netAreaRate == null ? 'نامشخص' : displayReturnToman(candidate.netAreaRate)}</strong></span>
-                </p>
-                <p className="flex flex-wrap items-baseline gap-x-3 text-xs sds-text-secondary">
-                  <span>{candidate.contractDate || !candidate.contractCreatedAt ? 'تاریخ قرارداد' : 'تاریخ ثبت قرارداد'} <bdi>{candidate.contractDate
-                    ? contractDateText(candidate.contractDate) : candidate.contractCreatedAt ? contractDateText(candidate.contractCreatedAt) : '—'}</bdi></span>
-                  <span>فروشنده <bdi>{candidate.sellerName || '—'}</bdi></span>
-                </p>
-                {candidate.serviceRates?.map((service, i) => {
-                  const selected = fields.services[key] ?? [];
-                  return <ErpCheckbox key={i} checked={selected.includes(i)}
-                    label={service.name + ' · ' + (service.rate == null ? 'فاقد نرخ' : displayReturnToman(service.rate) + ' / ' + (stoneReturnUnitLabels[service.unit] ?? service.unit))}
+            const partner = financial && candidate.financialParty.kind === 'PARTNER';
+            const reference = `${financial ? 'رکورد مالی' : 'صورتحساب'} ${candidate.originalInvoiceNumber}${delivery ? ` · ${delivery}` : ''}`;
+            const details = candidate.productDetails;
+            const selected = fields.services[key] ?? [];
+            return <li key={key} className="min-w-0">
+              <ErpCard className="min-w-0 space-y-3 p-3 sm:p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex min-w-0 flex-wrap items-center gap-2">
+                    <h4 className="break-words text-sm font-semibold">قرارداد <bdi dir="ltr">{candidate.contractNumber}</bdi></h4>
+                    <ErpStatus label={partner ? 'فروش سبلان به همکار' : 'فروش مستقیم'} tone={partner ? 'info' : 'neutral'} />
+                    {project && <span className="break-words text-sm sds-text-secondary">{project}</span>}
+                  </div>
+                  <span className="break-words text-xs sds-text-secondary">{financial ? 'رکورد مالی' : 'صورتحساب'} <bdi dir="ltr">{candidate.originalInvoiceNumber}</bdi></span>
+                </div>
+                <ProjectReturnFacts className="grid-cols-2 lg:grid-cols-4" items={[
+                  { label: 'فروشنده', value: candidate.sellerName || '—' },
+                  { label: candidate.contractDate || !candidate.contractCreatedAt ? 'تاریخ قرارداد' : 'تاریخ ثبت قرارداد',
+                    value: candidate.contractDate ? contractDateText(candidate.contractDate)
+                      : candidate.contractCreatedAt ? contractDateText(candidate.contractCreatedAt) : '—' },
+                  { label: 'ماندهٔ فروش', value: quantity(candidate.draftRemainingQuantity) },
+                  { label: `نرخ خالص هر ${linear ? 'مترمربع' : unit}`, value: candidate.netAreaRate == null ? 'نامشخص' : displayReturnToman(candidate.netAreaRate) },
+                  ...(!financial ? [{ label: candidate.loadingNumber ? 'بارگیری' : 'تاریخ تحویل', value: delivery }] : []),
+                  ...(details?.motherWidthMeters && details.motherWidthMeters !== widths.mother
+                    ? [{ label: 'عرض مادر مرجع', value: displayStoneReturnQuantity(details.motherWidthMeters, 'متر') }] : []),
+                  ...(details?.requestedWidthMeters && details.requestedWidthMeters !== widths.requested
+                    ? [{ label: 'عرض محصول سفارشی', value: displayStoneReturnQuantity(details.requestedWidthMeters, 'متر') }] : []),
+                  ...(projectReturnDetailsText(details) && projectReturnDetailsText(details) !== projectReturnDetailsText(item.productDetails)
+                    ? [{ label: 'ابزار و پرداخت مرجع', value: projectReturnDetailsText(details) }] : []),
+                ]} />
+                {candidate.mandatory?.map((charge, index) => <ProjectReturnFacts key={index} className="grid-cols-2 sm:grid-cols-3" items={[
+                  { label: 'درصد حکمی', value: `${displayExactDecimal(charge.percent)}٪` },
+                  { label: 'نرخ سنگ پس از حکمی', value: charge.rateRials === null ? '—' : `${displayReturnToman(charge.rateRials)} / ${stoneReturnUnitLabels[charge.unit] ?? charge.unit}` },
+                  { label: 'مبلغ افزایش حکمی', value: charge.increaseRials === null ? '—' : displayReturnToman(charge.increaseRials) },
+                ]} />)}
+                {!!candidate.serviceRates?.length && <div className="flex flex-wrap gap-x-4 gap-y-1 border-t border-[var(--sds-border-subtle)] pt-2">
+                  {candidate.serviceRates.map((service, i) => <ErpCheckbox key={i} checked={selected.includes(i)}
+                    label={service.name + ' · ' + (service.rate == null
+                      ? (partner ? 'نرخ جداگانه در سند سبلان به همکار قابل تأیید نیست' : 'نرخ در مرجع فروش ثبت نشده است')
+                      : displayReturnToman(service.rate) + ' / ' + (stoneReturnUnitLabels[service.unit] ?? service.unit))}
                     disabled={!editable || pending || service.rate == null}
                     onChange={event => onChange({ ...fields, services: { ...fields.services,
-                      [key]: event.target.checked ? [...selected, i] : selected.filter(index => index !== i) } })} />;
-                })}
-                {financial
-                  ? <p className="text-xs sds-text-secondary">{candidate.financialParty.kind === 'PARTNER' ? 'فروش سبلان به همکار' : 'فروش مستقیم'}</p>
-                  : <p className="break-words text-xs sds-text-secondary">{candidate.loadingNumber ? 'بارگیری' : 'تاریخ تحویل'} <bdi>{delivery}</bdi></p>}
-              </div>
-              {editable ? <ErpField label="مقدار تخصیص" error={errors?.quantities[key]}>
-                <ErpInput aria-label={`مقدار تخصیص ${financial ? 'رکورد مالی' : 'صورتحساب'} ${candidate.originalInvoiceNumber}${delivery ? ` · ${delivery}` : ''}`}
-                  inputMode="decimal" maxLength={100} value={toPersianDigits(entered).replace('.', '٫')} disabled={pending}
-                  onChange={event => changeQuantity(key, event.target.value)} />
-              </ErpField> : savedRows.has(key) && <ErpFieldView label="مقدار تخصیص‌یافته" value={quantity(savedRows.get(key)!)} />}
-              {editable ? <ErpField label="از این مقدار برای ارسال مجدد" hint="باقی‌مانده برگشت قطعی است.">
-                <ErpInput inputMode="decimal" maxLength={100} disabled={pending} value={toPersianDigits(fields.redelivery[key] ?? '').replace('.', '٫')}
-                  onChange={event => onChange({ ...fields, redelivery: { ...fields.redelivery, [key]: event.target.value } })} />
-              </ErpField> : savedRows.has(key) && <ErpFieldView label="ارسال مجدد" value={quantity(fields.redelivery[key] || '0')} />}
-              {Boolean(stoneReturnQuantityAtoms(normalizeStoneReturnQuantity(fields.redelivery[key] || '0'), item.unit)) &&
-                <RedeliveryAgreement value={fields.agreements[key]} unit={stoneReturnUnitLabels[item.unit] ?? item.unit}
-                  disabled={pending} editable={editable} change={value => onChange({ ...fields,
-                    agreements: { ...fields.agreements, [key]: value } })} />}
+                      [key]: event.target.checked ? [...selected, i] : selected.filter(index => index !== i) } })} />)}
+                </div>}
+                {(editable || savedRows.has(key)) && <div className="grid min-w-0 gap-3 border-t border-[var(--sds-border-subtle)] pt-3 sm:grid-cols-2">
+                  {editable ? <ErpField label={`مقدار تخصیص (${unit})`} error={errors?.quantities[key]}>
+                    <ErpInput aria-label={`مقدار تخصیص ${reference} (${unit})`}
+                      inputMode="decimal" maxLength={100} value={toPersianDigits(entered).replace('.', '٫')} disabled={pending}
+                      onChange={event => changeQuantity(key, event.target.value)} />
+                  </ErpField> : <ErpFieldView label="مقدار تخصیص‌یافته" value={quantity(savedRows.get(key)!)} />}
+                  {editable ? <ErpField label={`از این مقدار برای ارسال مجدد (${unit})`} hint="باقی‌مانده برگشت قطعی است.">
+                    <ErpInput aria-label={`ارسال مجدد ${reference} (${unit})`} inputMode="decimal" maxLength={100} disabled={pending}
+                      value={toPersianDigits(fields.redelivery[key] ?? '').replace('.', '٫')}
+                      onChange={event => onChange({ ...fields, redelivery: { ...fields.redelivery, [key]: event.target.value } })} />
+                  </ErpField> : <ErpFieldView label="ارسال مجدد" value={quantity(fields.redelivery[key] || '0')} />}
+                  {Boolean(stoneReturnQuantityAtoms(normalizeStoneReturnQuantity(fields.redelivery[key] || '0'), item.unit)) &&
+                    <RedeliveryAgreement value={fields.agreements[key]} unit={unit}
+                      disabled={pending} editable={editable} change={value => onChange({ ...fields,
+                        agreements: { ...fields.agreements, [key]: value } })} />}
+                </div>}
+              </ErpCard>
             </li>;
           })}
         </ul>}

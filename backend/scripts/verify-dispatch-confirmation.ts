@@ -136,7 +136,7 @@ const main = async () => {
   const fallback = await service.startSession({ waybillId: internalWaybill.id, actorId: actor.id, workstationId: 'ACCOUNTING-01' });
   for (let attempt = 1; attempt <= 2; attempt += 1) {
     const result = await service.verifyInternalBiometric({ sessionId: fallback.id, actorId: actor.id, scenario: 'NON_MATCH' });
-    assert.equal(result.fallbackEligible, attempt === 2);
+    assert.equal(result.fallbackEligible, true);
   }
   await service.beginInternalFallback({ sessionId: fallback.id, actorId: actor.id });
   await service.verifyOtp({ sessionId: fallback.id, code: deliveries.at(-1)!.code, actorId: actor.id });

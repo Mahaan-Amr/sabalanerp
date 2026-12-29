@@ -1,3 +1,5 @@
+import { createDispatchConfirmationService } from '../services/dispatchConfirmationRuntime';
+import { DispatchConfirmationConflictError } from '../services/dispatchConfirmation';
 import { DispatchCommercialPricingError } from '../services/dispatchCommercialPricing';
 import { listDispatchFinancialFollowups } from '../services/dispatchFinancialFollowup';
 import { authorizeSellerDispatch, closeSellerDispatchDuties, hasOpenSellerDispatchDuty, readSellerDispatchDuty, sellerDispatchLoadingContext, sellerDispatchLoadingParts, sellerDispatchSource } from '../services/sellerDispatchWork';
@@ -377,7 +379,8 @@ const featuresForAccountingAction = (body: Record<string, unknown>) => (
 );
 
 const dispatchError = (res: Response, error: unknown) => {
-  if (error instanceof DispatchPickupVerificationError) return res.status(409).json({ success: false, error: error.message });
+  if (error instanceof DispatchPickupVerificationError || error instanceof DispatchConfirmationConflictError) return res.status(409).json({ success: false, error: error.message });
+  if (error instanceof SalesInvoiceError) return res.status(error.status).json({ success: false, error: error.message });
   const documentStatus = dispatchDocumentHttpStatus(error);
   if (documentStatus) return res.status(documentStatus).json({ success: false, error: (error as Error).message });
   if (error instanceof PilotSafetyPauseError || error instanceof DispatchAllocationConflictError || error instanceof DispatchCommercialPricingError || error instanceof DispatchRecoveryConflictError) return res.status(409).json({ success: false, error: error.message });
@@ -598,6 +601,7 @@ router.post('/seller-loadings/:loadingId/candidates/:candidateId/pickup/:command
   const actorId = req.user!.id;
   try {
     const result = await processPickupVerification(prisma, { candidateId, actorId, command: command === 'send' ? 'SEND' : 'VERIFY',
+      waybillId: req.body?.waybillId, confirmation: createDispatchConfirmationService, sellerDelegation: true,
       code: req.body?.code, secret: process.env.DISPATCH_CONFIRMATION_OTP_SECRET || '',
       authorizePartnerCase: async () => true,
       authorizeLoading: async (tx, currentLoadingId) =>
@@ -606,7 +610,7 @@ router.post('/seller-loadings/:loadingId/candidates/:candidateId/pickup/:command
       sendSms: async (phoneNumber, code, dispatchNumber) =>
         (await smsService.sendDispatchConfirmationOtp({ phoneNumber, code, dispatchNumber })).success,
     });
-    return result.denied ? res.sendStatus(403) : res.json({ data: { verified: result.verified } });
+    return result.denied ? res.sendStatus(403) : res.json({ data: result });
   } catch (error) { return dispatchError(res, error); }
 });
 router.post('/loadings/:loadingId/return-seller-duty', accountingDispatchEdit, async (req: AuthRequest, res: Response) => {
@@ -1192,12 +1196,14 @@ router.post(sepidarInvoicePath, accountingDispatchEdit, async (req: WorkspaceReq
   }
 });
 
-router.post('/dispatch-candidates/:id/pickup-verification/:command', accountingDispatchEdit, async (req: WorkspaceRequest & FeatureRequest, res: Response) => {
+router.post('/dispatch-candidates/:id/pickup-verification/:command', accountingDispatchEdit,
+  requireNarrowFeatureAccess(FEATURES.ACCOUNTING_DISPATCH_CONFIRMATION_MANAGE, FEATURE_PERMISSIONS.EDIT), async (req: WorkspaceRequest & FeatureRequest, res: Response) => {
   try {
     const command = req.params.command;
     if (command !== 'send' && command !== 'verify') return res.sendStatus(404);
     const actorId = req.user!.id;
     const result = await processPickupVerification(prisma, {
+      waybillId: req.body?.waybillId, confirmation: createDispatchConfirmationService,
       candidateId: req.params.id, actorId, command: command === 'send' ? 'SEND' : 'VERIFY', code: req.body?.code,
       secret: process.env.DISPATCH_CONFIRMATION_OTP_SECRET || '',
       authorizePartnerCase: async (tx, caseId) => {
@@ -1211,7 +1217,7 @@ router.post('/dispatch-candidates/:id/pickup-verification/:command', accountingD
         (await smsService.sendDispatchConfirmationOtp({ phoneNumber, code, dispatchNumber })).success,
     });
     if (result.denied) return res.sendStatus(403);
-    return res.json({ success: true, data: { verified: result.verified } });
+    return res.json({ success: true, data: result });
   } catch (error) { return dispatchError(res, error); }
 });
 

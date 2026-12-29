@@ -94,6 +94,13 @@ interface NavigationUser {
   permissions?: { features?: Array<{ feature: string; permissionLevel: string; workspace?: string }> };
 }
 
+const customerPath = '/dashboard/crm/customers';
+const adminReportPath = '/dashboard/admin/reports';
+const salesReportPath = '/dashboard/sales/reports';
+const partnerPaths = ['/dashboard/sales/partners', '/dashboard/sales/contracts', '/dashboard/sales/contracts/create',
+  '/dashboard/sales/partner-inquiries', '/dashboard/sales/partner-cases',
+  '/dashboard/sales/partner-customers', '/dashboard/sales/partner-customers/transfers', '/dashboard/sales/partner-reports'];
+
 export const WorkspaceNavigation: React.FC<WorkspaceNavigationProps> = ({
   currentUser,
   className = "",
@@ -119,12 +126,21 @@ export const WorkspaceNavigation: React.FC<WorkspaceNavigationProps> = ({
     (currentWorkspace === WORKSPACES.SALES && pathnameWorkspace === WORKSPACES.SALES) ||
     (!currentWorkspace && !pathnameWorkspace && currentUser.role !== 'ADMIN' && currentUser.role !== 'MANAGER')
   ));
-  const partnerRequest = useMemo(() => needsPartnerRoutes && currentUser ? { user: currentUser } : null, [needsPartnerRoutes, currentUser]);
-  const [partnerResult, setPartnerResult] = useState<{
-    request: NonNullable<typeof partnerRequest>;
+  // The generic route check does not enforce the ADMIN-only reporting API.
+  const reportPath = currentUser?.role === 'ADMIN' ? adminReportPath : salesReportPath;
+  const needsMainRoutes = !currentWorkspace && !pathnameWorkspace &&
+    (currentUser?.role === 'ADMIN' || currentUser?.role === 'MANAGER');
+  const routeRequest = useMemo(() => {
+    if (!currentUser) return null;
+    if (needsMainRoutes) return { user: currentUser, paths: [customerPath, reportPath] };
+    return needsPartnerRoutes ? { user: currentUser, paths: partnerPaths } : null;
+  }, [currentUser, needsMainRoutes, needsPartnerRoutes, reportPath]);
+  const [routeResult, setRouteResult] = useState<{
+    request: NonNullable<typeof routeRequest>;
     access: Record<string, boolean>;
   } | null>(null);
-  const partnerRouteAccess = partnerRequest && partnerResult?.request === partnerRequest ? partnerResult.access : {};
+  const routeAccess = routeRequest && routeResult?.request === routeRequest ? routeResult.access : {};
+  const partnerRouteAccess = needsPartnerRoutes ? routeAccess : {};
   const crmPresentation = useErpPresentationScope() === 'workspace';
   const dutyCount = useCrossWorkspaceDutyCount(currentWorkspace || null);
 
@@ -132,29 +148,41 @@ export const WorkspaceNavigation: React.FC<WorkspaceNavigationProps> = ({
   useEffect(()=>{if(currentWorkspace!==WORKSPACES.PURCHASING)return;let active=true;setPurchasingSections([]);void purchasingAPI.access().then(r=>{if(active)setPurchasingSections(r.data.data.sections);}).catch(()=>{if(active)setPurchasingSections([]);});return()=>{active=false;};},[currentWorkspace,currentUser?.id]);
 
   useEffect(() => {
-    if (!partnerRequest) return;
+    if (!routeRequest) return;
     const controller = new AbortController();
     const unsubscribe = browserSessionContinuation.subscribe(() => controller.abort());
-    const paths = ['/dashboard/sales/partners', '/dashboard/sales/contracts', '/dashboard/sales/contracts/create',
-      '/dashboard/sales/partner-inquiries', '/dashboard/sales/partner-cases',
-      '/dashboard/sales/partner-customers', '/dashboard/sales/partner-customers/transfers', '/dashboard/sales/partner-reports'];
-    Promise.all(paths.map(async path => {
+    const check = async (path: string) => {
       try {
         const response = await dashboardAPI.getRouteAvailability(path, { signal: controller.signal });
         return [path, response.data.success === true && response.data.data?.allowed === true] as const;
       } catch {
         return [path, false] as const;
       }
-    })).then(entries => {
-      if (!controller.signal.aborted) {
-        setPartnerResult({ request: partnerRequest, access: Object.fromEntries(entries) });
+    };
+    if (needsMainRoutes) {
+      // One slow destination must not keep the other authorized link hidden.
+      for (const path of routeRequest.paths) {
+        void check(path).then(([, allowed]) => {
+          if (controller.signal.aborted) return;
+          setRouteResult(previous => ({
+            request: routeRequest,
+            access: { ...(previous?.request === routeRequest ? previous.access : {}), [path]: allowed },
+          }));
+        });
       }
-    });
+    } else {
+      // Partner entry chooses the first authorized destination in priority order.
+      void Promise.all(routeRequest.paths.map(check)).then(entries => {
+        if (!controller.signal.aborted) {
+          setRouteResult({ request: routeRequest, access: Object.fromEntries(entries) });
+        }
+      });
+    }
     return () => {
       unsubscribe();
       controller.abort();
     };
-  }, [partnerRequest]);
+  }, [routeRequest, needsMainRoutes]);
 
   useEffect(() => {
     if (currentWorkspace !== WORKSPACES.SECURITY) {
@@ -252,9 +280,9 @@ export const WorkspaceNavigation: React.FC<WorkspaceNavigationProps> = ({
         {
           name: "Customers",
           namePersian: "مشتریان",
-          href: "/dashboard/customers",
+          href: customerPath,
           icon: FaUsers,
-          show: true,
+          show: routeAccess[customerPath] === true,
         },
         {
           name: "Security",
@@ -265,10 +293,11 @@ export const WorkspaceNavigation: React.FC<WorkspaceNavigationProps> = ({
         },
         {
           name: "Reports",
-          namePersian: "گزارش‌ها",
-          href: "/dashboard/reports",
+          namePersian: currentUser.role === 'ADMIN' ? 'گزارش‌های مدیریتی' : 'گزارش فروش',
+          href: reportPath,
           icon: FaChartLine,
-          show: true,
+          show: routeAccess[reportPath] === true && (currentUser.role === 'ADMIN' ||
+            hasPermission(WORKSPACES.SALES, WORKSPACE_PERMISSIONS.VIEW)),
         },
       ];
 
@@ -584,6 +613,7 @@ export const WorkspaceNavigation: React.FC<WorkspaceNavigationProps> = ({
             name: "Contacts",
             namePersian: "مخاطبین",
             href: "/dashboard/crm/contacts",
+            unavailable: true,
             icon: FaUser,
             show: true,
           },
@@ -591,6 +621,7 @@ export const WorkspaceNavigation: React.FC<WorkspaceNavigationProps> = ({
             name: "Leads",
             namePersian: "سرنخ‌ها",
             href: "/dashboard/crm/leads",
+            unavailable: true,
             icon: FaBullhorn,
             show: true,
           },
@@ -598,6 +629,7 @@ export const WorkspaceNavigation: React.FC<WorkspaceNavigationProps> = ({
             name: "Communications",
             namePersian: "ارتباطات",
             href: "/dashboard/crm/communications",
+            unavailable: true,
             icon: FaHandshake,
             show: true,
           },
@@ -605,6 +637,7 @@ export const WorkspaceNavigation: React.FC<WorkspaceNavigationProps> = ({
             name: "Reports",
             namePersian: "گزارش‌های CRM",
             href: "/dashboard/crm/reports",
+            unavailable: true,
             icon: FaChartLine,
             show: true,
           },
@@ -904,6 +937,7 @@ export const WorkspaceNavigation: React.FC<WorkspaceNavigationProps> = ({
           ) : (
             <Link
               href={item.href}
+              tabIndex={0}
               aria-current={isCurrent ? "page" : undefined}
               title={collapsed ? item.namePersian : undefined}
               onClick={() => onNavigate?.(item.href)}

@@ -652,7 +652,7 @@ export default function CustomerDetailPage() {
               <CustomerCreditPanel customerId={customer.id} onChanged={() => void fetchCustomer()} />
               {/* Basic Information */}
               <div>
-                <h3 className="text-lg font-semibold text-[var(--sds-text-primary)] mb-4">اطلاعات پایه</h3>
+                <h2 className="text-lg font-semibold text-[var(--sds-text-primary)] mb-4">اطلاعات پایه</h2>
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
                   <ErpFieldView label="نام و نام خانوادگی" value={<>{customer.firstName} {customer.lastName}</>} />
                   <ErpFieldView label="نام شرکت" value={<>{customer.companyName || 'تعریف نشده'}</>} />
@@ -715,7 +715,7 @@ export default function CustomerDetailPage() {
               {/* Phone Numbers */}
               {customer.phoneNumbers && customer.phoneNumbers.length > 0 && (
                 <div>
-                  <h3 className="text-lg font-semibold text-[var(--sds-text-primary)] mb-4">شماره‌های تماس</h3>
+                  <h2 className="text-lg font-semibold text-[var(--sds-text-primary)] mb-4">شماره‌های تماس</h2>
                   <div className="space-y-3">
                     {customer.phoneNumbers.map((phone) => (
                       <ErpCard key={phone.id} className="flex items-center justify-between p-3">
@@ -747,7 +747,7 @@ export default function CustomerDetailPage() {
           {(activeTab === 'projects') && (
             <div className="space-y-6">
               <div className="flex items-center justify-between">
-                <h3 className="text-lg font-semibold text-[var(--sds-text-primary)]">آدرس‌های پروژه</h3>
+                <h2 className="text-lg font-semibold text-[var(--sds-text-primary)]">آدرس‌های پروژه</h2>
                 {hasPermission('crm' as any, 'edit' as any) && (
                   <ErpPressable type="button"
                     onClick={handleAddProject}
@@ -774,9 +774,9 @@ export default function CustomerDetailPage() {
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-3 mb-2">
                             <FaMapMarkerAlt className="h-5 w-5 text-[var(--sds-info)]" />
-                            <h4 className="text-[var(--sds-text-primary)] font-medium">
+                            <h3 className="text-[var(--sds-text-primary)] font-medium">
                               {address.projectName || 'پروژه بدون نام'}
-                            </h4>
+                            </h3>
                             {address.projectType && (
                               <ErpBadge tone="neutral">{address.projectType}</ErpBadge>
                             )}
@@ -865,7 +865,7 @@ export default function CustomerDetailPage() {
           {(activeTab === 'contacts') && (
             <div className="space-y-6">
               <div className="flex items-center justify-between">
-                <h3 className="text-lg font-semibold text-[var(--sds-text-primary)]">مخاطبین</h3>
+                <h2 className="text-lg font-semibold text-[var(--sds-text-primary)]">مخاطبین</h2>
                 {hasPermission('crm' as any, 'edit' as any) && (
                   <ErpPressable type="button"
                     onClick={handleAddContact}
@@ -892,9 +892,9 @@ export default function CustomerDetailPage() {
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-3 mb-2">
                             <FaUser className="h-5 w-5 text-[var(--sds-success)]" />
-                            <h4 className="text-[var(--sds-text-primary)] font-medium">
+                            <h3 className="text-[var(--sds-text-primary)] font-medium">
                               {contact.firstName} {contact.lastName}
-                            </h4>
+                            </h3>
                             {contact.isPrimary && (
                               <ErpBadge tone="info">اصلی</ErpBadge>
                             )}
@@ -950,7 +950,7 @@ export default function CustomerDetailPage() {
 
           {(activeTab === 'leads') && (
             <div className="space-y-6">
-              <h3 className="text-lg font-semibold text-[var(--sds-text-primary)]">سرنخ‌ها</h3>
+              <h2 className="text-lg font-semibold text-[var(--sds-text-primary)]">سرنخ‌ها</h2>
 
               {(!customer.leads || customer.leads.length === 0) ? (
                 <div className="text-center py-8">
@@ -963,7 +963,7 @@ export default function CustomerDetailPage() {
                     <ErpCard key={lead.id} className="p-4">
                       <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-start sm:justify-between">
                         <div className="min-w-0 flex-1">
-                          <h4 className="text-[var(--sds-text-primary)] font-medium mb-1">{lead.companyName}</h4>
+                          <h3 className="text-[var(--sds-text-primary)] font-medium mb-1">{lead.companyName}</h3>
                           <p className="text-[var(--sds-text-muted)] mb-2">{lead.contactName}</p>
                           <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[var(--sds-text-muted)] text-sm">
                             <span>ارزش مورد انتظار: {lead.expectedValue ? formatAmount(lead.expectedValue) : 'تعریف نشده'}</span>
@@ -982,7 +982,7 @@ export default function CustomerDetailPage() {
 
           {(activeTab === 'contracts') && (
             <div className="space-y-6">
-              <h3 className="text-lg font-semibold text-[var(--sds-text-primary)]">قراردادها</h3>
+              <h2 className="text-lg font-semibold text-[var(--sds-text-primary)]">قراردادها</h2>
 
               {(!customer.salesContracts || customer.salesContracts.length === 0) ? (
                 <div className="text-center py-8">
@@ -995,7 +995,7 @@ export default function CustomerDetailPage() {
                     <ErpCard key={contract.id} className="p-4">
                       <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-start sm:justify-between">
                         <div className="min-w-0 flex-1">
-                          <h4 className="text-[var(--sds-text-primary)] font-medium mb-1">قرارداد شماره {contract.contractNumber}</h4>
+                          <h3 className="text-[var(--sds-text-primary)] font-medium mb-1">قرارداد شماره {contract.contractNumber}</h3>
                           <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[var(--sds-text-muted)] text-sm">
                             <span>مبلغ: {formatAmount(contract.totalAmount)}</span>
                             <span>تاریخ: {formatDate(contract.createdAt)}</span>

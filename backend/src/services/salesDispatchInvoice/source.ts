@@ -1,3 +1,4 @@
+import { cutAreaShare, materialInterval, type CutAreaShare } from '../partnerSales/fulfillment/cutArea';
 import { countedMeasurements, type CountedMeasurements } from './countedMeasurements';
 import { partnerLoadedPieceCount } from '../partnerSales/fulfillment/allocationDraft';
 import { readDispatchCommercialPricing } from '../dispatchCommercialPricing';
@@ -59,6 +60,7 @@ export const invoiceSourceHash = ({ print: _print, ...source }: InvoiceSource) =
 export const bytesHash = (value: Uint8Array) =>
   createHash("sha256").update(value).digest("hex");
 export type InvoiceLine = {
+  cutArea?: CutAreaShare;
   key: string;
   contractNumber: string;
   project: string;
@@ -331,6 +333,11 @@ async function buildInvoiceSource(
       counterparties.add(commercial.content.partner?.counterpartyId ?? result.customerId);
       result.counterparty = commercial.content.partner?.counterpartyName ?? result.customerName;
       for (const line of sourceLines) {
+        const allocation = revision.lines.find(row => row.id === line.key);
+        const area = commercial.content.partner && cutAreaShare(allocation?.snapshot, line.quantity);
+        if (area) Object.assign(line, { cutArea: area });
+        const count = area?.pieceCount ?? record(allocation?.snapshot).loadedPieceCount;
+        if (print && typeof count === 'string') print.loadedPieceCounts[line.key] = count;
         result.grossAmount = amount(result.grossAmount).add(line.grossAmount).toFixed(12);
         result.discountAmount = amount(result.discountAmount).add(line.discountAmount).toFixed(12);
         result.netAmount = amount(result.netAmount).add(line.netAmount).toFixed(12);
@@ -560,7 +567,12 @@ async function buildInvoiceSource(
       if (technical.finishingName)
         details.push(`پرداخت سنگ: ${technical.finishingName}`);
       if (technical.description) details.push(String(technical.description));
+      const cutArea = partner ? cutAreaShare(lineSnapshot, line.quantity) : undefined;
+      if (cutArea && !amount(cutArea.totalMaterial).eq(String(product.quantity))) {
+        throw new SalesInvoiceError('مبنای سنگ مصرفی با مقدار تأییدشده ردیف همکار مطابقت ندارد.');
+      }
       currentLines.push({
+        ...(cutArea ? { cutArea } : {}),
         key: line.allocationRevisionLineId,
         contractNumber: String(
           evidence.contractNumber ||
@@ -679,9 +691,13 @@ async function buildInvoiceSource(
         if (line.quantity !== frozenLine.quantity && print?.loadedPieceCounts) delete print.loadedPieceCounts[line.key];
         Object.assign(line, frozenLine);
       }
+      if (line.cutArea && !amount(line.cutArea.material).eq(line.quantity)) {
+        delete line.cutArea;
+        if (print) delete print.loadedPieceCounts[line.key];
+      }
       const projection = materialProjection.get(line.key);
       if (print && projection) {
-        const basis = projection.basis ? { ...projection.basis,
+        const basis = line.cutArea ? materialInterval(line.cutArea) : projection.basis ? { ...projection.basis,
           afterQuantity: amount(projection.basis.beforeQuantity).plus(line.quantity).toFixed() } : undefined;
         const serviceBasis = basis || (projection.serviceBasis ? {
           ...projection.serviceBasis, afterQuantity: line.quantity,

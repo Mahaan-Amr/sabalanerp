@@ -1,8 +1,9 @@
 import { normalizeStoneReturnQuantity, stoneReturnQuantityAtoms, stoneReturnQuantityScale } from './stoneReturnQuantityInput';
+import type { ProjectReturnProduct } from './projectReturnReceiptApi';
 
 type LinearRow = { length: string; pieceCount: string };
 type LegacyCalculation = { khatRas: string; pieceCount: string; plus: string; minus: string };
-export type ProjectReturnLinearCalculation = { rows: LinearRow[]; pieceCount?: string } | LegacyCalculation;
+export type ProjectReturnLinearCalculation = { rows: LinearRow[]; pieceCount?: string; lengthMeters?: string } | LegacyCalculation;
 
 export type ProjectReturnQuantityDraft = {
   mode: 'direct' | 'linear'; direct: string; linear: LinearRow[];
@@ -13,9 +14,13 @@ export function emptyProjectReturnQuantity(): ProjectReturnQuantityDraft {
   return { mode: 'direct', direct: '', linear: [{ length: '', pieceCount: '' }] };
 }
 
-export function projectReturnQuantityDraft(direct: string, calculation?: ProjectReturnLinearCalculation | null): ProjectReturnQuantityDraft {
+export function supportsProjectReturnLines(unit: string) {
+  return unit === 'meter' || unit === 'squareMeter';
+}
+
+export function projectReturnQuantityDraft(unit: string, direct: string, calculation?: ProjectReturnLinearCalculation | null): ProjectReturnQuantityDraft {
   const initial = { ...emptyProjectReturnQuantity(), direct };
-  if (!calculation) return initial;
+  if (!supportsProjectReturnLines(unit) || !calculation) return initial;
   if ('rows' in calculation) return { ...initial, mode: 'linear', linear: calculation.rows };
   // Preserve the saved result if a historical calculation used an adjustment.
   if (Number(calculation.plus) || Number(calculation.minus)) return { ...initial, historical: { value: direct, calculation } };
@@ -45,31 +50,51 @@ export function resolveProjectReturnArea(quantity: string, unit: string, widthMe
   return stoneReturnQuantityAtoms(result, 'squareMeter') === null ? null : result;
 }
 
-export function resolveProjectReturnQuantity(draft: ProjectReturnQuantityDraft, unit: string) {
-  const normalize = (value: string, fallback = '') => normalizeStoneReturnQuantity(value.trim() || fallback, true);
-  if (draft.mode === 'direct') {
-    const value = normalize(draft.direct, '0');
-    const amount = stoneReturnQuantityAtoms(value, unit);
-    if (amount === null) return null;
-    if (draft.historical && amount === stoneReturnQuantityAtoms(draft.historical.value, unit)) return { value, calculation: draft.historical.calculation };
-    return { value };
-  }
-  if (unit !== 'meter' || !draft.linear.length) return null;
+export function resolveProjectReturnLines(input: LinearRow[]) {
+  if (!input.length) return null;
   let calculated = BigInt(0);
   let count = BigInt(0);
   const rows: LinearRow[] = [];
-  for (const row of draft.linear) {
-    const length = normalize(row.length);
-    const pieceCount = normalize(row.pieceCount);
-    const lengthAtoms = stoneReturnQuantityAtoms(length, unit);
+  for (const row of input) {
+    const length = normalizeStoneReturnQuantity(row.length, true);
+    const pieceCount = normalizeStoneReturnQuantity(row.pieceCount, true);
+    const lengthAtoms = stoneReturnQuantityAtoms(length, 'meter');
     const pieceAtoms = stoneReturnQuantityAtoms(pieceCount, 'count');
     if (!lengthAtoms || !pieceAtoms) return null;
     calculated += lengthAtoms * (pieceAtoms / quantityScale);
     count += pieceAtoms;
     rows.push({ length, pieceCount });
   }
-  const value = formatQuantityAtoms(calculated);
+  const lengthMeters = formatQuantityAtoms(calculated);
   const pieceCount = formatQuantityAtoms(count);
-  return stoneReturnQuantityAtoms(value, unit) === null || stoneReturnQuantityAtoms(pieceCount, 'count') === null
-    ? null : { value, calculation: { rows, pieceCount } };
+  if (stoneReturnQuantityAtoms(lengthMeters, 'meter') === null || stoneReturnQuantityAtoms(pieceCount, 'count') === null) return null;
+  return { rows, pieceCount, lengthMeters };
+}
+
+export function resolveProjectReturnQuantity(draft: ProjectReturnQuantityDraft, unit: string, widthMeters?: string | null) {
+  const direct = normalizeStoneReturnQuantity(draft.direct.trim() || '0', true);
+  if (draft.mode === 'direct') {
+    const amount = stoneReturnQuantityAtoms(direct, unit);
+    if (amount === null) return null;
+    if (unit === 'meter' && draft.historical && amount === stoneReturnQuantityAtoms(draft.historical.value, unit)) {
+      return { value: direct, calculation: draft.historical.calculation };
+    }
+    return { value: direct };
+  }
+  if (!supportsProjectReturnLines(unit)) return null;
+  const lines = resolveProjectReturnLines(draft.linear);
+  if (!lines) return null;
+  const { rows, pieceCount, lengthMeters } = lines;
+  if (unit === 'meter') return { value: lengthMeters, calculation: { rows, pieceCount } };
+  const area = resolveProjectReturnArea(lengthMeters, 'meter', widthMeters ?? null);
+  return area && area !== '0' ? { value: area, calculation: lines } : null;
+}
+
+export function projectReturnMeasurements(product: Pick<ProjectReturnProduct, 'unit' | 'suggestedWidthMeters'>,
+  manualWidth: string, healthy: ProjectReturnQuantityDraft, damaged: ProjectReturnQuantityDraft) {
+  const requiresWidth = product.unit === 'meter' ||
+    (product.unit === 'squareMeter' && (healthy.mode === 'linear' || damaged.mode === 'linear'));
+  const widthMeters = product.suggestedWidthMeters ?? (requiresWidth ? resolveProjectReturnWidth(manualWidth) : null);
+  const resolve = (draft: ProjectReturnQuantityDraft) => resolveProjectReturnQuantity(draft, product.unit, widthMeters);
+  return { requiresWidth, widthMeters, healthy: resolve(healthy), damaged: resolve(damaged) };
 }

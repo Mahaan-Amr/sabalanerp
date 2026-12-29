@@ -58,7 +58,7 @@ for (const width of [1280, 390]) {
           payment: { payments: [], currency: 'تومان', totalContractAmount: 1000 }, discount: null, signature: null,
         } });
       await page.goto('/dashboard/sales/contracts/create?fresh=1&returnTo=contract&step=7');
-      await page.locator('main.sds-workspace').getByRole('button', { name: /^افزودن پرداخت/ }).click();
+      await page.locator('section.sds-workspace[aria-labelledby]').getByRole('button', { name: /^افزودن پرداخت/ }).click();
       const paymentDialog = page.getByRole('dialog', { name: 'افزودن پرداخت', exact: true });
       const method = paymentDialog.getByRole('combobox', { name: 'نوع پرداخت' });
       await method.click();

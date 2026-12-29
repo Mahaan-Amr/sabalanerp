@@ -45,7 +45,7 @@ export function ManagementView({ view, now, disabled, onChoose }: {
       const status = accountInactive ? 'حساب غیرفعال یا حذف‌شده' : ({ ACTIVE: 'فعال', SUSPENDED: 'معلق', TERMINATED: 'همکاری غیرفعال', PENDING: 'در انتظار تکمیل' }[item.profile.status]);
       return <ErpCard key={item.profile.profileId} className="space-y-3 p-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <h3 className="font-bold">{item.displayName === 'Deleted User' ? 'حساب حذف‌شده' : item.displayName}</h3>
+          <h2 className="font-bold">{item.displayName === 'Deleted User' ? 'حساب حذف‌شده' : item.displayName}</h2>
           <ErpBadge tone={item.profile.status === 'ACTIVE' && !accountInactive ? 'success' : 'neutral'}>{status}</ErpBadge>
         </div>
         {item.responder && <ErpFieldView label="پاسخ‌دهنده قیمت" value={item.responder.displayName || 'تعیین نشده'} />}

@@ -81,7 +81,11 @@ export const crossWorkspaceDutyApi = {
     success: true;
     data: Array<{ id: string; displayName: string; username: string; role: string }>;
   }>(`/duties/workspaces/${workspace}/duties/${dutyId}/eligible-assignees`),
-  reassign: (duty: CrossWorkspaceDuty, targetUserId: string, reason: string) => api.post(
+  unassign: (duty: CrossWorkspaceDuty, reason: string) => api.post(
+    `/duties/${duty.id}/unassign`,
+    { expectedAssigneeUserId: duty.currentAssigneeUserId, reason },
+  ),
+  reassign: (duty: CrossWorkspaceDuty, targetUserId: string, reason?: string) => api.post(
     `/duties/${duty.id}/reassign`,
     { targetUserId, reason, expectedAssigneeUserId: duty.currentAssigneeUserId },
   ),

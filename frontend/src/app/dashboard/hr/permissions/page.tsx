@@ -310,7 +310,7 @@ export default function PermissionsPage() {
       ) : (
         <>
           <ErpSection title="انتخاب کاربر">
-            <div className="grid gap-3 md:grid-cols-2">
+            <div className="sds-report-filters grid grid-cols-1 gap-3 md:grid-cols-2">
               <ErpCombobox
                 label="کاربر"
                 placeholder="جست‌وجو و انتخاب کاربر"
@@ -320,7 +320,7 @@ export default function PermissionsPage() {
                 noOptionsText="کاربری با این مشخصات پیدا نشد"
               />
               <label>
-                <span className="mb-1 block text-xs font-semibold text-[var(--sds-text-secondary)]">مجوز</span>
+                <span className="mb-1 block text-xs font-semibold text-[var(--sds-text-secondary)]">جست‌وجوی مجوز در فضاهای کاری</span>
                 <ErpInput
                   value={permissionSearch}
                   onChange={(event) => {
@@ -328,7 +328,6 @@ export default function PermissionsPage() {
                     setPermissionSearch(value);
                     if (!value.trim()) setExpanded({});
                   }}
-                  placeholder="جست‌وجوی مجوز در فضاهای کاری"
                   aria-label="جست‌وجوی مجوز"
                 />
               </label>
@@ -336,10 +335,10 @@ export default function PermissionsPage() {
           </ErpSection>
           {loadingUser ? <ErpLoading /> : !selectedUser ? <ErpEmptyState title="کاربری برای مدیریت دسترسی پیدا نشد." /> : (
             <>
-              <ErpSection title={userName(selectedUser)} description={`${selectedUser.email} · ${selectedUser.username}`}>
-                <div className="mt-3 grid gap-3 md:grid-cols-3">
+              <ErpSection className="[overflow-wrap:anywhere]" title={userName(selectedUser)} description={`${selectedUser.email} · ${selectedUser.username}`}>
+                <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-3">
                   <label><span className="mb-2 block text-sm text-[var(--sds-text-secondary)]">نقش سامانه</span><ErpSelect disabled={!canEdit} value={draftRole} onChange={(event) => setDraftRole(event.target.value)}>{ROLES.filter((role) => actor?.role === 'ADMIN' || role !== 'ADMIN').map((role) => <option key={role} value={role}>{SYSTEM_ROLE_LABELS[role]}</option>)}</ErpSelect></label>
-                  <label><span className="mb-2 block text-sm text-[var(--sds-text-secondary)]">انقضای تغییرات جدید</span><HrPersianCalendar disabled={!canEdit} value={expiresAt} onChange={setExpiresAt} showTime clearable /></label>
+                  <label><span className="mb-2 block text-sm text-[var(--sds-text-secondary)]">انقضای تغییرات جدید</span><HrPersianCalendar className="sds-report-date" disabled={!canEdit} value={expiresAt} onChange={setExpiresAt} showTime clearable /></label>
                   <div><span className="mb-2 block text-sm text-[var(--sds-text-secondary)]">دسترسی مؤثر</span><div className="flex min-h-11 flex-wrap items-center gap-2">{canEdit ? <><ErpBadge tone="primary">مستقیم: {directWorkspaces.length + directFeatures.length + hrFeatures.length}</ErpBadge><ErpBadge tone="info">از نقش: {roleWorkspaceForSelected.length + roleFeatureForSelected.length}</ErpBadge></> : <ErpBadge tone="info">{effectiveAccess.features.length} مجوز مؤثر منابع انسانی</ErpBadge>}</div></div>
                 </div>
               </ErpSection>

@@ -582,21 +582,23 @@ for (const width of [390, 1280]) {
     }));
     await page.route(`**/api/accounting/dispatch-candidates/${candidateId}/pickup-verification/send`, route => {
       expect(issued).toBe(true);
-      expect(route.request().postDataJSON()).toEqual({});
+      expect(route.request().postDataJSON()).toEqual({ waybillId });
       actions.push("send-code");
       return reply(route, { verified: false });
     });
     await page.route(`**/api/accounting/dispatch-candidates/${candidateId}/pickup-verification/verify`, route => {
       expect(actions).toContain("send-code");
+      expect(route.request().postDataJSON().waybillId).toBe(waybillId);
       const { code } = route.request().postDataJSON();
+      if (code === "222222") return reply(route, { verified: true });
       if (code === "111111") {
         actions.push("reject-wrong-code");
         return route.fulfill({ status: 409, json: { success: false, error: "کد پیامکی درست نیست." } });
       }
       expect(code).toBe("123456");
       verified = true;
-      actions.push("verify-code");
-      return reply(route, { verified: true });
+      actions.push("verify-and-issue");
+      return reply(route, { verified: true, authorizationId: "pickup-permit" });
     });
     await page.route(`**/api/accounting/loadings/${loadingId}/sales-invoices`, route => reply(route, {
       ready: issued, documentsComplete: issued, invoices: issued ? [{ id: "pickup-invoice", number: "22", status: "ISSUED" }] : [],
@@ -608,21 +610,13 @@ for (const width of [390, 1280]) {
       issued = true;
       return replyWithIssueReceipt(route, { id: "pickup-invoice", number: "22" });
     });
-    await page.route(`**/api/dispatch-confirmation/waybills/${waybillId}/sessions`, route => {
-      expect(verified).toBe(true);
-      actions.push("issue-exit-permit");
-      return reply(route, {
-        id: "pickup-session", waybillId, method: "CUSTOMER_PICKUP_OTP",
-        driverSource: "CUSTOMER_PICKUP", status: "CONFIRMED", authorization: { id: "pickup-permit" },
-      });
-    });
     await page.goto("/dashboard/accounting/dispatch");
     await page.getByRole("button", { name: "جزئیات اقلام و اسناد بارگیری" }).click();
     const details = page.getByRole("dialog", { name: "جزئیات اقلام و اسناد بارگیری" });
     const code = details.getByRole("textbox", { name: "کد پیامکی راننده متفرقه" });
-    const verify = details.getByRole("button", { name: "تأیید کد", exact: true });
+    const verify = details.getByRole("button", { name: "تأیید کد و صدور مجوز خروج", exact: true });
     const issue = details.getByRole("button", { name: "صدور بارنامه و فاکتور سفر" });
-    await expect(code).toHaveValue("");
+    await expect(code).toHaveCount(0);
     await expect(issue).toBeEnabled();
     await issue.click();
     await expect(details.getByText("فاکتور ۲۲ · صادرشده", { exact: true })).toBeVisible();
@@ -639,23 +633,24 @@ for (const width of [390, 1280]) {
     await closeDetails();
     const exitActions = await openActions();
     await expect(exitActions.getByRole("button", { name: "صدور مجوز خروج", exact: true })).toHaveCount(0);
-    await exitActions.getByRole("button", { name: "تأیید شماره همراه برای خروج", exact: true }).click();
+    await exitActions.getByRole("button", { name: "صدور مجوز خروج با کد پیامکی", exact: true }).click();
     await expect(verify).toBeDisabled();
     await details.getByRole("button", { name: "ارسال کد پیامکی" }).click();
-    await expect(details.getByText("کد به شماره همراه ثبت‌شده در پذیرش ارسال شد.")).toBeVisible();
+    await expect(details.getByText("کد ارسال شد. برای صدور مجوز خروج، کد راننده را وارد و تأیید کنید.")).toBeVisible();
     await code.fill("۱۱۱۱۱۱");
     await verify.click();
     await expect(details.getByText("کد پیامکی درست نیست.", { exact: true })).toBeVisible();
     expect(actions).toEqual(["issue-documents", "send-code", "reject-wrong-code"]);
+    const success = details.getByText("مجوز خروج صادر شد.", { exact: true });
+    await code.fill("۲۲۲۲۲۲");
+    await verify.click();
+    await expect(verify).toBeEnabled();
+    await expect(success).toHaveCount(0);
     await code.fill("۱۲۳۴۵۶");
     await verify.click();
-    await expect(details.getByText("شماره همراه تأیید شده است")).toBeVisible();
+    await expect(success).toBeVisible();
     await assertNoHorizontalOverflow(page);
-
-    await closeDetails();
-    await (await openActions()).getByRole("button", { name: "صدور مجوز خروج", exact: true }).click();
-    await expect(page.getByText("مجوز خروج برای گارد صادر شده است.", { exact: true })).toBeVisible();
-    expect(actions).toEqual(["issue-documents", "send-code", "reject-wrong-code", "verify-code", "issue-exit-permit"]);
+    expect(actions).toEqual(["issue-documents", "send-code", "reject-wrong-code", "verify-and-issue"]);
   });
 }
 
@@ -726,9 +721,8 @@ test("Accounting shows how to recover from an unregistered biometric workstation
       error: "این ایستگاه اثر انگشت ثبت نشده است. از پشتیبانی بخواهید همین ایستگاه را ثبت کند و سپس دوباره تلاش کنید.",
     },
   }));
-  await page.route(`**/api/dispatch-confirmation/sessions/${sessionId}/fallback`, route => route.fulfill({
-    status: 409,
-    json: { success: false, error: "روش جایگزین فقط پس از خطای معتبر حسگر یا دو عدم تطبیق معتبر پیاپی در همین نوبت مجاز است." },
+  await page.route(`**/api/dispatch-confirmation/sessions/${sessionId}/fallback`, route => reply(route, {
+    sessionId, method: "INTERNAL_FALLBACK",
   }));
   await page.route("http://127.0.0.1:47631/v1/status", route => route.fulfill({
     headers: { "Access-Control-Allow-Origin": "*" },
@@ -749,6 +743,5 @@ test("Accounting shows how to recover from an unregistered biometric workstation
   expect(captures).toEqual([]);
   await expect(scan).toBeEnabled();
   await page.getByRole("button", { name: "استفاده از روش جایگزین" }).click();
-  await expect(page.getByText(/روش جایگزین فقط پس از خطای معتبر حسگر/)).toBeVisible();
-  await expect(page.getByRole("textbox", { name: "رمز یک‌بارمصرف راننده" })).toHaveCount(0);
+  await expect(page.getByRole("textbox", { name: "رمز یک‌بارمصرف راننده" })).toBeVisible();
 });

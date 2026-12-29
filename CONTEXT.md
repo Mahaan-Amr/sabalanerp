@@ -5564,11 +5564,11 @@ The encrypted PNG captured with one enrolled finger and permanently attached to 
 _Avoid_: calling the image a template, attaching it to a User account, placing image bytes in logs or JSON evidence, or silently deleting it when an enrollment is deactivated
 
 **Internal Driver Biometric Fallback**:
-Accounting may start driver OTP after a qualifying sensor error or two consecutive valid non-matches in the same session. ADMIN or effective COMPANY_MANAGER authority permits immediate fallback with the authority recorded in the audit chain. Verification of the enrolled driver’s OTP issues the exit authorization under ADR-0145 and ADR-0161.
-_Avoid_: granting immediate fallback to every MANAGER, recording a fictitious failure, or treating OTP delivery as verification
+The authorized Accounting operator who opened the session may start driver OTP at any time during active biometric confirmation, including before the first scan. Verification of the enrolled driver’s OTP issues the exit authorization under ADR-0145 and ADR-0166.
+_Avoid_: bypassing dispatch permissions, recording a fictitious failure, or treating OTP delivery as verification
 
 **Simulated Biometric Device Gate**:
-The pre-hardware acceptance gate in which the device-neutral connector simulator proves the complete internal-driver dispatch journey and deterministic success, poor-quality, non-match, wrong-driver, three-failure fallback-eligibility, unavailable-device, disconnect, timeout, recovery, retry-idempotency, void, revocation, and exit-concurrency scenarios. The gate requires all automated tests and one hundred consecutive simulated end-to-end cycles to pass with no critical or high-severity defect, unexplained evidence difference, reconciliation difference, raw fingerprint persistence, or secret exposure, while producing the required transaction-bound evidence, audit events, alerts, and authorization outcomes.
+The pre-hardware acceptance gate in which the device-neutral connector simulator proves the complete internal-driver dispatch journey and deterministic success, poor-quality, non-match, wrong-driver, immediate OTP fallback, unavailable-device, disconnect, timeout, recovery, retry-idempotency, void, revocation, and exit-concurrency scenarios. The gate requires all automated tests and one hundred consecutive simulated end-to-end cycles to pass with no critical or high-severity defect, unexplained evidence difference, reconciliation difference, raw fingerprint persistence, or secret exposure, while producing the required transaction-bound evidence, audit events, alerts, and authorization outcomes.
 _Avoid_: connecting production-intended hardware before simulator acceptance, testing only the happy path, treating retries as new confirmations or exits, or tolerating missing evidence
 
 **Physical Biometric Device Gate**:
@@ -5588,8 +5588,8 @@ The authority of a global Manager or Admin to carry out Logistics, Guard, and di
 _Avoid_: granting authority over unrelated accounting work, claiming another user's confirmation, or treating workspace ownership as a transaction requirement
 
 **External Driver Waybill Confirmation**:
-The confirmation of one exact Accounting Dispatch Waybill by an External Driver Identity through the same live biometric workflow as an internal driver, using an independent non-personnel biometric enrollment. The same Accounting OTP fallback and audited company management exception apply as for internal drivers; admission-time evidence alone grants no confirmation authority.
-_Avoid_: reusing Guard admission as confirmation, starting ordinary fallback without qualifying failure or authorized exception, creating Personnel for biometric enrollment, or combining evidence from different sessions
+The confirmation of one exact Accounting Dispatch Waybill by an External Driver Identity through the same live biometric workflow as an internal driver, using an independent non-personnel biometric enrollment. The same immediate Accounting OTP option applies as for internal drivers; admission-time evidence alone grants no confirmation authority.
+_Avoid_: reusing Guard admission as confirmation, creating Personnel for biometric enrollment, or combining evidence from different sessions
 
 **Dispatch Exit Authorization**:
 The single-use authority created by a successful driver confirmation for one Accounting Dispatch Waybill, valid for 12 hours by default, with lifecycle `ACTIVE` to terminal `CONSUMED`, `EXPIRED`, or `REVOKED`; every reconfirmation creates a new authorization. Accounting or Guard may revoke it for a recorded operational or identity concern without changing a correct waybill, while incorrect waybill facts require voiding and replacement.

@@ -170,7 +170,7 @@ test('Sales customer directory prioritizes search and keeps restricted actions i
   await sidebar.getByRole('link', { name: 'همه مشتریان', exact: true }).click();
   await expect(page).toHaveURL(/\/dashboard\/crm\/customers\?workspace=sales$/);
   await expect(page.locator('nav[aria-label="ناوبری فروش"]')).toHaveCount(1);
-  const directory = page.locator('main.sds-glass-workflow');
+  const directory = page.locator('section.sds-glass-workflow[aria-labelledby]');
   await expect(page.locator('[data-dashboard-topbar]').getByRole('heading', { name: 'مدیریت مشتریان' })).toBeVisible();
   const search = directory.getByRole('searchbox', { name: 'جستجو' });
   await search.fill('مینا');

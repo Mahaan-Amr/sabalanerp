@@ -65,7 +65,7 @@ export function presentOrdinaryBuyerInvoice(snapshot: IssuedInvoiceSnapshot): Pr
         return {
           title: row.index ? `${printDigits(row.index)}. ${description}` : description,
           fields: [field('کد', row.code), field('دسته', category),
-            ...(index === 0 ? [field('مقدار بارگیری', `${line.quantity.replace('.', '٫')} ${shipmentUnitLabel(line.unit)}`)] : []),
+            ...(index === 0 ? [field('مقدار بارگیری', `${(line.cutArea?.finished ?? line.quantity).replace('.', '٫')} ${shipmentUnitLabel(line.unit)}`)] : []),
             field('طول (متر)', row.length), field('عرض (متر)', row.width), field('تعداد', row.count),
             field('متر طول', row.linearMeasurement), field('متر مربع', row.squareMeasurement),
             field('نرخ (ریال)', row.rate), field('مبلغ کل (ریال)', row.total)],
@@ -99,9 +99,12 @@ export function presentPartnerBuyerInvoice(snapshot: PartnerCustomerInvoiceSnaps
     ],
     groups: [{
       reference: printDigits(`قرارداد ${snapshot.contractNumber}`),
-      rows: rows.map(([index, code, description, quantity, unit, rate, total]) => ({
+      rows: rows.map(([index, code, description, quantity, unit, rate, total, pieces, material]) => ({
         title: `${index}. ${printDigits(description)}`,
-        fields: [field('کد', code), field('مقدار بارگیری', `${quantity} ${unit}`), field('نرخ (ریال)', rate), field('مبلغ کل (ریال)', total)],
+        fields: [field('کد', code), field('مقدار بارگیری', `${quantity} ${unit}`),
+          ...(pieces ? [field('تعداد', pieces)] : []),
+          ...(material ? [field('متراژ مبنای قیمت', `${material} ${unit}`)] : []),
+          field('نرخ (ریال)', rate), field('مبلغ کل (ریال)', total)],
       })),
     }],
     totals: [field('جمع کل', gross), field('تخفیف', discount), field('مبلغ پرداختنی', payable)],

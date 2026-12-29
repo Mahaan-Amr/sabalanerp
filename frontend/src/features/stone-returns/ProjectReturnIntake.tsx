@@ -14,8 +14,8 @@ import { findProjectReturnProduct, projectReturnReceiptApi, projectReturnReceipt
 import { StoneReturnLookup } from './StoneReturnLookup';
 import { ProjectReturnMeasurement, ProjectReturnWidth } from './ProjectReturnMeasurement';
 import { damagedProjectReturnAreaLabel, healthyProjectReturnAreaLabel, projectReturnQuantityFacts } from './projectReturnAreaFacts';
-import { emptyProjectReturnQuantity, resolveProjectReturnArea, resolveProjectReturnQuantity, resolveProjectReturnWidth, projectReturnQuantityDraft, type ProjectReturnQuantityDraft } from './projectReturnQuantity';
-import { stoneReturnUnitLabels, type StoneReturnOption } from './stoneReturnApi';
+import { emptyProjectReturnQuantity, projectReturnMeasurements, resolveProjectReturnArea, projectReturnQuantityDraft, type ProjectReturnQuantityDraft } from './projectReturnQuantity';
+import { displayStoneReturnQuantity, stoneReturnUnitLabels, type StoneReturnOption } from './stoneReturnApi';
 
 const listHref = '/dashboard/logistics/returns';
 const steps = [
@@ -54,8 +54,8 @@ export function ProjectReturnIntake({ visitId, revision, onRevised, onClose }: {
   const [projects, setProjects] = useState<StoneReturnOption[]>(revision?.version.projects.map(project => ({ id: project.projectId, label: project.projectName })) ?? []);
   const [items, setItems] = useState<Item[]>(revision?.version.items.map(item => ({
     product: productOption({ ...item, suggestedWidthMeters: item.productDetails?.motherWidthMeters }),
-    healthy: projectReturnQuantityDraft(item.healthyQuantity, item.healthyCalculation),
-    damaged: projectReturnQuantityDraft(item.damagedQuantity, item.damagedCalculation),
+    healthy: projectReturnQuantityDraft(item.unit, item.healthyQuantity, item.healthyCalculation),
+    damaged: projectReturnQuantityDraft(item.unit, item.damagedQuantity, item.damagedCalculation),
     hasDamage: Number(item.damagedQuantity) > 0,
     manualWidth: item.configurationKey ? item.effectiveWidthMeters ?? '' : '',
   })) ?? []);
@@ -78,10 +78,8 @@ export function ProjectReturnIntake({ visitId, revision, onRevised, onClose }: {
 
   const resolvedItems = items.map(item => ({
     product: item.product,
-    widthMeters: item.product.suggestedWidthMeters ?? resolveProjectReturnWidth(item.manualWidth),
-    manualWidth: item.manualWidth,
-    healthy: resolveProjectReturnQuantity(item.healthy, item.product.unit),
-    damaged: resolveProjectReturnQuantity(item.hasDamage ? item.damaged : emptyProjectReturnQuantity(), item.product.unit),
+    ...projectReturnMeasurements(item.product, item.manualWidth, item.healthy,
+      item.hasDamage ? item.damaged : emptyProjectReturnQuantity()),
   }));
 
   useEffect(() => {
@@ -154,17 +152,15 @@ export function ProjectReturnIntake({ visitId, revision, onRevised, onClose }: {
         setValidationError('مشخصات سنگ هر قلم را از فهرست محصولات انتخاب کنید.');
         return;
       }
+      const invalidWidth = resolvedItems.find(item => item.requiresWidth && item.widthMeters === null);
+      if (invalidWidth) {
+        setValidationError(`عرض مادر «${invalidWidth.product.productName}» باید بزرگ‌تر از صفر باشد.`);
+        return;
+      }
       const incomplete = resolvedItems.find(item => !item.healthy || !item.damaged
         || (item.healthy.value === '0' && item.damaged.value === '0'));
       if (incomplete) {
         setValidationError(`برای «${incomplete.product.productName}» مقدار سالم یا آسیب‌دیدهٔ معتبر وارد کنید.`);
-        return;
-      }
-    }
-    if (step >= 3) {
-      const invalidWidth = resolvedItems.find(item => item.product.unit === 'meter' && item.widthMeters === null);
-      if (invalidWidth) {
-        setValidationError(`عرض مادر «${invalidWidth.product.productName}» باید بزرگ‌تر از صفر باشد.`);
         return;
       }
       const invalidArea = resolvedItems.find(({ product, widthMeters, healthy, damaged }) =>
@@ -185,6 +181,12 @@ export function ProjectReturnIntake({ visitId, revision, onRevised, onClose }: {
           // A receipt predating configuration choices is presented for explicit reselection.
           if (!item.product.configurationKey) return item;
           const product = await findProjectReturnProduct(customer.id, projectIds, item.product);
+          // Older area receipts predate mother-width configurations. Keep the
+          // entered quantities and require explicit reselection if the key changed.
+          if (!product && item.product.unit === 'squareMeter') {
+            return { ...item, product: productOption({ ...item.product, configurationKey: undefined,
+              productDetails: undefined, suggestedWidthMeters: null }), manualWidth: '' };
+          }
           return product ? {
             ...item, product: productOption(product),
             manualWidth: product.suggestedWidthMeters ? '' : item.manualWidth,
@@ -282,17 +284,18 @@ export function ProjectReturnIntake({ visitId, revision, onRevised, onClose }: {
           {step === 3 && <div className="space-y-4">
             <StoneReturnLookup label="محصول" placeholder="جست‌وجوی محصول پروژه" selected={null} onChange={addProduct}
               fetchOptions={onProducts} excludedIds={items.map(item => item.product.id)} disabled={items.length >= 100} />
-            {items.map(item => {
+            {items.map((item, index) => {
               const { product } = item;
-              const widthMeters = product.suggestedWidthMeters ?? resolveProjectReturnWidth(item.manualWidth);
+              const { widthMeters, requiresWidth } = resolvedItems[index];
               return <ErpSection key={product.id} title={product.productName} description={product.description}
                 actions={[{ label: 'حذف محصول', tone: 'danger', onClick: () => {
                   setItems(rows => rows.filter(row => row.product.id !== product.id));
                   setValidationError('');
                 } }]}>
-                {product.unit === 'meter' && <ProjectReturnWidth recorded={product.suggestedWidthMeters}
+                <ProjectReturnWidth recorded={product.suggestedWidthMeters}
+                  requested={product.productDetails?.requestedWidthMeters} requiresWidth={requiresWidth}
                   manual={item.manualWidth} validate={Boolean(validationError)} onChange={manualWidth =>
-                    setItems(rows => rows.map(row => row.product.id === product.id ? { ...row, manualWidth } : row))} />}
+                    setItems(rows => rows.map(row => row.product.id === product.id ? { ...row, manualWidth } : row))} />
                 {!product.configurationKey && <StoneReturnLookup<ProductOption> label="مشخصات سنگ" placeholder="انتخاب مشخصات سنگ"
                   selected={null} disabled={pending} excludedIds={items.map(row => row.product.id)}
                   fetchOptions={async search => (await onProducts(search || product.productCode))
@@ -330,6 +333,10 @@ export function ProjectReturnIntake({ visitId, revision, onRevised, onClose }: {
                   healthyAreaSquareMeters: resolveProjectReturnArea(healthy.value, product.unit, widthMeters),
                   damagedAreaSquareMeters: resolveProjectReturnArea(damaged.value, product.unit, widthMeters),
                 }),
+                ...(widthMeters && !product.suggestedWidthMeters
+                  ? [{ label: 'عرض مادر', value: displayStoneReturnQuantity(widthMeters, 'متر') }] : []),
+                ...(product.productDetails?.requestedWidthMeters
+                  ? [{ label: 'عرض محصول سفارشی', value: displayStoneReturnQuantity(product.productDetails.requestedWidthMeters, 'متر') }] : []),
               ]} />
             </ErpSection>)}
           </div>}

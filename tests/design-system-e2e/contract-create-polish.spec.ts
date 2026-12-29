@@ -40,7 +40,7 @@ test('contract creation keeps date, customer selection and return navigation int
     }
   }));
   await page.goto('/dashboard/sales/contracts/create?fresh=1');
-  const workflow = page.locator('main.sds-workspace');
+  const workflow = page.locator('section.sds-workspace[aria-labelledby]');
   const warningPalette = () => workflow.evaluate(element => {
     const styles = getComputedStyle(element);
     return ['--sds-warning', '--sds-complement-error-ink'].map(token => styles.getPropertyValue(token).trim());

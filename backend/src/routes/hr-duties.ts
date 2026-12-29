@@ -399,6 +399,22 @@ router.post(
 );
 
 router.post(
+  '/:id/unassign',
+  enforceMutationIdempotency,
+  asyncHandler(async (req, res) => {
+    const data = await reassignCrossWorkspaceDuty(prisma, {
+      dutyId: req.params.id,
+      actorUserId: req.user!.id,
+      targetUserId: null,
+      expectedAssigneeUserId: requiredText(req.body.expectedAssigneeUserId, 'DUTY_ASSIGNEE_REQUIRED'),
+      reason: typeof req.body.reason === 'string' ? req.body.reason : null,
+      policyVersion: 1,
+    });
+    res.json({ success: true, data: serializeDuty(data) });
+  }),
+);
+
+router.post(
   '/:id/reassign',
   enforceMutationIdempotency,
   asyncHandler(async (req, res) => {
@@ -407,7 +423,7 @@ router.post(
       actorUserId: req.user!.id,
       targetUserId: requiredText(req.body.targetUserId, 'DUTY_TARGET_REQUIRED'),
       expectedAssigneeUserId: String(req.body.expectedAssigneeUserId ?? '').trim() || null,
-      reason: requiredText(req.body.reason, 'REASON_REQUIRED'),
+      reason: typeof req.body.reason === 'string' ? req.body.reason : null,
       policyVersion: 1,
     });
     res.json({ success: true, data: serializeDuty(data) });

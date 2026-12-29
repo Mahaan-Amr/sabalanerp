@@ -1,4 +1,5 @@
 import Link from 'next/link';
+import { publicNavigation } from './publicNavigation';
 
 export function PublicFooter() {
   return (
@@ -7,7 +8,7 @@ export function PublicFooter() {
         <div className="grid gap-8 lg:grid-cols-[1.4fr_1fr_1fr]">
           <div>
             <div className="mb-4 flex items-center gap-3">
-              <span className="h-11 w-11 overflow-hidden rounded-full border border-[var(--sds-border-default)] bg-[var(--sds-surface-raised)] shadow-sm">
+              <span className="h-11 w-11 shrink-0 overflow-hidden rounded-full border border-[var(--sds-border-default)] bg-[var(--sds-surface-raised)] shadow-sm">
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img src="/brand/logo-project.png" alt="" className="h-full w-full object-cover" />
               </span>
@@ -23,11 +24,12 @@ export function PublicFooter() {
 
           <div>
             <h2 className="mb-3 text-sm font-bold text-[var(--sds-text-primary)]">دسترسی سریع</h2>
-            <div className="flex flex-col gap-2 text-sm text-[var(--sds-text-secondary)]">
-              <Link href="/about" className="hover:text-[var(--sds-accent)]">درباره سامانه</Link>
-              <Link href="/contact" className="hover:text-[var(--sds-accent)]">تماس و پشتیبانی</Link>
-              <Link href="/login" className="hover:text-[var(--sds-accent)]">ورود کاربران</Link>
-            </div>
+            <nav aria-label="دسترسی سریع" className="public-footer-links text-sm text-[var(--sds-text-secondary)]">
+              {publicNavigation.map(item => (
+                <Link key={item.href} href={item.href}>{item.label}</Link>
+              ))}
+              <Link href="/login">ورود کاربران</Link>
+            </nav>
           </div>
 
           <div>

@@ -1,4 +1,5 @@
 import React from 'react';
+import { auditActionLabel } from './accountingAuditLabels';
 import { ErpButton, ErpCard, ErpInlineState, ErpSection, ErpSummaryGrid } from '@/components/erp';
 import {
   FinancialInvoiceApprovalForm,
@@ -50,17 +51,6 @@ const unitLabel: Record<string, string> = {
 };
 
 const exactPersianDecimal = (value: string) => value.replace(/\d/g, digit => '۰۱۲۳۴۵۶۷۸۹'[Number(digit)]).replace('.', '٫');
-
-const auditActionLabel: Record<string, string> = {
-  CREATE_INVOICE: 'ایجاد پیش‌نویس صورتحساب',
-  CREATE_REPLACEMENT_INVOICE: 'ایجاد پیش‌نویس جایگزین',
-  APPROVE_FINANCIAL_INVOICE: 'تأیید مالی صورتحساب',
-  CREATE_RECEIVABLE: 'ایجاد دریافتنی',
-  REGISTER_RECEIPT: 'ثبت دریافت',
-  REVERSE_RECEIPT: 'برگشت دریافت',
-  START_ACCOUNTING_VOID_CASE: 'شروع پرونده ابطال',
-  VOID_ACCOUNTING_RECORD: 'ابطال رکورد مالی',
-};
 
 export function AccountingFinancialRecordReview({ record, auditRows, auditTotal = auditRows.length, auditLoading = false,
   onLoadMoreAudit, canApprove, showAccountingDetails, auditAvailable = true, auditLoadError = false, busy = false,
@@ -144,7 +134,7 @@ export function AccountingFinancialRecordReview({ record, auditRows, auditTotal 
 
     <ErpSection title="تاریخچه">
       {auditLoadError ? <ErpInlineState kind="error" title="تاریخچه مالی بارگیری نشد." /> : !auditAvailable ? <ErpInlineState kind="permission" title="مجوز مشاهده تاریخچه مالی برای شما فعال نیست." /> : auditRows.length ? <div className="space-y-2">{auditRows.map((row) => <ErpCard key={row.id} className="p-3">
-        <p className="sds-text-primary font-medium">{auditActionLabel[row.action] || 'رویداد حسابداری ثبت‌شده'}</p>
+        <p className="sds-text-primary font-medium">{auditActionLabel(row.action)}</p>
         <p className="sds-text-secondary text-sm">{dateFa(row.createdAt)}</p>
       </ErpCard>)}</div> : <ErpInlineState kind="empty" title="رویدادی در تاریخچه این رکورد پیدا نشد." />}
       {auditTotal > auditRows.length && <div className="mt-3 flex flex-wrap items-center gap-3">

@@ -457,11 +457,17 @@ const readInbox = async (database: Database, input: DutyReadInput) => {
         const managedSellerDispatch = options.view === 'assigned' && managesSellerDispatch &&
           duty.sourceActionCode === sellerDispatchAction && authorized.access === 'MANAGER_TRIAGE';
         if (options.view && options.view !== 'history' && !managedSellerDispatch && !matchesActiveView(authorized.access, options.view)) return null;
-        return { duty, access: authorized.access, authorized };
+        // Only the manager list needs row actions. A failed capability lookup
+        // must not hide an otherwise readable duty or change its count.
+        const canReassign = options.view === 'triage' && manager && !options.summaryOnly
+          && authorized.access !== 'SHARED' && await canReassignCrossWorkspaceDuty(database, {
+            dutyId: duty.id, actorUserId: input.actorUserId, now,
+          }).catch(() => false);
+        return { duty, access: authorized.access, authorized, canReassign };
       } catch {
         if (!history || definitionFor(duty.sourceActionCode)?.accountabilityModel === 'SHARED_DECISION') return null;
         if (!manager && !duty.assignmentHistory?.length) return null;
-        return { duty, access: manager ? 'MANAGER_TRIAGE' as const : 'ASSIGNEE' as const, authorized: null };
+        return { duty, access: manager ? 'MANAGER_TRIAGE' as const : 'ASSIGNEE' as const, authorized: null, canReassign: false };
       }
     };
     const project = (row: NonNullable<Awaited<ReturnType<typeof authorize>>>) => {
@@ -474,6 +480,7 @@ const readInbox = async (database: Database, input: DutyReadInput) => {
         accessProvenance: authorized?.accessProvenance,
         envelope: authorized ? duty.envelope : { allowedFieldsJson: [], allowedEvidenceJson: [], allowedActionCodesJson: [] },
         access,
+        canReassign: row.canReassign,
         claimRequiresReason: authorized?.claimRequiresReason,
         responseRequiresReason: authorized?.responseRequiresReason,
         includeHistory: history,

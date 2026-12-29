@@ -1,56 +1,30 @@
 'use client';
 
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
-import { FaClock, FaExclamationTriangle, FaInbox, FaSync, FaTruck, FaUserCheck, FaUserShield } from 'react-icons/fa';
+import { FaInbox, FaSync } from 'react-icons/fa';
+import { LuClock3, LuTriangleAlert } from 'react-icons/lu';
 import {
-  ErpBadge,
-  ErpButton,
-  ErpCard,
-  ErpEmptyState,
-  ErpInlineState,
-  ErpField,
-  ErpInput,
-  ErpMetricGrid,
-  ErpNeumorphicMetricGrid,
-  type ErpNeumorphicMetric,
-  ErpPage,
-  ErpSection,
-  ErpSegmentedControl,
-  ErpSkeleton,
+  ErpButton, ErpEmptyState, ErpInlineState, ErpField, ErpInput, ErpPage, ErpSegmentedControl, ErpSkeleton,
 } from '@/components/erp';
 import { hrDutyApi, type DestinationDuty, type DestinationDutySummary, type DestinationDutyView } from './hrDutyApi';
 import { initialDestinationDutyState, reduceDestinationDutyState } from './destinationDutyState';
 import { useAuth } from '@/contexts/AuthContext';
 import { announceCrossWorkspaceDutyChanged, CROSS_WORKSPACE_DUTY_CHANGED_EVENT, requestCrossWorkspaceDutySummary } from '@/features/cross-workspace-duties/crossWorkspaceDutyApi';
-import { buildDutyQueueTabs, dutyQueueEmptyTitle } from '@/features/cross-workspace-duties/dutyQueuePresentation';
-import { DestinationDutyClaimAction } from './DestinationDutyClaimAction';
-import { destinationDutyHref } from '@/features/cross-workspace-duties/dutyDestination';
+import { buildDutyQueueTabs, dutyQueueEmptyTitle, dutyReceiptCutoff, unitDutyView, type DutyQueueTab } from '@/features/cross-workspace-duties/dutyQueuePresentation';
+import { DestinationDutyGroups } from './DestinationDutyGroups';
 import { getSalesOperationalErrorMessage } from '@/features/sales/salesOperationalError';
 
-const statusLabel: Record<string, string> = {
-  OPEN: 'باز', COMPLETED: 'تکمیل‌شده', WAIVED: 'جایگزین‌شده', CANCELLED: 'لغوشده',
-};
-const actionLabel: Record<string, string> = {
-  FINANCE_RECORDING: 'ثبت مالی',
-  FINANCE_APPROVAL: 'تأیید مالی',
-  COMPANY_MANAGER_REVIEW: 'بررسی مدیریت شرکت',
-  COMPANY_MANAGER_DECISION: 'تصمیم مدیریت شرکت',
-  RESPONSIBLE_SUPERVISOR_REVIEW: 'بررسی سرپرست مسئول',
-  PAYROLL_PREPARATION: 'آماده‌سازی حقوق',
-  PAYROLL_APPROVAL: 'تأیید حقوق',
-};
-
 type QueueData = { duties: DestinationDuty[]; view: DestinationDutyView; search: string; nextCursor?: string | null };
-type QueueProps = { workspace: string; metricPresentation?: 'default' | 'neumorphic' };
+type QueueProps = { workspace: string };
 
 export function DestinationDutyQueue(props: QueueProps) {
   const { user } = useAuth();
   return user && <WorkspaceDutyQueue key={`${user.id}:${props.workspace}`} {...props} />;
 }
 
-function WorkspaceDutyQueue({ workspace, metricPresentation = 'default' }: QueueProps) {
+function WorkspaceDutyQueue({ workspace }: QueueProps) {
   const { user } = useAuth();
-  const [view, setView] = useState<DestinationDutyView>('assigned');
+  const [tab, setTab] = useState<DutyQueueTab>('assigned');
   const [search, setSearch] = useState('');
   const [historySearch, setHistorySearch] = useState('');
   const queueSequence = useRef({ value: 0 });
@@ -71,7 +45,8 @@ function WorkspaceDutyQueue({ workspace, metricPresentation = 'default' }: Queue
     dispatchSummary({ type: 'start' });
     try {
       const summary = await requestCrossWorkspaceDutySummary(user, workspace, change);
-      if (sequence === summarySequence.current.value) dispatchSummary({ type: 'success', data: summary });
+      if (sequence !== summarySequence.current.value) return;
+      dispatchSummary({ type: 'success', data: summary });
     } catch {
       if (sequence === summarySequence.current.value) {
         dispatchSummary({ type: 'failure', message: 'شمارش وظایف در دسترس نیست.' });
@@ -79,6 +54,9 @@ function WorkspaceDutyQueue({ workspace, metricPresentation = 'default' }: Queue
     }
   }, [user, workspace]);
 
+  const summary = summaryState.data;
+  const unitView = unitDutyView(summary?.canManageTriage);
+  const view = tab === 'unit' ? unitView : tab;
   const query = view === 'history' ? historySearch : '';
   const load = useCallback(async (previous?: QueueData) => {
     const sequence = ++queueSequence.current.value;
@@ -92,17 +70,20 @@ function WorkspaceDutyQueue({ workspace, metricPresentation = 'default' }: Queue
       dispatch({
         type: 'success',
         data: {
-          duties: previous ? [...previous.duties, ...duties] : duties,
+          duties: previous
+            ? Array.from(new Map([...previous.duties, ...duties].map(duty => [duty.id, duty])).values())
+            : duties,
           view,
           search: query,
           nextCursor: result.nextCursor ?? null,
         },
       });
 
-      const acknowledge = view === 'available' ? hrDutyApi.markAvailableSeen
+      const acknowledge = view === 'available' || view === 'triage' ? hrDutyApi.markAvailableSeen
         : view === 'history' && !query ? hrDutyApi.markHistorySeen : null;
-      if (!acknowledge || !duties.length) return;
-      const seenThrough = duties.reduce((latest, duty) => duty.updatedAt > latest ? duty.updatedAt : latest, duties[0].updatedAt);
+      if (!acknowledge) return;
+      const seenThrough = dutyReceiptCutoff(view, duties);
+      if (!seenThrough) return;
       try {
         await acknowledge(workspace, seenThrough);
         announceCrossWorkspaceDutyChanged();
@@ -138,97 +119,74 @@ function WorkspaceDutyQueue({ workspace, metricPresentation = 'default' }: Queue
     void load();
     void loadSummary();
   };
-  const summary = summaryState.data;
-  const duties = state.data?.duties ?? [];
-  const displayedView = state.data?.view ?? view;
+  const canDisplayPrevious = state.data?.view === 'assigned' || state.data?.view === 'history' || state.data?.view === unitView;
+  const displayedView = state.stale && state.data && canDisplayPrevious ? state.data.view : view;
+  const displayedTab = displayedView === 'available' || displayedView === 'triage' ? 'unit' : displayedView;
+  const queue = state.data?.view === displayedView && canDisplayPrevious ? state.data : null;
   const options = buildDutyQueueTabs(summary ?? undefined);
-  const metrics: ErpNeumorphicMetric[] = summary ? [
-    { id: 'open', label: 'باز', value: summary.open.toLocaleString('fa-IR'), icon: FaInbox, tone: 'info' },
-    { id: 'due-soon', label: 'تا ۲۴ ساعت', value: summary.dueSoon.toLocaleString('fa-IR'), icon: FaClock, tone: 'warning' },
-    { id: 'overdue', label: 'گذشته از موعد', value: summary.overdue.toLocaleString('fa-IR'), icon: FaExclamationTriangle, tone: summary.overdue ? 'danger' : 'neutral' },
-    { id: 'available', label: 'قابل دریافت', value: summary.available.toLocaleString('fa-IR'), icon: FaUserCheck, tone: 'success' },
-    ...(summary.canManageTriage ? [{ id: 'triage', label: 'بدون مسئول', value: summary.triage.toLocaleString('fa-IR'), icon: FaUserShield, tone: 'purple' as const }] : []),
-  ] : [];
-  const glassPresentation = workspace === 'inventory' || workspace === 'logistics' || workspace === 'hr' || workspace === 'crm' || workspace === 'security' || workspace === 'sales' || workspace === 'purchasing' || workspace === 'accounting';
-  const queueNavigation = <ErpSegmentedControl appearance={glassPresentation ? 'toolbar' : undefined} mobileDensity="compact"
-    options={options} value={displayedView} onChange={setView} />;
+  // The summary's dueSoon cutoff includes already overdue work.
+  const dueNext = summary ? Math.max(0, summary.dueSoon - summary.overdue) : 0;
+  const glassPresentation = ['inventory', 'logistics', 'hr', 'crm', 'security', 'sales', 'purchasing', 'accounting'].includes(workspace);
 
   return (
     <ErpPage
       appearance={glassPresentation ? 'glass' : undefined}
-      eyebrow={glassPresentation ? undefined : 'وظایف بین‌واحدی'}
       title="وظایف بین‌واحدی"
-      description={glassPresentation ? undefined : 'فقط اطلاعات لازم برای همین وظیفه نمایش داده می‌شود.'}
       backHref={`/dashboard/${workspace}`}
       actions={[{ label: 'به‌روزرسانی', icon: FaSync, onClick: refresh, disabled: state.loading }]}
     >
-      {state.stale && <ErpInlineState kind="stale" title={`${state.error} آخرین نمایش موفق حفظ شده است.`} action={{ label: 'تلاش دوباره', onClick: () => void load() }} />}
+      {queue && state.stale && <ErpInlineState kind="stale" title={`${state.error} آخرین نمایش موفق حفظ شده است.`} action={{ label: 'تلاش دوباره', onClick: () => void load() }} />}
       {summaryState.error && <ErpInlineState
         kind={summaryState.stale ? 'stale' : 'error'}
         title={summaryState.error}
         action={{ label: 'تلاش دوباره', onClick: () => void loadSummary() }}
       />}
-      {glassPresentation && queueNavigation}
-      {!summary && summaryState.loading && <ErpSkeleton lines={1} label="در حال بارگذاری شمارش وظایف" />}
-      {summary && (metricPresentation === 'neumorphic'
-        ? <ErpNeumorphicMetricGrid items={metrics} />
-        : <ErpMetricGrid items={metrics} density={glassPresentation ? 'compact' : undefined} />)}
-      {(!glassPresentation || view === 'history') && <ErpSection>
-        {!glassPresentation && queueNavigation}
-        {view === 'history' && <ErpField label="جست‌وجوی سوابق" className="mt-4">
+      <div className="space-y-3">
+        <ErpSegmentedControl appearance="toolbar" mobileDensity="compact"
+          options={options} value={displayedTab}
+          onChange={next => {
+            if (next === tab && state.error) void load();
+            else setTab(next);
+          }} />
+        {summary && displayedView === 'assigned' && (
+          <div role="region" aria-label="شاخص‌های کلیدی" className="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm">
+            <span className="sds-text-secondary inline-flex items-center gap-2">
+              <LuClock3 className="size-4 text-[var(--sds-warning)]" aria-hidden="true" />
+              <span>مهلت در ۲۴ ساعت آینده</span>
+              <strong className="sds-text-primary">{dueNext.toLocaleString('fa-IR')}</strong>
+            </span>
+            <span className={`inline-flex items-center gap-2 ${summary.overdue ? 'text-[var(--sds-danger)]' : 'sds-text-secondary'}`}>
+              <LuTriangleAlert className="size-4" aria-hidden="true" />
+              <span>گذشته از موعد</span>
+              <strong>{summary.overdue.toLocaleString('fa-IR')}</strong>
+            </span>
+          </div>
+        )}
+        {!summary && summaryState.loading && <ErpSkeleton lines={1} label="در حال بارگذاری شمارش وظایف" />}
+        {displayedView === 'history' && <ErpField label="جست‌وجوی سوابق">
           <ErpInput type="search" value={search} onChange={event => setSearch(event.target.value)}
             placeholder="شماره قرارداد، نام مشتری یا عنوان وظیفه" maxLength={200} />
         </ErpField>}
-      </ErpSection>}
-      {state.loading && <ErpSkeleton lines={state.data ? 1 : 5} label="در حال بارگذاری وظایف" />}
-      {!state.data && state.error && <ErpInlineState
+      </div>
+      {state.loading && <ErpSkeleton lines={queue ? 1 : 5} label="در حال بارگذاری وظایف" />}
+      {!queue && state.error && <ErpInlineState
         kind="error" title={state.error} action={{ label: 'تلاش دوباره', icon: FaSync, onClick: () => void load() }}
       />}
-      {state.data && (duties.length === 0 ? (
+      {queue && (queue.duties.length === 0 ? (
         <ErpEmptyState
-          title={displayedView === 'history' && state.data.search ? 'سابقه‌ای با این عبارت پیدا نشد.' : dutyQueueEmptyTitle(displayedView)}
+          title={displayedView === 'history' && queue.search ? 'سابقه‌ای با این عبارت پیدا نشد.' : dutyQueueEmptyTitle(displayedView)}
           icon={FaInbox}
         />
       ) : (
-        <div className={glassPresentation || metricPresentation === "neumorphic" ? "space-y-3" : "grid grid-cols-1 gap-3 lg:grid-cols-2"}>
-          {duties.map((duty) => duty.sourceActionCode === 'SELLER_DISPATCH_REVIEW' && duty.detailAvailable ? (
-            <ErpCard key={duty.id} className={glassPresentation ? 'flex flex-col justify-between gap-4 p-4 sm:flex-row sm:items-center' : 'flex flex-col justify-between gap-4 p-4'}>
-              <div className="flex flex-wrap items-start justify-between gap-2">
-                <div className="min-w-0 flex-1 space-y-2">
-                  <h2 className="sds-text-primary break-words text-base font-semibold">{duty.fields.title}</h2>
-                  {duty.fields.description && <p className="sds-text-secondary text-sm">{duty.fields.description}</p>}
-                </div>
-                <ErpBadge tone={duty.status === 'OPEN' ? 'info' : 'neutral'}>{statusLabel[duty.status]}</ErpBadge>
-              </div>
-              <div className="flex shrink-0 justify-end">
-                <ErpButton size="compact" label="مشاهده بارگیری" icon={FaTruck} href={destinationDutyHref(workspace, duty)} />
-              </div>
-            </ErpCard>
-          ) : (
-            <ErpCard key={duty.id} className={glassPresentation || metricPresentation === "neumorphic" ? "flex flex-col justify-between gap-4 p-4 sm:flex-row sm:items-center" : "flex min-h-44 flex-col justify-between gap-4 p-4"}>
-              <div className="space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h2 className="sds-text-primary text-base font-semibold">{duty.fields.title || actionLabel[duty.sourceActionCode] || 'وظیفه سازمانی'}</h2>
-                  <ErpBadge tone={duty.overdue ? 'danger' : duty.status === 'OPEN' ? 'info' : 'neutral'}>{(duty.result as { actionCode?: string } | null)?.actionCode === 'EDIT_PERIOD_EXPIRED' ? 'مهلت پایان‌یافته؛ ارجاع به حسابداری' : statusLabel[duty.status] || 'وضعیت نامشخص'}</ErpBadge>
-                </div>
-                <p className="sds-text-secondary text-sm">مهلت: {duty.dueAtDisplay}</p>
-                {duty.overdue && <p className="text-sm font-semibold text-[var(--sds-danger)]">مهلت انجام گذشته است.</p>}
-              </div>
-              {duty.access === 'AVAILABLE' ? (
-                <DestinationDutyClaimAction duty={duty} disabled={state.loading} onClaimed={() => setView('assigned')} />
-              ) : duty.detailAvailable ? (
-                <ErpButton size="compact" label="مشاهده وظیفه" href={destinationDutyHref(workspace, duty)} tone="primary" variant="solid" />
-              ) : (
-                <p className="sds-text-secondary text-sm">این سابقه بسته شده و دیگر پیوند عملیاتی ندارد.</p>
-              )}
-            </ErpCard>
-          ))}
-        </div>
+        user && <DestinationDutyGroups key={displayedView}
+          userId={user.id} workspace={workspace} view={displayedView} duties={queue.duties}
+          hasMore={Boolean(queue.nextCursor)} disabled={state.loading || state.stale}
+          onClaimed={() => setTab('assigned')} onRefresh={refresh} />
       ))}
-      {state.data?.nextCursor && displayedView === view && state.data.search === query && <ErpButton
+      {queue?.nextCursor && displayedView === view && queue.search === query && <ErpButton
         label="نمایش سوابق بیشتر"
         disabled={state.loading}
-        onClick={() => { if (state.data) void load(state.data); }}
+        onClick={() => void load(queue)}
       />}
     </ErpPage>
   );

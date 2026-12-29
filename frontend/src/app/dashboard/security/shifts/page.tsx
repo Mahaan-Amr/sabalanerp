@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import { FaCalendarAlt, FaCheck, FaClock, FaExclamationTriangle, FaHistory, FaPlay, FaRedo, FaStop, FaTrash, FaUserEdit, FaUsers } from 'react-icons/fa';
 import { ErpActionMenu, ErpBadge, ErpButton, ErpCard, ErpEmptyState, ErpInlineState, ErpSection, ErpSegmentedControl, ErpSkeleton, ErpStatus, ErpWorkspacePage } from '@/components/erp';
-import { ErpCheckboxControl, ErpInput, ErpTimePicker, ErpSelect, ErpTextarea } from '@/components/erp';
+import { ErpAdaptiveSelect, ErpCheckboxControl, ErpGlassDropdowns, ErpInput, ErpTimePicker, ErpSelect, ErpTextarea } from '@/components/erp';
 import PersianCalendarComponent from '@/components/PersianCalendar';
 import PersianCalendar from '@/lib/persian-calendar';
 import { securityAPI } from '@/lib/api';
@@ -321,7 +321,10 @@ export default function SecurityShiftsPage() {
       {loading && !slots.length && !plans.length ? <ErpSkeleton lines={6} /> : <>
       {message && <ErpInlineState kind="success" title={message} />}
       {error && <ErpInlineState kind={slots.length || plans.length ? 'stale' : 'error'} title={error} action={{ label: 'تلاش مجدد', onClick: load }} />}
-      <ErpSegmentedControl<ShiftView> appearance="toolbar" value={view} onChange={setView} options={viewOptions} />
+      {/* Isolate the toolbar's scroll area so WebKit keeps the month field anchored after a resize. */}
+      <div className="grid min-w-0 grid-cols-1">
+        <ErpSegmentedControl<ShiftView> appearance="toolbar" value={view} onChange={setView} options={viewOptions} />
+      </div>
 
       <ErpCard className="p-4" tone={currentShift?.activeSession ? 'success' : currentShift?.currentSlot ? 'warning' : 'neutral'}>
         {currentShift?.activeSession ? (
@@ -356,17 +359,19 @@ export default function SecurityShiftsPage() {
           <div className="mb-4 grid grid-cols-1 gap-3 md:grid-cols-[220px_minmax(0,1fr)]">
             <label>
               <span className={labelClass}>ماه برنامه</span>
-              <ErpSelect className={inputClass} value={visibleMonth} onChange={(e) => setVisibleMonth(e.target.value)}>
-                {Array.from({ length: 36 }, (_, index) => {
-                  const [baseYear, baseMonth] = PersianCalendar.now().slice(0, 7).split('/').map(Number);
-                  const offset = index - 12;
-                  const absolute = baseYear * 12 + (baseMonth - 1) + offset;
-                  const year = Math.floor(absolute / 12);
-                  const month = (absolute % 12) + 1;
-                  const value = `${year}/${String(month).padStart(2, '0')}`;
-                  return <option key={value} value={value}>{value}</option>;
-                })}
-              </ErpSelect>
+              <ErpGlassDropdowns>
+                <ErpAdaptiveSelect label="ماه برنامه" className="min-h-12" value={visibleMonth} onValueChange={setVisibleMonth}>
+                  {Array.from({ length: 36 }, (_, index) => {
+                    const [baseYear, baseMonth] = PersianCalendar.now().slice(0, 7).split('/').map(Number);
+                    const offset = index - 12;
+                    const absolute = baseYear * 12 + (baseMonth - 1) + offset;
+                    const year = Math.floor(absolute / 12);
+                    const month = (absolute % 12) + 1;
+                    const value = `${year}/${String(month).padStart(2, '0')}`;
+                    return <option key={value} value={value}>{value}</option>;
+                  })}
+                </ErpAdaptiveSelect>
+              </ErpGlassDropdowns>
             </label>
             {workflow?.activeSession && (
               <ErpCard className="p-4" tone="success">

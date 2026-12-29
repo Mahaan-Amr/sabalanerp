@@ -34,7 +34,7 @@ export default function CustomerCreditPanel({ customerId, onChanged }: { custome
     finally { setPending(false); }
   };
   return <ErpCard className="space-y-3 p-4">
-    <div className="flex flex-wrap items-center justify-between gap-3"><h3>اعتبار مشتری</h3>
+    <div className="flex flex-wrap items-center justify-between gap-3"><h2>اعتبار مشتری</h2>
       {view?.canManage && <ErpButton label="تنظیم اعتبار" variant="outline" onClick={edit} />}</div>
     {!view && !error && <ErpLoading />}
     {view && <><ErpBadge tone={view.trustCategory === 'SPECIAL' ? 'purple' : 'neutral'}>{view.trustCategory === 'SPECIAL' ? 'مشتری خاص' : 'مشتری عادی'}</ErpBadge>

@@ -101,7 +101,7 @@ export default function BiometricConnectorDiagnosticsPage() {
               })}
             </div>
           </ErpSection>}
-          <p className="text-xs sds-text-muted">آخرین بررسی: {new Date(diagnostics.checkedAt).toLocaleString('fa-IR')}</p>
+          <p className="text-xs sds-text-secondary">آخرین بررسی: {new Date(diagnostics.checkedAt).toLocaleString('fa-IR')}</p>
         </div>
       ) : null}
     </ErpPage>

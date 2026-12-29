@@ -25,7 +25,7 @@ const staleRuntime = { actorId, inquiryId,
     leaseToken: 'old-lease', baseRevision: 0 },
   saved, configuredRows: [], customerId: oldCustomer.id, projectId: 'old-project', contractDate: '2026-01-01' };
 const runtimeKey = `partner-creation-runtime:${actorId}:${inquiryId}`;
-const workflow = (page: Page) => page.locator('main.sds-workspace.sds-glass-workflow');
+const workflow = (page: Page) => page.locator('section.sds-workspace[aria-labelledby].sds-glass-workflow');
 const next = (page: Page) => workflow(page).getByRole('button', { name: /^(?:بعدی|ادامه:)/ });
 const previous = (page: Page) => workflow(page).getByRole('button', { name: 'قبلی', exact: true });
 

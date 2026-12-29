@@ -11,7 +11,8 @@ import { CompactSwitch } from '@/features/contract-creation/components/product-m
 const families = { longitudinal: 'سنگ طولی', stair: 'پله', slab: 'اسلب', prepared: 'سنگ آماده', volumetric: 'سنگ حجمی' };
 const units: Record<string, string> = { count: 'عدد', squareMeter: 'متر مربع', ton: 'تن', meter: 'متر', m: 'متر' };
 
-export function ResponseRow({ row, number, canRespond, status, draft, pending, error, onChange }: {
+export function ResponseRow({ heading: Heading = 'h3', row, number, canRespond, status, draft, pending, error, onChange }: {
+  heading?: 'h2' | 'h3';
   row: PartnerQueryV2Results['RESPONDER_INQUIRY']['rows'][number]; number: number;
   canRespond: boolean; status: React.ReactNode; draft: ResponseDraft; pending: boolean;
   error?: string; onChange: (draft: ResponseDraft) => void;
@@ -21,7 +22,7 @@ export function ResponseRow({ row, number, canRespond, status, draft, pending, e
     <div className="flex flex-wrap items-start justify-between gap-2">
       <div className="min-w-0 space-y-1">
         <p className="text-xs font-semibold sds-text-secondary">گروه {number.toLocaleString('fa-IR')} · {families[row.identity.family]}</p>
-        <h3 className="break-words text-base font-bold text-[var(--sds-text-primary)]">{row.description}</h3>
+        <Heading className="break-words text-base font-bold text-[var(--sds-text-primary)]">{row.description}</Heading>
       </div>
       <div className="flex flex-wrap gap-2">
         <ErpBadge tone="neutral">واحد قیمت: {units[row.identity.unit] || row.identity.unit}</ErpBadge>

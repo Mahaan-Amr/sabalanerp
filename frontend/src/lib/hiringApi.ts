@@ -45,10 +45,10 @@ export const hiringAPI = {
     internal.get(`/applications/${id}/deletion-preview`),
   permanentlyDelete: (id: string, data: any) =>
     internal.post(`/applications/${id}/permanent-delete`, data),
-  get: (id: string) => internal.get(`/applications/${id}`),
+  get: (id: string, signal?: AbortSignal) => internal.get(`/applications/${id}`, { signal, timeout: 30_000 }),
   revealApplicantOtp: (id: string) => internal.get(`/applications/${id}/applicant-otp`),
-  getOverview: (id: string, returnTo?: string) =>
-    internal.get(`/applications/${id}/overview`, { params: returnTo ? { returnTo } : undefined }),
+  getOverview: (id: string, returnTo?: string, signal?: AbortSignal) =>
+    internal.get(`/applications/${id}/overview`, { params: returnTo ? { returnTo } : undefined, signal, timeout: 30_000 }),
   getFullInformation: (id: string) =>
     internal.get(`/applications/${id}/full-information`),
   getClosureSummary: (id: string) =>

@@ -38,7 +38,7 @@ test('contract customer is actionable and a draft customer is restored before pr
   await page.route(`**/api/crm/customers/${draftCustomer.id}`, route =>
     route.fulfill({ json: { success: true, data: draftCustomer } }));
   await page.goto('/dashboard/sales/contracts/create?fresh=1', { waitUntil: 'commit' });
-  const workflow = page.locator('main.sds-workspace');
+  const workflow = page.locator('section.sds-workspace[aria-labelledby]');
   const desktopViewport = page.viewportSize()!;
   await page.setViewportSize({ width: 390, height: 844 });
   const stagePicker = workflow.getByRole('combobox', { name: /^انتخاب مرحله،.*تاریخ قرارداد/ });
@@ -111,7 +111,7 @@ test('a draft customer outside the current scope cannot advance the contract', a
     },
   });
   await page.goto('/dashboard/sales/contracts/create?fresh=1&returnTo=contract&step=2');
-  const workflow = page.locator('main.sds-workspace');
+  const workflow = page.locator('section.sds-workspace[aria-labelledby]');
   await expect(workflow.getByText('مشتری پیش‌نویس در دسترس نیست.', { exact: true })).toBeVisible();
   await expect(workflow.getByText('مشتری قدیمی', { exact: true })).toHaveCount(0);
   await expect(workflow.getByRole('button', { name: 'ادامه: مدیریت پروژه', exact: true })).toBeDisabled();

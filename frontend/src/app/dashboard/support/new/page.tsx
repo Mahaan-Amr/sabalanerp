@@ -44,6 +44,8 @@ type PendingEvidence = {
   transcript?: string;
 };
 
+const attachmentActionClass = 'sds-action sds-multiline-action sds-tone-neutral sds-action-outline inline-flex min-h-11 cursor-pointer items-center justify-center gap-2 px-2 py-2 text-sm font-bold focus-within:outline focus-within:outline-2 focus-within:outline-[var(--sds-focus-ring)]';
+
 const typeOptions = [
   ['TECHNICAL_ERROR', 'خطای فنی'],
   ['INCORRECT_DATA', 'داده یا محاسبه نادرست'],
@@ -328,7 +330,8 @@ export default function NewSupportTicketPage() {
   </ErpWorkspacePage>;
   return (
     <ErpWorkspacePage title="ثبت درخواست پشتیبانی" backHref="/dashboard/support/history">
-      <form onSubmit={submit} className="space-y-5" dir="rtl">
+      {/* Keep the query container outside the fieldset so Chromium can relayout its grid on resize. */}
+      <form onSubmit={submit} className="sds-report-filters space-y-5" dir="rtl">
         <ErpInlineState kind="empty" title={recovery.status} />
         <div className="flex flex-wrap gap-2">
           <ErpButton label="حفظ پیش‌نویس" variant="outline" disabled={!recovery.scope||saving||recording||microphonePending||evidencePending} onClick={()=>void recovery.save().catch(()=>{})} />
@@ -345,7 +348,7 @@ export default function NewSupportTicketPage() {
             }} />}
         </div>
         {recovery.submissionLocked&&<ErpInlineState kind="stale" title="این نسخه سابقهٔ ارسال دارد؛ برای جلوگیری از ثبت دوباره، ابتدا تاریخچهٔ درخواست‌ها را بررسی کنید." />}
-        <fieldset disabled={saving} className="space-y-5">
+        <fieldset disabled={saving} className="min-w-0 space-y-5">
         {error && <ErpInlineState kind="error" title={error} />}
         {form.type === 'SECURITY_PRIVACY' && (
           <ErpCard tone="danger">
@@ -359,7 +362,7 @@ export default function NewSupportTicketPage() {
           </ErpCard>
         )}
         <ErpCard className="p-4 sm:p-5">
-          <div className="grid gap-4 lg:grid-cols-2">
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
             <label className="lg:col-span-2">
               <span className={erpFieldLabelClassName}>عنوان</span>
               <ErpInput value={form.title} onChange={(event) => setForm({ ...form, title: event.target.value })} maxLength={180} required />
@@ -404,19 +407,19 @@ export default function NewSupportTicketPage() {
             </>}
           </div>
         </ErpCard>
-        <ErpCard>
+        <ErpCard className="p-2 sm:p-4">
           <h2 className="font-bold">تصویر، سند یا پیام صوتی</h2>
           <p className="mt-1 text-sm text-[var(--sds-text-secondary)]">حداکثر ۵ فایل؛ صوت حداکثر ۱۰ دقیقه است و همیشه شاهد حساس محسوب می‌شود.</p>
-          <div className="mt-4 flex flex-wrap gap-2">
-            <label className="sds-action sds-tone-neutral sds-action-outline inline-flex min-h-11 cursor-pointer items-center gap-2 px-3 text-sm font-bold">
+          <div className="mt-4 grid grid-cols-1 gap-2 sm:flex sm:flex-wrap">
+            <label className={attachmentActionClass}>
               <FaImage /> افزودن تصویر
               <ErpInput type="file" accept="image/jpeg,image/png,image/webp" multiple className="sr-only" onChange={(event) => void addFiles(event.target.files, 'IMAGE')} />
             </label>
-            <label className="sds-action sds-tone-neutral sds-action-outline inline-flex min-h-11 cursor-pointer items-center gap-2 px-3 text-sm font-bold">
+            <label className={attachmentActionClass}>
               <FaPaperPlane /> افزودن سند
               <ErpInput type="file" accept=".pdf,.docx,.xlsx,.txt" multiple className="sr-only" onChange={(event) => void addFiles(event.target.files, 'DOCUMENT')} />
             </label>
-            <label className="sds-action sds-tone-neutral sds-action-outline inline-flex min-h-11 cursor-pointer items-center gap-2 px-3 text-sm font-bold">
+            <label className={attachmentActionClass}>
               <FaMicrophone /> بارگذاری پیام صوتی
               <ErpInput
                 type="file"
@@ -426,6 +429,7 @@ export default function NewSupportTicketPage() {
               />
             </label>
             <ErpButton
+              className="sds-multiline-action"
               label={microphonePending?'در انتظار دسترسی میکروفون…':recording ? 'پایان ضبط' : 'ضبط پیام صوتی'}
               icon={recording ? FaPause : FaMicrophone}
               onClick={recording ? stopRecording : () => void startRecording()}
@@ -435,14 +439,14 @@ export default function NewSupportTicketPage() {
             />
           </div>
           {evidence.length > 0 && (
-            <div className="mt-4 grid gap-3 sm:grid-cols-2">
+            <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
               {evidence.map((item) => (
                 <div key={item.id} className="rounded-xl border border-[var(--sds-border-subtle)] p-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <p className="truncate text-sm font-bold">{item.file.name}</p>
-                    <ErpButton label="حذف" icon={FaTrash} onClick={() => removeEvidence(item.id)} tone="danger" variant="ghost" />
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p dir="auto" className="min-w-0 text-sm font-bold [overflow-wrap:anywhere]">{item.file.name}</p>
+                    <ErpButton label="حذف" icon={FaTrash} onClick={() => removeEvidence(item.id)} className="sds-multiline-action" tone="danger" variant="ghost" />
                   </div>
-                  <ErpButton label="دریافت فایل اصلی" variant="ghost" onClick={()=>void downloadEvidence(item)} />
+                  <ErpButton label="دریافت فایل اصلی" className="sds-multiline-action mt-2" variant="ghost" onClick={()=>void downloadEvidence(item)} />
                   {item.kind === 'IMAGE' && item.previewUrl && <img src={item.previewUrl} alt="پیش‌نمایش شاهد" className="mt-3 max-h-48 w-full rounded-lg object-contain" />}
                   {item.kind === 'AUDIO' && item.previewUrl && <audio className="mt-3 w-full" controls src={item.previewUrl}>مرورگر شما پخش صوت را پشتیبانی نمی‌کند.</audio>}
                   {item.kind === 'AUDIO' && (
@@ -489,12 +493,12 @@ export default function NewSupportTicketPage() {
             </label>
           )}
         </ErpCard>}
-        <div className="flex flex-wrap justify-end gap-2">
+        <div className="grid grid-cols-1 gap-2 sm:flex sm:flex-wrap sm:justify-end">
           <ErpButton label="انصراف" href="/dashboard/support/history" tone="neutral" variant="outline" />
           <ErpPressable
             type="submit"
             disabled={saving || recording || microphonePending || evidencePending || recovery.submissionLocked || !recovery.scope || !form.title.trim() || (!form.description.trim() && evidence.length === 0) || (evidence.some((item) => item.kind === 'AUDIO') && !form.sensitiveEvidenceConsent)}
-            className="sds-action sds-tone-primary sds-action-solid inline-flex min-h-11 items-center justify-center gap-2 px-4 text-sm font-bold disabled:opacity-50"
+            className="sds-action sds-tone-primary sds-action-solid inline-flex min-h-11 items-center justify-center gap-2 px-2 py-2 text-sm font-bold disabled:opacity-50 sm:px-4"
           >
             {saving ? <FaLifeRing className="h-4 w-4" /> : <FaPaperPlane className="h-4 w-4" />}
             {saving ? 'در حال ثبت…' : 'ثبت درخواست'}

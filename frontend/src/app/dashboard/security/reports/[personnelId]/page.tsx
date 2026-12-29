@@ -45,10 +45,10 @@ export default function SecurityPersonnelHistoryPage() {
       backHref="/dashboard/security/reports"
       secondaryActions={[{ label: 'به‌روزرسانی', icon: FaRedo, onClick: load }]}
     >
-      <ErpSection title="بازه اختیاری">
-        <div className="grid gap-3 md:grid-cols-[1fr_1fr_auto]">
-          <ErpField label="از تاریخ"><PersianCalendarComponent value={range?.startDate || ''} onChange={(startDate) => setRange((current) => ({ startDate, endDate: current?.endDate || startDate }))} placeholder="از تاریخ" clearable /></ErpField>
-          <ErpField label="تا تاریخ"><PersianCalendarComponent value={range?.endDate || ''} onChange={(endDate) => setRange((current) => ({ startDate: current?.startDate || endDate, endDate }))} placeholder="تا تاریخ" clearable /></ErpField>
+      <ErpSection title="بازه اختیاری" className="sds-compact-inset">
+        <div className="grid min-w-0 grid-cols-1 gap-3 [&>*]:min-w-0 md:grid-cols-[1fr_1fr_auto]">
+          <ErpField label="از تاریخ"><PersianCalendarComponent className="sds-report-date" value={range?.startDate || ''} onChange={(startDate) => setRange((current) => ({ startDate, endDate: current?.endDate || startDate }))} placeholder="از تاریخ" clearable /></ErpField>
+          <ErpField label="تا تاریخ"><PersianCalendarComponent className="sds-report-date" value={range?.endDate || ''} onChange={(endDate) => setRange((current) => ({ startDate: current?.startDate || endDate, endDate }))} placeholder="تا تاریخ" clearable /></ErpField>
           {range && <ErpButton label="پاک‌کردن بازه" variant="ghost" onClick={() => setRange(null)} />}
         </div>
       </ErpSection>
@@ -60,7 +60,7 @@ export default function SecurityPersonnelHistoryPage() {
       ) : data ? (
         <>
           {error && <ErpInlineState kind="stale" title="به‌روزرسانی ناموفق بود؛ آخرین اطلاعات موفق نمایش داده می‌شود." action={{ label: 'تلاش مجدد', onClick: load }} />}
-          <ErpSection title="شیفت‌های پایان‌یافته">
+          <ErpSection title="شیفت‌های پایان‌یافته" className="sds-compact-inset">
             {!data.shifts.length ? (
               <ErpInlineState kind="empty" title="شیفت پایان‌یافته‌ای در این بازه وجود ندارد." />
             ) : (
@@ -83,12 +83,15 @@ export default function SecurityPersonnelHistoryPage() {
                   }));
                   return (
                     <article key={slot.id} className="py-3 first:pt-0 last:pb-0">
-                      <ErpPressable type="button" onClick={() => setExpanded(open ? null : slot.id)} className="flex min-h-12 w-full items-center justify-between gap-3 rounded-xl px-2 text-right outline-none transition hover:bg-[var(--sds-surface-subtle)] focus-visible:ring-2 focus-visible:ring-[var(--sds-focus-ring)] dark:hover:bg-[var(--sds-surface-subtle)]" aria-expanded={open}>
-                        <span className="min-w-0">
-                          <span className="block font-bold">{dateTime(slot.startsAt)} تا {dateTime(slot.endsAt)}</span>
+                      <ErpPressable type="button" onClick={() => setExpanded(open ? null : slot.id)} className="sds-multiline-action flex min-h-12 w-full flex-wrap items-center justify-between gap-3 p-2 text-right outline-none transition hover:bg-[var(--sds-surface-subtle)] focus-visible:ring-2 focus-visible:ring-[var(--sds-focus-ring)] dark:hover:bg-[var(--sds-surface-subtle)]" aria-expanded={open}>
+                        <span className="min-w-0 flex-[1_1_24rem]">
+                          <span className="flex flex-wrap gap-x-1 text-sm font-bold sm:text-base">
+                            <span>{dateTime(slot.startsAt)}</span>
+                            <span>تا {dateTime(slot.endsAt)}</span>
+                          </span>
                           <span className="mt-1 block text-xs sds-text-muted">پایان واقعی: {dateTime(session?.endedAt)}</span>
                         </span>
-                        <span className="flex items-center gap-2">
+                        <span className="flex max-w-full flex-wrap items-center gap-2">
                           <ErpStatus label={session?.status === 'FORCE_CLOSED' ? 'بسته‌شده توسط مدیر' : 'تکمیل‌شده'} tone="neutral" />
                           {open ? <FaChevronUp aria-hidden="true" /> : <FaChevronDown aria-hidden="true" />}
                         </span>

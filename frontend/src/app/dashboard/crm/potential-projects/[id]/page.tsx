@@ -136,7 +136,7 @@ export default function PotentialProjectDetailPage() {
               {project.customerTransferred ? (
                 <ErpFieldView label="مخاطب منتقل‌شده" value={crmPersonName(project.customer)} />
               ) : (
-                <Link href={`/dashboard/crm/customers/${project.customer.id}`} className="text-sm font-semibold text-[var(--sds-accent)] dark:text-[var(--sds-accent)]">
+                <Link href={`/dashboard/crm/customers/${project.customer.id}`} className="inline-flex min-h-11 min-w-11 max-w-full items-center text-sm font-semibold text-[var(--sds-accent)] [overflow-wrap:anywhere]">
                   {crmPersonName(project.customer)}
                 </Link>
               )}

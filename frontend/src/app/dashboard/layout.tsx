@@ -43,6 +43,7 @@ import {
   ErpDropdownOptics,
   ErpEmptyState,
   ErpMobileBottomNavigation,
+  ErpMain,
   ErpPage,
   ErpPageHeadingContext,
   ErpPressable,
@@ -783,7 +784,7 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
           </div>
 
             {/* Workspace Navigation */}
-            <div data-sidebar-section className="sds-dashboard-sidebar-navigation flex-none lg:flex-1 lg:overflow-hidden">
+            <div data-sidebar-section className="sds-dashboard-sidebar-navigation flex-1 lg:overflow-hidden">
               <WorkspaceNavigation
                 currentUser={navigationProfileVerified ? user : null}
                 presentationWorkspace={salesCustomerWorkspace?.id}
@@ -876,7 +877,7 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
               </ErpPressable>
               <div className="hidden lg:block">{brandMark}</div>
             </div>
-            <div className="min-w-0">
+            <div className="sds-dashboard-title-slot min-w-0">
               <div ref={setPageHeadingTarget} data-dashboard-page-heading />
               <h1 className="sds-dashboard-topbar-page-title sds-dashboard-topbar-fallback">
                 {isMainDashboard ? "داشبورد اصلی" : fillsWorkspaceLanding ? (isLogisticsWorkspace ? "داشبورد لجستیک" : isCrmWorkspace ? "مدیریت ارتباط و پیگیری مشتری" : isHrWorkspace ? "داشبورد منابع انسانی" : isGuardWorkspace ? "داشبورد گارد" : isAccountingWorkspace ? "داشبورد حسابداری" : isPurchasingWorkspace ? "داشبورد خرید" : "داشبورد فروش") : displayedWorkspace ? `فضای کاری ${displayedWorkspace.namePersian}` : "داشبورد اصلی"}
@@ -890,7 +891,7 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
         </header>
 
         {/* Page Content */}
-        <main
+        <ErpMain
           data-dashboard-main
           className={`${sidebarCollapsed ? "lg:mr-20" : "lg:mr-64"} transition-[margin] duration-300 motion-reduce:transition-none ${
             fillsWorkspaceLanding
@@ -921,7 +922,7 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
               </ErpPage>
             ) : children}
           </ErpPageHeadingContext.Provider>
-        </main>
+        </ErpMain>
         {isHrWorkspace && !deniesWorkspaceRoute && visibleHrMobileNavigation.length > 0 && (
           <ErpMobileBottomNavigation
             variant="compact"

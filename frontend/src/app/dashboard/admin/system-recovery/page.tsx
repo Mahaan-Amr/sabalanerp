@@ -17,6 +17,7 @@ import {
   ErpCard,
   ErpEmptyState,
   ErpInlineState,
+  ErpFileInput,
   ErpInput,
   ErpLoading,
   ErpPage,
@@ -293,13 +294,11 @@ export default function SystemRecoveryPage() {
           </ErpSection>
         </form>
 
-        <form onSubmit={uploadBackup}>
-          <ErpSection title={<span className="inline-flex items-center gap-2"><FaFileUpload aria-hidden="true" /> بارگذاری و اعتبارسنجی</span>} className="h-full">
+        <form className="min-w-0" onSubmit={uploadBackup}>
+          <ErpSection title={<span className="inline-flex items-center gap-2"><FaFileUpload aria-hidden="true" /> بارگذاری و اعتبارسنجی</span>} className="sds-compact-inset h-full">
             <div className="space-y-4">
-              <label className="block">
-                <span className={erpFieldLabelClassName}>فایل ‎.sabrec</span>
-                <ErpInput type="file" accept=".sabrec,application/octet-stream" onChange={(event) => setUploadFile(event.target.files?.[0] || null)} required />
-              </label>
+              <ErpFileInput label="فایل ‎.sabrec" accept=".sabrec,application/octet-stream" required
+                file={uploadFile} onFileChange={setUploadFile} />
               <label className="block">
                 <span className={`${erpFieldLabelClassName} inline-flex items-center gap-2`}><FaKey aria-hidden="true" />رمز فعلی مدیر</span>
                 <ErpInput type="password" autoComplete="off" value={uploadPassword} onChange={(event) => setUploadPassword(event.target.value)} required />

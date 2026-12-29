@@ -10,7 +10,7 @@ import { hrDutyApi, type DestinationDuty, type DestinationDutySummary, type Dest
 import { initialDestinationDutyState, reduceDestinationDutyState } from './destinationDutyState';
 import { useAuth } from '@/contexts/AuthContext';
 import { announceCrossWorkspaceDutyChanged, CROSS_WORKSPACE_DUTY_CHANGED_EVENT, requestCrossWorkspaceDutySummary } from '@/features/cross-workspace-duties/crossWorkspaceDutyApi';
-import { buildDutyQueueTabs, dutyQueueEmptyTitle, dutyQueueHint } from '@/features/cross-workspace-duties/dutyQueuePresentation';
+import { buildDutyQueueTabs, dutyQueueEmptyTitle, dutyReceiptCutoff, unitDutyView, type DutyQueueTab } from '@/features/cross-workspace-duties/dutyQueuePresentation';
 import { DestinationDutyGroups } from './DestinationDutyGroups';
 import { getSalesOperationalErrorMessage } from '@/features/sales/salesOperationalError';
 
@@ -24,7 +24,7 @@ export function DestinationDutyQueue(props: QueueProps) {
 
 function WorkspaceDutyQueue({ workspace }: QueueProps) {
   const { user } = useAuth();
-  const [view, setView] = useState<DestinationDutyView>('assigned');
+  const [tab, setTab] = useState<DutyQueueTab>('assigned');
   const [search, setSearch] = useState('');
   const [historySearch, setHistorySearch] = useState('');
   const queueSequence = useRef({ value: 0 });
@@ -47,7 +47,6 @@ function WorkspaceDutyQueue({ workspace }: QueueProps) {
       const summary = await requestCrossWorkspaceDutySummary(user, workspace, change);
       if (sequence !== summarySequence.current.value) return;
       dispatchSummary({ type: 'success', data: summary });
-      if (!summary.canManageTriage) setView(current => current === 'triage' ? 'assigned' : current);
     } catch {
       if (sequence === summarySequence.current.value) {
         dispatchSummary({ type: 'failure', message: 'شمارش وظایف در دسترس نیست.' });
@@ -55,6 +54,9 @@ function WorkspaceDutyQueue({ workspace }: QueueProps) {
     }
   }, [user, workspace]);
 
+  const summary = summaryState.data;
+  const unitView = unitDutyView(summary?.canManageTriage);
+  const view = tab === 'unit' ? unitView : tab;
   const query = view === 'history' ? historySearch : '';
   const load = useCallback(async (previous?: QueueData) => {
     const sequence = ++queueSequence.current.value;
@@ -77,10 +79,11 @@ function WorkspaceDutyQueue({ workspace }: QueueProps) {
         },
       });
 
-      const acknowledge = view === 'available' ? hrDutyApi.markAvailableSeen
+      const acknowledge = view === 'available' || view === 'triage' ? hrDutyApi.markAvailableSeen
         : view === 'history' && !query ? hrDutyApi.markHistorySeen : null;
-      if (!acknowledge || !duties.length) return;
-      const seenThrough = duties.reduce((latest, duty) => duty.updatedAt > latest ? duty.updatedAt : latest, duties[0].updatedAt);
+      if (!acknowledge) return;
+      const seenThrough = dutyReceiptCutoff(view, duties);
+      if (!seenThrough) return;
       try {
         await acknowledge(workspace, seenThrough);
         announceCrossWorkspaceDutyChanged();
@@ -116,9 +119,9 @@ function WorkspaceDutyQueue({ workspace }: QueueProps) {
     void load();
     void loadSummary();
   };
-  const summary = summaryState.data;
-  const canDisplayPrevious = state.data?.view !== 'triage' || summary?.canManageTriage;
+  const canDisplayPrevious = state.data?.view === 'assigned' || state.data?.view === 'history' || state.data?.view === unitView;
   const displayedView = state.stale && state.data && canDisplayPrevious ? state.data.view : view;
+  const displayedTab = displayedView === 'available' || displayedView === 'triage' ? 'unit' : displayedView;
   const queue = state.data?.view === displayedView && canDisplayPrevious ? state.data : null;
   const options = buildDutyQueueTabs(summary ?? undefined);
   // The summary's dueSoon cutoff includes already overdue work.
@@ -140,28 +143,25 @@ function WorkspaceDutyQueue({ workspace }: QueueProps) {
       />}
       <div className="space-y-3">
         <ErpSegmentedControl appearance="toolbar" mobileDensity="compact"
-          options={options} value={displayedView}
+          options={options} value={displayedTab}
           onChange={next => {
-            if (next === view && state.error) void load();
-            else setView(next);
+            if (next === tab && state.error) void load();
+            else setTab(next);
           }} />
-        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-          <p className="sds-text-secondary text-sm leading-6">{dutyQueueHint[displayedView]}</p>
-          {summary && displayedView === 'assigned' && (
-            <div role="region" aria-label="شاخص‌های کلیدی" className="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm">
-              <span className="sds-text-secondary inline-flex items-center gap-2">
-                <LuClock3 className="size-4 text-[var(--sds-warning)]" aria-hidden="true" />
-                <span>مهلت در ۲۴ ساعت آینده</span>
-                <strong className="sds-text-primary">{dueNext.toLocaleString('fa-IR')}</strong>
-              </span>
-              <span className={`inline-flex items-center gap-2 ${summary.overdue ? 'text-[var(--sds-danger)]' : 'sds-text-secondary'}`}>
-                <LuTriangleAlert className="size-4" aria-hidden="true" />
-                <span>گذشته از موعد</span>
-                <strong>{summary.overdue.toLocaleString('fa-IR')}</strong>
-              </span>
-            </div>
-          )}
-        </div>
+        {summary && displayedView === 'assigned' && (
+          <div role="region" aria-label="شاخص‌های کلیدی" className="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm">
+            <span className="sds-text-secondary inline-flex items-center gap-2">
+              <LuClock3 className="size-4 text-[var(--sds-warning)]" aria-hidden="true" />
+              <span>مهلت در ۲۴ ساعت آینده</span>
+              <strong className="sds-text-primary">{dueNext.toLocaleString('fa-IR')}</strong>
+            </span>
+            <span className={`inline-flex items-center gap-2 ${summary.overdue ? 'text-[var(--sds-danger)]' : 'sds-text-secondary'}`}>
+              <LuTriangleAlert className="size-4" aria-hidden="true" />
+              <span>گذشته از موعد</span>
+              <strong>{summary.overdue.toLocaleString('fa-IR')}</strong>
+            </span>
+          </div>
+        )}
         {!summary && summaryState.loading && <ErpSkeleton lines={1} label="در حال بارگذاری شمارش وظایف" />}
         {displayedView === 'history' && <ErpField label="جست‌وجوی سوابق">
           <ErpInput type="search" value={search} onChange={event => setSearch(event.target.value)}
@@ -181,7 +181,7 @@ function WorkspaceDutyQueue({ workspace }: QueueProps) {
         user && <DestinationDutyGroups key={displayedView}
           userId={user.id} workspace={workspace} view={displayedView} duties={queue.duties}
           hasMore={Boolean(queue.nextCursor)} disabled={state.loading || state.stale}
-          onClaimed={() => setView('assigned')} />
+          onClaimed={() => setTab('assigned')} onRefresh={refresh} />
       ))}
       {queue?.nextCursor && displayedView === view && queue.search === query && <ErpButton
         label="نمایش سوابق بیشتر"

@@ -95,7 +95,7 @@ export function AccountingFinancialTrendView({
             </p>
           </div>
           <div role="group" aria-label="بازه زمانی نمودار روند مالی"
-            className="min-w-0 max-w-full [&_.sds-segmented-toolbar>button]:min-w-max [&_button]:whitespace-nowrap">
+            className="min-w-0 max-w-full">
             <ErpSegmentedControl appearance="toolbar" mobileDensity="compact" options={ranges} value={range} onChange={next => { onReportChange(null); onRangeChange(next); }} />
           </div>
         </div>

@@ -167,5 +167,5 @@ test('Logistics records multiple project products with direct and line-based qua
   await expect(damagedRows.nth(1).getByRole('cell')).toHaveText(['۱٫۲', '۰٫۴', '۰٫۳', '۲', '۰٫۹۶']);
   await expect(damagedRows.nth(2).getByRole('cell')).toHaveText(['۰٫۷', '۰٫۴', '۰٫۳', '۲', '۰٫۵۶']);
   await expect(page.getByRole('table', { name: 'خط رأس سالم' })).toHaveCount(0);
-  expect(await page.locator('main.sds-workspace').evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+  expect(await page.locator('section.sds-workspace[aria-labelledby]').evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
 });

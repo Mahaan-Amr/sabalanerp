@@ -188,6 +188,7 @@ For a new decision use the next unused four-digit number above the current maxim
 - [0163 · نمایش ثبت‌شدهٔ کد تحویل برای مدیریت شرکت](0163-audit-company-management-delivery-code-access.md)
 - [0164 · پایان گشت‌زنی هنگام بستن اجباری شیفت](0164-finish-patrol-on-forced-shift-closure.md)
 - [0165 · تأیید تحویل با رسید کاغذی](0165-confirm-delivery-by-paper-receipt.md)
+- [0166 · Allow immediate driver OTP in Accounting dispatch](0166-allow-immediate-driver-otp.md)
 - [0167 · روش ثبت مرجوعی پروژه بر اساس واحد محصول](0167-keep-project-return-measurement-independent-of-sale-unit.md)
 - [0168 · تفکیک متراژ قطعه آماده و سنگ مصرفی در بارگیری](0168-separate-finished-and-billable-dispatch-areas.md)
 

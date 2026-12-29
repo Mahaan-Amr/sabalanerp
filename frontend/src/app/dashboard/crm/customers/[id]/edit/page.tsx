@@ -676,7 +676,7 @@ export default function EditCustomerPage() {
         </div>
       </CustomerWorkflowSection>
 
-      <CustomerWorkflowSection title="مخاطبین">
+      <CustomerWorkflowSection title="مخاطبین" className="sds-compact-inset">
         <div className="flex items-center justify-between mb-6">
           <ErpPressable type="button" disabled={!canOperation('contacts_create')} onClick={() => setContacts((prev) => [...prev, emptyContact()])} tone="primary" variant="solid" className="inline-flex items-center gap-2 px-4 py-2">
             <FaPlus />
@@ -688,7 +688,7 @@ export default function EditCustomerPage() {
           {contacts.filter((contact) => contact.isActive).map((contact, visibleIndex) => {
             const index = contacts.findIndex((item) => item === contact);
             return (
-              <ErpCard key={contact.id || index} className="p-4">
+              <ErpCard key={contact.id || index} className="min-w-0 p-2 sm:p-4">
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                   <ErpInput disabled={Boolean(contact.id) && !canOperation('contacts_edit')} aria-label={`نام مخاطب ${visibleIndex + 1}`} aria-invalid={!!errors.contacts && !contact.firstName.trim()} aria-describedby={errors.contacts && !contact.firstName.trim() ? 'customer-contacts-error' : undefined} placeholder="نام *" value={contact.firstName} onChange={(e) => updateContact(index, 'firstName', e.target.value)} />
                   <ErpInput disabled={Boolean(contact.id) && !canOperation('contacts_edit')} aria-label={`نام خانوادگی مخاطب ${visibleIndex + 1}`} aria-invalid={!!errors.contacts && !contact.lastName.trim()} aria-describedby={errors.contacts && !contact.lastName.trim() ? 'customer-contacts-error' : undefined} placeholder="نام خانوادگی *" value={contact.lastName} onChange={(e) => updateContact(index, 'lastName', e.target.value)} />
@@ -697,11 +697,11 @@ export default function EditCustomerPage() {
                   <ErpInput disabled={Boolean(contact.id) && !canOperation('contacts_edit')} aria-label={`تلفن مخاطب ${visibleIndex + 1}`} placeholder="تلفن" value={contact.phone} onChange={(e) => updateContact(index, 'phone', e.target.value)} />
                   <ErpInput disabled={Boolean(contact.id) && !canOperation('contacts_edit')} aria-label={`موبایل مخاطب ${visibleIndex + 1}`} aria-invalid={!!errors.contacts && !!validateOptionalIranianMobile(contact.mobile)} aria-describedby={errors.contacts && validateOptionalIranianMobile(contact.mobile) ? 'customer-contacts-error' : undefined} placeholder="موبایل" value={contact.mobile} onChange={(e) => updateContact(index, 'mobile', e.target.value)} />
                 </div>
-                <div className="mt-3 flex items-center gap-6">
-                  <ErpCheckbox disabled={Boolean(contact.id) && !canOperation('contacts_edit')} label="مخاطب اصلی" checked={contact.isPrimary} onChange={(e) => updateContact(index, 'isPrimary', e.target.checked)} />
-                  <ErpPressable type="button" disabled={Boolean(contact.id) && !canOperation('contacts_delete')} onClick={() => setRemoval({ kind: 'contact', index })} tone="danger" variant="ghost" className="inline-flex items-center gap-2">
-                    <FaTrash />
-                    حذف مخاطب {visibleIndex + 1}
+                <div className="mt-3 grid grid-cols-1 justify-items-start gap-2">
+                  <ErpCheckbox aria-label={`مخاطب اصلی ${visibleIndex + 1}`} disabled={Boolean(contact.id) && !canOperation('contacts_edit')} label="مخاطب اصلی" checked={contact.isPrimary} onChange={(e) => updateContact(index, 'isPrimary', e.target.checked)} />
+                  <ErpPressable type="button" disabled={Boolean(contact.id) && !canOperation('contacts_delete')} onClick={() => setRemoval({ kind: 'contact', index })} tone="danger" variant="ghost" className="sds-multiline-action inline-grid max-w-full grid-cols-[auto_minmax(0,1fr)] items-center gap-1.5 px-1.5 py-2 text-sm">
+                    <FaTrash className="shrink-0" aria-hidden="true" />
+                    <span>حذف مخاطب {visibleIndex + 1}</span>
                   </ErpPressable>
                 </div>
               </ErpCard>
@@ -714,11 +714,12 @@ export default function EditCustomerPage() {
       </CustomerWorkflowSection>
 
       <CustomerWorkflowSection title="کنترل دسترسی" collapsible>
-        <div className="flex flex-wrap gap-4">
+        <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,11rem),1fr))] gap-3">
           <ErpPressable type="button"
             disabled={!canOperation('customers_blacklist')} onClick={() => updateField('isBlacklisted', !formData.isBlacklisted)}
             tone={formData.isBlacklisted ? 'danger' : 'neutral'}
             variant={formData.isBlacklisted ? 'soft' : 'outline'}
+            className="sds-multiline-action inline-flex min-w-11 items-center justify-center gap-2 px-2 py-2 text-sm [&>svg]:shrink-0"
             aria-pressed={formData.isBlacklisted}
           >
             {formData.isBlacklisted ? <FaBan /> : <FaCheckCircle />}
@@ -728,6 +729,7 @@ export default function EditCustomerPage() {
             disabled={!canOperation('customers_lock')} onClick={() => updateField('isLocked', !formData.isLocked)}
             tone={formData.isLocked ? 'warning' : 'neutral'}
             variant={formData.isLocked ? 'soft' : 'outline'}
+            className="sds-multiline-action inline-flex min-w-11 items-center justify-center gap-2 px-2 py-2 text-sm [&>svg]:shrink-0"
             aria-pressed={formData.isLocked}
           >
             <FaLock />
@@ -736,8 +738,8 @@ export default function EditCustomerPage() {
         </div>
       </CustomerWorkflowSection>
 
-      <div className="flex items-center justify-between pb-8">
-        <ErpPressable type="button" onClick={() => router.push(returnPath)} variant="ghost" className="inline-flex items-center gap-2 px-6 py-3">
+      <div className="grid grid-cols-1 gap-3 pb-8 sm:flex sm:flex-wrap sm:items-center sm:justify-between">
+        <ErpPressable type="button" onClick={() => router.push(returnPath)} variant="ghost" className="inline-flex min-w-0 items-center justify-center gap-2 px-2 py-3 sm:px-6">
           <FaArrowRight />
           انصراف
         </ErpPressable>
@@ -746,7 +748,7 @@ export default function EditCustomerPage() {
           disabled={saving}
           tone="primary"
           variant="solid"
-          className="inline-flex items-center gap-2 px-6 py-3 disabled:opacity-50"
+          className="inline-flex min-w-0 items-center justify-center gap-2 px-2 py-3 sm:px-6 disabled:opacity-50"
         >
           <FaSave />
           {saving ? 'در حال ذخیره...' : 'ذخیره تغییرات'}

@@ -8,6 +8,7 @@ import { normalizeDigits, toPersianDigits } from '@/lib/numberFormat';
 import { useUnarchivedDraftGuard } from '@/lib/useUnarchivedDraftGuard';
 import { ErpDropdownOptics } from './ErpDropdownOptics';
 import { persianCalendarLayout } from '../persianCalendarLayout';
+import { readOverlayZoom } from './overlayViewport';
 import styles from './ErpTimePicker.module.css';
 
 interface ErpTimePickerProps {
@@ -101,7 +102,7 @@ function TimePanel({ anchor, value, precision, onChange, close, panelId }: {
     if (node.popover === 'manual' && !node.matches(':popover-open')) node.showPopover();
     const position = () => {
       const rect = trigger.getBoundingClientRect();
-      const zoom = node.offsetWidth ? node.getBoundingClientRect().width / node.offsetWidth || 1 : 1;
+      const zoom = readOverlayZoom();
       const layout = persianCalendarLayout({
         width: rect.width / zoom, top: rect.top / zoom, bottom: rect.bottom / zoom, left: rect.left / zoom,
       }, {
@@ -109,6 +110,7 @@ function TimePanel({ anchor, value, precision, onChange, close, panelId }: {
         height: (viewport?.height ?? window.innerHeight) / zoom,
         left: (viewport?.offsetLeft ?? 0) / zoom, top: (viewport?.offsetTop ?? 0) / zoom,
       }, node.scrollHeight + 2);
+      node.toggleAttribute('data-compact', layout.width < 230);
       Object.assign(node.style, {
         width: layout.width + 'px', top: layout.top + 'px', left: layout.left + 'px',
         maxHeight: layout.maxHeight + 'px',
@@ -123,6 +125,9 @@ function TimePanel({ anchor, value, precision, onChange, close, panelId }: {
     node.focus({ preventScroll: true });
     const observer = new ResizeObserver(position);
     observer.observe(node);
+    const zoomObserver = new MutationObserver(position);
+    zoomObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'style'] });
+    zoomObserver.observe(document.body, { attributes: true, attributeFilter: ['class', 'style'] });
     window.addEventListener('resize', position);
     document.addEventListener('scroll', scroll, true);
     document.addEventListener('pointerdown', outside);
@@ -130,6 +135,7 @@ function TimePanel({ anchor, value, precision, onChange, close, panelId }: {
     viewport?.addEventListener('scroll', position);
     return () => {
       observer.disconnect();
+      zoomObserver.disconnect();
       window.removeEventListener('resize', position);
       document.removeEventListener('scroll', scroll, true);
       document.removeEventListener('pointerdown', outside);
@@ -165,7 +171,7 @@ function TimePanel({ anchor, value, precision, onChange, close, panelId }: {
     <ErpDropdownOptics />
     <div className="flex items-center justify-between gap-2">
       <strong>انتخاب زمان <small className="sds-text-secondary">۲۴ ساعته</small></strong>
-      <ErpPressable aria-label="انصراف" onClick={close} className="h-11 w-11 p-0"><FaTimes /></ErpPressable>
+      <ErpPressable aria-label="انصراف" onClick={close} className="h-11 w-11 shrink-0 p-0"><FaTimes /></ErpPressable>
     </div>
     <div dir="ltr" className={styles.columns}>
       {parts.map((part, i) => <label key={i}>
@@ -204,7 +210,7 @@ function TimePanel({ anchor, value, precision, onChange, close, panelId }: {
         </div>
       ))}
     </div>
-    <div className="mt-3 flex gap-2 border-t border-[var(--sds-border-subtle)] pt-3">
+    <div className="mt-3 flex flex-wrap gap-2 border-t border-[var(--sds-border-subtle)] pt-3">
       <ErpButton label="ثبت ساعت" variant="solid" className="flex-1" disabled={error >= 0} onClick={confirm} />
       <ErpButton label="پاک کردن" tone="neutral" variant="ghost" onClick={() => commit('')} />
     </div>

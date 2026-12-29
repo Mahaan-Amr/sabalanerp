@@ -175,22 +175,22 @@ export default function CollateralTemplatesPage() {
         </div>
       </ErpCard>
       </ErpSheet>
-      <div className="grid gap-3 md:grid-cols-2">
+      <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
         {rows.map((row) => (
-          <ErpCard key={row.id} className="p-4">
-            <div className="flex justify-between">
+          <ErpCard key={row.id} className="p-4 [overflow-wrap:anywhere]">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
               <b>{row.name}</b>
-              <span className="flex items-center gap-2">
-                نسخه {row.version}
-                <ErpPressable type="submit"
-                  disabled={busy}
-                  onClick={() => toggle(row)}
-                  className="rounded border px-2 py-1 text-xs"
-                >
-                  {row.isActive ? "غیرفعال‌کردن" : "فعال‌کردن"}
-                </ErpPressable>
-              </span>
+              <span className="text-sm sds-text-secondary">نسخه {row.version}</span>
             </div>
+            <ErpPressable
+              type="button"
+              aria-label={`${row.isActive ? "غیرفعال‌کردن" : "فعال‌کردن"} ${row.name}، نسخه ${row.version}`}
+              disabled={busy}
+              onClick={() => toggle(row)}
+              className="mt-3 min-h-11 w-full rounded border px-2 py-1 text-xs sm:w-auto"
+            >
+              {row.isActive ? "غیرفعال‌کردن" : "فعال‌کردن"}
+            </ErpPressable>
             <ul className="mt-2 text-sm">
               {row.items.map((item: any) => (
                 <li key={item.id}>

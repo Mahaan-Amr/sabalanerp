@@ -21,6 +21,7 @@ import Link from 'next/link';
 import { workspaceBackDestination, WORKSPACE_HISTORY_KEY } from '@/lib/workspaceBackNavigation';
 import { useRouter } from 'next/navigation';
 import { AnimatePresence, motion } from 'framer-motion';
+import { readOverlayZoom } from './overlayViewport';
 import { usePrefersReducedMotion } from '@/hooks/usePrefersReducedMotion';
 import { FaArrowRight, FaChevronDown, FaCheck, FaEllipsisV, FaExclamationTriangle, FaInfoCircle, FaRedo, FaSearch, FaSort, FaSortDown, FaSortUp, FaTimes } from 'react-icons/fa';
 import EnhancedDropdown from '@/components/EnhancedDropdown';
@@ -300,7 +301,7 @@ export const ErpInput = React.forwardRef<
         : type === 'range'
           ? 'h-11 w-full accent-[var(--sds-accent)]'
           : type === 'file'
-            ? 'sds-file-input'
+            ? 'sds-file-input min-w-0 max-w-full'
           : type === 'hidden'
             ? undefined
             : erpFieldClassName;
@@ -333,6 +334,38 @@ export const ErpInput = React.forwardRef<
       onChange?.(event);
     }} />;
 });
+
+export function ErpFileInput({ label, file, onFileChange, accept, required }: {
+  label: string;
+  file: File | null;
+  onFileChange: (file: File | null) => void;
+  accept?: string;
+  required?: boolean;
+}) {
+  const statusId = React.useId();
+  const input = React.useRef<HTMLInputElement>(null);
+  React.useEffect(() => {
+    if (!file && input.current) input.current.value = '';
+  }, [file]);
+
+  return (
+    <div className="min-w-0">
+      <label className="block">
+        <span className={erpFieldLabelClassName}>{label}</span>
+        <span className="sds-field relative flex min-h-12 items-center justify-center px-2 py-3 text-sm font-semibold focus-within:ring-2 focus-within:ring-[var(--sds-focus-ring)]">
+          انتخاب فایل
+          <ErpInput ref={input} type="file" accept={accept} required={required}
+            aria-describedby={statusId} className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+            onChange={(event) => onFileChange(event.target.files?.[0] ?? null)} />
+        </span>
+      </label>
+      <p id={statusId} role="status" className="sds-text-secondary mt-2 text-sm [overflow-wrap:anywhere]">
+        {file ? <>فایل انتخاب‌شده <bdi dir="auto">{file.name}</bdi></> : 'فایلی انتخاب نشده است.'}
+      </p>
+    </div>
+  );
+}
+
 
 export function ErpRialInput({
   value,
@@ -930,10 +963,11 @@ export function CompactSwitch({
   );
 }
 
-export function ErpSegmentedControl<T extends string>({ options, value, onChange, mobileColumns, appearance, mobileDensity }: {
+export function ErpSegmentedControl<T extends string>({ options, value, onChange, mobileColumns, appearance, mobileDensity, label = 'گزینه‌ها' }: {
   options: ErpSegmentOption<T>[];
   value: T;
   onChange: (value: T) => void;
+  label?: string;
   mobileColumns?: 2;
   appearance?: 'toolbar';
   mobileDensity?: 'compact';
@@ -941,10 +975,10 @@ export function ErpSegmentedControl<T extends string>({ options, value, onChange
   if (!options.length) return null;
   return (
     <ErpSelectionTrack
-      aria-label="گزینه‌ها"
+      aria-label={label}
       role="group"
-      className={cx('gap-1 rounded-lg border border-[var(--sds-border-default)] bg-[var(--sds-surface-subtle)] p-1 dark:border-[var(--sds-border-strong)] dark:bg-[var(--sds-surface-raised)] sm:flex-wrap',
-        mobileColumns === 2 ? 'sds-segmented-two-column grid grid-cols-2 sm:flex' : 'flex overflow-x-auto',
+      className={cx('sds-segmented flex min-w-0 max-w-full flex-wrap gap-1 rounded-lg border border-[var(--sds-border-default)] bg-[var(--sds-surface-subtle)] p-1 dark:border-[var(--sds-border-strong)] dark:bg-[var(--sds-surface-raised)]',
+        mobileColumns === 2 && 'sds-segmented-two-column',
         appearance === 'toolbar' && 'sds-segmented-toolbar',
         mobileDensity === 'compact' && 'sds-segmented-mobile-compact')}
     >
@@ -955,11 +989,12 @@ export function ErpSegmentedControl<T extends string>({ options, value, onChange
           <button
             key={option.value}
             type="button"
+            tabIndex={0}
             aria-pressed={active}
             disabled={option.disabled}
             onClick={() => onChange(option.value)}
             className={cx(
-              'inline-flex min-h-[var(--sds-control-height)] flex-shrink-0 items-center justify-center gap-2 rounded-md border px-3 py-2 text-sm font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--sds-focus-ring)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--sds-surface-subtle)] disabled:cursor-not-allowed dark:focus-visible:ring-offset-[var(--sds-surface-raised)]',
+              'inline-flex min-h-[var(--sds-control-height)] flex-wrap items-center justify-center gap-x-2 gap-y-1 rounded-md border px-3 py-2 text-sm font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--sds-focus-ring)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--sds-surface-subtle)] disabled:cursor-not-allowed dark:focus-visible:ring-offset-[var(--sds-surface-raised)]',
               active
                 ? 'border-[var(--sds-accent)] bg-[var(--sds-accent-soft)] text-[var(--sds-text-primary)] shadow-sm'
                 : 'border-transparent text-[var(--sds-text-primary)] hover:border-[var(--sds-border-strong)] hover:bg-[var(--sds-surface-raised)] disabled:text-[var(--sds-text-secondary)] disabled:hover:border-transparent disabled:hover:bg-transparent'
@@ -979,7 +1014,10 @@ export function ErpSegmentedControl<T extends string>({ options, value, onChange
   );
 }
 
-export function ErpPagination({ scrollToTop = false, currentPage, totalPages, totalItems, itemsPerPage, onPageChange, itemLabel = 'مورد' }: {
+export function ErpPagination({
+  scrollToTop = false, currentPage, totalPages, totalItems, itemsPerPage, onPageChange,
+  itemLabel = 'مورد', simple = false, disabled = false,
+}: {
   scrollToTop?: boolean;
   currentPage: number;
   totalPages: number;
@@ -987,68 +1025,74 @@ export function ErpPagination({ scrollToTop = false, currentPage, totalPages, to
   itemsPerPage?: number;
   onPageChange: (page: number) => void;
   itemLabel?: string;
+  simple?: boolean;
+  disabled?: boolean;
 }) {
-  if (totalPages <= 1 && !totalItems) return null;
+  const pager = React.useRef<HTMLElement>(null);
+  const reduceMotion = usePrefersReducedMotion();
+  if (totalPages < 1 || (totalPages === 1 && !totalItems && !simple)) return null;
 
   const changePage = (page: number) => {
+    if (page === currentPage) return;
+    // The footer can disappear while the next set of rows loads.
+    const results = pager.current?.closest<HTMLElement>('[data-erp-list-results]') ?? pager.current;
+    results?.focus({ preventScroll: true });
     onPageChange(page);
-    if (scrollToTop && page !== currentPage) window.scrollTo({ top: 0, behavior: "smooth" });
+    if (scrollToTop) window.scrollTo({ top: 0, behavior: reduceMotion ? 'instant' : 'smooth' });
   };
 
-  const pages = Array.from({ length: totalPages }, (_, index) => index + 1).filter((page) => {
-    if (totalPages <= 7) return true;
-    return page === 1 || page === totalPages || Math.abs(page - currentPage) <= 2;
-  });
+  const pages = simple ? [] : totalPages <= 7
+    ? Array.from({ length: totalPages }, (_, index) => index + 1)
+    : [1, ...[currentPage - 2, currentPage - 1, currentPage, currentPage + 1, currentPage + 2]
+      .filter(page => page > 1 && page < totalPages), totalPages];
   const from = totalItems && itemsPerPage ? ((currentPage - 1) * itemsPerPage) + 1 : null;
   const to = totalItems && itemsPerPage ? Math.min(currentPage * itemsPerPage, totalItems) : null;
+  const control = 'min-h-11 min-w-11 rounded-lg px-2 py-2 font-semibold disabled:cursor-not-allowed disabled:opacity-50';
 
   return (
-    <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-      {totalItems != null && from != null && to != null && (
-        <p className="text-sm text-[var(--sds-text-secondary)] dark:text-[var(--sds-text-muted)]">
-          نمایش {from.toLocaleString('fa-IR')} تا {to.toLocaleString('fa-IR')} از {totalItems.toLocaleString('fa-IR')} {itemLabel}
-        </p>
-      )}
-      <div className="flex flex-wrap gap-1 sm:justify-end">
-        <button
-          type="button"
-          onClick={() => changePage(Math.max(currentPage - 1, 1))}
-          disabled={currentPage === 1}
-          className="min-h-10 rounded-lg border border-[var(--sds-border-default)] bg-[var(--sds-surface-raised)] px-3 py-2 text-sm font-semibold text-[var(--sds-text-primary)] transition hover:border-[var(--sds-accent)]/40 hover:text-[var(--sds-accent)] disabled:cursor-not-allowed disabled:opacity-50 dark:border-[var(--sds-border-strong)] dark:bg-[var(--sds-surface-raised)] dark:text-[var(--sds-text-primary)]"
-        >
-          قبلی
-        </button>
-        {pages.map((page, index) => {
-          const previous = pages[index - 1];
-          const needsGap = previous && page - previous > 1;
-          return (
-            <React.Fragment key={page}>
-              {needsGap && <span className="px-2 py-2 text-sm text-[var(--sds-text-muted)]">...</span>}
-              <button
-                type="button"
-                onClick={() => changePage(page)}
-                className={cx(
-                  'min-h-10 min-w-10 rounded-lg border px-3 py-2 text-sm font-semibold transition',
-                  page === currentPage
-                    ? 'border-[var(--sds-accent)] bg-[var(--sds-accent)] text-[var(--sds-text-inverse)]'
-                    : 'border-[var(--sds-border-default)] bg-[var(--sds-surface-raised)] text-[var(--sds-text-primary)] hover:border-[var(--sds-accent)]/40 hover:text-[var(--sds-accent)] dark:border-[var(--sds-border-strong)] dark:bg-[var(--sds-surface-raised)] dark:text-[var(--sds-text-primary)]'
-                )}
-              >
-                {page.toLocaleString('fa-IR')}
-              </button>
-            </React.Fragment>
-          );
-        })}
-        <button
-          type="button"
-          onClick={() => changePage(Math.min(currentPage + 1, totalPages))}
-          disabled={currentPage === totalPages}
-          className="min-h-10 rounded-lg border border-[var(--sds-border-default)] bg-[var(--sds-surface-raised)] px-3 py-2 text-sm font-semibold text-[var(--sds-text-primary)] transition hover:border-[var(--sds-accent)]/40 hover:text-[var(--sds-accent)] disabled:cursor-not-allowed disabled:opacity-50 dark:border-[var(--sds-border-strong)] dark:bg-[var(--sds-surface-raised)] dark:text-[var(--sds-text-primary)]"
-        >
-          بعدی
-        </button>
+    <nav ref={pager} tabIndex={-1} aria-label={`صفحه‌بندی ${itemLabel}`} className="sds-pagination w-full min-w-0">
+      <div className="sds-pagination-layout flex flex-wrap items-center justify-between gap-3">
+        {simple ? (
+          <p aria-live="polite" className="sds-text-secondary text-xs">
+            {totalItems != null && `${totalItems.toLocaleString('fa-IR')} ${itemLabel} · `}
+            <span aria-current="page">صفحه {currentPage.toLocaleString('fa-IR')} از {totalPages.toLocaleString('fa-IR')}</span>
+          </p>
+        ) : totalItems != null && from != null && to != null && (
+          <p aria-live="polite" className="sds-text-secondary text-sm">
+            نمایش {from.toLocaleString('fa-IR')} تا {to.toLocaleString('fa-IR')} از {totalItems.toLocaleString('fa-IR')} {itemLabel}
+          </p>
+        )}
+        <div className={cx('sds-pagination-controls flex min-w-0 flex-wrap items-center gap-1', simple ? 'text-xs' : 'text-sm')}>
+          <ErpPressable variant="outline" className={control} disabled={disabled || currentPage <= 1}
+            onClick={() => changePage(currentPage - 1)}>
+            {simple ? 'صفحه قبل' : 'قبلی'}
+          </ErpPressable>
+          {pages.map((page, index) => {
+            const current = page === currentPage;
+            return (
+              <React.Fragment key={page}>
+                {index > 0 && page - pages[index - 1] > 1 && <span aria-hidden="true" className="sds-text-muted px-1">…</span>}
+                <ErpPressable
+                  onClick={() => changePage(page)}
+                  disabled={disabled}
+                  aria-current={current ? 'page' : undefined}
+                  tone={current ? 'primary' : 'neutral'}
+                  variant={current ? 'solid' : 'outline'}
+                  className={cx(control, current ? 'underline decoration-2 underline-offset-4'
+                    : Math.abs(page - currentPage) === 1 ? 'sds-page-neighbor' : 'sds-page-distant')}
+                >
+                  {page.toLocaleString('fa-IR')}
+                </ErpPressable>
+              </React.Fragment>
+            );
+          })}
+          <ErpPressable variant="outline" className={control} disabled={disabled || currentPage >= totalPages}
+            onClick={() => changePage(currentPage + 1)}>
+            {simple ? 'صفحه بعد' : 'بعدی'}
+          </ErpPressable>
+        </div>
       </div>
-    </div>
+    </nav>
   );
 }
 
@@ -1067,13 +1111,22 @@ export function ErpSummaryGrid({ items, columns = 2 }: {
 }
 
 // Nested pages use local section headings instead of claiming the shell title.
+// The header portal may mount after the first render. Landmark ownership must
+// stay stable independently of that portal so a form never remounts with it.
+const InMain = React.createContext(false);
+
+export function ErpMain({ children, ...props }: React.ComponentPropsWithoutRef<'main'>) {
+  return <main {...props}><InMain.Provider value={true}>{children}</InMain.Provider></main>;
+}
+
 export const ErpPageHeadingContext = React.createContext<{
   target: HTMLElement;
   detailBackHref?: string;
 } | null | false>(null);
 
-export function ErpPageHeading({ children, className, backHref, onBack, backLabel, backDisabled }: {
+export function ErpPageHeading({ children, id, className, backHref, onBack, backLabel, backDisabled }: {
   children: React.ReactNode;
+  id?: string;
   className?: string;
   backHref?: string;
   onBack?: () => void;
@@ -1081,13 +1134,13 @@ export function ErpPageHeading({ children, className, backHref, onBack, backLabe
   backDisabled?: boolean;
 }) {
   const header = React.useContext(ErpPageHeadingContext);
-  if (header === false) return <h2 className={className}>{children}</h2>;
-  if (!header) return <h1 className={className}>{children}</h1>;
+  if (header === false) return <h2 id={id} className={className}>{children}</h2>;
+  if (!header) return <h1 id={id} className={className}>{children}</h1>;
   const destination = backHref ?? header.detailBackHref;
   return createPortal(
     <div className="sds-dashboard-topbar-heading">
       {(onBack || destination) && <ErpWorkspaceBackButton backHref={destination} onBack={onBack} label={backLabel} disabled={backDisabled} />}
-      <h1 className="sds-dashboard-topbar-page-title">{children}</h1>
+      <h1 id={id} className="sds-dashboard-topbar-page-title">{children}</h1>
     </div>,
     header.target,
   );
@@ -1108,13 +1161,15 @@ export function ErpPage({ eyebrow, title, description, actions = [], secondaryAc
   appearance?: 'glass';
 }) {
   const globalHeading = React.useContext(ErpPageHeadingContext);
+  const PageRoot = React.useContext(InMain) ? 'section' : ErpMain;
+  const titleId = React.useId();
   const hasActions = actions.length > 0 || secondaryActions.length > 0;
   const hasLocalContext = !globalHeading || Boolean(eyebrow || description);
-  const heading = <ErpPageHeading backHref={backHref} onBack={onBack} backLabel={backLabel} backDisabled={backDisabled}
+  const heading = <ErpPageHeading id={titleId} backHref={backHref} onBack={onBack} backLabel={backLabel} backDisabled={backDisabled}
     className="mt-1 text-2xl font-bold text-[var(--sds-text-primary)] dark:text-[var(--sds-text-primary)] sm:text-3xl [overflow-wrap:anywhere]">{title}</ErpPageHeading>;
 
   return (
-    <main className={cx('sds-workspace mx-auto w-full max-w-7xl space-y-5', appearance === 'glass' && 'sds-glass-workflow pb-5')}>
+    <PageRoot aria-labelledby={titleId} className={cx('sds-workspace mx-auto w-full max-w-7xl space-y-5', appearance === 'glass' && 'sds-glass-workflow pb-5')}>
       {globalHeading && heading}
       {(hasLocalContext || hasActions || headerDetails) && <header data-erp-glass-field={appearance === 'glass' ? true : undefined} className={cx('flex flex-col gap-4 sm:items-start sm:justify-between',
         headerDetails ? 'sm:grid sm:grid-cols-[minmax(0,1fr)_auto]' : 'sm:flex-row')}>
@@ -1138,7 +1193,7 @@ export function ErpPage({ eyebrow, title, description, actions = [], secondaryAc
       </header>}
       <ErpMetricGrid items={metrics} />
       <ErpPageHeadingContext.Provider value={globalHeading === null ? null : false}>{children}</ErpPageHeadingContext.Provider>
-    </main>
+    </PageRoot>
   );
 }
 
@@ -1219,9 +1274,11 @@ export function ErpEmptyState({ title, description, action, icon: Icon }: {
 }
 
 export function ErpLoading() {
+  const label = 'در حال بارگذاری';
   return (
-    <div className="flex items-center justify-center py-12">
-      <div className="h-12 w-12 animate-spin rounded-full border-b-2 border-[var(--sds-accent)] dark:border-[var(--sds-border-strong)]" />
+    <div role="status" aria-label={label} className="flex items-center justify-center py-12">
+      <div aria-hidden="true" className="h-12 w-12 animate-spin rounded-full border-b-2 border-[var(--sds-accent)] motion-reduce:hidden motion-reduce:animate-none dark:border-[var(--sds-border-strong)]" />
+      <span className="sr-only motion-reduce:not-sr-only sds-text-secondary">{label}</span>
     </div>
   );
 }
@@ -1305,7 +1362,8 @@ export function ErpListContent<T>({
   const mobileBody = mobileColumns.filter(column => column.mobilePlacement !== 'header');
   const compact = density === 'compact';
   const content = (
-    <>
+    <div className={compact ? 'min-w-0' : undefined} data-erp-list-results tabIndex={-1}
+      role="group" aria-label="نتایج" aria-busy={isLoading || undefined}>
       {isLoading ? (
         <ErpLoading />
       ) : rows.length === 0 ? (
@@ -1384,9 +1442,9 @@ export function ErpListContent<T>({
           {footer && <div className={compact ? 'mt-3' : 'mt-4 border-t border-[var(--sds-border-default)] pt-4 dark:border-[var(--sds-border-strong)]'}>{footer}</div>}
         </>
       )}
-    </>
+    </div>
   );
-  return compact ? <div className="min-w-0">{content}</div> : <ErpSection>{content}</ErpSection>;
+  return compact ? content : <ErpSection>{content}</ErpSection>;
 }
 
 export function ErpFieldView({ label, value, hint, tone = 'neutral', appearance = 'card' }: {
@@ -1463,12 +1521,15 @@ export function ErpWorkspacePage({
 }) {
   const reduceMotion = usePrefersReducedMotion();
   const globalHeading = React.useContext(ErpPageHeadingContext);
+  const PageRoot = React.useContext(InMain) ? motion.section : motion.main;
+  const titleId = React.useId();
   const hasActions = Boolean(primaryAction || secondaryActions.length > 0);
   const hasLocalContext = !globalHeading || Boolean(context);
-  const heading = <ErpPageHeading backHref={backHref} className="sds-text-primary truncate text-2xl font-black tracking-tight">{title}</ErpPageHeading>;
+  const heading = <ErpPageHeading id={titleId} backHref={backHref} className="sds-text-primary truncate text-2xl font-black tracking-tight">{title}</ErpPageHeading>;
 
   return (
-    <motion.main
+    <PageRoot
+      aria-labelledby={titleId}
       className={cx('sds-workspace mx-auto w-full max-w-7xl space-y-5', className)}
       initial={reduceMotion ? false : { opacity: 0, y: 8 }}
       animate={{ opacity: 1, y: 0 }}
@@ -1490,8 +1551,10 @@ export function ErpWorkspacePage({
           </div>
         )}
       </header>}
-      <ErpPageHeadingContext.Provider value={globalHeading === null ? null : false}>{children}</ErpPageHeadingContext.Provider>
-    </motion.main>
+      <InMain.Provider value={true}>
+        <ErpPageHeadingContext.Provider value={globalHeading === null ? null : false}>{children}</ErpPageHeadingContext.Provider>
+      </InMain.Provider>
+    </PageRoot>
   );
 }
 
@@ -1634,8 +1697,8 @@ export function ErpDisclosure({
     trigger.current?.scrollIntoView({ behavior, block: 'start', inline: 'nearest' });
   }, [open]);
   const titleId = focusOnOpen ? `${panelId}-title` : undefined;
-  return <ErpCard className={cx(density === 'compact' ? 'p-1' : 'p-4 sm:p-5', hoverEffect === 'shadow' && 'sds-disclosure-shadow sds-neumorphic-interactive', className)}>
-    <ErpPressable ref={trigger} type="button" variant="ghost" className={cx('flex w-full items-center justify-between gap-4 px-4 py-3 text-right sm:px-5', focusOnOpen && 'scroll-mt-4')}
+  return <ErpCard className={cx('sds-disclosure', density === 'compact' ? 'p-1' : 'p-4 sm:p-5', hoverEffect === 'shadow' && 'sds-disclosure-shadow sds-neumorphic-interactive', className)}>
+    <ErpPressable ref={trigger} type="button" variant="ghost" className={cx('sds-disclosure-trigger flex w-full items-center justify-between gap-4 px-4 py-3 text-right sm:px-5', focusOnOpen && 'scroll-mt-4')}
       aria-expanded={open} aria-controls={panelId} onClick={event => {
         focusRequested.current = focusOnOpen && !open;
         if (focusOnOpen && open) event.currentTarget.focus({ preventScroll: true });
@@ -2047,10 +2110,7 @@ export function ErpSheet({ open, onClose, title, children, footer, presentation 
     const update = () => {
       // CSS zoom does not reduce dvh. Bound the scrollable dialog to the actual
       // visible viewport, including browser zoom and an on-screen keyboard.
-      const zoom = [document.documentElement, document.body].reduce((total, element) => {
-        const value = Number.parseFloat(getComputedStyle(element).getPropertyValue('zoom'));
-        return total * (Number.isFinite(value) && value > 0 ? value : 1);
-      }, 1);
+      const zoom = readOverlayZoom();
       const visible = window.visualViewport;
       setViewport({ height: `${Math.min(window.innerHeight, visible?.height || window.innerHeight) / zoom}px`,
         width: `${Math.min(window.innerWidth, visible?.width || window.innerWidth) / zoom}px`,
@@ -2091,7 +2151,7 @@ export function ErpSheet({ open, onClose, title, children, footer, presentation 
   dismissibleRef.current = effectiveDismissible;
   returnFocusElementRef.current = returnFocusElement;
   React.useEffect(() => {
-    if (!open) return;
+    if (!open || !mounted) return;
     restoreFocusRef.current = returnFocusElementRef.current || document.activeElement as HTMLElement;
     const restoreWorkflowForm = restoreFocusRef.current?.closest('form') ?? null;
     const closingOverlay = overlayRootRef.current;
@@ -2123,7 +2183,7 @@ export function ErpSheet({ open, onClose, title, children, footer, presentation 
       window.removeEventListener('keydown', onKeyDown);
       restoreErpSheetWorkflowFocus(restoreFocusRef.current, restoreWorkflowForm, closingOverlay);
     };
-  }, [open]);
+  }, [open, mounted]);
   const sheet = (
     <ErpPresentationProvider scope={childPresentationScope}>
     <AnimatePresence>
@@ -2156,10 +2216,10 @@ export function ErpSheet({ open, onClose, title, children, footer, presentation 
                 : "relative flex max-h-[calc(var(--erp-overlay-viewport-height,100dvh)*0.92)] w-full flex-col rounded-t-3xl border border-[var(--sds-border-default)] bg-[var(--sds-surface-raised)] shadow-2xl dark:border-[var(--sds-border-strong)] dark:bg-[var(--sds-surface-raised)] sm:mr-auto sm:h-full sm:max-h-[var(--erp-overlay-viewport-height,100dvh)] sm:max-w-lg sm:rounded-none sm:rounded-r-3xl"}
           >
             <ErpOverlayPortalContext.Provider value={dialogRef}>
-            <header className="flex min-h-16 shrink-0 items-center justify-between gap-3 border-b border-[var(--sds-border-default)] px-4 dark:border-[var(--sds-border-strong)]">
-              <h2 id={titleId} className="text-base font-bold text-[var(--sds-text-primary)] dark:text-[var(--sds-text-primary)]">{title}</h2>
-              <button ref={closeButtonRef} type="button" disabled={!effectiveDismissible} onClick={onClose} className="inline-flex h-11 w-11 items-center justify-center rounded-xl text-[var(--sds-text-secondary)] outline-none transition hover:bg-[var(--sds-surface-subtle)] focus-visible:ring-2 focus-visible:ring-[var(--sds-accent)] disabled:cursor-wait disabled:opacity-50 dark:hover:bg-[var(--sds-surface-raised)]" aria-label="بستن"><FaTimes /></button>
-            </header>
+            <div className="flex min-h-16 shrink-0 items-center justify-between gap-2 border-b border-[var(--sds-border-default)] px-2 py-2 sm:px-4 dark:border-[var(--sds-border-strong)]">
+              <h2 id={titleId} className="min-w-0 [overflow-wrap:anywhere] text-base font-bold text-[var(--sds-text-primary)] dark:text-[var(--sds-text-primary)]">{title}</h2>
+              <button ref={closeButtonRef} type="button" disabled={!effectiveDismissible} onClick={onClose} className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-[var(--sds-text-secondary)] outline-none transition hover:bg-[var(--sds-surface-subtle)] focus-visible:ring-2 focus-visible:ring-[var(--sds-accent)] disabled:cursor-wait disabled:opacity-50 dark:hover:bg-[var(--sds-surface-raised)]" aria-label="بستن"><FaTimes /></button>
+            </div>
             <div className="min-h-0 flex-1 overflow-y-auto p-4">
               <ErpPageHeadingContext.Provider value={false}>{children}</ErpPageHeadingContext.Provider>
             </div>

@@ -7,6 +7,7 @@ import {
   ErpEmptyState,
   ErpField,
   ErpInput,
+  ErpLoading,
   ErpSelectionCard,
   CompactSwitch,
   ErpSection,
@@ -40,6 +41,9 @@ type PickerProps = {
   loadingId?: string;
   personalPickup: boolean;
   pending: boolean;
+  failure: React.ReactNode;
+  refreshing: boolean;
+  hasSnapshot: boolean;
   driverSearch: string;
   onSearchChange: (value: string) => void;
   onRefresh: () => void;
@@ -57,6 +61,9 @@ export function LoadingDriverPicker({
   loadingId,
   personalPickup,
   pending,
+  failure,
+  refreshing,
+  hasSnapshot,
   driverSearch,
   onSearchChange,
   onRefresh,
@@ -98,14 +105,18 @@ export function LoadingDriverPicker({
             placeholder="نام، موبایل، کد ملی، پلاک یا نوع خودرو"
           />
         </ErpField>
-        <ErpButton
-          label="به‌روزرسانی"
-          icon={FaSearch}
-          variant="soft"
-          disabled={pending}
-          onClick={onRefresh}
-        />
+        {!failure && (
+          <ErpButton
+            label="به‌روزرسانی"
+            icon={FaSearch}
+            variant="soft"
+            disabled={pending || refreshing}
+            onClick={onRefresh}
+          />
+        )}
       </div>
+      {failure && <div className="mt-4">{failure}</div>}
+      {!hasSnapshot && !failure && <ErpLoading />}
       <div className="mt-4 grid grid-cols-1 gap-3 lg:grid-cols-2">
         {filteredDrivers.map((driver) => {
           const selected = selectedIds.includes(driver.id);
@@ -118,7 +129,7 @@ export function LoadingDriverPicker({
               key={driver.id}
               type="button"
               onClick={() => onToggleDriver(driver)}
-              disabled={pending || reservedForOther}
+              disabled={pending || reservedForOther || !!failure}
               aria-pressed={selected} selected={selected}
               className="min-w-0 p-4 text-right"
             >
@@ -159,13 +170,13 @@ export function LoadingDriverPicker({
                     ? "انتخاب شده"
                     : reservedForOther
                       ? `رزرو شده برای ${driver.reservedLoading?.loadingNumber ? dispatchCaseReference(driver.reservedLoading.loadingNumber) : "بارگیری دیگر"}`
-                      : "آماده بارگیری"}
+                      : failure ? "آمادگی نامشخص" : "آماده بارگیری"}
                 </ErpBadge>
               </div>
             </ErpSelectionCard>
           );
         })}
-        {filteredDrivers.length === 0 && (search || !personalPickup) && (
+        {hasSnapshot && !failure && filteredDrivers.length === 0 && (search || !personalPickup) && (
           <ErpEmptyState
             icon={FaUsers}
             title={search ? "راننده‌ای مطابق جستجو پیدا نشد" : "راننده آماده بارگیری وجود ندارد"}

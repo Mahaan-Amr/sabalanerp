@@ -328,7 +328,7 @@ export const createScopedNotificationsAPI = (userId: string) => createPrivateCli
 
 export const supportTicketsAPI = {
   getContext: () => api.get('/support-tickets/context'),
-  list: (params?: Record<string, string | number | undefined>) => api.get('/support-tickets', { params }),
+  list: (params?: Record<string, string | number | undefined>, signal?: AbortSignal) => api.get('/support-tickets', { params, signal, timeout: 30_000 }),
   get: (id: string) => api.get(`/support-tickets/${id}`),
   create: (data: {
     title: string;
@@ -1079,7 +1079,7 @@ export const createCrmAPI = (api: RequestClient) => ({
   getCrmStats: () => api.get('/crm/dashboard'),
 
   // Potential Projects
-  getPotentialProjects: (params?: any, signal?: AbortSignal) => api.get('/crm/potential-projects', { params, signal }),
+  getPotentialProjects: (params?: any, signal?: AbortSignal, timeout?: number) => api.get('/crm/potential-projects', { params, signal, timeout }),
   getPotentialProject: (id: string) => api.get(`/crm/potential-projects/${id}`),
   createPotentialProject: (data: any) => api.post('/crm/potential-projects', data),
   updatePotentialProject: (id: string, data: any) => api.put(`/crm/potential-projects/${id}`, data),
@@ -1554,7 +1554,7 @@ export const logisticsAPI = {
   createCorrection: (id: string, data: any) => api.post(`/logistics/loadings/${id}/corrections`, data),
   correctMeasurement: (id: string, data: { productRowId: string; expectedQuantity: string; reason: string }) =>
     api.post(`/logistics/loadings/${encodeURIComponent(id)}/measurement-corrections`, data),
-  getDrivers: (params?: any) => api.get('/logistics/drivers', { params }),
+  getDrivers: (params?: any, signal?: AbortSignal) => api.get('/logistics/drivers', { params, signal, timeout: 30_000 }),
   selectLoadingTransport: (loadingId: string, mode: 'PERSONAL' | 'DRIVERS', expected?: unknown) =>
     api.put(`/logistics/loadings/${encodeURIComponent(loadingId)}/transport`, { mode, expected }),
   reserveCanonicalDriver: (queueTurnId: string, loadingId: string, context?: { expected: unknown; reason: string }) =>
@@ -1626,7 +1626,7 @@ const publicApi = axios.create({
 publicApi.interceptors.request.use(config => {bindBrowserBuildRequestIdentity(config.headers); return config;});
 
 export const publicDeliveryReceiptsAPI = {
-  verifyCode: (code: string) => publicApi.post<{ confirmed: boolean }>('/delivery-receipts/verify', { code }),
+  verifyCode: (code: string) => publicApi.post<{ confirmed: boolean }>('/delivery-receipts/verify', { code }, { timeout: 30_000 }),
 };
 
 export interface BuyerInvoiceConfirmationView {

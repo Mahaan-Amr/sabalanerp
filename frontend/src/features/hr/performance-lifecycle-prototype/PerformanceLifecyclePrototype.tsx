@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
   FaArrowLeft,
@@ -24,11 +24,14 @@ import {
   ErpButton,
   ErpCard,
   ErpField,
+  ErpOverlayPortalProvider,
   ErpPage,
   ErpPressable,
   ErpSection,
   ErpSegmentedControl,
   ErpSelect,
+  ErpSearchableSelect,
+  erpFieldLabelClassName,
   ErpSheet,
   ErpSummaryGrid,
   ErpTextarea,
@@ -116,10 +119,13 @@ function AuthorityNotice({ persona }: { persona: Persona }) {
 }
 
 function PrototypeControls({ persona, scenario, onPersona, onScenario }: { persona: Persona; scenario: Scenario; onPersona: (value: Persona) => void; onScenario: (value: Scenario) => void }) {
+  const scenarioContainer = useRef<HTMLDivElement>(null);
   return (
-    <ErpCard className="grid gap-4 p-4 lg:grid-cols-[1.2fr_1fr]">
-      <ErpField label="نقش نمایشی در نمونه">
+    <ErpCard className="grid min-w-0 grid-cols-[repeat(auto-fit,minmax(min(100%,20rem),1fr))] items-start gap-4 p-2 sm:p-4">
+      <div className="min-w-0">
+        <p className={erpFieldLabelClassName}>نقش نمایشی در نمونه</p>
         <ErpSegmentedControl
+          label="نقش نمایشی در نمونه"
           value={persona}
           onChange={onPersona}
           options={[
@@ -128,12 +134,24 @@ function PrototypeControls({ persona, scenario, onPersona, onScenario }: { perso
             { value: "dual", label: "هر دو اختیار" },
           ]}
         />
-      </ErpField>
-      <ErpField label="وضعیت پرونده برای آزمایش">
-        <ErpSelect value={scenario} onChange={(event) => onScenario(event.target.value as Scenario)}>
-          {(Object.keys(scenarioLabels) as Scenario[]).map((id) => <option key={id} value={id}>{scenarioLabels[id]}</option>)}
-        </ErpSelect>
-      </ErpField>
+      </div>
+      <div ref={scenarioContainer} className="min-w-0 [--erp-dropdown-opacity:100%]">
+        <ErpOverlayPortalProvider container={scenarioContainer}>
+          <ErpField label="وضعیت پرونده برای آزمایش">
+            <ErpSearchableSelect
+              aria-label="وضعیت پرونده برای آزمایش"
+              searchable={false}
+              value={scenario}
+              onChange={(event) => onScenario(event.target.value as Scenario)}
+              className="[&_[role=combobox]]:py-2 [&_[role=combobox]]:pl-8 [&_[role=combobox]]:pr-2 [&_[role=combobox]_span]:whitespace-normal [&_[role=combobox]_span]:[overflow-wrap:anywhere]"
+            >
+              {(Object.keys(scenarioLabels) as Scenario[]).map((id) => (
+                <option key={id} value={id}>{scenarioLabels[id]}</option>
+              ))}
+            </ErpSearchableSelect>
+          </ErpField>
+        </ErpOverlayPortalProvider>
+      </div>
     </ErpCard>
   );
 }
@@ -146,8 +164,8 @@ function SectionCards({ selected, onSelect }: { selected: string; onSelect: (id:
         const label = section.status === "accepted" ? "پذیرفته‌شده" : section.status === "active" ? "نیازمند اقدام" : "هنوز آغاز نشده";
         const tone = section.status === "accepted" ? "success" : section.status === "active" ? "warning" : "neutral";
         return (
-          <ErpPressable key={section.id} type="button" onClick={() => onSelect(section.id)} tone={active ? "primary" : "neutral"} variant={active ? "soft" : "outline"} className="w-full p-4 text-right">
-            <span className="flex items-start justify-between gap-3">
+          <ErpPressable key={section.id} type="button" onClick={() => onSelect(section.id)} tone={active ? "primary" : "neutral"} variant={active ? "soft" : "outline"} className="sds-multiline-action w-full px-1 py-4 text-right sm:px-4">
+            <span className="flex flex-wrap items-start justify-between gap-3">
               <span><span className="block text-xs text-[var(--sds-text-muted)]">بخش {(index + 1).toLocaleString("fa-IR")} · نسخه {section.version.toLocaleString("fa-IR")}</span><span className="mt-1 block font-bold">{section.title}</span><span className="mt-1 block text-xs text-[var(--sds-text-secondary)]">{section.range}</span></span>
               <ErpBadge tone={tone}>{label}</ErpBadge>
             </span>
@@ -189,7 +207,7 @@ function ReviewerActions({ scenario, onOpen, disabled = false, condensed = false
       <div className="flex flex-wrap gap-2">
         <ErpButton label="پذیرش بدون ویرایش" icon={FaCheck} tone="success" disabled={disabled} onClick={() => onOpen("accept")} />
         <ErpButton label="رد برای بازنگری" icon={FaTimes} tone="danger" variant="outline" disabled={disabled} onClick={() => onOpen("reject")} />
-        <ErpButton label="غیرقابل‌ارزیابی" icon={FaFlag} tone="warning" variant="outline" disabled={disabled} onClick={() => onOpen("nonEvaluable")} />
+        <ErpButton label="غیرقابل‌ارزیابی" icon={FaFlag} tone="warning" variant="outline" className="min-w-0 max-w-full [overflow-wrap:anywhere]" disabled={disabled} onClick={() => onOpen("nonEvaluable")} />
         {condensed ? <ErpActionMenu label="اقدامات بیشتر" actions={secondaryActions} /> : null}
       </div>
       {!condensed ? <div className="flex flex-wrap gap-2">
@@ -214,9 +232,9 @@ function VariantA({ persona, scenario, selected, onSelected, onDecision, onNotic
   const isSupervisor = persona === "supervisor" || persona === "dual";
   const isReviewer = persona === "reviewer" || persona === "dual";
   return (
-    <div className="grid gap-4 xl:grid-cols-[300px_minmax(0,1fr)_300px]">
+    <div className="grid grid-cols-1 gap-4 xl:grid-cols-[300px_minmax(0,1fr)_300px]">
       <aside><ErpSection title="بخش‌های مأموریت" description="هر بخش پس از پایان خودش مستقل ارسال می‌شود."><SectionCards selected={selected} onSelect={onSelected} /></ErpSection></aside>
-      <main className="space-y-4">
+      <section aria-label="اجرای مأموریت" className="space-y-4">
         <ErpSection title="اجرای مأموریت فروش" description="علی احمدی · کارشناس فروش · بخش پایان‌یافته در ۲۰ مرداد ۱۴۰۵">
           <div className="mb-4 flex flex-wrap items-center justify-between gap-2"><StatusBadge scenario={scenario} /><ErpBadge tone="neutral" variant="outline">نسخه ۲ · Snapshot قفل‌شده پس از ارسال</ErpBadge></div>
           {scenario === "rejected" ? <RejectionExplanation /> : null}
@@ -224,7 +242,7 @@ function VariantA({ persona, scenario, selected, onSelected, onDecision, onNotic
         </ErpSection>
         {isSupervisor ? <ErpSection title="اقدام سرپرست"><SupervisorActions scenario={scenario} onNotice={onNotice} /></ErpSection> : null}
         {isReviewer ? <ErpSection title="تصمیم منابع انسانی" description="امتیاز، روایت و شواهد سرپرست در این نما قابل ویرایش نیست."><ReviewerActions scenario={scenario} onOpen={onDecision} /></ErpSection> : null}
-      </main>
+      </section>
       <aside className="space-y-4"><ErpCard tone={scenario === "overdue" ? "danger" : "warning"} className="p-4"><p className="font-bold">{scenario === "overdue" ? "۲ روز از مهلت بررسی گذشته" : "مهلت فعلی"}</p><p className="mt-2 text-sm">۲۷ مرداد ۱۴۰۵ · ساعت تهران</p><p className="mt-1 text-xs text-[var(--sds-text-muted)]">عبور از موعد تصمیم خودکار ایجاد نمی‌کند.</p></ErpCard><ErpCard className="p-4"><p className="font-bold">اثر بر نتیجه</p><p className="mt-2 text-sm leading-7 text-[var(--sds-text-secondary)]">تا تعیین تکلیف همه بخش‌ها هیچ Badge، رتبه یا نتیجه‌ای منتشر نمی‌شود.</p></ErpCard></aside>
     </div>
   );
@@ -265,11 +283,11 @@ function VariantC({ persona, scenario, onDecision, onNotice, claimed, onClaim, r
   return (
     <div className="grid gap-4 xl:grid-cols-[340px_minmax(0,1fr)]">
       <aside><ErpSection title="صف بررسی" description="کار آماده بر پایه مهلت؛ تصاحب کوتاه‌مدت است."><div className="space-y-2">{queue.map((item, index) => <ErpPressable key={item.id} type="button" tone={index === 0 ? "primary" : "neutral"} variant={index === 0 ? "soft" : "outline"} className="w-full p-4 text-right"><span className="flex items-start justify-between gap-3"><span><span className="block font-bold">{item.person}</span><span className="mt-1 block text-xs text-[var(--sds-text-secondary)]">{item.section}</span></span><ErpBadge tone={item.tone}>{item.state}</ErpBadge></span></ErpPressable>)}</div><div className="mt-3"><ErpButton label={claimed ? "تصاحب‌شده تا ۱۵ دقیقه دیگر" : "تصاحب بررسی برای ۱۵ دقیقه"} icon={FaLock} tone={claimed ? "success" : "neutral"} variant="outline" disabled={claimed} className="w-full" onClick={() => { onClaim(); onNotice("پرونده برای ۱۵ دقیقه تصاحب شد؛ نخستین تصمیم معتبر و اتمیک همچنان برنده است."); }} /></div></ErpSection></aside>
-      <main className="space-y-4">
+      <section aria-label="جزئیات بررسی منابع انسانی" className="space-y-4">
         <ErpCard className="p-5"><div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between"><div><div className="flex flex-wrap items-center gap-2"><h2 className="text-xl font-black">علی احمدی</h2><StatusBadge scenario={scenario} />{persona === "dual" ? <ErpBadge tone="warning">خودبررسی</ErpBadge> : null}</div><p className="mt-2 text-sm text-[var(--sds-text-secondary)]">اجرای مأموریت فروش · نسخه ۲ · ارسال محمد مرادی</p></div><div className="flex flex-wrap gap-2"><ErpButton label="مشاهده Snapshot" icon={FaEye} variant="ghost" onClick={() => onNotice("Snapshot سازمانی و نسخه سیاست در یک نمای فقط‌خواندنی باز می‌شود.")} /><ErpButton label="سابقه نسخه‌ها" icon={FaHistory} variant="ghost" onClick={() => onNotice("نسخه‌ها و پیوند جانشینی بدون بازنویسی نسخه قبلی نمایش داده می‌شوند.")} /></div></div></ErpCard>
         {scenario === "rejected" ? <RejectionExplanation /> : null}
         <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_300px]"><ErpSection title="معیارها و شواهد"><CriterionSnapshot compact /></ErpSection><aside className="space-y-4"><ErpCard className="p-4"><p className="font-bold">کنترل پذیرش</p><ul className="mt-3 space-y-2 text-sm text-[var(--sds-text-secondary)]"><li>✓ نسخه آخر و معتبر</li><li>✓ اختیار مؤثر بازبین</li><li>✓ محاسبه بازتولیدشدنی</li><li>✓ بدون تصمیم هم‌زمان</li></ul></ErpCard>{canReview ? <ErpSection title="تصمیم"><ReviewerActions scenario={scenario} onOpen={onDecision} disabled={recommended && !claimed} condensed={recommended} /></ErpSection> : <ErpSection title="اقدام سرپرست"><SupervisorActions scenario={scenario} onNotice={onNotice} /></ErpSection>}</aside></div>
-      </main>
+      </section>
     </div>
   );
 }
@@ -313,7 +331,7 @@ function PrototypeSwitcher({ variant, onChange }: { variant: Variant; onChange: 
   useEffect(() => {
     const listener = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
-      if (target?.matches("input, textarea, select, [contenteditable='true']")) return;
+      if (target?.closest("input, textarea, select, [role='combobox'], [contenteditable='true']")) return;
       if (event.key === "ArrowLeft") cycle(-1);
       if (event.key === "ArrowRight") cycle(1);
     };
@@ -322,7 +340,22 @@ function PrototypeSwitcher({ variant, onChange }: { variant: Variant; onChange: 
   }, [cycle]);
   if (process.env.NODE_ENV === "production") return null;
   const current = variants[currentIndex];
-  return <div className="fixed bottom-20 left-1/2 z-[80] flex -translate-x-1/2 items-center gap-2 rounded-full border border-[var(--sds-border-strong)] bg-[var(--sds-text-primary)] p-2 text-[var(--sds-text-inverse)] shadow-xl lg:bottom-5" dir="ltr"><ErpPressable type="button" onClick={() => cycle(-1)} aria-label="طرح قبلی" tone="neutral" variant="ghost" className="inline-flex h-11 w-11 items-center justify-center rounded-full border border-[var(--sds-border-strong)]"><FaArrowLeft /></ErpPressable><span className="min-w-44 px-2 text-center text-sm font-bold" dir="rtl">{current.id} · {current.label}<span className="block text-xs font-normal opacity-80">{current.note}</span></span><ErpPressable type="button" onClick={() => cycle(1)} aria-label="طرح بعدی" tone="neutral" variant="ghost" className="inline-flex h-11 w-11 items-center justify-center rounded-full border border-[var(--sds-border-strong)]"><FaArrowRight /></ErpPressable></div>;
+  return (
+    <nav aria-label="تغییر طرح ارزیابی" className="mx-auto w-full max-w-sm [container-type:inline-size]">
+      <div dir="ltr" className="grid grid-cols-2 items-center justify-items-center gap-1 rounded-2xl border border-[var(--sds-border-strong)] bg-[var(--sds-surface-raised)] p-1 [@container(min-width:18rem)]:grid-cols-[auto_1fr_auto]">
+        <ErpPressable type="button" onClick={() => cycle(-1)} aria-label="طرح قبلی" tone="neutral" variant="ghost" className="inline-flex size-11 items-center justify-center">
+          <FaArrowLeft aria-hidden="true" />
+        </ErpPressable>
+        <span dir="rtl" aria-live="polite" className="order-first col-span-2 text-center text-sm font-bold [@container(min-width:18rem)]:order-none [@container(min-width:18rem)]:col-span-1">
+          {current.id} · {current.label}
+          <span className="sds-text-secondary block text-xs font-normal">{current.note}</span>
+        </span>
+        <ErpPressable type="button" onClick={() => cycle(1)} aria-label="طرح بعدی" tone="neutral" variant="ghost" className="inline-flex size-11 items-center justify-center">
+          <FaArrowRight aria-hidden="true" />
+        </ErpPressable>
+      </div>
+    </nav>
+  );
 }
 
 function ReviewDecisionPanel({ decision, onClose, onRecorded }: { decision: Decision | null; onClose: () => void; onRecorded: (message: string) => void }) {
@@ -352,8 +385,9 @@ export default function PerformanceLifecyclePrototype() {
   const setVariant = useCallback((next: Variant) => { const params = new URLSearchParams(searchParams.toString()); params.set("variant", next); router.replace(`${pathname}?${params.toString()}`, { scroll: false }); }, [pathname, router, searchParams]);
   const props = useMemo<VariantProps>(() => ({ persona, scenario, selected, onSelected: setSelected, onDecision: setDecision, onNotice: setNotice, claimed, onClaim: () => setClaimed(true) }), [claimed, persona, scenario, selected]);
   return (
-    <div dir="rtl" className="pb-28">
+    <>
       <ErpPage appearance="glass" eyebrow="Prototype موقت · داده ساختگی · بدون ذخیره" title="ارسال ارزیابی سرپرست و بررسی منابع انسانی" description={`طرح ${variant}: ${variants.find((item) => item.id === variant)?.label} · ارزیابی تابستان ۱۴۰۵`} backHref="/dashboard/hr" actions={[{ label: "بازگشت به منابع انسانی", href: "/dashboard/hr", tone: "neutral", variant: "ghost" }]}>
+        <PrototypeSwitcher variant={variant} onChange={setVariant} />
         <PrototypeControls persona={persona} scenario={scenario} onPersona={setPersona} onScenario={setScenario} />
         <AuthorityNotice persona={persona} />
         {notice ? <div role="status"><ErpCard tone="info" className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between"><span className="text-sm">{notice}</span><ErpButton label="بستن" variant="ghost" onClick={() => setNotice("")} /></ErpCard></div> : null}
@@ -364,7 +398,6 @@ export default function PerformanceLifecyclePrototype() {
         <PrototypeState variant={variant} persona={persona} scenario={scenario} />
       </ErpPage>
       <ReviewDecisionPanel decision={decision} onClose={() => setDecision(null)} onRecorded={setNotice} />
-      <PrototypeSwitcher variant={variant} onChange={setVariant} />
-    </div>
+    </>
   );
 }

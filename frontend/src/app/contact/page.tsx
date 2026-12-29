@@ -9,6 +9,7 @@ const contactItems = [
     icon: FaEnvelope,
     label: 'ایمیل پشتیبانی',
     value: 'support@sabalanerp.com',
+    email: true,
   },
   {
     icon: FaGlobe,
@@ -46,7 +47,7 @@ export default function ContactPage() {
         </section>
 
         <section className="public-section">
-          <div className="public-container grid gap-5 md:grid-cols-2">
+          <div className="public-container grid grid-cols-1 gap-5 md:grid-cols-2">
             {contactItems.map((item, index) => {
               const Icon = item.icon;
               return (
@@ -54,7 +55,13 @@ export default function ContactPage() {
                   <article className="public-card h-full p-6">
                     <Icon className="mb-5 h-8 w-8 text-[var(--sds-accent)]" />
                     <h2 className="text-lg font-black text-[var(--sds-text-primary)]">{item.label}</h2>
-                    <p className="mt-3 leading-8 text-[var(--sds-text-secondary)]">{item.value}</p>
+                    <p className="mt-3 leading-8 text-[var(--sds-text-secondary)]">
+                      {item.email ? (
+                        <a dir="ltr" href={`mailto:${item.value}`} className="inline-block min-h-[var(--sds-control-height)] max-w-full py-1.5 [overflow-wrap:anywhere] underline underline-offset-4">
+                          {item.value}
+                        </a>
+                      ) : item.value}
+                    </p>
                   </article>
                 </Reveal>
               );

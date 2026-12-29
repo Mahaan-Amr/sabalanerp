@@ -1,7 +1,9 @@
 import { prisma } from '../lib/prisma';
 import express from 'express';
 import { PrismaClient } from '@prisma/client';
-import { protect } from '../middleware/auth';
+import { authorize, protect, type AuthRequest } from '../middleware/auth';
+import { authenticationReportHtml, readAuthenticationReport } from '../services/adminAuthenticationReport';
+import { generatePdfBufferFromHtml } from '../utils/pdf';
 import { asyncRoute } from '../middleware/asyncRoute';
 import { requireFeatureAccess, FEATURE_PERMISSIONS, FEATURES } from '../middleware/feature';
 import { getUserWorkspaces } from '../middleware/workspace';
@@ -13,6 +15,46 @@ import { resolveWorkspaceRouteAvailability } from '../services/workspaceRouteAva
 import { resolveWorkspaceActionAvailability, WORKSPACE_ACTION_RULES } from '../services/workspaceActionAvailability';
 
 const router = express.Router();
+
+const adminOnly = [protect, authorize('ADMIN')];
+
+router.get('/admin/security', ...adminOnly, asyncRoute(async (_req, res) => {
+  res.setHeader('Cache-Control', 'private, no-store');
+  const data = await readAuthenticationReport('security', 'screen');
+  res.json({ success: true, data });
+}));
+
+let generatingAuthenticationPdf = false;
+router.post('/admin/reports/:view.pdf', ...adminOnly, asyncRoute(async (req: AuthRequest, res, next) => {
+  const { view } = req.params;
+  if (view !== 'activity' && view !== 'security') return res.sendStatus(404);
+  res.setHeader('Cache-Control', 'private, no-store');
+  if (generatingAuthenticationPdf) return res.set('Retry-After', '2').sendStatus(429);
+  generatingAuthenticationPdf = true;
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  res.once('close', cancel);
+  try {
+    const report = await readAuthenticationReport(view, 'pdf');
+    if (res.destroyed) return;
+    const buffer = await generatePdfBufferFromHtml({
+      htmlContent: authenticationReportHtml(view, report),
+      signal: controller.signal,
+      margin: { top: '12mm', bottom: '12mm', left: '12mm', right: '12mm' },
+    });
+    if (res.destroyed) return;
+    res.locals.authenticationPdf = { buffer, sessionId: req.sessionId, userId: req.user!.id };
+  } finally {
+    generatingAuthenticationPdf = false;
+    res.off('close', cancel);
+  }
+  next();
+}), ...adminOnly, (req: AuthRequest, res) => {
+  // Rendering can outlive a session or an administrator's authority.
+  const { buffer, sessionId, userId } = res.locals.authenticationPdf;
+  if (sessionId !== req.sessionId || userId !== req.user!.id) return res.sendStatus(403);
+  res.attachment(`admin-${req.params.view}.pdf`).send(buffer);
+});
 
 router.get('/route-availability', protect, asyncRoute(async (req: any, res) => {
   res.setHeader('Cache-Control', 'private, no-store');

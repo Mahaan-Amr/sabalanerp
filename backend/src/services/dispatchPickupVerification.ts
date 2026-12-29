@@ -1,5 +1,6 @@
 import { createHmac, randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { Prisma, PrismaClient } from '@prisma/client';
+import type { DispatchConfirmationService } from './dispatchConfirmation';
 import { normalizePlateDigits } from './companyVehicleEntry';
 import { assertCanonicalDispatchCommandAllowed } from './dispatchCutover';
 import { customerPickupPhone } from './guardDriverQueue';
@@ -27,12 +28,17 @@ export async function processPickupVerification(prisma: PrismaClient, input: {
   actorId: string;
   command: 'SEND' | 'VERIFY';
   code?: unknown;
+  waybillId: string;
+  confirmation: () => DispatchConfirmationService;
+  sellerDelegation?: boolean;
   secret: string;
   authorizePartnerCase(tx: Prisma.TransactionClient, caseId: string): Promise<boolean>;
   authorizeLoading?(tx: Prisma.TransactionClient, loadingId: string): Promise<boolean>;
   sendSms(phone: string, code: string, reference: string): Promise<boolean>;
 }) {
   if (input.secret.length < 16) throw new DispatchPickupVerificationError('تنظیمات ارسال کد پیامکی در دسترس نیست.');
+  if (typeof input.waybillId !== 'string' || !input.waybillId)
+    throw new DispatchPickupVerificationError('صفحه را تازه کنید و از بارنامه صادرشده برای دریافت مجوز خروج اقدام کنید.');
   const code = input.command === 'SEND' ? String(randomInt(0, 1_000_000)).padStart(6, '0')
     : typeof input.code === 'string' ? normalizePlateDigits(input.code.trim()) : '';
   if (!/^\d{6}$/.test(code)) throw new DispatchPickupVerificationError('کد پیامکی شش‌رقمی را وارد کنید.');
@@ -44,11 +50,11 @@ export async function processPickupVerification(prisma: PrismaClient, input: {
       where: { id: input.candidateId },
       include: {
         allocationRevision: { include: { queueTurn: true, loading: { select: { status: true, loadingNumber: true } } } },
-        waybills: { where: { status: 'ISSUED' }, select: { id: true }, take: 1 },
+        waybills: { where: { id: input.waybillId, status: 'ISSUED' }, select: { id: true }, take: 1 },
       },
     });
     const revision = candidate?.allocationRevision;
-    const canVerify = candidate?.status === 'PENDING' || (candidate?.status === 'ACCEPTED' && candidate.waybills.length > 0);
+    const canVerify = candidate?.status === 'ACCEPTED' && candidate.waybills.length > 0;
     if (!candidate || !revision || !canVerify || revision.queueTurn.driverSource !== 'CUSTOMER_PICKUP' ||
         !revision.sealedAt || revision.loading.status !== 'FINALIZED' || revision.queueTurn.status !== 'LOADING_FINALIZED' ||
         revision.queueTurn.loadingId !== revision.loadingId) {
@@ -63,7 +69,8 @@ export async function processPickupVerification(prisma: PrismaClient, input: {
 
     const candidateId = candidate.id;
     const current = await tx.dispatchPickupVerification.findUnique({ where: { candidateId } });
-    if (current?.verifiedAt) return { verified: true };
+    if (current?.verifiedAt)
+      throw new DispatchPickupVerificationError('این کد قبلاً تأیید شده است. صفحه را تازه کنید و وضعیت مجوز خروج را بررسی کنید.');
     const now = new Date();
     if (input.command === 'VERIFY') {
       if (!current || current.expiresAt <= now || current.attempts >= 5)
@@ -72,7 +79,15 @@ export async function processPickupVerification(prisma: PrismaClient, input: {
       await tx.dispatchPickupVerification.update({ where: { candidateId }, data: matches
         ? { verifiedAt: now, verifiedBy: input.actorId }
         : { attempts: { increment: 1 } } });
-      return { verified: matches };
+      // Commit failed attempts, but roll back a valid code if issuance fails.
+      if (!matches) return { invalid: true };
+      const session = await input.confirmation().startSession({
+        waybillId: input.waybillId, actorId: input.actorId, sellerDelegation: input.sellerDelegation,
+        workstationId: input.sellerDelegation ? 'SELLER-DISPATCH-WEB' : 'ACCOUNTING-WEB',
+      }, tx);
+      if (session.status !== 'CONFIRMED' || !('authorization' in session) || !session.authorization?.id)
+        throw new DispatchPickupVerificationError('صدور مجوز خروج تأیید نشد.');
+      return { authorizationId: session.authorization.id };
     }
 
     const sameWindow = Boolean(current && current.windowStart.getTime() + 60 * minute > now.getTime());
@@ -98,6 +113,6 @@ export async function processPickupVerification(prisma: PrismaClient, input: {
       throw new DispatchPickupVerificationError('ارسال پیامک ناموفق بود. پس از یک دقیقه دوباره تلاش کنید.');
     return { verified: false };
   }
-  if (!result.verified) throw new DispatchPickupVerificationError('کد پیامکی درست نیست.');
-  return { verified: true };
+  if (!result.authorizationId) throw new DispatchPickupVerificationError('کد پیامکی درست نیست.');
+  return { verified: true, authorizationId: result.authorizationId };
 }

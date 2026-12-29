@@ -4,6 +4,7 @@ import { addTehranWorkingDays } from '../tehranBusinessCalendar';
 import { resolveNarrowFeatureAccess } from '../narrowFeatureAccess';
 import { getEffectiveUserAccess } from '../effectiveAccessService';
 import { lockCrossWorkspaceDuty } from '../crossWorkspaceDutyLock';
+import { dutyAssignmentReason, nextAssignmentSequence, wasReleasedByManager } from '../crossWorkspaceDutyReassignment';
 import { resolveWorkspaceDutyAuthority } from '../crossWorkspaceDutyAuthority';
 import { publishNotificationEvent } from '../notificationService';
 import { assertCorrectionFinancialWorkflowReady } from '../accountingService';
@@ -319,6 +320,20 @@ const synchronize = async (database: Parameters<CrossWorkspaceDutySourceAdapter[
   });
 };
 
+const claimSourceStatus = async (database: CrossWorkspaceDutyDatabase, duty: CrossWorkspaceDuty, actor: string, now: Date) => {
+  if (duty.sourceActionCode === 'ACCOUNTING_PROCESS_CONTRACT_CORRECTION') {
+    await assertAccountingActor(database, actor, ACCOUNTING_CORRECTION_FEATURES.PROCESS, now);
+    return 'OPEN' as const;
+  }
+  if (duty.sourceActionCode === 'SALES_EDIT_CONTRACT_CORRECTION') {
+    if (!duty.dueAt || duty.dueAt <= now) throw new Error('DUTY_SALES_EDIT_EXPIRED');
+    if (!await wasReleasedByManager(database, duty.id)) throw new Error('DUTY_CLAIM_NOT_ALLOWED');
+    await assertSalesActor(database, actor, 'edit', now);
+    return 'APPROVED_FOR_SALES_EDIT' as const;
+  }
+  throw new Error('DUTY_CLAIM_NOT_SUPPORTED');
+};
+
 const claim: CrossWorkspaceDutySourceAdapter['claim'] = async (database, input) => {
   const now = input.now ?? new Date();
   await lockDutyAuditStream(database, input.dutyId);
@@ -327,12 +342,6 @@ const claim: CrossWorkspaceDutySourceAdapter['claim'] = async (database, input) 
   if (definitionFor(duty.sourceActionCode).accountabilityModel === 'SHARED_DECISION') {
     throw new Error('DUTY_CLAIM_NOT_SUPPORTED');
   }
-  const claimPolicy = {
-    ACCOUNTING_PROCESS_CONTRACT_CORRECTION: { sourceStatus: 'OPEN', features: ACCOUNTING_CORRECTION_FEATURES.PROCESS },
-    ACCOUNTING_DECIDE_CONTRACT_CORRECTION: { sourceStatus: 'ACKNOWLEDGED', features: ACCOUNTING_CORRECTION_FEATURES.DECIDE },
-    ACCOUNTING_VERIFY_CONTRACT_CORRECTION: { sourceStatus: 'SALES_EDITED', features: ACCOUNTING_CORRECTION_FEATURES.VERIFY },
-  }[duty.sourceActionCode];
-  if (!claimPolicy) throw new Error('DUTY_CLAIM_NOT_SUPPORTED');
   if (duty.status !== 'OPEN') throw new Error('DUTY_NOT_OPEN');
   if (duty.currentAssigneeUserId) throw new Error('DUTY_ALREADY_CLAIMED');
   const selfDecision = duty.sourceActionCode === 'ACCOUNTING_DECIDE_CONTRACT_CORRECTION'
@@ -340,9 +349,9 @@ const claim: CrossWorkspaceDutySourceAdapter['claim'] = async (database, input) 
   const adminOverride = selfDecision && await isSystemAdmin(database, input.actorUserId);
   if (selfDecision && !adminOverride) throw new Error('SEPARATION_OF_DUTIES_CONFLICT');
   if (adminOverride && String(input.reason ?? '').trim().length < 3) throw new Error('REASON_REQUIRED');
-  await assertAccountingActor(database, input.actorUserId, claimPolicy.features, now);
+  const sourceStatus = await claimSourceStatus(database, duty, input.actorUserId, now);
   const correction = await database.accountingCorrectionRequest.findUnique({ where: { id: duty.sourceId } });
-  if (!correction || correction.status !== claimPolicy.sourceStatus || correction.assignedToUserId) {
+  if (!correction || correction.dutySourceVersion !== duty.sourceVersion || correction.status !== sourceStatus || correction.assignedToUserId) {
     throw new Error('SOURCE_STATE_CHANGED');
   }
 
@@ -357,7 +366,7 @@ const claim: CrossWorkspaceDutySourceAdapter['claim'] = async (database, input) 
   });
   await database.crossWorkspaceDutyAssignmentHistory.create({ data: {
     dutyId: duty.id,
-    sequence: 2,
+    sequence: await nextAssignmentSequence(database, duty.id),
     assignedUserId: input.actorUserId,
     destinationWorkspaceCode: duty.destinationWorkspaceCode,
     destinationQueueCode: duty.destinationQueueCode,
@@ -389,7 +398,7 @@ const claim: CrossWorkspaceDutySourceAdapter['claim'] = async (database, input) 
     reason: String(input.reason).trim(),
   } });
   const sourceClaim = await database.accountingCorrectionRequest.updateMany({
-    where: { id: correction.id, status: claimPolicy.sourceStatus, assignedToUserId: null },
+    where: { id: correction.id, dutySourceVersion: duty.sourceVersion, status: sourceStatus, assignedToUserId: null },
     data: { assignedToUserId: input.actorUserId },
   });
   if (!sourceClaim.count) throw new Error('DUTY_CLAIM_CONFLICT');
@@ -465,14 +474,8 @@ const sharedDecisionAccessProvenance: NonNullable<CrossWorkspaceDutySourceAdapte
 const canClaim: CrossWorkspaceDutySourceAdapter['canClaim'] = async (database, input) => {
   const now = input.now ?? new Date();
   const duty = await database.crossWorkspaceDuty.findUnique({ where: { id: input.dutyId } });
-  const claimPolicy = duty ? {
-    ACCOUNTING_PROCESS_CONTRACT_CORRECTION: { sourceStatus: 'OPEN', features: ACCOUNTING_CORRECTION_FEATURES.PROCESS },
-    ACCOUNTING_DECIDE_CONTRACT_CORRECTION: { sourceStatus: 'ACKNOWLEDGED', features: ACCOUNTING_CORRECTION_FEATURES.DECIDE },
-    ACCOUNTING_VERIFY_CONTRACT_CORRECTION: { sourceStatus: 'SALES_EDITED', features: ACCOUNTING_CORRECTION_FEATURES.VERIFY },
-  }[duty.sourceActionCode] : undefined;
   if (!duty
     || duty.sourceType !== 'SALES_CONTRACT_CORRECTION'
-    || !claimPolicy
     || duty.status !== 'OPEN'
     || duty.currentAssigneeUserId) return false;
   if (definitionFor(duty.sourceActionCode).accountabilityModel === 'SHARED_DECISION') return false;
@@ -480,9 +483,9 @@ const canClaim: CrossWorkspaceDutySourceAdapter['canClaim'] = async (database, i
     if (duty.sourceActionCode === 'ACCOUNTING_DECIDE_CONTRACT_CORRECTION'
       && duty.sourceActorUserId === input.actorUserId
       && !await isSystemAdmin(database, input.actorUserId)) return false;
-    await assertAccountingActor(database, input.actorUserId, claimPolicy.features, now);
+    const sourceStatus = await claimSourceStatus(database, duty, input.actorUserId, now);
     const correction = await database.accountingCorrectionRequest.findUnique({ where: { id: duty.sourceId } });
-    return Boolean(correction && correction.status === claimPolicy.sourceStatus && !correction.assignedToUserId);
+    return Boolean(correction && correction.dutySourceVersion === duty.sourceVersion && correction.status === sourceStatus && !correction.assignedToUserId);
   } catch {
     return false;
   }
@@ -498,13 +501,12 @@ const nextAuditVersion = async (
 
 const reassign: CrossWorkspaceDutySourceAdapter['reassign'] = async (database, input) => {
   const now = input.now ?? new Date();
-  const reason = input.reason.trim();
-  if (reason.length < 3) throw new Error('REASON_REQUIRED');
   await lockDutyAuditStream(database, input.dutyId);
   const duty = await database.crossWorkspaceDuty.findUnique({ where: { id: input.dutyId } });
   if (!duty || duty.sourceType !== 'SALES_CONTRACT_CORRECTION') throw new Error('DUTY_NOT_AVAILABLE');
   if (duty.status !== 'OPEN') throw new Error('DUTY_NOT_OPEN');
   if (duty.currentAssigneeUserId !== input.expectedAssigneeUserId) throw new Error('ASSIGNEE_CHANGED');
+  const reason = dutyAssignmentReason(duty.currentAssigneeUserId, input.reason);
   const targetRequiresManager = duty.sourceActionCode === 'ACCOUNTING_DECIDE_CONTRACT_CORRECTION';
   const salesStage = duty.sourceActionCode === 'SALES_EDIT_CONTRACT_CORRECTION';
   if (definitionFor(duty.sourceActionCode).accountabilityModel === 'SHARED_DECISION') {
@@ -514,7 +516,7 @@ const reassign: CrossWorkspaceDutySourceAdapter['reassign'] = async (database, i
     if (duty.sourceActorUserId === input.actorUserId && !await isSystemAdmin(database, input.actorUserId)) {
       throw new Error('SEPARATION_OF_DUTIES_CONFLICT');
     }
-    if (duty.sourceActorUserId === input.targetUserId && !await isSystemAdmin(database, input.targetUserId)) {
+    if (input.targetUserId !== null && duty.sourceActorUserId === input.targetUserId && !await isSystemAdmin(database, input.targetUserId)) {
       throw new Error('SEPARATION_OF_DUTIES_CONFLICT');
     }
   }
@@ -543,8 +545,11 @@ const reassign: CrossWorkspaceDutySourceAdapter['reassign'] = async (database, i
     : duty.sourceActionCode === 'ACCOUNTING_VERIFY_CONTRACT_CORRECTION'
       ? ACCOUNTING_CORRECTION_FEATURES.VERIFY
       : ACCOUNTING_CORRECTION_FEATURES.PROCESS;
-  if (salesStage) await assertSalesActor(database, input.targetUserId, 'edit', now);
-  else await assertAccountingActor(database, input.targetUserId, targetFeatures, now);
+  if (salesStage && (!duty.dueAt || duty.dueAt <= now)) throw new Error('DUTY_SALES_EDIT_EXPIRED');
+  if (input.targetUserId !== null) {
+    if (salesStage) await assertSalesActor(database, input.targetUserId, 'edit', now);
+    else await assertAccountingActor(database, input.targetUserId, targetFeatures, now);
+  } else if (!duty.currentAssigneeUserId) throw new Error('DUTY_REASSIGN_CONFLICT');
   const correction = await database.accountingCorrectionRequest.findUnique({ where: { id: duty.sourceId } });
   const expectedStatus = ({
     ACCOUNTING_PROCESS_CONTRACT_CORRECTION: 'OPEN',
@@ -554,6 +559,7 @@ const reassign: CrossWorkspaceDutySourceAdapter['reassign'] = async (database, i
   } as Record<string, 'OPEN' | 'ACKNOWLEDGED' | 'SALES_EDITED' | 'APPROVED_FOR_SALES_EDIT'>)[duty.sourceActionCode];
   if (!correction
     || correction.status !== expectedStatus
+    || correction.dutySourceVersion !== duty.sourceVersion
     || correction.assignedToUserId !== input.expectedAssigneeUserId) throw new Error('SOURCE_STATE_CHANGED');
 
   const changed = await database.crossWorkspaceDuty.updateMany({
@@ -587,6 +593,7 @@ const reassign: CrossWorkspaceDutySourceAdapter['reassign'] = async (database, i
     where: {
       id: correction.id,
       status: expectedStatus,
+      dutySourceVersion: duty.sourceVersion,
       assignedToUserId: input.expectedAssigneeUserId,
     },
     data: { assignedToUserId: input.targetUserId },
@@ -595,7 +602,7 @@ const reassign: CrossWorkspaceDutySourceAdapter['reassign'] = async (database, i
   await database.crossWorkspaceDutyAuditVersion.create({ data: {
     dutyId: duty.id,
     version: await nextAuditVersion(database, duty.id),
-    eventCode: 'REASSIGNED',
+    eventCode: input.targetUserId === null ? 'UNASSIGNED' : 'REASSIGNED',
     actorUserId: input.actorUserId,
     sourceVersion: duty.sourceVersion,
     envelopeVersion: duty.envelopeVersion,

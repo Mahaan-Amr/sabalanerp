@@ -1,10 +1,12 @@
 "use client";
+import { isAxiosError } from "axios";
 import {
   ErpInput,
   ErpRialInput,
   ErpCheckbox,
   ErpField,
   ErpInlineState,
+  ErpPageHeadingContext,
   ErpPressable,
   ErpSegmentedControl,
   ErpSearchableSelect, ErpSelect,
@@ -159,6 +161,13 @@ const assessmentScoreFields: Record<
 };
 export default function HiringCasePage() {
   const { id } = useParams<{ id: string }>();
+  return <HiringCase key={id} id={id} />;
+}
+
+function HiringCase({ id }: { id: string }) {
+  const readRequest = useRef<AbortController | null>(null);
+  const [readError, setReadError] = useState("");
+  const [refreshing, setRefreshing] = useState(false);
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
@@ -247,10 +256,19 @@ export default function HiringCasePage() {
   const [payrollDirty, setPayrollDirty] = useState(false);
   const [payrollSavedMessage, setPayrollSavedMessage] = useState("");
   const load = async () => {
+    readRequest.current?.abort();
+    const controller = new AbortController();
+    readRequest.current = controller;
+    setRefreshing(true);
+    setReadError("");
     try {
       setError("");
-      const result = await hiringAPI.get(id);
-      setData(result.data.data);
+      const result = await hiringAPI.get(id, controller.signal);
+      if (controller.signal.aborted) return;
+      const record = result.data?.data;
+      if (result.data?.success !== true || record?.id !== id || !record.candidate || !record.position) {
+        throw new Error("Invalid hiring case");
+      }
       const latestPaperContract = result.data.data.contracts?.[0] || null;
       if (["RETURNED", "WITHDRAWN"].includes(latestPaperContract?.reviewState)) {
         const defaults = contractDraftDefaultsFromLatest(latestPaperContract, fromIsoDate);
@@ -295,8 +313,18 @@ export default function HiringCasePage() {
           ),
         });
       setInsuranceDirty(false);
+      setData(record);
     } catch (e) {
-      setError(hiringError(e));
+      if (controller.signal.aborted) return;
+      const status = isAxiosError(e) ? e.response?.status : undefined;
+      if (status === 401 || status === 403 || status === 404) {
+        setData(undefined);
+        setReadError(status === 404 ? "پرونده استخدام پیدا نشد." : "دسترسی به پرونده استخدام ممکن نیست.");
+      } else {
+        setReadError("دریافت پرونده استخدام انجام نشد.");
+      }
+    } finally {
+      if (!controller.signal.aborted) setRefreshing(false);
     }
   };
   useEffect(() => {
@@ -306,6 +334,7 @@ export default function HiringCasePage() {
       .myActionPermissions()
       .then((result) => setActionPermissions(result.data.data))
       .catch(() => setActionPermissions([]));
+    return () => readRequest.current?.abort();
     // `load` intentionally follows the route id; recreating it is harmless but would retrigger this effect.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id]);
@@ -465,7 +494,23 @@ export default function HiringCasePage() {
       setBusy(false);
     }
   };
-  if (!data) return <ErpLoading />;
+  const returnHref = validateHiringQueueReturnHref(searchParams.get("returnTo"));
+  const readFailure = readError && (
+    <ErpInlineState kind="error"
+      title={data ? readError + " اطلاعات قبلی نمایش داده می‌شود." : readError}
+      action={{ label: "تلاش مجدد", onClick: load, disabled: busy || refreshing }}
+      actions={data ? [] : [{ label: "فهرست پرونده‌ها", href: returnHref, variant: "outline", tone: "neutral" }]}
+    />
+  );
+  if (!data) {
+    return readFailure ? (
+      <ErpPageHeadingContext.Provider value={false}>
+        <ErpPage appearance="glass" title="پرونده استخدام" backHref={returnHref}>
+          {readFailure}
+        </ErpPage>
+      </ErpPageHeadingContext.Provider>
+    ) : <ErpLoading />;
+  }
   const form = data.formRevisions?.[0]?.dataJson || {};
   const latestSubmittedForm = data.formRevisions?.find((revision: any) => revision.status === "SUBMITTED")?.dataJson || null;
   const latestSubmittedName = latestSubmittedForm
@@ -665,14 +710,13 @@ export default function HiringCasePage() {
                 : () => hiringAPI.downloadCollateral(id, item.id);
     return download(request, item.originalName || item.title);
   };
-  const returnHref = validateHiringQueueReturnHref(searchParams.get("returnTo"));
   return (
     <ErpPage appearance="glass"
       title={`${data.candidate.firstName} ${data.candidate.lastName}`}
       description={`${data.position.title} · ${data.candidate.mobile}`}
       backHref={returnHref}
       actions={[
-        { label: "به‌روزرسانی", icon: FaSync, onClick: load, disabled: busy, tone: "neutral", variant: "outline" },
+        { label: "به‌روزرسانی", icon: FaSync, onClick: load, disabled: busy || refreshing, tone: "neutral", variant: "outline" },
         ...(data.retentionCapabilities?.canArchive ||
         data.retentionCapabilities?.canRestore
           ? [
@@ -700,6 +744,7 @@ export default function HiringCasePage() {
           : []),
       ]}
     >
+      {readFailure}
       {error && <ErpInlineState kind="error" title={error} />}
       {message && <ErpInlineState kind="success" title={message} />}
       {data.readOnlyArchived && <ErpInlineState kind="stale" title="این پرونده بایگانی شده و تا زمان بازیابی فقط قابل مشاهده است." />}

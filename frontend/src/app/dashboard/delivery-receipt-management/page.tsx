@@ -13,8 +13,8 @@ export default function DeliveryReceiptManagementPage() {
   const securityAPI = useMemo(() => createSecurityAPI(api), [api]);
   // The server also recognizes effective company management assignments.
   if (!user) return null;
-  return <main className="space-y-4">
-    <ErpPageHeading backHref="/dashboard">پیگیری مدیریتی رسیدهای تحویل</ErpPageHeading>
+  return <section aria-labelledby="delivery-receipt-management-heading" className="space-y-4">
+    <ErpPageHeading id="delivery-receipt-management-heading" backHref="/dashboard">پیگیری مدیریتی رسیدهای تحویل</ErpPageHeading>
     <CanonicalQueueHistory key={user.id} refresh={0} securityAPI={securityAPI} receiptManagement />
-  </main>;
+  </section>;
 }

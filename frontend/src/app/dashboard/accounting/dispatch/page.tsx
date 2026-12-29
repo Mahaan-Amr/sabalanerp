@@ -133,6 +133,7 @@ function AccountingDispatchWorkspace({ actorId, managerial }: { actorId: string;
   const [confirmation, setConfirmation] = useState<any>(null);
   const confirmationScope = useRef(0);
   const [otpCode, setOtpCode] = useState("");
+  const [pickupSentFor, setPickupSentFor] = useState<string>();
   const [pickupCode, setPickupCode] = useState("");
   const [dispatchCapabilities, setDispatchCapabilities] = useState({
     canManageAccountingCandidates: false,
@@ -322,7 +323,7 @@ function AccountingDispatchWorkspace({ actorId, managerial }: { actorId: string;
         /* Keep the web workstation identifier when the connector is unavailable. */
       }
       return dispatchConfirmationAPI.startSession(waybillId, workstationId);
-    }, data => ({
+    }, data => pickup && !data?.authorization?.id ? { kind: "error", text: "صدور مجوز خروج تأیید نشد." } : ({
       kind: "success",
       text: data?.authorization?.id ? "مجوز خروج صادر شد." : "تأیید راننده آماده انجام است.",
     }), { loadingId, confirmation: true });
@@ -656,6 +657,7 @@ function AccountingDispatchWorkspace({ actorId, managerial }: { actorId: string;
   };
   const showCandidate = (id: string) => {
     setPickupCode("");
+    setPickupSentFor(undefined);
     setDispatchNotice(null);
     setDetailRead(undefined);
     setDetailCandidateId(id);
@@ -672,12 +674,22 @@ function AccountingDispatchWorkspace({ actorId, managerial }: { actorId: string;
       if (pending.tripCommand) restore(tripIssueKey(selected.loadingId, selected.queueTurnId), pending.tripCommand);
     }
   };
-  const pickupVerification = (id: string, command: "send" | "verify") => runDispatch(
-    () => api.post(`/accounting/dispatch-candidates/${encodeURIComponent(id)}/pickup-verification/${command}`,
-      command === "verify" ? { code: pickupCode } : {}),
-    data => ({ kind: "success", text: data?.verified ? "شماره همراه تأیید شد." : "کد به شماره همراه ثبت‌شده در پذیرش ارسال شد." }),
-    { loadingId: dispatchCandidates.find(row => row.id === id)?.loadingId },
-  );
+  const pickupVerification = async (candidate: any, command: "send" | "verify") => {
+    const waybillId = activeWaybillFor(candidate)?.id;
+    setPickupSentFor(undefined);
+    const done = await runDispatch(async () => {
+      const response = await api.post(`/accounting/dispatch-candidates/${encodeURIComponent(candidate.id)}/pickup-verification/${command}`,
+        { waybillId, code: command === "verify" ? pickupCode : undefined });
+      if (command === "verify" && !response.data?.data?.authorizationId)
+        throw new Error("صدور مجوز خروج تأیید نشد. وضعیت بارنامه را بررسی کنید.");
+      return response;
+    }, () => command === "verify" ? { kind: "success", text: "مجوز خروج صادر شد." } : null,
+    { loadingId: candidate.loadingId });
+    if (done) {
+      setPickupCode("");
+      if (command === "send") setPickupSentFor(waybillId);
+    }
+  };
   const actionsBlocked = dispatchTimelineStale || dispatchPending;
   const referenceAction = (candidate?: SepidarInvoiceOwner): ErpAction[] => {
     if (!candidate?.canManageSepidarLoadingReference || !dispatchCapabilities.canManageAccountingCandidates) return [];
@@ -719,7 +731,7 @@ function AccountingDispatchWorkspace({ actorId, managerial }: { actorId: string;
   );
   const pendingPickupVerification = (candidate: any) =>
     candidate.summary?.driverSource === "CUSTOMER_PICKUP" && !candidate.pickupVerification?.verifiedAt &&
-    (candidate.status === "PENDING" || (candidate.status === "ACCEPTED" && activeWaybillFor(candidate)?.status === "ISSUED"));
+    candidate.status === "ACCEPTED" && activeWaybillFor(candidate)?.status === "ISSUED";
   const invoiceOnlyRows = new Map<string, any>();
   for (const { owner } of filteredCandidateRows) {
     const candidate: any = owner;
@@ -777,8 +789,8 @@ function AccountingDispatchWorkspace({ actorId, managerial }: { actorId: string;
     if (waybill?.status === "ISSUED") {
       if (dispatchCapabilities.canManageAccountingConfirmation) {
         const pickup = ["CUSTOMER_PICKUP", "PERSONAL_PICKUP"].includes(candidate.summary?.driverSource);
-        if (canManage && pendingPickupVerification(candidate)) {
-          actions.push({ label: "تأیید شماره همراه برای خروج", icon: FaTruck,
+        if (pendingPickupVerification(candidate)) {
+          if (canManage) actions.push({ label: "صدور مجوز خروج با کد پیامکی", icon: FaTruck,
             disabled: actionsBlocked, onClick: () => showCandidate(candidate.id) });
         } else {
           actions.push({ label: pickup ? "صدور مجوز خروج" : "تأیید هویت راننده", icon: pickup ? FaTruck : FaFingerprint,
@@ -1079,28 +1091,27 @@ function AccountingDispatchWorkspace({ actorId, managerial }: { actorId: string;
             </ErpDisclosure>}
           {selectedCandidate.summary?.driverSource === "CUSTOMER_PICKUP" && (
             <>
-              {selectedCandidate.pickupVerification?.verifiedAt && <ErpBadge tone="success">شماره همراه تأیید شده است</ErpBadge>}
-              {pendingPickupVerification(selectedCandidate) && selectedCandidate.canManage && (
+              {pendingPickupVerification(selectedCandidate) && dispatchCapabilities.canManageAccountingConfirmation && selectedCandidate.canManage && (
                 <ErpCard className="space-y-3 p-3 sm:p-4">
                   <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-                    <h3 className="font-semibold">تأیید شماره همراه برای خروج</h3>
+                    <h3 className="font-semibold">صدور مجوز خروج با کد پیامکی</h3>
                     <ErpButton label="ارسال کد پیامکی" variant="outline" disabled={actionsBlocked}
-                      onClick={() => void pickupVerification(selectedCandidate.id, "send")} />
+                      onClick={() => void pickupVerification(selectedCandidate, "send")} />
                   </div>
-                  <div className="grid items-end gap-2 sm:max-w-sm sm:grid-cols-[minmax(0,1fr)_auto]">
+                  {pickupSentFor === activeWaybillFor(selectedCandidate)?.id &&
+                    <p role="status">کد ارسال شد. برای صدور مجوز خروج، کد راننده را وارد و تأیید کنید.</p>}
+                  <div className="grid items-end gap-2 sm:grid-cols-[minmax(0,1fr)_auto]">
                     <ErpField label="کد پیامکی راننده متفرقه">
                       <ErpInput dir="ltr" className="text-center tabular-nums"
                         inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={pickupCode} disabled={actionsBlocked}
                         onChange={event => setPickupCode(normalizeDigits(event.target.value).replace(/[^0-9]/g, ""))} />
                     </ErpField>
-                    <ErpButton label="تأیید کد" disabled={actionsBlocked || pickupCode.length !== 6}
-                      onClick={async () => {
-                        if (await pickupVerification(selectedCandidate.id, "verify")) setPickupCode("");
-                      }} />
+                    <ErpButton label="تأیید کد و صدور مجوز خروج" disabled={actionsBlocked || pickupCode.length !== 6}
+                      onClick={() => void pickupVerification(selectedCandidate, "verify")} />
                   </div>
                 </ErpCard>
               )}
-              {dispatchNotice && (!selectedCandidate.pickupVerification?.verifiedAt || dispatchNotice.text !== "شماره همراه تأیید شد.") && (
+              {dispatchNotice && (
                 <ErpInlineState kind={dispatchNotice.kind} title={dispatchNotice.text} />
               )}
             </>

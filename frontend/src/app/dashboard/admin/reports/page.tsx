@@ -1,144 +1,187 @@
 'use client';
-import { useEffect, useState } from 'react';
-import { FaCalendarAlt, FaChartLine, FaDownload, FaFileContract, FaFileExcel, FaFilePdf, FaUsers } from 'react-icons/fa';
-import { ErpActionGrid, ErpBadge, ErpButton, ErpEmptyState, ErpLoading, ErpPage, ErpSection, type ErpMetric, type ErpTone } from '@/components/erp';
 
-interface ReportData {
+import { useRef, useState } from 'react';
+import { isAxiosError, type AxiosResponse } from 'axios';
+import { FaChartLine, FaDownload, FaFileExcel, FaFilePdf } from 'react-icons/fa';
+import { ErpActionGrid, ErpBadge, ErpButton, ErpInlineState, ErpLoading, ErpPage, ErpSection } from '@/components/erp';
+import { useAuth } from '@/contexts/AuthContext';
+import api, { salesReportsAPI } from '@/lib/api';
+import { downloadBlobResponse } from '@/lib/downloadFile';
+
+type Report = {
   id: string;
-  name: string;
-  namePersian: string;
+  title: string;
   description: string;
-  type: 'pdf' | 'excel' | 'csv';
-  lastGenerated: string;
-  size: string;
+  format: 'pdf' | 'xlsx';
+  generate: () => Promise<AxiosResponse<Blob>>;
+};
+
+const authenticationPdf = (view: 'activity' | 'security') =>
+  api.post<Blob>(`/dashboard/admin/reports/${view}.pdf`, {}, { responseType: 'blob' });
+
+const reports: Report[] = [
+  {
+    id: 'activity', title: 'گزارش فعالیت کاربران', format: 'pdf',
+    description: 'ورود موفق، پایان نشست و تغییر رمز در ۳۰ روز گذشته، همراه با ۲۰۰ رخداد آخر',
+    generate: () => authenticationPdf('activity'),
+  },
+  {
+    id: 'contracts', title: 'گزارش خلاصه قراردادها', format: 'xlsx',
+    description: 'وضعیت، مبلغ و مسئول فروش قراردادهای ماه جاری در محدودهٔ دسترسی شما',
+    generate: () => salesReportsAPI.downloadExcel({ period: 'month' }, {
+      sections: ['overview', 'contracts'], includeTables: true,
+      contractColumns: ['contractNumber', 'customer', 'project', 'status', 'amount', 'responsibleSeller'],
+    }),
+  },
+  {
+    id: 'finance', title: 'گزارش مالی', format: 'pdf',
+    description: 'برنامهٔ پرداخت، وصول و ماندهٔ دریافتنی قراردادهای فروش در ماه جاری',
+    generate: () => salesReportsAPI.downloadPdf({ period: 'month' }, {
+      title: 'گزارش مالی فروش', sections: ['finance'], includeTables: true, orientation: 'portrait',
+    }),
+  },
+  {
+    id: 'security', title: 'ممیزی امنیتی', format: 'pdf',
+    description: 'آمار احراز هویت و هشدارهای ۳۰ روز گذشته، همراه با ۲۰۰ رخداد آخر',
+    generate: () => authenticationPdf('security'),
+  },
+];
+
+const periods: Report[] = [
+  { id: 'today', title: 'گزارش روزانه', description: 'خلاصهٔ فروش امروز' },
+  { id: 'week', title: 'گزارش هفتگی', description: 'خلاصهٔ فروش ۷ روز اخیر' },
+  { id: 'month', title: 'گزارش ماهانه', description: 'خلاصهٔ فروش ماه جاری' },
+].map(item => ({
+  ...item, format: 'pdf',
+  generate: () => salesReportsAPI.downloadPdf({ period: item.id }, {
+    title: item.description, sections: ['overview', 'finance'], includeTables: true,
+  }),
+}));
+
+type Prepared = { response: AxiosResponse<Blob>; createdAt: Date };
+type Result = { file: Prepared } | { error: string };
+
+async function prepare(report: Report): Promise<Prepared> {
+  const response = await report.generate();
+  const file = response.data;
+  if (!(file instanceof Blob) || !file.size) throw new Error('Empty report');
+  const pdf = report.format === 'pdf';
+  const mime = pdf ? 'application/pdf' : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+  const signature = pdf ? '%PDF-' : 'PK\x03\x04';
+  if (file.type.split(';')[0] !== mime || await file.slice(0, signature.length).text() !== signature) {
+    throw new Error('Unexpected report format');
+  }
+  return { response, createdAt: new Date() };
 }
 
-export default function AdminReportsPage() {
-  const [reports, setReports] = useState<ReportData[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [generating, setGenerating] = useState<string | null>(null);
+function reportError(error: unknown) {
+  const status = isAxiosError(error) ? error.response?.status : undefined;
+  if (status === 401 || status === 403) return 'نشست یا دسترسی شما برای دریافت این گزارش معتبر نیست.';
+  if (status === 429) return 'گزارش دیگری در حال تولید است. کمی بعد دوباره تلاش کنید.';
+  if (isAxiosError(error) && !error.response) return 'ارتباط با سامانه برقرار نشد. دوباره تلاش کنید.';
+  return 'فایل معتبر دریافت نشد. دوباره گزارش را تولید کنید.';
+}
 
-  useEffect(() => {
-    loadReports();
-  }, []);
+function Reports() {
+  const [results, setResults] = useState<Record<string, Result | undefined>>({});
+  const [pending, setPending] = useState<string>();
+  const [shortcut, setShortcut] = useState<Report>();
+  const busy = useRef(false);
 
-  const loadReports = async () => {
+  async function generate(report: Report, quick = false) {
+    if (busy.current) return;
+    busy.current = true;
+    setPending(report.id);
+    setShortcut(quick ? report : undefined);
+    // A failed refresh must never leave the old file under a new date.
+    setResults(previous => ({ ...previous, [report.id]: undefined }));
     try {
-      setLoading(true);
-      await new Promise((resolve) => setTimeout(resolve, 1000));
-      setReports([
-        { id: '1', name: 'user_activity_report', namePersian: 'گزارش فعالیت کاربران', description: 'گزارش ورود، خروج و فعالیت کاربران', type: 'pdf', lastGenerated: '2025-01-20T10:30:00Z', size: '2.3 MB' },
-        { id: '2', name: 'contract_summary', namePersian: 'خلاصه قراردادها', description: 'گزارش وضعیت قراردادها و مبالغ فروش', type: 'excel', lastGenerated: '2025-01-20T09:15:00Z', size: '1.8 MB' },
-        { id: '3', name: 'financial_summary', namePersian: 'خلاصه مالی', description: 'گزارش پرداخت‌ها و وضعیت مالی', type: 'pdf', lastGenerated: '2025-01-19T16:45:00Z', size: '3.1 MB' },
-        { id: '4', name: 'security_audit', namePersian: 'ممیزی امنیتی', description: 'گزارش رخدادها و وضعیت امنیتی', type: 'pdf', lastGenerated: '2025-01-19T14:20:00Z', size: '1.5 MB' },
-      ]);
+      const file = await prepare(report);
+      setResults(previous => ({ ...previous, [report.id]: { file } }));
     } catch (error) {
-      console.error('Error loading reports:', error);
+      const message = reportError(error);
+      setResults(previous => ({ ...previous, [report.id]: { error: message } }));
     } finally {
-      setLoading(false);
+      busy.current = false;
+      setPending(undefined);
     }
-  };
-
-  const generateReport = async (reportId: string) => {
-    setGenerating(reportId);
-    try {
-      await new Promise((resolve) => setTimeout(resolve, 2000));
-      setReports((prev) => prev.map((report) => report.id === reportId ? { ...report, lastGenerated: new Date().toISOString() } : report));
-    } catch (error) {
-      console.error('Error generating report:', error);
-    } finally {
-      setGenerating(null);
-    }
-  };
-
-  const downloadReport = (reportId: string) => {
-    console.log('Downloading report:', reportId);
-  };
-
-  const getTypeTone = (type: ReportData['type']): ErpTone => {
-    if (type === 'pdf') return 'danger';
-    if (type === 'excel') return 'success';
-    return 'info';
-  };
-
-  const getTypeIcon = (type: ReportData['type']) => {
-    if (type === 'pdf') return FaFilePdf;
-    if (type === 'excel') return FaFileExcel;
-    return FaFileContract;
-  };
-
-  if (loading) {
-    return <ErpLoading />;
   }
 
-  const metrics: ErpMetric[] = [
-    { label: 'کل گزارش‌ها', value: reports.length.toLocaleString('fa-IR'), icon: FaFileContract, tone: 'primary' },
-    { label: 'گزارش‌های PDF', value: reports.filter((report) => report.type === 'pdf').length.toLocaleString('fa-IR'), icon: FaFilePdf, tone: 'danger' },
-    { label: 'گزارش‌های Excel', value: reports.filter((report) => report.type === 'excel').length.toLocaleString('fa-IR'), icon: FaFileExcel, tone: 'success' },
-  ];
+  function controls(report: Report, quick = false) {
+    const result = results[report.id];
+    const file = result && 'file' in result ? result.file : undefined;
+    const error = result && 'error' in result ? result.error : undefined;
+    const generating = pending === report.id;
+    return (
+      <div className="min-w-0 space-y-2">
+        <div aria-live="polite" className="text-sm text-[var(--sds-text-secondary)]">
+          {generating && 'در حال تولید فایل…'}
+          {error && <ErpInlineState kind="error" title={error} />}
+          {file && (
+            <span>آمادهٔ دانلود · {file.createdAt.toLocaleString('fa-IR', { timeZone: 'Asia/Tehran' })} · {file.response.data.size.toLocaleString('fa-IR')} بایت</span>
+          )}
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {(!quick || error) && (
+            <ErpButton label={error ? 'تلاش مجدد' : 'تولید گزارش'} icon={FaChartLine} variant="outline" tone="neutral"
+              disabled={Boolean(pending)} onClick={() => generate(report, quick)} />
+          )}
+          <ErpButton label="دانلود" icon={FaDownload} variant="solid" disabled={!file} onClick={() => {
+            if (!file) return;
+            try {
+              downloadBlobResponse(file.response, `${report.id}.${report.format}`);
+            } catch {
+              setResults(previous => ({ ...previous, [report.id]: { error: 'دانلود آغاز نشد. دوباره تلاش کنید.' } }));
+            }
+          }} />
+        </div>
+      </div>
+    );
+  }
 
   return (
-    <ErpPage
-      eyebrow="مدیریت سیستم"
-      title="گزارش‌ها"
-      metrics={metrics}
-    >
-      <ErpSection title="لیست گزارش‌ها">
-        {reports.length === 0 ? (
-          <ErpEmptyState icon={FaChartLine} title="گزارشی موجود نیست" />
-        ) : (
-          <div className="space-y-3">
-            {reports.map((report) => {
-              const Icon = getTypeIcon(report.type);
-              return (
-                <div key={report.id} className="rounded-lg border border-[var(--sds-border-default)] bg-[var(--sds-surface-subtle)] p-4 dark:border-[var(--sds-border-strong)] dark:bg-[var(--sds-surface-raised)]">
-                  <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-                    <div className="flex min-w-0 items-start gap-3">
-                      <span className="inline-flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-lg bg-[var(--sds-accent)]/10 text-[var(--sds-accent)] dark:bg-[var(--sds-accent-surface)] dark:text-[var(--sds-accent)]">
-                        <Icon className="h-4 w-4" />
-                      </span>
-                      <div className="min-w-0">
-                        <h3 className="font-semibold text-[var(--sds-text-primary)] dark:text-[var(--sds-text-primary)]">{report.namePersian}</h3>
-                        <p className="mt-1 text-sm text-[var(--sds-text-secondary)] dark:text-[var(--sds-text-muted)]">{report.description}</p>
-                        <div className="mt-2 flex flex-wrap gap-2 text-xs text-[var(--sds-text-secondary)] dark:text-[var(--sds-text-muted)]">
-                          <span className="inline-flex items-center gap-1"><FaCalendarAlt className="h-3 w-3" />{new Date(report.lastGenerated).toLocaleDateString('fa-IR')}</span>
-                          <span>حجم: {report.size}</span>
-                          <ErpBadge tone={getTypeTone(report.type)}>{report.type.toUpperCase()}</ErpBadge>
-                        </div>
-                      </div>
-                    </div>
-                    <div className="flex flex-wrap gap-2 lg:justify-end">
-                      <ErpButton
-                        label={generating === report.id ? 'در حال تولید...' : 'تولید گزارش'}
-                        onClick={() => generateReport(report.id)}
-                        disabled={generating === report.id}
-                        icon={FaChartLine}
-                        tone="neutral"
-                        variant="outline"
-                      />
-                      <ErpButton label="دانلود" onClick={() => downloadReport(report.id)} icon={FaDownload} tone="primary" variant="solid" />
-                    </div>
+    <ErpPage eyebrow="مدیریت سیستم" title="گزارش‌ها"
+      description="ابتدا گزارش را تولید کنید. فایل‌ها تا زمانی که در این صفحه هستید برای دانلود آماده می‌مانند. زمان‌ها به وقت تهران است.">
+      <ErpSection title="فهرست گزارش‌ها">
+        <div className="divide-y divide-[var(--sds-border-subtle)]">
+          {reports.map(report => {
+            const excel = report.format === 'xlsx';
+            const Icon = excel ? FaFileExcel : FaFilePdf;
+            return (
+              <article key={report.id} aria-label={report.title}
+                className="grid min-w-0 items-center gap-3 py-5 first:pt-0 last:pb-0 lg:grid-cols-[minmax(0,1fr)_minmax(18rem,0.7fr)]">
+                <div className="min-w-0 space-y-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="font-bold">{report.title}</h3>
+                    <ErpBadge tone={excel ? 'success' : 'danger'}><Icon aria-hidden="true" className="me-1" />{excel ? 'Excel' : 'PDF'}</ErpBadge>
                   </div>
+                  <p className="text-sm text-[var(--sds-text-secondary)]">{report.description}</p>
                 </div>
-              );
-            })}
+                {controls(report)}
+              </article>
+            );
+          })}
+        </div>
+      </ErpSection>
+      <ErpSection title="تولید سریع" description="یک گزینه را انتخاب کنید تا فایل آن در پایین همین بخش آماده شود.">
+        <ErpActionGrid columns={3} compact items={[...reports.slice(0, 3), ...periods].map((item, index) => ({
+          title: item.title, description: index < 3 ? (item.format === 'xlsx' ? 'Excel' : 'PDF') : item.description,
+          tone: 'primary', disabled: Boolean(pending), onClick: () => generate(item, true),
+        }))} />
+        {shortcut && (
+          <div className="mt-4 min-w-0 space-y-2" role="region" aria-label="خروجی سریع">
+            <h3 className="font-bold">{shortcut.title}</h3>
+            {controls(shortcut, true)}
           </div>
         )}
       </ErpSection>
-
-      <ErpSection title="گزینه‌های تولید گزارش">
-        <ErpActionGrid
-          columns={3}
-          items={[
-            { title: 'گزارش فعالیت کاربران', icon: FaUsers, tone: 'info' },
-            { title: 'گزارش خلاصه قراردادها', icon: FaFileContract, tone: 'primary' },
-            { title: 'گزارش مالی', icon: FaChartLine, tone: 'success' },
-            { title: 'گزارش روزانه', icon: FaCalendarAlt, tone: 'neutral' },
-            { title: 'گزارش هفتگی', icon: FaCalendarAlt, tone: 'neutral' },
-            { title: 'گزارش ماهانه', icon: FaCalendarAlt, tone: 'neutral' },
-          ]}
-        />
-      </ErpSection>
     </ErpPage>
   );
+}
+
+export default function AdminReportsPage() {
+  const { user, loading } = useAuth();
+  if (loading) return <ErpLoading />;
+  if (user?.role !== 'ADMIN') return <ErpInlineState kind="permission" title="دسترسی به گزارش‌های مدیریتی ندارید." />;
+  return <Reports key={user.id} />;
 }

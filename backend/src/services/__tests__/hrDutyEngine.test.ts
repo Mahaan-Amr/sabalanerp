@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { dutyAssignmentReason } from '../crossWorkspaceDutyReassignment';
 import {
   HR_DUTY_DEFINITIONS,
   deriveHrDutyRoutingContext,
@@ -9,6 +10,14 @@ import {
 } from '../hrDutyEngine';
 
 const now = new Date('2026-08-09T08:00:00.000Z');
+
+assert.equal(dutyAssignmentReason(null), null);
+assert.equal(dutyAssignmentReason(null, '   '), null);
+assert.equal(dutyAssignmentReason(null, '  یادداشت  '), 'یادداشت');
+for (const missing of [undefined, null, '', '  ', ' اب ']) {
+  assert.throws(() => dutyAssignmentReason('previous-owner', missing), /REASON_REQUIRED/);
+}
+assert.equal(dutyAssignmentReason('previous-owner', '  تغییر شیفت  '), 'تغییر شیفت');
 
 assert.deepEqual(
   HR_DUTY_DEFINITIONS.LEGACY_HR_WORK_ITEM_REVIEW.allowedActionCodes,

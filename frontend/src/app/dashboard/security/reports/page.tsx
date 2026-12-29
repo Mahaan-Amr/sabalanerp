@@ -6,7 +6,7 @@ import { usePathname, useRouter } from 'next/navigation';
 import { FaClock, FaFilePdf, FaFilter, FaRedo, FaSearch, FaUsers } from 'react-icons/fa';
 import PersianCalendarComponent from '@/components/PersianCalendar';
 import { ErpButton, ErpEmptyState, ErpInlineState, ErpSection, ErpSegmentedControl, ErpShiftTimeline, ErpSkeleton, ErpStatus, ErpWorkspacePage } from '@/components/erp';
-import { ErpCheckboxControl, ErpInput, ErpPressable, ErpSelect } from '@/components/erp';
+import { ErpAdaptiveSelect, ErpCheckboxControl, ErpGlassDropdowns, ErpInput, ErpPressable } from '@/components/erp';
 import { securityAPI, resolveBackendAssetUrl } from '@/lib/api';
 import { useAuth } from '@/contexts/AuthContext';
 import PersianCalendar from '@/lib/persian-calendar';
@@ -109,7 +109,17 @@ export default function ReportsPage() {
     </ErpSection>}
     <ErpSegmentedControl appearance="toolbar" value={kind} onChange={(value) => { setKind(value); setSelectedPersonnelIds([]); }} options={[{ value: 'shifts', label: 'گزارش شیفت‌ها', icon: FaClock }, { value: 'attendance', label: 'گزارش حضور و غیاب گارد', icon: FaUsers }]} />
     <ErpSection>
-      <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_220px_auto]"><label className="relative"><span className="sr-only">جستجوی شیفت</span><FaSearch className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 sds-text-muted" /><ErpInput className={`${inputClass} pr-10`} value={search} onChange={(event) => setSearch(event.target.value)} placeholder="شناسه شیفت، نام نگهبان یا تاریخ شمسی" /></label><ErpSelect value={status} onChange={(event) => setStatus(event.target.value)} className={inputClass} aria-label="وضعیت شیفت"><option value="">همه وضعیت‌ها</option><option value="CLOSED">تکمیل‌شده</option><option value="FORCE_CLOSED">بسته‌شده توسط مدیر</option></ErpSelect><ErpButton label="بازه اختیاری" icon={FaFilter} variant={showAdvanced ? 'soft' : 'outline'} onClick={() => setShowAdvanced((value) => !value)} /></div>
+      <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_220px_auto]">
+        <label className="relative"><span className="sr-only">جستجوی شیفت</span><FaSearch className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 sds-text-muted" /><ErpInput className={`${inputClass} pr-10`} value={search} onChange={(event) => setSearch(event.target.value)} placeholder="شناسه شیفت، نام نگهبان یا تاریخ شمسی" /></label>
+        <ErpGlassDropdowns>
+          <ErpAdaptiveSelect label="وضعیت شیفت" className="min-h-12" value={status} onValueChange={setStatus}>
+            <option value="">همه وضعیت‌ها</option>
+            <option value="CLOSED">تکمیل‌شده</option>
+            <option value="FORCE_CLOSED">بسته‌شده توسط مدیر</option>
+          </ErpAdaptiveSelect>
+        </ErpGlassDropdowns>
+        <ErpButton label="بازه اختیاری" icon={FaFilter} variant={showAdvanced ? 'soft' : 'outline'} onClick={() => setShowAdvanced((value) => !value)} />
+      </div>
       {showAdvanced && <div className="mt-3 grid gap-3 sm:grid-cols-[1fr_1fr_auto]"><PersianCalendarComponent value={range.startDate} onChange={(startDate) => setRange((current) => ({ ...current, startDate }))} placeholder="از تاریخ" clearable /><PersianCalendarComponent value={range.endDate} onChange={(endDate) => setRange((current) => ({ ...current, endDate }))} placeholder="تا تاریخ" clearable />{(range.startDate || range.endDate) && <ErpButton label="پاک‌کردن بازه" variant="ghost" onClick={() => setRange({ startDate: '', endDate: '' })} />}</div>}
       {selectedShiftIds.length > 0 && <div className="mt-3 flex flex-wrap items-center gap-2"><span className="text-xs font-semibold sds-text-muted">دامنه:</span>{selectedShiftIds.map((id) => { const shift = shifts.find((item) => item.id === id); return <ErpPressable key={id} type="button" onClick={() => toggleShift(id)} className="min-h-9 rounded-full bg-[var(--sds-surface-subtle)] px-3 text-xs font-semibold sds-text-secondary dark:bg-[var(--sds-surface-subtle)] ">{shift?.effectivePersonnel?.name || id.slice(0, 8)} ×</ErpPressable>; })}<ErpPressable type="button" onClick={() => setSelectedShiftIds([])} className="min-h-9 px-2 text-xs font-bold text-[var(--sds-accent)] dark:text-[var(--sds-accent)]">پاک‌کردن</ErpPressable></div>}
     </ErpSection>

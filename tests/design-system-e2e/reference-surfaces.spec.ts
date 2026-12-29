@@ -53,7 +53,7 @@ test('Sales landing and the first contract step use the minimal shared workflow 
   await page.evaluate(() => localStorage.removeItem('contractWizardState'));
   await page.goto('/dashboard/sales/contracts/create');
 
-  const workflow = page.locator('main.sds-workspace.sds-glass-workflow');
+  const workflow = page.locator('section.sds-workspace[aria-labelledby].sds-glass-workflow');
   await expect(workflow).toBeVisible();
   await expect(workflow.getByText('شماره احتمالی قرارداد', { exact: true })).toBeVisible();
 
@@ -134,7 +134,7 @@ test('Sales landing and the first contract step use the minimal shared workflow 
 
   await page.evaluate(() => localStorage.removeItem('contractWizardState'));
   await openCompiledRoute('/dashboard/sales/contracts/collaboration/create');
-  const collaborationWorkflow = page.locator('main.sds-workspace.sds-glass-workflow');
+  const collaborationWorkflow = page.locator('section.sds-workspace[aria-labelledby].sds-glass-workflow');
   await expect(collaborationWorkflow).toBeVisible({ timeout: 60_000 });
   await expect(page.getByRole('banner').getByRole('heading', { name: 'قرارداد همکاری در فروش', exact: true })).toBeVisible();
 
@@ -184,7 +184,7 @@ test('Sales landing and the first contract step use the minimal shared workflow 
   });
   await page.setViewportSize({ width: 1440, height: 900 });
   await openCompiledRoute('/dashboard/sales/contracts/e2e-edit/edit');
-  const editWorkflow = page.locator('main.sds-workspace.sds-glass-workflow');
+  const editWorkflow = page.locator('section.sds-workspace[aria-labelledby].sds-glass-workflow');
   await expect(page.getByRole('banner').getByRole('heading', { name: 'ویرایش قرارداد', exact: true })).toBeVisible();
   const editProgress = editWorkflow.getByRole('navigation', { name: 'مراحل ویرایش قرارداد' });
   await editProgress.getByRole('button', { name: 'انتخاب مشتری' }).click();
@@ -665,7 +665,7 @@ test('Product Selection restores into the shared interface without changing pers
   const resumeDraft = page.getByRole('button', { name: 'ادامه پیش‌نویس قبلی', exact: true });
   await expect(resumeDraft).toHaveCount(0);
   await expect(page.getByRole('region', { name: 'کاتالوگ محصولات' })).toBeVisible();
-  await expect(page.locator('main.sds-workspace')).toHaveCount(1);
+  await expect(page.locator('section.sds-workspace[aria-labelledby]')).toHaveCount(1);
   await expect(page.getByRole('region', { name: 'کاتالوگ محصولات' }).locator('.sds-card')).toBeVisible();
   for (const name of ['محصولات قرارداد', 'خدمات مستقل']) {
     await expect(page.getByRole('region', { name, exact: true })).toHaveClass(/sds-workspace-surface/);
@@ -806,7 +806,7 @@ test('Product Selection restores into the shared interface without changing pers
   )).toBe(true);
 
   await page.setViewportSize({ width: 390, height: 844 });
-  const productStepFits = await page.locator('main.sds-workspace').evaluate((element) => {
+  const productStepFits = await page.locator('section.sds-workspace[aria-labelledby]').evaluate((element) => {
     const rect = element.getBoundingClientRect();
     return rect.left >= 0 && rect.right <= document.documentElement.clientWidth + 1;
   });
@@ -1110,7 +1110,7 @@ test('Contract Creation keeps early and consequential steps accessible and respo
   await page.evaluate(() => localStorage.removeItem('contractWizardState'));
   await page.goto('/dashboard/sales/contracts/create');
 
-  const earlyWorkspace = page.locator('main.sds-workspace');
+  const earlyWorkspace = page.locator('section.sds-workspace[aria-labelledby]');
   await expect(earlyWorkspace).toBeVisible();
   await expect(earlyWorkspace.locator('nav[aria-label]')).toBeVisible();
   await expect(earlyWorkspace.locator('button[aria-current="step"]')).toHaveCount(1);
@@ -1153,7 +1153,7 @@ test('Contract Creation keeps early and consequential steps accessible and respo
   }));
   await page.goto('/dashboard/sales/contracts/create?fresh=1&returnTo=contract&step=7');
 
-  const consequentialWorkspace = page.locator('main.sds-workspace');
+  const consequentialWorkspace = page.locator('section.sds-workspace[aria-labelledby]');
   await expect(consequentialWorkspace.getByText('مبلغ تخفیف (تومان)')).toBeVisible();
   await expect(consequentialWorkspace.getByRole('button', { name: /افزودن پرداخت/ })).toBeDisabled();
   await expect(consequentialWorkspace.locator('button[aria-current="step"]')).toHaveCount(1);
@@ -1197,7 +1197,7 @@ test('Contract payment converts the active percentage range to a toman cap', asy
   });
   await page.goto('/dashboard/sales/contracts/create?fresh=1&returnTo=contract&step=7');
 
-  const workspace = page.locator('main.sds-workspace');
+  const workspace = page.locator('section.sds-workspace[aria-labelledby]');
   await expect(workspace.getByText('مبلغ تخفیف (تومان)')).toBeVisible();
   await expect(workspace.getByText(/۳.۹۴۱.۸۶۱ تومان/)).toBeVisible();
   const amount = workspace.getByRole('textbox', { name: 'مبلغ تخفیف (تومان)' });
@@ -1405,7 +1405,7 @@ test('CRM registry and pipeline routes share focused responsive canonical surfac
 
   for (const route of routes) {
     await page.goto(route);
-    const workspace = page.locator('main.sds-workspace');
+    const workspace = page.locator('section.sds-workspace[aria-labelledby]');
     await expect(workspace).toBeVisible();
     await expect(workspace.getByRole('button', { name: 'راهنما', exact: true })).toHaveCount(0);
     expect(await workspace.evaluate((element) =>
@@ -1448,7 +1448,7 @@ test('Sales management routes share focused responsive canonical surfaces', asyn
 
   for (const route of routes) {
     await page.goto(route);
-    const workspace = page.locator(route === '/dashboard/sales' ? 'section.sds-landing' : 'main.sds-workspace');
+    const workspace = page.locator(route === '/dashboard/sales' ? 'section.sds-landing' : 'section.sds-workspace[aria-labelledby]');
     await expect(workspace).toBeVisible();
     if (route !== '/dashboard/sales' && !route.startsWith('/dashboard/contract-templates')) {
       await expect(workspace).toHaveClass(/sds-glass-workflow/);
@@ -1546,7 +1546,7 @@ test('Accounting routes share focused responsive canonical surfaces', async ({ p
     await page.goto(route);
     const workspace = page.locator(route === '/dashboard/accounting'
       ? '[data-dashboard-main] section.sds-landing'
-      : '[data-dashboard-main] main.sds-workspace');
+      : '[data-dashboard-main] section.sds-workspace[aria-labelledby]');
     await expect(workspace, route).toBeVisible({ timeout: 60_000 });
     expect(await workspace.evaluate((element) =>
       Array.from(element.querySelectorAll('input, select, textarea'))
@@ -1594,7 +1594,7 @@ test('People and administration routes share focused responsive canonical surfac
 
   for (const route of routes) {
     await page.goto(route);
-    const workspace = page.locator('main.sds-workspace');
+    const workspace = page.locator('section.sds-workspace[aria-labelledby]');
     await expect(workspace).toBeVisible();
     expect(await workspace.evaluate((element) =>
       Array.from(element.querySelectorAll('input, select, textarea'))
@@ -1618,7 +1618,7 @@ test('Guard attendance and vehicle operations use canonical fields and responsiv
   await login(page);
 
   await page.goto('/dashboard/security/attendance');
-  const attendance = page.locator('main.sds-workspace');
+  const attendance = page.locator('section.sds-workspace[aria-labelledby]');
   await expect(page.locator('[data-dashboard-topbar]').getByRole('heading', { name: 'حضور و غیاب', exact: true })).toBeVisible();
   const attendanceSearch = attendance.getByRole('textbox', { name: 'جستجو در حضور و غیاب' });
   await expect(attendanceSearch).toBeVisible();
@@ -1654,7 +1654,7 @@ test('Guard attendance and vehicle operations use canonical fields and responsiv
     }] } });
   });
   await page.goto('/dashboard/security/vehicles');
-  const vehicles = page.locator('main.sds-workspace');
+  const vehicles = page.locator('section.sds-workspace[aria-labelledby]');
   await expect(page.locator('[data-dashboard-topbar]').getByRole('heading', { name: 'تردد خودروها', exact: true })).toBeVisible();
   await expect(vehicles.getByRole('heading', { name: 'رانندگان حاضر', exact: true })).toBeVisible();
   const operations = vehicles.getByRole('group', { name: 'گزینه‌ها', exact: true }).filter({
@@ -1724,7 +1724,7 @@ test('remaining Guard management routes share one responsive semantic frame', as
   await page.setViewportSize({ width: 390, height: 844 });
   for (const [route, title] of routes) {
     await page.goto(route);
-    const workspace = page.locator('main.sds-workspace');
+    const workspace = page.locator('section.sds-workspace[aria-labelledby]');
     await expect(page.locator('[data-dashboard-topbar]').getByRole('heading', { name: title, exact: true })).toBeVisible();
     expect(await workspace.evaluate((element) => getComputedStyle(element).direction)).toBe('rtl');
     expect(await workspace.evaluate((element) => {
@@ -1785,7 +1785,7 @@ test('Guard personnel worktime report previews the selected scope and daily rest
   });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/dashboard/security/reports/personnel-attendance');
-  const workspace = page.locator('main.sds-workspace');
+  const workspace = page.locator('section.sds-workspace[aria-labelledby]');
   await expect(page.locator('[data-dashboard-topbar]').getByRole('heading', { name: 'گزارش کارکرد پرسنل' })).toBeVisible();
   await expect(workspace.getByRole('button', { name: 'ماه جاری تا امروز' })).toHaveAttribute('aria-pressed', 'true');
   await workspace.getByRole('button', { name: 'ماه گذشته', exact: true }).click();
@@ -1832,7 +1832,7 @@ test('Guard exception dialog uses canonical dropdown and calendar interactions',
   await page.goto('/dashboard/security/exceptions');
   await page.setViewportSize({ width: 390, height: 844 });
 
-  const workspace = page.locator('main.sds-workspace');
+  const workspace = page.locator('section.sds-workspace[aria-labelledby]');
   await workspace.getByRole('button', { name: 'ثبت مورد', exact: true }).click();
   const picker = page.getByRole('dialog');
   await expect(picker.getByRole('heading', { name: 'نوع مورد جدید', exact: true })).toBeVisible();
@@ -1872,7 +1872,7 @@ test('public, identity, and confirmation routes share the responsive semantic fo
   await page.setViewportSize({ width: 390, height: 844 });
   for (const route of routes) {
     await page.goto(route, { waitUntil: 'commit' });
-    const workspace = page.locator('main.sds-workspace');
+    const workspace = page.locator('section.sds-workspace[aria-labelledby]');
     await expect(workspace).toBeVisible();
     expect(await workspace.evaluate((element) => {
       const rect = element.getBoundingClientRect();
@@ -1923,7 +1923,7 @@ test('dashboard overview, BI, and personal workflows use one responsive semantic
 
   for (const route of ['/dashboard', '/dashboard/bi', '/dashboard/personal']) {
     await page.goto(route);
-    const workspace = page.locator('main.sds-workspace');
+    const workspace = page.locator('section.sds-workspace[aria-labelledby]');
     await expect(workspace).toBeVisible();
     expect(await workspace.evaluate((element) => {
       const rect = element.getBoundingClientRect();

@@ -169,7 +169,7 @@ test('Logistics cancellation keeps its required reason, focus, and pending prote
     await assertMinimumTargetSize(dialog.locator('button, textarea'));
     const palette = await dialog.evaluate(element => {
       const style = getComputedStyle(element);
-      const workspace = getComputedStyle(document.querySelector('main.sds-workspace')!);
+      const workspace = getComputedStyle(document.querySelector('section.sds-workspace[aria-labelledby]')!);
       return [style.getPropertyValue('--sds-accent').trim(), workspace.getPropertyValue('--sds-accent').trim()];
     });
     expect(palette[0]).toBe(palette[1]);
@@ -373,7 +373,7 @@ test('Logistics metric links select the matching register filter and keep Guard 
     await expect(metrics.getByRole('link', { name: /راننده فعال/ })).toHaveAttribute('href', '/dashboard/security/vehicles?operation=queue');
     await metrics.getByRole('link', { name: new RegExp(label) }).click();
     await expect(page).toHaveURL(new RegExp(`status=${status}`));
-    const table = page.locator('main.sds-workspace table');
+    const table = page.locator('section.sds-workspace[aria-labelledby] table');
     await expect(table.locator('tbody tr')).toHaveCount(1);
     await expect(table).toContainText(reference);
   }
@@ -386,7 +386,7 @@ test('Logistics ellipsis is centered and its menu escapes a scrolled table, with
   await page.goto('/dashboard/logistics/loadings');
   await setViewportAndZoom(page, { width: 1440, height: 900 });
   const trigger = page.getByRole('button', { name: 'سایر عملیات', exact: true }).last();
-  await page.locator('main.sds-workspace table').evaluate(table => {
+  await page.locator('section.sds-workspace[aria-labelledby] table').evaluate(table => {
     const container = table.parentElement!;
     container.style.maxHeight = '250px'; container.style.overflow = 'auto';
     container.scrollTop = container.scrollHeight;
@@ -536,14 +536,14 @@ test('Logistics driver tabs retain both allocations across a draft save and revi
     sourceContractItemId: 'parity-source', quantity: 25, unit: 'meter',
     khatRas: '2.5', pieceCount: '10', plus: '1', minus: '1',
   });
-  await expect(page.locator('main.sds-workspace table')).toContainText('۴۰');
+  await expect(page.locator('section.sds-workspace[aria-labelledby] table')).toContainText('۴۰');
   for (const width of [1440, 390]) {
     await setViewportAndZoom(page, { width, height: 900 });
     for (const theme of ['light', 'dark'] as const) {
       await setTheme(page, theme);
       await assertNoHorizontalOverflow(page);
       await assertNoSeriousAxeViolations(page);
-      await page.locator('main.sds-workspace').screenshot({ path: testInfo.outputPath(`review-${width}-${theme}.png`) });
+      await page.locator('section.sds-workspace[aria-labelledby]').screenshot({ path: testInfo.outputPath(`review-${width}-${theme}.png`) });
     }
   }
 });

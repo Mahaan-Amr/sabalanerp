@@ -13,6 +13,7 @@ import {
   ErpPage,
   ErpSection,
   ErpSegmentedControl,
+  ErpSearchableSelect,
   ErpSelect,
   ErpSheet,
   ErpSummaryGrid,
@@ -96,7 +97,7 @@ export default function PerformanceWorkflow({ initialSectionId, initialSubmissio
   initialSubmissionId?: string;
 }) {
   const [capabilities, setCapabilities] = useState<Record<string, boolean>>({});
-  const [surface, setSurface] = useState<Surface>(initialSubmissionId ? "review" : initialSectionId ? "supervisor" : "supervisor");
+  const [requestedSurface, setSurface] = useState<Surface>(initialSubmissionId ? "review" : "supervisor");
   const [sections, setSections] = useState<SectionRow[]>([]);
   const [reviews, setReviews] = useState<ReviewRow[]>([]);
   const [lifecycleSections, setLifecycleSections] = useState<LifecycleRow[]>([]);
@@ -124,6 +125,14 @@ export default function PerformanceWorkflow({ initialSectionId, initialSubmissio
   const canManage = Boolean(capabilities.MANAGE_PERFORMANCE_CYCLE);
   const canPause = Boolean(capabilities.PAUSE_PERFORMANCE_EVALUATION);
   const canUseLifecycle = canManage || canReview || canPause;
+  const surfaces = [
+    { value: "supervisor", label: "ارزیابی‌های من", count: sections.length, disabled: !canSubmit },
+    { value: "review", label: "صف بررسی", count: reviews.length, disabled: !canReview },
+    { value: "lifecycle", label: "اقدام‌های منابع انسانی", count: lifecycleSections.length, disabled: !canUseLifecycle },
+    { value: "readiness", label: "آمادگی و چرخه", disabled: !canManage },
+  ] as const;
+  const surface = surfaces.find(option => option.value === requestedSurface && !option.disabled)?.value
+    ?? surfaces.find(option => !option.disabled)?.value;
 
   const loadDetail = useCallback(async (sectionId?: string, submissionId?: string) => {
     if (sectionId) {
@@ -166,7 +175,10 @@ export default function PerformanceWorkflow({ initialSectionId, initialSubmissio
       if (nextCapabilities.REVIEW_PERFORMANCE_EVALUATION) requests.push(personnelPerformanceAPI.reviews().then((response) => setReviews(response.data.reviews ?? [])));
       if (nextCapabilities.MANAGE_PERFORMANCE_CYCLE || nextCapabilities.REVIEW_PERFORMANCE_EVALUATION || nextCapabilities.PAUSE_PERFORMANCE_EVALUATION) requests.push(personnelPerformanceAPI.lifecycleSections().then((response) => setLifecycleSections(response.data.sections ?? [])));
       await Promise.all(requests);
-      await loadDetail(initialSectionId, initialSubmissionId);
+      await loadDetail(
+        nextCapabilities.SUBMIT_PERFORMANCE_EVALUATION ? initialSectionId : undefined,
+        nextCapabilities.REVIEW_PERFORMANCE_EVALUATION ? initialSubmissionId : undefined,
+      );
     } catch (cause) {
       setError(errorMessage(cause));
     } finally {
@@ -214,13 +226,11 @@ export default function PerformanceWorkflow({ initialSectionId, initialSubmissio
     >
       {error && <ErpInlineState kind="error" title={error} action={{ label: "تلاش دوباره", onClick: () => void load() }} />}
       {success && <ErpInlineState kind="success" title={success} />}
-      {!canSubmit && !canReview && !canManage && !canPause && <ErpInlineState kind="permission" title="هیچ مجوز فعال برای گردش ارزیابی عملکرد ندارید." />}
-      <ErpSegmentedControl value={surface} onChange={setSurface} options={[
-        { value: "supervisor", label: "ارزیابی‌های من", count: sections.length, disabled: !canSubmit },
-        { value: "review", label: "صف بررسی", count: reviews.length, disabled: !canReview },
-        { value: "lifecycle", label: "اقدام‌های منابع انسانی", count: lifecycleSections.length, disabled: !canUseLifecycle },
-        { value: "readiness", label: "آمادگی و چرخه", disabled: !canManage },
-      ]} />
+      {surface ? (
+        <ErpSegmentedControl<Surface> label="بخش‌های ارزیابی عملکرد" value={surface} onChange={setSurface} options={[...surfaces]} />
+      ) : !error && (
+        <ErpInlineState kind="permission" title="هیچ مجوز فعال برای گردش ارزیابی عملکرد ندارید." />
+      )}
 
       {surface === "supervisor" && canSubmit && !supervisorDetail && <ErpSection title="بخش‌های مسئولیت من">
         <div className="space-y-3">
@@ -241,10 +251,10 @@ export default function PerformanceWorkflow({ initialSectionId, initialSubmissio
       </ErpSection>}
 
       {surface === "supervisor" && canSubmit && supervisorDetail && <>
-        <ErpSection title="ثبت قضاوت سرپرست" description={`بازه ${faDate(supervisorDetail.section.effectiveFrom)} تا ${faDate(supervisorDetail.section.effectiveTo)}`} actions={[{ label: "بازگشت به فهرست", href: "/dashboard/hr/personnel/performance" }] }>
+        <ErpSection className="max-sm:!px-2" title="ثبت قضاوت سرپرست" description={`بازه ${faDate(supervisorDetail.section.effectiveFrom)} تا ${faDate(supervisorDetail.section.effectiveTo)}`} actions={[{ label: "بازگشت به فهرست", href: "/dashboard/hr/personnel/performance" }] }>
           {supervisorDetail.review?.decision === "REJECTED" && <ErpInlineState kind="stale" title="این ارسال برای اصلاح بازگردانده شده است." />}
           <div className="space-y-4">
-            {supervisorDetail.form.categories.map((category) => <ErpCard key={category.id} className="p-4">
+            {supervisorDetail.form.categories.map((category) => <ErpCard key={category.id} className="p-2 sm:p-4">
               <p className="font-semibold">{category.titleFa}</p>
               <p className="mt-1 text-xs text-[var(--sds-text-secondary)]">{category.templateTitleFa}</p>
               <div className="mt-4 space-y-5">{category.criteria.map((criterion) => {
@@ -254,12 +264,25 @@ export default function PerformanceWorkflow({ initialSectionId, initialSubmissio
                   {criterion.kind === "JUDGMENT" && <ErpField label="درجه توصیفی عملکرد" required>
                     <ErpSegmentedControl value={current.grade ? String(current.grade) : ""} onChange={(value) => setResponses((items) => ({ ...items, [criterion.criterionVersionId]: { ...current, grade: Number(value) as 1 | 2 | 3 | 4 | 5 } }))} options={criterion.anchorsFa.map((anchor, index) => ({ value: String(index + 1), label: anchor }))} />
                   </ErpField>}
-                  <div className="grid gap-3 md:grid-cols-2">
-                    <ErpField label="نوع شاهد" required={criterion.evidence.required}><ErpSelect value={current.evidenceKind} onChange={(event) => setResponses((items) => ({ ...items, [criterion.criterionVersionId]: { ...current, evidenceKind: event.target.value as SupervisorResponseDraft["evidenceKind"] } }))}><option value="STRUCTURED_OBSERVATION">مشاهده ساختاریافته</option><option value="OPERATIONAL_REFERENCE">مرجع عملیاتی</option><option value="CONTROLLED_DOCUMENT">سند کنترل‌شده</option></ErpSelect></ErpField>
-                    <ErpField label="کیفیت شاهد"><ErpSelect value={current.evidenceQuality} onChange={(event) => setResponses((items) => ({ ...items, [criterion.criterionVersionId]: { ...current, evidenceQuality: event.target.value as SupervisorResponseDraft["evidenceQuality"] } }))}><option value="RELIABLE">قابل اتکا</option><option value="INCOMPLETE">ناقص</option><option value="DISPUTED">مورد اختلاف</option><option value="MISSING">در دسترس نیست</option></ErpSelect></ErpField>
+                  <div className="sds-report-filters grid grid-cols-1 gap-3 md:grid-cols-2">
+                    <ErpField label="نوع شاهد" required={criterion.evidence.required}>
+                      <ErpSearchableSelect aria-label="نوع شاهد" searchable={false} value={current.evidenceKind} onChange={(event) => setResponses((items) => ({ ...items, [criterion.criterionVersionId]: { ...current, evidenceKind: event.target.value as SupervisorResponseDraft["evidenceKind"] } }))}>
+                        <option value="STRUCTURED_OBSERVATION">مشاهده ساختاریافته</option>
+                        <option value="OPERATIONAL_REFERENCE">مرجع عملیاتی</option>
+                        <option value="CONTROLLED_DOCUMENT">سند کنترل‌شده</option>
+                      </ErpSearchableSelect>
+                    </ErpField>
+                    <ErpField label="کیفیت شاهد">
+                      <ErpSearchableSelect aria-label="کیفیت شاهد" searchable={false} value={current.evidenceQuality} onChange={(event) => setResponses((items) => ({ ...items, [criterion.criterionVersionId]: { ...current, evidenceQuality: event.target.value as SupervisorResponseDraft["evidenceQuality"] } }))}>
+                        <option value="RELIABLE">قابل اتکا</option>
+                        <option value="INCOMPLETE">ناقص</option>
+                        <option value="DISPUTED">مورد اختلاف</option>
+                        <option value="MISSING">در دسترس نیست</option>
+                      </ErpSearchableSelect>
+                    </ErpField>
                     <ErpField label="مرجع شاهد" required={criterion.evidence.required}><ErpInput value={current.evidenceReference} onChange={(event) => setResponses((items) => ({ ...items, [criterion.criterionVersionId]: { ...current, evidenceReference: event.target.value } }))} /></ErpField>
                     <ErpField label="نسخه منبع" required={criterion.evidence.required}><ErpInput value={current.sourceVersion} onChange={(event) => setResponses((items) => ({ ...items, [criterion.criterionVersionId]: { ...current, sourceVersion: event.target.value } }))} /></ErpField>
-                    <ErpField label="زمان شاهد" required={criterion.evidence.required}><ErpPersianDateField valueFormat="local-datetime" requireTime clearable persianDigits value={current.occurredAt} onChange={(next) => setResponses((items) => ({ ...items, [criterion.criterionVersionId]: { ...current, occurredAt: next } }))} /></ErpField>
+                    <ErpField label="زمان شاهد" required={criterion.evidence.required}><ErpPersianDateField className="sds-report-date" valueFormat="local-datetime" requireTime clearable persianDigits value={current.occurredAt} onChange={(next) => setResponses((items) => ({ ...items, [criterion.criterionVersionId]: { ...current, occurredAt: next } }))} /></ErpField>
                     <ErpField label="هش شاهد" hint="هش ۶۴ نویسه‌ای ثبت منبع" required={criterion.evidence.required}><ErpInput dir="ltr" value={current.contentHash} onChange={(event) => setResponses((items) => ({ ...items, [criterion.criterionVersionId]: { ...current, contentHash: event.target.value.toLowerCase() } }))} /></ErpField>
                   </div>
                 </div>;

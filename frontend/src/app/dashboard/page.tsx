@@ -198,7 +198,7 @@ function ManagementDashboard({ admin }: { admin: boolean }) {
           </section>
 
           <section className="space-y-3" aria-labelledby="recent-contracts-title">
-            <div className="flex items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
               <h2 id="recent-contracts-title" className="text-lg font-black text-[var(--sds-text-primary)]">قراردادهای اخیر</h2>
               <ErpButton label="مشاهده همه" href="/dashboard/sales/contracts" tone="neutral" variant="ghost" />
             </div>

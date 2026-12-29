@@ -154,6 +154,14 @@ test('Accounting duties record and verify collateral atomically without granting
       assert.equal(await tx.crossWorkspaceDutyAuditVersion.count({
         where: { dutyId: recordingDuty.id, eventCode: 'REASSIGNED', reason: 'انتقال مسئولیت با تأیید مدیر حسابداری.' },
       }), 1);
+      await reassignCrossWorkspaceDuty(tx, {
+        dutyId: recordingDuty.id, actorUserId: manager.id, targetUserId: null,
+        expectedAssigneeUserId: verifier.id, reason: 'بازگشت به صف حسابداری', policyVersion: 1,
+      });
+      await claimCrossWorkspaceDuty(tx, { dutyId: recordingDuty.id, actorUserId: verifier.id, policyVersion: 1 });
+      assert.deepEqual((await tx.crossWorkspaceDutyAssignmentHistory.findMany({
+        where: { dutyId: recordingDuty.id }, orderBy: { sequence: 'asc' }, select: { assignedUserId: true },
+      })).map(row => row.assignedUserId), [null, recorder.id, verifier.id, null, verifier.id]);
       const recorded = await recordHrHiringCollateralReceipt(tx, {
         dutyId: recordingDuty.id, actorUserId: verifier.id, receivedAt: new Date('2026-08-23T09:00:00Z'),
         custodyLocation: 'Safe A', identifier: 'PN-1', evidence: evidence('receipt-v1'),

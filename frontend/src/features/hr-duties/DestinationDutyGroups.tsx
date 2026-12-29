@@ -6,6 +6,7 @@ import { ErpBadge, ErpButton, ErpDisclosure } from '@/components/erp';
 import { dutyStep, groupDuties, visibleDutyCategory, type DutyCategory } from '@/features/cross-workspace-duties/dutyCategories';
 import { destinationDutyHref } from '@/features/cross-workspace-duties/dutyDestination';
 import type { DestinationDuty, DestinationDutyView } from './hrDutyApi';
+import { DutyAssignment } from './DutyAssignment';
 import { DestinationDutyClaimAction } from './DestinationDutyClaimAction';
 
 const statusLabel = {
@@ -20,6 +21,7 @@ type Props = {
   hasMore: boolean;
   disabled: boolean;
   onClaimed: () => void;
+  onRefresh: () => void;
 };
 
 function readPreference(key: string) {
@@ -46,19 +48,23 @@ function responsibility(duty: DestinationDuty) {
   return duty.currentAssignee?.displayName || 'واگذارشده';
 }
 
-function DutyRow({ duty, workspace, disabled, onClaimed }: Pick<Props, 'workspace' | 'disabled' | 'onClaimed'> & {
+function DutyRow({ duty, workspace, view, disabled, onClaimed, onRefresh }: Pick<Props, 'workspace' | 'view' | 'disabled' | 'onClaimed' | 'onRefresh'> & {
   duty: DestinationDuty;
 }) {
   const step = dutyStep(duty.sourceActionCode);
   const title = duty.fields.title || step?.action || 'وظیفه سازمانی';
   const sellerDispatch = duty.sourceActionCode === 'SELLER_DISPATCH_REVIEW';
   const canClaim = duty.access === 'AVAILABLE' && duty.status === 'OPEN';
-  const linkOnly = duty.detailAvailable && !canClaim;
+  const managing = view === 'triage' && duty.detailAvailable;
+  const detailHref = `/dashboard/${workspace}/duties/${duty.id}`;
+  const destination = destinationDutyHref(workspace, duty);
+  const showDestination = duty.detailAvailable && !canClaim && (!managing || destination !== detailHref);
+  const linkOnly = showDestination && !managing;
   const expired = (duty.result as { actionCode?: string } | null)?.actionCode === 'EDIT_PERIOD_EXPIRED';
   const owner = responsibility(duty);
   const OwnerIcon = duty.access === 'SHARED' ? LuUsersRound : LuUserRound;
   return (
-    <li className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 border-t border-[var(--sds-border-subtle)] py-3 last:pb-0 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)_fit-content(28%)]">
+    <li className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 border-t border-[var(--sds-border-subtle)] py-3 last:pb-0 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)_fit-content(40%)]">
       <div className={`min-w-0 space-y-1 ${linkOnly ? '' : 'col-span-full lg:col-span-1'}`}>
         <div className="flex flex-wrap items-center gap-2">
           <h3 className="sds-text-primary break-words text-sm font-semibold [overflow-wrap:anywhere] sm:text-base">{title}</h3>
@@ -85,13 +91,20 @@ function DutyRow({ duty, workspace, disabled, onClaimed }: Pick<Props, 'workspac
       <div className={`flex min-w-0 flex-wrap items-center justify-end gap-2 ${linkOnly
         ? 'col-start-2 row-span-2 row-start-1 lg:col-start-3 lg:row-span-1'
         : 'col-span-full lg:col-span-1'}`}>
-        {canClaim ? (
+        {canClaim && (
           <DestinationDutyClaimAction duty={duty} disabled={disabled} onClaimed={onClaimed} />
-        ) : duty.detailAvailable ? (
+        )}
+        {managing && <DutyAssignment duty={duty} workspace={workspace} disabled={disabled} onRefresh={onRefresh} />}
+        {managing && (
+          <ErpButton size="compact" variant="ghost" label="جزئیات" icon={LuChevronLeft}
+            href={detailHref} />
+        )}
+        {showDestination && (
           <ErpButton size="compact" variant="ghost" className="flex-row-reverse max-sm:[&>span]:sr-only"
             label={sellerDispatch ? 'مشاهده بارگیری' : 'مشاهده وظیفه'}
-            icon={sellerDispatch ? LuTruck : LuChevronLeft} href={destinationDutyHref(workspace, duty)} />
-        ) : (
+            icon={sellerDispatch ? LuTruck : LuChevronLeft} href={destination} />
+        )}
+        {!canClaim && !duty.detailAvailable && (
           <p className="sds-text-secondary text-sm">این سابقه بسته شده و دیگر پیوند عملیاتی ندارد.</p>
         )}
       </div>
@@ -99,9 +112,9 @@ function DutyRow({ duty, workspace, disabled, onClaimed }: Pick<Props, 'workspac
   );
 }
 
-export function DestinationDutyGroups({ userId, workspace, view, duties, hasMore, disabled, onClaimed }: Props) {
+export function DestinationDutyGroups({ userId, workspace, view, duties, hasMore, disabled, onClaimed, onRefresh }: Props) {
   const scope = `sabalan:duties:category:${userId}:${workspace}`;
-  const storageKey = `${scope}:${view}`;
+  const storageKey = `${scope}:${view === 'available' || view === 'triage' ? 'unit' : view}`;
   const groups = useMemo(() => groupDuties(duties), [duties]);
   // The queue remounts this view for each actor, workspace and tab.
   const [preference, setPreference] = useState(() => readPreference(storageKey));
@@ -140,7 +153,7 @@ export function DestinationDutyGroups({ userId, workspace, view, duties, hasMore
           )}>
           <ul>
             {rows.map(duty => (
-              <DutyRow key={duty.id} duty={duty} workspace={workspace} disabled={disabled}
+              <DutyRow key={duty.id} duty={duty} view={view} workspace={workspace} disabled={disabled} onRefresh={onRefresh}
                 onClaimed={() => {
                   savePreference(`${scope}:assigned`, id);
                   onClaimed();

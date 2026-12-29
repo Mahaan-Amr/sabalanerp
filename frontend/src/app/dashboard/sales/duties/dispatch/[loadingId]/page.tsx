@@ -20,7 +20,7 @@ type DispatchTask = {
   parts: Array<{ id: string; queueTurnId?: string; invoice?: DispatchTask['invoice']; source: string; pickupVerified: boolean;
     driverName: string | null; plate: string | null; vehicleType: string | null;
     lines: Array<{ id: string; productName: string | null; contractNumber: string | null; quantity: string; unit: string }>;
-    waybills: Array<{ id: string; number: string; closed: boolean }> }>;
+    waybills: Array<{ id: string; number: string; exitRecorded: boolean; closed: boolean }> }>;
 };
 
 const unitLabels: Record<string, string> = {
@@ -37,6 +37,7 @@ export default function SellerDispatchTaskPage() {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [pickupSentFor, setPickupSentFor] = useState<string>();
   const [success, setSuccess] = useState('');
   const [codes, setCodes] = useState<Record<string, string>>({});
   const [sessions, setSessions] = useState<Record<string, string>>({});
@@ -172,19 +173,30 @@ export default function SellerDispatchTaskPage() {
           { id: 'quantity', header: 'مقدار بارگیری', cell: line => `${digitsFa(line.quantity.replace('.', '٫'))} ${unitLabels[line.unit] || line.unit}` },
         ]} />
       </ErpDisclosure>
-      {task.canAct && part.source === 'CUSTOMER_PICKUP' && !part.pickupVerified && <>
-        {field(part.id, "کد پیامکی راننده برای خروج")}
-        <div className="flex flex-wrap gap-2">
-          <ErpButton label="ارسال کد راننده" disabled={busy}
-            onClick={() => void run(async () => { await api.post(`${url}/candidates/${part.id}/pickup/send`); }, 'کد راننده ارسال شد.')} />
-          <ErpButton label="تأیید کد راننده" disabled={busy || codes[part.id]?.length !== 6}
-            onClick={() => void run(async () => { await api.post(`${url}/candidates/${part.id}/pickup/verify`, { code: codes[part.id] }); }, 'کد راننده تأیید شد.')} />
-        </div>
-      </>}
       {invoice && part.waybills.map(waybill => <div key={waybill.id} className="space-y-2">
         <p>بارنامه {waybill.number}</p>
-        {waybill.closed ? <ErpInlineState kind="success" title="مجوز خروج صادر شده است." /> :
-          !task.canAct || (part.source === 'CUSTOMER_PICKUP' && !part.pickupVerified) ? null : sessions[waybill.id] ? <>
+        {waybill.closed ? <ErpInlineState kind="success" title={waybill.exitRecorded ? "خروج خودرو ثبت شده است." : "مجوز خروج صادر شده است."} /> :
+          !task.canAct ? null : part.source === 'CUSTOMER_PICKUP' && !part.pickupVerified ? <>
+          {field(waybill.id, "کد پیامکی راننده برای خروج")}
+          {pickupSentFor === waybill.id && <p role="status">کد ارسال شد. برای صدور مجوز خروج، کد راننده را وارد و تأیید کنید.</p>}
+          <div className="flex flex-wrap gap-2">
+            <ErpButton label="ارسال کد راننده" disabled={busy}
+              onClick={() => void run(async () => {
+                setPickupSentFor(undefined);
+                await api.post(`${url}/candidates/${part.id}/pickup/send`, { waybillId: waybill.id });
+                setCodes(current => ({ ...current, [waybill.id]: '' }));
+                setPickupSentFor(waybill.id);
+              })} />
+            <ErpButton label="تأیید کد و صدور مجوز خروج" disabled={busy || codes[waybill.id]?.length !== 6}
+              onClick={() => void run(async () => {
+                setPickupSentFor(undefined);
+                const { data } = await api.post(`${url}/candidates/${part.id}/pickup/verify`,
+                  { waybillId: waybill.id, code: codes[waybill.id] });
+                if (!data?.data?.authorizationId) throw new Error('صدور مجوز خروج تأیید نشد. وضعیت بارنامه را بررسی کنید.');
+                setCodes(current => ({ ...current, [waybill.id]: '' }));
+              }, 'مجوز خروج صادر شد.')} />
+          </div>
+        </> : sessions[waybill.id] ? <>
           {field(waybill.id)}
           <div className="flex flex-wrap gap-2">
             <ErpButton label="تأیید کد و صدور مجوز خروج" disabled={busy || codes[waybill.id]?.length !== 6}
@@ -199,7 +211,7 @@ export default function SellerDispatchTaskPage() {
         </> : <ErpButton label={['PERSONAL_PICKUP', 'CUSTOMER_PICKUP'].includes(part.source) ? 'صدور مجوز خروج' : 'ارسال کد راننده'}
           disabled={busy} onClick={() => void run(async () => {
             const { data } = await api.post(`/dispatch-confirmation/seller/waybills/${waybill.id}/sessions`);
-            if (data.data.authorization) setSuccess('مجوز خروج صادر شد.');
+            if (data.data.authorization?.id) setSuccess('مجوز خروج صادر شد.');
             else setSessions(current => ({ ...current, [waybill.id]: data.data.id }));
           })} />}
       </div>)}

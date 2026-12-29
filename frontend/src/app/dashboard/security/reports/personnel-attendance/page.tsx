@@ -131,12 +131,12 @@ export default function PersonnelAttendanceReportPage() {
   if (!authLoading && !permittedRole) return <ErpWorkspacePage className="guard-workspace" title="گزارش کارکرد پرسنل" backHref="/dashboard/security/reports"><ErpInlineState kind="error" title="این گزارش فقط برای مدیر و ادمین در دسترس است." /></ErpWorkspacePage>;
 
   return <ErpWorkspacePage className="guard-workspace" title="گزارش کارکرد پرسنل" backHref="/dashboard/security/reports" context="کارکرد روزانه بر پایه برنامه کاری و استراحت تخصیص‌یافته">
-    <ErpSection title="بازه گزارش">
+    <ErpSection title="بازه گزارش" className="sds-compact-inset">
       <div className="space-y-4">
         <ErpSegmentedControl appearance="toolbar" value={period} onChange={(value) => changePeriod(value as Period)} options={[{ value: 'previous', label: 'ماه گذشته' }, { value: 'current', label: 'ماه جاری تا امروز' }, { value: 'custom', label: 'بازه دلخواه' }]} />
-        <div className="grid gap-3 sm:grid-cols-2">
-          <ErpField label="از تاریخ" required><PersianCalendarComponent value={range.start} onChange={(start) => { setPeriod('custom'); setRange((current) => ({ ...current, start })); }} placeholder="شروع بازه" /></ErpField>
-          <ErpField label="تا تاریخ" required><PersianCalendarComponent value={range.end} onChange={(end) => { setPeriod('custom'); setRange((current) => ({ ...current, end })); }} placeholder="پایان بازه" /></ErpField>
+        <div className="grid min-w-0 grid-cols-1 gap-3 [&>*]:min-w-0 sm:grid-cols-2">
+          <ErpField label="از تاریخ" required><PersianCalendarComponent className="sds-report-date" value={range.start} onChange={(start) => { setPeriod('custom'); setRange((current) => ({ ...current, start })); }} placeholder="شروع بازه" /></ErpField>
+          <ErpField label="تا تاریخ" required><PersianCalendarComponent className="sds-report-date" value={range.end} onChange={(end) => { setPeriod('custom'); setRange((current) => ({ ...current, end })); }} placeholder="پایان بازه" /></ErpField>
         </div>
         <p className="text-xs sds-text-muted">گزارش می‌تواند حداکثر ۹۳ روز را پوشش دهد.</p>
       </div>

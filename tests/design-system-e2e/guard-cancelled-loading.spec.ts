@@ -13,7 +13,7 @@ test('a cancelled loading keeps the driver in Guard and makes the same visit ava
     }] } });
   });
   await page.goto('/dashboard/security/vehicles');
-  const present = page.locator('main.sds-workspace');
+  const present = page.locator('section.sds-workspace[aria-labelledby]');
   await expect(present.getByRole('heading', { name: 'رانندگان حاضر' })).toBeVisible();
   await expect(present.getByText('آماده بارگیری')).toBeVisible();
   await expect(present.getByRole('button', { name: 'ابطال پذیرش', exact: true })).toBeVisible();

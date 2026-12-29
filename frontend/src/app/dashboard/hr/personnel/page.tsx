@@ -11,6 +11,7 @@ import {
   ErpSheet,
   ErpTextarea,
   ErpListContent,
+  ErpPagination,
   ErpSegmentedControl,
 } from "@/components/erp";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -899,12 +900,13 @@ export default function HrPersonnelPage() {
               برای نیروی جدید، ابتدا پرونده متقاضی را ایجاد و چرخه جذب را کامل
               کنید.
             </p>
-            <Link
-              className="rounded-xl bg-[var(--sds-success)] px-4 py-2 text-sm font-bold text-[var(--sds-text-inverse)]"
+            <ErpButton
+              label="رفتن به جذب و پرونده‌های متقاضیان"
               href="/dashboard/hr/hiring"
-            >
-              رفتن به جذب و پرونده‌های متقاضیان
-            </Link>
+              variant="solid"
+              tone="success"
+              className="sds-multiline-action min-w-0 max-w-full [overflow-wrap:anywhere]"
+            />
           </ErpCard>
         </ErpSection>
       )}
@@ -1032,30 +1034,12 @@ export default function HrPersonnelPage() {
               canCreatePerformanceConsequence={actionPermissions.includes('CREATE_PERFORMANCE_CONSEQUENCE_HANDOFF')}
             />
           ))}
-        <div className="mt-4 flex items-center justify-between gap-3 text-xs text-[var(--sds-text-secondary)]">
-          <span>
-            صفحه {meta.page.toLocaleString("fa-IR")} از{" "}
-            {meta.totalPages.toLocaleString("fa-IR")}
-          </span>
-          <div className="flex gap-2">
-            <ErpPressable
-              type="button"
-              className="rounded-lg border px-3 py-2 disabled:opacity-50"
-              disabled={loading || page <= 1}
-              onClick={() => replaceListState({ page: page - 1, focus: "", panel: "" })}
-            >
-              صفحه قبل
-            </ErpPressable>
-            <ErpPressable
-              type="button"
-              className="rounded-lg border px-3 py-2 disabled:opacity-50"
-              disabled={loading || page >= meta.totalPages}
-              onClick={() => replaceListState({ page: page + 1, focus: "", panel: "" })}
-            >
-              صفحه بعد
-            </ErpPressable>
+        {meta.total > 0 && (
+          <div className="mt-4">
+            <ErpPagination simple disabled={loading} currentPage={page} totalPages={meta.totalPages}
+              itemLabel="پرسنل" onPageChange={(next) => replaceListState({ page: next, focus: "", panel: "" })} />
           </div>
-        </div>
+        )}
       </ErpSection>
       <ErpSheet
         open={confirmDiscardExceptional}

@@ -279,7 +279,7 @@ export function ErpShiftTimeline({
         )}
       </div>
       {!entries.length ? (
-        <div className="rounded-xl border border-dashed border-[var(--sds-border-strong)] px-4 py-7 text-center text-sm text-[var(--sds-text-muted)]">گزارش لحظه‌ای ثبت نشده است</div>
+        <div className="rounded-xl border border-dashed border-[var(--sds-border-strong)] px-4 py-7 text-center text-sm sds-text-secondary">گزارش لحظه‌ای ثبت نشده است</div>
       ) : (
         <div className="relative space-y-3 before:absolute before:bottom-5 before:right-[19px] before:top-5 before:w-px before:bg-[var(--sds-border-strong)]">
           <AnimatePresence initial={false}>

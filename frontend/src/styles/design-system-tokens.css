@@ -244,19 +244,19 @@
   font-weight: 800;
 }
 
-[data-erp-dropdown-material="glass"] {
+[data-erp-dropdown-material="glass"]:where(:not(.sds-dropdown-options)) {
   background: var(--sds-dropdown-surface);
   border-color: color-mix(in srgb, var(--sds-dropdown-surface) 72%, var(--sds-text-secondary));
   box-shadow: inset 0 1px 0 var(--sds-glass-rim), var(--sds-shadow-raised);
 }
 
 /* Let the list scroll inside the available space, keeping search visible. */
-.enhanced-dropdown-portal[role="listbox"][data-erp-dropdown-material="glass"]:is(:not([popover]), :popover-open) {
+.enhanced-dropdown-portal[data-erp-select-overlay]:is(:not([popover]), :popover-open) {
   display: flex;
   flex-direction: column;
 }
 
-.enhanced-dropdown-portal[data-erp-dropdown-material="glass"] .sds-dropdown-search {
+.enhanced-dropdown-portal[data-erp-select-overlay] .sds-dropdown-search {
   flex: none;
 }
 
@@ -337,7 +337,7 @@
 
 @media (max-width: 1023px) {
   .sds-workspace.sds-glass-workflow {
-    padding-block-end: calc(50px + max(.75rem, env(safe-area-inset-bottom)) + var(--sds-space-4));
+    padding-block-end: calc(var(--sds-mobile-nav-height, 50px) + max(.75rem, env(safe-area-inset-bottom)) + var(--sds-space-4));
   }
 }
 
@@ -456,7 +456,7 @@
 @supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
   [data-erp-anchored-actions] { --erp-dropdown-opacity: 89%; }
 
-  [data-erp-dropdown-material="glass"] {
+  [data-erp-dropdown-material="glass"]:where(:not(.sds-dropdown-options)) {
     background: linear-gradient(145deg, var(--sds-glass-rim), transparent 25%),
       color-mix(in srgb, var(--sds-dropdown-surface) var(--erp-dropdown-opacity, 78%), transparent);
     -webkit-backdrop-filter: var(--erp-dropdown-refraction, saturate(1)) blur(12px) saturate(1.2);
@@ -465,7 +465,7 @@
 }
 
 @media (prefers-reduced-transparency: reduce) {
-  [data-erp-dropdown-material="glass"] {
+  [data-erp-dropdown-material="glass"]:where(:not(.sds-dropdown-options)) {
     background: var(--sds-dropdown-surface);
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
@@ -533,6 +533,7 @@
   width: min(var(--sds-landing-content-width), calc(100% - 2 * var(--erp-landing-gutter)));
   margin-inline: auto;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   align-items: start;
   gap: var(--sds-space-4);
   padding-block: var(--sds-space-2) var(--sds-space-5);
@@ -542,7 +543,7 @@
 }
 @media (max-width: 1023px) {
   .sds-landing-fill .sds-landing-groups {
-    padding-block-end: calc(50px + max(.75rem, env(safe-area-inset-bottom)) + var(--sds-space-4));
+    padding-block-end: calc(var(--sds-mobile-nav-height, 50px) + max(.75rem, env(safe-area-inset-bottom)) + var(--sds-space-4));
   }
 }
 @media (min-width: 1024px) {
@@ -551,7 +552,7 @@
   }
   .sds-landing-fill .sds-landing-header { padding-inline-start: var(--erp-landing-gutter); }
 }
-.sds-shortcut-group { min-width: 0; }
+.sds-shortcut-group { min-width: 0; container: shortcut-group / inline-size; }
 .sds-shortcut-group > h2 {
   margin: 0 0 var(--sds-space-2);
   color: var(--sds-text-secondary);
@@ -575,6 +576,13 @@
   min-height: 2.9375rem;
   padding: var(--sds-space-1) var(--sds-space-3);
   color: var(--sds-text-primary);
+}
+@container shortcut-group (width < 11rem) {
+  .sds-shortcut-link {
+    gap: var(--sds-space-1);
+    padding-inline: var(--sds-space-1);
+    font-size: .875rem;
+  }
 }
 .sds-shortcut-link:not([aria-disabled="true"]):is(:hover, :focus-visible) {
   background: color-mix(in srgb, var(--sds-accent) 8%, var(--sds-landing-panel));
@@ -627,8 +635,7 @@
   inset-inline: 0;
   width: min(250px, calc(100% - 1rem));
   margin-inline: auto;
-  grid-auto-flow: column;
-  grid-auto-columns: minmax(var(--sds-control-height), 1fr);
+  border-radius: calc(var(--sds-control-height) / 2 + 3px);
   gap: 1px;
   padding: 2px;
 }
@@ -644,6 +651,33 @@
 .sds-mobile-nav-compact a {
   display: grid;
   place-items: center;
+  flex: 1 0 var(--sds-control-height);
+  min-inline-size: var(--sds-control-height);
+}
+
+/* CSS zoom changes the space available to the shell even when media queries
+   still see a phone-sized viewport. Reserve the actual rows, including gaps. */
+[data-dashboard-content] {
+  container: dashboard / inline-size;
+}
+
+/* Five 2.75rem controls plus gaps, the glass rim and the outer gutter. */
+@container dashboard (width < 15.375rem) {
+  .sds-mobile-nav-compact:has(a:nth-of-type(5)) a { flex-basis: calc(100% / 3 - 1px); }
+  [data-dashboard-main]:has(~ .sds-mobile-nav-compact a:nth-of-type(5)) {
+    --sds-mobile-nav-height: calc(2 * var(--sds-control-height) + 7px);
+  }
+}
+
+@container dashboard (width < 12.5625rem) {
+  .sds-mobile-nav-compact:has(a:nth-of-type(4):last-child) a { flex-basis: calc(50% - 1px); }
+  [data-dashboard-main]:has(~ .sds-mobile-nav-compact a:nth-of-type(4)) {
+    --sds-mobile-nav-height: calc(2 * var(--sds-control-height) + 7px);
+  }
+}
+
+@container dashboard (width < 10rem) {
+  .sds-mobile-nav-compact { width: calc(100% - .5rem); }
 }
 
 .sds-mobile-nav-glass a:is(:hover, [aria-current]) { color: var(--sds-accent); }
@@ -772,6 +806,32 @@
 .sds-disclosure-shadow > .sds-action:hover {
   background: transparent;
   color: inherit;
+}
+
+.sds-disclosure {
+  container: disclosure / inline-size;
+}
+
+@container dashboard (width < 16rem) {
+  .sds-card.sds-disclosure { padding-inline: var(--sds-space-1); }
+}
+
+@container disclosure (width < 18rem) {
+  .sds-card.sds-disclosure > .sds-disclosure-trigger.sds-action {
+    border-radius: var(--sds-radius-control);
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--sds-space-1);
+    padding-inline: var(--sds-space-2);
+  }
+
+  .sds-disclosure-trigger > span:first-child {
+    flex: none;
+    inline-size: 100%;
+    overflow-wrap: anywhere;
+  }
+
+  .sds-disclosure-trigger > :last-child { align-self: flex-end; }
 }
 
 .sds-neumorphic-workflow-scope .sds-workspace-surface,
@@ -998,6 +1058,31 @@
   min-block-size: 3.5rem;
 }
 
+@container dashboard (width < 22rem) {
+  .sds-dashboard-topbar-page-grid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sds-space-1);
+  }
+
+  .sds-dashboard-title-slot,
+  [data-dashboard-page-heading],
+  .sds-dashboard-topbar-heading {
+    display: contents;
+  }
+
+  .sds-dashboard-topbar-tools {
+    margin-inline-start: auto;
+    max-inline-size: 100%;
+  }
+
+  .sds-dashboard-topbar-page-title {
+    order: 1;
+    flex: 0 0 100%;
+    text-wrap: balance;
+  }
+}
+
 @media (min-width: 480px) {
   .sds-dashboard-topbar-tools[data-sales-progress] {
     min-block-size: 4.875rem;
@@ -1041,8 +1126,9 @@
   }
 
   .sds-dashboard-sidebar {
+    container: drawer / size;
     width: 100%;
-    overflow: hidden;
+    overflow: clip;
     border: 0;
     border-radius: 0;
     background: transparent;
@@ -1176,6 +1262,35 @@
   .sds-dashboard-sidebar .sds-dashboard-nav-control {
     min-height: var(--sds-control-height);
     font-size: 1rem;
+  }
+
+  /* At high zoom the account and footer can leave less than a row for links.
+     Scroll the rail as one unit, keeping the backdrop fixed behind it. */
+  @container drawer (height < 28rem) or (width < 16rem) {
+    .sds-dashboard-sidebar .sds-dashboard-rail { overflow-y: auto; }
+    .sds-dashboard-rail > [data-sidebar-section] { flex-shrink: 0; }
+    .sds-dashboard-rail .sds-dashboard-sidebar-navigation {
+      flex: none;
+      overflow: visible;
+    }
+  }
+
+  @container drawer (width < 16rem) {
+    .sds-dashboard-drawer-backdrop { background: var(--sds-surface-canvas); }
+    .sds-dashboard-sidebar .sds-dashboard-nav-control {
+      gap: var(--sds-space-1);
+      padding-block: var(--sds-space-1);
+    }
+    .sds-dashboard-nav-control .truncate {
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
+    .sds-dashboard-nav-control:disabled {
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr);
+      text-align: start;
+    }
+    .sds-dashboard-nav-control:disabled > :last-child { grid-column: 2; }
   }
 
   .dashboard-shell .sds-dashboard-sidebar .sds-action.sds-dashboard-nav-control {
@@ -1548,6 +1663,11 @@
     color: var(--sds-text-primary);
 }
 
+/* WebKit can ignore min-height on a native single-line select. Leave list boxes auto-sized. */
+select.sds-field:where(:not([multiple]):is(:not([size]), [size="1"])) {
+    block-size: max(var(--sds-control-height), calc(1lh + 1.5rem + 2px));
+}
+
 .sds-field::placeholder {
     color: var(--sds-text-secondary);
     opacity: 1;
@@ -1757,6 +1877,20 @@
   color: var(--sds-accent-on-soft);
 }
 
+/* Wrap whole options using their label, icon and count before wrapping the
+   contents of a single option that is wider than its track. */
+.sds-segmented > button {
+  flex: 0 1 max-content;
+  min-inline-size: 44px;
+  max-inline-size: 100%;
+}
+
+.sds-segmented > button > span:first-of-type {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  overflow-wrap: break-word;
+}
+
 .sds-segmented-toolbar {
   border-color: var(--sds-landing-border);
   border-radius: var(--sds-radius-card);
@@ -1764,34 +1898,29 @@
 }
 
 .sds-segmented-toolbar > button {
-  min-inline-size: 0;
-  flex: 1 1 0;
+  flex-grow: 1;
   border-radius: var(--sds-radius-control);
 }
 
-.sds-segmented-toolbar.sds-segmented-two-column > button {
-  flex-basis: max-content;
-}
-
-.sds-segmented-toolbar.sds-segmented-two-column > button > span:first-of-type {
-  min-inline-size: 0;
-  overflow-wrap: anywhere;
-}
-
 @media (max-width: 639px) {
+  .sds-segmented > button {
+    flex-grow: 1;
+    padding-inline: min(.75rem, 5%);
+  }
+
+  .sds-segmented-two-column > button {
+    min-inline-size: max(44px, calc(50% - .125rem));
+  }
+
   .sds-segmented-mobile-compact {
-    flex-wrap: nowrap;
     gap: 2px;
     padding: 2px;
   }
 
   .sds-segmented-mobile-compact > button {
-    flex: 1 0 max-content;
-    min-inline-size: max-content;
     gap: 4px;
     padding: 2px 6px;
     font-size: .8125rem;
-    white-space: nowrap;
   }
 
   .sds-segmented-mobile-compact > button > svg {
@@ -1802,13 +1931,169 @@
     flex-shrink: 0;
     padding: 0 4px;
     font-size: .75rem;
-    white-space: nowrap;
   }
 }
 
 .sds-segmented-toolbar > button[aria-pressed=true] {
   border-color: transparent;
   color: var(--sds-accent-on-soft);
+}
+
+@container dashboard (width < 16rem) {
+  .sds-card.sds-compact-inset,
+  .sds-card:has(> .sds-segmented) {
+    padding-inline: var(--sds-space-1);
+  }
+
+  .sds-card > .sds-segmented > button {
+    padding-inline: 2px;
+  }
+}
+
+.sds-pagination {
+  container: pagination / inline-size;
+}
+
+@container pagination (width < 33rem) {
+  .sds-pagination-controls > :is(.sds-page-distant, [aria-hidden]) {
+    display: none;
+  }
+
+  .sds-pagination-layout {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}
+
+@container pagination (width < 17rem) {
+  .sds-pagination-controls > .sds-page-neighbor {
+    display: none;
+  }
+}
+
+@container pagination (width < 10rem) {
+  .sds-pagination-controls {
+    width: 100%;
+  }
+
+  .sds-pagination-controls > button {
+    flex: 1 1 2.75rem;
+    padding-inline: var(--sds-space-1);
+  }
+
+  .sds-pagination-controls > [aria-current] {
+    order: -1;
+    flex-basis: 100%;
+  }
+}
+
+.sds-month-field {
+  container: month-field / inline-size;
+}
+
+@container month-field (width < 12rem) {
+  .sds-month-field > input[type="month"] {
+    min-width: 0;
+    padding-inline: var(--sds-space-1);
+    font-size: .75rem;
+  }
+}
+
+.sds-report-date {
+  container: report-date / inline-size;
+}
+
+@container report-date (width < 15rem) {
+  .sds-report-date > .sds-field {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: var(--sds-space-1);
+    padding: var(--sds-space-2) var(--sds-space-1);
+    font-size: .875rem;
+  }
+
+  .sds-report-date > .sds-field > span {
+    display: contents;
+  }
+
+  .sds-report-date .truncate {
+    grid-area: 2 / 1 / 3 / -1;
+    overflow-wrap: anywhere;
+    white-space: normal;
+    text-align: center;
+  }
+}
+
+.sds-report-filters {
+  container: report-filters / inline-size;
+}
+
+@container report-filters (width < 11rem) {
+  .sds-report-filters [role="combobox"] {
+    flex-direction: column;
+    gap: var(--sds-space-1);
+    padding-inline: var(--sds-space-1);
+  }
+
+  .sds-report-filters [role="combobox"] > .absolute {
+    position: static;
+    transform: none;
+  }
+
+  .sds-report-filters [role="combobox"] > .flex-1 {
+    flex: none;
+    max-width: 100%;
+  }
+}
+
+.sds-report-filters [role="combobox"] {
+  padding-block: var(--sds-space-2);
+}
+
+.sds-report-filters [role="combobox"] .truncate,
+.sds-report-filters .sds-report-date .truncate {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+@container disclosure (width < 12rem) {
+  .sds-deadline-details > div[id] {
+    padding-inline: 0;
+  }
+
+  .sds-deadline-details .sds-multiline-action {
+    padding-inline: var(--sds-space-1);
+  }
+}
+
+.sds-deadline-buckets {
+  container: deadline-buckets / inline-size;
+}
+
+.sds-deadline-buckets > a {
+  grid-template-columns: minmax(0, 8rem) minmax(1.5rem, 1fr) max-content;
+}
+
+@container deadline-buckets (width < 22rem) {
+  .sds-deadline-buckets > a {
+    grid-template-columns: minmax(0, 1fr) max-content;
+    padding-block: var(--sds-space-2);
+  }
+
+  .sds-deadline-buckets > a > [aria-hidden] {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+}
+
+@container deadline-buckets (width < 14rem) {
+  .sds-deadline-buckets > a {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .sds-deadline-buckets > a > [aria-hidden] {
+    grid-row: 3;
+  }
 }
 
 /* The workspace opts into glass without changing semantic foregrounds and tones. */
@@ -1864,6 +2149,10 @@
   border-radius: 999px;
 }
 
+[data-erp-material="glass"] .sds-action.sds-multiline-action {
+  border-radius: var(--sds-radius-control);
+}
+
 .sds-glass-choice {
   position: relative;
   isolation: isolate;
@@ -1874,6 +2163,11 @@
 
 .sds-glass-choice > button:is([aria-checked=true], [aria-pressed=true], [aria-selected=true]):enabled {
   touch-action: pan-y pinch-zoom;
+}
+
+/* Only the selected capsule starts a drag between rows. */
+.sds-glass-choice.sds-segmented[data-wrapped] > button[aria-pressed=true]:enabled {
+  touch-action: pinch-zoom;
 }
 
 /* Transformed glass layers must never expand a horizontally scrollable RTL rail. */

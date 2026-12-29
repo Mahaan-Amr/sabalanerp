@@ -45,7 +45,7 @@ test('sales report applies and stores only the newest filters when responses arr
     await reply(route, { rows: [], page: 1, pageSize: 25, total: 0, totalPages: 1 });
   });
   await page.goto('/dashboard/sales/reports?period=today');
-  const reportHeader = page.locator('main.sds-glass-workflow > header');
+  const reportHeader = page.locator('section.sds-glass-workflow[aria-labelledby] > header');
   await expect(reportHeader).toContainText('نتیجهٔ امروز');
   await expect(page.getByRole('heading', { name: 'خلاصه عملکرد فروش', exact: true })).toBeVisible();
   await expect(page.getByText('۱۷۵ تومان', { exact: true })).toHaveCSS('font-size', '16px');

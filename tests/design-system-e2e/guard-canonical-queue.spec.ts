@@ -92,7 +92,7 @@ test('Guard admits a canonical visit and advances it while legacy history remain
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/dashboard/security/vehicles');
 
-  const workspace = page.locator('main.sds-workspace');
+  const workspace = page.locator('section.sds-workspace[aria-labelledby]');
   await expect(workspace.getByRole('heading', { name: 'رانندگان حاضر', exact: true })).toBeVisible();
   await workspace.getByRole('button', { name: 'پذیرش راننده', exact: true }).last().click();
   const admission = page.getByRole('dialog', { name: 'پذیرش راننده و خودرو' });
@@ -220,7 +220,7 @@ test('view-only Guard sees redacted queue state without mutation controls', asyn
 
   await login(page, '/dashboard/security');
   await page.goto('/dashboard/security/vehicles');
-  const workspace = page.locator('main.sds-workspace');
+  const workspace = page.locator('section.sds-workspace[aria-labelledby]');
   await expect(workspace.getByText('راننده · ********11', { exact: true })).toBeVisible();
   await expect(workspace.getByRole('button', { name: 'ثبت پذیرش', exact: true })).toHaveCount(0);
   await expect(workspace.getByRole('button', { name: 'ورود برای بارگیری', exact: true })).toHaveCount(0);
@@ -278,7 +278,7 @@ test('Guard reads historical pages and visit evidence only on demand and restore
   await login(page);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/dashboard/security/vehicles');
-  const workspace = page.locator('main.sds-workspace');
+  const workspace = page.locator('section.sds-workspace[aria-labelledby]');
   await expect(workspace.getByText('راننده حاضر · QA', { exact: true })).toBeVisible();
   await expect(workspace.getByRole('button', { name: 'ورود برای بارگیری', exact: true })).toBeEnabled();
   expect(historyPages).toEqual([]);

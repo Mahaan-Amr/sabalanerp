@@ -488,14 +488,14 @@ export default function CreateContractTemplatePage() {
         )}
 
         {/* Submit Button */}
-        <div className="flex items-center justify-end gap-4">
+        <div className="grid grid-cols-1 gap-3 sm:flex sm:flex-wrap sm:items-center sm:justify-end">
           <ErpButton label="انصراف" href="/dashboard/contract-templates" variant="ghost" tone="neutral" />
           <ErpPressable
             type="submit"
             disabled={loading}
             tone="primary"
             variant="solid"
-            className="px-8 py-3 flex items-center gap-2 disabled:opacity-50"
+            className="flex items-center justify-center gap-2 px-2 py-3 disabled:opacity-50 sm:px-8"
           >
             {loading ? (
               <>

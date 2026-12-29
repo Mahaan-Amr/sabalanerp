@@ -14,7 +14,7 @@ import { ProtectedTemplateVault } from '../../services/biometricTemplateVault';
 import { assertBiometricCommandSignature } from '../../services/biometricSigning';
 import { SESSION_COOKIE } from '../../services/identitySessionService';
 
-test('dispatch rejects an unregistered station without issuing a challenge or granting fallback', async context => {
+test('dispatch rejects an unregistered station and requires active enrollment for OTP', async context => {
   const registeredStation = 'ACCOUNTING-TEST';
   const commandKey = Buffer.alloc(32, 1);
   const templateKey = Buffer.alloc(32, 2);
@@ -119,11 +119,14 @@ test('dispatch rejects an unregistered station without issuing a challenge or gr
   Reflect.set(prisma, '$transaction', async (run: (tx: object) => Promise<unknown>) => run({
     $executeRaw: async () => 1,
     dispatchCutoverControl: { findUnique: async () => null },
-    dispatchConfirmationSession: { findUniqueOrThrow: async () => ({ fallbackEligibleAt: null }) },
+    dispatchConfirmationSession: { findUniqueOrThrow: async () => ({ fallbackFailure: null }) },
     user: { findFirst: async () => ({ id: actorId, role: 'USER' }) },
     hrBusinessAuthorityGrant: { findFirst: async () => null },
     hrNamedResponsibility: { findFirst: async () => null },
     hrHiringAuthority: { findFirst: async () => null },
+    internalDriverProfile: prisma.internalDriverProfile,
+    personnel: prisma.personnel,
+    driverBiometricEnrollment: { findFirst: async () => null },
   }));
   context.after(() => { Reflect.set(prisma, '$transaction', transaction); });
   const fallbackDenied = await post('/fallback');
@@ -131,7 +134,7 @@ test('dispatch rejects an unregistered station without issuing a challenge or gr
   assert.equal(fallbackDenied.status, 409);
   assert.deepEqual(await fallbackDenied.json(), {
     success: false,
-    error: 'روش جایگزین فقط پس از خطای معتبر حسگر یا دو عدم تطبیق معتبر پیاپی در همین نوبت مجاز است.',
+    error: 'اثر انگشت فعال در دسترس نیست؛ ثبت بیومتریک راننده را بررسی کنید.',
   });
   assert.equal(otpWrites.mock.callCount(), 0);
 

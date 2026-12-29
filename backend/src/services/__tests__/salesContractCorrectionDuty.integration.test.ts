@@ -171,6 +171,20 @@ test('Accounting creates a manager-approved correction for the Responsible Selle
         now: fixtureTime('2026-08-24T07:45:00.000Z'),
       });
 
+      const released = await reassignCrossWorkspaceDuty(tx, {
+        dutyId: approved.successor.id, actorUserId: salesManager.id, targetUserId: null,
+        expectedAssigneeUserId: delegateSeller.id, reason: 'بازگشت به صف فروش', policyVersion: 2,
+        now: fixtureTime('2026-08-24T07:46:00.000Z'),
+      });
+      const correctionOwner = async () => (await tx.accountingCorrectionRequest.findUniqueOrThrow({
+        where: { id: released.sourceId },
+      })).assignedToUserId;
+      assert.equal(await correctionOwner(), null);
+      await claimCrossWorkspaceDuty(tx, {
+        dutyId: released.id, actorUserId: delegateSeller.id, policyVersion: 2,
+        now: fixtureTime('2026-08-24T07:47:00.000Z'),
+      });
+      assert.equal(await correctionOwner(), delegateSeller.id);
       const edited = await completeSalesContractCorrectionEdit(tx, {
         contractId: contract.id,
         actorUserId: delegateSeller.id,

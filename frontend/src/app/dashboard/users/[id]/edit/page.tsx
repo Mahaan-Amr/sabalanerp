@@ -1,5 +1,5 @@
 'use client';
-import { ErpInlineState, ErpInput, ErpPressable, ErpSearchableSelect } from '@/components/erp';
+import { ErpCheckbox, ErpInlineState, ErpInput, ErpPressable, ErpSearchableSelect } from '@/components/erp';
 import { useEffect, useState, use } from 'react';
 import { useRouter } from 'next/navigation';
 import { FaCheck, FaTimes, FaUserEdit } from 'react-icons/fa';
@@ -247,10 +247,7 @@ export default function EditUserPage(props: { params: Promise<{ id: string }> })
                   ))}
                 </ErpSearchableSelect>
               </label>
-              <label className="flex items-center gap-2">
-                <ErpInput type="checkbox" name="isActive" checked={formData.isActive} onChange={handleInputChange} className="rounded border-[var(--sds-border-default)] text-[var(--sds-accent)] focus:ring-[var(--sds-focus-ring)]" />
-                <span className="text-sm text-[var(--sds-text-secondary)] dark:text-[var(--sds-text-muted)]">کاربر فعال</span>
-              </label>
+              <ErpCheckbox label="کاربر فعال" name="isActive" checked={formData.isActive} onChange={handleInputChange} />
             </div>
           </ErpSection>
 
@@ -259,7 +256,7 @@ export default function EditUserPage(props: { params: Promise<{ id: string }> })
             <ErpPressable
               type="submit"
               disabled={saving}
-              className="inline-flex min-h-10 items-center justify-center gap-2 rounded-lg border border-[var(--sds-accent)] bg-[var(--sds-accent)] px-3 py-2 text-sm font-semibold text-[var(--sds-text-inverse)] transition-colors hover:bg-[var(--sds-accent-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+              className="inline-flex min-h-11 items-center justify-center gap-2 rounded-lg border border-[var(--sds-accent)] bg-[var(--sds-accent)] px-3 py-2 text-sm font-semibold text-[var(--sds-text-inverse)] transition-colors hover:bg-[var(--sds-accent-hover)] disabled:cursor-not-allowed disabled:opacity-50"
             >
               <FaCheck className="h-4 w-4" />
               <span>{saving ? 'در حال ذخیره...' : 'ذخیره'}</span>

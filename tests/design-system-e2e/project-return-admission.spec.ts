@@ -51,7 +51,7 @@ test('Guard completes and records exit for a personal-car return cancelled witho
   await loginAsAdmin(page);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/dashboard/security/vehicles');
-  const guard = page.locator('main.sds-workspace');
+  const guard = page.locator('section.sds-workspace[aria-labelledby]');
   await guard.getByRole('button', { name: 'پذیرش راننده', exact: true }).last().click();
   const admission = page.getByRole('dialog', { name: 'پذیرش راننده و خودرو' });
   await admission.getByRole('combobox', { name: 'هدف ورود', exact: true }).click();
@@ -135,7 +135,7 @@ test('Guard transfers a received return in the same visit and can reopen loading
   await loginAsAdmin(page);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/dashboard/security/vehicles');
-  const guard = page.locator('main.sds-workspace');
+  const guard = page.locator('section.sds-workspace[aria-labelledby]');
   await expect(guard.getByText('تحویل مرجوعی ثبت شد', { exact: true })).toBeVisible();
   await expect(guard.getByRole('button', { name: 'خروج مرجوعی', exact: true })).toBeVisible();
   await guard.getByRole('button', { name: 'انتقال به صف بارگیری', exact: true }).click();

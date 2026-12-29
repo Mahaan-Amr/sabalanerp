@@ -125,7 +125,7 @@ async function main() {
       assert.deepEqual(invoiceList.invoices.map(invoice => invoice.status), ['ISSUED']);
 
       let sentCode = '';
-      const verification = { actorId, candidateId: candidate.id, secret: randomUUID(),
+      const verification = { actorId, waybillId: waybill.id, confirmation: () => confirmation, candidateId: candidate.id, secret: randomUUID(),
         authorizePartnerCase: async () => false,
         sendSms: async (phone: string, code: string, reference: string) => {
           assert.equal(phone, '09123456789');
@@ -154,13 +154,16 @@ async function main() {
       const wrongCode = sentCode === '000000' ? '999999' : '000000';
       await assert.rejects(processPickupVerification(client, { ...verification, command: 'VERIFY', code: wrongCode }), /درست نیست/);
       await assert.rejects(check(), /کد پیامکی/);
-      assert.deepEqual(await processPickupVerification(client, { ...verification, command: 'VERIFY', code: sentCode }), { verified: true });
+      const issued = await processPickupVerification(client, { ...verification, command: 'VERIFY', code: sentCode });
+      assert.ok(issued.authorizationId);
+      assert.equal(await tx.dispatchExitAuthorization.count({ where: { waybillId: waybill.id, status: 'ACTIVE' } }), 1);
       assert.equal((await check())?.verifiedBy, actorId);
 
       const exit = await startExit();
       assert.equal(exit.status, 'CONFIRMED');
       assert.equal(exit.method, 'CUSTOMER_PICKUP_OTP');
       const authorization = await tx.dispatchExitAuthorization.findUniqueOrThrow({ where: { sessionId: exit.id } });
+      assert.equal(authorization.id, issued.authorizationId);
       assert.equal(authorization.driverId, turn.id);
       assert.equal(await tx.dispatchBiometricAttempt.count({ where: { sessionId: exit.id } }), 0);
       throw rollback;

@@ -7,8 +7,8 @@
   <title>به‌روزرسانی سبلان ERP</title>
   <style>
     :root { color-scheme: light dark; font-family: Tahoma, Arial, sans-serif; }
-    body { min-height: 100vh; margin: 0; display: grid; place-items: center; background: #f4f1ea; color: #26231f; }
-    main { width: min(34rem, calc(100% - 3rem)); padding: 2.5rem; border: 1px solid #d8d1c4; border-radius: 1rem; background: #fff; box-shadow: 0 1rem 3rem rgba(38,35,31,.08); text-align: center; }
+    body { grid-template-columns: minmax(0, 1fr); min-height: 100vh; margin: 0; display: grid; place-items: center; background: #f4f1ea; color: #26231f; }
+    main { box-sizing: border-box; width: min(34rem, 92%); padding: min(2.5rem, 6%); overflow-wrap: anywhere; border: 1px solid #d8d1c4; border-radius: 1rem; background: #fff; box-shadow: 0 1rem 3rem rgba(38,35,31,.08); text-align: center; }
     h1 { margin: 0 0 1rem; font-size: 1.5rem; }
     p { margin: 0; line-height: 2; }
     @media (prefers-color-scheme: dark) { body { background: #181715; color: #f4f1ea; } main { background: #24221f; border-color: #47423b; } }

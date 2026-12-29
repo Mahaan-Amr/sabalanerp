@@ -15,19 +15,11 @@ import {
   ErpSegmentedControl,
 } from "@/components/erp";
 import { dateTimeFa } from "@/features/hr/hrUi";
-import { applicantBirthDateDisplay } from "@/features/hr-hiring/applicantInformationPresentation";
+import { applicantBirthDateDisplay, applicantInformationGroupLabels as groupLabels } from "@/features/hr-hiring/applicantInformationPresentation";
 import { hrCandidateDocumentStatusLabel, hrDisplayLabel } from "@/features/hr/hrDisplay";
 import { hiringAPI, hiringError } from "@/lib/hiringApi";
 import { formatDisplayNumber } from "@/lib/numberFormat";
 
-const groupLabels: Record<string, string> = {
-  CASE_SUMMARY: "خلاصه پرونده",
-  IDENTITY_CONTACT: "اطلاعات هویتی و تماس",
-  EDUCATION_SKILLS_LANGUAGES: "تحصیلات، مهارت‌ها و زبان‌ها",
-  WORK_HISTORY: "سوابق شغلی",
-  APPLICATION_ANSWERS: "پاسخ‌های فرم درخواست",
-  DOCUMENTS_FILES: "مدارک و فایل‌ها",
-};
 const groupKeys = Object.keys(groupLabels);
 
 const value = (input: unknown) => {

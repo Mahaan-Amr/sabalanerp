@@ -233,7 +233,7 @@ function ReplacementWorkspace({ bookId, refreshBook, onDenied }: { bookId: strin
       {sourceSnapshots.map(snapshot => <ErpCard key={snapshot.id} className="mb-3">
         <div className="flex flex-wrap items-center gap-2"><strong>نسخهٔ پشتیبان سپیدار</strong><ErpBadge tone={snapshot.status === 'COMPLETE' ? 'success' : 'warning'}>{snapshot.status === 'COMPLETE' ? 'ورود کامل' : 'ورود در جریان'}</ErpBadge></div>
         <p className="sds-text-secondary mt-2 text-sm">{Number(snapshot.importedRecordCount).toLocaleString('fa-IR')} از {Number(snapshot.expectedRecordCount).toLocaleString('fa-IR')} رکورد در {Number(snapshot.tableCount).toLocaleString('fa-IR')} جدول · {faDate(snapshot.completedAt ?? snapshot.startedAt)}</p>
-        {snapshot.status === 'COMPLETE' && <div className="mt-4 grid gap-3">
+        {snapshot.status === 'COMPLETE' && <div className="mt-4 grid grid-cols-1 gap-3">
           <ErpField label="جدول سپیدار"><ErpSearchableSelect value={sourceTable} onChange={(event) => { setSourceTable(event.target.value); setSourcePage(0); setSourceRecords(undefined); }}>
             {(snapshot.tables ?? []).filter((item: any) => item.exact_rows > 0).map((item: any, index: number) => <option key={item.table_name} value={item.table_name}>{sepidarTableTitle(item.table_name, index)} · {Number(item.exact_rows).toLocaleString('fa-IR')}</option>)}
           </ErpSearchableSelect></ErpField>

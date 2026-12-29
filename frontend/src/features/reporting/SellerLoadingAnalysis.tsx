@@ -145,7 +145,7 @@ export default function SellerLoadingAnalysis({ workspace }: { workspace: 'logis
   return <ErpGlassDropdowns><ErpPage appearance="glass" title="تحلیل بارگیری فروشندگان"
     backHref={`/dashboard/${workspace}/reports`}
     actions={report ? [{ label: 'PDF تحلیل', onClick: pdf, disabled: exporting }] : []}>
-    <ErpSection title="فیلترهای تحلیل">
+    <ErpSection title="فیلترهای تحلیل" className="sds-compact-inset">
       <form className="space-y-4" onSubmit={event => {
         event.preventDefault();
         if (!invalidDateRange) apply({ ...draft });
@@ -153,9 +153,9 @@ export default function SellerLoadingAnalysis({ workspace }: { workspace: 'logis
         <ErpSegmentedControl value={draft.mode} onChange={mode => apply({ ...filters, from: report?.filters.from ?? filters.from,
           to: report?.filters.to ?? filters.to, mode, state: 'valid', ...(mode === 'finalized' && filters.sort === 'returns' ? { sort: 'count' } : {}) })}
           options={[{ value: 'exit', label: 'خروج ثبت‌شده' }, { value: 'finalized', label: 'بارگیری نهایی‌شده' }]} />
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="sds-report-filters grid min-w-0 grid-cols-1 gap-3 [&>*]:min-w-0 sm:grid-cols-2 lg:grid-cols-4">
           {(['from', 'to'] as const).map(field => <ErpField key={field} label={field === 'from' ? 'از تاریخ' : 'تا تاریخ'}>
-            <PersianCalendar value={draft[field]} valueFormat="gregorian"
+            <PersianCalendar className="sds-report-date" value={draft[field]} valueFormat="gregorian"
               onChange={value => setDraft(current => ({ ...current, [field]: value }))} />
           </ErpField>)}
           <ErpField label="فروشنده"><ErpSearchableSelect aria-label="فروشنده" value={draft.seller || ''}

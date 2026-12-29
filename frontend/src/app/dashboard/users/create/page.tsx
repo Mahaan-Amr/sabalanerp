@@ -8,7 +8,9 @@ import {
   FaEye,
 } from 'react-icons/fa';
 import NewUserPersonnelFields from '@/features/hr/NewUserPersonnelFields';
-import { type NewUserPersonnel, authAPI, usersAPI, departmentsAPI, personnelAPI } from '@/lib/api';
+import { canAdministerHrAccess } from '@/features/hr/hrAccessNavigation';
+import { useLatestRead } from '@/hooks/useLatestRead';
+import { type NewUserPersonnel, authAPI, dashboardAPI, usersAPI, departmentsAPI, personnelAPI } from '@/lib/api';
 
 interface Department {
   id: string;
@@ -174,6 +176,11 @@ const PERMISSION_PRESETS: Array<{
   }
 ];
 
+async function canOpenAccessManagement(signal: AbortSignal) {
+  const { data } = await dashboardAPI.getRouteAvailability('/dashboard/hr/permissions', { signal });
+  return data.success === true && data.data?.allowed === true;
+}
+
 export default function CreateUserPage() {
   const [departments, setDepartments] = useState<Department[]>([]);
   const [personnel, setPersonnel] = useState<Personnel[]>([]);
@@ -208,7 +215,8 @@ export default function CreateUserPage() {
   const [selectedPersonnelId, setSelectedPersonnelId] = useState('');
   const [selectedPresetId, setSelectedPresetId] = useState<string | null>(null);
   const selectedPreset = PERMISSION_PRESETS.find(item => item.id === selectedPresetId) || null;
-  const canGrantAdminPermissions = currentUserRole !== 'MANAGER';
+  const canGrantAdminPermissions = currentUserRole === 'ADMIN';
+  const { result: accessManagement } = useLatestRead(canOpenAccessManagement, canAdministerHrAccess(currentUserRole ?? undefined));
   const availablePermissionPresets = PERMISSION_PRESETS.filter((preset) =>
     canGrantAdminPermissions || !preset.permissions.some((permission) => permission.permissionLevel === WORKSPACE_PERMISSIONS.ADMIN)
   );
@@ -451,19 +459,19 @@ export default function CreateUserPage() {
       {success && <ErpInlineState kind="success" title={success.message} action={{ label: 'بازگشت به فهرست کاربران', href: `/dashboard/hr/users?createdUserId=${success.userId}`, tone: 'neutral', variant: 'outline' }} />}
       <form onSubmit={handleSubmit} className="space-y-6">
         <ErpSection title="اطلاعات پایه">
-          <div className="grid gap-4 md:grid-cols-2">
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
             <ErpField label="نام" required><ErpInput name="firstName" value={formData.firstName} onChange={handleInputChange} required /></ErpField>
             <ErpField label="نام خانوادگی" required><ErpInput name="lastName" value={formData.lastName} onChange={handleInputChange} required /></ErpField>
             <ErpField label="ایمیل" required><ErpInput type="email" name="email" value={formData.email} onChange={handleInputChange} dir="ltr" required /></ErpField>
             <ErpField label="نام کاربری" required><ErpInput name="username" value={formData.username} onChange={handleInputChange} required /></ErpField>
             <ErpField label="شماره تماس"><ErpInput type="tel" name="phone" value={formData.phone} onChange={handleInputChange} dir="ltr" /></ErpField>
-            <ErpField label="رمز عبور" required><div className="flex gap-2"><ErpInput aria-label="رمز عبور" type={showPassword ? 'text' : 'password'} name="password" value={formData.password} onChange={handleInputChange} required /><ErpButton label={showPassword ? 'پنهان‌کردن رمز' : 'نمایش رمز'} icon={FaEye} variant="ghost" onClick={() => setShowPassword(!showPassword)} /></div></ErpField>
-            <ErpField label="تکرار رمز عبور" required><div className="flex gap-2"><ErpInput aria-label="تکرار رمز عبور" type={showConfirmPassword ? 'text' : 'password'} name="confirmPassword" value={formData.confirmPassword} onChange={handleInputChange} required /><ErpButton label={showConfirmPassword ? 'پنهان‌کردن تکرار رمز' : 'نمایش تکرار رمز'} icon={FaEye} variant="ghost" onClick={() => setShowConfirmPassword(!showConfirmPassword)} /></div></ErpField>
+            <ErpField label="رمز عبور" required><div className="flex flex-wrap items-center gap-2"><ErpInput className="min-w-0 flex-[1_1_10rem]" aria-label="رمز عبور" type={showPassword ? 'text' : 'password'} name="password" value={formData.password} onChange={handleInputChange} required /><ErpButton label={showPassword ? 'پنهان‌کردن رمز' : 'نمایش رمز'} icon={FaEye} variant="ghost" onClick={() => setShowPassword(!showPassword)} /></div></ErpField>
+            <ErpField label="تکرار رمز عبور" required><div className="flex flex-wrap items-center gap-2"><ErpInput className="min-w-0 flex-[1_1_10rem]" aria-label="تکرار رمز عبور" type={showConfirmPassword ? 'text' : 'password'} name="confirmPassword" value={formData.confirmPassword} onChange={handleInputChange} required /><ErpButton label={showConfirmPassword ? 'پنهان‌کردن تکرار رمز' : 'نمایش تکرار رمز'} icon={FaEye} variant="ghost" onClick={() => setShowConfirmPassword(!showConfirmPassword)} /></div></ErpField>
           </div>
         </ErpSection>
 
         <ErpSection title="نقش و دپارتمان">
-          <div className="grid gap-4 md:grid-cols-2">
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
             <ErpField label="نقش"><ErpSearchableSelect aria-label="نقش" searchable={false} value={formData.role} onChange={(event) => setFormData((current) => ({ ...current, role: event.target.value }))}><option value="USER">کاربر</option><option value="MODERATOR">ناظر</option><option value="SALES">فروش</option>{currentUserRole !== 'MANAGER' && <><option value="MANAGER">مدیر</option><option value="ADMIN">مدیر سیستم</option></>}</ErpSearchableSelect></ErpField>
             <ErpField label="دپارتمان"><ErpSearchableSelect aria-label="دپارتمان" value={formData.departmentId} onChange={(event) => setFormData((current) => ({ ...current, departmentId: event.target.value }))}><option value="">انتخاب دپارتمان</option>{departments.map((dept) => <option key={dept.id} value={dept.id}>{dept.namePersian}</option>)}</ErpSearchableSelect></ErpField>
           </div>
@@ -471,9 +479,40 @@ export default function CreateUserPage() {
         </ErpSection>
 
         <ErpSection title="دسترسی‌های فضای کاری" description="انتخاب‌ها همزمان با ایجاد کاربر ذخیره می‌شوند." actions={workspacePermissions.length ? [{ label: 'پاک‌کردن دسترسی‌ها', tone: 'neutral', variant: 'ghost', onClick: clearWorkspacePermissions }] : []}>
+          {accessManagement?.state === 'ready' && accessManagement.data && (
+            <p className="sds-text-secondary mb-4 text-sm leading-6">
+              {formData.role === 'MANAGER' || formData.role === 'ADMIN'
+                ? 'نقش انتخاب‌شده دسترسی مدیریتی «خرید» دارد و نیازی به تخصیص جداگانه نیست.'
+                : 'پس از ایجاد کاربر، برای تنظیم دسترسی مستقیم «خرید»، در فهرست کاربران از منوی همان کاربر «مدیریت دسترسی‌ها» را انتخاب کنید.'}
+            </p>
+          )}
           <h3 className="mb-3 text-sm font-semibold">الگوی دسترسی</h3>
           <div className="mb-6 grid gap-3 md:grid-cols-2 xl:grid-cols-3">{availablePermissionPresets.map((preset) => <ErpPressable key={preset.id} type="button" aria-pressed={selectedPresetId === preset.id} tone="neutral" variant="outline" onClick={() => applyPermissionPreset(preset.id)}>{selectedPresetId === preset.id ? 'انتخاب‌شده: ' : ''}{preset.label} · نقش {preset.recommendedRole}</ErpPressable>)}</div>
-          <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">{Object.values(WORKSPACES).map((workspace) => { const permission = getCurrentPermission(workspace); return <ErpCard key={workspace} className="space-y-3 p-4"><h3 className="font-semibold">{WORKSPACE_LABELS[workspace as keyof typeof WORKSPACE_LABELS]}</h3><ErpSegmentedControl value={permission} onChange={(value) => handleWorkspacePermissionChange(workspace, value)} options={[{ value: 'none', label: 'بدون دسترسی' }, ...availableWorkspacePermissionEntries.map(([, value]) => ({ value, label: PERMISSION_LABELS[value as keyof typeof PERMISSION_LABELS] }))]} /><p className="text-xs text-[var(--sds-text-secondary)]">وضعیت: {permission === 'none' ? 'بدون دسترسی' : PERMISSION_LABELS[permission as keyof typeof PERMISSION_LABELS]}</p></ErpCard>; })}</div>
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+            {Object.values(WORKSPACES).map((workspace) => {
+              const permission = getCurrentPermission(workspace);
+              const name = WORKSPACE_LABELS[workspace as keyof typeof WORKSPACE_LABELS];
+              return (
+                <ErpCard key={workspace} className="min-w-0 space-y-3 px-2 py-4 sm:px-4">
+                  <h3 className="font-semibold">{name}</h3>
+                  <ErpSegmentedControl
+                    label={`سطح دسترسی ${name}`}
+                    value={permission}
+                    onChange={(value) => handleWorkspacePermissionChange(workspace, value)}
+                    options={[
+                      { value: 'none', label: 'بدون دسترسی' },
+                      ...availableWorkspacePermissionEntries.map(([, value]) => ({
+                        value, label: PERMISSION_LABELS[value as keyof typeof PERMISSION_LABELS],
+                      })),
+                    ]}
+                  />
+                  <p className="sds-text-secondary text-xs">
+                    وضعیت: {permission === 'none' ? 'بدون دسترسی' : PERMISSION_LABELS[permission as keyof typeof PERMISSION_LABELS]}
+                  </p>
+                </ErpCard>
+              );
+            })}
+          </div>
         </ErpSection>
 
         <ErpSection title="پرسنل مرتبط" description="حساب کاربری هویت ورود است؛ پرونده پرسنلی معنای سازمانی مستقل خود را حفظ می‌کند.">

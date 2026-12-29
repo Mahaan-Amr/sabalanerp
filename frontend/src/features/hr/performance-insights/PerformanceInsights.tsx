@@ -150,10 +150,12 @@ export default function PerformanceInsights() {
       { value: 'calibration', label: 'کالیبراسیون ارزیاب', disabled: !canCalibration },
     ]} />
 
-    {((surface === 'aggregate' && canAggregate) || (surface === 'ranking' && canRanking)) && <ErpCard className="grid gap-3 p-4 sm:grid-cols-[1fr_1fr_auto] sm:items-end">
-      <ErpField label="ماه آغاز فصل تقویمی (ژانویه، آوریل، ژوئیه یا اکتبر)"><ErpInput type="month" min="2000-01" step={3} value={reportingFrom} onChange={(event) => setReportingFrom(event.target.value)} /></ErpField>
-      <p className="text-sm text-[var(--sds-text-secondary)]">پایان فصل: {reportingTo}</p>
-      <ErpButton label="اعمال بازه گزارش" onClick={() => void load(surface)} disabled={pending || !reportingFrom || !reportingTo} />
+    {((surface === 'aggregate' && canAggregate) || (surface === 'ranking' && canRanking)) && <ErpCard className="grid grid-cols-1 gap-3 px-2 py-4 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] sm:px-4 sm:items-end">
+      <ErpField className="sds-month-field" label="ماه آغاز فصل تقویمی (ژانویه، آوریل، ژوئیه یا اکتبر)">
+        <ErpInput type="month" min="2000-01" step={3} value={reportingFrom} onChange={(event) => setReportingFrom(event.target.value)} />
+      </ErpField>
+      <p className="text-sm text-[var(--sds-text-secondary)]">پایان فصل: <bdi dir="ltr" className="whitespace-nowrap">{reportingTo}</bdi></p>
+      <ErpButton className="sds-multiline-action" label="اعمال بازه گزارش" onClick={() => void load(surface)} disabled={pending || !reportingFrom || !reportingTo} />
     </ErpCard>}
 
     {surface === 'calibration' && canCalibration && <ErpSection title="کنترل تشخیصی ارزیاب" description="حداقل ده بخش پذیرفته‌شده از پنج Personnel و دو بازه لازم است.">

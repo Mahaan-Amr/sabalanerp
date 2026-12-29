@@ -15,7 +15,28 @@ export function PurchaseStart({access, initialContract=null, initialSeed=null, o
   const [search,setSearch]=useState(''),[ownerId,setOwnerId]=useState(access.buyer||access.seller?access.actorId:''),[lines,setLines]=useState<Line[]>(()=>initialSeed?.items.map(item=>({...item,key:crypto.randomUUID()}))||[]),[title,setTitle]=useState(''),[error,setError]=useState(''),[loading,setLoading]=useState(true);
   const chosenContract=useRef(initialContract);
   const command=usePurchasingCommand(onCreated), locked=command.busy||command.uncertain;
-  useEffect(()=>{let active=true;const timer=setTimeout(()=>{setLoading(true);void Promise.all([purchasingAPI.lookup<ContractOption>('contracts',search),purchasingAPI.lookup('buyers')]).then(([c,b])=>{if(!active)return;setContracts(chosenContract.current&&!c.data.data.some(row=>row.id===chosenContract.current!.id)?[chosenContract.current,...c.data.data]:c.data.data);setBuyers(b.data.data);if(b.data.data.length===1)setOwnerId(v=>v||b.data.data[0].id);setError('');}).catch(e=>{if(active)setError(purchaseError(e));}).finally(()=>{if(active)setLoading(false);});},200);return()=>{active=false;clearTimeout(timer);};},[search,initialContract]);
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    const timer = setTimeout(() => {
+      void Promise.all([purchasingAPI.lookup<ContractOption>('contracts', search), purchasingAPI.lookup('buyers')])
+        .then(([contractsResponse, buyersResponse]) => {
+          if (!active) return;
+          const matches = contractsResponse.data.data;
+          const chosen = chosenContract.current;
+          setContracts(chosen && !matches.some(row => row.id === chosen.id) ? [chosen, ...matches] : matches);
+          const availableBuyers = buyersResponse.data.data;
+          setBuyers(availableBuyers);
+          if (availableBuyers.length === 1) setOwnerId(previous => previous || availableBuyers[0].id);
+          setError('');
+        }).catch(error => {
+          if (!active) return;
+          setContracts(chosenContract.current ? [chosenContract.current] : []);
+          setError(purchaseError(error));
+        }).finally(() => { if (active) setLoading(false); });
+    }, 200);
+    return () => { active = false; clearTimeout(timer); };
+  }, [search, initialContract]);
   const selected=contracts.find(c=>c.id===contractId);
   const setLine=(key:string,patch:Partial<Line>)=>setLines(current=>current.map(line=>line.key===key?{...line,...patch}:line));
   const chooseContract=(id:string)=>{chosenContract.current=contracts.find(c=>c.id===id)||null;setContractId(id);setLines([]);};

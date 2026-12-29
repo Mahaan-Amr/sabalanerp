@@ -91,7 +91,12 @@ export default function PersonnelPage() {
   };
 
   const toggleActive = async (person: SecurityPersonnel) => {
-    const accepted = await askSecurityAction({ title: person.isActive ? 'غیرفعال‌کردن دسترسی عملیاتی' : 'فعال‌کردن دسترسی عملیاتی', description: person.isActive ? 'این نیرو از عملیات جدید گارد خارج می‌شود؛ سوابق او حفظ خواهد شد.' : 'این نیرو دوباره برای عملیات مجاز گارد فعال می‌شود.' });
+    const accepted = await askSecurityAction({
+      title: person.isActive ? 'غیرفعال‌کردن دسترسی عملیاتی' : 'فعال‌کردن دسترسی عملیاتی',
+      description: person.isActive
+        ? `${person.user.firstName} ${person.user.lastName} از عملیات جدید گارد خارج می‌شود؛ سوابق او حفظ خواهد شد.`
+        : `${person.user.firstName} ${person.user.lastName} دوباره برای عملیات مجاز گارد فعال می‌شود.`,
+    });
     if (!accepted) return;
     try { await securityAPI.updatePersonnelStatus(person.id, !person.isActive); await load(); }
     catch (requestError: any) { notifySecurity(requestError.response?.data?.error || 'تغییر وضعیت نیرو ناموفق بود.', 'error'); }
@@ -109,10 +114,24 @@ export default function PersonnelPage() {
           </div>
         </ErpSection>
 
-        <ErpSection title="فهرست کارکنان">
+        <ErpSection className="sds-compact-inset" title="فهرست کارکنان">
           {rows.length === 0 ? <ErpEmptyState icon={FaShieldAlt} title="نیرویی با این فیلترها پیدا نشد" action={{ label: 'پاک‌کردن فیلترها', onClick: () => { setSearch(''); setShiftFilter(''); setStateFilter('all'); } }} /> : <>
             <div className="divide-y divide-[var(--sds-border-subtle)] overflow-hidden rounded-xl border border-[var(--sds-border-subtle)] dark:divide-[var(--sds-border-subtle)] dark:border-[var(--sds-border-subtle)] lg:hidden">
-              {rows.map((person) => <article key={person.id} className="bg-[var(--sds-surface-panel)] p-4 dark:bg-[var(--sds-surface-panel)]"><div className="flex items-start justify-between gap-3"><div className="min-w-0"><h2 className="truncate font-bold sds-text-primary ">{person.user.firstName} {person.user.lastName}</h2><p className="mt-1 truncate text-xs sds-text-muted">{person.position} · {person.shift.namePersian}</p></div><ErpStatus label={person.isActive ? 'فعال' : 'غیرفعال'} tone={person.isActive ? 'success' : 'neutral'} /></div><div className="mt-3 flex gap-2"><ErpButton label="جزئیات" onClick={() => setDetailPerson(person)} tone="neutral" variant="ghost" /><ErpButton label={person.isActive ? 'غیرفعال‌کردن' : 'فعال‌کردن'} onClick={() => toggleActive(person)} tone={person.isActive ? 'neutral' : 'success'} variant="soft" /></div></article>)}
+              {rows.map((person) => (
+                <article key={person.id} className="bg-[var(--sds-surface-panel)] px-2 py-4 sm:px-4">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="min-w-0 break-words">
+                      <h2 className="font-bold sds-text-primary">{person.user.firstName} {person.user.lastName}</h2>
+                      <p className="mt-1 text-xs sds-text-muted">{person.position} · {person.shift.namePersian}</p>
+                    </div>
+                    <ErpStatus label={person.isActive ? 'فعال' : 'غیرفعال'} tone={person.isActive ? 'success' : 'neutral'} />
+                  </div>
+                  <div role="group" aria-label={`عملیات ${person.user.firstName} ${person.user.lastName}`} className="mt-3 flex flex-wrap gap-2">
+                    <ErpButton label="جزئیات" onClick={() => setDetailPerson(person)} tone="neutral" variant="ghost" />
+                    <ErpButton label={person.isActive ? 'غیرفعال‌کردن' : 'فعال‌کردن'} onClick={() => toggleActive(person)} tone={person.isActive ? 'neutral' : 'success'} variant="soft" />
+                  </div>
+                </article>
+              ))}
             </div>
             <div className="hidden lg:block"><table className="w-full text-sm"><thead><tr className="border-b border-[var(--sds-border-subtle)] text-right text-xs sds-text-muted dark:border-[var(--sds-border-subtle)]"><th className="px-3 py-3">نیرو</th><th className="px-3 py-3">سمت و بخش</th><th className="px-3 py-3">شیفت</th><th className="px-3 py-3">حساب</th><th className="px-3 py-3">وضعیت</th><th className="px-3 py-3">عملیات</th></tr></thead><tbody>{rows.map((person) => <tr key={person.id} className="border-b border-[var(--sds-border-subtle)] dark:border-[var(--sds-border-subtle)]"><td className="px-3 py-4 font-bold">{person.user.firstName} {person.user.lastName}</td><td className="px-3 py-4">{person.position} · {person.user.department?.namePersian || '—'}</td><td className="px-3 py-4"><span className="font-semibold">{person.shift.namePersian}</span><span className="mt-1 block text-xs sds-text-muted">{formatTime(person.shift.startTime)} تا {formatTime(person.shift.endTime)}</span></td><td className="px-3 py-4">@{person.user.username}</td><td className="px-3 py-4"><ErpStatus label={person.isActive ? 'فعال' : 'غیرفعال'} tone={person.isActive ? 'success' : 'neutral'} /></td><td className="px-3 py-4"><div className="flex gap-1"><ErpButton label="جزئیات" onClick={() => setDetailPerson(person)} tone="neutral" variant="ghost" /><ErpButton label={person.isActive ? 'غیرفعال‌کردن' : 'فعال‌کردن'} onClick={() => toggleActive(person)} tone={person.isActive ? 'neutral' : 'success'} variant="ghost" /></div></td></tr>)}</tbody></table></div>
           </>}

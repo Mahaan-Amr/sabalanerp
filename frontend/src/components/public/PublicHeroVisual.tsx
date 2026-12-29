@@ -1,5 +1,6 @@
 'use client';
-import { motion, useReducedMotion } from 'framer-motion';
+import { useInView } from 'framer-motion';
+import { useRef } from 'react';
 import { FaCheck, FaFileContract, FaGem, FaTruck, FaUsers } from 'react-icons/fa';
 
 const workflow = [
@@ -10,41 +11,36 @@ const workflow = [
 ];
 
 export function PublicHeroVisual() {
-  const shouldReduceMotion = useReducedMotion();
+  const ref = useRef<HTMLDivElement>(null);
+  const visible = useInView(ref);
 
   return (
-    <motion.div
-      className="public-hero-visual"
-      initial={shouldReduceMotion ? false : { opacity: 0, y: 24, rotateX: 8 }}
-      animate={shouldReduceMotion ? undefined : { opacity: 1, y: 0, rotateX: 0 }}
-      transition={{ duration: 0.9, ease: [0.22, 1, 0.36, 1], delay: 0.15 }}
-    >
+    <div ref={ref} className="public-hero-visual" data-visible={visible}>
       <div className="public-visual-topbar">
         <span />
         <span />
         <span />
       </div>
 
-      <div className="grid gap-4 lg:grid-cols-[1fr_0.9fr]">
+      <div className="public-visual-layout grid grid-cols-1 gap-4">
         <div className="public-visual-panel">
-          <div className="mb-5 flex items-center justify-between">
+          <div className="mb-5 flex flex-wrap items-center justify-between gap-2">
             <div>
               <p className="text-xs font-semibold text-[var(--sds-accent)]">جریان قرارداد</p>
-              <h3 className="mt-1 text-xl font-extrabold text-[var(--sds-text-primary)]">از مشتری تا تحویل</h3>
+              <h2 className="mt-1 text-xl font-extrabold text-[var(--sds-text-primary)]">از مشتری تا تحویل</h2>
             </div>
-            <span className="rounded-full bg-[var(--sds-success-surface)] px-3 py-1 text-xs font-bold text-[var(--sds-success)]">فعال</span>
+            <span className="shrink-0 rounded-full bg-[var(--sds-success-surface)] px-3 py-1 text-xs font-bold text-[var(--sds-success)]">فعال</span>
           </div>
 
           <div className="relative space-y-3">
-            <div className="absolute right-5 top-6 h-[calc(100%-48px)] w-px bg-[var(--sds-surface-subtle)]" />
+            <div className="public-workflow-line absolute right-5 top-6 h-[calc(100%-48px)] w-px bg-[var(--sds-surface-subtle)]" />
             {workflow.map((item, index) => {
               const Icon = item.icon;
               return (
-                <motion.div
+                <div
                   key={item.label}
-                  className="relative flex items-center gap-3 rounded-lg border border-[var(--sds-border-default)] bg-[var(--sds-surface-raised)] p-3 shadow-sm"
-                  animate={shouldReduceMotion ? undefined : { y: [0, -4, 0] }}
-                  transition={{ duration: 4, delay: index * 0.35, repeat: Infinity, ease: 'easeInOut' }}
+                  className="public-workflow-step relative flex items-center gap-3 rounded-lg border border-[var(--sds-border-default)] bg-[var(--sds-surface-raised)] p-3 shadow-sm"
+                  style={{ animationDelay: `${index * 0.1}s` }}
                 >
                   <span className="z-10 flex h-10 w-10 items-center justify-center rounded-lg bg-[var(--sds-surface-raised)] text-[var(--sds-text-primary)]">
                     <Icon className="h-4 w-4" />
@@ -54,7 +50,7 @@ export function PublicHeroVisual() {
                     <p className="text-xs text-[var(--sds-text-secondary)]">مرحله {index + 1} از عملیات فروش</p>
                   </div>
                   <FaCheck className="h-4 w-4 text-[var(--sds-accent)]" />
-                </motion.div>
+                </div>
               );
             })}
           </div>
@@ -65,32 +61,26 @@ export function PublicHeroVisual() {
             <p className="text-xs font-semibold text-[var(--sds-text-secondary)]">نمای سنگ و برش</p>
             <div className="mt-4 grid grid-cols-4 gap-2">
               {Array.from({ length: 12 }).map((_, index) => (
-                <motion.span
+                <span
                   key={index}
-                  className="h-12 rounded-md border border-[var(--sds-border-default)] bg-[linear-gradient(135deg,#fafaf9,#d6d3d1_45%,#f5f5f4)]"
-                  animate={shouldReduceMotion ? undefined : { opacity: [0.65, 1, 0.65] }}
-                  transition={{ duration: 3.5, delay: index * 0.08, repeat: Infinity, ease: 'easeInOut' }}
+                  className="public-stone-sample h-12 rounded-md border border-[var(--sds-border-default)] bg-[linear-gradient(135deg,#fafaf9,#d6d3d1_45%,#f5f5f4)]"
+                  style={{ animationDelay: `${index * 0.04}s` }}
                 />
               ))}
             </div>
           </div>
 
           <div className="public-visual-panel">
-            <div className="flex items-center justify-between text-sm">
+            <div className="flex flex-wrap items-center justify-between gap-1 text-sm">
               <span className="font-bold text-[var(--sds-text-primary)]">وضعیت عملیاتی</span>
               <span className="font-bold text-[var(--sds-accent)]">قابل پیگیری</span>
             </div>
             <div className="mt-4 h-2 overflow-hidden rounded-full bg-[var(--sds-surface-subtle)]">
-              <motion.div
-                className="h-full rounded-full bg-[var(--sds-accent)]"
-                initial={shouldReduceMotion ? false : { width: '28%' }}
-                animate={shouldReduceMotion ? undefined : { width: ['28%', '76%', '58%'] }}
-                transition={{ duration: 5, repeat: Infinity, ease: 'easeInOut' }}
-              />
+              <div className="public-visual-progress h-full w-[58%] origin-right rounded-full bg-[var(--sds-accent)]" />
             </div>
           </div>
         </div>
       </div>
-    </motion.div>
+    </div>
   );
 }

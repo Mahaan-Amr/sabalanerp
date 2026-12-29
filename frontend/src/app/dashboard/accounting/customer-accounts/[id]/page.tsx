@@ -3,7 +3,7 @@
 import { Fragment, useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { useAuth } from '@/contexts/AuthContext';
 import { useParams, useSearchParams } from 'next/navigation';
-import { FaTruck, FaClock, FaChevronLeft, FaFileContract, FaFileInvoiceDollar, FaWallet, FaEye, FaFileExcel, FaFilePdf, FaMoneyBillWave, FaSync } from 'react-icons/fa';
+import { FaCalendarAlt, FaArrowUp, FaArrowDown, FaTruck, FaClock, FaChevronLeft, FaFileContract, FaFileInvoiceDollar, FaWallet, FaEye, FaFileExcel, FaFilePdf, FaMoneyBillWave, FaSync } from 'react-icons/fa';
 import { accountText, evidenceText, movementCaption } from '@/features/accounting/customerDisplay';
 import { CustomerReferences } from '@/features/accounting/CustomerReferences';
 import scope from '@/features/accounting/customerFinanceScope.module.css';
@@ -273,7 +273,7 @@ export default function CustomerAccountDetailPage() {
       <ErpSegmentedControl appearance="toolbar" mobileDensity="compact" value={tab} onChange={next => { if (detailKey) setItemFilter("all"); setDetailKey(undefined); setTab(next); }} options={[
         {value:'overview',label:'خلاصه'}, {value:'allocation',label:'تخصیص'}, {value:'items',label:'بدهی و اعتبار'}, {value:'receipts',label:'دریافت‌ها و چک‌ها'},
         {value:'contracts',label:'قراردادها',count:data.contracts.length,countTone:'neutral'}, {value:'records',label:'رکوردها و دریافتنی‌ها',count:data.financialRecords.length,countTone:'neutral'},
-        {value:'statement',label:'ریزگردش'}, {value:'analytics',label:'تحلیل'}, {value:'collections',label:'پیگیری وصول'},
+        {value:'statement',label:'گردش حساب'}, {value:'analytics',label:'تحلیل'}, {value:'collections',label:'پیگیری وصول'},
       ]} />
       </nav>
       {selectedCard && <div ref={detailAnchor} tabIndex={-1} className="scroll-mt-24">
@@ -479,9 +479,10 @@ function StatementPanel({ trips, renderSale, version, profileId, canExport, expo
     return () => { active = false; clearTimeout(timer); };
   }, [profileId, version, from, through, basis, invalid, retry, kind, search]);
 
-  return <ErpSection title="ریزگردش قطعی" description={kind || search.trim() ? "جمع‌ها برای ردیف‌های انتخاب‌شده و مانده‌ها برای کل حساب هستند." : undefined}>
+  return <>
+  <ErpSection title="خلاصه گردش" description={kind || search.trim() ? "جمع‌ها برای ردیف‌های انتخاب‌شده و مانده‌ها برای کل حساب هستند." : undefined}>
     <div className="space-y-4">
-      <div className="grid gap-3 sm:grid-cols-2">
+      <div className="grid items-end gap-3 sm:grid-cols-2 lg:grid-cols-5">
         <ErpField label="نوع گردش">
           <ErpSelect value={kind} onChange={event => setKind(event.target.value)}>
             <option value="">همه</option>
@@ -515,12 +516,22 @@ function StatementPanel({ trips, renderSale, version, profileId, canExport, expo
         : failure ? <ErpInlineState kind="error" title={failure} action={{ label: 'تلاش دوباره', onClick: () => setRetry(value => value + 1) }} />
         : !report ? <ErpInlineState kind="empty" title="در حال بارگیری صورتحساب…" />
         : <>
-          <ErpSummaryGrid columns={4} items={[
-            { label: 'مانده اول دوره', value: statementBalance(report.data.opening) },
-            { label: 'جمع بدهکار', value: accountMoney(report.data.debit) },
-            { label: 'جمع بستانکار', value: accountMoney(report.data.credit) },
-            { label: 'مانده پایان دوره', value: statementBalance(report.data.closing) },
-          ]} />
+          <div role="group" aria-label="شاخص‌های گردش حساب" className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+            {([
+              { label: 'مانده اول دوره', value: statementBalance(report.data.opening), tone: 'info', Icon: FaCalendarAlt },
+              { label: 'جمع بدهکار', value: accountMoney(report.data.debit), tone: 'danger', Icon: FaArrowUp },
+              { label: 'جمع بستانکار', value: accountMoney(report.data.credit), tone: 'success', Icon: FaArrowDown },
+              { label: 'مانده پایان دوره', value: statementBalance(report.data.closing), tone: 'purple', Icon: FaWallet },
+            ] as const).map(({ label, value, tone, Icon }) => (
+              <ErpCard key={label} tone={tone} className="flex min-w-0 flex-col justify-between gap-2 p-3">
+                <span className="flex items-center gap-2 text-xs font-medium">
+                  <span className="sds-tone-surface rounded-lg p-1.5"><Icon aria-hidden="true" /></span>
+                  {label}
+                </span>
+                <strong className="sds-text-primary break-words text-sm tabular-nums">{value}</strong>
+              </ErpCard>
+            ))}
+          </div>
           {report.data.snapshot && <>
             <p className="text-sm">مانده دفتر پایان دوره · {report.data.snapshot.ledgerClosing === null ? 'نامشخص' : statementBalance(report.data.snapshot.ledgerClosing)} · {report.data.snapshot.ledgerClosing===report.data.closing?'منطبق با صورتحساب':'نیازمند بررسی'}</p>
             <CommercialReconciliation rows={report.data.snapshot.commercial} />
@@ -528,6 +539,10 @@ function StatementPanel({ trips, renderSale, version, profileId, canExport, expo
               <AccountMeasures measures={report.data.snapshot.measures} openEvidence={openEvidence} evidenceLoading={evidenceLoading} />
             </ErpDisclosure>
           </>}
+        </>}
+    </div>
+  </ErpSection>
+  {report && !invalid && !failure && <ErpSection title="ریزگردش">
           {!report.data.rows.length ? <ErpEmptyState title="گردشی با این شرایط پیدا نشد" /> :
             <div className="max-w-full overflow-x-auto" role="region" aria-label="جدول ریزگردش" tabIndex={0}>
               <table className={scope.statement + " w-full text-right"}>
@@ -559,7 +574,6 @@ function StatementPanel({ trips, renderSale, version, profileId, canExport, expo
                 </Fragment>;})}</tbody>
               </table>
             </div>}
-        </>}
-    </div>
-  </ErpSection>;
+  </ErpSection>}
+  </>;
 }

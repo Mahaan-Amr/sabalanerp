@@ -53,7 +53,7 @@ test('workspace preserves every operation, historical view and permission while 
   await expect(page.getByRole('link',{name:'پیگیری دریافت / چک'})).toBeVisible();
   await page.getByRole('button',{name:'تحلیل',exact:true}).click();
   await expect(page.getByRole('img',{name:/درصد تسویه/})).toBeVisible();
-  await page.getByRole('button',{name:'ریزگردش',exact:true}).click();
+  await page.getByRole('button',{name:'گردش حساب',exact:true}).click();
   await expect(page.getByRole('button',{name:'مشاهده سند',exact:true})).toBeVisible();
   const start = page.getByRole('button', { name: /از تاریخ/ });
   const end = page.getByRole('button', { name: /تا تاریخ/ });

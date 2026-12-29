@@ -629,6 +629,35 @@ _Avoid_: customer balance, customer activity, a journal entry, waiting for payme
 The Customer's derived balance from posted accounting entries and their effective settlements, optionally filtered by Contract and other permitted Accounting Dimensions. It is never an editable field on the Customer Accounting Profile.
 _Avoid_: CRM credit estimate, Contract total, draft invoice amount, a separately maintained counter, or a balance changed without posted evidence
 
+**Customer Account Amount (مبلغ حساب مالی مشتری)**:
+A monetary amount entered, displayed, printed or exported exclusively in Rials in Customer Accounts. Amounts from Sales, Contracts and Logistics retain their source units there and are expressed in Rials here according to the declared source unit.
+_Avoid_: selectable display currency, converting a Rial amount twice, inferring the unit from magnitude
+
+**گردش حساب مشتری**:
+رویدادهای قطعی مؤثر بر ماندهٔ مشتری را به ترتیب وقوع نشان می‌دهد. تغییر وضعیت چک بدون اثر بر مانده فقط در تاریخچه و جزئیات چک می‌آید.
+
+**ریزگردش حساب مشتری**:
+همان گردش حساب همراه با مشخصات کالا و خدمات هر فروش است. ردیف‌های توضیحی اثری بر جمع بدهکار، جمع بستانکار یا مانده ندارند.
+
+**سهم قرارداد از فاکتور خروج**:
+مبلغ کالا و خدمات متعلق به یک قرارداد در فاکتور خروج مشترک است. سهم هر قرارداد جداگانه با همان شمارهٔ فاکتور گزارش می‌شود و در ریزگردش، جزئیات زیر قرارداد مربوط می‌آید.
+
+**اصلاح قیمت فروش قطعی**:
+افزایش یا کاهش مبلغ فروش با ثبت جداگانهٔ اختلاف نسبت به آخرین مبلغ قطعی است. سند اولیه و اصلاحیه‌های قبلی محفوظ می‌مانند.
+
+**تخفیف فروش**:
+کاهشی در مبلغ فروش است که همراه مبلغ اولیه در جزئیات می‌آید و تنها مبلغ خالص فروش در بدهکار منظور می‌شود. هیچ نوع تخفیفی دریافت وجه محسوب نمی‌شود.
+
+**تخفیف تسویهٔ فاکتور**:
+بستانکاری مستقلی است که با شمارهٔ فاکتور مشخص می‌شود و از ماندهٔ آن می‌کاهد.
+
+**برگشت تخفیف**:
+بدهکاری جداگانه‌ای است که به بستانکاری تخفیف قبلی ارجاع می‌دهد.
+
+**Independent Customer Discount (تخفیف مستقل مشتری)**:
+A credit granted to a Customer without reference to a specific invoice, even when the Customer has no outstanding debt. It can settle only that Customer’s own invoices, cannot be refunded or transferred, and never counts toward receipts.
+_Avoid_: customer receipt, invoice settlement discount, transferable credit
+
 **Sepidar Opening Transfer**:
 A reviewed movement of customer balances and cheque carrying positions at a Fiscal Year boundary from a specific Sepidar source into the Primary Accounting Book. Each transferred amount has a source identity and remains distinguishable from transactions that took place afterward.
 
@@ -809,9 +838,17 @@ _Avoid_: جایگزینی نرخ فروش اولیه با نرخ توافقی
 برگشت سنگ تحویل‌شده‌ای که پس از پایان نیاز مشتری اضافه مانده است. مقدار پذیرفته‌شده مبنای بستانکاری مشتری است و تعهد ارسال سنگ جایگزین برای آن مقدار ایجاد نمی‌کند. توافق سبلان و مشتری برای پذیرش کالای مشمول بند عدم مرجوعی قرارداد نیز در همین گردش عادی انجام می‌شود و پیام یا دلیل پذیرش جداگانه‌ای ندارد.
 _Avoid_: یکی‌گرفتن مرجوعی سنگ اضافه با تعویض یا بازکردن دوبارهٔ تعهد ارسال
 
+**اجرت برگشتی خدمات سنگ**:
+بخشی از اجرت برش، ابزار یا سایر خدمات مرتبط با سنگ مرجوعی که حسابدار برای برگشت انتخاب می‌کند. در تأیید مالی مرجوعی، ارزش سنگ پذیرفته‌شده به‌صورت پیش‌فرض منظور می‌شود و فقط اجرت‌های انتخاب‌شده به آن اضافه می‌شوند.
+_Avoid_: برگشت خودکار همهٔ اجرت‌ها یا احتساب دوبارهٔ خدماتی که در فی سنگ منظور شده‌اند
+
 **مرجوعی با تعهد ارسال مجدد**:
-برگشت سنگ تحویل‌شده‌ای که سبلان باید بابت آن دوباره از همان قرارداد سنگ ارسال کند. تعهد ارسال مجدد از اثر مالی برگشت از فروش جداست.
+برگشت سنگ تحویل‌شده‌ای که سبلان باید بابت آن دوباره از همان قرارداد سنگ ارسال کند. برگشت قطعی فروش و فروش جایگزین در زمان خروج مجدد، دو گردش مالی مستقل و مرتبط‌اند که اگر هم‌مبلغ باشند، اثر خالص آن‌ها بر ماندهٔ مشتری صفر است.
 _Avoid_: بازکردن خودکار مانده ارسال برای هر مرجوعی، یا حذف سابقه خروج اولیه
+
+**نرخ فروش جایگزین**:
+نرخ همان ردیف فروش اولیه است و فقط با توافق جدید با مشتری تغییر می‌کند.
+_Avoid_: اعمال خودکار قیمت روز یا تغییر نرخ ثبت‌شدهٔ فروش اولیه
 
 **ورود برای مرجوعی**:
 حضور راننده و خودرو در محوطه برای تحویل کالای مرجوعی، با ثبت گارد. انتقال راننده به صف بارگیری پس از پایان مرجوعی می‌تواند در همان حضور انجام شود.

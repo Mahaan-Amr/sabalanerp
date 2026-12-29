@@ -783,9 +783,13 @@ test('statement shows pending departures only in records and posts only the sele
     return route.fulfill({json:{success:true,data:{kind:'POSTED',invoiceId:'doc2',postingIds:['posting']}}});
   });
   await page.route('**/customer-profiles/*/statement**',route=>route.fulfill({json:{success:true,data:{opening:'0',closing:'0',debit:'0',credit:'0',rows:[]}}}));
-  await page.getByRole('button',{name:'ریزگردش',exact:true}).click();
+  await page.getByRole('button',{name:'گردش حساب',exact:true}).click();
   const panel=page.getByRole('region',{name:'خروج‌های در انتظار ثبت'});
-  await expect(page.getByText('ریزگردش قطعی',{exact:true})).toBeVisible();
+  await expect(page.getByRole('heading',{name:'خلاصه گردش',exact:true})).toBeVisible();
+  await expect(page.getByRole('heading',{name:'ریزگردش',exact:true})).toBeVisible();
+  const summary = page.getByRole('group',{name:'شاخص‌های گردش حساب'});
+  for (const label of ['مانده اول دوره','جمع بدهکار','جمع بستانکار','مانده پایان دوره'])
+    await expect(summary.getByText(label,{exact:true})).toBeVisible();
   await expect(panel).toHaveCount(0);
   await expect(page.getByRole('button',{name:/ثبت در حساب مشتری|ثبت انتخاب‌شده‌ها|ثبت دریافت|تخصیص به بدهی|سایر عملیات/})).toHaveCount(0);
   await page.getByRole('button',{name:/رکوردها و دریافتنی‌ها/}).click();
@@ -814,7 +818,7 @@ test('statement shows pending balance, linked return and directs settlement to t
       id:'d1',at:'2026-12-22',label:'فروش · TRIP-2-1',voucher:'ACC-2026-e0022698-4b39-4895-bd5f-e4971b95ad38',voucherId:'voucher',invoiceId:'posting',debit:'1008000000',credit:'0',balance:'-5000',
       kind:'SALE',dispatchNumber:'2',unpaidRials:'700000000',relatedItemIds:['return1'],
     }]}}}));
-  await page.getByRole('button',{name:'ریزگردش',exact:true}).click();
+  await page.getByRole('button',{name:'گردش حساب',exact:true}).click();
   await expect(page.getByRole('region',{name:'جدول ریزگردش'})).toContainText('۵۰۰ تومان · بستانکار');
   const table=page.getByRole('region',{name:'جدول ریزگردش'});
   await expect(table).toContainText('فروش · فاکتور خروج ۲');

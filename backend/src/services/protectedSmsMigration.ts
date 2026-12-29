@@ -1,8 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import type { Prisma } from '@prisma/client';
-import type { catalogProjection } from './protectedBridgeMigrations';
+import type { catalogProjection, compileProtectedCurrentRelease } from './protectedBridgeMigrations';
 import {
-  LOGICAL_CATALOG_RECEIPT, isCatalogDatabaseIdentity, logicalCatalogHash, sameCatalogDatabase,
+  LOGICAL_CATALOG_RECEIPT, catalogHash, isCatalogDatabaseIdentity, logicalCatalogHash, sameCatalogDatabase,
   type CatalogDatabaseIdentity,
 } from './protectedCatalogPortability';
 
@@ -52,17 +53,14 @@ export function reviewProtectedSmsSources(sources: Sources) {
   return { migration: sms, sqlSha256, before, after, productionAdmission: false } as const;
 }
 
-// The bridge must derive this context under the same transaction from its
-// verified Paper chain, currentCatalogScope and SMS-specific native authority.
-// Keep the kernel private until that owner exists. Never accept a caller's
-// serialized context, a generic accounting grant or the Paper grant.
-type TransactionOwner = {
-  owner: Owner;
-  // Bind the existing assertLease and the new SMS grant verifier in the owner.
+// The 0804b08c bridge owns these functions. Some are private there and the
+// earlier branch lacks Paper entirely. Do not substitute caller callbacks.
+type Files = ReturnType<typeof compileProtectedCurrentRelease>;
+type PaperBridge = {
   assertLease: (tx: Tx, owner: Owner, shareLock: boolean) => Promise<Record<string, unknown>>;
-  assertSmsAuthority: (tx: Tx, checkpoint: Record<string, unknown>) => Promise<void>;
-  paperFiles: readonly { name: string; sha256: string }[];
-  paperScope: Parameters<typeof catalogProjection>[1];
+  planPaperReceipt: (sources: Sources, applied: ReadonlySet<string>) => { files: Files; pending: string[] };
+  paperState: (tx: Tx, files: Files, installed: true, owner: Owner) => Promise<void>;
+  currentCatalogScope: (files: Files, through: number) => Parameters<typeof catalogProjection>[1];
 };
 
 async function history(tx: Tx, receipt?: string) {
@@ -83,102 +81,139 @@ async function history(tx: Tx, receipt?: string) {
   return prior.logs;
 }
 
-async function applySmsInOwnedTransaction(tx: Tx, sources: Sources, context: TransactionOwner) {
+// Private by design. Only immutable source bytes enter; no injected client,
+// lease, grant verifier, precomputed catalog, or preselected transaction.
+async function applyProtectedSmsMigration(input: Sources) {
+  const sources = new Map([...input].map(([name, bytes]) => [name, Buffer.from(bytes)] as const));
   const { text, hashes } = pinnedSource(sources);
-  const { owner, assertLease, assertSmsAuthority, paperFiles, paperScope } = context;
-  const { protectedBoundary, catalogProjection } = await import('./protectedBridgeMigrations');
+  const bridge: typeof import('./protectedBridgeMigrations') & Partial<PaperBridge> =
+    await import('./protectedBridgeMigrations');
+  const { protectedBoundary, assertLease, planPaperReceipt, paperState, currentCatalogScope } = bridge;
+  requireSms(typeof assertLease === 'function' && typeof planPaperReceipt === 'function'
+    && typeof paperState === 'function' && typeof currentCatalogScope === 'function',
+    'SMS_PAPER_OWNER_UNAVAILABLE');
+  const owner = Object.freeze({ deploymentId: process.env.DEPLOYMENT_ID ?? '',
+    releaseId: process.env.DEPLOYMENT_RELEASE_ID ?? '', leaseToken: process.env.DEPLOYMENT_LEASE_TOKEN ?? '' });
+  const { nativeSmsAuthority } = await import('./nativeSmsAuthority');
+  const assertSmsAuthority = nativeSmsAuthority(owner, sources);
   const boundary = protectedBoundary(owner);
-  const checkOwner = async (final: boolean) => {
-    boundary();
-    const checkpoint = await assertLease(tx, owner, final);
-    requireSms(checkpoint.deploymentId === owner.deploymentId && checkpoint.releaseId === owner.releaseId
-      && checkpoint.targetCommit === process.env.SABALAN_DIRECT_TARGET
-      && typeof checkpoint.targetCommit === 'string' && /^[a-f0-9]{40}$/.test(checkpoint.targetCommit)
-      && checkpoint.captureMethod === 'PROTECTED_MAINTENANCE_COMPLETE'
-      && checkpoint.localVerified === true && checkpoint.remoteVerified === true
-      && checkpoint.restoreVerified === true && checkpoint.localRestoreVerified === true
-      && checkpoint.manifestReadable === true && typeof checkpoint.checksum === 'string'
-      && /^[a-f0-9]{64}$/.test(checkpoint.checksum), 'SMS_CHECKPOINT_UNPROVEN');
-    await assertSmsAuthority(tx, checkpoint);
-    boundary();
-    return checkpoint;
-  };
-  const checkpoint = await checkOwner(false);
-  const [guard] = await tx.$queryRaw<Array<{ valid: boolean }>>`
-    SELECT current_database()='sabalanerp' AND current_user=session_user
-      AND current_schema()='public' AND current_setting('search_path')='public'
-      AND pg_my_temp_schema()=0 AND NOT pg_is_in_recovery()
-      AND (SELECT setting::int BETWEEN 1 AND 1000 FROM pg_settings WHERE name='lock_timeout')
-      AND (SELECT setting::int BETWEEN 1 AND 90000 FROM pg_settings WHERE name='statement_timeout')
-      AND EXISTS (SELECT FROM pg_locks WHERE pid=pg_backend_pid() AND granted
-        AND locktype='advisory' AND classid=0 AND objid=741936426 AND objsubid=1 AND mode='ExclusiveLock')
-      AND EXISTS (SELECT FROM pg_roles WHERE rolname=${runtime} AND rolcanlogin AND NOT rolsuper
-        AND NOT rolcreaterole AND NOT rolcreatedb AND NOT rolreplication AND NOT rolbypassrls
-        AND NOT pg_has_role(oid,current_user::regrole,'MEMBER'))
-      AND to_regclass('public.sms_tracking_activation') IS NULL
-      AND to_regclass('public.sms_delivery_records') IS NULL AS valid`;
-  requireSms(guard?.valid, 'SMS_TRANSACTION_BOUNDARY_UNPROVEN');
-  await tx.$executeRaw`LOCK TABLE public._prisma_migrations IN SHARE ROW EXCLUSIVE MODE`;
-  const logs = await history(tx);
-  const prior = JSON.parse(logs);
-  const [catalogDatabase] = await tx.$queryRaw<CatalogDatabaseIdentity[]>`
-    SELECT current_database() AS name, oid::text AS oid,
-      (pg_control_system()).system_identifier::text AS "systemIdentifier"
-    FROM pg_database WHERE datname=current_database()`;
-  requireSms(isCatalogDatabaseIdentity(catalogDatabase) && isCatalogDatabaseIdentity(checkpoint.sourceDatabase)
-    && sameCatalogDatabase(checkpoint.sourceDatabase, catalogDatabase)
-    && checkpoint.directCatalogReceiptSha256 === sha(logs), 'SMS_CHECKPOINT_CHANGED');
-  const order = paperFiles.length;
-  const digests = paperFiles.map(file => file.sha256);
-  requireSms(order === 119 && paperFiles.at(-1)?.name === paper
-    && new Set(paperFiles.map(file => file.name)).size === order
-    && paperFiles.every(file => hashes.get(file.name) === file.sha256)
-    && prior.format === LOGICAL_CATALOG_RECEIPT && prior.sqlSha256 === hashes.get(paper)
-    && prior.order === order - 1 && prior.releaseSetSha256 === sha(digests.join('\n'))
-    && prior.catalogSha256 === logicalCatalogHash(await catalogProjection(tx, paperScope)),
-    'SMS_PAPER_CATALOG_CHANGED');
+  boundary();
+  const { prisma } = await import('../lib/prisma');
+  const committed = await prisma.$transaction(async tx => {
+    await tx.$queryRaw`SELECT set_config('lock_timeout','1000ms',true), set_config('statement_timeout','90000ms',true),
+      set_config('search_path','public',true)`;
+    const [lock] = await tx.$queryRaw<Array<{ owned: boolean }>>`
+      SELECT pg_try_advisory_xact_lock(741936426::bigint) AS owned`;
+    requireSms(lock?.owned === true, 'SMS_TRANSACTION_LOCK_UNAVAILABLE');
+    const { catalogProjection } = bridge;
+    const checkOwner = async (final: boolean) => {
+      boundary();
+      const checkpoint = await assertLease(tx, owner, final);
+      const remote = checkpoint.remoteFingerprint as { size?: number; mtimeMs?: number } | undefined;
+      const compatibility = checkpoint.compatibility as { local?: { compatible?: boolean }; remote?: { compatible?: boolean } } | undefined;
+      requireSms(checkpoint.id === owner.deploymentId && checkpoint.deploymentId === owner.deploymentId
+        && checkpoint.releaseId === owner.releaseId && typeof checkpoint.remotePath === 'string' && checkpoint.remotePath
+        && typeof checkpoint.size === 'number' && Number.isSafeInteger(checkpoint.size) && checkpoint.size > 0
+        && remote?.size === checkpoint.size && typeof remote.mtimeMs === 'number'
+        && Number.isFinite(remote.mtimeMs) && remote.mtimeMs > 0
+        && compatibility?.local?.compatible === true && compatibility.remote?.compatible === true
+        && checkpoint.syntheticBinding === undefined && checkpoint.accountingRowsSha256 === undefined
+        && checkpoint.targetCommit === process.env.SABALAN_DIRECT_TARGET
+        && typeof checkpoint.targetCommit === 'string' && /^[a-f0-9]{40}$/.test(checkpoint.targetCommit)
+        && checkpoint.captureMethod === 'PROTECTED_MAINTENANCE_COMPLETE'
+        && checkpoint.localVerified === true && checkpoint.remoteVerified === true
+        && checkpoint.restoreVerified === true && checkpoint.localRestoreVerified === true
+        && checkpoint.manifestReadable === true && typeof checkpoint.checksum === 'string'
+        && /^[a-f0-9]{64}$/.test(checkpoint.checksum), 'SMS_CHECKPOINT_UNPROVEN');
+      await assertSmsAuthority(tx, checkpoint);
+      boundary();
+      return checkpoint;
+    };
+    const checkpoint = await checkOwner(false);
+    const [guard] = await tx.$queryRaw<Array<{ valid: boolean }>>`
+      SELECT current_database()='sabalanerp' AND current_user=session_user
+        AND current_schema()='public' AND current_setting('search_path')='public'
+        AND pg_my_temp_schema()=0 AND NOT pg_is_in_recovery()
+        AND (SELECT setting::int BETWEEN 1 AND 1000 FROM pg_settings WHERE name='lock_timeout')
+        AND (SELECT setting::int BETWEEN 1 AND 90000 FROM pg_settings WHERE name='statement_timeout')
+        AND EXISTS (SELECT FROM pg_locks WHERE pid=pg_backend_pid() AND granted
+          AND locktype='advisory' AND classid=0 AND objid=741936426 AND objsubid=1 AND mode='ExclusiveLock')
+        AND EXISTS (SELECT FROM pg_roles WHERE rolname=${runtime} AND rolcanlogin AND NOT rolsuper
+          AND NOT rolcreaterole AND NOT rolcreatedb AND NOT rolreplication AND NOT rolbypassrls
+          AND NOT pg_has_role(oid,current_user::regrole,'MEMBER'))
+        AND to_regclass('public.sms_tracking_activation') IS NULL
+        AND to_regclass('public.sms_delivery_records') IS NULL AS valid`;
+    requireSms(guard?.valid, 'SMS_TRANSACTION_BOUNDARY_UNPROVEN');
+    await tx.$executeRaw`LOCK TABLE public._prisma_migrations IN SHARE ROW EXCLUSIVE MODE`;
+    const logs = await history(tx);
+    // history() just proved all 558 names and checksums under the ledger lock.
+    const predecessors = new Map(sources);
+    predecessors.delete(sms);
+    const { files: paperFiles, pending } = planPaperReceipt(predecessors, new Set(hashes.keys()));
+    requireSms(pending.length === 0, 'SMS_PAPER_HISTORY_REQUIRED');
+    await paperState(tx, paperFiles, true, owner);
+    const paperScope = currentCatalogScope(paperFiles, paperFiles.length - 1);
+    const prior = JSON.parse(logs);
+    const [catalogDatabase] = await tx.$queryRaw<CatalogDatabaseIdentity[]>`
+      SELECT current_database() AS name, oid::text AS oid,
+        (pg_control_system()).system_identifier::text AS "systemIdentifier"
+      FROM pg_database WHERE datname=current_database()`;
+    requireSms(isCatalogDatabaseIdentity(catalogDatabase) && isCatalogDatabaseIdentity(checkpoint.sourceDatabase)
+      && sameCatalogDatabase(checkpoint.sourceDatabase, catalogDatabase)
+      // captureProtectedCatalogSource fingerprints the original UTF-8 logs.
+      && checkpoint.directCatalogReceiptSha256 === catalogHash(logs), 'SMS_CHECKPOINT_CHANGED');
+    const order = paperFiles.length;
+    const digests = paperFiles.map(file => file.sha256);
+    requireSms(order === 119 && paperFiles.at(-1)?.name === paper
+      && new Set(paperFiles.map(file => file.name)).size === order
+      && paperFiles.every(file => hashes.get(file.name) === file.sha256)
+      && prior.format === LOGICAL_CATALOG_RECEIPT && prior.sqlSha256 === hashes.get(paper)
+      && prior.order === order - 1 && prior.releaseSetSha256 === sha(digests.join('\n'))
+      && prior.catalogSha256 === logicalCatalogHash(await catalogProjection(tx, paperScope)),
+      'SMS_PAPER_CATALOG_CHANGED');
 
-  // Lines in the exact 0804b08c blob. Keep the DO body intact, including
-  // its internal semicolons. No caller-supplied statement or identifier.
-  const lines = text.trimEnd().split('\n');
-  requireSms(lines.length === 30, 'SMS_MIGRATION_SOURCE_CHANGED');
-  requireSms((await checkOwner(false)).checksum === checkpoint.checksum, 'SMS_CHECKPOINT_CHANGED');
-  for (const [start, end] of [[0, 5], [5, 18], [18, 19], [19, 20], [20, 21], [21, 29], [29, 30]]) {
-    await tx.$executeRawUnsafe(lines.slice(start, end).join('\n'));
-  }
-  const [state] = await tx.$queryRaw<Array<{ valid: boolean }>>`
-    SELECT (SELECT count(*)=1 AND max(id)=1 AND isfinite(max("effectiveAt"))
-      AND max("effectiveAt")<=clock_timestamp()::timestamptz(3) FROM public.sms_tracking_activation)
-      AND NOT EXISTS (SELECT FROM public.sms_delivery_records)
-      AND (SELECT count(*)=2 AND bool_and(
-        NOT pg_has_role(r.oid,c.relowner,'MEMBER')
-        AND NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid=c.oid AND attacl IS NOT NULL)
-        AND NOT EXISTS (SELECT FROM aclexplode(c.relacl) WHERE grantee=0)
-        AND (SELECT array_agg(privilege_type ORDER BY privilege_type COLLATE "C")
-             FROM aclexplode(c.relacl) WHERE grantee=r.oid)
-          IS NOT DISTINCT FROM CASE WHEN c.relname='sms_tracking_activation' THEN ARRAY['SELECT']
-            ELSE ARRAY['INSERT','SELECT','UPDATE'] END
-        AND has_table_privilege(r.oid,c.oid,'SELECT')
-        AND has_table_privilege(r.oid,c.oid,'INSERT')=(c.relname='sms_delivery_records')
-        AND has_table_privilege(r.oid,c.oid,'UPDATE')=(c.relname='sms_delivery_records')
-        AND NOT has_table_privilege(r.oid,c.oid,'DELETE,TRUNCATE,REFERENCES,TRIGGER')
-        AND NOT has_table_privilege(r.oid,c.oid,
-          'SELECT WITH GRANT OPTION,INSERT WITH GRANT OPTION,UPDATE WITH GRANT OPTION'))
-        FROM pg_class c CROSS JOIN pg_roles r WHERE r.rolname=${runtime}
-          AND c.oid IN ('public.sms_tracking_activation'::regclass,'public.sms_delivery_records'::regclass)) AS valid`;
-  requireSms(state?.valid, 'SMS_RUNTIME_ACCESS_UNPROVEN');
-  const scope = { ...paperScope, appliedNames: new Set([...(paperScope.appliedNames ?? []), sms]),
-    tables: [...new Set([...paperScope.tables, 'sms_tracking_activation', 'sms_delivery_records'])].sort() };
-  const receipt = JSON.stringify({ format: LOGICAL_CATALOG_RECEIPT, sqlSha256, order,
-    releaseSetSha256: sha([...digests, sqlSha256].join('\n')), catalogDatabase,
-    catalogSha256: logicalCatalogHash(await catalogProjection(tx, scope)),
-    deploymentId: owner.deploymentId, releaseId: owner.releaseId,
-    quantityProofSha256: null, dutyRows: null, sequenceProofSha256: null });
-  await tx.$executeRaw`INSERT INTO public._prisma_migrations
-    (id,checksum,finished_at,migration_name,logs,started_at,applied_steps_count)
-    VALUES (${randomUUID()},${sqlSha256},clock_timestamp(),${sms},${receipt},clock_timestamp(),1)`;
-  requireSms(await history(tx, receipt) === logs, 'SMS_PAPER_RECEIPT_CHANGED');
-  requireSms((await checkOwner(true)).checksum === checkpoint.checksum, 'SMS_CHECKPOINT_CHANGED');
-  // The owner must wait for commit before forwarding this independent pin.
-  return { receiptSha256: sha(receipt) };
+    // Lines in the exact 0804b08c blob. Keep the DO body intact, including
+    // its internal semicolons. No caller-supplied statement or identifier.
+    const lines = text.trimEnd().split('\n');
+    requireSms(lines.length === 30, 'SMS_MIGRATION_SOURCE_CHANGED');
+    requireSms(isDeepStrictEqual(await checkOwner(false), checkpoint), 'SMS_CHECKPOINT_CHANGED');
+    for (const [start, end] of [[0, 5], [5, 18], [18, 19], [19, 20], [20, 21], [21, 29], [29, 30]]) {
+      await tx.$executeRawUnsafe(lines.slice(start, end).join('\n'));
+    }
+    const [state] = await tx.$queryRaw<Array<{ valid: boolean }>>`
+      SELECT (SELECT count(*)=1 AND max(id)=1 AND isfinite(max("effectiveAt"))
+        AND max("effectiveAt")<=clock_timestamp()::timestamptz(3) FROM public.sms_tracking_activation)
+        AND NOT EXISTS (SELECT FROM public.sms_delivery_records)
+        AND (SELECT count(*)=2 AND bool_and(
+          NOT pg_has_role(r.oid,c.relowner,'MEMBER')
+          AND NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid=c.oid AND attacl IS NOT NULL)
+          AND NOT EXISTS (SELECT FROM aclexplode(c.relacl) WHERE grantee=0)
+          AND (SELECT array_agg(privilege_type ORDER BY privilege_type COLLATE "C")
+               FROM aclexplode(c.relacl) WHERE grantee=r.oid)
+            IS NOT DISTINCT FROM CASE WHEN c.relname='sms_tracking_activation' THEN ARRAY['SELECT']
+              ELSE ARRAY['INSERT','SELECT','UPDATE'] END
+          AND has_table_privilege(r.oid,c.oid,'SELECT')
+          AND has_table_privilege(r.oid,c.oid,'INSERT')=(c.relname='sms_delivery_records')
+          AND has_table_privilege(r.oid,c.oid,'UPDATE')=(c.relname='sms_delivery_records')
+          AND NOT has_table_privilege(r.oid,c.oid,'DELETE,TRUNCATE,REFERENCES,TRIGGER')
+          AND NOT has_table_privilege(r.oid,c.oid,
+            'SELECT WITH GRANT OPTION,INSERT WITH GRANT OPTION,UPDATE WITH GRANT OPTION'))
+          FROM pg_class c CROSS JOIN pg_roles r WHERE r.rolname=${runtime}
+            AND c.oid IN ('public.sms_tracking_activation'::regclass,'public.sms_delivery_records'::regclass)) AS valid`;
+    requireSms(state?.valid, 'SMS_RUNTIME_ACCESS_UNPROVEN');
+    const scope = { ...paperScope, appliedNames: new Set([...(paperScope.appliedNames ?? []), sms]),
+      tables: [...new Set([...paperScope.tables, 'sms_tracking_activation', 'sms_delivery_records'])].sort() };
+    const receipt = JSON.stringify({ format: LOGICAL_CATALOG_RECEIPT, sqlSha256, order,
+      releaseSetSha256: sha([...digests, sqlSha256].join('\n')), catalogDatabase,
+      catalogSha256: logicalCatalogHash(await catalogProjection(tx, scope)),
+      deploymentId: owner.deploymentId, releaseId: owner.releaseId,
+      quantityProofSha256: null, dutyRows: null, sequenceProofSha256: null });
+    await tx.$executeRaw`INSERT INTO public._prisma_migrations
+      (id,checksum,finished_at,migration_name,logs,started_at,applied_steps_count)
+      VALUES (${randomUUID()},${sqlSha256},clock_timestamp(),${sms},${receipt},clock_timestamp(),1)`;
+    requireSms(await history(tx, receipt) === logs, 'SMS_PAPER_RECEIPT_CHANGED');
+    requireSms(isDeepStrictEqual(await checkOwner(true), checkpoint), 'SMS_CHECKPOINT_CHANGED');
+    return receipt;
+  }, { maxWait: 1000, timeout: 180000 });
+  return { receiptSha256: catalogHash(committed) };
 }

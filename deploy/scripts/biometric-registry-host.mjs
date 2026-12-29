@@ -10,7 +10,7 @@ import { readPinnedContent } from './prebuilt-release-plan.mjs';
 import { readMaintenanceRecord, validateMaintenanceResume } from '../../backend/scripts/maintenance-image-binding.mjs';
 import { assertProtectedErpRemoteMount, verifyProtectedErpTarget } from './protected-erp-target.mjs';
 import { configurationState, digest, privateDocument, required } from './biometric-registry-state.mjs';
-import { admissionTrust, independentRegistryReview, installationHistory, installationStartHistory } from './biometric-registry-review.mjs';
+import { admissionTrust, independentRegistryReview, installationHistory, installationStartHistory, pointerEvidence } from './biometric-registry-review.mjs';
 import { registrySource, registryTarget, verifyBiometricFleet } from './biometric-registry-binding.mjs';
 import { readBack, snapshot } from './biometric-registry-checkpoint.mjs';
 import { runProtectedBiometricOperation } from './biometric-registry-operations.mjs';
@@ -155,6 +155,7 @@ const firstInstall = Symbol();
 const inspectInstall = Symbol();
 const inspectEarly = Symbol();
 const reconcilePointer = Symbol();
+let activeInstallationCheck = false;
 const installationGate = new AsyncLocalStorage();
 const installers = new WeakSet();
 
@@ -445,6 +446,11 @@ async function withHost(request, work, mode) {
   const early = mode === inspectEarly;
   const installing = mode === firstInstall || inspecting || early;
   const compose = mode === true;
+  const lifecycle = {linked: false, sealed: false};
+  if (installing) {
+    required(!activeInstallationCheck, 'BIOMETRIC_INSTALLATION_BUSY');
+    activeInstallationCheck = true;
+  }
   let live = true;
   let runtime;
   try {
@@ -472,7 +478,8 @@ async function withHost(request, work, mode) {
       ['deploymentId','releaseId','targetCommit','phase'].every(k => session[k] === request[k]));
     const active = path.join(reports, 'active-deployment.jsonl');
     const state = configurationState(reports);
-    const current = state.current();
+    const inspected = mode === inspectInstall ? state.inspectGenerationOne() : null;
+    const current = inspected?.value ?? state.current();
     if (repairing) required(current === null);
     let committed;
     required(inspecting ? current === null || current.generation === 1 : installing ? current === null : current && ((compose && phase === 'RELEASE_STARTED') || ['SERVICES_DRAINED','ROLLBACK_STARTED','LEASE_ACQUIRED','MAINTENANCE_REQUESTED',
@@ -522,8 +529,9 @@ async function withHost(request, work, mode) {
     const guard = async () => {
       if (mode === firstInstall) await installationGate.getStore().assertOwnership();
       required(live && recovery.biometricHostIdentity() === lock && leaseExpiresAt > Date.now() + 30000 &&
-        fs.statSync(early ? remote : remoteRoot).dev === mountDev && (isDeepStrictEqual(state.current(), current) ||
-          (installing && committed && isDeepStrictEqual(state.current(), committed))) &&
+        fs.statSync(early ? remote : remoteRoot).dev === mountDev &&
+        (inspected ? isDeepStrictEqual(state.inspectGenerationOne(), inspected) :
+          isDeepStrictEqual(state.current(), current) || (installing && committed && isDeepStrictEqual(state.current(), committed))) &&
         isDeepStrictEqual(privateDocument(sessionPath, 0o600, 1024 ** 2), session));
       settings.check();
       trust.current();
@@ -538,7 +546,7 @@ async function withHost(request, work, mode) {
         journalRoot, journalFile, journalAnchor, localRoot, remoteRoot, memoryRoot, remote, mount, trust,
         guard, mounted, registry, initial, base, images, pin, leaseExpiresAt,
         reviewStore: new FilesystemRemoteCheckpointStore(remote, {maxTransientUploadRetries: 0})});
-      return await installationScope({inspecting, repairing, approvalSha256: request.approvalSha256,
+      return await installationScope({inspecting, repairing, inspected, lifecycle, approvalSha256: request.approvalSha256,
         journalAnchor, session, rows, reports, active, validateDeploymentHostJournal, state, journalFile,
         journalRoot, localRoot, remoteRoot, memoryRoot, checkpointStorage, trust, guard, mounted, registry, recovery,
         store, initial, base, images, pin, leaseExpiresAt, work, allowCommit: next => { committed = next; },
@@ -635,8 +643,14 @@ async function withHost(request, work, mode) {
     await guard();
     return result;
   } catch {
+    if (lifecycle.linked) throw new Error(lifecycle.sealed ?
+      'BIOMETRIC_POINTER_HANDOFF_HOLD' : 'BIOMETRIC_POINTER_EVIDENCE_HOLD');
     throw new Error('BIOMETRIC_HOST_AUTHORITY_UNAVAILABLE');
-  } finally { live = false; if (runtime) liveOwners.delete(runtime); }
+  } finally {
+    live = false;
+    if (installing) activeInstallationCheck = false;
+    if (runtime) liveOwners.delete(runtime);
+  }
 }
 
 function composeTarget(request, session, rows, current) {
@@ -774,7 +788,7 @@ async function composeScope({reviewStore, effectiveBaseJson, request, session, r
 }
 
 // Only a dedicated, fenced maintenance cut may have an empty, already staged fleet.
-async function installationScope({inspecting, repairing, approvalSha256, journalAnchor, session, rows, reports, active, validateDeploymentHostJournal, state, journalFile,
+async function installationScope({inspecting, repairing, inspected, lifecycle, approvalSha256, journalAnchor, session, rows, reports, active, validateDeploymentHostJournal, state, journalFile,
   journalRoot, localRoot, remoteRoot, memoryRoot, checkpointStorage, trust, guard, mounted, registry, recovery,
   store, initial, base, images, pin, leaseExpiresAt, work, allowCommit, reviewStore}) {
   const {deploymentId, releaseId, targetCommit, phase, leaseToken, owner: actor} = session;
@@ -830,7 +844,7 @@ async function installationScope({inspecting, repairing, approvalSha256, journal
     images, containers: initial.expectedIds, databaseOid: pin.databaseOid, systemIdentifier: pin.systemIdentifier,
     installation: cut.hash};
   if (inspecting) return inspectInterruption({challenge, cut, rows, guardCut, inspectFleet, preparation,
-    repairing, approvalSha256, session, allowCommit, mounted, pin,
+    repairing, inspected, lifecycle, approvalSha256, session, allowCommit, mounted, pin,
     journalAnchor, journalFile, validateDeploymentHostJournal, state, registry, recovery, store, actor, leaseToken,
     base, initial, reports, checkpointStorage, journalRoot, localRoot, remoteRoot, memoryRoot, trust, reviewStore});
   const review = independentRegistryReview({trust, store: reviewStore, local: localRoot, remote: remoteRoot,
@@ -1103,7 +1117,7 @@ function pointerExecutor(session, reports, rows, cut, approvalSha256) {
 // Inspection never writes the pointer. The separate repair entry requires a
 // different signed decision for the exact completed initialization.
 async function inspectInterruption({challenge, cut, rows, guardCut, inspectFleet, preparation,
-  repairing, approvalSha256, session, allowCommit, mounted, pin,
+  repairing, inspected, lifecycle, approvalSha256, session, allowCommit, mounted, pin,
   journalAnchor, journalFile, validateDeploymentHostJournal, state, registry, recovery, store, actor, leaseToken,
   base, initial, reports, checkpointStorage, journalRoot, localRoot, remoteRoot, memoryRoot, trust, reviewStore}) {
   const {deploymentId, releaseId} = challenge;
@@ -1121,7 +1135,7 @@ async function inspectInterruption({challenge, cut, rows, guardCut, inspectFleet
       row.details.action === 'initialize' && row.details.actor === actor && row.details.operationId === operationId &&
       row.details.releaseId === releaseId && row.details.previous === null && (!i || row.details.reference === reference)) &&
     isDeepStrictEqual(record, {generation: 1, previous: null, reference, journalAnchor: journal[2].hash, operationId}));
-  const pointer = state.current();
+  const pointer = inspected?.value ?? state.current();
   const next = {generation: 1, recoveryReference: reference};
   let linked = false;
   const executor = repairing ? pointerExecutor(session, reports, rows, cut, approvalSha256) : null;
@@ -1130,9 +1144,11 @@ async function inspectInterruption({challenge, cut, rows, guardCut, inspectFleet
   const member = sha(expected);
   const observe = async () => {
     await guardCut();
-    required(isDeepStrictEqual(state.current(), linked ? next : pointer) &&
+    required((inspected ? isDeepStrictEqual(state.inspectGenerationOne(), inspected) :
+      isDeepStrictEqual(state.current(), linked ? next : pointer)) &&
       isDeepStrictEqual(privateDocument(preparation, 0o400, 1024), record) &&
-      !fs.readdirSync(reports).some(name => /^(protected-configuration\.current|biometric-registry\.prepared)\.json\./.test(name)) &&
+      !fs.readdirSync(reports).some(name => name !== inspected?.pending &&
+        /^(protected-configuration\.current|biometric-registry\.prepared)\.json\./.test(name)) &&
       readPinnedContent(journalFile, sha(journalBytes), {maximum: 65536}).equals(journalBytes));
     if (!pointer) {
       for (const root of [localRoot, remoteRoot]) {
@@ -1146,8 +1162,15 @@ async function inspectInterruption({challenge, cut, rows, guardCut, inspectFleet
     required((published || !files.length) && (!completed || published) &&
       (!pointer || (completed && isDeepStrictEqual(pointer, {generation: 1, recoveryReference: reference}))) &&
       isDeepStrictEqual(registry.readRegistry(registrySource, base, published), {}));
-    const status = pointer || linked ? 'committed' : completed ? 'pointer-pending' : published ? 'published-pending' : 'sealed-absent';
     const history = installationHistory(remoteRoot, trust, challenge, rows, record, cut, member);
+    if (pointer) {
+      const evidence = pointerEvidence({local: localRoot, remote: remoteRoot, trust, challenge, rows, record,
+        journalAnchor, history, linkedTemporary: Boolean(inspected?.pending)});
+      const status = evidence.remoteSha256 ? 'committed' : 'pointer-evidence-pending';
+      required(status === 'committed' || !rows.some(row => row.event === 'biometric-installation-completed'));
+      return {status, preparation: record, history, evidence};
+    }
+    const status = linked ? 'committed' : completed ? 'pointer-pending' : published ? 'published-pending' : 'sealed-absent';
     return {status, preparation: record, history};
   };
   const interruption = await observe();
@@ -1164,6 +1187,13 @@ async function inspectInterruption({challenge, cut, rows, guardCut, inspectFleet
     recoveryReference: pointer?.recoveryReference ?? null, interruption, ...(repairing ? {pointerRecovery} : {})};
   const review = independentRegistryReview({trust, store: reviewStore, local: localRoot, remote: remoteRoot,
     guard, challenge: binding});
+  const checkRecoveryWriter = issued => {
+    for (const root of [localRoot, remoteRoot]) {
+      const attempts = fs.readdirSync(root).filter(name => /-pointer-recovery\.json(?:\.uploading)?$/.test(name));
+      required(isDeepStrictEqual(attempts, issued ? [review.operationId + '-pointer-recovery.json'] : []));
+    }
+  };
+  if (repairing) checkRecoveryWriter(false);
   await review.request(kind, {});
   const proof = await review.read(kind);
   required(proof.installation === cut.hash && proof.encryptedBackup === reference &&
@@ -1201,11 +1231,12 @@ async function inspectInterruption({challenge, cut, rows, guardCut, inspectFleet
       await adapter.assertOwnership();
       required(isDeepStrictEqual(pointerExecutor(session, reports, rows, cut, approvalSha256), executor));
       await assertOwnership();
+      checkRecoveryWriter(true);
     };
     await mounted();
     required(isDeepStrictEqual(databaseIdentity(), pin));
     await state.publish(evidence, {
-      createOnlyUntil: proof.expiresAt, guard: guardWrite,
+      createOnlyUntil: proof.expiresAt, guard: guardWrite, onLinked: () => { lifecycle.linked = true; },
       async verifyPreparation(pending, observed) {
         required(isDeepStrictEqual(pending, record) && isDeepStrictEqual(observed, evidence));
         await readBack(adapter, reference, expected);
@@ -1216,12 +1247,21 @@ async function inspectInterruption({challenge, cut, rows, guardCut, inspectFleet
     linked = true;
     await guardWrite();
     await review.seal({installation: cut.hash, operationId, ...evidence, result: 'pointer-recovered'});
+    const archived = () => pointerEvidence({local: localRoot, remote: remoteRoot, trust, challenge, rows, record,
+      journalAnchor, history: interruption.history, linkedTemporary: false});
+    const receipt = archived();
+    required(receipt.writer === review.operationId && digest(receipt.remoteSha256));
+    lifecycle.sealed = true;
     await guardWrite();
+    required(isDeepStrictEqual(archived(), receipt));
     return Object.freeze({status: 'committed', installation: cut.hash, heartbeat: challenge.heartbeat,
       operationId, reviewOperationId: review.operationId, ...evidence, preparedReference: reference,
       expiresAt: proof.expiresAt});
   }
   return Object.freeze({status: interruption.status, installation: cut.hash, heartbeat: challenge.heartbeat,
     operationId, reviewOperationId: review.operationId, journalAnchor, generation: binding.generation,
+    ...(interruption.status === 'pointer-evidence-pending' ? {
+      evidenceOperationId: interruption.evidence.writer, linkedTemporary: interruption.evidence.linkedTemporary,
+    } : {}),
     recoveryReference: binding.recoveryReference, preparedReference: reference, expiresAt: proof.expiresAt});
 }

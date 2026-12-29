@@ -204,11 +204,14 @@ export function createSocketReleaseProxy({loadSnapshot,slotEndpoints=[],endpoint
   let accepting=true,bodyBytes=0,generation=0,registryIdentity=null;
   const active=new Set(),unresolved=new Set(),outbound=new Set(),sessions=new Map(),socketFacts=new WeakMap();
   const reservations=new Set();let reservedIntents=0;
+  const durableCarriers=new Set();
+  const carrierIdentity=({buildId,slotId,image,manifestSha256})=>JSON.stringify([buildId,slotId,image,manifestSha256]);
   let initialAdmission;
   async function reserveOperation(operation,selected,upgrade) {
-    initialAdmission??=operationJournal.socketAdmissionHolds?.() ?? operationJournal.originalPendingEvidence().then(values=>{
-      if(values.length)throw fail('SOCKET_JOURNAL_ORIGINAL_ADMISSION_UNPROVEN');
-    });
+    initialAdmission??=operationJournal.socketAdmissionHolds?.(row=>durableCarriers.add(carrierIdentity(row)))
+      ?? operationJournal.originalPendingEvidence().then(values=>{
+        if(values.length)throw fail('SOCKET_JOURNAL_ORIGINAL_ADMISSION_UNPROVEN');
+      });
     const holds=(await initialAdmission) ?? [];
     if(holds.length)await operationJournal.retainedSocketIntents();
     if(holds.some(row=>row.buildId===selected.selection.buildId || row.slotId===selected.selection.slotId
@@ -247,7 +250,10 @@ export function createSocketReleaseProxy({loadSnapshot,slotEndpoints=[],endpoint
   async function completeOperation(operation,outcome) {
     if(operation.receipt || operation.session?.terminal)await operation.requestEnd;
     const retire=operation.receipt && await terminalAcks.stage(operation.intentId,operation.intentHash,operation.receipt);
-    await operationJournal.complete(operation.intentId,outcome,operation.intentHash);
+    // Only awaitTerminal sets receipt, after checking the private ended proof.
+    // Pin the exact completion before sending the ACK.
+    await operationJournal.complete(operation.intentId,outcome,operation.intentHash,
+      operation.receipt ? 'durable-v1' : undefined);
     if(operation.acknowledge)await operation.acknowledge();
     if(retire)await retire();
     const reservation=operation.reservation;
@@ -279,11 +285,10 @@ export function createSocketReleaseProxy({loadSnapshot,slotEndpoints=[],endpoint
     return createHash('sha256').update(randomBytes(32)).update(JSON.stringify([socketInstanceId,operation.intentId,
       selected.hash,selected.registry.generation,selected.identity.sid,selected.selection])).digest('hex');
   }
-  const durableCarriers=new Set();
   function activated(operation,selected,secret,incoming) {
     const value=incoming.headers[terminalHeader],{slotId,buildId}=selected.selection;
     const capability=incoming.headers['x-sabalan-realtime-receipts'];
-    const identity=JSON.stringify([buildId,slotId,selected.selection.image,selected.selection.manifestSha256]);
+    const identity=carrierIdentity(selected.selection);
     if(capability===undefined && value===undefined && incoming.headers[ackHeader]===undefined
       && !operation.session?.terminal && !durableCarriers.has(identity))return false;
     if(capability!=='durable-v1' || slotId!==erpApiSlot(buildId) || !terminalAcks || !operation.intentHash)throw fail('SOCKET_RECEIPT_UNPROVEN');

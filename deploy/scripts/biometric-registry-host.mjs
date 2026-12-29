@@ -1289,7 +1289,7 @@ async function withInstallationOwner(input, work, observationOnly, recoverySteps
           isDeepStrictEqual(registry.readRegistry(registrySource, base, true), {}));
         const history = installationHistory(remoteRoot, trust, challenge, observed, record, cut[0], baseline);
         const evidence = pointerEvidence({local: localRoot, remote: remoteRoot, trust, challenge, rows: observed,
-          record, journalAnchor, history, linkedTemporary: false});
+          record, journalAnchor, history, linkedTemporary: false, sessionPath, rollbackReleaseSetSha256});
         required(evidence.writer === operationId && evidence.localSha256 === evidenceSha256 &&
           evidence.remoteSha256 === evidenceSha256 && evidence.uploadSha256 === null &&
           isDeepStrictEqual(state.inspectGenerationOne(), pointer));
@@ -2083,11 +2083,16 @@ async function inspectInterruption({challenge, cut, rows, guardCut, inspectFleet
       (!pointer || (completed && isDeepStrictEqual(pointer, {generation: 1, recoveryReference: reference}))) &&
       isDeepStrictEqual(registry.readRegistry(registrySource, base, published), {}));
     const history = installationHistory(remoteRoot, trust, challenge, rows, record, cut, member);
+    const recorded = rows.some(row => row.event === 'biometric-installation-completed');
+    if (recorded) required(pointer && !repairing && completed);
     if (pointer) {
       const evidence = pointerEvidence({local: localRoot, remote: remoteRoot, trust, challenge, rows, record,
-        journalAnchor, history, linkedTemporary: Boolean(inspected?.pending)});
+        journalAnchor, history, linkedTemporary: Boolean(inspected?.pending),
+        sessionPath: path.join(reports, 'active-deployment-session.json'), rollbackReleaseSetSha256: recorded ? installationRollbackPin({
+          targetCommit: challenge.targetCommit, maintenanceSha256: session.maintenanceImages.planSha256,
+        }, session, rows[0].details) : undefined});
       const status = evidence.remoteSha256 ? 'committed' : 'pointer-evidence-pending';
-      required(status === 'committed' || !rows.some(row => row.event === 'biometric-installation-completed'));
+      required(status === 'committed' || !recorded);
       return {status, preparation: record, history, evidence};
     }
     const status = linked ? 'committed' : completed ? 'pointer-pending' : published ? 'published-pending' : 'sealed-absent';

@@ -216,7 +216,8 @@ function historyFor(remote, trust, challenge, rows, preparation, cut, member, ki
 
 // A generation-one pointer attests neither upload nor readback. The writer
 // may be the original installer or a separate, signed pointer recovery.
-export function pointerEvidence({local, remote, trust, challenge, rows, record, journalAnchor, history, linkedTemporary}) {
+export function pointerEvidence({local, remote, trust, challenge, rows, record, journalAnchor, history, linkedTemporary,
+  sessionPath, rollbackReleaseSetSha256}) {
   const {operationId, reference} = record;
   const recoveries = root => fs.readdirSync(root).filter(name => name.endsWith('-pointer-recovery.json'));
   const names = recoveries(remote);
@@ -276,6 +277,72 @@ export function pointerEvidence({local, remote, trust, challenge, rows, record, 
     (!copy || (source?.equals(expected) && copy.equals(expected) && !upload)) &&
     (!upload || (source?.equals(expected) && expected.subarray(0, upload.length).equals(upload))) &&
     (!linkedTemporary || (!source && !copy && !upload)));
+  // The outer review has its own random operation ID. The journal stores
+  // the inner ID, so select a unique archived request by the entire result.
+  // Historical validity is checked at append time, never used as a live grant.
+  const receipts = rows.filter(row => row.event === 'biometric-installation-completed');
+  if (receipts.length) {
+    const [receipt] = receipts;
+    const {deploymentId, releaseId, targetCommit, phase, installation, closureSha256, databaseOid, systemIdentifier} = challenge;
+    const {heartbeat, leaseExpiresAt: reviewExpiresAt} = request;
+    const beat = rows[receipt.sequence - 2];
+    const cut = rows.find(row => row.hash === installation);
+    const at = Date.parse(receipt.at);
+    const completed = {installation, operationId, generation: 1, recoveryReference: reference, journalAnchor};
+    const {independentReadback} = receipt.details;
+    required(receipts.length === 1 && !recovered && copy && digest(rollbackReleaseSetSha256) &&
+      receipt.deploymentId === deploymentId && receipt.phase === phase && phase === 'MUTATION_STARTED' &&
+      beat.event === 'lease-heartbeat' && beat.phase === phase && beat.hash === heartbeat &&
+      receipt.previousHash === heartbeat && beat.sequence > cut.sequence &&
+      Date.parse(beat.at) <= at && at < reviewExpiresAt && digest(independentReadback) &&
+      independentReadback !== cut.details.independentReadback &&
+      isDeepStrictEqual(receipt.details, {format: 'sabalan-biometric-installation-completed/v1',
+        releaseId, targetCommit, ...completed, independentReadback}));
+    const root = path.dirname(remote);
+    const maintenanceSha256 = rows[0].details.maintenanceImages.planSha256;
+    const command = 'installation-initialize';
+    let matched = false;
+    for (const filename of fs.readdirSync(root)) {
+      const outer = /^([a-f0-9]{64})-installation-completion\.json$/.exec(filename)?.[1];
+      if (!outer) continue;
+      const bytes = read(path.join(root, filename));
+      const candidate = JSON.parse(bytes);
+      if (!isDeepStrictEqual(candidate.completed, completed)) continue;
+      const {approvalSha256} = candidate;
+      required(!matched && digest(approvalSha256) && outer !== operationId);
+      const input = {repository: '/opt/sabalanerp', sessionPath, phase, command, approvalSha256, maintenanceSha256,
+        deploymentId, releaseId, targetCommit, heartbeat, installation};
+      const installationRequestSha256 = sha(JSON.stringify(Object.keys(input).sort().map(key => [key, input[key]])));
+      const binding = {command, phase, approvalSha256, maintenanceSha256, rollbackReleaseSetSha256,
+        closureSha256, installationRequestSha256, deploymentId, releaseId, targetCommit, heartbeat, installation,
+        databaseOid, systemIdentifier, reviewExpiresAt};
+      let gate;
+      for (const kind of ['installation-gate','installation-completion']) {
+        const prefix = path.join(root, outer + '-' + kind);
+        const body = Buffer.from(JSON.stringify({format: 'sabalan-biometric-review/v1', kind, operationId: outer,
+          ...binding, ...(gate ? {completed} : {})}) + '\n');
+        required(body.equals(read(prefix + '.json')));
+        const signed = readDecision(prefix + '.signed', trust);
+        const proof = signed.proof;
+        required(signed.format === 'sabalan-biometric-independent/v1' && signed.approved === true &&
+          signed.kind === kind && signed.requestSha256 === sha(body) && proof.operationId === outer &&
+          proof.format === 'sabalan-biometric-installation-gate/v1' && proof.target === 'production' &&
+          isDeepStrictEqual(proof.binding, binding) && proof.independentAdmission === approvalSha256 &&
+          proof.rollbackReleaseSetSha256 === rollbackReleaseSetSha256 && proof.closureSha256 === closureSha256 &&
+          proof.recoveryReadySha256 === decision.proof.recoveryReadySha256 && digest(proof.recoveryHandoff) &&
+          Number.isSafeInteger(proof.validFrom) && Number.isSafeInteger(proof.expiresAt) &&
+          proof.validFrom <= at && at < proof.expiresAt && proof.expiresAt <= reviewExpiresAt);
+        if (!gate) {
+          required(['legacyCheckpoint','rollbackInventory','independentReadback'].every(key => proof[key] === cut.details[key]));
+          gate = proof;
+        } else required(proof.recoveryHandoff === gate.recoveryHandoff && proof.expiresAt <= gate.expiresAt &&
+          isDeepStrictEqual(proof.completed, completed) && proof.independentReadback === independentReadback);
+      }
+      matched = true;
+    }
+    required(matched);
+    trust.current();
+  }
   return {writer, requestSha256: sha(raw), linkedTemporary,
     localSha256: source && sha(source), remoteSha256: copy && sha(copy), uploadSha256: upload && sha(upload)};
 }

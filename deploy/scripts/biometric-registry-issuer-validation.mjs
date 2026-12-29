@@ -1077,7 +1077,7 @@ function gateCut(r, rows, policy, source, restore) {
 
 // The independent owner must authenticate the previous decision before pinning
 // its exact envelope. A transfer-side "approved" field alone proves nothing.
-function priorGate(r, policy, source, root, uid, capture) {
+function priorGate(r, policy, source, root, uid, capture, verifier) {
   const {completed, stagedFleetSha256, format, kind, operationId, ...binding} = r;
   const prefix = storage + '/' + operationId + '-installation-gate';
   const prior = capture(prefix + '.json', uid, 0o600, 65536);
@@ -1095,11 +1095,7 @@ function priorGate(r, policy, source, root, uid, capture) {
     original.validFrom <= Date.now() && policy.validUntil <= original.validUntil &&
     original.validUntil <= r.reviewExpiresAt);
   const archived = JSON.parse(envelope.toString('utf8'));
-  const payload = Buffer.from(archived.payload, 'base64');
-  const signature = Buffer.from(archived.signature, 'base64');
-  check(payload.length > 0 && payload.length <= 45000 && payload.toString('base64') === archived.payload &&
-    signature.length === 64 && signature.toString('base64') === archived.signature);
-  const decision = JSON.parse(payload.toString('utf8'));
+  const decision = verifier.verify(archived);
   const p = decision.proof;
   check(decision.format === 'sabalan-biometric-independent/v1' && decision.kind === 'installation-gate' &&
     decision.approved === true && decision.requestSha256 === sha(prior) && p.operationId === operationId &&
@@ -1320,12 +1316,14 @@ function inspectInstallationGate(operationId, kind, root, uid, held) {
       if (r.journalAnchor === null) check(!fs.lstatSync(root + '/' + kind + '.registry.jsonl', {throwIfNoEntry: false}));
       listing = checkEarly(r, rows, policy, source, restore, pinned, uid, capture);
     }
-    else if (kind === 'installation-completion') {
-      priorGate(r, policy, source, root, uid, capture);
-      gateCompletion(r, journal(pinned('registryJournalSha256', 'registry.jsonl', 65536)), source, restore, uid, capture);
-    } else {
-      if (kind === 'installation-staged') priorGate(r, policy, source, root, uid, capture);
-      check(same(restore.members, {}));
+    else {
+      if (kind === 'installation-completion' || kind === 'installation-staged') {
+        verifier = admissionHistoryVerifier();
+        priorGate(r, policy, source, root, uid, capture, verifier);
+      }
+      if (kind === 'installation-completion') {
+        gateCompletion(r, journal(pinned('registryJournalSha256', 'registry.jsonl', 65536)), source, restore, uid, capture);
+      } else check(same(restore.members, {}));
     }
   }
   for (const {args, bytes} of captured) check(read(...args).equals(bytes));

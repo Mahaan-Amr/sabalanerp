@@ -1,4 +1,4 @@
-// Offline only. Use the same inventory and optional pinned review as
+// Offline planning is the default. Use the same inventory and optional pinned review as
 // erp-migration-review.mjs, adding browser and the reviewed operations commit.
 // node deploy/scripts/erp-next-release-plan.mjs . "$inventory" [review sha256]
 import path from 'node:path';
@@ -17,7 +17,17 @@ const diagnostic = {
   // The native operator checks the active rotation policy and exact pair.
   controllerPairVerified:false,
   route:'protected-maintenance',
+  stopBeforeMutation:true, publicMigrationAuthorized:false,
+  maintenanceReviewRequired:true, migrationStatus:'uncertain',
+  reason:'review-unavailable',
 };
+
+// Describe the migration review separately from the release route. A
+// private expansion never supplies an operator command for a public change.
+function migrationStatus(migration) {
+  if (migration.route==='no-migration' || migration.route==='private-expansion-only') return migration.route;
+  return migration.classification ?? 'uncertain';
+}
 
 export function nextReleasePlan(repository, inventory, ...review) {
   const fleet = reviewErpFleet(repository, inventory);
@@ -42,7 +52,9 @@ export function nextReleasePlan(repository, inventory, ...review) {
   const pairing = fleet.source.route === 'paired-ui-qualification' ? 'paired-ui-qualification'
     : preview ? 'same-runtime-first-pair' : fleet.source.route;
   let blocker = null;
-  if (route !== 'private-qualification-only') blocker = 'source-or-migration-review-required';
+  if (migration.route === 'private-expansion-only') blocker = 'private-expansion-not-publicly-authorized';
+  else if (migration.route !== 'no-migration') blocker = migration.reason || 'migration-review-unproven';
+  else if (route !== 'private-qualification-only') blocker = fleet.blockers[0] || 'fleet-review-unproven';
   else if (typeof operations !== 'string' || !/^[a-f0-9]{40}$/.test(operations)) {
     blocker = 'exact-operations-commit-required';
   } else if (operations !== candidate && !preview) {
@@ -58,9 +70,11 @@ export function nextReleasePlan(repository, inventory, ...review) {
     observe:['observe','<reviewed-request-digest>','<current-head>'],
     return:['return','<reviewed-request-digest>','<promoted-head>'],
   };
-  return {...diagnostic, route:blocker ? diagnostic.route : route, sourceChanged, fleet, migration,
+  return {...diagnostic, route:blocker ? diagnostic.route : route,
+    migrationStatus:migrationStatus(migration), maintenanceReviewRequired:blocker !== null,
+    reason:blocker ?? 'private-qualification-only', sourceChanged, fleet, migration,
     controller:{candidate,operations:operations ?? null,pairing,blocker,operator},
-    backendImageReuseCheck:preview ? 'private-preview-only' : null};
+    backendImageReuseCheck:!blocker && preview ? 'private-preview-only' : null};
 }
 
 // Explicit on-host forwarding only. A successful exit means the supervisor

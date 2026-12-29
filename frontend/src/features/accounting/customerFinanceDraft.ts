@@ -1,4 +1,4 @@
-import { tomanRials } from './customerAllocationPlan';
+import { parseRials, tomanRials } from './customerAllocationPlan';
 import { normalizeAccountAmount, type CustomerAccount } from './customerAccountModel';
 import type { CustomerFinanceContext } from './CustomerReceiptPartsFields';
 
@@ -19,7 +19,7 @@ export function previewRials(value: string, signed = false) {
   const negative = signed && normalized.startsWith('-');
   const magnitude = negative ? normalized.slice(1) : normalized;
   if (!magnitude) return null;
-  const amount = tomanRials(magnitude);
+  const amount = parseRials(magnitude);
   return amount !== null && negative ? -amount : amount;
 }
 
@@ -43,7 +43,7 @@ export function replacementPlan(check: { status: string; amountRials: string; re
 
 export function rialsInput(value: string, signed = false) {
   const amount = previewRials(value, signed);
-  if (amount === null) throw new Error('مبلغ تومان را حداکثر با یک رقم اعشار وارد کنید.');
+  if (amount === null) throw new Error('مبلغ را به ریال و بدون اعشار وارد کنید.');
   return amount.toString();
 }
 export function receiptAccountOptions(accounts: CustomerFinanceContext['financialAccounts'], kind: ReceiptPartDraft['kind'], date: string) {
@@ -150,6 +150,11 @@ export function chequeOutcomePayload(collected: string, unpaid: string, fee: str
   };
 }
 
+export function treasuryPreviewRials(text: string) {
+  return normalizeAccountAmount(text) ? tomanRials(text) : null;
+}
 export function treasuryTomanPayload<T extends { amountTomans: string }>({ amountTomans, ...details }: T) {
-  return { ...details, amountRials: rialsInput(amountTomans) };
+  const amount = treasuryPreviewRials(amountTomans);
+  if (amount === null) throw new Error('مبلغ تومان را حداکثر با یک رقم اعشار وارد کنید.');
+  return { ...details, amountRials: amount.toString() };
 }

@@ -16,6 +16,6 @@ test('history merges posting times, non-ledger events and cheque stages without 
     collections:[{id:'c',createdAt:'2026-10-02',note:'تماس'}],
   } as unknown as CustomerAccount);
   assert.deepEqual(rows.map(row=>row.id), ['entry:m','advance:a','collection:c','sale:r','check:check:1']);
-  assert.equal(rows[1].amount,'۲۰ تومان');
+  assert.equal(rows[1].amount,'۲۰۰ ریال');
   assert.match(rows[4].title,/واگذارشده/);
 });

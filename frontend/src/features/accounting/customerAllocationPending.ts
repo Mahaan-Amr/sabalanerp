@@ -1,9 +1,9 @@
 import { strictDraftJson } from '@/lib/modelDraft';
-import type { AllocationDraft } from './customerAllocationPlan';
+import { tomanRials, type AllocationDraft } from './customerAllocationPlan';
 
 /** The persistent record is a denial lock, not permission to submit or replay. */
 export type PendingAllocation = {
-  format: 'sabalan-allocation-pending/v1'; owner: string; bookId: string; customerId: string;
+  format: 'sabalan-allocation-pending/v1' | 'sabalan-allocation-pending/v2'; owner: string; bookId: string; customerId: string;
   accountId: string; command: Record<string, unknown>; draft: AllocationDraft; digest: string;
 };
 type PendingInput = Omit<PendingAllocation, 'format' | 'digest'>;
@@ -13,12 +13,26 @@ const fail = () => new Error('ALLOCATION_PENDING_UNVERIFIED');
 const key = (bookId: string, customerId: string) => JSON.stringify([bookId, customerId]);
 const digest = async (value: string) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value))),
   byte => byte.toString(16).padStart(2, '0')).join('');
-const bytes = (row: PendingInput) => strictDraftJson(row);
+const currentFormat = 'sabalan-allocation-pending/v2';
+const bytes = (row: PendingInput, format: PendingAllocation['format']) =>
+  strictDraftJson(format === currentFormat ? { ...row, format } : row);
+
+// Keep the verified lock and its rial command intact, including for retirement.
+export function recoveredAllocationDraft({ format, draft }: Pick<PendingAllocation, 'format' | 'draft'>): AllocationDraft {
+  if (format === currentFormat) return draft;
+  const convert = (fields: Record<string, string>) => Object.fromEntries(Object.entries(fields).map(([id, value]) => {
+    const amount = tomanRials(value);
+    // An unused field may be incomplete. Never let it block checking the verified command.
+    return [id, value && amount !== null ? String(amount) : ''];
+  }));
+  return { ...draft, amounts: convert(draft.amounts), budgets: convert(draft.budgets) };
+}
+
 function validate(value: unknown): PendingAllocation {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw fail();
   const row = value as PendingAllocation;
   if (Object.keys(row).sort().join(',') !== 'accountId,bookId,command,customerId,digest,draft,format,owner'
-    || row.format !== 'sabalan-allocation-pending/v1' || !/^[a-f0-9]{64}$/.test(row.digest)) throw fail();
+    || (row.format !== 'sabalan-allocation-pending/v1' && row.format !== currentFormat) || !/^[a-f0-9]{64}$/.test(row.digest)) throw fail();
   for (const id of [row.owner, row.bookId, row.customerId, row.accountId]) if (typeof id !== 'string' || !id || id.length > 256) throw fail();
   const command = row.command;
   if (!command || typeof command !== 'object' || Array.isArray(command)
@@ -66,7 +80,7 @@ function completed(transaction: IDBTransaction) {
 }
 async function verified(row: unknown, assertOwner: () => void): Promise<PendingAllocation> {
   const result = validate(row); const { format: _format, digest: expected, ...input } = result;
-  if (await digest(bytes(input)) !== expected) throw fail();
+  if (await digest(bytes(input, result.format)) !== expected) throw fail();
   assertOwner(); return result;
 }
 
@@ -84,8 +98,8 @@ export async function readPendingAllocation(bookId: string, customerId: string, 
 
 /** Persist and independently verify the exact request before any network dispatch. */
 export async function reservePendingAllocation(input: PendingInput, assertOwner: () => void): Promise<PendingAllocation> {
-  assertOwner(); const payload = bytes(input);
-  const row: PendingAllocation = { ...input, format: 'sabalan-allocation-pending/v1', digest: await digest(payload) };
+  assertOwner(); const payload = bytes(input, currentFormat);
+  const row: PendingAllocation = { ...input, format: currentFormat, digest: await digest(payload) };
   validate(row); assertOwner(); const database = await open();
   try {
     const transaction = database.transaction(storeName, 'readwrite', { durability: 'strict' }), done = completed(transaction);
@@ -93,7 +107,7 @@ export async function reservePendingAllocation(input: PendingInput, assertOwner:
     transaction.objectStore(storeName).add(row, key(input.bookId, input.customerId)); await done; assertOwner();
   } finally { database.close(); }
   const saved = await readPendingAllocation(input.bookId, input.customerId, assertOwner);
-  if (!saved || saved.digest !== row.digest || bytes(input) !== payload) throw fail();
+  if (!saved || saved.digest !== row.digest || bytes(input, currentFormat) !== payload) throw fail();
   return saved;
 }
 

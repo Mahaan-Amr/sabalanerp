@@ -1,23 +1,24 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { allocationBalances, redirectPlan, customerAllocationData, customerAllocationPlan } from './customerAllocationPlan';
+import { recoveredAllocationDraft } from './customerAllocationPending';
 import type { CustomerAccount } from './customerAccountModel';
 
-test('500 toman across two free sources against 300 awaiting exit warns without capping', () => {
+test('5000 rial across two free sources against 3000 awaiting exit warns without capping', () => {
   const data = customerAllocationData({
     contracts: [{ id: 'c', contractNumber: '1', advance: { awaitingExitRials: '3000', designatedRials: '0', version: 'v' } }],
     receipts: [], treasuryChecks: [],
     openItems: ['a','b'].map(id => ({ id, kind: 'CREDIT', remainingRials: '4000', freeRials: '3000' })),
   } as unknown as CustomerAccount);
   const plan = customerAllocationPlan(data, { selected: ['advance:c'], enabled: ['credit:a','credit:b'],
-    amounts: { 'advance:c': '500' }, budgets: { 'credit:a': '200.1' } });
+    amounts: { 'advance:c': '5000' }, budgets: { 'credit:a': '2001' } });
   assert.equal(plan.valid, true);
   assert.deepEqual(plan.designations.map(row => row.amountRials), ['2001','2999']);
   assert.equal(plan.excess['advance:c'], BigInt(2000));
   assert.deepEqual(plan.sourceAllocations, []);
 });
 
-test('one 500 toman plan covers advance, invoice and prior obligation with editable source shares', () => {
+test('one 5000 rial plan covers advance, invoice and prior obligation with editable source shares', () => {
   const data = customerAllocationData({
     contracts: [{ id: 'c', contractNumber: '1', advance: { awaitingExitRials: '3000', designatedRials: '0', version: 'v' } }],
     receipts: [], treasuryChecks: [],
@@ -29,7 +30,7 @@ test('one 500 toman plan covers advance, invoice and prior obligation with edita
   } as unknown as CustomerAccount);
   assert.equal(data.groups.find(group => group.id === 'standalone')?.label, 'تعهدات مالی قبلی');
   const plan = customerAllocationPlan(data, { selected: ['advance:c','i','o'], enabled: ['credit:a','credit:b'],
-    amounts: { 'advance:c': '۲۰۰', i: '۱۵۰', o: '۱۰۰', 'share:i:credit:a': '۱۲۳٫۴' }, budgets: {} });
+    amounts: { 'advance:c': '۲۰۰۰', i: '۱۵۰۰', o: '۱۰۰۰', 'share:i:credit:a': '۱٬۲۳۴' }, budgets: {} });
   assert.equal(plan.valid, true);
   assert.equal(plan.capacity - plan.total, BigInt(500));
   assert.equal(plan.sourceAllocations[0].allocations[0].amountRials, '1234');
@@ -37,19 +38,19 @@ test('one 500 toman plan covers advance, invoice and prior obligation with edita
   assert.equal(plan.selectedDebts.find(row => row.item.id === 'o')!.remaining, BigInt(3000));
 });
 
-test('redirecting an advance accepts Persian tenths and excludes the reserved share', () => {
+test('redirecting an advance accepts Persian rials and excludes the reserved share', () => {
   const account = { allocationVersion: 'snapshot', advanceMovements: [
     { id: 'm', contractId: 'old', receiptId: 'r', availableRials: '1234' },
   ], contracts: [{ id: 'new', advance: { version: 'v', designatedRials: '50', awaitingExitRials: '1000' } }] } as unknown as CustomerAccount;
-  const draft = { originId: 'm', destination: 'new', amount: '۱۲۳٫۴' };
+  const draft = { originId: 'm', destination: 'new', amount: '۱٬۲۳۴' };
   const transfer = redirectPlan(account, draft)!;
   assert.equal(transfer.designation.amountRials, '1234');
   assert.equal(transfer.excess, BigInt(284));
-  assert.equal(redirectPlan(account, { ...draft, amount: '۱۲۳٫۵' }), undefined);
+  assert.equal(redirectPlan(account, { ...draft, amount: '۱٬۲۳۵' }), undefined);
   assert.equal(redirectPlan(account, { ...draft, destination: '' })?.designation.release, true);
 });
 
-test('later receipt settles selected trips independently in Persian tomans down to one rial', () => {
+test('later receipt settles selected trips independently in Persian rials', () => {
   const data = customerAllocationData({
     contracts: [{ id: 'c', contractNumber: '۱' }],
     receipts: [{ id: 'later', componentKind: 'BANK', occurredAt: '2026-12-01', freeRials: '125' }],
@@ -58,7 +59,7 @@ test('later receipt settles selected trips independently in Persian tomans down 
       contractId: 'c', invoiceNumber: id, originalRials: '100', remainingRials: '100' })),
   } as unknown as CustomerAccount);
   const plan = customerAllocationPlan(data, { selected: ['first','second'], enabled: ['receipt:later'],
-    amounts: { first: '۲٫۴', second: '۱۰' }, budgets: {} });
+    amounts: { first: '۲۴', second: '۱۰۰' }, budgets: {} });
   assert.equal(plan.valid, true);
   assert.deepEqual(JSON.parse(JSON.stringify(plan.sourceAllocations)), [{ receiptId: 'later', allocations: [
     { openItemId: 'first', amountRials: '24' }, { openItemId: 'second', amountRials: '100' },
@@ -87,4 +88,17 @@ test('invoices and previous obligations use open balance without subtracting pri
   assert.deepEqual(allocationBalances(debt, BigInt(500)),
     { before: BigInt(1500), after: BigInt(1000), excess: BigInt(0) });
   assert.equal(allocationBalances(debt, BigInt(1501)).after, BigInt(-1));
+});
+
+test('pending allocation restores legacy toman amounts, shares and limits once without rewriting the verified draft', () => {
+  const draft = { selected: ['sale'], enabled: ['credit:a'], budgets: { 'credit:a': '۹۰۰٬۷۱۹٬۹۲۵٬۴۷۴٬۰۹۹٫۳' },
+    amounts: { sale: '۵۰', 'share:sale:credit:a': '0.1' } };
+  const recovered = recoveredAllocationDraft({ format: 'sabalan-allocation-pending/v1', draft });
+  assert.deepEqual(recovered.amounts, { sale: '500', 'share:sale:credit:a': '1' });
+  assert.equal(recovered.budgets['credit:a'], '9007199254740993');
+  assert.equal(draft.amounts.sale, '۵۰');
+  // Unselected inputs may have been incomplete when a valid request was sent.
+  const stale = { ...draft, budgets: { ...draft.budgets, unused: '۱٫' } };
+  assert.equal(recoveredAllocationDraft({ format: 'sabalan-allocation-pending/v1', draft: stale }).budgets.unused, '');
+  assert.deepEqual(recoveredAllocationDraft({ format: 'sabalan-allocation-pending/v2', draft: recovered }), recovered);
 });

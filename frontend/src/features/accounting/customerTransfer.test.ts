@@ -9,7 +9,7 @@ test('only active outgoing transfers can be selected for full reversal', () => {
 });
 
 test('transfer confirmation preserves the last rial and rejects restricted value', () => {
-  assert.deepEqual(transferPreview('۱۲۳٫۴', '1235'), { amount: '1234', remaining: '1' });
-  assert.equal(transferPreview('۱۲۳٫۴', '1233'), null);
+  assert.deepEqual(transferPreview('۱٬۲۳۴', '1235'), { amount: '1234', remaining: '1' });
+  assert.equal(transferPreview('۱٬۲۳۴', '1233'), null);
   assert.equal(transferPreview('۰', '9000'), null);
 });

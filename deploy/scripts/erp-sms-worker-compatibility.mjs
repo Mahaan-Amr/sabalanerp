@@ -57,7 +57,10 @@ function compareQueues(before, after, holds, conflicts) {
  * operation, database incarnation, publication, lease and observation window.
  * The owner supplies separately verified manifest, qualification, incident,
  * database (before/after), supervisor and native evidence for the same cut.
- * native.observation is backend-runtime-owner.py:sms_worker_observation.
+ * native.active and native.observation are separate readbacks from
+ * backend-runtime-owner.py:observe_sms_worker_boundary. Pin the first
+ * under erpWorkerSha256. Re-read ACTIVE for rollback or supply pinned_active
+ * for QUIESCENT after retirement. Neither readback proves FD9 release.
  * Independently bind supervisor identity to the running image and guardian.
  * Both DB receipts include database:{system,sourceOid} as decimal strings.
  * before/after are adjacent observations, not the original deployment backup.
@@ -107,7 +110,14 @@ export function assessSmsWorkerCompatibility(request, evidence) {
   // and terminal proof for the old guardian, descendants and tagged SQL.
   const owners=supervisor.owners;
   const observed=native.observation;
+  const active=native.active;
   const identity=rollback ? owners?.[0] : supervisor.retired;
+  if (active?.terminalSha256!==null || !digest(active.processSha256)
+      || active.processSha256!==identity?.listeningSha256
+      || !same(active,{...observed,terminalSha256:null,processSha256:active.processSha256})
+      || (rollback ? !same(active,observed) : active.processSha256===observed?.processSha256)) {
+    conflicts.push('live-worker-boundary-unproven');
+  }
   const decimal=value=>typeof value==='string' && /^[1-9][0-9]*$/.test(value);
   if (observed?.format!=='sabalan-sms-native-observation/v1'
       || !digest(observed.claimSha256) || observed.claimSha256!==identity?.claimSha256
@@ -130,8 +140,9 @@ export function assessSmsWorkerCompatibility(request, evidence) {
   // Cover the whole interval so an intermediate restart cannot disappear
   // between two endpoint observations. The prior claim is already drained
   // at the first SMS snapshot. closedSequence includes verified FD9 release.
-  const order=rollback ? [before.sequence,after.sequence,supervisor.sequence]
-    : [native.drainedSequence,before.sequence,supervisor.retired?.closedSequence,after.activationSequence,
+  const order=rollback ? [native.activeSequence,before.sequence,after.sequence,native.observedSequence,supervisor.sequence]
+    : [native.activeSequence,native.drainedSequence,before.sequence,native.observedSequence,
+       supervisor.retired?.closedSequence,after.activationSequence,
        after.sequence,supervisor.sequence];
   if (!order.every((n,i)=>count(n) && (!i || n>order[i-1]))
       || !digest(supervisor.ownershipHistorySha256) || supervisor.peakOwners!==1

@@ -190,11 +190,22 @@ function installationRollbackPin(request, session, first) {
   return sha(JSON.stringify(roles.map(role => [role, images[role]])));
 }
 
+// Wire order is significant. Paths are relative to the installed host pack.
+// A digest identifies an entry point only, never its operational readiness.
+const installationExecutors = Object.freeze({
+  custody: 'backend/dist/services/biometricRegistryRecovery.js',
+  earlyRecovery: null, // Pre-seal inspection cannot restore readers.
+  interruptionRecovery: 'deploy/scripts/biometric-registry-host.mjs', // Pointer repair only.
+  carrierStaging: null, // A created-carrier plan is not a fleet stager.
+  generationOneHandoff: null, // Initialization stops at the enrollment boundary.
+  enrolledRollback: null,
+  publicationGates: null,
+});
+
 function authenticatedHandoff(proof, request, rollbackReleaseSetSha256) {
   const {manifest, recoveryHandoff, expiresAt} = proof;
   const ordered = {format: 'sabalan-biometric-recovery-handoff/v1', maintenanceSha256: request.maintenanceSha256};
-  for (const role of ['custody','earlyRecovery','interruptionRecovery','carrierStaging',
-    'generationOneHandoff','enrolledRollback','publicationGates']) {
+  for (const role of Object.keys(installationExecutors)) {
     required(digest(manifest?.[role]));
     ordered[role] = manifest[role];
   }
@@ -205,10 +216,23 @@ function authenticatedHandoff(proof, request, rollbackReleaseSetSha256) {
     manifest: Object.freeze(structuredClone(manifest))});
 }
 
-// Neither the legacy checkpoint reader nor Compose can recover an interrupted
-// first installation or stage every retained reader. Do not infer either
-// capability from an approval, filesystem marker or caller-supplied callback.
-function requireInstallationRecovery() {
+function requireInstallationRecovery(handoff, {session, reports, rows, closureSha256, recoveryReadySha256}) {
+  // Preflight has no persisted Maintenance record. Never substitute loose
+  // checkout files or a manifest-provided path for that independent pin.
+  if (session !== null) {
+    required(installationRollbackPin(handoff.request, session, rows[0].details) === handoff.rollbackReleaseSetSha256);
+    if (handoff.request.command !== 'installation-inventory') required(digest(recoveryReadySha256));
+    if (session.phase === 'TRAFFIC_BLOCKED') required(closureSha256 === undefined);
+    else required(digest(closureSha256) && closureSha256 === readerClosure(rows, session));
+    const installed = verifiedInstallationFiles(session, reports, rows);
+    for (const [role, name] of Object.entries(installationExecutors)) {
+      if (name !== null) required(installed.get(name) === handoff.manifest[role]);
+    }
+    required(Object.values(installationExecutors).every(name => name !== null),
+      'BIOMETRIC_INSTALLATION_RECOVERY_UNAVAILABLE');
+  }
+  // Even a complete file set would still need independent live custody,
+  // restore and fleet qualification before any operational admission.
   throw new Error('BIOMETRIC_INSTALLATION_RECOVERY_UNAVAILABLE');
 }
 
@@ -743,7 +767,8 @@ async function withInstallationOwner(input, work, observationOnly) {
       await gate.assertOwnership();
       // The signed document binds the expected roles. Only the installed,
       // independently qualified recovery implementation can prove them live.
-      required(await requireInstallationRecovery(handoff, binding.closureSha256, approval.recoveryReadySha256) === true);
+      required(await requireInstallationRecovery(handoff, {session, reports, rows,
+        closureSha256: binding.closureSha256, recoveryReadySha256: approval.recoveryReadySha256}) === true);
       await gate.assertOwnership();
       return Object.freeze({...handoff, recoveryReadySha256: approval.recoveryReadySha256,
         ...(binding.closureSha256 === undefined ? {} : {closureSha256: binding.closureSha256})});
@@ -1599,11 +1624,24 @@ function pointerExecutor(session, reports, rows, cut, approvalSha256) {
   required(prior.event === 'lease-heartbeat' && prior.phase === cut.phase &&
     Date.parse(cut.at) >= Date.parse(prior.at) && Date.parse(cut.at) < Date.parse(prior.details.leaseExpiresAt) &&
     !rows.some(row => row.event.startsWith('biometric-installation-') && row !== cut));
+  const installed = verifiedInstallationFiles(session, reports, rows);
+  const executorSha256 = installed.get(installationExecutors.interruptionRecovery);
+  required(digest(executorSha256));
+  return {approvalSha256, maintenanceSha256, rollbackReleaseSetSha256: installationRollbackPin({targetCommit, maintenanceSha256},
+    session, rows[0].details), executorSha256};
+}
+
+function verifiedInstallationFiles(session, reports, rows) {
+  const {deploymentId, maintenanceImages} = session;
+  required(/^deploy-[a-zA-Z0-9_-]{1,153}$/.test(deploymentId) && digest(maintenanceImages.planSha256));
+  const root = fileURLToPath(new URL('../../', import.meta.url));
+  const runner = 'deploy/scripts/protected-configuration.mjs';
   const record = readMaintenanceRecord(path.join(reports, 'maintenance-images-' + deploymentId + '.json'), maintenanceImages);
   required(isDeepStrictEqual(validateMaintenanceResume(session, rows[0], record, maintenanceImages), maintenanceImages));
   const plan = JSON.parse(Buffer.from(record.planRawBase64, 'base64').toString('utf8'));
   required(/^sabalan-maintenance-image-selection\/v[12]$/.test(plan.format));
   const files = plan.operations.files;
+  const installed = new Map();
   for (const name of [runner, 'deploy/scripts/deploy.sh', 'deploy/scripts/prebuilt-release-plan.mjs',
     'backend/scripts/maintenance-image-binding.mjs', 'backend/scripts/preserved-clamav-policy.mjs',
     'deploy/scripts/native_postgres.py', 'deploy/scripts/protected-erp-target.mjs',
@@ -1611,11 +1649,11 @@ function pointerExecutor(session, reports, rows, cut, approvalSha256) {
       'deploy/scripts/biometric-registry-' + role + '.mjs'),
     ...['biometricRegistryRecovery','biometricWorkstationRegistry','deploymentHostJournal','deploymentCheckpointStorage']
       .map(service => 'backend/dist/services/' + service + '.js')]) {
-    required(digest(files[name]));
+    required(Object.hasOwn(files, name) && digest(files[name]));
     readPinnedContent(path.join(root, name), files[name]);
+    installed.set(name, files[name]);
   }
-  return {approvalSha256, maintenanceSha256, rollbackReleaseSetSha256: installationRollbackPin({targetCommit, maintenanceSha256},
-    session, rows[0].details), executorSha256: files['deploy/scripts/biometric-registry-host.mjs']};
+  return installed;
 }
 
 // Inspection never writes the pointer. The separate repair entry requires a

@@ -521,9 +521,19 @@ Never log the environment, private definition or raw inspection data.
 
 Capture returns a content reference only after local and independent bytes
 decrypt and compare equally with the original. These reads use the local
-recipient. The recovery owner still needs independent restore evidence and
-a durable reference in the protected handoff before drain. The capture
-primitive alone cannot start an installation. Mixed-fleet recovery also
+recipient. The owner publishes an exclusive 0400 index keyed by the original
+inventory digest in the local Worker directory. It contains only digests.
+Interrupted Worker recovery must reopen both encrypted objects using the
+signed definition and the original inventory. An absent, truncated or
+conflicting index closes recovery. Never select an object by timestamp.
+
+The host rebuilds the prior native release from the completed journal,
+Maintenance image record, performance database identity and original Git
+Compose bytes, with the original project directory and pinned overlays.
+It checks the Compose service hash, environment, exact Docker configuration
+and container incarnation against the persisted engine view. These are local
+observations. Independent verification of the full definition and restore
+remains required. The capture primitive alone cannot start an installation. Mixed-fleet recovery also
 requires the new ACTIVE Worker to reference the exact previous terminal
 claim bytes including the final LF. API grant publication must retain the
 Worker identity, lease and SQL namespace checks through the after observation.

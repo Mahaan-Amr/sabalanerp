@@ -1226,7 +1226,7 @@ async function withInstallationOwner(input, work, observationOnly, recoverySteps
         .every(key => approval[key] === cut[0].details[key]));
     }
     let completion, expected, observationVerified = false;
-    gate.assertOwnership = async () => {
+    const readActiveApproval = async () => {
       const current = await review.read('installation-gate');
       required(isDeepStrictEqual(authenticatedHandoff(current, request, rollbackReleaseSetSha256), handoff));
       if (completion) {
@@ -1234,8 +1234,9 @@ async function withInstallationOwner(input, work, observationOnly, recoverySteps
         required(isDeepStrictEqual(currentCompletion, completion) && completion.expiresAt > Date.now() + 30000);
       }
       required(handoff.expiresAt > Date.now() + 30000);
-      return true;
+      return current;
     };
+    gate.assertOwnership = async () => { await readActiveApproval(); return true; };
     const readVerifiedRecoveryHandoff = async () => {
       await gate.assertOwnership();
       const readiness = await requireInstallationRecovery(handoff, {session, reports, rows,
@@ -1250,6 +1251,69 @@ async function withInstallationOwner(input, work, observationOnly, recoverySteps
         action: 'initialize', command: 'initialize'};
       gate.readerRecovery = {closureSha256: binding.closureSha256, recoveryReadySha256: approval.recoveryReadySha256};
     }
+    const workerMemberContext = (inventory, guard) => {
+      required((executing || recovering) && installationGate.getStore() === gate && gate.ready &&
+        gate.live && !gate.started && typeof recovery.workerRecoveryStorage === 'function');
+      const storage = recovery.workerRecoveryStorage({
+        localRoot: '/var/lib/sabalanerp/erp-worker-recovery',
+        remoteRoot: path.join(remote, 'erp-worker-recovery'), memoryRoot: scratch,
+        localKey: settings.checkpointStorage.readSecret('DEPLOYMENT_LOCAL_ROLLBACK_KEY'),
+        remotePublicKey: settings.checkpointStorage.readConfiguredFile('DEPLOYMENT_REMOTE_RECOVERY_PUBLIC_KEY'),
+      }, guard);
+      return Object.freeze({inventory, storage, guard, readVerifiedDefinitionPin: owner.readVerifiedDefinitionPin});
+    };
+    async function capturePreviousWorker() {
+      // Only the executing owner can create a member. Observation,
+      // online operations and replay must never write checkpoint state.
+      required(executing && drainRequested && !admitted && !gate.workerCapture &&
+        installationGate.getStore() === gate && gate.live && gate.ready && !gate.started);
+      gate.workerCapture = true;
+      const inventory = recordedReaders(rows, request, session, approval);
+      const old = inventory.carriers.find(c => c.service === 'backend');
+      const live = async () => {
+        required(installationGate.getStore() === gate && gate.live && gate.ready && !gate.started &&
+          drainRequested && !admitted && approval.expiresAt > Date.now() + 30000);
+        await gate.assertOwnership();
+        await assertProtectedErpRemoteMount(remote, backupHost, false);
+        const worker = readerRows().find(row => row.Id === old.id);
+        required(worker && worker.Image === old.image && worker.State.Running &&
+          worker.State.Health?.Status === 'healthy' && !worker.State.Paused && !worker.State.Restarting &&
+          sha(JSON.stringify([worker.State.Pid, worker.State.StartedAt, worker.RestartCount])) === old.instanceSha256);
+        preservedReaderMounts(worker, old, false);
+        const {erpWorkerSha256} = await import('./erp-api-carrier.mjs');
+        required(erpWorkerSha256(worker) === inventory.priorWorker);
+        await gate.assertOwnership();
+        return worker;
+      };
+      let environmentBytes;
+      try {
+        const currentInspect = await live();
+        const images = JSON.parse(execute('/usr/bin/docker', ['--host=unix:///var/run/docker.sock',
+          'image','inspect',old.image]));
+        required(images.length === 1 && images[0].Id === old.image);
+        const guard = async () => { await live(); return true; };
+        const {renderPreviousWorker, observeWorkerInputs} = await import('./erp-worker-previous-release.mjs');
+        const {captureIndexedWorker} = await import('./erp-worker-recovery-index.mjs');
+        const context = workerMemberContext(inventory, guard);
+        const {inputs, recheck} = observeWorkerInputs({id:old.id, image:old.image, currentInspect});
+        const environmentBindSha256 = inputs.environmentBindProof.expectedSha256;
+        const {canonicalService, originalOverrides, configHash} = renderPreviousWorker({
+          reports, releaseId:inputs.releaseId, sourceCommit:inputs.sourceCommit, backendImage:old.image,
+          nginxImage:session.rollbackReleaseSet.nginx, socketGid:pin.socketGid, environmentBindSha256});
+        required(configHash === inputs.expectedComposeLabels['com.docker.compose.config-hash']);
+        recheck();
+        environmentBytes = readPinnedContent(envFile, environmentBindSha256, {maximum: 1024 ** 2});
+        const reference = await captureIndexedWorker(context, {currentInspect,
+          immutableImageInspect: images[0], canonicalService, environmentBytes},
+          {...inputs, deploymentId, inventorySha256:approval.inventorySha256, originalOverrides});
+        required(digest(reference) && await guard());
+        recheck();
+        gate.workerReference = reference;
+        return reference;
+      } catch {
+        throw new Error('ERP_WORKER_CAPTURE_UNPROVEN');
+      } finally { environmentBytes?.fill(0); }
+    }
     const owner = Object.freeze({
       assertOwnership: gate.assertOwnership,
       async assertRecoveryReady() {
@@ -1260,10 +1324,10 @@ async function withInstallationOwner(input, work, observationOnly, recoverySteps
       },
       readVerifiedRecoveryHandoff,
       async readVerifiedDefinitionPin() {
-        required((checking || executing) && installationGate.getStore() === gate && gate.live &&
+        required((checking || executing || recovering) && installationGate.getStore() === gate && gate.live &&
           gate.ready && !gate.started && !admitted);
-        await gate.assertOwnership();
-        const current = await review.read('installation-gate');
+        // The signed read brackets verification with live lease checks.
+        const current = await readActiveApproval();
         const prior = recordedReaders(rows, request, session, current);
         const evidence = current.readerRecovery;
         required(isDeepStrictEqual(current, approval) && current.expiresAt > Date.now() + 30000 &&
@@ -1274,67 +1338,21 @@ async function withInstallationOwner(input, work, observationOnly, recoverySteps
           evidence.rollbackInventory === current.rollbackInventory &&
           ['deploymentId','releaseId','targetCommit','maintenanceSha256'].every(key => evidence[key] === request[key]) &&
           digest(evidence.workerDefinitionSha256));
-        await gate.assertOwnership();
         return Object.freeze({inventorySha256: current.inventorySha256,
           definitionSha256: evidence.workerDefinitionSha256});
       },
-      async capturePreviousWorker(canonicalService, trusted) {
-        // Only the executing owner can create a member. Observation,
-        // online operations and replay must never write checkpoint state.
-        required(executing && !drainRequested && !admitted && !gate.workerCapture &&
-          installationGate.getStore() === gate && gate.live && gate.ready && !gate.started);
-        gate.workerCapture = true;
-        const {captureWorkerRecoveryMember} = await import('./erp-worker-recovery-member.mjs');
-        const inventory = recordedReaders(rows, request, session, approval);
-        const old = inventory.carriers.find(c => c.service === 'backend');
-        const live = async () => {
-          required(installationGate.getStore() === gate && gate.live && gate.ready && !gate.started &&
-            !drainRequested && !admitted && approval.expiresAt > Date.now() + 30000);
-          await gate.assertOwnership();
-          await assertProtectedErpRemoteMount(remote, backupHost, false);
-          const worker = readerRows().find(row => row.Id === old.id);
-          required(worker && worker.Image === old.image && worker.State.Running &&
-            worker.State.Health?.Status === 'healthy' && !worker.State.Paused && !worker.State.Restarting &&
-            sha(JSON.stringify([worker.State.Pid, worker.State.StartedAt, worker.RestartCount])) === old.instanceSha256);
-          preservedReaderMounts(worker, old, false);
-          const {erpWorkerSha256} = await import('./erp-api-carrier.mjs');
-          required(erpWorkerSha256(worker) === inventory.priorWorker);
-          await gate.assertOwnership();
-          return worker;
-        };
-        let environmentBytes;
-        try {
-          const currentInspect = await live();
-          const images = JSON.parse(execute('/usr/bin/docker', ['--host=unix:///var/run/docker.sock',
-            'image','inspect',old.image]));
-          required(images.length === 1 && images[0].Id === old.image);
-          const guard = async () => { await live(); return true; };
-          const storage = recovery.workerRecoveryStorage({
-            localRoot: '/var/lib/sabalanerp/erp-worker-recovery',
-            remoteRoot: path.join(remote, 'erp-worker-recovery'), memoryRoot: scratch,
-            localKey: settings.checkpointStorage.readSecret('DEPLOYMENT_LOCAL_ROLLBACK_KEY'),
-            remotePublicKey: settings.checkpointStorage.readConfiguredFile('DEPLOYMENT_REMOTE_RECOVERY_PUBLIC_KEY'),
-          }, guard);
-          environmentBytes = readPinnedContent(envFile, trusted.environmentBindProof.expectedSha256, {maximum: 1024 ** 2});
-          const reference = await captureWorkerRecoveryMember({inventory, storage, guard,
-            readVerifiedDefinitionPin: owner.readVerifiedDefinitionPin}, {currentInspect,
-            immutableImageInspect: images[0], canonicalService, environmentBytes}, trusted);
-          required(digest(reference) && await guard());
-          gate.workerReference = reference;
-          return reference;
-        } catch {
-          throw new Error('ERP_WORKER_CAPTURE_UNPROVEN');
-        } finally { environmentBytes?.fill(0); }
-      },
       async readVerifiedDrainAdmission() {
-        required((checking || executing) && installationGate.getStore() === gate && gate.ready && !drainRequested &&
-          (!executing || digest(gate.workerReference)));
+        required((checking || executing) && installationGate.getStore() === gate && gate.ready && !drainRequested);
         drainRequested = true;
         await gate.assertOwnership();
         const {inventorySha256, rollbackInventory, independentReadback, expiresAt, recoveryHandoff,
           unknownCount, executorSha256, recoveryReadySha256} = approval;
         // A signed measurement cannot supply the live, qualified drain executor.
         required(await requireDrainExecutor(handoff, executorSha256, recoveryReadySha256) === true);
+        if (executing) {
+          const reference = await capturePreviousWorker();
+          required(digest(reference) && reference === gate.workerReference);
+        }
         await gate.assertOwnership();
         admitted = executing;
         expected = {heartbeat, inventorySha256, rollbackInventory, independentReadback, expiresAt, recoveryHandoff,
@@ -1357,6 +1375,23 @@ async function withInstallationOwner(input, work, observationOnly, recoverySteps
         await gate.assertOwnership();
         expected = {expiresAt};
         if (recovering) {
+          // No publication or recapture after a stop. Resolve the original
+          // object only under the verified interruption and its live lease.
+          const inventory = recordedReaders(rows, request, session, approval);
+          if (stopped.includes(inventory.carriers.find(row => row.service === 'backend').id)) {
+            const {readWorkerRecoveryIndex} = await import('./erp-worker-recovery-index.mjs');
+            const guard = async () => {
+              required(installationGate.getStore() === gate && gate.ready && gate.live && !gate.started &&
+                !steps && approval.expiresAt > Date.now() + 30000);
+              await gate.assertOwnership();
+              await assertProtectedErpRemoteMount(remote, backupHost, false);
+              required(inspectIntent(true).admission === admission);
+              return true;
+            };
+            await guard();
+            gate.workerReference = await readWorkerRecoveryIndex(workerMemberContext(inventory, guard));
+            required(digest(gate.workerReference) && await guard());
+          }
           const {erpWorkerSha256} = await import('./erp-api-carrier.mjs');
           await gate.assertOwnership();
           steps = readerRecoverySteps({reports, remote: inbox, trust, request, binding, approval,

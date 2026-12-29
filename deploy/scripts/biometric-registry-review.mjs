@@ -102,6 +102,13 @@ export function interruptedDrainObservation({remote, trust, challenge, guard, st
       isDeepStrictEqual(proof.binding, challenge) && digest(proof.independentAdmission) && digest(proof.recoveryHandoff) &&
       Number.isSafeInteger(proof.validFrom) && Number.isSafeInteger(proof.expiresAt) &&
       proof.validFrom <= Date.now() && proof.expiresAt <= challenge.reviewExpiresAt);
+    // Only the host can select a rebind after validating the new Worker.
+    // A gate, an unchanged Worker or any other step must omit even a null grant.
+    if (Object.hasOwn(challenge, 'rebindWorkerSha256')) {
+      required(step && challenge.stage === 'before' && digest(challenge.rebindWorkerSha256) &&
+        proof.workerSha256 === challenge.rebindWorkerSha256 && digest(proof.rebindGrantSha256) &&
+        isDeepStrictEqual(proof.carrier, challenge.exited));
+    } else required(!Object.hasOwn(proof, 'rebindGrantSha256'));
     await guard();
     const current = {operationId, request, decision};
     retained ??= current;

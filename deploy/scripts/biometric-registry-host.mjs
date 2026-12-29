@@ -348,7 +348,7 @@ function recordedReaders(rows, request, session, approval, capturing = false) {
 
 // Read-only preparation at MUTATION_STARTED. The old Worker has already
 // drained. Its claim identifies the predecessor, never a new launch grant.
-async function prepareInstallationReaders({session, rows, reports, request, pin, settings, approval}) {
+async function prepareInstallationReaders({session, rows, reports, request, pin, settings, approval, stagingPlan}) {
   const {deploymentId, maintenanceImages, rollbackReleaseSet} = session;
   required(/^deploy-[a-zA-Z0-9_-]{1,153}$/.test(deploymentId) && request.command === 'installation-stage' &&
     request.phase === 'MUTATION_STARTED' && session.phase === request.phase);
@@ -404,6 +404,18 @@ async function prepareInstallationReaders({session, rows, reports, request, pin,
       digest(approval[key]) && cut.details[key] === approval[key]) &&
     predecessor?.activeClaimSha256 === backend.activeClaimSha256 && predecessor.image === rollbackReleaseSet.backend &&
     binding.content.applicationCommit === request.targetCommit && binding.content.images.backend.image === prior.candidateBackend);
+  const {readers: definitions, ...pins} = stagingPlan;
+  const installationRequestSha256 = sha(JSON.stringify(Object.keys(request).sort().map(key => [key, request[key]])));
+  required(approval.binding.installationRequestSha256 === installationRequestSha256 &&
+    approval.binding.heartbeat === rows.at(-1).hash && approval.binding.installation === cut.hash &&
+    approval.expiresAt > Date.now() + 30000 && digest(approval.recoveryReadySha256) &&
+    Array.isArray(definitions) && definitions.length === prior.carriers.length &&
+    isDeepStrictEqual(pins, {installationRequestSha256, installation: cut.hash,
+      inventorySha256: sha(JSON.stringify(prior)), closureSha256: readerClosure(rows, session),
+      maintenanceSha256: binding.planSha256, rollbackReleaseSetSha256: approval.rollbackReleaseSetSha256,
+      recoveryHandoff: approval.recoveryHandoff, legacyCheckpoint: cut.details.legacyCheckpoint,
+      rollbackInventory: cut.details.rollbackInventory, independentReadback: cut.details.independentReadback,
+      recoveryReadySha256: approval.recoveryReadySha256}));
   const worker = Object.freeze({
     image: binding.content.images.backend.image, buildId: null, commit: binding.content.applicationCommit,
     role: backend.role, command: Object.freeze(['sh', 'scripts/with-backend-control-ownership.sh', ...command]),
@@ -441,7 +453,29 @@ async function prepareInstallationReaders({session, rows, reports, request, pin,
     priorWorker: backend.activeClaimSha256, previousBackend: rollbackReleaseSet.backend,
     candidateBackend: binding.content.images.backend.image};
   required(Object.keys(observed).every(key => isDeepStrictEqual(observed[key], prior[key])));
-  return {...observed, worker, terminalClaims, apiPlans: Object.freeze(apiPlans), predecessors: prior.carriers};
+  // Inventory is service-sorted, whereas the terminal journal is Worker first
+  // followed by publication order. Join by service, never by terminal index.
+  const registryBind = {type: 'bind', source: registrySource, target: registryTarget, read_only: true,
+    bind: {create_host_path: false, propagation: 'rprivate'}};
+  for (const [index, old] of prior.carriers.entries()) {
+    const definition = definitions[index];
+    const standalone = old.service === 'backend';
+    const target = standalone ? worker : apiPlans.find(api => api.service === old.service);
+    required(target && Array.isArray(definition.prior.mounts) && isDeepStrictEqual(definition, {
+      service: old.service, name: standalone ? '/sabalanerp-backend-1' : target.name, buildId: target.buildId,
+      cmd: target.command, network: standalone ? definition.network : target.networkMode,
+      entrypoint: definition.entrypoint,
+      prior: {id: old.id, image: old.image, mounts: definition.prior.mounts, mountsSha256: old.mountsSha256,
+        lifetimeSha256: old.lifetimeSha256, restart: definition.prior.restart, activeClaimSha256: old.activeClaimSha256,
+        terminalClaimSha256: standalone ? terminalClaims[0] : target.predecessor.terminalClaimSha256},
+      staged: {image: target.image, restart: 'no', status: 'created', registry: registryBind},
+    }));
+    // The full mount projection, restart, network and entrypoint are matched
+    // against the still-present stopped container before any staging boundary.
+    preservedReaderMounts({Mounts: definition.prior.mounts}, old, false);
+  }
+  return {...observed, worker, terminalClaims, apiPlans: Object.freeze(apiPlans), predecessors: prior.carriers,
+    definitions};
 }
 
 function preservedReaderMounts(row, predecessor, staged) {
@@ -527,6 +561,9 @@ function inspectCreatedReaders(context, plan) {
     const service = config.Labels['com.docker.compose.service'];
     const reader = expected.get(service);
     const predecessor = plan.predecessors.find(item => item.service === service);
+    const definition = plan.definitions.find(item => item.service === service);
+    required(definition && row.Name === definition.name && host.NetworkMode === definition.network &&
+      isDeepStrictEqual(config.Cmd, definition.cmd) && isDeepStrictEqual(config.Entrypoint, definition.entrypoint));
     required(predecessor && !priorIds.has(row.Id) && digest(row.Id) &&
       reader && expected.delete(service) && row.Image === reader.image &&
       config.Labels['com.docker.compose.project'] === 'sabalanerp' &&
@@ -591,6 +628,18 @@ async function createInstallationReaders(context, plan) {
       state.Dead === false && state.OOMKilled === false && host.AutoRemove === false && host.Privileged === false &&
       sha(JSON.stringify([state.StartedAt, row.RestartCount])) === old.lifetimeSha256);
     preservedReaderMounts(row, old, false);
+    const definition = plan.definitions.find(item => item.service === old.service);
+    required(definition && definition.name === row.Name && definition.network === host.NetworkMode &&
+      (host.NetworkMode === 'sabalanerp_app_network' || (old.service === 'backend' && host.NetworkMode === 'none')) &&
+      !host.PidMode && !host.Init && host.PublishAllPorts === false && !Object.keys(host.PortBindings ?? {}).length &&
+      ['no','unless-stopped'].includes(host.RestartPolicy.Name) && host.RestartPolicy.MaximumRetryCount === 0 &&
+      definition.prior.restart === host.RestartPolicy.Name && isDeepStrictEqual(definition.cmd, config.Cmd) &&
+      isDeepStrictEqual(definition.entrypoint, config.Entrypoint) &&
+      (config.Entrypoint === null || isDeepStrictEqual(config.Entrypoint, ['docker-entrypoint.sh'])));
+    const mounts = row.Mounts.map(({Type, Name, Source, Destination, RW, Mode, Propagation}) =>
+      ({Type, Name, Source, Destination, RW, Mode, Propagation}));
+    const byDestination = (a, b) => a.Destination < b.Destination ? -1 : a.Destination > b.Destination ? 1 : 0;
+    required(isDeepStrictEqual(mounts.sort(byDestination), [...definition.prior.mounts].sort(byDestination)));
   }
   required(!remaining.size);
   await context.assertOwnership();
@@ -598,7 +647,7 @@ async function createInstallationReaders(context, plan) {
   // them, and never treat missing predecessors as permission to create.
   required(rows.every(row => !targets.has(row.Name)), 'BIOMETRIC_INSTALLATION_STAGER_UNAVAILABLE');
   // A renamed predecessor would still be counted by the service-label census.
-  // There is no independently bound, non-colliding Worker definition here.
+  // The projection carries no private Compose inputs or qualified restore executor.
   throw new Error('BIOMETRIC_INSTALLATION_STAGER_UNAVAILABLE');
 }
 
@@ -1179,12 +1228,15 @@ async function withInstallationOwner(input, work, observationOnly, recoverySteps
         expected = {inventorySha256, rollbackInventory, independentReadback};
         return {...expected, expiresAt};
       },
-      async stageApprovedCarriers() {
+      async stageApprovedCarriers(stagingPlan) {
         required(staging && installationGate.getStore() === gate && gate.live && gate.ready && !gate.started);
         gate.started = true;
         await gate.assertOwnership();
+        required(stagingPlan && Object.isFrozen(stagingPlan) && Array.isArray(stagingPlan.readers) &&
+          Object.isFrozen(stagingPlan.readers) && stagingPlan.readers.every(item => item && Object.isFrozen(item) &&
+            Object.isFrozen(item.prior) && Object.isFrozen(item.staged)));
         gate.staged = await stageInstallationFleet({session, rows, reports, request, pin, settings, approval, review,
-          assertOwnership: gate.assertOwnership});
+          stagingPlan: structuredClone(stagingPlan), assertOwnership: gate.assertOwnership});
         return gate.assertOwnership();
       },
       async withVerifiedStagedFleet(callback) {

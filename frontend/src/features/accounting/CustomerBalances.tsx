@@ -1,0 +1,219 @@
+'use client';
+
+import React, { useEffect, useState } from 'react';
+import { ErpBadge, ErpButton, ErpCard, ErpDisclosure, ErpField, ErpInlineState, ErpInput,
+  ErpLoading, ErpMetricGrid, ErpPersianDateField, ErpSelect, ErpSummaryGrid } from '@/components/erp';
+import { accountMoney } from './customerAccountModel';
+import { accountingFailureMessage, dateFa } from './accountingUi';
+
+export type BalanceRow = {
+  kind: 'invoice' | 'contract' | 'receipt' | 'other' | 'advance';
+  id: string; customerId: string; customerName: string; label: string;
+  at?: string; contractId?: string; contractNumber?: string; invoiceId?: string;
+  original: string; remaining: string; allocated?: string; discount?: string;
+  returned?: string; corrected?: string; credit?: string; goods?: string; invoices?: string;
+  designated?: string; reserved?: string; refundable?: string; status?: string;
+  details: { label: string; amount?: string; at?: string; contractId?: string;
+    contractNumber?: string; voucherId?: string; invoiceId?: string; openShare?: boolean }[];
+};
+
+type Report = { rows: BalanceRow[]; issues: string[]; canExport: boolean };
+type ReportPage = Report & { page: number; totalPages: number };
+
+export async function readBalances(read: (page: number) => Promise<ReportPage>): Promise<Report> {
+  const rows: BalanceRow[] = [];
+  const issues = new Set<string>();
+  let totalPages = 1;
+  let canExport = true;
+  for (let page = 1; page <= totalPages; page++) {
+    const data = await read(page);
+    if (data.page !== page || !Number.isSafeInteger(data.totalPages) || data.totalPages < 0 ||
+        (page > 1 && data.totalPages !== totalPages)) throw new Error('صفحه‌بندی گزارش تغییر کرد.');
+    totalPages = data.totalPages;
+    rows.push(...data.rows);
+    data.issues.forEach(issue => issues.add(issue));
+    canExport = canExport && data.canExport === true;
+  }
+  return { rows, issues: Array.from(issues), canExport };
+}
+
+type Kind = BalanceRow['kind'];
+const categories: Record<Kind, string> = {
+  invoice: 'فاکتورهای تسویه‌نشده',
+  contract: 'قراردادهای تسویه‌نشده',
+  receipt: 'دریافت‌های آزاد',
+  advance: 'پیش‌دریافت‌های اختصاصی',
+  other: 'سایر بدهی‌های باز',
+};
+type Props = {
+  customerId?: string;
+  initialKind?: string | null;
+  onEvidence?: (voucherId: string) => void;
+  canEdit?: boolean;
+  canManage?: boolean;
+  canRefund?: boolean;
+  canExport?: boolean;
+  onNavigate?: (row: BalanceRow, action: 'allocate' | 'receive' | 'discount' | 'contract' | 'refund') => void;
+};
+
+function amounts(row: BalanceRow) {
+  const values: [string, string | undefined][] = [
+    [row.kind === 'receipt' ? 'مبلغ مؤثر' : 'مبلغ اولیه', row.original],
+    ['تخصیص از دریافت', row.allocated], ['سایر اعتبارها', row.credit],
+    ['تخفیف', row.discount], ['برگشت', row.returned], ['اثر اصلاحات', row.corrected],
+    ['کالای در انتظار خروج', row.goods], ['مانده صورتحساب‌ها', row.invoices],
+    ['اختصاص‌یافته مصرف‌نشده', row.designated], ['رزروشده', row.reserved],
+    ['قابل استرداد', row.refundable],
+  ];
+  if (row.kind === 'advance') {
+    values.push(['قابل آزادسازی', (BigInt(row.remaining) - BigInt(row.reserved ?? '0')).toString()]);
+  }
+  return values.flatMap(([label, amount]) => amount == null ? [] : [{ label, value: accountMoney(amount) }]);
+}
+
+function BalanceItem({ row, customerId, onNavigate, onEvidence, canEdit, canManage, canRefund, asOf }: Props & {
+  row: BalanceRow; asOf: string;
+}) {
+  const navigate = asOf || !customerId || row.customerId !== customerId ? undefined : onNavigate;
+  const debt = row.kind === 'invoice' || row.kind === 'other';
+  const shared = row.kind === 'invoice' && new Set(row.details.map(detail => detail.invoiceId).filter(Boolean)).size > 1;
+  // Corrections can add more than one open line for the same posting.
+  const openShares = new Map(row.details.filter(detail => detail.openShare && detail.invoiceId)
+    .map(detail => [detail.invoiceId, detail] as const));
+  const debtActions = (target: BalanceRow) => navigate && debt && <>
+    {canEdit && <ErpButton label="ثبت دریافت" onClick={() => navigate(target, 'receive')} />}
+    {canEdit && <ErpButton label="تخصیص دریافت" onClick={() => navigate(target, 'allocate')} />}
+    {canManage && row.kind === 'invoice' && target.invoiceId && <ErpButton label="ثبت تخفیف" onClick={() => navigate(target, 'discount')} />}
+  </>;
+  return <ErpDisclosure density="compact" title={
+    <span className="flex flex-wrap items-center gap-x-4 gap-y-2">
+      {!customerId && <strong>{row.customerName}</strong>}
+      <span>{row.label}</span>
+      {!shared && row.kind !== 'contract' && row.contractNumber && <span>قرارداد {row.contractNumber}</span>}
+      {row.at && <span className="text-xs sds-text-secondary">{dateFa(row.at)}</span>}
+      {row.status && <ErpBadge tone="info">{row.status}</ErpBadge>}
+      <strong className="ms-auto">{accountMoney(row.remaining)}</strong>
+    </span>
+  }>
+    <div className="space-y-3">
+      <ErpSummaryGrid items={amounts(row)} columns={3} />
+      {row.details.map((detail, index) => <div key={index} className="flex flex-wrap items-center gap-3 text-sm">
+        <span>{detail.label}</span>
+        {detail.at && <span>{dateFa(detail.at)}</span>}
+        {detail.contractNumber && <span>قرارداد {detail.contractNumber}</span>}
+        {detail.amount != null && <strong>{accountMoney(detail.amount)}</strong>}
+        {!asOf && customerId && onEvidence && detail.voucherId && <ErpButton label="مشاهده سند" tone="neutral"
+          onClick={() => onEvidence(detail.voucherId!)} />}
+        {detail.invoiceId && shared && openShares.get(detail.invoiceId) === detail && debtActions({ ...row, invoiceId: detail.invoiceId,
+          contractId: detail.contractId, contractNumber: detail.contractNumber })}
+      </div>)}
+      <div className="flex flex-wrap gap-2">
+        {!customerId && !asOf && <ErpButton label="حساب مشتری"
+          href={`/dashboard/accounting/customer-accounts/${encodeURIComponent(row.customerId)}?view=balances&kind=${row.kind}`} />}
+        {navigate && <>
+          {canEdit && row.kind === 'contract' && <ErpButton label="ثبت دریافت" onClick={() => navigate(row, 'receive')} />}
+          {!shared && debtActions(row)}
+          {canEdit && row.kind === 'receipt' && <ErpButton label="تخصیص وجه" onClick={() => navigate(row, 'allocate')} />}
+          {!shared && row.contractId &&
+            <ErpButton label="مشاهده قرارداد" onClick={() => navigate(row, 'contract')} />}
+          {canRefund && row.kind === 'receipt' && BigInt(row.refundable ?? '0') > BigInt(0) &&
+            <ErpButton label="استرداد" onClick={() => navigate(row, 'refund')} />}
+        </>}
+      </div>
+    </div>
+  </ErpDisclosure>;
+}
+
+export function BalanceResults({ report, kind, asOf, ...props }: Props & {
+  report: Report; kind: Kind; asOf: string;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const rows = report.rows.filter(row => row.kind === kind);
+  const total = rows.reduce((sum, row) => sum + BigInt(row.remaining), BigInt(0));
+  const title = categories[kind];
+  async function download(format: 'xlsx' | 'pdf') {
+    setBusy(true);
+    setFailed(false);
+    try {
+      const { exportBalances } = await import('./customerBalanceExport');
+      await exportBalances(format, title, asOf, rows);
+    } catch {
+      setFailed(true);
+    } finally { setBusy(false); }
+  }
+  return <div className="space-y-3">
+    {report.issues.map(issue => <ErpInlineState key={issue} kind="stale" title={issue} guidance={false} />)}
+    {rows.length ? <>
+      <ErpMetricGrid density="compact" label={title} items={[
+        { label: 'جمع مانده', value: accountMoney(total.toString()), tone: 'primary' },
+        { label: 'تعداد اقلام', value: rows.length.toLocaleString('fa-IR') },
+        ...(!props.customerId ? [{ label: 'تعداد مشتریان', value: new Set(rows.map(row => row.customerId)).size.toLocaleString('fa-IR') }] : []),
+      ]} />
+      {report.canExport && props.canExport !== false && <div className="flex flex-wrap gap-2">
+        <ErpButton label="خروجی PDF" disabled={busy} onClick={() => void download('pdf')} />
+        <ErpButton label="خروجی اکسل" disabled={busy} onClick={() => void download('xlsx')} />
+      </div>}
+      {failed && <ErpInlineState kind="error" title="ساخت خروجی انجام نشد" guidance="دوباره تلاش کنید." />}
+      {rows.map(row => <BalanceItem key={JSON.stringify([row.customerId, row.kind, row.id])} row={row} asOf={asOf} {...props} />)}
+    </> : <ErpInlineState kind="empty" title="در این گروه مانده بازی وجود ندارد" guidance={false} />}
+  </div>;
+}
+
+function BalanceQuery({ search, asOf, kind, ...props }: Props & { search: string; asOf: string; kind: Kind }) {
+  const [report, setReport] = useState<Report>();
+  const [error, setError] = useState('');
+  const { customerId } = props;
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    const timer = window.setTimeout(async () => {
+      try {
+        const { default: api } = await import('@/lib/api');
+        const result = await readBalances(async page => {
+          const response = await api.get('/accounting/ledger/customer-balances', {
+            params: { customerId, asOf: asOf || undefined, page, pageSize: 25, search: search || undefined },
+            signal,
+          });
+          return response.data.data;
+        });
+        if (!signal.aborted) setReport(result);
+      } catch (reason) {
+        if (!signal.aborted) setError(accountingFailureMessage(reason, 'بارگیری گزارش کامل نشد.'));
+      }
+    }, search ? 300 : 0);
+    return () => { window.clearTimeout(timer); controller.abort(); };
+  }, [customerId, asOf, search]);
+
+  if (error) return <ErpInlineState kind="error" title={error} guidance="گزارش را به‌روزرسانی کنید." />;
+  if (!report) return <ErpLoading />;
+  return <BalanceResults key={kind} {...props} asOf={asOf} kind={kind} report={report} />;
+}
+
+export function CustomerBalances(props: Props) {
+  const [search, setSearch] = useState('');
+  const [asOf, setAsOf] = useState('');
+  const [kind, setKind] = useState<Kind>(() => props.initialKind && Object.prototype.hasOwnProperty.call(categories, props.initialKind) ? props.initialKind as Kind : 'invoice');
+  const [refresh, setRefresh] = useState(0);
+  const query = props.customerId ? '' : search.trim();
+  return <div dir="rtl" className="min-w-0 space-y-3">
+    <ErpCard className="grid items-end gap-3 p-3 sm:grid-cols-2 xl:grid-cols-4">
+      {!props.customerId && <ErpField label="جستجوی مشتری">
+        <ErpInput type="search" value={search} onChange={event => setSearch(event.target.value)} />
+      </ErpField>}
+      <ErpField label="گروه مانده">
+        <ErpSelect value={kind} onChange={event => setKind(event.target.value as Kind)}>
+          {Object.entries(categories).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+        </ErpSelect>
+      </ErpField>
+      <ErpPersianDateField valueFormat="iso-date" value={asOf} onChange={setAsOf}
+        label="تا پایان روز تهران" placeholder="مانده فعلی" disableFutureDates />
+      <div className="flex flex-wrap gap-2">
+        {asOf && <ErpButton label="مانده فعلی" onClick={() => setAsOf('')} />}
+        <ErpButton label="به‌روزرسانی" tone="neutral" onClick={() => setRefresh(previous => previous + 1)} />
+      </div>
+    </ErpCard>
+    <BalanceQuery key={JSON.stringify([props.customerId, query, asOf, refresh])}
+      {...props} search={query} asOf={asOf} kind={kind} />
+  </div>;
+}

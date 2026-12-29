@@ -9,13 +9,19 @@ const checkedBytes = bytes => {
 };
 const sumBytes = sizes => checkedBytes(sizes.reduce((total, size) => total + checkedBytes(size), 0));
 
-async function measureTree(file) {
+async function measureTree(file, wal) {
   const stat = await fs.lstat(file);
   if (stat.isSymbolicLink()) throw new Error('STORAGE_SOURCE_SYMLINK');
-  if (stat.isFile()) return Math.max(stat.size, stat.blocks * 512, 4096);
+  if (stat.isFile()) {
+    // Count only ordinary full WAL segments in the same PGDATA traversal.
+    // Unknown files and layouts keep the larger estimate.
+    if (wal && path.dirname(file) === wal.directory && /^[0-9A-F]{24}$/.test(path.basename(file)) &&
+        stat.size === 16 * 1024 ** 2 && stat.nlink === 1) wal.bytes = sumBytes([wal.bytes, stat.size]);
+    return Math.max(stat.size, stat.blocks * 512, 4096);
+  }
   if (!stat.isDirectory()) throw new Error('STORAGE_SOURCE_INVALID');
   let size = Math.max(stat.size, stat.blocks * 512, 4096);
-  for (const entry of await fs.readdir(file)) size = sumBytes([size, await measureTree(path.join(file, entry))]);
+  for (const entry of await fs.readdir(file)) size = sumBytes([size, await measureTree(path.join(file, entry), wal)]);
   return size;
 }
 
@@ -89,7 +95,7 @@ export function measureEdgeCheckpoint(repository, directory) {
 }
 
 export function deploymentCapacityRequirements({
-  sourceBytes, postgresBytes, retiringInquiryBytes = 0, recoveryRoot, postgresRoot, dockerRoot, imageRoot = dockerRoot,
+  sourceBytes, postgresBytes, rollbackFileBytes, logicalWalBytes = 0, retiringInquiryBytes = 0, recoveryRoot, postgresRoot, dockerRoot, imageRoot = dockerRoot,
   contentRoot = imageRoot, dockerTempRoot = dockerRoot, workRoot = recoveryRoot, packageRoot = recoveryRoot, safetyRoot = recoveryRoot, walRoot = postgresRoot,
   reportRoot = dockerRoot, buildBytes = 0, transfer, edgeCheckpoint,
 }) {
@@ -99,11 +105,21 @@ export function deploymentCapacityRequirements({
   // The new archive does not yet exist in recovery_coordination. Count it
   // both in checkpoint inputs and on its own volume while the package exists.
   if (edgeCheckpoint) sourceBytes = sumBytes([sourceBytes, edgeCheckpoint.retained]);
-  const businessFileBytes = checkedBytes(sourceBytes - postgresBytes);
+  const nonDatabaseBytes = checkedBytes(sourceBytes - postgresBytes);
+  // Only directories replaced by systemRecoveryEngine.replaceDirectoryContents
+  // have a second copy in safety/. The COMPLETE payload and encrypted package
+  // above still include all coordination data and the forthcoming Edge archive.
+  const businessFileBytes = checkedBytes(rollbackFileBytes ?? nonDatabaseBytes);
+  if (businessFileBytes > nonDatabaseBytes) throw Error('STORAGE_CAPACITY_INVALID');
   // The protected checkpoint also generates a column map (1 MiB) and dormant
   // role snapshot (4 MiB). Neither file exists in the source trees we measure.
   const protectedMetadataBytes = 5 * 1024 ** 2;
   const checkpoint = sumBytes([Math.ceil(sourceBytes * 1.15), protectedMetadataBytes]);
+  // The COMPLETE logical pg_dump and its tar never contain pg_wal segments.
+  // Keep the entire PGDATA allowance for staging and its 25% WAL reserve,
+  // full 15% headroom, encrypted archive and independent host reservation.
+  if (checkedBytes(logicalWalBytes) > postgresBytes) throw Error('STORAGE_CAPACITY_INVALID');
+  const logicalWork = checkedBytes(checkpoint - logicalWalBytes);
   const local = [];
   const allocation = (phase, root, purpose, bytes) => local.push({ phase, root, purpose, bytes: checkedBytes(bytes) });
 
@@ -112,8 +128,8 @@ export function deploymentCapacityRequirements({
   // its temporary PostgreSQL database. The rollback retains a file safety copy.
   for (const phase of ['capture', 'validate', 'rollback']) {
     allocation(phase, packageRoot, 'encryptedCheckpoint', checkpoint);
-    allocation(phase, workRoot, 'checkpointPayload', checkpoint);
-    if (phase === 'capture') allocation(phase, workRoot, 'checkpointTar', checkpoint);
+    allocation(phase, workRoot, 'checkpointPayload', logicalWork);
+    if (phase === 'capture') allocation(phase, workRoot, 'checkpointTar', logicalWork);
     else {
       allocation(phase, postgresRoot, 'stagedDatabase', postgresBytes);
       allocation(phase, walRoot, 'postgresWorkingReserve', Math.ceil(postgresBytes * 0.25));
@@ -121,7 +137,7 @@ export function deploymentCapacityRequirements({
     if (phase === 'rollback') allocation(phase, safetyRoot, 'rollbackFileCopies', Math.ceil(businessFileBytes * 1.25));
   }
   allocation('validate-extract', packageRoot, 'encryptedCheckpoint', checkpoint);
-  allocation('validate-extract', workRoot, 'decryptedTarAndPayload', checkpoint * 2);
+  allocation('validate-extract', workRoot, 'decryptedTarAndPayload', logicalWork * 2);
   allocation('capture', reportRoot, 'reports', 0);
   allocation('capture', dockerRoot, 'controlContainers', 0);
 
@@ -243,10 +259,27 @@ export async function readTransferCapacityPlan(file, repository) {
   }
 }
 
-export async function measureDeploymentSources(postgresRoot, sourceRoots, retiringInquiryRoot) {
+// Exact native ERP-only layout from storage-preflight.sh. Keep the full
+// estimate for any other layout, including an Inquiry transition. No size
+// or path exclusion can be supplied by an artifact or a CLI option.
+function nativeRollbackRoots(postgresRoot, sourceRoots, retiringInquiryRoot, coordination) {
+  const volume = name => '/var/lib/docker/volumes/sabalanerp_' + name + '/_data';
+  if (postgresRoot !== '/var/lib/sabalan-postgres/data' || retiringInquiryRoot ||
+      coordination !== volume('recovery_coordination')) return;
+  const replaced = ['backend_uploads', 'backend_storage_contracts', 'backend_storage_hr_hiring',
+    'backend_storage_accounting_contracts', 'backend_storage_dispatch_documents',
+    'backend_storage_support_tickets', 'backend_storage_performance_exports'].map(volume);
+  if (sourceRoots.length === replaced.length + 1 &&
+      [...replaced, coordination].every(root => sourceRoots.includes(root))) return replaced;
+}
+
+export async function measureDeploymentSources(postgresRoot, sourceRoots, retiringInquiryRoot, coordination) {
   if (!sourceRoots.length) throw new Error('STORAGE_SOURCE_INVALID');
   const roots = [...new Set([postgresRoot, ...sourceRoots, ...(retiringInquiryRoot ? [retiringInquiryRoot] : [])])];
-  const bytes = await Promise.all(roots.map(root => measureTree(root)));
+  const replaced = nativeRollbackRoots(postgresRoot, sourceRoots, retiringInquiryRoot, coordination);
+  const wal = replaced && { directory: path.join(postgresRoot, 'pg_wal'), bytes: 0 };
+  const bytes = await Promise.all(roots.map(root => measureTree(root, root === postgresRoot ? wal : undefined)));
   return { postgresBytes: bytes[0], sourceBytes: sumBytes(bytes),
+    ...(replaced && { logicalWalBytes: wal.bytes, rollbackFileBytes: sumBytes(replaced.map(root => bytes[roots.indexOf(root)])) }),
     retiringInquiryBytes: retiringInquiryRoot ? bytes[roots.indexOf(retiringInquiryRoot)] : 0 };
 }

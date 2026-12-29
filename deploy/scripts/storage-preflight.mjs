@@ -146,8 +146,16 @@ export async function storagePreflight(args) {
         uncompressedBytes: Number(one('--forecast-image-bytes')),
       } : undefined;
     if (stage === 'transfer') transferArchiveBytes = transfer.archiveBytes;
+    // Only the protected native application build/transfer plans use this
+    // logical checkpoint model. Leave physical backups and generic forecasts alone.
+    const logicalPlan = mode === 'plan' && qualifiedRepository === '/opt/sabalanerp' &&
+      process.env.DEPLOYMENT_APPLICATION_TOPOLOGY === 'erp-only' &&
+      ((stage === 'maintenance' && process.env.DEPLOYMENT_STORAGE_STAGE === 'native-build') ||
+       (stage === 'transfer' && ['private-erp-transfer','private-frontend-transfer'].includes(process.env.DEPLOYMENT_STORAGE_STAGE)));
     requirements = async () => deploymentCapacityRequirements({
-      ...await measureDeploymentSources(postgresRoot, sourceRoots, values.has('--retiring-inquiry-root') ? one('--retiring-inquiry-root') : undefined),
+      ...await measureDeploymentSources(postgresRoot, sourceRoots,
+        values.has('--retiring-inquiry-root') ? one('--retiring-inquiry-root') : undefined,
+        logicalPlan ? scannerCoordination : undefined),
       postgresRoot, recoveryRoot, dockerRoot: storageRoot, reportRoot: one('--report-root'), imageRoot, contentRoot,
       dockerTempRoot: path.join(storageRoot, 'tmp'),
       workRoot: path.join(recoveryRoot, 'work'), packageRoot: path.join(recoveryRoot, 'packages'),

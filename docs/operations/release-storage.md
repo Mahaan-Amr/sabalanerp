@@ -8,6 +8,8 @@ Use the [qualified artifact path](qualified-erp-artifacts.md) with the existing 
 
 Recheck references and exact identities immediately before reclaiming eligible Sabalan objects. Audit removals and measure again. Preserve active operations, foreign workloads, unknown ownership, browser support, incident holds, recovery dependencies and in-use files. Never blanket-prune containers, volumes or images. If required space is still missing, stop before allocation and report measured shortfall, protected items and actual reclaimed space. A forecast shortage after success is a warning for the next update.
 
+For the native ERP-only COMPLETE checkpoint, count the full cluster when reserving PostgreSQL staging, WAL working space, encryption and independent storage. The temporary logical dump and its tar omit physical WAL segments. Measure ordinary 16 MiB segments in the same PGDATA walk and keep the full growth margin. The rollback safety copy covers the seven business directories replaced by `systemRecoveryEngine`. Coordination data and the new Edge archive remain in both the payload and the encrypted package. The live archive also occupies its own volume. Unknown layouts and Inquiry transitions retain the full estimate. This calculation applies to logical deployment checkpoints only. It cannot size a physical base backup or authorize WAL retirement.
+
 ## What stays
 
 - The serving release and the immediately preceding healthy immutable release for ordinary code rollback. Additional objects remain while any supported browser, operation, recovery point, legacy transition or incident depends on them.

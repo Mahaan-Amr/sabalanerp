@@ -488,6 +488,13 @@ function beforeReaderDrain(capturing) {
   return { before, expires, rollbackReleaseSetSha256: rollbackBinding(first) };
 }
 
+function readerMountsSha256(mounts) {
+  return hash(mounts.map(m => {
+    assert.ok(typeof m.Type === 'string' && typeof m.Destination === 'string' && typeof m.RW === 'boolean');
+    return hash([m.Type, m.Name ?? null, m.Source ?? null, m.Destination, m.RW, m.Mode ?? null, m.Propagation ?? null]);
+  }).sort());
+}
+
 const inspectInterruptedDrain = Symbol('inspect-interrupted-drain');
 
 // Keep Docker inspect output in memory only. Persist no environment, command,
@@ -584,14 +591,10 @@ async function readerInventory(request, rollbackReleaseSetSha256, guard, recorde
   } else assert.equal(expectedSlots.length, 0);
   const carriers = [...expected].sort().map(service => {
     const row = rows.get(service);
-    const mounts = row.Mounts.map(m => {
-      assert.ok(typeof m.Type === 'string' && typeof m.Destination === 'string' && typeof m.RW === 'boolean');
-      return hash([m.Type, m.Name ?? null, m.Source ?? null, m.Destination, m.RW, m.Mode ?? null, m.Propagation ?? null]);
-    }).sort();
     return { service, id: row.Id, image: row.Image, status: row.State.Status, health: row.State.Health?.Status ?? null,
       activeClaimSha256: claims.get(service).active,
       instanceSha256: hash([row.State.Pid, row.State.StartedAt, row.RestartCount]),
-      lifetimeSha256: hash([row.State.StartedAt, row.RestartCount]), mountsSha256: hash(mounts) };
+      lifetimeSha256: hash([row.State.StartedAt, row.RestartCount]), mountsSha256: readerMountsSha256(row.Mounts) };
   });
   assert.deepEqual(census(), ids);
   assert.deepEqual(await routing.readPublication(), head);
@@ -861,6 +864,53 @@ async function orderedReaderDrain({ owner, request, before, predecessor, proof, 
   // independent readback, SQL quiet and descendant closure for this census.
 }
 
+// A staged standalone Worker must never be treated as an ACTIVE runtime.
+// Check the scoped view in place so the owner can verify the original row.
+function verifyCreatedWorker(row, inventory, registry, base, registryTarget, verifyBiometricFleet) {
+  const { Config: config, State: state, HostConfig: host, NetworkSettings: net, Mounts: mounts } = row;
+  const labels = config.Labels;
+  const prior = inventory.carriers.find(item => item.service === 'backend');
+  assert.ok(prior.status === 'running' && prior.health === 'healthy' && prior.id !== row.Id &&
+    prior.image === inventory.previousBackend && prior.activeClaimSha256 === inventory.priorWorker &&
+    row.Image === inventory.candidateBackend && row.Name === '/sabalanerp-backend-1' &&
+    labels['com.docker.compose.project'] === 'sabalanerp' && labels['com.docker.compose.service'] === 'backend' &&
+    labels['com.docker.compose.oneoff'] === 'False' && labels['io.sabalan.performance.source-commit'] === targetCommit &&
+    !Object.hasOwn(labels, 'io.sabalan.browser.build-id'));
+  assert.ok(state.Status === 'created' && state.Pid === 0 && state.Running === false && state.Paused === false &&
+    state.Restarting === false && state.Dead === false && state.OOMKilled === false && state.ExitCode === 0 &&
+    state.Error === '' && state.StartedAt === '0001-01-01T00:00:00Z' && state.FinishedAt === state.StartedAt &&
+    row.RestartCount === 0 && host.RestartPolicy.Name === 'no' && host.RestartPolicy.MaximumRetryCount === 0 &&
+    host.AutoRemove === false && host.Privileged === false && !host.PidMode && !host.Init &&
+    host.PublishAllPorts === false && ['none', 'sabalanerp_app_network'].includes(host.NetworkMode) &&
+    Object.keys(net.Networks).every(name => name === host.NetworkMode));
+  for (const ports of [host.PortBindings, net.Ports]) if (ports !== null) assert.deepEqual(ports, {});
+  assert.deepEqual(config.Cmd, ['sh', 'scripts/with-backend-control-ownership.sh', 'sh', 'scripts/start-backend.sh']);
+  if (config.Entrypoint !== null) assert.deepEqual(config.Entrypoint, ['docker-entrypoint.sh']);
+  const names = config.Env.map(line => line.split('=', 1)[0]);
+  assert.ok(new Set(names).size === names.length && !names.some(name =>
+    name.startsWith('DEPLOYMENT_SMS_') || name.startsWith('ERP_API_') ||
+    ['SABALAN_DIRECT_TARGET', 'DEPLOYMENT_ACCOUNTING_GRANT_SHA256', 'DEPLOYMENT_LEASE_TOKEN'].includes(name)) &&
+    (!names.includes('BACKEND_RUNTIME_ROLE') || config.Env.includes('BACKEND_RUNTIME_ROLE=standalone')) &&
+    config.Env.includes('APP_COMMIT=' + targetCommit) && config.Env.includes('SABALAN_DATABASE_TRANSPORT=native-postgres-v1'));
+  const protectedPaths = ['/run/sabalan-native-sms.json', '/run/sabalan-native-sms-drain.json',
+    '/run/sabalan-buyer-sms-hold.json', '/run/sabalan-sms-installation.json', '/run/sabalan-native-accounting.json'];
+  const safe = value => typeof value === 'string' && path.posix.isAbsolute(value) && value !== '/' &&
+    path.posix.resolve(value) === value && protectedPaths.every(file =>
+      value !== file && !file.startsWith(value + '/') && !value.startsWith(file + '/'));
+  assert.ok(Object.keys(config.Volumes ?? {}).every(safe) && mounts.every(m =>
+    safe(m.Destination) && (m.Type === 'bind' || m.Type === 'volume') && safe(m.Source)) &&
+    new Set(mounts.map(m => m.Destination)).size === mounts.length);
+  verifyBiometricFleet(registry, base, [row.Id], [row]);
+  const preserved = mounts.filter(m => m.Destination !== registryTarget);
+  assert.ok(preserved.length === mounts.length - 1 && preserved.every(m => typeof m.Mode === 'string') &&
+    readerMountsSha256(preserved) === prior.mountsSha256);
+  const volume = preserved.find(m => m.Destination === '/app/recovery-coordination');
+  const socket = preserved.find(m => m.Destination === '/run/sabalan-postgres');
+  assert.ok(volume?.Type === 'volume' && volume.Name === 'sabalanerp_recovery_coordination' &&
+    volume.Source === coordination && volume.RW === true && socket?.Type === 'bind' &&
+    socket.Source === socket.Destination && socket.RW === false && socket.Propagation === 'rprivate');
+}
+
 // The installation owner keeps the reviewed Docker census and parsed registry
 // base inside its live gate. Never accept these from the CLI or carrier env.
 async function verifyStagedReaders(owner, request, predecessor, handoff, cut, guard) {
@@ -869,6 +919,7 @@ async function verifyStagedReaders(owner, request, predecessor, handoff, cut, gu
   const { BrowserRoutingStore } = await import('./browser-routing-store.mjs');
   const { compileBrowserApiBindings, erpApiService } = await import('./browser-release-routing.mjs');
   const { verifyCreatedErpApiCarrier } = await import('./erp-api-carrier.mjs');
+  const { registryTarget, verifyBiometricFleet } = await import('./biometric-registry-binding.mjs');
   const routing = new BrowserRoutingStore({ directory: path.join(repository, '.deploy-state/erp-blue-green/publications') });
   let entered = false, verified = false;
   await owner.withVerifiedStagedFleet(async ({ proof, rows, registry, base }) => {
@@ -914,6 +965,8 @@ async function verifyStagedReaders(owner, request, predecessor, handoff, cut, gu
     });
     assert.ok(!remaining.size && rows.some(row => row.Image === previousBackend));
     assert.equal(hash([...identities].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)), stagedFleetSha256);
+    const workerIndex = identities.findIndex(item => item[1] === 'backend');
+    verifyCreatedWorker(rows[workerIndex], inventory, registry, base, registryTarget, verifyBiometricFleet);
     const worker = readerClaim(null, priorWorker, true);
     assert.equal(worker.terminal, closure.terminalClaims[0]);
     assert.equal(closure.terminalClaims.length, apis.size + 1);

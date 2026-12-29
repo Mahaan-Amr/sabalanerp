@@ -11,7 +11,7 @@ import subprocess
 
 from erp_native_release import observer, release_lock
 from erp_release_operator import ROOT, ENV_FILE, require
-from erp_sms_checkpoint_control import _sms_checkpoint_control
+from erp_sms_checkpoint_control import _drained_command
 from erp_sms_checkpoint_owner import _render_checkpoint
 from erp_sms_checkpoint_retention import _sms_checkpoint_retention
 from erp_sms_lease import _private, _unique
@@ -21,9 +21,9 @@ from native_source import _docker
 import native_postgres_transport as transport
 
 
-def _sms_heartbeat(*, lock, session, identity, pin, advisory_pid, plan_raw, operator_commit):
+def _sms_heartbeat(*, lock, session, identity, pin, advisory_pid, plan_raw, operator_commit, before_retention=False):
     """Bind before _owned_checkpoint. Never call in its child or during quiet checks."""
-    require(type(lock) is InheritedHost and Path.cwd() == ROOT and os.geteuid() == os.getegid() == 0
+    require(type(before_retention) is bool and type(lock) is InheritedHost and Path.cwd() == ROOT and os.geteuid() == os.getegid() == 0
             and 'erp_sms_heartbeat.py' in _SOURCES and type(advisory_pid) is int and advisory_pid > 1)
     owner = os.getpid()
     held = lock.check()
@@ -70,18 +70,10 @@ def _sms_heartbeat(*, lock, session, identity, pin, advisory_pid, plan_raw, oper
             roles = transport.verify_control_graph(operation, graph)
             require(transport.verify_original_roles(identity, graph, pin['release']['operation']) == roles)
             image, = json.loads(_docker('image', 'inspect', session['controlImage']))
-            retention = _sms_checkpoint_retention(lock=lock, session=session)
-            argv, env = _sms_checkpoint_control(session=session, identity=identity, graph=graph,
-                                               image_inspect=image,
-                                               retention_sha256=retention['DEPLOYMENT_REMOTE_RETENTION_RECEIPT_SHA256'])
-            # Reuse the pinned render, never the checkpoint name or its ownership wrapper.
-            run = argv.index('run')
-            require(argv[run:run+9] == ['run', '-T', '--rm', '--name', 'sabalan-checkpoint-' + operation,
-                                        '--no-deps', '--pull=never', '--entrypoint', 'sh'])
-            require(argv[-4:] == ['deployment', 'scripts/with-backend-control-ownership.sh', 'node',
-                                  'dist/scripts/deployment-checkpoint.js'])
-            args = argv[:run+3] + argv[run+5:run+7] + argv[run+9:-4]
-            args.extend(['deployment', 'node', 'dist/scripts/deployment-control.js', 'heartbeat'])
+            retention = {} if before_retention else _sms_checkpoint_retention(lock=lock, session=session)
+            args, env = _drained_command(session=session, identity=identity, graph=graph, image_inspect=image,
+                                         action='heartbeat',
+                                         retention_sha256=retention.get('DEPLOYMENT_REMOTE_RETENTION_RECEIPT_SHA256'))
             require(all(env[key] == value for key, value in retention.items()))
             _render_checkpoint(args, env, graph, identity)
             guard()
@@ -95,7 +87,8 @@ def _sms_heartbeat(*, lock, session, identity, pin, advisory_pid, plan_raw, oper
             require(result.returncode == 0)
             guard()
             sources()
-            require(_sms_checkpoint_retention(lock=lock, session=session) == retention)
+            if not before_retention:
+                require(_sms_checkpoint_retention(lock=lock, session=session) == retention)
             current, raw = journal_bytes()
             require(os.path.samestat(prior, current) and raw.startswith(prefix))
             added = raw[len(prefix):]

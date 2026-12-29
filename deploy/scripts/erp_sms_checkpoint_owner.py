@@ -1,7 +1,6 @@
-"""Private checkpoint child for the original heartbeat owner. No CLI.
+"""Private checkpoint preparation and capture under the original FD9 owner.
 
-Called only after independent admission, retention, configuration recording
-and the final heartbeat. Exit is not evidence of checkpoint verification.
+No CLI or admission. A successful child exit alone does not authorize mutation.
 """
 import hashlib
 import json
@@ -62,12 +61,120 @@ def _edge_archive(session, name):
     return path, (info.st_dev, info.st_ino, info.st_size, info.st_ctime_ns, info.st_mtime_ns)
 
 
-def _prepare_edge_capture(*, lock, session, identity, pin, advisory_pid, operator_commit):
-    """Run after drain under the original owner's heartbeat, before retention.
+def _owned_preparation(argv, env, heartbeat, *, host):
+    """Wait for this child and its original pipes, including after a failed renewal."""
+    child = subprocess.Popen(argv, cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, pass_fds=(9,) if host else ())
+    failed = False
+    while True:
+        try:
+            output, errors = child.communicate(timeout=60)
+            break
+        except subprocess.TimeoutExpired:
+            try:
+                require(heartbeat() is True)
+            except BaseException:
+                failed = True
+        except BaseException:
+            failed = True
+            if child.returncode is not None:
+                raise RuntimeError('ERP_SMS_PREPARATION_HOLD') from None
+    require(not failed and child.returncode == 0 and not errors and len(output) <= 8192)
+    return output
 
-    The continuation is private to this process. Call it only after the
-    BEFORE_CHECKPOINT receipt and configuration record have been persisted.
+
+def _retain_before_checkpoint(*, lock, session, identity, pin, heartbeat, verify):
+    """Use the same export, restricted SSH owner and receipt as deploy.sh."""
+    from erp_sms_checkpoint_control import _drained_command
+    from erp_sms_lease import _unique
+
+    verify()
+    operation = session['deploymentId']
+    reports = ROOT / 'reports/deploy'
+    suffix = operation + '-BEFORE_CHECKPOINT.json'
+    holds = reports / ('retention-holds-' + suffix)
+    receipt = reports / ('remote-retention-' + suffix)
+    host = observer()
+    host.trusted(reports, True)
+    require(not os.path.lexists(receipt) and not os.path.lexists(holds))
+    backup, = [line.partition('=')[2] for line in ENV_FILE.read_text().splitlines()
+               if line.startswith('DEPLOYMENT_BACKUP_HOST=')]
+    require(re.fullmatch('[A-Za-z0-9][A-Za-z0-9.-]*', backup))
+    mount = _mount(backup, _REMOTE)
+    graph = transport.render_graph(ENV_FILE, identity, ROOT)
+    roles = transport.verify_control_graph(operation, graph)
+    require(transport.verify_original_roles(identity, graph, pin['release']['operation']) == roles)
+    image, = json.loads(_docker('image', 'inspect', session['controlImage']))
+    argv, env = _drained_command(session=session, identity=identity, graph=graph,
+                                 image_inspect=image, action='export-holds')
+    try:
+        _render_checkpoint(argv, env, graph, identity)
+        verify()
+        exported = _owned_preparation(argv, env, heartbeat, host=False)
+        require(json.loads(exported, object_pairs_hook=_unique) == {'file': '/app/deployment-reports/' + holds.name})
+    finally:
+        env.clear()
+    verify()
+    digest = host.file_digest(holds)
+    require(_mount(backup, _REMOTE) == mount and not os.path.lexists(receipt))
+    raw = _owned_preparation(['/usr/bin/node', Path(__file__).with_name('backup-retention-host.mjs'),
+                              ENV_FILE, operation, 'BEFORE_CHECKPOINT', receipt, holds],
+                             {'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'}, heartbeat, host=True)
+    verify()
+    retained = _sms_checkpoint_retention(lock=lock, session=session)
+    require(json.loads(raw, object_pairs_hook=_unique) == {
+        'file': str(receipt), 'sha256': retained['DEPLOYMENT_REMOTE_RETENTION_RECEIPT_SHA256']})
+    require(host.file_digest(holds) == digest and _mount(backup, _REMOTE) == mount)
+    return retained
+
+
+def _configuration_cut(*, lock, session, plan_raw, maintenance, mode, action):
+    """Run the exact configuration bootstrap pinned in the operator's deploy.sh."""
+    require(mode in ('legacy', 'protected') and action in ('status', 'record', 'verify'))
+    require(re.fullmatch('[a-f0-9]{64}', maintenance) and hashlib.sha256(plan_raw).hexdigest() == maintenance)
+    held = lock.check()
+    host = observer()
+    plan = BASE / ('review-maintenance-' + maintenance + '.json')
+    shell = Path(__file__).with_name('deploy.sh')
+    shell_pin = json.loads(plan_raw)['operations']['files']['deploy/scripts/deploy.sh']
+    host.trusted(shell)
+    program = shell.read_bytes()
+    require(hashlib.sha256(program).hexdigest() == shell_pin)
+    # This is the existing Node program, not shell evaluation. Only the
+    # original heredoc is executable, never data from the release session.
+    start = b"<<'CONFIGURATION_OWNER_NODE'\n"
+    end = b'\nCONFIGURATION_OWNER_NODE\n'
+    require(program.count(start) == program.count(end) == 1)
+    bootstrap, rest = program.split(start)[1].split(end)
+    require(bootstrap.startswith(b"import fs from 'node:fs';") and rest.startswith(b')\n'))
+
+    def check():
+        host.trusted(plan)
+        require(stat.S_IMODE(plan.lstat().st_mode) == 0o400 and plan.read_bytes() == plan_raw
+                and host.file_digest(shell) == shell_pin and lock.check() == held)
+
+    check()
+    command = 'legacy' if mode == 'legacy' and action != 'status' else action
+    child = subprocess.run(['/usr/bin/node', '--input-type=module', '-', shell.parents[2], plan, maintenance,
+                            '', '', '1', command, ROOT, ROOT / 'reports/deploy/active-deployment-session.json',
+                            session['deploymentId'], session['releaseId'], session['targetCommit'], session['phase']],
+                           input=bootstrap, cwd=ROOT, pass_fds=(9,), capture_output=True,
+                           env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'})
+    check()
+    require(child.returncode == 0 and not child.stderr
+            and child.stdout == (mode.encode('ascii') if action == 'status' else b''))
+
+
+def _capture_drained_checkpoint(*, lock, session, identity, pin, advisory_pid, operator_commit,
+                               maintenance, configuration_mode):
+    """Single original owner from the drained edge through the backup child.
+
+    The native release supplies the pre-drain plan pin and configuration mode.
+    No scanner replacement, configuration enrollment or phase transition here.
     """
+    import time
+    from erp_sms_dispatch_guard import _attest_dispatch
+    from erp_sms_heartbeat import _sms_heartbeat
     from copy import deepcopy
     from erp_sms_saved_plan import _sms_saved_plan
 
@@ -76,12 +183,24 @@ def _prepare_edge_capture(*, lock, session, identity, pin, advisory_pid, operato
     original = deepcopy((session, identity, pin))
     raw = _sms_saved_plan(lock=lock, session=session, operator_commit=operator_commit, phase='SERVICES_DRAINED')
     sources = _source_guard(plan_raw=raw, operator_commit=operator_commit, lock=lock, session=session)
+    require(session['maintenanceImages']['planSha256'] == maintenance
+            and session['maintenanceImages']['content']['uploadPolicy'] == 'no-malware-scan'
+            and 'preservedClamav' not in session and not session['rollbackReleaseSet'].get('clamav'))
+    config = dict(lock=lock, session=session, plan_raw=raw, maintenance=maintenance, mode=configuration_mode)
+    _configuration_cut(**config, action='status')
+    heartbeat = _sms_heartbeat(lock=lock, session=session, pin=pin, identity=identity, advisory_pid=advisory_pid,
+                               plan_raw=raw, operator_commit=operator_commit, before_retention=True)
+    require(heartbeat() is True)
+    host = observer()
+    files = [ROOT / 'docker-compose.prod.yml', ENV_FILE]
+    previous = [host.file_digest(p) for p in files]
     guard, _ = _sms_drained_lease(lock=lock, session=session, identity=identity, advisory_pid=advisory_pid)
     marker = _checkpoint_marker(lock=lock, session=session, pin=pin)
 
     def verify():
         require(os.getpid() == owner and lock.check() == held and (session, identity, pin) == original)
         sources()
+        require(previous == [host.file_digest(p) for p in files])
         marker()
         guard()
 
@@ -94,25 +213,28 @@ def _prepare_edge_capture(*, lock, session, identity, pin, advisory_pid, operato
 const [file,nginxId,target,head]=process.argv.slice(2);
 const {_captureSmsEdge}=await import(pathToFileURL(file));
 await _captureSmsEdge({nginxId,target,head});"""
-    child = subprocess.run(['/usr/bin/node', '--input-type=module', '-e', script, 'sms-edge-capture', module, nginx,
-                            session['targetCommit'], edge], cwd=ROOT, pass_fds=(9,), stdin=subprocess.DEVNULL,
-                           capture_output=True, env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'})
-    require(child.returncode == 0 and not child.stderr and re.fullmatch(rb'state-[a-f0-9]{64}\.tar\n', child.stdout))
-    name = child.stdout[:-1].decode('ascii')
+    output = _owned_preparation(['/usr/bin/node', '--input-type=module', '-e', script, 'sms-edge-capture',
+                                 module, nginx, session['targetCommit'], edge],
+                                {'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'}, heartbeat, host=True)
+    require(re.fullmatch(rb'state-[a-f0-9]{64}\.tar\n', output))
+    name = output[:-1].decode('ascii')
     archive = _edge_archive(session, name)
     verify()
-    used = False
-
-    def capture(*, deadline):
-        nonlocal used
-        require(not used)
-        used = True
-        verify()
-        require(_edge_archive(session, name) == archive)
-        _owned_checkpoint(deadline=deadline, lock=lock, session=session, identity=identity, pin=pin,
-                          advisory_pid=advisory_pid, operator_commit=operator_commit, edge_name=name)
-
-    return capture
+    require(heartbeat() is True)
+    _attest_dispatch(lock=lock, session=session, pin=pin, advisory_pid=advisory_pid)
+    require(heartbeat() is True)
+    verify()
+    retained = _retain_before_checkpoint(lock=lock, session=session, identity=identity, pin=pin,
+                                         heartbeat=heartbeat, verify=verify)
+    bound = _sms_heartbeat(lock=lock, session=session, pin=pin, identity=identity, advisory_pid=advisory_pid,
+                           plan_raw=raw, operator_commit=operator_commit)
+    require(bound() is True)
+    verify()
+    _configuration_cut(**config, action='record')
+    verify()
+    require(_edge_archive(session, name) == archive and retained == _sms_checkpoint_retention(lock=lock, session=session))
+    _owned_checkpoint(deadline=time.monotonic() + 180, lock=lock, session=session, identity=identity, pin=pin,
+                      advisory_pid=advisory_pid, operator_commit=operator_commit, edge_name=name)
 
 
 def _owned_checkpoint(*, deadline, lock, session, identity, pin, advisory_pid, operator_commit, edge_name):

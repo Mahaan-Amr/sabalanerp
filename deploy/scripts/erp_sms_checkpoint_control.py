@@ -11,13 +11,25 @@ def _require(ok):
 
 
 def _sms_checkpoint_control(*, session, identity, graph, image_inspect, retention_sha256):
-    """Consume the owner's verified original native render and BEFORE_CHECKPOINT pin.
+    return _drained_command(session=session, identity=identity, graph=graph, image_inspect=image_inspect,
+                            action='checkpoint', retention_sha256=retention_sha256)
+
+
+def _drained_command(*, session, identity, graph, image_inspect, action, retention_sha256=None):
+    """The backup alone requires a completed BEFORE_CHECKPOINT receipt.
 
     The owner must keep the same production project, overlays, mounts, image,
     role pin, receipt and drained lease guarded across Compose resolution and
     use. Never log the returned environment or merge it with ambient variables.
     """
     try:
+        _require(action in ('checkpoint', 'heartbeat', 'export-holds'))
+        if action == 'checkpoint':
+            _require(retention_sha256 is not None)
+        if action == 'export-holds':
+            _require(retention_sha256 is None)
+        if retention_sha256 is not None:
+            _require(re.fullmatch('[a-f0-9]{64}', retention_sha256))
         operation = session['deploymentId']
         release = session['releaseId']
         target = session['targetCommit']
@@ -31,7 +43,7 @@ def _sms_checkpoint_control(*, session, identity, graph, image_inspect, retentio
                  and type(session['owner']) is str and session['owner']
                  and binding['format'] == 'sabalan-maintenance-image-binding/v2'
                  and all(re.fullmatch('[a-f0-9]{64}', value)
-                         for value in (binding['planSha256'], session['leaseToken'], retention_sha256))
+                         for value in (binding['planSha256'], session['leaseToken']))
                  and re.fullmatch('[a-f0-9]{40}', target) and plan['applicationCommit'] == target
                  and plan['target'] == dict(composeFile='docker-compose.prod.yml', qaPlanSha256=None)
                  and plan['inquirySourceCommit'] is None and not previous.get('inquiry')
@@ -87,9 +99,11 @@ def _sms_checkpoint_control(*, session, identity, graph, image_inspect, retentio
                    DEPLOYMENT_PREVIOUS_APPLICATION_TOPOLOGY='erp-only', DEPLOYMENT_TARGET_APPLICATION_TOPOLOGY='erp-only',
                    INQUIRY_RECOVERY_MODE='erp-only', INQUIRY_ALREADY_DRAINED='true',
                    DEPLOYMENT_MAINTENANCE_IMAGE_BINDING_HEX=json.dumps(
-                       binding, ensure_ascii=False, separators=(',', ':'), allow_nan=False).encode().hex(),
-                   DEPLOYMENT_REMOTE_RETENTION_RECEIPT=f'/app/deployment-reports/remote-retention-{operation}-BEFORE_CHECKPOINT.json',
-                   DEPLOYMENT_REMOTE_RETENTION_RECEIPT_SHA256=retention_sha256)
+                       binding, ensure_ascii=False, separators=(',', ':'), allow_nan=False).encode().hex())
+        if retention_sha256 is not None:
+            env['DEPLOYMENT_REMOTE_RETENTION_RECEIPT'] = (
+                f'/app/deployment-reports/remote-retention-{operation}-BEFORE_CHECKPOINT.json')
+            env['DEPLOYMENT_REMOTE_RETENTION_RECEIPT_SHA256'] = retention_sha256
         if 'preservedClamav' in session:
             scanner = json.dumps(session['preservedClamav'], separators=(',', ':'), ensure_ascii=False,
                                  allow_nan=False).encode()
@@ -105,12 +119,26 @@ def _sms_checkpoint_control(*, session, identity, graph, image_inspect, retentio
                 '--env-file', '/opt/sabalanerp/deploy/.env.prod', '-f', '/opt/sabalanerp/docker-compose.prod.yml',
                 '-f', '/etc/sabalan-runtime/docker-compose.native-postgres.yml',
                 '-f', '/etc/sabalan-runtime/docker-compose.host-ingress.yml', '--profile', 'deployment',
-                'run', '-T', '--rm', '--name', 'sabalan-checkpoint-' + operation, '--no-deps', '--pull=never', '--entrypoint', 'sh',
-                '--label', 'io.sabalan.deployment.id=' + operation]
+                'run', '-T', '--rm']
+        if action == 'export-holds':
+            # Suppress Compose progress and interpolation warnings for the
+            # export protocol only. The resolved graph must still match.
+            argv[2:3] = ['--log-level=error', 'compose', '--progress', 'quiet']
+        if action == 'checkpoint':
+            argv.extend(['--name', 'sabalan-checkpoint-' + operation])
+        argv.extend(['--no-deps', '--pull=never'])
+        if action == 'checkpoint':
+            argv.extend(['--entrypoint', 'sh'])
+        argv.extend(['--label', 'io.sabalan.deployment.id=' + operation])
         for key in env:
             argv.extend(['-e', key])
-        argv.extend(['deployment', 'scripts/with-backend-control-ownership.sh', 'node',
-                     'dist/scripts/deployment-checkpoint.js'])
+        argv.append('deployment')
+        if action == 'checkpoint':
+            argv.extend(['scripts/with-backend-control-ownership.sh', 'node', 'dist/scripts/deployment-checkpoint.js'])
+        elif action == 'heartbeat':
+            argv.extend(['node', 'dist/scripts/deployment-control.js', 'heartbeat'])
+        else:
+            argv.extend(['node', 'dist/scripts/deployment-retention-local.js', 'export-holds', 'BEFORE_CHECKPOINT'])
         return argv, dict(PATH='/usr/bin:/bin', LC_ALL='C', SABALAN_POSTGRES_SOCKET_GID=str(gid),
                           BACKEND_DB_CONNECTION_LIMIT='2', DATABASE_APPLICATION_NAME='sabalanerp-deployment',
                           DEPLOYMENT_APPLICATION_TOPOLOGY='erp-only', **env)

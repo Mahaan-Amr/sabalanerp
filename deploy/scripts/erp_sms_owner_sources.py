@@ -92,7 +92,7 @@ def _check_sms_owner_sources(*, operations, operator_commit):
     require({'protected-configuration.mjs', 'erp-protected-routing-owner.mjs',
              'prebuilt-release-plan.mjs', 'erp-sms-live-fleet.mjs', 'erp-edge-fallback.mjs',
              'erp-edge-retirement-channel.mjs', 'browser-routing-store.mjs', 'browser-operation-journal.mjs',
-             'erp-frontend-slots.mjs'} <= js)
+             'erp-frontend-slots.mjs', 'browser-release-routing.mjs'} <= js)
     paths = ['deploy/scripts/' + name for name in (*_SOURCES, *sorted(js))]
     for key in (*paths, 'scripts/deployment-capacity.mjs'):
         expected = operations['files'].get(key)

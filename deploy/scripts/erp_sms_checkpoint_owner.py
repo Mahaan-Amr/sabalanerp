@@ -50,7 +50,7 @@ def _render_checkpoint(argv, env, graph, identity):
 
 
 def _edge_archive(session, name):
-    """Pin only the original refresh-drained output, never discover a replacement."""
+    """Pin only the original edge capture output, never discover a replacement."""
     require(re.fullmatch(r'state-[a-f0-9]{64}\.tar', name))
     parent = _DIRECTORY / ('erp-edge-' + session['deploymentId'])
     path = parent / name
@@ -60,6 +60,59 @@ def _edge_archive(session, name):
     info = path.lstat()
     require(stat.S_IMODE(info.st_mode) == 0o400 and info.st_size > 0 and info.st_size % 10240 == 0)
     return path, (info.st_dev, info.st_ino, info.st_size, info.st_ctime_ns, info.st_mtime_ns)
+
+
+def _prepare_edge_capture(*, lock, session, identity, pin, advisory_pid, operator_commit):
+    """Run after drain under the original owner's heartbeat, before retention.
+
+    The continuation is private to this process. Call it only after the
+    BEFORE_CHECKPOINT receipt and configuration record have been persisted.
+    """
+    from copy import deepcopy
+    from erp_sms_saved_plan import _sms_saved_plan
+
+    owner = os.getpid()
+    held = lock.check()
+    original = deepcopy((session, identity, pin))
+    raw = _sms_saved_plan(lock=lock, session=session, operator_commit=operator_commit, phase='SERVICES_DRAINED')
+    sources = _source_guard(plan_raw=raw, operator_commit=operator_commit, lock=lock, session=session)
+    guard, _ = _sms_drained_lease(lock=lock, session=session, identity=identity, advisory_pid=advisory_pid)
+    marker = _checkpoint_marker(lock=lock, session=session, pin=pin)
+
+    def verify():
+        require(os.getpid() == owner and lock.check() == held and (session, identity, pin) == original)
+        sources()
+        marker()
+        guard()
+
+    verify()
+    edge = pin['release']['erpEdge']['head']
+    nginx = pin['fleet']['nginx']['container']
+    require(all(re.fullmatch('[a-f0-9]{64}', value) for value in (edge, nginx)))
+    module = Path(__file__).with_name('erp-edge-fallback.mjs')
+    script = """import {pathToFileURL} from 'node:url';
+const [file,nginxId,target,head]=process.argv.slice(2);
+const {_captureSmsEdge}=await import(pathToFileURL(file));
+await _captureSmsEdge({nginxId,target,head});"""
+    child = subprocess.run(['/usr/bin/node', '--input-type=module', '-e', script, 'sms-edge-capture', module, nginx,
+                            session['targetCommit'], edge], cwd=ROOT, pass_fds=(9,), stdin=subprocess.DEVNULL,
+                           capture_output=True, env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'})
+    require(child.returncode == 0 and not child.stderr and re.fullmatch(rb'state-[a-f0-9]{64}\.tar\n', child.stdout))
+    name = child.stdout[:-1].decode('ascii')
+    archive = _edge_archive(session, name)
+    verify()
+    used = False
+
+    def capture(*, deadline):
+        nonlocal used
+        require(not used)
+        used = True
+        verify()
+        require(_edge_archive(session, name) == archive)
+        _owned_checkpoint(deadline=deadline, lock=lock, session=session, identity=identity, pin=pin,
+                          advisory_pid=advisory_pid, operator_commit=operator_commit, edge_name=name)
+
+    return capture
 
 
 def _owned_checkpoint(*, deadline, lock, session, identity, pin, advisory_pid, operator_commit, edge_name):

@@ -120,18 +120,37 @@ test('statement counts only financial effects including separate discounts, cheq
 });
 test('standalone discounts and their compensating vouchers are discounts without a sale link', () => {
   const links = statementInvoiceLinks([], [
-    {id:'grant',invoiceId:null,sourceKind:'DISCOUNT'},
+    {id:'grant',invoiceId:null,sourceKind:'DISCOUNT',ledgerVoucherId:'grant-voucher'},
     {id:'reverse',invoiceId:null,sourceKind:'REVERSE_DISCOUNT'},
-  ], [{creditItemId:'grant',lines:[{openItemId:'reverse'}]}]);
+  ], [{creditItemId:'grant',lines:[{openItemId:'reverse'}]}],new Map([['grant-voucher','784']]));
+  assert.equal(links.get('reverse')?.originalDiscount,'سند تخفیف 784');
   assert.deepEqual([...links.values()].map(row => [row.kind,row.invoiceId]), [['DISCOUNT',null],['DISCOUNT',null]]);
 });
 
+test('generated trip and voucher references are replaced with the dispatch number in customer documents',()=>{
+  const row={...movements[2],label:'فروش · TRIP-88-1',voucher:'ACC-2026-94b61e09-39d5-4eaf-9319-25089f729487',dispatchNumber:'88'};
+  const data=customerStatement('',[row],range);
+  const book=XLSX.read(statementWorkbook(data));
+  for (const text of [statementHtml(data),XLSX.utils.sheet_to_csv(book.Sheets[book.SheetNames[0]])]) {
+    assert.doesNotMatch(text,/TRIP-|ACC-/);
+    assert.match(text,/88|۸۸/);
+  }
+});
+
+test('component searches isolate charges and a product match keeps every charge of the sale',()=>{
+  const sale={...movements[2],kind:'SALE',component:'سنگ',details:[{label:'مرمر'},{label:'برش'}]};
+  const rows=[sale,{...sale,id:sale.id+':sale:1',component:'برش',details:undefined}];
+  const cut=customerStatement('',rows,{...range,search:'برش'});
+  assert.deepEqual([cut.debit,cut.closing,cut.rows[0].balance],['1','2','2']);
+  assert.equal(customerStatement('',rows,{...range,search:'مرمر'}).debit,'2');
+});
+
 test('filtered component details do not change balances or sum twice and exports stay in rials',()=>{
-  const row={...movements[2],contractId:'contract',project:'قمشه',voucher:'4',component:'فروش سنگ',details:[{label:'مرمریت',area:'2',rateRials:'500'}],debit:'1000',credit:'0'};
+  const row={...movements[2],contractId:'contract',project:'قمشه',voucher:'4',component:'فروش سنگ',details:[{label:'مرمریت',area:'2',rateRials:'500.025'}],debit:'1000',credit:'0'};
   const data=customerStatement('مشتری',[row,{...row,id:'other',contractId:'other'}],{...range,contracts:'contract',direction:'debit',search:'مرمریت',detailed:true});
   assert.equal(data.debit,'1000');
   assert.equal(data.closing,'2000');
-  assert.match(statementHtml(data),/مرمریت/);
+  assert.match(statementHtml(data),/۵۰۰٫۰۲۵/);
   const book=XLSX.read(statementWorkbook(data));
   assert.equal(book.SheetNames[0],'ریزگردش حساب');
   assert.match(XLSX.utils.sheet_to_csv(book.Sheets[book.SheetNames[0]]),/مرمریت/);

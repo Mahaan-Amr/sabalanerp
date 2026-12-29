@@ -248,7 +248,16 @@ router.get('/customer-accounts/:id/context', ...editAccess, run(req => readCusto
     operation: String(req.query.operation ?? ''),
     supplierPartyId: typeof req.query.supplierPartyId === 'string' ? req.query.supplierPartyId : undefined,
   }, req.user!.id)));
-router.post('/customer-accounts/:id/operations', ...customerPostingAccess, (req, res, next) => ['REFUND', 'REVERSE_REFUND', 'TRANSFER', 'REVERSE_TRANSFER', 'DISCOUNT', 'REVERSE_DISCOUNT'].includes(req.body.kind) ? requireFeatureAccess(FEATURES.ACCOUNTING_TREASURY_MANAGE, FEATURE_PERMISSIONS.EDIT)(req, res, next) : next(), run(req => recordCustomerAccountOperation(prisma, req.params.id, parseCustomerAccountOperation(req.body, ['TRANSFER', 'REVERSE_TRANSFER', 'DISCOUNT', 'REVERSE_DISCOUNT'].includes(req.body.kind) ? { ...actorOf(req), profile: profileOf(req) } : actorOf(req)))));
+const managerOperations = new Set(['TRANSFER', 'REVERSE_TRANSFER', 'DISCOUNT', 'REVERSE_DISCOUNT']);
+const treasuryOperations = new Set([...managerOperations, 'REFUND', 'REVERSE_REFUND']);
+router.post('/customer-accounts/:id/operations', ...customerPostingAccess,
+  (req, res, next) => treasuryOperations.has(req.body.kind)
+    ? requireFeatureAccess(FEATURES.ACCOUNTING_TREASURY_MANAGE, FEATURE_PERMISSIONS.EDIT)(req, res, next) : next(),
+  run(req => {
+    const actor = actorOf(req);
+    return recordCustomerAccountOperation(prisma, req.params.id, parseCustomerAccountOperation(req.body,
+      managerOperations.has(req.body.kind) ? { ...actor, profile: profileOf(req) } : actor));
+  }));
 function parseCustomerChequeReceipt(value: unknown): NonNullable<Parameters<typeof recordCustomerWorkspaceTreasury>[2]['cheque']> {
   if (!value || Array.isArray(value) || typeof value !== 'object') {
     throw new AccountingCustomerTreasuryError('INVALID_CHECK_RECEIPT', 'در این فرمان فقط یک چک ثبت می‌شود.', 400);

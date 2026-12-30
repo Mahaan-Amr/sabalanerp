@@ -3,6 +3,7 @@
  * No signing, response construction, private key access, CLI or caller-supplied policy.
  */
 import fs from 'node:fs';
+import { verifyRebindEvidence } from './biometric-rebind-evidence.mjs';
 import {enrollmentWorker} from './erp-enrolled-cut.mjs';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
@@ -914,26 +915,7 @@ function verifyRecoveryCensus(r, policy, source, second, inventory, terminals, s
   const quiet = {databaseOid: r.databaseOid, systemIdentifier: r.systemIdentifier,
     namespaces: descendants.map(row => row.namespace), sessions: [], preparedTransactions: []};
   if ((before || after) && container !== worker.id && changedWorker) {
-    // The retired Worker leaves pending on start. Keep its cluster-wide
-    // exclusion separate from the positive readiness sample of its successor.
-    check(state.predecessor && digest(state.predecessor.pin));
-    const retired = state.predecessor.namespace;
-    check(/^sabalan-rt-[a-f0-9]{48}$/.test(retired));
-    quiet.namespaces.push(retired);
-    for (const observation of [source, second]) {
-      const current = observation.fleet.find(item => item.container === worker.id);
-      check(current.claimSha256 === inventory.priorWorker && current.claim.previousSha256 === state.predecessor.pin &&
-        observation.fleet.every(item => item.claim.namespace !== retired));
-      // Require a native pg_stat_activity row in each pinned observation.
-      // No query text or credentials. The claim, not the PID, identifies the Worker.
-      const {workerSession, rolsuper, pgReadAllStatsUsage} = observation.sqlQuiet;
-      check(typeof rolsuper === 'boolean' && typeof pgReadAllStatsUsage === 'boolean' &&
-        (rolsuper || pgReadAllStatsUsage));
-      check(workerSession &&
-        same(observation.sqlQuiet, {...quiet, track_activities: 'on', rolsuper, pgReadAllStatsUsage,
-          workerSession: {datid: r.databaseOid, backend_type: 'client backend',
-            application_name: current.claim.namespace}}));
-    }
+    verifyRebindEvidence({r, policy, source, second, inventory, state, quiet, gateFleet:state.gateFleet});
   } else check(same(source.sqlQuiet, quiet));
   check(same(source.descendants, descendants));
 }
@@ -981,7 +963,7 @@ function recoveryHistory(r, rows, policy, source, second, uid, capture, verifier
       const retired = a.fleet.find(item => item.container === worker.id);
       const predecessor = p.stopped.includes(worker.id)
         ? {pin: retired.claimSha256, namespace: retired.claim.namespace} : null;
-      state = {gate: p, worker, predecessor, order, intent, binding, expected: structuredClone(inventory),
+      state = {gate: p, gateFleet:structuredClone(a.fleet), worker, predecessor, order, intent, binding, expected: structuredClone(inventory),
         pending: new Set(p.stopped), grants: new Map(), identities: new Set(inventory.carriers.flatMap(c =>
           [c.activeClaimSha256,c.instanceSha256,c.lifetimeSha256]))};
     } else {

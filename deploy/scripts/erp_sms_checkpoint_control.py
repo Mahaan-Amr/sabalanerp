@@ -46,12 +46,13 @@ def _drained_command(*, session, identity, graph, image_inspect, action, retenti
         starting = action == 'begin-release'
         released = phase == 'RELEASE_STARTED'
         measuring = action == 'performance-identity'
-        if measuring:
+        gates = action == 'release-gates'
+        if measuring or gates:
             _require(released)
         if starting or released:
             _require(after_retention is True and retention_sha256 is not None
                      and re.fullmatch('[a-f0-9]{64}', session['leaseToken'])
-                     and ((starting and migrated) or (released and (measuring or action == 'heartbeat'))))
+                     and ((starting and migrated) or (released and (measuring or gates or action == 'heartbeat'))))
         mutating = phase == 'MUTATION_STARTED'
         begin = action == 'begin-installation'
         finish = action == 'finish-migrations'
@@ -70,7 +71,7 @@ def _drained_command(*, session, identity, graph, image_inspect, action, retenti
                      and re.fullmatch('[a-f0-9]{64}', session['leaseToken'])
                      and ((begin and phase == remote) or (mutating and (finish or action == 'heartbeat'))))
         elif released:
-            _require(measuring or action == 'heartbeat')
+            _require(measuring or gates or action == 'heartbeat')
         elif migrated:
             _require((admission or data or starting or action == 'heartbeat') and after_retention is True
                      and re.fullmatch('[a-f0-9]{64}', session['leaseToken']))
@@ -206,6 +207,8 @@ def _drained_command(*, session, identity, graph, image_inspect, action, retenti
             env['DEPLOYMENT_REMOTE_RETENTION_RECEIPT_SHA256'] = retention_sha256
         if admission:
             env['DEPLOYMENT_CUSTOMER_CHEQUE_MUTATION_DEADLINE_MS'] = str(mutation_deadline_ms)
+        if gates:
+            env.update(DEPLOYMENT_GATE_MODE='RELEASE', DEPLOYMENT_ALLOW_MISSING_PERFORMANCE_EXPORT_TABLE='false')
         if 'preservedClamav' in session:
             scanner = json.dumps(session['preservedClamav'], separators=(',', ':'), ensure_ascii=False,
                                  allow_nan=False).encode()
@@ -237,6 +240,8 @@ def _drained_command(*, session, identity, graph, image_inspect, action, retenti
         argv.append('deployment')
         if action == 'checkpoint':
             argv.extend(['scripts/with-backend-control-ownership.sh', 'node', 'dist/scripts/deployment-checkpoint.js'])
+        elif gates:
+            argv.extend(['node', 'dist/scripts/deployment-gates.js'])
         elif measuring:
             argv.extend(['node', 'dist/scripts/deployment-performance-identity.js',
                          '/app/deployment-reports/performance-database-' + operation + '.json'])

@@ -759,7 +759,7 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                                             enrolledCutSha256=enrolled_cut, performance=performance()),
                                         replacement=(config_hash, stopped, acknowledge))
 
-                                return started, stopped, gates_readback, stage_worker, performance
+                                return started, stopped, gates_readback, stage_worker, performance, metadata['checksum']
 
                             return begin_release
 

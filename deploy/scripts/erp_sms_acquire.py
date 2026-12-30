@@ -230,7 +230,7 @@ def _acquire_watched(*, lock, operation, maintenance, comparison, operator_commi
                                 guard()
                                 enter = financial_admission()
                                 guard()
-                                started, stopped, gates, stage_worker, performance = enter()
+                                started, stopped, gates, stage_worker, performance, checkpoint_hash = enter()
                                 require(started == dict(current, phase='RELEASE_STARTED'))
                                 stopped()
                                 guard()
@@ -248,7 +248,19 @@ def _acquire_watched(*, lock, operation, maintenance, comparison, operator_commi
                                 start_browsers(live_pair)
                                 guard()
                                 live_pair()
-                                return started, candidate, api, gates, live_pair, performance
+                                from erp_sms_release_gates import _release_gates
+                                from erp_sms_gate_owner import _run_release_gates
+                                def boundary():
+                                    guard()
+                                    _release_gates(lock=lock, session=started, identity=identity, pin=pin,
+                                        candidate=candidate, api=api, live_pair=live_pair,
+                                        performance=performance, deadline=window[0])
+                                    guard()
+                                report = _run_release_gates(lock=lock, session=started, identity=identity,
+                                    pin=pin, candidate=candidate, deadline=window[0], boundary=boundary,
+                                    checkpoint_hash=checkpoint_hash)
+                                guard()
+                                return started, candidate, api, gates, live_pair, performance, report
 
                             return installation, reference, observe_interruption, advance_release
 

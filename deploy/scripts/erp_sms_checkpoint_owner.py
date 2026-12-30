@@ -46,6 +46,7 @@ def _render_checkpoint(argv, env, graph, identity):
     require(count == 1)
     expected['DATABASE_URL'] = url
     require(resolved == dict(original, image=env['DEPLOYMENT_BACKEND_IMAGE'], environment=expected))
+    return actual
 
 
 def _edge_archive(session, name):

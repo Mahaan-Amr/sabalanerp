@@ -342,6 +342,15 @@ hold. Each healthy lifetime becomes part of the paired census before
 the next start. Preserve the incident hold, maintenance marker, original
 ingress and retired PostgreSQL throughout. No traffic change is implied.
 
+After browser restart the owner rechecks all six lifetimes, retained
+routing history, the original incident hold and database roles. The
+mandatory deployment-gates.js command uses the selected control image
+and the original nginx namespace. Its temporary container must exit
+before rechecking the six services. Both private reports must match,
+include all mandatory results and identify the same independently
+verified checkpoint. The report alone cannot authorize a phase change,
+a new browser mapping or public traffic.
+
 Under the original heartbeat the owner records intent,
 acknowledged removal of the never-started enrolled Worker and the actual
 Engine creation ID in three exclusive files. A partial record or lost reply

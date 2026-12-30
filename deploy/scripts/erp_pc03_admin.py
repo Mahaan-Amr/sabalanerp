@@ -289,6 +289,10 @@ def _reviews(scope,root,guard,frame):
 def serve_pc03():
     """Only for the authenticated isolated root bootstrap in the original repository."""
     import resource
+    from erp_sms_admin_channel import _admin_session
+    admin = _admin_session()
+    os.chdir(_ROOT)
+    admin()
     frame=bytearray()
     observation=bytearray()
     try:
@@ -315,3 +319,21 @@ def serve_pc03():
     finally:
         frame[:]=bytes(len(frame))
         observation[:]=bytes(len(observation))
+
+
+def completed_origin(release,commit,target,maintenance):
+    from erp_sms_admin_channel import _admin_session
+    from erp_pc03_session import _origin
+    admin=_admin_session()
+    _check(re.fullmatch('[0-9]{8}T[0-9]{6}Z-[a-f0-9]{16}-release',release))
+    os.chdir(_ROOT)
+    with _deployment_lock() as lock:
+        held=lock.check()
+        digest=_sha(_read(_REPORTS/('deploy-'+release+'.journal.jsonl')))
+        scope=dict(releaseId=release,archiveSha256=digest,targetCommit=target,maintenanceSha256=maintenance)
+        _origin(scope,commit)
+        identity=pg.verify()
+        admin()
+        _check(lock.check()==held and not os.path.lexists(_REPORTS/'active-deployment-session.json'))
+        result=dict(archiveSha256=digest,databaseOid=identity['databaseOid'],systemIdentifier=identity['systemIdentifier'])
+        _write(_encode(result)+b'\n',admin)

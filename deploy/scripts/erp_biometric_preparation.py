@@ -170,3 +170,27 @@ process.stdout.write(JSON.stringify(verifyReaderPreview(JSON.parse(fs.readFileSy
         guard()
         send(result['recovery'])
     finally: os.close(9)
+
+
+def approve_pc03():
+    admin=_admin_session()
+    keys=Path('/etc/sabalan/biometric-admission')
+    os.umask(0o077)
+    lock(Path('/run/lock/sabalan-backup-storage.lock'))
+    try:
+        admin()
+        mandate=take()
+        previous=keys/'installation.json'
+        st=previous.lstat()
+        check(previous.resolve(strict=True)==previous and stat.S_ISREG(st.st_mode) and
+              st.st_uid==0 and st.st_nlink==1 and stat.S_IMODE(st.st_mode)==0o400)
+        initial=json.loads(previous.read_bytes())
+        check(mandate['format']=='sabalan-pc03-mandate/v1' and mandate['approved'] is True and
+              initial['approved'] is True and mandate['target']=='production' and
+              all(initial[k]==mandate[k] for k in ('target','releaseId','targetCommit','maintenanceSha256',
+                                                  'databaseOid','systemIdentifier')))
+        admin()
+        write(keys/'pc03.json',mandate)
+        send(dict(sha256=digest(encode(mandate))))
+    finally:
+        os.close(9)

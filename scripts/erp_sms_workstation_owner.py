@@ -440,3 +440,81 @@ def _launch_reviewed(*, operator_commit, operation, target, manifest_digest, reg
                 if service.poll() is None:
                     service.kill()
                 service.wait()
+
+
+def _register_after_release(*,operator_commit,operation,target,maintenance,binding,pc03):
+    import base64
+    import secrets
+    check=relay._require
+    commit=operator_commit
+    def wire(value):
+        return json.dumps(value,ensure_ascii=False,separators=(',',':'),allow_nan=False).encode()
+    def one(command,data=b''):
+        result=subprocess.run(command,input=data,capture_output=True,timeout=40,creationflags=subprocess.CREATE_NO_WINDOW)
+        check(result.returncode==0 and not result.stderr and len(result.stdout)<=1024)
+        parsed=json.loads(result.stdout)
+        check(wire(parsed)+b'\n'==result.stdout)
+        return parsed
+    @contextmanager
+    def channel(command,limit):
+        with subprocess.Popen(command,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
+                close_fds=True,creationflags=subprocess.CREATE_NO_WINDOW) as child:
+            timer=threading.Timer(limit,child.kill)
+            try:
+                timer.start()
+                yield child
+                check(child.stdout.read(1)==b'' and child.wait(timeout=5)==0)
+            finally:
+                timer.cancel()
+                timer.join()
+                if child.poll() is None: child.kill()
+    try:
+        relay._reviewed(commit)
+        check(type(pc03) is bytearray and 0<len(pc03)<=4096 and pc03.isascii() and
+              re.fullmatch('deploy-[0-9]{8}T[0-9]{6}Z-[a-f0-9]{16}-release',operation) and
+              all(re.fullmatch('[a-f0-9]{64}',s) for s in (maintenance,binding)))
+        root='/var/lib/sabalan-blue-green/operator-'+commit+'/deploy/scripts'
+        pins=relay._pins(commit,relay._operator_modules(commit))
+        def primary(method,*args):
+            return relay._ssh_bootstrap(root,pins,'erp_pc03_admin',method,args,False)
+        base='/root/sabalan-recovery-private/biometric-owner-'+commit+'/deploy/scripts'
+        module='erp_biometric_preparation'
+        approve=relay._ssh_bootstrap(base,relay._pins(commit,('erp_sms_admin_channel',module)),
+            module,'approve_pc03',(),True)
+        issuer=_issuer_command(commit)
+        prior=one(primary('completed_origin',operation[7:],commit,target,maintenance))
+        check(set(prior)=={'archiveSha256','databaseOid','systemIdentifier'} and
+              re.fullmatch('[a-f0-9]{64}',prior['archiveSha256']) and
+              all(re.fullmatch('[1-9][0-9]*',prior[k]) for k in ('databaseOid','systemIdentifier')))
+        now=time.time_ns()//1000000
+        scope=dict(target='production',approved=True,releaseId=operation[7:],targetCommit=target,
+                   maintenanceSha256=maintenance,bindingSha256=binding,approvalSha256=secrets.token_hex(32),
+                   validFrom=now-3000,validUntil=now+240000,**prior)
+        kinds=('registration','registration-prepared')
+        mandate=dict(format='sabalan-pc03-mandate/v1',admissions={k:secrets.token_hex(32) for k in kinds},**scope)
+        check(one(approve,wire(mandate)+b'\n')==dict(sha256=hashlib.sha256(wire(mandate)).hexdigest()))
+        with channel(primary('serve_pc03'),180) as child:
+            packet=bytearray(wire(dict(format='sabalan-pc03-session/v1',operatorCommit=commit,**scope))+b'\n')
+            try:
+                packet.extend(base64.b64encode(pc03))
+                packet.append(10)
+                check(child.stdin.write(packet)==len(packet))
+                child.stdin.flush()
+            finally:
+                packet[:]=bytes(len(packet))
+                pc03[:]=bytes(len(pc03))
+            selected=None
+            for kind in kinds:
+                selector=_review_selector(child.stdout.readline(160))
+                check(selector[1:]==('register-pc03',kind) and selected in (None,selector[0]))
+                selected=selector[0]
+                with channel(issuer(selector),29) as backup:
+                    _forward_reviews(child,backup,selector,lambda:check(child.poll() is None))
+                check(child.stdin.write(b'REVIEWED\n')==9)
+                child.stdin.flush()
+            terminal=child.stdout.readline(128)
+            check(re.fullmatch(rb'PC03_REGISTERED deploy-pc03-[0-9a-f]{32}\n',terminal))
+        return terminal.split()[1].decode('ascii')
+    finally:
+        if type(pc03) is bytearray:
+            pc03[:]=bytes(len(pc03))

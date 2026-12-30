@@ -90,7 +90,8 @@ function journal(text) {
 // No decrypted material, key, parser errors or workstation names are returned.
 async function isolatedRegistryRead() {
   const fs=require('node:fs'),crypto=require('node:crypto');
-  const {decryptRecoveryArchive}=require('/app/dist/services/recoveryCrypto.js');
+  const recoveryModule='/app/dist/services/recoveryCrypto.js';
+  const {decryptRecoveryArchive}=require(recoveryModule);
   const hash=v=>crypto.createHash('sha256').update(v).digest('hex');
   function requireValid(ok) { if (!ok) throw new Error(); }
   process.umask(0o077);

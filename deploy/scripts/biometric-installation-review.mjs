@@ -104,6 +104,13 @@ function evidence(inputs, challenge, reply, started) {
       initialMemberSha256,closureSha256,readerRecovery:e,recoveryHandoff:policy.recoveryHandoff,members:{}});
     records.set('restore.json',restore);
     Object.assign(policy,{legacy,closureSha256,restoreSha256:sha(restore)});
+    if (kind === 'enrolled-return') {
+      const {independentAdmission,phases} = m.returnAuthorization;
+      check(Array.isArray(phases) && phases.includes(source.cut.phase) && typeof source.registryJournal === 'string');
+      const registry = Buffer.from(source.registryJournal);
+      records.set('registry.jsonl',registry);
+      Object.assign(policy,{...inputs.stage,registryJournalSha256:sha(registry),independentAdmission,phase:source.cut.phase});
+    }
     if (kind === 'installation-staged') Object.assign(policy,{gateDecisionSha256,
       stagedFleetSha256:hash(source.fleet.map(({container,service,image,buildId})=>[container,service,image,buildId])
         .sort(([a],[b])=>a<b?-1:a>b?1:0))});
@@ -119,6 +126,11 @@ export async function collectInstallationReview(operationId,command,kind) {
     (inputs.gateUntil ?? inputs.deadline)-30000);
   function current() {
     inputs.current();
+    if (kind === 'enrolled-return') {
+      const grant = m.returnAuthorization;
+      check(grant?.approved === true && typeof grant.independentAdmission === 'string' &&
+        /^[a-f0-9]{64}$/.test(grant.independentAdmission) && grant.independentAdmission !== m.approvalSha256);
+    }
     check(m.format === 'sabalan-biometric-installation-mandate/v1' && m.target === 'production' &&
       m.approved === true && Array.isArray(m.commands) && m.commands.includes(command) &&
       [m.validFrom,m.validUntil,inputs.deadline].every(Number.isSafeInteger) &&
@@ -131,7 +143,7 @@ export async function collectInstallationReview(operationId,command,kind) {
   current();
   const {policy,records} = evidence(inputs,challenge,reply,started);
   const prefix = root+'/'+kind+'.';
-  if (kind === 'installation-gate') fs.mkdirSync(root,{mode:0o700});
+  if (kind !== 'installation-staged') fs.mkdirSync(root,{mode:0o700});
   records.set('policy.json',file(policy));
   write(prefix+'decision.json.automatic',file(challenge));
   for (const [name,bytes] of records) write(prefix+name,bytes);

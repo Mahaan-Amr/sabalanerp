@@ -304,3 +304,64 @@ test('closure locates the original drain through the locked private anchor and r
   assert.throws(inputs.current);
   assert.throws(()=>installationReviewInputs(operationId,command,kind));
 });
+
+test('return needs a distinct signed carrier decision over the exact rollback and generation',()=>{
+  const {publicKey,privateKey} = generateKeyPairSync('ed25519');
+  const now = Date.now(), kind = 'enrolled-return', format = 'sabalan-biometric-independent/v1';
+  const binding = {command:'enrolled-rollback-carriers',action:'return',deploymentId:'deploy-live',releaseId:'live',
+    targetCommit:'c'.repeat(40),phase:'RELEASE_STARTED',leaseExpiresAt:now+60000,heartbeat:hash('heartbeat'),
+    databaseOid:'43',systemIdentifier:'123',maintenanceSha256:hash('plan'),inventorySha256:hash('inventory'),
+    workerReference:hash('worker'),definitionSha256:hash('definition'),recoveryReference:hash('registry'),
+    generation:1,journalAnchor:hash('anchor'),stagedIds:[hash('worker id'),hash('api id')],
+    images:['sha256:'+hash('image'),'sha256:'+hash('api')].sort(),stageDecisionSha256:hash('decision'),
+    stageOperationId:hash('stage')};
+  const request = file({format:'sabalan-biometric-review/v1',kind,operationId,...binding});
+  const proof = {format:'sabalan-biometric-carriers/v1',target:'production',operationId,releaseId:binding.releaseId,
+    recoveryReference:binding.recoveryReference,rollback:binding,images:binding.images,encryptedBackup:binding.workerReference,
+    independentReadback:hash('source'),restore:hash('restore'),independentAdmission:hash('return'),validFrom:now-50,
+    expiresAt:now+55000};
+  const proposal = Object.freeze({operationId,kind,binding,requestSha256:hash(request),sourceSha256:hash('source'),
+    policySha256:hash('policy'),proof});
+  const verifyProof = change=>{
+    const payload = file({format,kind,approved:true,requestSha256:hash(request),proof:{...proof,...change}});
+    const signature = sign(null,Buffer.concat([Buffer.from(format+'\n'),payload]),privateKey);
+    const response = file({payload:payload.toString('base64'),signature:signature.toString('base64')});
+    verifyIndependentResponse({proposal,request,response,publicKey,now});
+  };
+  verifyProof({});
+  for (const change of [{rollback:{...binding,generation:2}},{rollback:{...binding,stagedIds:[...binding.stagedIds].reverse()}},
+    {encryptedBackup:binding.recoveryReference},{independentAdmission:hash('stage')},{expiresAt:now+1}])
+    assert.throws(()=>verifyProof(change),/RESPONSE_UNPROVEN/);
+});
+
+test('return refuses a stage-only mandate, missing fresh authorization, or use of the installation grant',async t=>{
+  const {files} = host(t);
+  const command = 'enrolled-rollback-carriers', kind = 'enrolled-return';
+  const review = storage+'/'+operationId+'-'+kind;
+  const inventorySha256 = hash('inventory'), approvalSha256 = hash('install');
+  const stage = {stageOperationId:hash('stage'),stageDecisionSha256:hash('decision')};
+  files.set('/run/sabalan-biometric-review/stage-'+inventorySha256+'.json',file(stage));
+  files.set(keys+'/recovery.json',file({readerRecovery:{inventorySha256}}));
+  files.set(review+'.json',file({kind,operationId,command,leaseExpiresAt:Date.now()+60000}));
+  const mandatory = {format:'sabalan-biometric-installation-mandate/v1',target:'production',approved:true,
+    validFrom:Date.now()-1,validUntil:Date.now()+60000,commands:[command],approvalSha256};
+  const valid = {approved:true,independentAdmission:hash('return'),phases:['RELEASE_STARTED']};
+  const {PassThrough} = await import('node:stream');
+  const input = new PassThrough(), output = new PassThrough();
+  input.end();
+  t.mock.getter(process,'stdin',()=>input);
+  t.mock.getter(process,'stdout',()=>output);
+  for (const change of [{commands:['installation-stage'],returnAuthorization:valid},{},
+    {returnAuthorization:{...valid,approved:false}},{returnAuthorization:{...valid,independentAdmission:approvalSha256}}]) {
+    files.set(keys+'/installation.json',file({...mandatory,...change}));
+    await assert.rejects(reviewInstallation(operationId,command,kind),/REVIEW_UNPROVEN/);
+    assert.equal(output.readableLength,0);
+    assert.ok(!files.has(review+'.signed'));
+  }
+  files.set(keys+'/installation.json',file({...mandatory,returnAuthorization:valid}));
+  await assert.rejects(reviewInstallation(operationId,command,kind),/REVIEW_UNPROVEN/);
+  const challenge = JSON.parse(output.read());
+  assert.equal(challenge.kind,kind);
+  assert.equal(challenge.command,command);
+  assert.ok(!files.has(review+'.signed'));
+});

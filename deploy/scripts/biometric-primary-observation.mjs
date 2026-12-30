@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import {createRequire} from 'node:module';
 import {snapshot as registrySnapshot} from './biometric-registry-checkpoint.mjs';
 import {workerStageLocator} from './erp-worker-recovery-index.mjs';
+import {configurationState} from './biometric-registry-state.mjs';
 import {registrySource,registryTarget} from './biometric-registry-binding.mjs';
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
@@ -58,19 +59,25 @@ function snapshot(input) {
     check(stat.uid === 0 && stat.isDirectory() && !(stat.mode & 0o022) && fs.realpathSync(directory) === directory);
   }
   const stages = ['MAINTENANCE_REQUESTED','TRAFFIC_BLOCKED'];
-  const staging = input.command === 'installation-stage';
+  const returning = input.kind === 'enrolled-return';
+  const staging = returning || input.command === 'installation-stage';
   const after = staging || input.command === 'installation-prepare';
   if (after) stages.push('SERVICES_DRAINED','LOCAL_CHECKPOINT_VERIFIED','REMOTE_CHECKPOINT_VERIFIED');
   if (staging) stages.push('MUTATION_STARTED');
-  if (input.kind === 'installation-staged') {
+  const session = doc(sessionPath,0o600,1024**2);
+  if (returning) {
+    check(['MUTATION_STARTED','MIGRATIONS_APPLIED','RELEASE_STARTED'].includes(session.phase));
+    if (session.phase !== 'MUTATION_STARTED') stages.push('MIGRATIONS_APPLIED');
+    if (session.phase === 'RELEASE_STARTED') stages.push('RELEASE_STARTED');
+  }
+  if (returning || input.kind === 'installation-staged') {
     const stat = fs.lstatSync(registrySource);
     check(stat.uid === 0 && stat.isDirectory() && (stat.mode & 0o7777) === 0o700 &&
-      fs.realpathSync(registrySource) === registrySource && fs.readdirSync(registrySource).length === 0);
+      fs.realpathSync(registrySource) === registrySource &&
+      same(fs.readdirSync(registrySource),returning ? ['workstations.json'] : []));
   } else check(absent(registrySource));
-  check(
-    !fs.readdirSync(reports).some(name=>name.startsWith('protected-configuration.current.json') ||
+  if (!returning) check(!fs.readdirSync(reports).some(name=>name.startsWith('protected-configuration.current.json') ||
       name === 'biometric-registry.prepared.json') && absent(reports+'/biometric-registry/biometric-registry.jsonl'));
-  const session = doc(sessionPath,0o600,1024**2);
   const scope = doc('/etc/sabalan-runtime/biometric-reader-observation.json',0o400);
   const advisory = doc(state+'/edge-advisory-'+deploymentId+'.json',0o400,4096);
   check(scope.format === 'sabalan-biometric-reader-observation/v1' && digest(scope.rollbackInventory) &&
@@ -89,7 +96,8 @@ function snapshot(input) {
     check(JSON.stringify(row) === line && row.deploymentId === deploymentId && row.sequence === i+1 &&
       row.previousHash === previous && hash(body) === d &&
       ['deployment-prepared','database-lease-acquired','phase-transition','lease-heartbeat',
-        'maintenance-activated','biometric-reader-inventory','biometric-readers-drained','biometric-installation-prepared'].includes(row.event));
+        'maintenance-activated','biometric-reader-inventory','biometric-readers-drained','biometric-installation-prepared',
+        ...(returning ? ['biometric-installation-completed'] : [])].includes(row.event));
     previous = d;
     return row;
   });
@@ -111,7 +119,28 @@ function snapshot(input) {
   check(drained.length === Number(after) && prepared.length === Number(staging));
   if (staging) check(prepared[0].details.legacyCheckpoint === scope.legacyCheckpoint &&
     prepared[0].details.rollbackInventory === scope.rollbackInventory);
-  return {session,scope,advisory,deployment,beat,marker,prior:records[0]?.details,closure:drained[0]?.details};
+  let sealed;
+  if (returning) {
+    const receipt = rows.filter(row=>row.event === 'biometric-installation-completed');
+    const config = configurationState(reports);
+    const pointer = config.inspectGenerationOne();
+    const preparation = doc(reports+'/biometric-registry.prepared.json',0o400,1024);
+    const registryJournal = read(reports+'/biometric-registry/biometric-registry.jsonl',0o600).toString('utf8');
+    check(receipt.length === 1 && receipt[0].sequence < beat.sequence && pointer.pending === null &&
+      same(config.current(),pointer.value) && preparation.operationId === receipt[0].details.operationId &&
+      pointer.value.recoveryReference === receipt[0].details.recoveryReference &&
+      preparation.reference === pointer.value.recoveryReference &&
+      !fs.readdirSync(reports).some(name=>name.startsWith('biometric-registry.prepared.json.')));
+    const identity = [pointer.dev,pointer.ino,pointer.ctime].map(String);
+    const local = '/var/lib/sabalanerp/biometric-checkpoints';
+    const {operationId,reference} = preparation;
+    check(digest(operationId) && digest(reference));
+    const names = [reference+'.sabrec',...['-installation.json','-initial.json','-evidence.json'].map(s=>operationId+s)].sort();
+    check(same(fs.readdirSync(local).sort(),names));
+    const localFiles = Object.fromEntries(names.map(name=>[name,sha(read(local+'/'+name,0o600,600000))]));
+    sealed = {current:pointer.value,preparation,registryJournal,identity,localFiles};
+  }
+  return {session,scope,advisory,deployment,beat,marker,prior:records[0]?.details,closure:drained[0]?.details,sealed};
 }
 
 function engine(session,created=false) {
@@ -265,7 +294,7 @@ async function drainFacts(input,observed,scope,session,lease,closed) {
       namespaces:descendants.map(d=>d.namespace),sessions:[],preparedTransactions:[]}};
 }
 
-function measuredBase() {
+function measuredBase(enrolled) {
   const script = fileURLToPath(new URL('../../backend/dist/services/biometricWorkstationRegistry.js',import.meta.url));
   readPinnedContent(script,undefined,{maximum:1024**2});
   const registry = createRequire(import.meta.url)(script);
@@ -279,7 +308,9 @@ function measuredBase() {
       !lines.some(line=>/^\s*(?:export\s+)?BIOMETRIC_WORKSTATION_REGISTRY_DIR\b/.test(line)));
     const raw = entries[0].slice(key.length+1);
     const value = raw.startsWith("'") && raw.endsWith("'") ? raw.slice(1,-1) : raw;
-    initial = registrySnapshot(registry.parseRegistryBase(value),{});
+    const base = registry.parseRegistryBase(value);
+    if (enrolled) check(same(registry.readRegistry(registrySource,base,true),{}));
+    initial = registrySnapshot(base,{});
     return sha(initial);
   } finally { bytes.fill(0); initial?.fill(0); }
 }
@@ -314,7 +345,7 @@ function stagedFleet(session,inventory) {
 function recoveryFacts(input,cut,head) {
   const {session,scope,prior,closure,beat} = cut;
   const {inventory,inventorySha256} = prior;
-  const initialMemberSha256 = measuredBase();
+  const initialMemberSha256 = measuredBase(Boolean(cut.sealed));
   const {legacyCheckpoint,readerRecovery} = scope;
   check(digest(legacyCheckpoint) && scope.initialMemberSha256 === initialMemberSha256 &&
     inventorySha256 === hash(inventory) && readerRecovery.inventorySha256 === inventorySha256 &&
@@ -322,12 +353,16 @@ function recoveryFacts(input,cut,head) {
     inventorySha256 === closure.inventorySha256 && closure.rollbackInventory === scope.rollbackInventory);
   const result = {inventorySha256,initialMemberSha256,legacyCheckpoint,closureSha256:hash(closure),
     recoveryReadySha256:hash(readerRecovery)};
-  if (input.command === 'installation-stage') {
+  if (cut.sealed || input.command === 'installation-stage') {
     const locator = workerStageLocator(inventorySha256);
     locator.retainCopies()();
     result.workerReference = locator.reference;
   }
-  if (input.kind === 'installation-staged') return {...result,fleet:stagedFleet(session,inventory)};
+  if (cut.sealed || input.kind === 'installation-staged') {
+    const fleet = stagedFleet(session,inventory);
+    if (cut.sealed) check(fleet.length === 2 && fleet[0].service === 'backend' && fleet[1].role === 'erp-api');
+    return {...result,...cut.sealed,fleet};
+  }
   const observed = census(head,session,prior,true);
   check(inventoryHash(session,prior,beat,observed,input.maintenanceSha256,true) === inventorySha256);
   const fleet = observed.fleet.map(({container,service,image,registry,role,status,pid,running})=>({
@@ -356,8 +391,9 @@ async function sample(input,cut,routing) {
   check(same(await routing.readPublication(),head) && same(snapshot(input),cut));
   const {controlImage,rollbackReleaseSet,previousApplicationTopology,targetApplicationTopology,phase} = session;
   return {format:'sabalan-biometric-source-observation/v1',target:'production',repository,sessionPath,operationId,
-    maintenanceSha256,recoveryHandoff,registry:input.kind === 'installation-staged'?'empty':'absent',generation:0,priorEnrollment:'absent',recoveryReference:null,
-    journalAnchor:null,cut:{deploymentId,releaseId,targetCommit,phase,databaseOid,systemIdentifier,leaseExpiresAt:expires},
+    maintenanceSha256,recoveryHandoff,registry:cut.sealed?'published-empty':input.kind === 'installation-staged'?'empty':'absent',
+    generation:cut.sealed?1:0,priorEnrollment:'absent',recoveryReference:cut.sealed?.current.recoveryReference??null,
+    journalAnchor:cut.sealed?JSON.parse(cut.sealed.registryJournal.trimEnd().split('\n').at(-1)).hash:null,cut:{deploymentId,releaseId,targetCommit,phase,databaseOid,systemIdentifier,leaseExpiresAt:expires},
     maintenance:'closed',holder:'sabalan-lock-'+deploymentId,advisoryId:741936425,pid,birth,heartbeat:beat.hash,
     controlImage,rollbackReleaseSet,previousApplicationTopology,targetApplicationTopology,
     rollbackInventory:scope.rollbackInventory,...facts};
@@ -366,9 +402,10 @@ async function sample(input,cut,routing) {
 export async function observeReaders(input) {
   try {
     check(process.platform === 'linux' && process.geteuid() === 0 &&
+      ((input.kind === 'enrolled-return' && input.command === 'enrolled-rollback-carriers') ||
       (input.kind === 'installation-gate' || (input.kind === 'installation-staged' && input.command === 'installation-stage')) &&
       ['installation-prepare','installation-stage','installation-inventory','installation-drain-check',
-        'installation-drain','installation-drained'].includes(input.command) &&
+        'installation-drain','installation-drained'].includes(input.command)) &&
       input.sessionPath === reports+'/active-deployment-session.json' &&
       [input.operationId,input.maintenanceSha256,input.recoveryHandoff].every(digest) &&
       /^[a-zA-Z0-9_-]{1,43}$/.test(input.releaseId) && input.deploymentId === 'deploy-'+input.releaseId &&

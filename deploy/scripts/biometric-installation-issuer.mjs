@@ -10,7 +10,7 @@ import {readPinnedContent} from './prebuilt-release-plan.mjs';
 import {verifyIndependentResponse} from './biometric-independent-response.mjs';
 import {
   withIndependentBiometricPreflight, withIndependentReaderInventory,
-  withIndependentDrainedReaders, withIndependentPreparation, withIndependentStagedReaders,
+  withIndependentDrainedReaders, withIndependentReturn, withIndependentPreparation, withIndependentStagedReaders,
   withIndependentReaderDrainCheck, withIndependentReaderDrain, withIndependentWorkerStage, withIndependentPc03
 } from './biometric-registry-issuer-validation.mjs';
 
@@ -45,6 +45,9 @@ function decisionBytes(proposal) {
   const {operationId,kind,binding,requestSha256,policySha256,sourceSha256,
     recoveryHandoff,validFrom,expiresAt} = proposal;
   const {command,approvalSha256,maintenanceSha256} = binding;
+  if (kind === 'enrolled-return') return file({format:'sabalan-biometric-return-decision/v1',target:'production',
+    kind,operationId,command,approved:true,requestSha256,policySha256,sourceSha256,
+    independentAdmission:proposal.proof.independentAdmission,validFrom:proposal.proof.validFrom,expiresAt});
   return pc03(kind) ? file({format:'sabalan-pc03-issuer-decision/v1', target:'production',
     kind,operationId,approved:true,requestSha256,policySha256,sourceSha256,
     independentAdmission:proposal.proof.independentAdmission,validFrom:proposal.proof.validFrom,expiresAt})
@@ -88,7 +91,7 @@ function issuerKey(publicKey) {
 function responseFor(proposal,publicKey) {
   const key = issuerKey(publicKey);
   const {kind,requestSha256,...claims} = proposal;
-  const proof = pc03(kind) ? proposal.proof : {...claims,format:'sabalan-biometric-installation-gate/v1',target:'production',
+  const proof = pc03(kind) || kind === 'enrolled-return' ? proposal.proof : {...claims,format:'sabalan-biometric-installation-gate/v1',target:'production',
     independentAdmission:proposal.binding.approvalSha256};
   const payload = file({format,kind,approved:true,requestSha256,proof});
   const signature = sign(null,Buffer.concat([Buffer.from(format+'\n'),payload]),key);
@@ -110,12 +113,13 @@ export async function issuePc03Registration(operationId,kind) {
 }
 
 export async function issueAutomaticInstallation(operationId,command,kind) {
-  check(validators.has(command) && (kind === 'installation-gate' ||
-    (kind === 'installation-staged' && command === 'installation-stage')));
+  const returning = kind === 'enrolled-return' && command === 'enrolled-rollback-carriers';
+  check(returning || (validators.has(command) && (kind === 'installation-gate' ||
+    (kind === 'installation-staged' && command === 'installation-stage'))));
   for (const path of ['/etc','/etc/sabalan','/srv',recovery,'/run']) directory(path);
 
   const automatic = await collectInstallationReview(operationId,command,kind);
-  return issue(operationId,kind,kind === 'installation-staged' ? withIndependentStagedReaders : validators.get(command),automatic);
+  return issue(operationId,kind,returning ? withIndependentReturn : kind === 'installation-staged' ? withIndependentStagedReaders : validators.get(command),automatic);
 }
 
 async function issue(operationId,kind,validate,automatic) {
@@ -144,6 +148,12 @@ async function issue(operationId,kind,validate,automatic) {
     const reservation = ledger+'/'+operationId+(pc03(kind) || kind === 'installation-staged' ? '-'+kind : '');
     fs.mkdirSync(reservation,{mode:0o700});
     syncDirectory(ledger);
+    if (kind === 'enrolled-return') {
+      // One attempt per authenticated stage even if the client changes its
+      // challenge ID or loses the response during an uncertain publication.
+      fs.mkdirSync(ledger+'/return-'+proposal.binding.stageOperationId,{mode:0o700});
+      syncDirectory(ledger);
+    }
     const response = responseFor(proposal,publicKey);
     const verify = () => verifyIndependentResponse({proposal,request,response,publicKey,now:Date.now()});
     verify();
@@ -163,6 +173,18 @@ async function issue(operationId,kind,validate,automatic) {
     issuerKey(publicKey);
     check(fs.readFileSync(staged).equals(response));
     verify();
+    if (kind === 'installation-staged') {
+      // The next review must identify this exact publication independently
+      // of the request. This locator grants no return authority.
+      const id = proposal.inventorySha256;
+      check(/^[a-f0-9]{64}$/.test(id));
+      const fd = fs.openSync('/run/sabalan-biometric-review/stage-'+id+'.json','wx',0o400);
+      try {
+        fs.writeFileSync(fd,file({stageOperationId:operationId,
+          stageDecisionSha256:createHash('sha256').update(response).digest('hex')}));
+        fs.fsyncSync(fd);
+      } finally { fs.closeSync(fd); }
+    }
     if (automatic?.intent) {
       // Preserve the locked execution intent before publication. Closure can
       // use it only after reopening and authenticating the published decision.

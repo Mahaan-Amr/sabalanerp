@@ -8,7 +8,7 @@ import { verifyRebindEvidence } from './biometric-rebind-evidence.mjs';
 import {checkPc03Members, verifyPc03Journal, verifyPc03Decision} from './biometric-pc03.mjs';
 import {generationOneBoundary, completedEnrollmentCheckpoint} from './erp-generation-one-boundary.mjs';
 import {verifyEnrollmentFleet, verifyRegistrationFleet} from './erp-enrollment-fleet.mjs';
-import {enrollmentWorker} from './erp-enrolled-cut.mjs';
+import {enrolledCut,enrollmentWorker} from './erp-enrolled-cut.mjs';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -1952,7 +1952,8 @@ function withInstallationFacts(operationId, command, consume) {
 // Capture only the fixed backup-side inputs. The transfer request supplies
 // correlation and a deadline ceiling. It never selects authority or scope.
 export function installationReviewInputs(operationId, command, kind) {
-  check(digest(operationId) && (kind === 'installation-gate' ||
+  const returning = kind === 'enrolled-return' && command === 'enrolled-rollback-carriers';
+  check(digest(operationId) && (returning || kind === 'installation-gate' ||
     (kind === 'installation-staged' && command === 'installation-stage')));
   const held = storageLock();
   const keys = '/etc/sabalan/biometric-admission';
@@ -1980,9 +1981,15 @@ export function installationReviewInputs(operationId, command, kind) {
     gateUntil = json(capture(root+'/installation-gate.policy.json',0,0o400,16384)).validUntil;
     gateDecisionSha256 = sha(capture(storage+'/'+operationId+'-installation-gate.signed',uid,0o600,65536));
   }
-  let recovery, drain, drainDecisionSha256;
+  let recovery, drain, drainDecisionSha256, stage;
   if (!['installation-preflight','installation-inventory'].includes(command)) {
     recovery = json(capture(keys+'/recovery.json',0,0o400,16384));
+    if (returning) {
+      const inventory = recovery.readerRecovery.inventorySha256;
+      check(digest(inventory));
+      stage = json(capture(custody+'/stage-'+inventory+'.json',0,0o400,4096));
+      check(digest(stage.stageOperationId) && digest(stage.stageDecisionSha256));
+    }
     if (command === 'installation-drained') {
       const {inventorySha256} = recovery.readerRecovery;
       check(digest(inventorySha256));
@@ -2004,11 +2011,214 @@ export function installationReviewInputs(operationId, command, kind) {
     directory(storage,uid);
     for (const {args,bytes} of captured) check(read(...args).equals(bytes));
   }
-  return {mandate, recovery, root, requestSha256:sha(raw), deadline:request.reviewExpiresAt,
+  return {mandate, recovery, stage, root, requestSha256:sha(raw), deadline:returning?request.leaseExpiresAt:request.reviewExpiresAt,
     gateDecisionSha256, gateUntil, drain, drainDecisionSha256, current};
 }
 
 export function independentDrainIntent(source, deployment, policy) {
   const inventory = journal(Buffer.from(deployment)).find(row=>row.event === 'biometric-reader-inventory').details.inventory;
   return drainIntent({...source.cut,heartbeat:source.heartbeat},inventory,policy);
+}
+
+// A return is a fresh authority over one immutable enrolled cut. The
+// transfer account cannot select the original publication or any grant.
+function returnHistory(r,rows,registry,source,policy,restore,uid,capture,verifier) {
+  const {preparation,current,localFiles} = source;
+  const {operationId,reference} = preparation;
+  const receipts = rows.filter(row=>row.event === 'biometric-installation-completed');
+  check(receipts.length === 1 && receipts[0].sequence < rows.length && digest(operationId) &&
+    new Set([operationId,r.operationId,r.stageOperationId]).size === 3 && reference === r.recoveryReference &&
+    same(current,{generation:1,recoveryReference:reference}) && source.registry === 'published-empty');
+  const [receipt] = receipts;
+  const original = rows.slice(0,receipt.sequence);
+  const beat = original.at(-2);
+  const {deploymentId,releaseId,targetCommit,maintenanceSha256,inventorySha256,journalAnchor} = r;
+  const {controlImage,rollbackReleaseSet} = source;
+  const session = {deploymentId,releaseId,targetCommit,bootstrap:false,phase:receipt.phase,controlImage,
+    rollbackReleaseSet,maintenanceImages:rows[0].details.maintenanceImages};
+  enrolledCut({rows:original,session,current,record:preparation,pointer:{pending:null,value:current},journalAnchor});
+  const inventory = rows.find(row=>row.event === 'biometric-reader-inventory').details.inventory;
+  const cut = rows.find(row=>row.event === 'biometric-installation-prepared');
+  const {legacyCheckpoint,rollbackInventory,independentReadback} = cut.details;
+  check(same(restore.legacy,{legacyCheckpoint,rollbackInventory,independentReadback}) &&
+    inventorySha256 === sha(JSON.stringify(inventory)) && inventorySha256 === policy.inventorySha256 &&
+    inventorySha256 === source.inventorySha256 && maintenanceSha256 === inventory.maintenanceSha256 &&
+    beat.event === 'lease-heartbeat' && receipt.phase === 'MUTATION_STARTED' &&
+    same(rows.filter(row=>row.event.startsWith('biometric-')).map(row=>row.event),[
+      'biometric-reader-inventory','biometric-readers-drained','biometric-installation-prepared','biometric-installation-completed']));
+  const phases = ['MUTATION_STARTED','MIGRATIONS_APPLIED','RELEASE_STARTED'];
+  let phase = 0;
+  let previous = Date.parse(receipt.at);
+  let expiry = Date.parse(beat.details.leaseExpiresAt);
+  for (const row of rows.slice(receipt.sequence)) {
+    const at = Date.parse(row.at);
+    check(at >= previous && at < expiry);
+    if (row.event === 'phase-transition') {
+      check(!Object.hasOwn(row,'details') && rows[row.sequence-2].event === 'lease-heartbeat');
+      phase++;
+    } else {
+      check(row.event === 'lease-heartbeat' && same(Object.keys(row.details),['leaseExpiresAt']));
+      expiry = Date.parse(row.details.leaseExpiresAt);
+      check(at < expiry);
+    }
+    check(phase < phases.length && row.phase === phases[phase]);
+    previous = at;
+  }
+  check(phases[phase] === r.phase && expiry === r.leaseExpiresAt && rows.at(-1).event === 'lease-heartbeat' &&
+    rows.at(-1).hash === r.heartbeat && previous <= Date.now() &&
+    rows.every(row=>row.deploymentId === deploymentId) &&
+    same(registry.map(row=>row.event),['started','stored','prepared','completed']) &&
+    registry.at(-1).hash === journalAnchor && registry[2].hash === preparation.journalAnchor &&
+    same(preparation,{generation:1,previous:null,reference,journalAnchor:registry[2].hash,operationId}));
+  const actor = registry[0].details.actor;
+  check(id(actor) && registry.every((row,i)=>row.deploymentId === deploymentId &&
+    row.phase === 'BIOMETRIC_REGISTRY' && Date.parse(row.at) >= Date.parse(i ? registry[i-1].at : beat.at) &&
+    Date.parse(row.at) <= Date.parse(receipt.at) &&
+    same(row.details,{actor,operationId,releaseId,action:'initialize',previous:null,...(i?{reference}:{}),
+      ...(i===1?{phase:'initial'}:{})})));
+  const files = [reference+'.sabrec',...['-installation.json','-initial.json','-evidence.json'].map(s=>operationId+s)];
+  const names = [...files,operationId+'-installation.signed',operationId+'-initial.signed'].sort();
+  check(same(fs.readdirSync(incoming).sort(),names) && same(Object.keys(localFiles).sort(),files.sort()));
+  const pair = name=>{
+    const bytes = capture(incoming+'/'+name,uid,0o600,name.endsWith('.sabrec')?600000:65536);
+    check(sha(bytes) === localFiles[name]);
+    return bytes;
+  };
+  const registryCipher = pair(reference+'.sabrec');
+  check(sha(registryCipher) === reference);
+  checkEnvelope(registryCipher);
+  const init = json(pair(operationId+'-installation.json'));
+  const {databaseOid,systemIdentifier,images} = r;
+  const closureSha256 = policy.closureSha256;
+  check(same(init,{format:r.format,kind:'installation',operationId,command:'initialize',action:'initialize',
+    deploymentId,releaseId,targetCommit,phase:receipt.phase,generation:0,recoveryReference:null,
+    leaseExpiresAt:Date.parse(beat.details.leaseExpiresAt),heartbeat:beat.hash,journalAnchor:null,images,
+    containers:[...r.stagedIds].sort(),databaseOid,systemIdentifier,installation:cut.hash,closureSha256}));
+  for (const kind of ['installation','initial']) {
+    const prefix = operationId+'-'+kind;
+    const raw = pair(prefix+'.json');
+    const decision = verifier.verify(json(capture(incoming+'/'+prefix+'.signed',uid,0o600,65536)));
+    const p = decision.proof;
+    check(same(json(raw),{...init,kind,...(kind==='initial'?{preparation}:{})}) &&
+      decision.format === 'sabalan-biometric-independent/v1' && decision.kind === kind && decision.approved === true &&
+      decision.requestSha256 === sha(raw) && p.format === 'sabalan-biometric-carriers/v1' && p.target === 'production' &&
+      p.operationId === operationId && p.releaseId === releaseId && p.recoveryReference === null &&
+      p.installation === cut.hash && p.closureSha256 === closureSha256 && p.recoveryReadySha256 === policy.recoveryReadySha256 &&
+      p.initialMemberSha256 === restore.initialMemberSha256 && same(p.images,images) &&
+      Number.isSafeInteger(p.expiresAt) && p.expiresAt > Date.parse(registry[2].at) && p.expiresAt <= init.leaseExpiresAt &&
+      [p.independentAdmission,p.restore,p.independentReadback].every(digest) &&
+      (kind === 'initial' ? p.encryptedBackup === reference && same(p.preparation,preparation) :
+        p.encryptedBackup === legacyCheckpoint && p.independentReadback === independentReadback));
+  }
+  check(same(json(pair(operationId+'-evidence.json')),{...init,kind:'evidence',evidence:{
+    installation:cut.hash,generation:1,recoveryReference:reference,journalAnchor}}));
+  const prefix = storage+'/'+r.stageOperationId+'-installation-staged';
+  const signed = capture(prefix+'.signed',uid,0o600,65536);
+  check(sha(signed) === policy.stageDecisionSha256 && r.stageDecisionSha256 === policy.stageDecisionSha256 &&
+    r.stageOperationId === policy.stageOperationId);
+  const staged = verifier.verify(json(signed)).proof;
+  check(digest(staged.stagedFleetSha256) && staged.binding.workerReference === r.workerReference &&
+    same(staged.readerRecovery,restore.readerRecovery) && staged.initialMemberSha256 === restore.initialMemberSha256);
+  const historyPolicy = {...policy,stagedOperationId:policy.stageOperationId,stagedFleetSha256:staged.stagedFleetSha256};
+  const historyRequest = {...init,maintenanceSha256,rollbackReleaseSetSha256:inventory.rollbackReleaseSetSha256};
+  const worker = priorStagedFleet(historyRequest,original.slice(0,-1),historyPolicy,source,uid,capture,verifier);
+  check(worker === r.workerReference && same(fs.readdirSync(incoming).sort(),names));
+  checkClosedReaders(historyRequest,rows,policy,source,restore);
+  return {inventory,completionHash:receipt.hash};
+}
+
+function inspectReturn(operationId,held) {
+  const kind = 'enrolled-return';
+  const command = 'enrolled-rollback-carriers';
+  const inputs = installationReviewInputs(operationId,command,kind);
+  const {root,mandate:m,stage} = inputs;
+  const uid = fs.lstatSync(storage).uid;
+  check(directory(incoming,uid).dev === directory(storage,uid).dev && uid > 0);
+  directory(root,0);
+  const captured = [];
+  function capture(...args) {
+    const bytes = read(...args);
+    captured.push({args,bytes});
+    return bytes;
+  }
+  const prefix = storage+'/'+operationId+'-'+kind;
+  const request = capture(prefix+'.json',uid,0o600,65536);
+  const {format,kind:selector,operationId:id,...binding} = json(request);
+  const r = {format,kind,operationId,...binding};
+  const raw = capture(root+'/'+kind+'.policy.json',0,0o400,16384);
+  const policy = json(raw);
+  const pin = (suffix,key,limit=65536)=>{
+    const bytes = capture(root+'/'+kind+'.'+suffix,0,0o400,limit);
+    check(sha(bytes) === policy[key]);
+    return bytes;
+  };
+  const source = json(pin('source.json','sourceSha256'));
+  const rows = journal(pin('deployment.jsonl','deploymentJournalSha256',16*1024**2));
+  const registry = pin('registry.jsonl','registryJournalSha256');
+  const restore = json(pin('restore.json','restoreSha256',16384));
+  const auth = m.returnAuthorization;
+  const {validFrom,validUntil:expiresAt,sourceSha256,requestSha256} = policy;
+  check(selector === kind && id === operationId && format === 'sabalan-biometric-review/v1' &&
+    sha(request) === inputs.requestSha256 && requestSha256 === inputs.requestSha256 &&
+    m.approved === true && m.target === 'production' && m.commands.includes(command) &&
+    auth.approved === true && auth.phases.includes(r.phase) && digest(auth.independentAdmission) &&
+    auth.independentAdmission !== m.approvalSha256 && policy.independentAdmission === auth.independentAdmission &&
+    policy.kind === kind && policy.operationId === operationId && policy.command === command &&
+    policy.target === m.target && policy.approvalSha256 === m.approvalSha256 && same(policy.manifest,m.manifest) &&
+    policy.sessionPath === m.sessionPath && source.sessionPath === m.sessionPath && source.repository === '/opt/sabalanerp' &&
+    policy.stageDecisionSha256 === stage.stageDecisionSha256 && policy.stageOperationId === stage.stageOperationId &&
+    policy.phase === r.phase && policy.maintenanceSha256 === m.maintenanceSha256 &&
+    source.maintenanceSha256 === m.maintenanceSha256 && source.operationId === operationId &&
+    source.maintenance === 'closed' && source.recoveryHandoff === policy.recoveryHandoff &&
+    source.registryJournal === registry.toString('utf8') && source.rollbackInventory === m.rollbackInventory &&
+    source.initialMemberSha256 === restore.initialMemberSha256 && digest(source.initialMemberSha256) &&
+    same(restore.readerRecovery,inputs.recovery.readerRecovery) && same(restore.legacy,inputs.recovery.legacy) &&
+    restore.initialMemberSha256 === inputs.recovery.initialMemberSha256 &&
+    ['deploymentId','releaseId','targetCommit','databaseOid','systemIdentifier'].every(k=>r[k] === m[k]) &&
+    [validFrom,expiresAt,r.leaseExpiresAt].every(Number.isSafeInteger) && m.validFrom <= validFrom &&
+    validFrom <= Date.now() && expiresAt <= Math.min(r.leaseExpiresAt,m.validUntil) && expiresAt > Date.now()+30000);
+  const stagedIds = source.fleet.map(item=>item.container);
+  const images = [...new Set(source.fleet.map(item=>item.image))].sort();
+  check(stagedIds.length === 2 && source.fleet[0].service === 'backend' && source.fleet[1].role === 'erp-api' &&
+    same(binding,{command,action:'return',...source.cut,heartbeat:source.heartbeat,maintenanceSha256:m.maintenanceSha256,
+      inventorySha256:source.inventorySha256,workerReference:source.workerReference,
+      definitionSha256:inputs.recovery.readerRecovery.workerDefinitionSha256,recoveryReference:source.recoveryReference,
+      generation:1,journalAnchor:source.journalAnchor,stagedIds,images,...stage}) &&
+    [r.workerReference,r.recoveryReference,r.inventorySha256,r.definitionSha256,r.journalAnchor].every(digest) &&
+    r.workerReference !== r.recoveryReference);
+  checkSource({...r,containers:[...stagedIds].sort()},source);
+  const verifier = admissionHistoryVerifier();
+  const historical = returnHistory(r,rows,journal(registry),source,policy,restore,uid,capture,verifier);
+  const dir = storage+'/erp-worker-recovery';
+  check(directory(dir,uid).dev === directory(storage,uid).dev);
+  const ciphertext = capture(dir+'/'+r.workerReference+'.sabrec',uid,0o600,600000);
+  check(sha(ciphertext) === r.workerReference);
+  checkEnvelope(ciphertext);
+  for (const {args,bytes} of captured) check(read(...args).equals(bytes));
+  inputs.current();
+  verifier.current();
+  check(!fs.lstatSync(prefix+'.signed',{throwIfNoEntry:false}) && same(storageLock(),held) &&
+    Date.now()+30000 < expiresAt);
+  const proof = {format:'sabalan-biometric-carriers/v1',target:'production',operationId,releaseId:r.releaseId,
+    recoveryReference:r.recoveryReference,rollback:binding,images,encryptedBackup:r.workerReference,
+    independentReadback:sourceSha256,restore:restore.readerRecovery.restoreSha256,
+    independentAdmission:auth.independentAdmission,validFrom,expiresAt};
+  return {kind,operationId,requestSha256,policySha256:sha(raw),sourceSha256,expiresAt,proof,
+    binding:{...binding,closureSha256:policy.closureSha256,rollbackReleaseSetSha256:policy.rollbackReleaseSetSha256},
+    ...historical,ciphertext,readerRecovery:restore.readerRecovery,inventorySha256:r.inventorySha256,
+    closureSha256:policy.closureSha256,recoveryReadySha256:policy.recoveryReadySha256,
+    initialMemberSha256:restore.initialMemberSha256,rollbackInventory:policy.rollbackInventory};
+}
+
+export function withIndependentReturn(operationId,consume) {
+  try {
+    const held = storageLock();
+    const readFresh = ()=>inspectReturn(operationId,held);
+    const facts = readFresh();
+    compareWorkerBytes(facts,held,readFresh);
+    const {kind,requestSha256,policySha256,sourceSha256,expiresAt,proof} = facts;
+    check(consume(Object.freeze(structuredClone({kind,operationId,requestSha256,policySha256,sourceSha256,
+      expiresAt,proof,binding:proof.rollback}))) === undefined);
+    check(same(readFresh(),facts));
+  } catch { throw new Error('BIOMETRIC_INDEPENDENT_EVIDENCE_UNPROVEN'); }
 }

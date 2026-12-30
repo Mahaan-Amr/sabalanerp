@@ -39,7 +39,8 @@ export function verifyIndependentResponse({proposal, request, response, publicKe
     const checking = binding.command === 'installation-drain-check';
     const reader = closed || checking || drain || binding.command === 'installation-inventory';
     const registration = kind === 'registration' || kind === 'registration-prepared';
-    if (!registration) check((staged ? stage : kind === 'installation-gate') && (prepare || stage || reader || binding.command === 'installation-preflight') &&
+    const returning = kind === 'enrolled-return';
+    if (!registration && !returning) check((staged ? stage : kind === 'installation-gate') && (prepare || stage || reader || binding.command === 'installation-preflight') &&
       binding.phase === (stage ? 'MUTATION_STARTED' : prepare ? 'REMOTE_CHECKPOINT_VERIFIED' : reader ? 'TRAFFIC_BLOCKED' : 'PREFLIGHT') &&
       [operationId, proposal.policySha256, proposal.sourceSha256, binding.approvalSha256,
         binding.maintenanceSha256, binding.installationRequestSha256, recoveryHandoff].every(digest) &&
@@ -57,6 +58,22 @@ export function verifyIndependentResponse({proposal, request, response, publicKe
     check(signature.length === 64 && verify(null, Buffer.concat([domain, payload]), publicKey, signature));
     const signed = document(payload);
     const p = signed.proof;
+    if (returning) {
+      check(binding.command === 'enrolled-rollback-carriers' && binding.action === 'return' && binding.generation === 1 &&
+        ['MUTATION_STARTED','MIGRATIONS_APPLIED','RELEASE_STARTED'].includes(binding.phase) &&
+        same(signed,{format:'sabalan-biometric-independent/v1',kind,approved:true,requestSha256:proposal.requestSha256,
+          proof:proposal.proof}) && p.format === 'sabalan-biometric-carriers/v1' && p.target === 'production' &&
+        p.operationId === operationId && p.releaseId === binding.releaseId && p.recoveryReference === binding.recoveryReference &&
+        p.encryptedBackup === binding.workerReference && p.encryptedBackup !== p.recoveryReference &&
+        [operationId,proposal.policySha256,p.independentAdmission,p.restore,p.independentReadback,p.encryptedBackup,
+          p.recoveryReference,binding.stageDecisionSha256,binding.stageOperationId,binding.definitionSha256,
+          binding.journalAnchor,binding.inventorySha256,binding.maintenanceSha256,binding.heartbeat].every(digest) &&
+        binding.stagedIds.length === 2 && new Set(binding.stagedIds).size === 2 && binding.stagedIds.every(digest) &&
+        p.independentReadback === proposal.sourceSha256 && same(p.images,binding.images) && same(p.rollback,binding) &&
+        [now,p.validFrom,p.expiresAt,binding.leaseExpiresAt].every(Number.isSafeInteger) &&
+        p.validFrom <= now && p.expiresAt > now+30000 && p.expiresAt <= binding.leaseExpiresAt);
+      return;
+    }
     if (registration) {
       const {preparation,currentBackup,...challenge} = binding;
       const prepared = kind === 'registration-prepared';

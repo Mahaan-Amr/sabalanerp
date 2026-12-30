@@ -112,3 +112,9 @@ test('only free portions of receipts and credits enter the open pool, with disti
   assert.match(pool[1].description!,/بازگشت سنگ/);
   assert.equal(rows.find(row=>row.kind==='invoice')?.remaining,'120');
 });
+
+test('return descriptions omit generated case identifiers', () => {
+  const { rows } = project({ activityItems: [{ kind:'CREDIT', id:'credit', sourceKind:'PROJECT_RETURN',
+    description:'مرجوعی پروژه cm12345678901234567890123', occurredAt:at, originalRials:50n, freeRials:50n }] });
+  assert.equal(rows[0].description, 'اعتبار حاصل از مرجوعی');
+});

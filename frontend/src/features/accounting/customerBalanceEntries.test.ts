@@ -40,3 +40,10 @@ test('one independent credit, no blocked cheque, only overdue open debt', () => 
   assert.equal(customerBalanceEntries(mixed, 'settled', '').length, 0);
   assert.equal(allocatableRials(customerAllocationData(mixed).sources), BigInt(9998234));
 });
+
+test('allocation keeps project returns distinct without exposing case or item IDs', () => {
+  const returns = ['first', 'second'].map(id => ({ ...credit, id, sourceKind: 'PROJECT_RETURN',
+    invoiceNumber: 'مرجوعی پروژه cm12345678901234567890123' }));
+  const { sources } = customerAllocationData({ ...account, receipts: [], openItems: returns } as unknown as CustomerAccount);
+  assert.deepEqual(sources.map(source => source.label), ['مرجوعی پروژه · ۱', 'مرجوعی پروژه · ۲']);
+});

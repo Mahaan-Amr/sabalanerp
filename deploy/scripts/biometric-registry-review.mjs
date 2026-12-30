@@ -332,7 +332,8 @@ export function pointerEvidence({local, remote, trust, challenge, rows, record, 
           proof.recoveryReadySha256 === decision.proof.recoveryReadySha256 && digest(proof.recoveryHandoff) &&
           digest(proof.stagedOperationId) && proof.stagedOperationId !== outer &&
           proof.stagedOperationId !== operationId && digest(proof.stagedFleetSha256) &&
-          (!staged || (proof.stagedOperationId === staged.operationId && proof.stagedFleetSha256 === staged.stagedFleetSha256)) &&
+          staged && proof.stagedOperationId === staged.operationId && proof.stagedFleetSha256 === staged.stagedFleetSha256 &&
+          proof.recoveryReadySha256 === staged.recoveryReadySha256 && proof.recoveryHandoff === staged.recoveryHandoff &&
           Number.isSafeInteger(proof.validFrom) && Number.isSafeInteger(proof.expiresAt) &&
           proof.validFrom <= at && at < proof.expiresAt && proof.expiresAt <= reviewExpiresAt);
         if (!gate) {

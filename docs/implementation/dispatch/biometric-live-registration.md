@@ -754,7 +754,14 @@ pointer repair. If a completion is recorded, verify both signed outer
 decisions against the archived fleet and join the completed registry
 journal and committed pointer to the original preparation. Keep the legacy
 checkpoint reference separate from the generation-one registry reference.
-Neither value by itself authenticates the database archive or authorizes
+The recorded fleet must match the original inventory and both signed
+recovery digests. If early inspection sees a gap or a created reader beside
+an exited peer during the two-reader replacement, it compares two censuses
+with the signed staging request. A specific hold identifies the affected
+role. Missing from this census does not prove removal. No hold allows
+creation, restart or continuation.
+
+Neither checkpoint reference by itself authenticates the database archive or authorizes
 traffic to reopen.
 
 For the drain check, execution and closure, executorSha256 identifies the

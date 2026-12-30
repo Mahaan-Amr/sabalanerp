@@ -389,7 +389,15 @@ retention. The private advance_release callback stages and enrolls through
 the protected installation owner before leaving MUTATION_STARTED. It renews
 the same lease before each command, checks the original readers up to staging
 and pins both created IDs before initialization. Failure consumes the attempt.
-The independent recovery and staging gates remain required. Renew the same lease after the completion append.
+The independent recovery and staging gates remain required. The private
+two-reader stager operates on the original exited API and then the original
+exited Worker. Before each replacement it seals the original ID, the inventory,
+the recovery member reference and the independent decision in an exclusive
+reader-stage file. It requires the actual Engine creation response and a fresh
+census before moving on. Keep all attempt files on interruption. Never infer
+an ID from a name, retry an ambiguous operation or use those files as recovery
+approval. Both readers remain unstarted. Renew the same lease after the
+completion append.
 The transition observer invokes the pinned inspection bootstrap, comparing
 the created fleet, completion hash and generation-one reference against
 the independently verified observation. A committed pointer alone cannot

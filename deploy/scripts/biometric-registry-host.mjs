@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { isDeepStrictEqual } from 'node:util';
@@ -1043,6 +1043,29 @@ async function compareStoppedReaders(context, plan, privateApis, comparisons, pr
   await context.assertOwnership();
 }
 
+// Private to the authenticated installation owner. No dynamic endpoint,
+// arbitrary Engine method, environment forwarding or create retry.
+function submitInstallationReader(version, service, bytes) {
+  const gate = installationGate.getStore();
+  required(gate?.ready && gate.live && gate.started && gate.stagingRoot && !gate.inspectingCreated &&
+    /^(backend|backend-api-[a-f0-9]{48})$/.test(service) && /^1\.[1-9][0-9]{0,2}$/.test(version) &&
+    Buffer.isBuffer(bytes) && bytes.length > 0 && bytes.length <= 16 * 1024 ** 2);
+  const url = 'http://localhost/v' + version + '/containers/create?name=sabalanerp-' + service + '-1';
+  const child = spawnSync('/usr/bin/curl', [
+    '--disable','--silent','--noproxy','*','--proto','=http','--unix-socket','/var/run/docker.sock',
+    '--http1.1','--connect-timeout','3','--max-time','10','--max-filesize','4096','--request','POST',
+    '--header','Content-Type: application/json','--header','Expect:','--data-binary','@-',
+    '--write-out','%{http_code}','--',url],
+  {cwd:'/', env:{PATH:'/usr/bin:/bin', LC_ALL:'C'}, input:bytes, stdio:['pipe','pipe','ignore'],
+    timeout:12000, killSignal:'SIGKILL', maxBuffer:4099});
+  const raw = child.stdout;
+  try {
+    required(!child.error && child.status === 0 && child.signal === null && Buffer.isBuffer(raw) &&
+      raw.length > 3 && raw.length <= 4099 && raw.toString('latin1',raw.length-3) === '201');
+    return {service, status:201, body:Buffer.from(raw.subarray(0,-3))};
+  } finally { raw?.fill(0); }
+}
+
 async function createInstallationReaders(context, plan, comparisons, inputs, apiPins) {
   const gate = installationGate.getStore();
   required(gate?.live && gate.ready && gate.started && !gate.inspectingCreated &&
@@ -1075,12 +1098,137 @@ async function createInstallationReaders(context, plan, comparisons, inputs, api
   await context.assertOwnership();
   required(installationGate.getStore() === gate && gate.live && gate.ready && gate.started &&
     !gate.inspectingCreated && isDeepStrictEqual(readerRows(), rows));
-  // Exited containers still own their Compose names. Never rename or remove
-  // them, and never treat missing predecessors as permission to create.
-  required(rows.every(row => !targets.has(row.Name)), 'BIOMETRIC_INSTALLATION_STAGER_UNAVAILABLE');
-  // A renamed predecessor would still be counted by the service-label census.
-  // Verified inputs confer neither replacement authority nor a restore executor.
-  throw new Error('BIOMETRIC_INSTALLATION_STAGER_UNAVAILABLE');
+  // No entry unless the original independent recovery handoff and actual
+  // stopped fleet have been accepted by this installation owner.
+  required(context.session.targetCommit === 'd9eac8a0a5333587c8693afd4536f417079442a9' &&
+    rows.length === 2 && rows.every(row => targets.has(row.Name)) &&
+    digest(context.approval.recoveryReadySha256) && digest(context.approval.independentReadback) &&
+    digest(context.approval.binding.closureSha256) && digest(context.approval.operationId) &&
+    context.approval.binding.closureSha256 === readerClosure(context.rows, context.session));
+  const {installationPrefix} = await import('./erp-installation-prefix.mjs');
+  const {withInstallationEngineRequests} = await import('./erp-installation-engine.mjs');
+  const registry = bundle('biometricWorkstationRegistry');
+  const base = registry.parseRegistryBase(context.settings.composeBase());
+  const docker = args => execute('/usr/bin/docker', ['--host=unix:///var/run/docker.sock', ...args]);
+  const socket = '/var/run/docker.sock';
+  const inspectSocket = () => {
+    const st = fs.lstatSync(socket, {bigint:true});
+    required(st.isSocket() && st.uid === 0n && !(st.mode & 2n));
+    return [st.dev,st.ino];
+  };
+  const endpoint = inspectSocket();
+  const version = docker(['version','--format','{{.Server.APIVersion}}']);
+  required(/^1\.[1-9][0-9]{0,2}$/.test(version));
+  const order = [plan.apiPlans[0].service, 'backend'];
+  const responses = [];
+  const original = new Set(rows.map(row => row.Id));
+  const ownerPid = process.pid;
+  const leaseExpiry = Date.parse(context.rows.at(-1).details.leaseExpiresAt);
+  const project = () => docker(['ps','-aq','--no-trunc','--filter','label=com.docker.compose.project=sabalanerp'])
+    .split(/\s+/).sort();
+  const fleet = project();
+  required(fleet.length === 7 && fleet.every(digest) && new Set(fleet).size === fleet.length &&
+    rows.every(row => fleet.includes(row.Id)));
+  const others = fleet.filter(id => !original.has(id));
+  function resources() {
+    const observations = new Map();
+    const compose = docker(['compose','version','--short']).replace(/^v/, '');
+    for (const old of plan.predecessors) {
+      const row = inputs.get(old.service).previous;
+      required(row.Config.Labels['com.docker.compose.version'] === compose);
+      const names = row.Mounts.filter(m => m.Type === 'volume').map(m => m.Name).sort();
+      required(names.length && new Set(names).size === names.length &&
+        names.every(name => /^sabalanerp_[a-z_]+$/.test(name)));
+      const volumes = JSON.parse(docker(['volume','inspect',...names])).map(
+        ({Name,Driver,Scope,Mountpoint,Options}) => ({Name,Driver,Scope,Mountpoint,Options}));
+      const images = JSON.parse(docker(['image','inspect',old.image]));
+      required(images.length === 1 && images[0].Id === old.image);
+      observations.set(old.service,{image:images[0],volumes});
+    }
+    return observations;
+  }
+  const observations = resources();
+  const attempts = new Map();
+  const root = path.dirname(registrySource);
+  const parent = fs.lstatSync(root);
+  required(parent.isDirectory() && parent.uid === 0 && !(parent.mode & 0o022) && fs.realpathSync(root) === root);
+  const directory = () => {
+    const st = fs.lstatSync(registrySource,{bigint:true});
+    required(st.isDirectory() && st.uid === 0n && (st.mode & 0o7777n) === 0o700n &&
+      fs.realpathSync(registrySource) === registrySource && fs.readdirSync(registrySource).length === 0);
+    return [st.dev,st.ino];
+  };
+  let createdRoot;
+  async function checkPrefix(prefix) {
+    required(process.pid === ownerPid && installationGate.getStore() === gate &&
+      gate.ready && gate.live && gate.started && !gate.inspectingCreated &&
+      await context.assertOwnership() === true && isDeepStrictEqual(endpoint,inspectSocket()) &&
+      version === docker(['version','--format','{{.Server.APIVersion}}']) &&
+      isDeepStrictEqual(resources(),observations));
+    if (createdRoot) required(isDeepStrictEqual(directory(),createdRoot));
+    const census = readerCensus();
+    required(isDeepStrictEqual(project(), [...others,...census.map(r => r.Id)].sort()));
+    const observed = installationPrefix({plan, comparisons, inputs, census, responses, registry, base});
+    required(observed.prefix === prefix && observed.vacant === (prefix % 2 ? order[responses.length] : null));
+    for (const [file, raw] of attempts) required(readPinnedContent(file,sha(raw),
+      {privatePlan:true,maximum:4096}).equals(raw));
+    required(await context.assertOwnership() === true && isDeepStrictEqual(inspectSocket(),endpoint) &&
+      Math.min(leaseExpiry,context.approval.expiresAt) > Date.now() + 45000);
+  }
+  const syncDir = dir => {
+    const fd = fs.openSync(dir, fs.constants.O_DIRECTORY | fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+    try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+  };
+  const record = (step, service, id) => {
+    required(/^deploy-[0-9]{8}T[0-9]{6}Z-[a-f0-9]{16}-release$/.test(context.session.deploymentId) && digest(id));
+    const file = path.join(context.reports,'reader-stage-' + context.session.deploymentId + '-' + step + '.json');
+    const raw = Buffer.from(JSON.stringify({deploymentId:context.session.deploymentId,
+      inventory:context.approval.inventorySha256, workerReference:gate.workerReference,
+      decision:context.approval.operationId, step, service, id}) + '\n');
+    const fd = fs.openSync(file,'wx',0o400);
+    try { fs.writeFileSync(fd,raw); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+    syncDir(context.reports);
+    attempts.set(file,raw);
+  };
+  const requests = new Map();
+  try {
+    await checkPrefix(0);
+    withInstallationEngineRequests({plan, comparisons, inputs, apiPins, observations}, buffers => {
+      for (const [service, bytes] of buffers) requests.set(service,Buffer.from(bytes));
+    });
+    required(requests.size === 2 && order.every(service => requests.has(service)));
+    await checkPrefix(0);
+    for (const step of [0,1,2,3,'created-0','created-1']) {
+      const file = path.join(context.reports,'reader-stage-' + context.session.deploymentId + '-' + step + '.json');
+      required(!fs.lstatSync(file,{throwIfNoEntry:false}));
+    }
+    record(0, order[0], inputs.get(order[0]).previous.Id);
+    await checkPrefix(0);
+    fs.mkdirSync(registrySource,{mode:0o700});
+    createdRoot = directory();
+    syncDir(root);
+    gate.stagingRoot = createdRoot;
+    for (const [index,service] of order.entries()) {
+      const previous = inputs.get(service).previous;
+      const prefix = 2 * index;
+      if (index) record(prefix,service,previous.Id);
+      await checkPrefix(prefix);
+      // Exact full ID only. No force, volume deletion, name lookup or retry.
+      required(docker(['container','rm',previous.Id]) === previous.Id);
+      record(prefix + 1,service,previous.Id);
+      await checkPrefix(prefix + 1);
+      const response = submitInstallationReader(version,service,requests.get(service));
+      responses.push(response);
+      const observed = installationPrefix({plan, comparisons, inputs, census:readerCensus(), responses, registry, base});
+      required(observed.prefix === prefix + 2 && observed.vacant === null);
+      record('created-' + index,service,JSON.parse(response.body).Id);
+      await checkPrefix(prefix + 2);
+    }
+    await checkPrefix(4);
+  } finally {
+    for (const bytes of requests.values()) bytes.fill(0);
+    for (const response of responses) response.body.fill(0);
+  }
 }
 
 async function stageInstallationFleet(context, verifyWorker) {
@@ -1646,7 +1794,13 @@ async function withInstallationOwner(input, work, observationOnly, recoverySteps
       }
       if (!gate.started || staging) {
         required(!state.current() && absent(path.join(reports, 'biometric-registry.prepared.json')) &&
-          absent(registrySource) === !(initializing || (staging && gate.inspectingCreated === true)));
+          absent(registrySource) === !(initializing || (staging && gate.stagingRoot !== undefined)));
+        if (staging && gate.stagingRoot) {
+          const st = fs.lstatSync(registrySource,{bigint:true});
+          required(st.isDirectory() && st.uid === 0n && (st.mode & 0o7777n) === 0o700n &&
+            fs.realpathSync(registrySource) === registrySource && fs.readdirSync(registrySource).length === 0 &&
+            isDeepStrictEqual(gate.stagingRoot,[st.dev,st.ino]));
+        }
       } else if (gate.result) {
         required(isDeepStrictEqual(state.current(), {generation: 1, recoveryReference: gate.result.recoveryReference}));
         const history = await validateDeploymentHostJournal(path.join(reports, 'biometric-registry', 'biometric-registry.jsonl'));

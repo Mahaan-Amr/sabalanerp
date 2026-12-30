@@ -56,7 +56,8 @@ const readinessFiles=[readiness,...scripts(['erp-fleet-review.mjs','erp-schema-c
 // Older routing owners do not import the SMS policy. Keep it in the
 // reviewed import graph without requiring it of every operations receipt.
 const smsPolicy='deploy/scripts/erp-sms-worker-compatibility.mjs';
-const workerRecoveryFiles=scripts(['biometric-worker-candidate-input.mjs','biometric-worker-candidate-render.mjs',
+const workerRecoveryFiles=scripts(['erp-installation-prefix.mjs','erp-installation-engine.mjs',
+ 'biometric-worker-candidate-input.mjs','biometric-worker-candidate-render.mjs',
  'biometric-legacy-restore-plan.mjs','biometric-legacy-name-check.mjs','biometric-legacy-created.mjs','biometric-legacy-transition.mjs',
  'biometric-legacy-engine.mjs','biometric-legacy-engine-storage.mjs',
  'biometric-legacy-engine-observations.mjs','biometric-legacy-engine-response.mjs',

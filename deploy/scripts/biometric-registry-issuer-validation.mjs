@@ -1203,9 +1203,60 @@ function priorGate(r, policy, source, root, uid, capture, verifier) {
       ids.add(old.container);
     }
     check(!remaining.size);
-  } else check(same(before.fleet, source.fleet));
+  } else check(same(before.fleet, source.fleet) && p.stagedOperationId === policy.stagedOperationId &&
+    p.stagedFleetSha256 === policy.stagedFleetSha256 && original.stagedOperationId === policy.stagedOperationId &&
+    original.stagedFleetSha256 === policy.stagedFleetSha256);
   check(['cut','pid','birth','initialMemberSha256','rollbackInventory','legacyCheckpoint','controlImage','rollbackReleaseSet']
     .every(key => same(before[key], source[key])));
+}
+
+// Staging and initialization run under successive owners. Authenticate the
+// archived decision as history only. Today's lease, policy and observations
+// must independently qualify the same never-started fleet.
+function priorStagedFleet(r, rows, policy, source, uid, capture, verifier) {
+  const operationId = policy.stagedOperationId;
+  check(digest(operationId) && operationId !== r.operationId && digest(policy.stagedFleetSha256));
+  const root = custody + '/' + operationId;
+  directory(root, 0);
+  const kind = 'installation-staged';
+  const prefix = storage + '/' + operationId + '-' + kind;
+  const raw = capture(prefix + '.json', uid, 0o600, 65536);
+  const decision = verifier.verify(JSON.parse(capture(prefix + '.signed', uid, 0o600, 65536)));
+  const prior = json(raw);
+  const archived = json(capture(root + '/' + kind + '.policy.json', 0, 0o400, 16384));
+  const bytes = capture(root + '/' + kind + '.source.json', 0, 0o400, 65536);
+  const before = json(bytes);
+  const {format, kind: selector, operationId: id, stagedFleetSha256, ...binding} = prior;
+  check(format === r.format && selector === kind && id === operationId &&
+    prior.command === 'installation-stage' && stagedFleetSha256 === policy.stagedFleetSha256 &&
+    ['deploymentId','releaseId','targetCommit','phase','databaseOid','systemIdentifier','installation',
+      'maintenanceSha256','approvalSha256','rollbackReleaseSetSha256','closureSha256'].every(key => prior[key] === r[key]) &&
+    archived.kind === kind && archived.operationId === operationId && archived.requestSha256 === sha(raw) &&
+    archived.sourceSha256 === sha(bytes) && ['format','target','sessionPath','recoveryHandoff','inventorySha256',
+      'recoveryReadySha256','closureSha256','legacy','manifest'].every(key => same(archived[key], policy[key])));
+  const index = rows.findIndex(row => row.hash === prior.heartbeat);
+  check(index >= 0 && index < rows.length - 1 && rows.slice(index).every(row =>
+    row.phase === 'MUTATION_STARTED' && row.event === 'lease-heartbeat') &&
+    Date.parse(rows[index].details.leaseExpiresAt) === prior.reviewExpiresAt);
+  const journalPrefix = rows.slice(0, index + 1).map(row => JSON.stringify(row) + '\n').join('');
+  check(archived.deploymentJournalSha256 === sha(journalPrefix));
+  const p = decision.proof;
+  check(decision.format === 'sabalan-biometric-independent/v1' && decision.kind === kind &&
+    decision.approved === true && decision.requestSha256 === sha(raw) &&
+    p.format === 'sabalan-biometric-installation-gate/v1' && p.target === 'production' &&
+    p.operationId === operationId && same(p.binding, binding) && p.independentAdmission === r.approvalSha256 &&
+    p.stagedFleetSha256 === stagedFleetSha256 && ['manifest','recoveryHandoff','inventorySha256',
+      'recoveryReadySha256','closureSha256','rollbackReleaseSetSha256'].every(key => same(p[key], policy[key])) &&
+    Object.keys(policy.legacy).every(key => p[key] === policy.legacy[key]) &&
+    [archived.validFrom, archived.validUntil, p.validFrom, p.expiresAt].every(Number.isSafeInteger) &&
+    p.validFrom >= archived.validFrom && p.validFrom <= Date.now() && p.validFrom < p.expiresAt &&
+    p.expiresAt <= archived.validUntil && archived.validUntil <= prior.reviewExpiresAt);
+  gateRequest(prior, archived, before);
+  priorGate(prior, archived, before, root, uid, capture, verifier);
+  const byContainer = fleet => [...fleet].sort((a,b) => a.container < b.container ? -1 : a.container > b.container ? 1 : 0);
+  check(['pid','birth','controlImage','initialMemberSha256','rollbackReleaseSet'].every(key =>
+    same(before[key], source[key])) && same(byContainer(before.fleet), byContainer(source.fleet)));
+  stagedReaders({...r, stagedFleetSha256}, policy, source);
 }
 
 function gateCompletion(r, entries, source, restore, uid, capture) {
@@ -1417,8 +1468,12 @@ function inspectInstallationGate(operationId, kind, root, uid, held) {
       listing = checkEarly(r, rows, policy, source, restore, pinned, uid, capture);
     }
     else {
-      if (kind === 'installation-completion' || kind === 'installation-staged') {
+      if (r.command === 'installation-initialize') {
         verifier = admissionHistoryVerifier();
+        priorStagedFleet(r, rows, policy, source, uid, capture, verifier);
+      }
+      if (kind === 'installation-completion' || kind === 'installation-staged') {
+        verifier ??= admissionHistoryVerifier();
         priorGate(r, policy, source, root, uid, capture, verifier);
       }
       if (kind === 'installation-completion') {

@@ -701,6 +701,20 @@ recovery digest and Worker definition with both encrypted copies, the recorded
 inventory and the candidate render under the live lease. Reading both copies
 with the local key cannot establish independent recovery by the backup host.
 
+For installation-initialize, the independent gate and completion policies
+and their signed proofs carry stagedOperationId and stagedFleetSha256 from
+the previous installation-staged decision. Retain the staging request,
+signed decision, source, policy and original gate through completion. The
+reviewer authenticates the archived decision and its exact deployment
+journal prefix, including the staging heartbeat. Only lease heartbeats may
+separate it from initialization. The historical decision grants no new lease.
+The current observation must identify the same never-started containers,
+images, services, API builds and advisory holder. The first-install host
+reads these identities again under the new lease before working, during
+registry work, around completion and after the journal append. A running,
+restarted, replaced or exited reader invalidates the first installation.
+Ordinary fleet operations still require running or exited containers.
+
 For the drain check, execution and closure, executorSha256 identifies the
 installed protected-configuration.mjs that runs orderedReaderDrain. Compare
 it with the original Maintenance plan. The recovery executor has its own

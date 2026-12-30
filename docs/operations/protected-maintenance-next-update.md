@@ -119,13 +119,18 @@ advisory session and switched names and connection limits. These readers
 do not acknowledge an exchange or change the native identity pin.
 
 The SMS holder inherits a private Unix socket from the original owner.
-It accepts only the two journal digests in order, matching kernel credentials
+It checks the two journal digests in order, matching kernel credentials
 and the actual journal bytes. The first digest binds the staged database and
 the safety name to the original advisory session. The session observes both
 OIDs, names, owners and connection limits in the lock query. It must see the
 original pair first and can never accept the original names after exchange.
-The second digest requires the promoted pair. Ordinary holders still require
-their fixed OID. The observed enrolled host uses canonical compact JSON with
+Before an exchange, archive the original pin and enrollment exclusively and
+seal the intent last. Keep partial archives for reconciliation. The second
+digest requires the promoted pair. Before finalization can remove the safety
+database, the owner must read back the installed pair. The holder compares
+both new files with its own originals and checks the same promoted journal
+again before returning to a fixed OID on its original session. Ordinary
+holders always require their fixed OID. The observed enrolled host uses canonical compact JSON with
 a final LF for both files. Preserve both originals and their hashes. Derived
 bytes alone cannot authorize replacement, finalization or public traffic.
 The native owner checks for unresolved recovery and notification failures

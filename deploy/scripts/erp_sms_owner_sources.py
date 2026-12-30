@@ -37,6 +37,7 @@ _SOURCES = (
     'erp_sms_reclose_lease.py',
     'erp_sms_recovery_finish.py',
     'erp_sms_restore_commands.py',
+    'erp_sms_exchange_archive.py',
     'erp_sms_exchange_holder.py',
     'erp_sms_exchange_pair.py',
     'erp_sms_restore_enrollment.py',

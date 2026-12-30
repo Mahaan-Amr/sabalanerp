@@ -936,7 +936,14 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                         compare_holder(b'F', original[3][1])
                         require(read() == original and originals() == saved)
 
+                        from erp_sms_exchange_archive import _archive_exchange
+                        retained = _archive_exchange(lock=lock, guard=check_stage, holder=holder,
+                            proof=proof, session=rollback, identity=identity, pin=pin, saved=saved,
+                            originals=originals, journal=original, read=read, deadline=deadline)
+                        retained()
+
                         def database_promoted():
+                            retained()
                             check_stage()
                             within_window()
                             from erp_sms_checkpoint_marker import _DIRECTORY
@@ -948,7 +955,32 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                                     and originals() == saved)
                             within_window()
                             check_stage()
-                            return result
+                            pin_bytes, enrollment_bytes, compare = result
+                            retained()
+                            accepted = False
+
+                            def installed():
+                                nonlocal accepted
+                                require(not accepted)
+                                accepted = True
+                                retained()
+                                import native_postgres as pg
+                                within_window()
+                                check_stage()
+                                current = originals()
+                                observed = pg.verify()
+                                compare(pin_bytes=current[0][1], enrollment_bytes=current[1][1],
+                                        observed=observed, ingress=host.ingress_evidence(current[1][1]))
+                                require(originals() == current and _private(host, pending, 0o600, 1024**2)[1] == stamp)
+                                retained()
+                                compare_holder(b'P', stamp[1])
+                                retained()
+                                require(originals() == current and pg.verify() == observed)
+                                within_window()
+                                check_stage()
+                                return observed
+
+                            return pin_bytes, enrollment_bytes, installed
 
                         return database_promoted
 

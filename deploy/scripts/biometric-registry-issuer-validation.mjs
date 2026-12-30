@@ -3,6 +3,7 @@
  * No signing, response construction, private key access, CLI or caller-supplied policy.
  */
 import fs from 'node:fs';
+import { readerProposal } from './biometric-reader-proposal.mjs';
 import { verifyRebindEvidence } from './biometric-rebind-evidence.mjs';
 import {generationOneBoundary} from './erp-generation-one-boundary.mjs';
 import {verifyEnrollmentFleet} from './erp-enrollment-fleet.mjs';
@@ -1363,7 +1364,7 @@ function checkEarly(r, rows, policy, source, restore, pinned, uid, capture) {
   return listing;
 }
 
-function inspectInstallationGate(operationId, kind, root, uid, held) {
+function inspectInstallationGate(operationId, kind, root, uid, held, readerCommand) {
   const captured = [];
   function capture(...args) {
     const bytes = read(...args);
@@ -1395,7 +1396,7 @@ function inspectInstallationGate(operationId, kind, root, uid, held) {
   const source = json(pinned('sourceSha256', 'source.json'));
   let listing;
   let verifier;
-  let stage;
+  let stage, second;
   if (!early) gateRequest(r, policy, source);
   if (r.command !== 'installation-preflight') {
     const rows = journal(pinned('deploymentJournalSha256', 'deployment.jsonl', 16 * 1024 ** 2));
@@ -1424,7 +1425,7 @@ function inspectInstallationGate(operationId, kind, root, uid, held) {
       // prerequisite on read-only replay of an archived drain decision.
       if (recovering(r) || r.command === 'installation-drain')
         check(policy.readerRecoveryExecutorSha256 === policy.manifest.earlyRecovery);
-      const second = json(pinned('independentReadback', 'readback.json'));
+      second = json(pinned('independentReadback', 'readback.json'));
       if (r.command === 'installation-drained' || interruptedDrain(r)) verifier = admissionHistoryVerifier();
       if (kind === 'reader-recovery-step') recoveryHistory(r, rows, policy, source, second, uid, capture, verifier);
       else {
@@ -1460,16 +1461,18 @@ function inspectInstallationGate(operationId, kind, root, uid, held) {
   // No independently qualified installation recovery executor or rebind
   // writer is installed. A policy digest cannot confer either capability.
   if (recovering(r)) throw new Error('BIOMETRIC_READER_RECOVERY_EXECUTOR_UNAVAILABLE');
-  if (kind === 'installation-gate' && (r.command === 'installation-preflight' || stage)) {
+  if (readerCommand) check(r.command === readerCommand && second);
+  if (kind === 'installation-gate' && (r.command === 'installation-preflight' || stage || readerCommand)) {
     // Keep these facts inside the lock owner. No decision or authorization
     // is inferred from the request or the existence of a policy file.
     const binding = {...r};
     for (const key of ['format', 'kind', 'operationId']) delete binding[key];
-    return Object.freeze({operationId, kind, requestSha256:sha(request),
+    const base = Object.freeze({operationId, kind, requestSha256:sha(request),
       policySha256:sha(policyBytes), sourceSha256:policy.sourceSha256,
       binding:Object.freeze(binding), manifest:Object.freeze(policy.manifest),
       recoveryHandoff:policy.recoveryHandoff, rollbackReleaseSetSha256:policy.rollbackReleaseSetSha256,
       validFrom:policy.validFrom, expiresAt:policy.validUntil, ...stage});
+    return readerCommand ? readerProposal({base, policy, source, second}) : base;
   }
 }
 
@@ -1571,7 +1574,7 @@ function interruptedWorker(r, rows, policy, source, restore, uid, receipt) {
 
 // No path, expected checksum, approval flag or decision object is accepted
 // from the caller. The two selectors locate a request and its separate custody.
-function inspect(operationId, kind) {
+function inspect(operationId, kind, readerCommand) {
   const gate = ['installation-gate','installation-staged','installation-completion','early-interruption',
     'reader-recovery-step'].includes(kind);
   const inspecting = kind === 'interruption' || kind === 'pointer-recovery';
@@ -1587,7 +1590,7 @@ function inspect(operationId, kind) {
   directory(custody, 0);
   const root = custody + '/' + operationId;
   directory(root, 0);
-  if (gate) return inspectInstallationGate(operationId, kind, root, uid, held);
+  if (gate) return inspectInstallationGate(operationId, kind, root, uid, held, readerCommand);
   const name = incoming + '/' + operationId + '-' + kind + '.json';
   const raw = read(name, uid, 0o600, 65536);
   const r = json(raw);
@@ -1790,12 +1793,21 @@ export async function withIndependentWorkerStage(operationId, consume) {
   }
 }
 
+export function withIndependentReaderInventory(operationId, consume) {
+  return withInstallationFacts(operationId, 'installation-inventory', consume);
+}
+
+export function withIndependentReaderDrain(operationId, consume) {
+  return withInstallationFacts(operationId, 'installation-drain', consume);
+}
+
 function withInstallationFacts(operationId, command, consume) {
   try {
     check(typeof consume === 'function');
     const held = storageLock();
     const readFresh = () => {
-      const facts = inspect(operationId, 'installation-gate');
+      const reader = command === 'installation-inventory' || command === 'installation-drain';
+      const facts = inspect(operationId, 'installation-gate', reader ? command : undefined);
       check(facts?.binding.command === command && facts.expiresAt > Date.now() + 30000 &&
         same(storageLock(), held));
       return facts;

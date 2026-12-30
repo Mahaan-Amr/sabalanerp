@@ -1,5 +1,6 @@
 """Private control channel between the Maintenance owner and its FD9 child."""
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -81,14 +82,48 @@ class _ExchangeLock(NativeAdvisory):
 
         self.check()
         stamp, record, pin = read()
+        paths = host.POSTGRES_PIN, host.SCRIPTS / 'native-recovery.json'
+
+        def files():
+            return tuple(_private(host, path, 0o600, 16384) for path in paths)
         if step == 0:
             require(self._exchange is None)
             self._original = stamp, record
+            self._files = files()
+            before, enrollment = self._files
+            require(dict(before[0], peerRole=before[0].get('peerRole', before[0]['operator'])) == self._pin
+                    and enrollment[0]['postgresPinSha256'] == before[1][1].hex()
+                    and all(hashlib.sha256(host.owner.encode(value)).digest() == tag[1]
+                            for value, tag in self._files))
             self._exchange = _exchange_pair_sql(pin=self._pin, operation=self._operation, session=self.session,
                 journal=(record['stagedDatabase'], record['safetyDatabase'], record['protectedCatalogRestore'], pin))
         else:
-            require(step == 1 and self._exchange is not None and
+            require(step in (1, 2) and self._exchange is not None and
                     (stamp, record) == (self._original[0], dict(self._original[1], phase='DATABASE_PROMOTED')))
+            if step == 1:
+                require(files() == self._files)
+                self._promoted = pin
+            else:
+                # Finalization removes the safety database. Return to a fixed
+                # OID only after both replacements have been read back and
+                # the original channel still proves the promoted pair.
+                require(pin == self._promoted and self._direction == 'after')
+                oid = record['protectedCatalogRestore']['database']['oid']
+                before, enrollment = self._files
+                expected = dict(before[0], databaseOid=oid)
+                digest_pin = hashlib.sha256(host.owner.encode(expected)).hexdigest()
+                expected_files = (expected, dict(enrollment[0], postgresPinSha256=digest_pin))
+                observed = files()
+                for (value, tag), wanted, (_, old) in zip(observed, expected_files, self._files):
+                    require(value == wanted and tag[0][0] == old[0][0] and tag[0][1] != old[0][1]
+                            and tag[1] == hashlib.sha256(host.owner.encode(wanted)).digest())
+                self.check()
+                require(files() == observed and read() == (stamp, record, pin))
+                self._pin = dict(self._pin, databaseOid=oid)
+                self._exchange = None
+                self.check()
+                require(files() == observed and read() == (stamp, record, pin))
+                return
         self.check()
         require(self._direction == ('before' if step == 0 else 'after') and read() == (stamp, record, pin))
 
@@ -121,7 +156,7 @@ def _hold(operation, parent):
                         require(guard.check() == session)
                         continue
                     frame = _packet(channel, parent)
-                    require(step < 2 and frame[:1] == (b'F' if not step else b'D'))
+                    require(step < 3 and frame[:1] == (b'F', b'D', b'P')[step])
                     guard.observe(step, frame[1:])
                     require(guard.check() == session)
                     alive()

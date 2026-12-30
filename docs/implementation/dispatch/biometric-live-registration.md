@@ -704,6 +704,17 @@ read. The owner must retain the lock, decide independently and check freshness
 and replay before issuing anything. This interface cannot sign or publish a
 decision and does not apply to a drain, migration or switch.
 
+The independent owner uses `withIndependentReaderInventory` and
+`withIndependentReaderDrain` for the two TRAFFIC_BLOCKED observations.
+Each synchronous callback runs under the backup storage lock. Discard its
+unsigned proposal if the second read fails. New drain proposals require the
+authenticated Worker definition and the separate recovery evidence.
+`verifyIndependentResponse` compares a supplied signed envelope to the
+proposal, exact request and previously authenticated Ed25519 public key
+before publication. The owner supplies current time and keeps the response
+private until the final read succeeds. No helper issues signatures, makes
+a decision or establishes rollback inventory provenance.
+
 For a mixed fleet, both the host and independent observer collect apiRows
 from their own live Docker census before drain. Include every retained API
 and exclude the Worker. The encrypted Worker definition now also binds

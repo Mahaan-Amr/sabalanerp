@@ -125,3 +125,50 @@ class RestoredHealth(unittest.TestCase):
             with self.assertRaises(Exception):
                 self.runtime_original(candidate, session, lambda: 5)
             self.assertIn('verify-retained', child.call_args.args[0])
+
+class Continuity(unittest.TestCase):
+    def test_changed_lifetime_or_claim_permanently_blocks_publication(self):
+        from erp_sms_restored_health import _continuity
+        for changed in [('new pid', 'original claim'), ('pid', 'new claim')]:
+            sample = Mock(return_value=('pid', 'original claim'))
+            validate = Mock(return_value=None)
+            check = _continuity(sample, validate)
+            check()
+            sample.return_value = changed
+            with self.assertRaises(ValueError):
+                check()
+            sample.return_value = ('pid', 'original claim')
+            with self.assertRaises(ValueError):
+                check()
+
+    def test_change_during_closed_health_is_rejected(self):
+        from erp_sms_restored_health import _continuity
+        with self.assertRaises(ValueError):
+            _continuity(Mock(side_effect=[1, 2]), lambda: None)
+
+    def test_real_sample_checks_both_guardians_and_rejects_replaced_claim(self):
+        import hashlib
+        from erp_sms_restored_health import _restored_sample
+        api = 'backend-api-' + 'e'*48
+        names = ('nginx', 'erp-release-edge', 'backend', 'frontend', 'frontend-green', api)
+        fleet = {name: dict(container=str(i)*64, image='image', slot='e'*64)
+                 for i, name in enumerate(names)}
+        rows = {item['container']: [item['container'], 'image', role, 'sabalanerp', role,
+                'False', 'running', 20+i, 0, False, True, False, False, False, '', 't', '', 0, 'healthy', {}]
+                for i, (role, item) in enumerate(fleet.items())}
+        def inspect(*args):
+            if args[0] == 'ps':
+                return '\n'.join([*rows, 'retired']).encode()
+            return json.dumps(rows[args[-1]]).encode()
+        host = Mock()
+        claims = [(dict(phase='ACTIVE', namespace=name), name.encode()) for name in ('worker', 'api')]
+        actors = tuple((claim['namespace'], hashlib.sha256(raw).hexdigest()) for claim, raw in claims)
+        host.owner.read_state.side_effect = lambda path: claims[int('erp-api' in path.parts)]
+        with patch('native_source._docker', inspect), patch('os.listdir', return_value=[]), \
+                patch('erp_sms_drain._retired_postgres', return_value=('retired',)), \
+                patch('erp_sms_lease._private', return_value=({}, 'pin')):
+            _restored_sample(host, fleet, 'pg', actors, 'operation')
+            self.assertEqual([x.args[0] for x in host.verify_guardian.call_args_list], [22, 25])
+            claims[1] = (claims[1][0], b'other')
+            with self.assertRaises(ValueError):
+                _restored_sample(host, fleet, 'pg', actors, 'operation')

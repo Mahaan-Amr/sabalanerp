@@ -21,7 +21,7 @@ import { runProtectedBiometricOperation } from './biometric-registry-operations.
 
 import { verifyCreatedRestoredWorker } from './erp-worker-created.mjs';
 import {apiRenderPin, captureRetainedApis, withRecoveredApis} from './erp-retained-api-recovery.mjs';
-import {generationOneBoundary} from './erp-generation-one-boundary.mjs';
+import {generationOneBoundary, completedEnrollmentCheckpoint} from './erp-generation-one-boundary.mjs';
 import {verifyEnrollmentFleet} from './erp-enrollment-fleet.mjs';
 import { enrolledCut, enrollmentWorker } from './erp-enrolled-cut.mjs';
 import { verifyRetainedApiCreated } from './erp-retained-api-created.mjs';
@@ -3296,9 +3296,10 @@ async function withHost(request, work, mode) {
         remoteRoot, memoryRoot, checkpointStorage, trust, guard, mounted, registry, recovery, store, actor,
         initial, base, images, pin, leaseExpiresAt, validateDeploymentHostJournal, active, journalFile, work});
     }
-    let checkEnrolled;
+    let checkEnrolled, enrollmentPrefix;
     if (enrolling) {
       const journal = await validateDeploymentHostJournal(journalFile);
+      enrollmentPrefix = journal;
       const {receipt, inventory} = generationOneBoundary({rows, registry:journal, current});
       const record = privateDocument(path.join(reports, 'biometric-registry.prepared.json'), 0o400, 1024);
       required(journal[0].details.actor === actor && journal[3].hash === journalAnchor &&
@@ -3407,6 +3408,12 @@ async function withHost(request, work, mode) {
     await inspectFleet();
     required(isDeepStrictEqual(databaseIdentity(), pin) && isDeepStrictEqual(await review.read('carrier'), carrier));
     if (command !== 'unchanged') await readVerifiedDeploymentProof();
+    if (enrolling) {
+      await mounted();
+      completedEnrollmentCheckpoint({registry:await validateDeploymentHostJournal(journalFile),
+        prefix:enrollmentPrefix, session, evidence:result, operation:review.operationId,
+        binding:requested, beat:heartbeat, now:Date.now()});
+    }
     await guard();
     return result;
   } catch (error) {

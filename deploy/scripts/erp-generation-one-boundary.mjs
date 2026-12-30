@@ -117,3 +117,41 @@ export function generationOneBoundary({rows, registry, current}) {
     throw failure();
   }
 }
+
+// The host has already authenticated both signed decisions with review.read.
+// Bind the final journal to those exact operations and the original four rows.
+export function completedEnrollmentCheckpoint({registry, prefix, session, evidence, operation, binding, beat, now}) {
+  try {
+    const {deploymentId, releaseId, owner:actor, targetCommit, phase} = session;
+    const {generation, recoveryReference} = evidence;
+    check(prefix.length === 4 && registry.length === 7 && same(prefix, registry.slice(0, 4)) &&
+      phase === 'GATES_PASSED' && generation === 1 && beat.phase === phase &&
+      beat.event === 'lease-heartbeat' && beat.deploymentId === deploymentId &&
+      Date.parse(beat.details.leaseExpiresAt) > now + 30000 &&
+      prefix[3].details.reference === recoveryReference && prefix[3].details.actor === actor);
+    const suffix = registry.slice(4);
+    const operationId = suffix[0].details.operationId;
+    const checkpointReference = suffix[1].details.reference;
+    check(digest(operationId) && operationId !== prefix[0].details.operationId &&
+      digest(checkpointReference) && checkpointReference !== recoveryReference &&
+      same(suffix.map(row => row.event), ['started','stored','completed']));
+    const details = {actor, operationId, releaseId, action:'checkpoint', previous:recoveryReference};
+    let lower = Date.parse(beat.at);
+    for (const [i, row] of suffix.entries()) {
+      const at = Date.parse(row.at);
+      check(row.deploymentId === deploymentId && row.phase === 'BIOMETRIC_REGISTRY' &&
+        row.sequence === i + 5 && row.previousHash === registry[i + 3].hash && digest(row.hash) &&
+        lower <= at && at <= now && new Date(at).toISOString() === row.at &&
+        same(row.details, {...details, ...(i ? {reference:checkpointReference} : {}),
+          ...(i === 1 ? {phase:'current'} : {})}));
+      lower = at;
+    }
+    const seal = {generation, recoveryReference, journalAnchor:suffix[2].hash};
+    check(same(evidence, seal));
+    check(operation === operationId && same(binding, {
+      deploymentId, releaseId, targetCommit, phase, generation, recoveryReference, checkpointReference,
+    }));
+  } catch {
+    throw failure();
+  }
+}

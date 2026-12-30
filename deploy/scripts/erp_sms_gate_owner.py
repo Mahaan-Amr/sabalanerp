@@ -28,7 +28,7 @@ _NAMES = ('postgres-query-and-isolated-write', 'migration-history', 'shipment-st
           'database-file-references', 'checkpoint-manifest', 'database-connection-capacity')
 
 
-def _run_release_gates(*, lock, session, identity, pin, candidate, deadline, boundary, checkpoint_hash, live_pair, guard, admission):
+def _run_release_gates(*, lock, session, identity, pin, candidate, deadline, boundary, checkpoint_hash, live_pair, guard, admission, maintenance, plan_raw):
     """Run mandatory gates, then advance only to GATES_PASSED with ingress closed."""
     env = {}
     try:
@@ -156,6 +156,17 @@ def _run_release_gates(*, lock, session, identity, pin, candidate, deadline, bou
         require(admission() is None)
         boundary(current)
         require(read()[0] == pins and remaining() > 0)
+        # Keep the original file identities and SQL observation alive across
+        # the potentially slow independent encrypted checkpoint comparison.
+        from erp_sms_checkpoint_owner import _configuration_cut
+        _configuration_cut(lock=lock, session=current, plan_raw=plan_raw, maintenance=maintenance,
+                           mode='protected', action='verify-enrollment', release_deadline=deadline)
+        boundary(current)
+        latest, document = read()
+        require(latest == pins and _same_json(document, report) and ingress() == original
+                and _sms_checkpoint_retention(lock=lock, session=current, stage='AFTER_CHECKPOINT') == receipt)
+        boundary(current)
+        require(remaining() > 0)
         return current, pins
     except Exception:
         raise RuntimeError('ERP_SMS_RELEASE_GATES_HOLD') from None

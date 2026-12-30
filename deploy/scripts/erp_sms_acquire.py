@@ -258,11 +258,9 @@ def _acquire_watched(*, lock, operation, maintenance, comparison, operator_commi
                                     guard()
                                 passed, report = _run_release_gates(lock=lock, session=started, identity=identity,
                                     pin=pin, candidate=candidate, deadline=window[0], boundary=boundary,
-                                    checkpoint_hash=checkpoint_hash, live_pair=live_pair, guard=guard, admission=gates)
-                                boundary(passed)
-                                _configuration_cut(lock=lock, session=passed, plan_raw=raw, maintenance=maintenance,
-                                    mode='protected', action='verify-enrollment', release_deadline=window[0])
-                                boundary(passed)
+                                    checkpoint_hash=checkpoint_hash, live_pair=live_pair, guard=guard, admission=gates,
+                                    maintenance=maintenance, plan_raw=raw)
+                                guard()
                                 return passed, candidate, api, live_pair, performance, report
 
                             return installation, reference, observe_interruption, advance_release

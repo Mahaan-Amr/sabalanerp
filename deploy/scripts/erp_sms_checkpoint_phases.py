@@ -1158,7 +1158,19 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                                     observed=observed, baseline=baseline, worker=observe_worker,
                                     guard=runtime_guard, closed=finalized, deadline=deadline,
                                     verify_runtime=verify_runtime)
-                                return observed, launch
+                                # Only this original recovery attempt can start the
+                                # pinned carriers. The result still requires a separate
+                                # terminal decision before any public traffic.
+                                from erp_sms_restored_health import _restored_health
+                                pair = launch()
+                                health = _restored_health(lock=lock, session=rollback,
+                                    observed=observed, pin=pin, pair=pair, deadline=deadline,
+                                    checkpoint_hash=metadata['checksum'])
+                                report = health()
+                                host.verify_rollback_report(dict(id=operation, release=rollback['releaseId'],
+                                    checksum=metadata['checksum']), report, rollback['targetCommit'])
+                                runtime_guard()
+                                return observed, health
 
                             return install
 

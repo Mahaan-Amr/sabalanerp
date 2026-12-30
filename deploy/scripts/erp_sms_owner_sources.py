@@ -43,6 +43,7 @@ _SOURCES = (
     'erp_sms_restored_worker.py',
     'erp_sms_restored_api.py',
     'erp_sms_restored_launch.py',
+    'erp_sms_restored_health.py',
     'erp_sms_promoted_archive.py',
     'erp_sms_restore_child.py',
     'erp_sms_restore_catalog.py',

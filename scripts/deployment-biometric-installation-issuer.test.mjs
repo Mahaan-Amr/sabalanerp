@@ -60,15 +60,22 @@ function host(t) {
       size:number(files.get(name)?.length ?? 0),mode:number(dirs.has(name) ? 0o700 : remote ? 0o600 : 0o400),
       isDirectory:()=>dirs.has(name),isFile:()=>!dirs.has(name),isSymbolicLink:()=>false};
   };
-  const os = {locked:true};
+  const os = {locked:true,synced:[]};
+  const publish = (from,to,move)=>{
+    assert.ok(!files.has(to));
+    const data = files.get(from);
+    if (move) files.delete(from);
+    files.set(to,data);
+    os.linksAtPublication = [...files.values()].filter(value=>value===data).length;
+  };
   const operations = {
     lstatSync:stat, fstatSync:stat, realpathSync:path=>path, openSync:path=>path,
     readFileSync:name=>name==='/proc/self/fdinfo/9' ? (os.locked ? 'lock: 1: FLOCK ADVISORY WRITE 1 08:02:31 0 EOF' : '') : Buffer.from(files.get(name)),
     readSync:(name,buf,offset,size,pos)=>files.get(name).copy(buf,offset,pos,pos+size),
     mkdirSync:name=>{assert.ok(!dirs.has(name));dirs.add(name)},
     writeFileSync:(name,data)=>files.set(name,Buffer.from(data)),
-    linkSync:(from,to)=>{assert.ok(!files.has(to));files.set(to,files.get(from))},
-    unlinkSync:name=>files.delete(name),fchownSync:()=>{},fsyncSync:()=>{},closeSync:()=>{}
+    linkSync:(from,to)=>publish(from,to,false),
+    unlinkSync:name=>files.delete(name),fchownSync:()=>{},fsyncSync:name=>os.synced.push(name),closeSync:()=>{}
   };
   const platform = Object.getOwnPropertyDescriptor(process,'platform');
   Object.defineProperty(process,'platform',{value:'linux'});
@@ -82,7 +89,13 @@ function host(t) {
     syncBuiltinESMExports();
   });
   for (const [name,fn] of Object.entries(operations)) t.mock.method(fs,name,fn);
-  t.mock.method(child,'execFileSync',()=>Buffer.from('501'));
+  t.mock.method(child,'execFileSync',(program,args)=>{
+    if (program!=='/usr/bin/python3') return Buffer.from('501');
+    assert.deepEqual(args.slice(0,2),['-IB','-c']);
+    assert.match(args[2],/renameat2/);
+    publish(args[3],args[4],true);
+    return Buffer.alloc(0);
+  });
   syncBuiltinESMExports();
   return {files,os,publicKey,requestSha256,binding};
 }
@@ -98,6 +111,15 @@ test('independent preflight publishes a client-verifiable decision for the exact
   assert.equal(signed.requestSha256,requestSha256);
   assert.deepEqual(signed.proof.binding,binding);
   assert.equal(signed.approved,true);
+});
+
+test('the first visible response has one link and both changed directories are synced',async t=>{
+  const {os,files} = host(t);
+  await issueBiometricInstallationGate(operationId,command);
+  assert.equal(os.linksAtPublication,1);
+  const reservation = '/srv/sabalanerp-recovery/biometric-issuer/'+operationId;
+  assert.ok(!files.has(reservation+'/response'));
+  assert.ok(os.synced.includes(storage) && os.synced.includes(reservation));
 });
 
 test('deleting the published response cannot reopen the operation',async t=>{
@@ -139,7 +161,7 @@ for (const change of ['lock','decision','source','issuer pin','signing key','exi
   });
 }
 
-test('corrupt staged response is never linked into the checkpoint tree',async t=>{
+test('corrupt staged response is never published in the checkpoint tree',async t=>{
   const {files} = host(t);
   t.mock.method(fs,'fchownSync',fd=>files.set(fd,file({tampered:true})));
   await assert.rejects(issueBiometricInstallationGate(operationId,command),/ISSUANCE_UNPROVEN/);

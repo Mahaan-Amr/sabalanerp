@@ -130,7 +130,16 @@ def _retain_checkpoint(*, lock, session, identity, pin, heartbeat, verify):
     return retained
 
 
-def _configuration_cut(*, lock, session, plan_raw, maintenance, mode, action, approval=None, enrolled_cut=None, reader_cut=None,
+def _configuration_cut(*, release_input=None, **config):
+    # Validation and pin checks may fail before the private pipe takes ownership.
+    try:
+        return _run_configuration_cut(release_input=release_input, **config)
+    finally:
+        if type(release_input) is bytearray:
+            release_input[:] = bytes(len(release_input))
+
+
+def _run_configuration_cut(*, lock, session, plan_raw, maintenance, mode, action, approval=None, enrolled_cut=None, reader_cut=None,
                        release_input=None, release_deadline=None, replacement=None):
     """Run the exact configuration bootstrap pinned in the operator's deploy.sh."""
     installing = {'installation-preflight': 'PREFLIGHT', 'installation-inventory': 'TRAFFIC_BLOCKED',

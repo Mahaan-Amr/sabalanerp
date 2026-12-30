@@ -13,12 +13,20 @@ from erp_sms_checkpoint_marker import _checkpoint_marker
 from erp_sms_checkpoint_owner import _owned_preparation, _render_checkpoint
 from erp_sms_checkpoint_retention import _sms_checkpoint_retention
 from erp_sms_dispatch_guard import _public_maintenance
+from erp_sms_data_steps import _data_steps, _ordinary_data_scope
 from erp_sms_drain_readback import _stopped_fleet
 from erp_sms_heartbeat import _sms_heartbeat
 from erp_sms_lease import _read_sms_lease
 from erp_sms_saved_plan import _sms_saved_plan
 from native_source import _docker
 import native_postgres_transport as transport
+
+
+class FinancialEvidenceHold(RuntimeError):
+    # Only the verified rollback owner may publish the durable referral.
+    def __init__(self, report, referral):
+        super().__init__('ERP_SMS_FINANCIAL_REFERRAL_AFTER_ROLLBACK')
+        self.report, self.referral = report, referral
 
 
 def _bind_cheque_admission(*, lock, acquired, remote, identity, pin, operator_commit, advisory_pid, guard):
@@ -85,17 +93,49 @@ def _bind_cheque_admission(*, lock, acquired, remote, identity, pin, operator_co
             require(_sms_saved_plan(**saved, session=session, phase=phase) == raw
                     and _sms_checkpoint_retention(lock=lock, session=session, stage='AFTER_CHECKPOINT') == retained)
             marker()
+            _ordinary_data_scope()
             _public_maintenance(lock, held)
             stopped()
             archive()
 
-        graph = transport.render_graph(ENV_FILE, identity, ROOT)
-        require(transport.verify_control_graph(session['deploymentId'], graph)
-                == transport.verify_original_roles(identity, graph, pin['release']['operation']))
-        image, = json.loads(_docker('image', 'inspect', session['controlImage']))
-        args, env = _drained_command(session=session, identity=identity, graph=graph, image_inspect=image,
-            action='admit-customer-cheques', mutation_deadline_ms=deadline_ms, after_retention=True,
-            retention_sha256=retained['DEPLOYMENT_REMOTE_RETENTION_RECEIPT_SHA256'])
+        def command(step=None):
+            graph = transport.render_graph(ENV_FILE, identity, ROOT)
+            require(transport.verify_control_graph(session['deploymentId'], graph)
+                    == transport.verify_original_roles(identity, graph, pin['release']['operation']))
+            image, = json.loads(_docker('image', 'inspect', session['controlImage']))
+            args, env = _drained_command(session=session, identity=identity, graph=graph, image_inspect=image,
+                action='admit-customer-cheques' if step is None else 'migration-data', data_step=step,
+                mutation_deadline_ms=deadline_ms, after_retention=True,
+                retention_sha256=retained['DEPLOYMENT_REMOTE_RETENTION_RECEIPT_SHA256'])
+
+            return args, env, graph
+
+        reports = ROOT / 'reports/deploy'
+        steps = _data_steps(**saved, session=session, deadline=deadline, mutation_deadline_ms=deadline_ms)
+        for index, (tail, report, referral, remaining) in enumerate(steps):
+            args, env, graph = command(index)
+            try:
+                require(tuple(args[-len(tail):]) == tail and all(env[k] == v for k, v in retained.items()))
+                _render_checkpoint(args, env, graph, identity)
+                boundary()
+                for name in (report, referral):
+                    if name:
+                        require(not os.path.lexists(reports / name))
+                timed = ['/usr/bin/timeout', str(remaining()), *args]
+                try:
+                    _owned_preparation(timed, env, renew, host=False, discard=True)
+                except Exception:
+                    if referral:
+                        raise FinancialEvidenceHold(report, referral) from None
+                    raise
+            finally:
+                env.clear()
+            check()
+            if report:
+                path = reports / report
+                require(path.is_file() and not path.is_symlink() and path.stat().st_size > 0)
+
+        args, env, graph = command()
         try:
             require(all(env[key] == value for key, value in retained.items()))
             _render_checkpoint(args, env, graph, identity)

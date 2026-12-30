@@ -246,7 +246,7 @@ def release_lock(action, operation, process, session_file=None):
         finally:
             os.close(parent)
         return
-    admission = action == 'check-cheque-heartbeat'
+    admission = action == 'check-mutation-heartbeat'
     if admission:
         # Private renewals while the original controlled child may still
         # own its SQL connection. Never use this probe as a quiet check.
@@ -263,7 +263,7 @@ def release_lock(action, operation, process, session_file=None):
         transport.pinned_overlays()
         session = json.loads(session_file.read_bytes()) if session_file else json.load(sys.stdin)
         phase = session['phase']
-        allowed = {'check-cheque-heartbeat': ('MIGRATIONS_APPLIED',),
+        allowed = {'check-mutation-heartbeat': ('MUTATION_STARTED','MIGRATIONS_APPLIED'),
                    'check-edge-drain': ('TRAFFIC_BLOCKED','SERVICES_DRAINED','REMOTE_CHECKPOINT_VERIFIED'),
                    'check-edge-quiet': ('TRAFFIC_BLOCKED','SERVICES_DRAINED'),
                    'check-edge-gates': ('GATES_PASSED',),

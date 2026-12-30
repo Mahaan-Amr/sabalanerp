@@ -56,7 +56,8 @@ const readinessFiles=[readiness,...scripts(['erp-fleet-review.mjs','erp-schema-c
 // Older routing owners do not import the SMS policy. Keep it in the
 // reviewed import graph without requiring it of every operations receipt.
 const smsPolicy='deploy/scripts/erp-sms-worker-compatibility.mjs';
-const workerRecoveryFiles=scripts(['erp-worker-rollback-compose.mjs','erp-retained-api-rollback.mjs',
+const workerRecoveryFiles=scripts(['biometric-worker-candidate-input.mjs','biometric-worker-candidate-render.mjs',
+ 'erp-worker-rollback-compose.mjs','erp-retained-api-rollback.mjs',
  'erp-worker-created.mjs','erp-retained-api-created.mjs',
  'erp-worker-staging-compose.mjs','erp-retained-api-staging.mjs',
  'erp-worker-restoration.mjs','erp-worker-recovery-index.mjs','erp-worker-previous-release.mjs',
@@ -86,7 +87,7 @@ export function configurationImports(file,bytes,includeRegistry){
  }
  // This child process is outside the JS import graph. A routing owner
  // that calls it must pin the whole observer even if the receipt omits it.
- if(file===routingOwner && text.includes('hold-sms-return'))
+ if((file===routingOwner && text.includes('hold-sms-return')) || file==='deploy/scripts/biometric-worker-candidate-render.mjs')
   for(const name of nativeObserverFiles)result.add(name);
  return result;
 }

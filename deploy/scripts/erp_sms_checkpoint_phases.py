@@ -1,4 +1,4 @@
-"""Complete the original checkpoint protocol. No mutation or release admission."""
+"""Original checkpoint and one-shot preparation. No DDL or publication authority."""
 import json
 import subprocess
 import time
@@ -45,7 +45,10 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
             require(_sms_saved_plan(lock=lock, session=current, operator_commit=operator_commit,
                                     phase=phase) == config['plan_raw'])
             require(_private(host, coordination, 0o600, 64 * 1024**2)[1] == file_pin)
-            require(_sms_checkpoint_retention(lock=lock, session=current) == retained)
+            if phase == 'MUTATION_STARTED':
+                require(_sms_checkpoint_retention(lock=lock, session=current, stage='AFTER_CHECKPOINT') == after)
+            else:
+                require(_sms_checkpoint_retention(lock=lock, session=current) == retained)
             marker()
             guard()
 
@@ -58,7 +61,8 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
         require(transport.verify_original_roles(identity, graph, pin['release']['operation']) == roles)
         image, = json.loads(_docker('image', 'inspect', current['controlImage']))
         args, env = _drained_command(session=current, identity=identity, graph=graph, image_inspect=image,
-                                     action=action, retention_sha256=receipt['DEPLOYMENT_REMOTE_RETENTION_RECEIPT_SHA256'])
+                                     action=action, after_retention=action == 'begin-installation',
+                                     retention_sha256=receipt['DEPLOYMENT_REMOTE_RETENTION_RECEIPT_SHA256'])
         try:
             require(all(env[key] == value for key, value in receipt.items()))
             _render_checkpoint(args, env, graph, identity)
@@ -68,7 +72,7 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                 _owned_preparation(args, env, heartbeat, host=False, discard=True)
             else:
                 # The control output contains the lease token.
-                require(action in ('transition', 'heartbeat'))
+                require(action in ('transition', 'heartbeat', 'begin-installation'))
                 result = subprocess.run(args, cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
                 require(result.returncode == 0)
@@ -101,4 +105,38 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
     _configuration_cut(**dict(config, session=current), action='verify')
     require(after == _sms_checkpoint_retention(lock=lock, session=current, stage='AFTER_CHECKPOINT'))
     verify()
-    return current
+    entered = False
+
+    def begin(approval, deadline):
+        nonlocal entered
+        require(not entered and config['mode'] == 'legacy')
+        entered = True
+        from erp_sms_dispatch_guard import _public_maintenance
+        held = lock.check()
+
+        def guarded():
+            verify()
+            require(time.monotonic() < deadline and lock.check() == held and
+                    after == _sms_checkpoint_retention(lock=lock, session=current, stage='AFTER_CHECKPOINT'))
+
+        def prepare():
+            guarded()
+            _public_maintenance(lock, held)
+            _configuration_cut(**dict(config, session=current), action='installation-prepare', approval=approval)
+            guarded()
+
+        guarded()
+        require(bound() is True)
+        _check_sms_before_mutation(**common, session=current, deadline=deadline)
+        readback = _sms_phase_readback(lock=lock, session=current, prepare_installation=prepare)
+        execute(current, 'begin-installation', after, guarded)
+        target = dict(current, phase='MUTATION_STARTED')
+        recheck, facts = bind(target)
+        require(facts == original and time.monotonic() < deadline)
+        renew = _sms_heartbeat(**common, session=target, plan_raw=config['plan_raw'], after_retention=True)
+        require(renew() is True and _same_json(target, readback()))
+        recheck()
+        require(time.monotonic() < deadline)
+        return target
+
+    return current, begin

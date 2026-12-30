@@ -391,7 +391,8 @@ async function prepareInstallationReaders({session, rows, reports, request, pin,
     'deploy/scripts/protected-configuration.mjs','deploy/scripts/deploy.sh',
     'backend/dist/services/biometricWorkstationRegistry.js',
     'deploy/scripts/browser-release-routing.mjs','deploy/scripts/biometric-registry-binding.mjs',
-    'deploy/scripts/biometric-registry-host.mjs','backend/scripts/maintenance-image-binding.mjs']) {
+    'deploy/scripts/biometric-registry-host.mjs','deploy/scripts/biometric-worker-candidate-input.mjs',
+    'backend/scripts/maintenance-image-binding.mjs']) {
     const expected = plan.operations.files[file];
     required(digest(expected));
     readPinnedContent(path.join(root, file), expected);
@@ -504,8 +505,20 @@ async function prepareInstallationReaders({session, rows, reports, request, pin,
     // against the still-present stopped container before any staging boundary.
     preservedReaderMounts({Mounts: definition.prior.mounts}, old, false);
   }
+  // Bind the new Worker's interpolation to the saved plan and installed
+  // image before comparing the two censuses. No previous runtime secrets
+  // or pre-migration database identity are carried into this projection.
+  let candidateInputs;
+  if (observed.candidateBackend !== observed.previousBackend) {
+    const {candidateWorkerComposeInputs} = await import('./biometric-worker-candidate-input.mjs');
+    const images = JSON.parse(execute('/usr/bin/docker', ['--host=unix:///var/run/docker.sock',
+      'image','inspect',observed.candidateBackend]));
+    required(images.length === 1);
+    candidateInputs = candidateWorkerComposeInputs({session, rows, request, pin}, record, worker, images[0]);
+    settings.check();
+  }
   return {...observed, worker, terminalClaims, apiPlans: Object.freeze(apiPlans), predecessors: prior.carriers,
-    definitions};
+    definitions, ...(candidateInputs ? {candidateInputs} : {})};
 }
 
 function preservedReaderMounts(row, predecessor, staged) {
@@ -1487,12 +1500,30 @@ async function withInstallationOwner(input, work, observationOnly, recoverySteps
                   read_only:true, bind:{create_host_path:false, propagation:'rprivate'}}) &&
                 sha(JSON.stringify(staged.mounts.map(tuple => sha(JSON.stringify(tuple))).sort())) === old.mountsSha256);
               const {verifyWorkerRollbackMember} = await import('./erp-worker-rollback-compose.mjs');
-              await verifyWorkerRollbackMember(context, bytes, {reports, session, pin}, verifyRollbackInput);
+              const previous = await verifyWorkerRollbackMember(context, bytes, {reports, session, pin}, verifyRollbackInput);
               if (inventory.candidateBackend === inventory.previousBackend) {
                 const {withWorkerStagingCompose} = await import('./erp-worker-staging-compose.mjs');
                 await guard();
                 await withWorkerStagingCompose(canonicalService, staged,
                   input => verifyStagingInput(input, 'backend', old.image, config.Env));
+                await guard();
+              } else {
+                // Compare the new base while the original Worker is still
+                // live. The final schema identity is not known at this cut.
+                const {withCandidateWorkerRender} = await import('./biometric-worker-candidate-render.mjs');
+                const worker = {predecessor:old, image:inventory.candidateBackend, commit:session.targetCommit,
+                  role:'standalone', buildId:null, command:fresh.Config.Cmd, socket:pin.socketDirectory};
+                await guard();
+                const candidate = JSON.parse(execute('/usr/bin/docker', ['--host=unix:///var/run/docker.sock',
+                  'image','inspect',worker.image]));
+                required(candidate.length === 1);
+                await withCandidateWorkerRender({session, rows, reports, request, pin, settings, assertOwnership:guard},
+                  worker, candidate[0], previous, service => {
+                    required(service.image === session.controlImage &&
+                      isDeepStrictEqual(service.group_add, fresh.HostConfig.GroupAdd) &&
+                      service.environment.SABALAN_DATABASE_TRANSPORT === 'native-postgres-v1' &&
+                      service.environment.DATABASE_URL === canonicalService.environment.DATABASE_URL);
+                  });
                 await guard();
               }
               recheck();

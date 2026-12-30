@@ -50,6 +50,8 @@ def _acquire_sms_release(*, lock, operation, maintenance, comparison, operator_c
     host = observer()
     database = pg.verify()
     _unblocked(database)
+    from erp_sms_data_steps import _ordinary_data_scope
+    _ordinary_data_scope()
     prepared, identity, pin, promotion, before_stop = _prepare_sms_release(
         lock=lock, operation=operation, maintenance=maintenance, comparison=comparison,
         operator_commit=operator_commit, registry_digest=registry_digest, manifest_digest=manifest_digest,
@@ -153,7 +155,7 @@ def _acquire_sms_release(*, lock, operation, maintenance, comparison, operator_c
                     reader_cut()
                     drained = _finish_sms_drain(blocked=blocked, guard=guard, **common)
                     reader_cut()
-                    result = _capture_drained_checkpoint(session=drained, maintenance=maintenance,
+                    result, prepare_mutation = _capture_drained_checkpoint(session=drained, maintenance=maintenance,
                         configuration_mode='legacy', promotion_recheck=promotion, reader_cut=reader_cut, **common)
                     guard()
                     # Bind to this live lease and the original post-retention
@@ -162,7 +164,14 @@ def _acquire_sms_release(*, lock, operation, maintenance, comparison, operator_c
                     window = _bind_cheque_admission(acquired=acquired, remote=result,
                                                     guard=guard, **common)
                     guard()
-                    return result, window
+
+                    def begin_installation():
+                        guard()
+                        current = prepare_mutation(installation_approval, window[0])
+                        guard()
+                        return current
+
+                    return result, window, begin_installation
 
                 return stop_and_checkpoint
 

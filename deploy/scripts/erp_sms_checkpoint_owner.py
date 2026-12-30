@@ -132,7 +132,8 @@ def _retain_checkpoint(*, lock, session, identity, pin, heartbeat, verify):
 def _configuration_cut(*, lock, session, plan_raw, maintenance, mode, action, approval=None):
     """Run the exact configuration bootstrap pinned in the operator's deploy.sh."""
     installing = {'installation-preflight': 'PREFLIGHT', 'installation-inventory': 'TRAFFIC_BLOCKED',
-                  'installation-drain-check': 'TRAFFIC_BLOCKED', 'installation-drained': 'TRAFFIC_BLOCKED'}
+                  'installation-drain-check': 'TRAFFIC_BLOCKED', 'installation-drained': 'TRAFFIC_BLOCKED',
+                  'installation-prepare': 'REMOTE_CHECKPOINT_VERIFIED'}
     if action in installing:
         require(mode == 'legacy' and session['phase'] == installing[action]
                 and type(approval) is str and re.fullmatch('[a-f0-9]{64}', approval))
@@ -274,11 +275,16 @@ await _captureSmsEdge({nginxId,target,head});"""
             reader_cut()
         require(previous == [host.file_digest(p) for p in files] and _edge_archive(session, name) == archive)
 
-    remote = _finish_checkpoint(config=config, identity=identity, pin=pin, advisory_pid=advisory_pid,
+    remote, begin = _finish_checkpoint(config=config, identity=identity, pin=pin, advisory_pid=advisory_pid,
                               operator_commit=operator_commit, retained=retained, unchanged=unchanged)
     promotion_recheck(remote)
     unchanged()
-    return remote
+    def prepare_mutation(approval, deadline):
+        require(reader_cut is not None and configuration_mode == 'legacy')
+        unchanged()
+        return begin(approval, deadline)
+
+    return remote, prepare_mutation
 
 
 def _owned_checkpoint(*, deadline, lock, session, identity, pin, advisory_pid, operator_commit, edge_name):

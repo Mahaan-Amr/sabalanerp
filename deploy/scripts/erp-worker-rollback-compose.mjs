@@ -160,6 +160,7 @@ export async function verifyWorkerRollbackMember(owner, bytes, { reports, sessio
       }
     });
     await checkOwner();
+    return previous;
   } catch {
     throw failure();
   }

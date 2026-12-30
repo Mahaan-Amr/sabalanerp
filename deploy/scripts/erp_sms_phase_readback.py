@@ -13,7 +13,7 @@ from erp_sms_lease import _private, _unique
 from native_advisory import InheritedHost
 
 
-def _sms_phase_readback(*, lock, session):
+def _sms_phase_readback(*, lock, session, prepare_installation=None):
     """Bind before transition. Call the returned reader once after both commands
     succeed. Return the reread session privately, never a lease or admission verdict.
     """
@@ -72,7 +72,11 @@ def _sms_phase_readback(*, lock, session):
                   'MAINTENANCE_REQUESTED': 'TRAFFIC_BLOCKED',
                   'TRAFFIC_BLOCKED': 'SERVICES_DRAINED',
                   'SERVICES_DRAINED': 'LOCAL_CHECKPOINT_VERIFIED',
-                  'LOCAL_CHECKPOINT_VERIFIED': 'REMOTE_CHECKPOINT_VERIFIED'}[prior]
+                  'LOCAL_CHECKPOINT_VERIFIED': 'REMOTE_CHECKPOINT_VERIFIED',
+                  'REMOTE_CHECKPOINT_VERIFIED': 'MUTATION_STARTED',
+                  'MUTATION_STARTED': 'MIGRATIONS_APPLIED'}[prior]
+        require((callable(prepare_installation) if prior == 'REMOTE_CHECKPOINT_VERIFIED'
+                 else prepare_installation is None))
         require(re.fullmatch(RELEASE, operation) and operation == 'deploy-' + session['releaseId']
                 and session['bootstrap'] is False
                 and session['previousApplicationTopology'] == session['targetApplicationTopology'] == 'erp-only'
@@ -89,6 +93,30 @@ def _sms_phase_readback(*, lock, session):
                 and encoded(rows[0]['details']['maintenanceImages']) == encoded(initial['maintenanceImages'])
                 and rows[-1]['phase'] == prior)
         last = rows[-1]
+        if prior == 'REMOTE_CHECKPOINT_VERIFIED':
+            # Only the approved configuration owner appends the preparation
+            # while we hold this exact journal prefix and session.
+            require(last['event'] == 'lease-heartbeat' and
+                    not any(r['event'].startswith('biometric-installation-') for r in rows))
+            closure, = [r for r in rows if r['event'] == 'biometric-readers-drained']
+            prepare_installation()
+            current, file_pin, named, raw = snapshot()
+            require(encoded(current) == original and file_pin == initial_pin
+                    and os.path.samestat(inode, named) and raw.startswith(prefix))
+            added = raw[len(prefix):]
+            require(added.count(b'\n') == 1)
+            cut, = entries(added, last['sequence'], last['hash'])
+            details = cut['details']
+            require(cut['event'] == 'biometric-installation-prepared' and cut['phase'] == prior
+                    and timestamp(last['at']) <= timestamp(cut['at']) < timestamp(last['details']['leaseExpiresAt'])
+                    and set(details) == {'format', 'releaseId', 'targetCommit', 'legacyCheckpoint',
+                                         'rollbackInventory', 'independentReadback'}
+                    and details['format'] == 'sabalan-biometric-installation/v1'
+                    and details['releaseId'] == initial['releaseId'] and details['targetCommit'] == initial['targetCommit']
+                    and details['rollbackInventory'] == closure['details']['rollbackInventory']
+                    and all(re.fullmatch('[a-f0-9]{64}', details[k])
+                            for k in ('rollbackInventory', 'legacyCheckpoint', 'independentReadback')))
+            last, prefix = cut, raw
         lower = datetime.now(timezone.utc) - timedelta(milliseconds=1)
         used = False
     except Exception:

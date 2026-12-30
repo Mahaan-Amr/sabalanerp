@@ -1708,7 +1708,7 @@ async function main() {
   // Preflight under the pinned launcher precedes session creation. None
   // of these commands can stop a reader, stage a carrier or enroll a host.
   if (['installation-preflight', 'installation-inventory', 'installation-drain-check',
-    'installation-drained'].includes(command)) return install();
+    'installation-drained', 'installation-prepare'].includes(command)) return install();
   // Also reject direct invocations of the authenticated runner. Enabling
   // staging alone cannot supply enrollment-aware publication and rollback.
   if (command.startsWith('installation-')) throw new Error('BIOMETRIC_INSTALLATION_HANDOFF_UNAVAILABLE');

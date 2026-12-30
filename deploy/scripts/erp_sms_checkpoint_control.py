@@ -17,7 +17,7 @@ def _sms_checkpoint_control(*, session, identity, graph, image_inspect, retentio
 
 
 def _drained_command(*, session, identity, graph, image_inspect, action, retention_sha256=None, after_retention=False,
-                     mutation_deadline_ms=None):
+                     mutation_deadline_ms=None, data_step=None):
     """Render only the original phase-specific Maintenance commands.
 
     The owner must keep the same production project, overlays, mounts, image,
@@ -35,8 +35,18 @@ def _drained_command(*, session, identity, graph, image_inspect, action, retenti
         preparing = action == 'prepare'
         acquiring = action == 'acquire'
         admission = action == 'admit-customer-cheques'
+        data = action == 'migration-data'
+        if data:
+            from erp_sms_data_steps import _fixed_steps
+            steps = _fixed_steps(session)
+            _require(type(data_step) is int and 0 <= data_step < len(steps))
+        else:
+            _require(data_step is None)
         migrated = phase == 'MIGRATIONS_APPLIED'
-        if admission:
+        mutating = phase == 'MUTATION_STARTED'
+        begin = action == 'begin-installation'
+        finish = action == 'finish-migrations'
+        if admission or data:
             qualification = session['customerChequeQualification']
             now_ms = time.time_ns() // 1_000_000
             _require(migrated and type(mutation_deadline_ms) is int
@@ -46,8 +56,12 @@ def _drained_command(*, session, identity, graph, image_inspect, action, retenti
                      and re.fullmatch('[a-f0-9]{64}', qualification['manifestSha256']))
         else:
             _require(mutation_deadline_ms is None)
-        if migrated:
-            _require((admission or action == 'heartbeat') and after_retention is True
+        if begin or finish or mutating:
+            _require(after_retention is True and retention_sha256 is not None
+                     and re.fullmatch('[a-f0-9]{64}', session['leaseToken'])
+                     and ((begin and phase == remote) or (mutating and (finish or action == 'heartbeat'))))
+        elif migrated:
+            _require((admission or data or action == 'heartbeat') and after_retention is True
                      and re.fullmatch('[a-f0-9]{64}', session['leaseToken']))
         elif preparing:
             _require(phase == 'PREFLIGHT' and 'leaseToken' not in session and retention_sha256 is None)
@@ -66,9 +80,13 @@ def _drained_command(*, session, identity, graph, image_inspect, action, retenti
         stage = 'BEFORE_CHECKPOINT'
         _require(type(after_retention) is bool)
         if after_retention:
-            _require((migrated or (action == 'heartbeat' and phase == remote)) and retention_sha256 is not None)
+            _require((begin or mutating or migrated or (action == 'heartbeat' and phase == remote))
+                     and retention_sha256 is not None)
             stage = 'AFTER_CHECKPOINT'
-        if closing:
+        if begin or finish:
+            # Never extend the ordinary checkpoint transition table into DDL.
+            phase, action = ('MUTATION_STARTED' if begin else 'MIGRATIONS_APPLIED'), 'transition'
+        elif closing:
             # Only the post-stop owner uses this path. Ordinary serving
             # transitions must still reject TRAFFIC_BLOCKED as their source.
             phase, action = drained, 'transition'
@@ -206,6 +224,8 @@ def _drained_command(*, session, identity, graph, image_inspect, action, retenti
         argv.append('deployment')
         if action == 'checkpoint':
             argv.extend(['scripts/with-backend-control-ownership.sh', 'node', 'dist/scripts/deployment-checkpoint.js'])
+        elif data:
+            argv.extend(steps[data_step][0])
         elif admission:
             argv.extend(['scripts/with-backend-control-ownership.sh', 'node', 'dist/scripts/deployment-control.js', action])
         elif action in ('prepare', 'acquire', 'transition', 'heartbeat', 'maintenance-on'):

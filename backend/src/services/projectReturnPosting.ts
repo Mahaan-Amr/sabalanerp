@@ -29,7 +29,8 @@ async function financialBlock(tx: Tx, review: ProjectReturnReview, previous?: Pr
   for (const effect of previous.effects as unknown as Awaited<ReturnType<typeof applyProjectReturnWithin>>) {
     if (!effect.creditItemId || !effect.command) continue;
     const credit = await tx.accountingCustomerOpenItem.findUnique({ where: { id: effect.creditItemId },
-      include: { sourceSettlements: true, allocationLines: true, advanceMovements: true } });
+      include: { sourceSettlements: { where: { reversesId: null, reversedById: null } },
+        allocationLines: true, advanceMovements: true } });
     if (!credit || credit.allocationLines.length || credit.sourceSettlements.length !== effect.command.allocationIds.length ||
         credit.advanceMovements.length !== effect.command.movementIds.length ||
         credit.sourceSettlements.some(row => row.reversedById || !effect.command!.allocationIds.includes(row.id))) {

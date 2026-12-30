@@ -1459,6 +1459,14 @@ async function withInstallationOwner(input, work, observationOnly, recoverySteps
         required(approval.heartbeat === heartbeat && approval.independentReadback !==
           rows.find(row => row.event === inventoryEvent).details.independentReadback);
         required(digest(approval.executorSha256) && digest(approval.recoveryReadySha256));
+        if (checking || executing || closing) {
+          // orderedReaderDrain runs in this entry point. Check its installed
+          // bytes against the original Maintenance plan independently of
+          // the separate recovery executor and its readiness evidence.
+          const entry = 'deploy/scripts/protected-configuration.mjs';
+          required(process.argv[1] === fileURLToPath(new URL('./protected-configuration.mjs', import.meta.url)) &&
+            verifiedInstallationFiles(session, reports, rows, true).get(entry) === approval.executorSha256);
+        }
         if (executing || historical) {
           required(digest(approval.drainIntentSha256));
           inspectIntent = drainIntentGuard({file: intentFile, request, rows, approval, binding, remote: inbox, trust});

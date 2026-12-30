@@ -142,10 +142,22 @@ def _key_pin():
 def _dispose(cid):
     # As in the independent restore owner, retain the inherited lock during
     # daemon outages. Only address the full ID returned by our own create.
+    removal_requested = False
     while True:
         try:
+            if removal_requested:
+                # A lost rm reply is ambiguous. A successful Engine census
+                # includes stopped containers too. Never infer absence from
+                # a failed inspect, a timeout or a missing client process.
+                listed = docker("container", "ls", "--all", "--quiet", "--no-trunc", "--filter", f"id={cid}")
+                if not listed:
+                    return
+                if listed != cid:
+                    time.sleep(1)
+                    continue
             state = docker("inspect", "--type=container", "--format", "{{.State.Status}}", cid)
             if state in ("exited", "created", "dead"):
+                removal_requested = True
                 if docker("rm", cid) == cid:
                     return
             elif state == "running":

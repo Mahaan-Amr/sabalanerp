@@ -701,6 +701,11 @@ recovery digest and Worker definition with both encrypted copies, the recorded
 inventory and the candidate render under the live lease. Reading both copies
 with the local key cannot establish independent recovery by the backup host.
 
+For the drain check, execution and closure, executorSha256 identifies the
+installed protected-configuration.mjs that runs orderedReaderDrain. Compare
+it with the original Maintenance plan. The recovery executor has its own
+evidence and neither digest establishes readiness.
+
 For an API rebind following Worker recovery, both independent SQL samples
 must still exclude the retired Worker namespace cluster-wide. Each sample
 must also show activity tracking, full statistics visibility and a client

@@ -732,6 +732,21 @@ recovery digest and Worker definition with both encrypted copies, the recorded
 inventory and the candidate render under the live lease. Reading both copies
 with the local key cannot establish independent recovery by the backup host.
 
+After a recorded generation-one completion, an interruption review requires
+a fresh independent policy. Bind completionOperationId, stagedOperationId,
+stagedFleetSha256, workerReference, workerDefinitionSha256, recoveryHandoff
+and rollbackReleaseSetSha256 to the original inventory and readerRecovery
+measurement. Retain the original signed decisions and private policy and
+source records. The independent owner compares the two journal prefixes,
+the current never-started fleet and the encrypted Worker under the original
+storage lock. Keep the Worker object separate from the registry members.
+Historical decisions establish identity only. This observation issues no
+restore or activation grant.
+
+Before enrollment, inspection of a partial replacement reopens the encrypted
+definition and checks the legacy Worker and API renders against the recorded
+mounts and environments. A matching render still ends in a hold.
+
 For installation-initialize, the independent gate and completion policies
 and their signed proofs carry stagedOperationId and stagedFleetSha256 from
 the previous installation-staged decision. Retain the staging request,

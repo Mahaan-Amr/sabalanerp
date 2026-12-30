@@ -8,7 +8,7 @@ function check(value) {
   if (!value) throw failure();
 }
 
-// Synchronous consumer inside withIndependentWorkerStage. The custodian owns
+// Synchronous stage or recorded interruption check. The custodian owns
 // the decrypted buffer and its cleanup. Neither pin comes from the member.
 // No plaintext, identity, authorization or receipt leaves this comparison.
 export function verifyIndependentWorkerMember(plaintext, inventory, facts) {
@@ -19,7 +19,18 @@ export function verifyIndependentWorkerMember(plaintext, inventory, facts) {
       plaintext.length - offset - 1 <= 525000);
 
     const { binding, readerRecovery, inventorySha256, recoveryReadySha256 } = facts;
-    check(facts.kind === 'installation-gate' && binding.command === 'installation-stage' &&
+    const stage = facts.kind === 'installation-gate' && binding.command === 'installation-stage';
+    const recorded = facts.kind === 'interruption' && binding.kind === facts.kind &&
+      binding.command === 'inspect-installation' && binding.action === 'verify' &&
+      binding.operationId === facts.operationId && binding.generation === 1 &&
+      binding.interruption.status === 'committed' && binding.interruption.preparation.generation === 1 &&
+      binding.recoveryReference === binding.interruption.preparation.reference &&
+      binding.interruption.evidence.writer === binding.interruption.preparation.operationId &&
+      binding.interruption.evidence.linkedTemporary === false &&
+      [facts.completionHash, binding.workerReference, binding.recoveryReference, binding.journalAnchor]
+        .every(value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)) &&
+      binding.workerReference !== binding.recoveryReference;
+    check((stage || recorded) &&
       binding.phase === 'MUTATION_STARTED' && binding.closureSha256 === facts.closureSha256 &&
       readerRecovery.format === 'sabalan-biometric-reader-recovery/v1' &&
       sha(JSON.stringify(readerRecovery)) === recoveryReadySha256 &&

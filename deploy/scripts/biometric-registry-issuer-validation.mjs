@@ -472,7 +472,9 @@ function interruptionBoundary(r, entries, rows, restore, policy, source, uid) {
         recoveryReference: null, journalAnchor: null, ...original, ...(kind === 'initial' ? {preparation} : {})}));
     // Independent custody pins the two archived decisions. They grant no live admission.
     const envelope = JSON.parse(read(prefix + '.signed', uid, 0o600, 65536).toString('utf8'));
-    const decision = JSON.parse(Buffer.from(envelope.payload, 'base64').toString('utf8'));
+    const decision = r.kind === 'interruption' && rows.some(row => row.event === 'biometric-installation-completed')
+      ? admissionHistoryVerifier().verify(envelope)
+      : JSON.parse(Buffer.from(envelope.payload, 'base64').toString('utf8'));
     check(decision.kind === kind && decision.approved === true && decision.requestSha256 === sha(bytes) &&
       decision.proof.operationId === operationId && decision.proof.installation === r.installation &&
       decision.proof.closureSha256 === r.closureSha256 && decision.proof.recoveryReadySha256 === policy.recoveryReadySha256 &&
@@ -1241,6 +1243,7 @@ function priorStagedFleet(r, rows, policy, source, uid, capture, verifier) {
   const inventory = rows.find(row => row.event === 'biometric-reader-inventory').details.inventory;
   check(enrollmentWorker(inventory, archived.validFrom).image === source.rollbackReleaseSet.backend);
   stagedReaders({...r, stagedFleetSha256}, policy, source);
+  return prior.workerReference;
 }
 
 function gateCompletion(r, entries, source, restore, uid, capture) {
@@ -1486,6 +1489,102 @@ function inspectInstallationGate(operationId, kind, root, uid, held) {
   }
 }
 
+// A completed cut must be observed under a new interruption policy. Replay
+// the signed installation only at its original journal prefix and timestamp.
+function interruptedWorker(r, rows, policy, source, restore, uid, receipt) {
+  const {preparation, evidence, status} = r.interruption;
+  const {operationId, reference} = preparation;
+  const outer = policy.completionOperationId;
+  const beat = rows[receipt.sequence - 2];
+  const at = Date.parse(receipt.at);
+  const completed = {installation:r.installation, operationId, generation:1,
+    recoveryReference:reference, journalAnchor:r.journalAnchor};
+  const {independentReadback} = receipt.details;
+  check(r.kind === 'interruption' && r.command === 'inspect-installation' && r.action === 'verify' &&
+    r.generation === 1 && r.recoveryReference === reference && status === 'committed' &&
+    evidence.writer === operationId && evidence.linkedTemporary === false && digest(evidence.remoteSha256) &&
+    rows.every(row => !row.event.startsWith('biometric-installation-') ||
+      row.event === 'biometric-installation-prepared' || row === receipt) &&
+    receipt.phase === 'MUTATION_STARTED' && beat.event === 'lease-heartbeat' && beat.phase === receipt.phase &&
+    beat.sequence > rows.find(row => row.hash === r.installation).sequence &&
+    Date.parse(beat.at) <= at && at < Date.parse(beat.details.leaseExpiresAt) &&
+    rows.slice(receipt.sequence).every(row => row.phase === receipt.phase && row.event === 'lease-heartbeat') &&
+    policy.validFrom >= Date.parse(rows.at(-1).at) && policy.validUntil > Date.now() + 30000 &&
+    digest(outer) && new Set([outer, operationId, r.operationId, policy.stagedOperationId]).size === 4 &&
+    digest(independentReadback) && independentReadback !== restore.legacy.independentReadback &&
+    same(receipt.details, {format:'sabalan-biometric-installation-completed/v1', releaseId:r.releaseId,
+      targetCommit:r.targetCommit, ...completed, independentReadback}));
+
+  const verifier = admissionHistoryVerifier();
+  const files = [];
+  function capture(...args) {
+    const bytes = read(...args);
+    files.push({args, bytes});
+    return bytes;
+  }
+  const installation = capture(incoming + '/' + operationId + '-installation.json', uid, 0o600, 65536);
+  check(sha(installation) === evidence.requestSha256 && json(installation).heartbeat === beat.hash);
+  const root = custody + '/' + outer;
+  directory(root, 0);
+  const kind = 'installation-completion';
+  const prefix = storage + '/' + outer + '-' + kind;
+  const raw = capture(prefix + '.json', uid, 0o600, 65536);
+  const request = json(raw);
+  const signed = verifier.verify(JSON.parse(capture(prefix + '.signed', uid, 0o600, 65536)));
+  const archived = json(capture(root + '/' + kind + '.policy.json', 0, 0o400, 16384));
+  const observed = capture(root + '/' + kind + '.source.json', 0, 0o400, 65536);
+  const before = json(observed);
+  const original = rows.slice(0, receipt.sequence - 1);
+  const p = signed.proof;
+  const {format, kind: selector, operationId: id, completed: result, ...binding} = request;
+  check(format === r.format && selector === kind && id === outer && request.command === 'installation-initialize' &&
+    same(result, completed) && same(before.completed, completed) && same(before.preparation, preparation) &&
+    request.heartbeat === beat.hash && request.reviewExpiresAt === Date.parse(beat.details.leaseExpiresAt) &&
+    ['deploymentId','releaseId','targetCommit','phase','databaseOid','systemIdentifier','installation','closureSha256']
+      .every(key => request[key] === r[key]) &&
+    request.maintenanceSha256 === rows[0].details.maintenanceImages.planSha256 &&
+    request.rollbackReleaseSetSha256 === restore.readerRecovery.rollbackReleaseSetSha256 &&
+    archived.kind === kind && archived.operationId === outer && archived.format === policy.format &&
+    archived.target === policy.target && archived.requestSha256 === sha(raw) && archived.sourceSha256 === sha(observed) &&
+    archived.deploymentJournalSha256 === sha(original.map(row => JSON.stringify(row) + '\n').join('')) &&
+    archived.registryJournalSha256 === policy.registryJournalSha256 &&
+    same(archived.legacy, restore.legacy) && before.initialMemberSha256 === restore.initialMemberSha256 &&
+    signed.format === 'sabalan-biometric-independent/v1' && signed.approved === true &&
+    signed.kind === kind && signed.requestSha256 === sha(raw) && p.operationId === outer &&
+    p.format === 'sabalan-biometric-installation-gate/v1' && p.target === 'production' &&
+    same(p.binding, binding) && same(p.completed, completed) && p.independentReadback === independentReadback &&
+    p.independentAdmission === request.approvalSha256 &&
+    ['stagedOperationId','stagedFleetSha256','recoveryReadySha256','closureSha256','recoveryHandoff','rollbackReleaseSetSha256']
+      .every(key => p[key] === archived[key] && p[key] === policy[key]) &&
+    archived.inventorySha256 === policy.inventorySha256 &&
+    same(before.rollbackReleaseSet, source.rollbackReleaseSet) &&
+    [archived.validFrom, archived.validUntil, p.validFrom, p.expiresAt].every(Number.isSafeInteger) &&
+    archived.validFrom <= p.validFrom && p.validFrom <= at && at < p.expiresAt &&
+    p.expiresAt <= archived.validUntil && archived.validUntil <= request.reviewExpiresAt);
+  gateRequest(request, archived, before);
+  priorGate(request, archived, before, root, uid, capture, verifier);
+  const workerReference = priorStagedFleet(request, original, archived, before, uid, capture, verifier);
+  check(digest(workerReference) && workerReference === policy.workerReference && workerReference !== reference &&
+    digest(policy.workerDefinitionSha256) && policy.workerDefinitionSha256 === restore.readerRecovery.workerDefinitionSha256 &&
+    source.controlImage === before.controlImage && source.pid === before.pid && source.birth === before.birth &&
+    source.initialMemberSha256 === before.initialMemberSha256);
+  stagedReaders({...r, stagedFleetSha256:policy.stagedFleetSha256}, policy, source);
+  const dir = storage + '/erp-worker-recovery';
+  check(directory(dir, uid).dev === directory(storage, uid).dev);
+  const ciphertext = capture(dir + '/' + workerReference + '.sabrec', uid, 0o600, 600000);
+  check(sha(ciphertext) === workerReference);
+  checkEnvelope(ciphertext);
+  for (const {args, bytes} of files) check(read(...args).equals(bytes));
+  verifier.current();
+  const inventory = rows.find(row => row.event === 'biometric-reader-inventory').details.inventory;
+  return {kind:r.kind, operationId:r.operationId, requestSha256:policy.requestSha256,
+    binding:{...r, workerReference, maintenanceSha256:request.maintenanceSha256,
+      rollbackReleaseSetSha256:request.rollbackReleaseSetSha256},
+    completionHash:receipt.hash, inventory, ciphertext, readerRecovery:restore.readerRecovery,
+    inventorySha256:policy.inventorySha256, recoveryReadySha256:policy.recoveryReadySha256,
+    closureSha256:r.closureSha256, initialMemberSha256:restore.initialMemberSha256, ...restore.legacy};
+}
+
 // No path, expected checksum, approval flag or decision object is accepted
 // from the caller. The two selectors locate a request and its separate custody.
 function inspect(operationId, kind) {
@@ -1549,12 +1648,21 @@ function inspect(operationId, kind) {
   const restore = json(pinned('restoreSha256', 'restore.json', 16384));
   const registry = kind === 'installation' ? [] : journal(pinned('registryJournalSha256', 'registry.jsonl', 16 * 1024 ** 2));
   const refs = new Set();
+  let worker;
   let initial;
   if (installing) {
     installationBoundary(r, rows, policy, source, restore);
     if (inspecting) {
       interruptionBoundary(r, registry, rows, restore, policy, source, uid);
       refs.add(r.interruption.preparation.reference);
+      if (kind === 'interruption') {
+        const receipts = rows.filter(row => row.event === 'biometric-installation-completed');
+        check(receipts.length <= 1);
+        if (receipts.length) {
+          worker = interruptedWorker(r, rows, policy, source, restore, uid, receipts[0]);
+          worker.policySha256 = sha(original);
+        } else check(!Object.hasOwn(policy, 'completionOperationId') && !Object.hasOwn(policy, 'workerReference'));
+      }
     } else if (kind === 'installation') {
       check(policy.registryJournalSha256 === null && !fs.lstatSync(root + '/installation.registry.jsonl', {throwIfNoEntry: false}));
     } else {
@@ -1604,13 +1712,19 @@ function inspect(operationId, kind) {
   check(read(policyFile, 0, 0o400, 16384).equals(original) && read(name, uid, 0o600, 65536).equals(raw));
   check(same(storageLock(), held));
   fresh();
+  return worker;
 }
 
 export function validateIndependentBiometricRequest(operationId, kind) {
   try {
     // A structural envelope check alone cannot complete a new Worker review.
+    const held = kind === 'interruption' ? storageLock() : null;
     const facts = inspect(operationId, kind);
     check(facts?.binding.command !== 'installation-stage');
+    if (kind === 'interruption' && facts) {
+      check(facts.kind === kind && same(storageLock(), held));
+      compareWorkerBytes(facts, held, () => inspect(operationId, kind));
+    }
   }
   catch { throw new Error('BIOMETRIC_INDEPENDENT_EVIDENCE_UNPROVEN'); }
 }
@@ -1640,8 +1754,24 @@ function decryptWorker(frame) {
   }
 }
 
-export async function withIndependentWorkerStage(operationId, consume) {
+function compareWorkerBytes(facts, held, readFresh) {
   let plaintext, input;
+  try {
+    const {inventory, ciphertext} = facts;
+    const {workerDefinitionSha256} = facts.readerRecovery;
+    check(digest(workerDefinitionSha256) && digest(facts.binding.workerReference) && same(storageLock(), held));
+    input = Buffer.concat([Buffer.from(facts.binding.workerReference + workerDefinitionSha256, 'ascii'), ciphertext]);
+    plaintext = decryptWorker(input);
+    check(same(storageLock(), held) && same(readFresh(), facts));
+    verifyIndependentWorkerMember(plaintext, inventory, facts);
+  } finally {
+    if (Buffer.isBuffer(plaintext)) plaintext.fill(0);
+    input?.fill(0);
+  }
+  check(same(storageLock(), held) && same(readFresh(), facts));
+}
+
+export async function withIndependentWorkerStage(operationId, consume) {
   try {
     check(typeof consume === 'function');
     const held = storageLock();
@@ -1653,20 +1783,11 @@ export async function withIndependentWorkerStage(operationId, consume) {
     };
     const facts = readFresh();
     const {inventory, ciphertext, ...proposal} = facts;
-    const {workerDefinitionSha256} = facts.readerRecovery;
-    check(digest(workerDefinitionSha256) && digest(facts.binding.workerReference));
-    input = Buffer.concat([Buffer.from(facts.binding.workerReference + workerDefinitionSha256, 'ascii'), ciphertext]);
-    plaintext = decryptWorker(input);
-    check(same(storageLock(), held) && same(readFresh(), facts));
-    verifyIndependentWorkerMember(plaintext, inventory, facts);
-    plaintext.fill(0);
+    compareWorkerBytes(facts, held, readFresh);
     check(consume(Object.freeze(structuredClone(proposal))) === undefined);
     check(same(readFresh(), facts));
   } catch {
     throw new Error('BIOMETRIC_INDEPENDENT_EVIDENCE_UNPROVEN');
-  } finally {
-    if (Buffer.isBuffer(plaintext)) plaintext.fill(0);
-    input?.fill(0);
   }
 }
 

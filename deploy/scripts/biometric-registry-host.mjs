@@ -2373,7 +2373,8 @@ async function firstInstallWork(owner, registry, recovery) {
 
 // Negative diagnostic only. A missing row means absent from the project
 // census, never absence from Docker. A created row is not an admitted fleet.
-async function inspectPartialReplacement({session, sessionPath, rows, pin, remote, mount, trust, guard}) {
+async function inspectPartialReplacement({session, sessionPath, rows, pin, remote, mount, trust, guard,
+  recovery, settings, memoryRoot}) {
   await guard();
   // The diagnostic applies only to the two-reader replacement. Preserve
   // ordinary inspection of a valid single-reader deployment.
@@ -2474,7 +2475,8 @@ async function inspectPartialReplacement({session, sessionPath, rows, pin, remot
       required(missing.length === 1 || (!missing.length && changed.length === 1));
       const role = (missing[0] ?? changed[0][0]) === 'backend' ? 'WORKER' : 'API';
       const status = missing.length ? 'CENSUS_GAP' : 'CREATED_PEER_EXITED';
-      matches.push({decision:sha(signed),facts,reason:'BIOMETRIC_ENROLLMENT_' + role + '_' + status + '_HOLD'});
+      matches.push({decision:sha(signed), facts, reference:binding.workerReference,
+        inventorySha256:p.inventorySha256, definitionSha256:evidence.workerDefinitionSha256, reason:'BIOMETRIC_ENROLLMENT_' + role + '_' + status + '_HOLD'});
     }
     trust.current();
     required(matches.length === 1);
@@ -2485,6 +2487,78 @@ async function inspectPartialReplacement({session, sessionPath, rows, pin, remot
   const second = readerCensus();
   required(isDeepStrictEqual(first,second) && isDeepStrictEqual(prior,observe(second)));
   await guard();
+  // This is the pre-enrollment inspection owner only. Historical approval
+  // pins the input bytes. Neither a valid render nor a census gap authorizes
+  // replacement, restoration, startup or a successful inspection result.
+  const {workerStageLocator, readWorkerRecoveryIndex} = await import('./erp-worker-recovery-index.mjs');
+  const {verifyWorkerRollbackMember} = await import('./erp-worker-rollback-compose.mjs');
+  const locator = workerStageLocator(prior.inventorySha256);
+  const check = async () => {
+    await guard();
+    locator.recheck();
+    required(locator.reference === prior.reference && sha(JSON.stringify(recorded)) === prior.inventorySha256);
+    return true;
+  };
+  const recheck = async () => {
+    await check();
+    const current = readerCensus();
+    required(isDeepStrictEqual(current, first) && isDeepStrictEqual(observe(current), prior));
+    await check();
+  };
+  await recheck();
+  required(typeof recovery.workerRecoveryStorage === 'function');
+  const storage = recovery.workerRecoveryStorage({
+    localRoot:'/var/lib/sabalanerp/erp-worker-recovery', remoteRoot:path.join(remote,'erp-worker-recovery'),
+    memoryRoot, localKey:settings.checkpointStorage.readSecret('DEPLOYMENT_LOCAL_ROLLBACK_KEY'),
+    remotePublicKey:settings.checkpointStorage.readConfiguredFile('DEPLOYMENT_REMOTE_RECOVERY_PUBLIC_KEY'),
+  }, check);
+  const context = Object.freeze({inventory:recorded, guard:check,
+    storage:Object.freeze({open:storage.open.bind(storage)}),
+    async readVerifiedDefinitionPin() {
+      await check();
+      required(isDeepStrictEqual(observe(first), prior));
+      await check();
+      return {inventorySha256:prior.inventorySha256, definitionSha256:prior.definitionSha256};
+    }});
+  const reference = await readWorkerRecoveryIndex(context, async (bytes, previous) => {
+    await recheck();
+    const saved = JSON.parse(bytes.toString('utf8'));
+    const remaining = new Map(recorded.carriers.map(old => [old.service,old]));
+    const worker = remaining.get('backend');
+    required(worker && previous.containerId === worker.id && previous.backendImage === worker.image &&
+      previous.sourceCommit === enrollmentWorker(recorded).commit);
+    const original = await verifyWorkerRollbackMember(context, bytes,
+      {reports:settings.reports,session,pin}, (input, service, image, lines, mounts) => {
+        required(service === 'backend' && image === worker.image && remaining.delete(service));
+        return verifyRollbackInput(input, service, image, lines, mounts);
+      }, verifyStagingInput);
+    required(isDeepStrictEqual(original, previous));
+    await recheck();
+    withRecoveredApis(saved, recorded, (service, enrolled, input) => {
+      if (enrolled) return;
+      const old = remaining.get(service);
+      const entry = saved.retainedApis.find(item => item.service === service);
+      required(old && service !== 'backend' && remaining.delete(service) &&
+        entry.id === old.id && entry.image === old.image);
+      // Reconstitute the effective environment independently of the escaped
+      // Compose document. Preserve empty values and embedded equals signs.
+      const values = new Map(saved.config.Env.map(line => {
+        const at = line.indexOf('=');
+        required(at > 0);
+        return [line.slice(0,at),line.slice(at+1)];
+      }));
+      required(values.size === saved.config.Env.length);
+      for (const [key,value] of Object.entries(entry.changes)) values.set(key,value);
+      const lines = [...values].map(([key,value]) => key + '=' + value);
+      const mounts = entry.mounts.map(([Type,Name,Source,Destination,RW,Mode,Propagation]) =>
+        ({Type,Name,Source,Destination,RW,Mode,Propagation}));
+      required(digest(verifyRollbackInput(input, service, old.image, lines, mounts)));
+    });
+    required(remaining.size === 0);
+    await recheck();
+  });
+  required(reference === prior.reference);
+  await recheck();
   throw new Error(prior.reason);
 }
 
@@ -2604,7 +2678,8 @@ async function withHost(request, work, mode) {
           !fs.lstatSync(journalFile,{throwIfNoEntry:false}) &&
           !fs.lstatSync(path.join(reports,'biometric-registry.prepared.json'),{throwIfNoEntry:false}));
       };
-      await inspectPartialReplacement({session,sessionPath,rows,pin,remote,mount,trust,guard:guardPartial});
+      await inspectPartialReplacement({session,sessionPath,rows,pin,remote,mount,trust,guard:guardPartial,
+        recovery,settings,memoryRoot});
     }
     // Only the live first-install owner may consume never-started readers.
     // The two observation commands authenticate staging history separately.

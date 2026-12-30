@@ -344,3 +344,17 @@ test('PC03 signed response cannot authorize another stage or an expired lease', 
   assert.throws(()=>verifyIndependentResponse({...args,proposal:Object.freeze({...proposal,kind:'registration-prepared'})}));
   assert.throws(()=>verifyIndependentResponse({...args,response:Buffer.from('{}')}));
 });
+
+test('PC03 mixed publication binds the direct Worker and exactly one retained API', () => {
+  const input = preflight();
+  const worker = input.rows.find(row => row.Config.Labels['com.docker.compose.service'] === 'backend');
+  const direct = { service:'backend', buildId:'erp_current_42', image:worker.Image };
+  input.inventory.readers.unshift(direct);
+  preflightNativePc03(input).verifyOriginal(input.rows);
+  const [api] = input.inventory.readers.slice(1);
+  for (const readers of [[direct], [direct,api,api], [direct,direct,api],
+    [{...direct,image:api.image},api], [{...direct,buildId:api.buildId},api]]) {
+    assert.throws(() => preflightNativePc03({...input,inventory:{...input.inventory,readers}}),
+      {message:'Native PC03 comparison failed.'});
+  }
+});

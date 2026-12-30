@@ -110,8 +110,18 @@ function privateComparison(compare) {
 function nativePair({ carriers, readers }, rows, document, registered = false) {
   const requireMatch = condition => { if (!condition) throw new Error(); };
   requireMatch([carriers, rows].every(list => Array.isArray(list) && list.length === 2) &&
-    Array.isArray(readers) && readers.length === 1 && carriers[0].id !== carriers[1].id);
-  const [{ service, buildId, image }] = readers;
+    Array.isArray(readers) && carriers[0].id !== carriers[1].id);
+  // Before enrollment, the publication can also bind a browser build
+  // directly to the Worker. Only registration receives the API-only view.
+  const workerBindings = readers.filter(item => item.service === 'backend');
+  const apiBindings = readers.filter(item => item.service !== 'backend');
+  requireMatch(apiBindings.length === 1 && workerBindings.length <= (registered ? 0 : 1));
+  const [{ service, buildId, image }] = apiBindings;
+  if (workerBindings.length) {
+    const direct = workerBindings[0];
+    requireMatch(typeof direct.buildId === 'string' && /^[a-z][a-z0-9_-]{7,95}$/.test(direct.buildId) &&
+      direct.buildId !== buildId && direct.image === carriers.find(item => item.service === 'backend').image);
+  }
   requireMatch(typeof buildId === 'string' && /^[a-z][a-z0-9_-]{7,95}$/.test(buildId) &&
     service === 'backend-api-' + hash(buildId).slice(0, 48));
   function pinned(name) {

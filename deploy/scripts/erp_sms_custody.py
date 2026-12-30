@@ -31,6 +31,14 @@ def _current_custodian(purpose):
     owner = _inventory.get()
     if purpose == 'inventory' and type(owner) is _InventoryRead:
         return owner
+    if purpose == 'retain' and owner is None:
+        # The primary and historical readers never import this backup-only
+        # module. Only the live independent SSH handler owns a write scope.
+        module = sys.modules.get('erp_sms_backup_pipe')
+        if module is not None:
+            _require(Path(module.__file__).resolve(strict=True)
+                     == Path(__file__).resolve(strict=True).with_name('erp_sms_backup_pipe.py'))
+            return module._active_custodian()
     # Reading an existing historical point can never authorize issuance.
     raise RuntimeError('SMS_INDEPENDENT_CUSTODIAN_UNAVAILABLE')
 
@@ -295,5 +303,8 @@ def retain_authenticated_receipt():
             _read_back(directory, 'installation.json', pair['installation_bytes'])
         _require(custodian.read_authenticated_receipts() == pair)
         recheck()
+        _read_back(directory, name, raw)
+        recheck()
+        return hashlib.sha256(raw).hexdigest()
     finally:
         os.close(directory)

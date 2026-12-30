@@ -1,4 +1,4 @@
-"""Private workstation relay. A clean close proves comparison only, never retention."""
+"""Private SSH relay. Storage requires a separate scoped invocation and independent readback."""
 from contextlib import ExitStack
 import base64
 import hashlib
@@ -42,7 +42,7 @@ sys.path.append(str(base))
 import importlib
 entry = importlib.import_module(module)
 verify()
-getattr(entry, method)()
+getattr(entry, method)(*args)
 verify()
 """
 
@@ -60,13 +60,16 @@ def _pins(commit, names):
     return {name: hashlib.sha256(source(name)).hexdigest() for name in names}
 
 
-def _command(commit, backup):
+def _command(commit, backup, scope):
     names = _BACKUP if backup else _PRIMARY
     pins = _pins(commit, names)
     root = ('/root/sabalan-recovery-private/sms-owner-' + commit if backup else
             '/var/lib/sabalan-blue-green/operator-' + commit + '/deploy/scripts')
     method = '_compare_pipe' if backup else '_read_pipe'
-    script = 'root,pins,module,method=' + repr((root, pins, names[-1], method)) + '\n' + _BOOT
+    args = ()
+    if backup and scope is not None:
+        method, args = '_retain_pipe', scope
+    script = 'root,pins,module,method,args=' + repr((root, pins, names[-1], method, args)) + '\n' + _BOOT
     encoded = base64.b64encode(script.encode('ascii')).decode('ascii')
     remote = ("exec /usr/bin/env -i HOME=/root PATH=/usr/bin:/bin /usr/bin/python3 -ISB -c "
               "'import base64;exec(base64.b64decode(\"" + encoded + "\"))'")
@@ -78,12 +81,28 @@ def _command(commit, backup):
 
 
 def _compare_live_sms_source(operator_commit):
+    _relay(operator_commit, None)
+
+
+def _retain_live_sms_source(*, operator_commit, operation, target, checkpoint_sha256):
+    # The protected workstation supplies these from the admitted operation
+    # and verified remote checkpoint before opening either SSH connection.
+    _require(re.fullmatch('deploy-[0-9]{8}T[0-9]{6}Z-[a-f0-9]{16}-release', operation)
+             and re.fullmatch('[a-f0-9]{40}', target) and re.fullmatch('[a-f0-9]{64}', checkpoint_sha256))
+    return _relay(operator_commit, (operation, target, checkpoint_sha256))
+
+
+def _relay(operator_commit, scope):
     """Call only from the reviewed checkout during serve_custody. Never retry."""
     try:
         _require(os.name == 'nt' and re.fullmatch('[a-f0-9]{40}', operator_commit))
         head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=_ROOT, timeout=10)
         _require(head.strip() == operator_commit.encode('ascii'))
-        commands = [_command(operator_commit, backup) for backup in (False, True)]
+        reviewed = subprocess.check_output(
+            ['git', '--no-replace-objects', 'show', operator_commit + ':scripts/erp_sms_source_relay.py'],
+            cwd=_ROOT, timeout=10)
+        _require(reviewed == Path(__file__).read_bytes())
+        commands = [_command(operator_commit, backup, scope) for backup in (False, True)]
         with ExitStack() as stack:
             deadline = time.monotonic() + 720
             def start(command):
@@ -102,12 +121,19 @@ def _compare_live_sms_source(operator_commit):
 
             primary, independent = map(start, commands)
             seen = set()
+            installation = stored = None
             while True:
-                request = independent.stdout.readline(71)
+                request = independent.stdout.readline(73)
                 _require(primary.poll() is None and independent.poll() is None and time.monotonic() < deadline)
                 if request == b'CLOSE\n':
-                    _require(seen)
+                    _require(seen and (scope is None or stored is not None))
                     break
+                _require(stored is None)
+                if request.startswith(b'STORED '):
+                    _require(scope is not None and installation is not None
+                             and request == b'STORED ' + installation.encode('ascii') + b'\n')
+                    stored = installation
+                    continue
                 _require(re.fullmatch(rb'READ [0-9a-f]{64}\n', request) and request not in seen)
                 seen.add(request)
                 primary.stdin.write(request)
@@ -117,6 +143,17 @@ def _compare_live_sms_source(operator_commit):
                 _require(0 < len(response) <= limit and response.isascii() and response.endswith(b'\n')
                          and json.loads(response)['nonce'] == request[5:-1].decode('ascii')
                          and primary.poll() is None and independent.poll() is None)
+                if scope is not None:
+                    source = json.loads(response)
+                    catalog = source['catalog']
+                    _require((catalog['deploymentId'], catalog['targetCommit'], source['checkpoint']['checksum'])
+                             == scope and source['reference'] == catalog and catalog['productionAdmission'] is False)
+                    raw = base64.b64decode(source['installation'], validate=True)
+                    _require(0 < len(raw) <= 16384)
+                    digest = hashlib.sha256(raw).hexdigest()
+                    _require(installation is None or installation == digest)
+                    installation = digest
+                    del source, raw, catalog
                 independent.stdin.write(response)
                 independent.stdin.flush()
                 del response
@@ -128,5 +165,6 @@ def _compare_live_sms_source(operator_commit):
             independent.stdin.close()
             _require(independent.stdout.read(1) == b'' and independent.wait(timeout=10) == 0
                      and time.monotonic() < deadline)
+            return stored
     except Exception:
         raise RuntimeError('SMS_SOURCE_CHANNEL_HOLD') from None

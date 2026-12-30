@@ -63,6 +63,9 @@ def _hold_initial_source(*, read, live, deadline):
     with ExitStack() as stack:
         owner = os.getpid(), threading.current_thread()
         _check(type(deadline) in (float, int) and 0 < deadline - time.monotonic() <= 900)
+        # Convert the caller's original local monotonic deadline once, rounding down.
+        numerator, denominator = deadline.as_integer_ratio()
+        deadline_ns = numerator * 1_000_000_000 // denominator
         hold_locks(stack)
         held = storage_owner()
         failed = False
@@ -70,7 +73,8 @@ def _hold_initial_source(*, read, live, deadline):
         def guard():
             _check((os.getpid(), threading.current_thread()) == owner
                    and time.monotonic() < deadline and storage_owner() == held == _storage_lock(held[1]))
-            _check(live() is True and time.monotonic() < deadline and storage_owner() == held)
+            _check(live() is True and time.monotonic_ns() < deadline_ns
+                   and storage_owner() == held == _storage_lock(held[1]))
 
         def observe():
             guard()
@@ -85,26 +89,52 @@ def _hold_initial_source(*, read, live, deadline):
         guard()
         check_initial_sms_custody()
         identity, checkpoint, catalog, pair = observe()
+        observed_ns = time.monotonic_ns()
+        _check(observed_ns < deadline_ns)
+        # A local correlation ID only. Neither pipe input nor ACK identifies the peer.
+        session = (secrets.token_hex(16), observed_ns, deadline_ns)
         archive = stack.enter_context(_hold_initial_archive(
             operation=catalog['deploymentId'], identity=identity, checkpoint=checkpoint, guard=guard))
 
-        def readback():
-            nonlocal failed
-            _check(not failed)
-            failed = True
-            archive()
-            source, current, observed, actual = observe()
-            _check(same_json(source, identity) and same_json(current, checkpoint)
-                   and same_json(observed, catalog) and actual == pair)
-            archive()
-            failed = False
-            return actual.copy()
+        class _ArchiveObservation:
+            __slots__ = ()
 
+            def binding(self):
+                nonlocal failed
+                _check(self is scope and not failed)
+                failed = True
+                guard()
+                _check(observed_ns <= time.monotonic_ns() < deadline_ns)
+                result = catalog['deploymentId'], session, held, identity.copy()
+                failed = False
+                return result
+
+            def release_scope(self):
+                _check(self is scope and not failed)
+                guard()
+                return catalog['deploymentId'], catalog['targetCommit'], checkpoint['checksum']
+
+            def readback(self):
+                nonlocal failed
+                _check(self is scope and not failed)
+                failed = True
+                archive()
+                source, current, observed, actual = observe()
+                _check(same_json(source, identity) and same_json(current, checkpoint)
+                       and same_json(observed, catalog) and actual == pair)
+                archive()
+                guard()
+                failed = False
+                return actual.copy()
+
+        scope = _ArchiveObservation()
         try:
-            readback()
-            yield readback
-            readback()
+            scope.readback()
+            yield scope
+            scope.readback()
         finally:
-            # Invalidate the borrowed readback after the archive's own
-            # exit check, even if an earlier read raised an exception.
+            # Revoke even captured bound methods before ExitStack releases
+            # the archive and locks. The archive's own exit guard remains live.
             failed = True
+            scope = None
+            del archive, checkpoint, catalog, pair, identity

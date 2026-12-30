@@ -16,6 +16,7 @@ class RestoredPublication(unittest.TestCase):
         self.events = []
         self.active = lambda: None
         self.active_sql = lambda: None
+        self.live_pair = lambda: self.events.append('open')
         self.session = dict(fixture.session, phase='ROLLBACK_STARTED')
         self.retained = dict(DEPLOYMENT_REMOTE_RETENTION_RECEIPT_SHA256=fixture.sha,
             DEPLOYMENT_REMOTE_RETENTION_RECEIPT='/app/deployment-reports/remote-retention-'
@@ -39,6 +40,20 @@ class RestoredPublication(unittest.TestCase):
         stub(publication, '_sms_checkpoint_retention', return_value=self.retained)
         stub(publication, '_docker', side_effect=lambda op, *args: json.dumps([fixture.control]) if op == 'image' else '')
         stub(subprocess, 'Popen', side_effect=self.launch)
+        self.host = stub(publication, 'observer').return_value
+        self.public = stub(publication, '_public_maintenance')
+        import erp_sms_lease
+        self.private = stub(erp_sms_lease, '_private', return_value=({}, 'marker'))
+
+        @contextmanager
+        def reclosure(**kwargs):
+            self.assertEqual(kwargs['off_cut'], (self.session, 'session', 'off'))
+            def read():
+                self.events.append('reclosed')
+                return self.session, 'session', 'reclosed', 'marker'
+            yield read
+        import erp_sms_reclose_journal
+        stub(erp_sms_reclose_journal, '_rollback_reclose_journal', side_effect=reclosure)
 
     def launch(self, argv, *, env, **options):
         process = MagicMock()
@@ -55,7 +70,16 @@ class RestoredPublication(unittest.TestCase):
     @contextmanager
     def terminal(self):
         self.events.append('watch')
-        yield (lambda: self.events.append('removed'), self.events.append, self.finish, self.active_sql)
+        def removed():
+            self.events.append('removed')
+            return self.session, 'session', 'off'
+
+        def before(outcome, reclosed=None):
+            if outcome == 'RECOVERY_REQUIRED':
+                self.assertEqual(reclosed, (self.session, 'session', 'reclosed', 'marker'))
+                self.terminal_result = outcome, 'file', fixture.sha
+            self.events.append(outcome)
+        yield removed, before, self.finish, self.active_sql
         self.events.append('confirmed')
         if self.terminal_result[0] == 'COMPLETED_WITH_NOTIFICATION_FAILURE':
             raise RuntimeError('DEPLOYMENT_NOTIFICATION_PENDING')
@@ -68,7 +92,7 @@ class RestoredPublication(unittest.TestCase):
         return publication._publish_restored(lock=self.lock, session=self.session, identity=fixture.identity,
             pin=self.pin, candidate=fixture.sha, retained=self.retained, deadline=time.monotonic() + 180,
             closed=lambda: self.events.append('closed'), active=self.active,
-            live_pair=lambda: self.events.append('open'), terminal=self.terminal)
+            live_pair=self.live_pair, terminal=self.terminal)
 
     def test_return_requires_observed_removal_and_terminal_readback(self):
         self.assertEqual(self.publish(), self.terminal_result)
@@ -89,24 +113,70 @@ class RestoredPublication(unittest.TestCase):
         self.assertEqual(self.events.count(('finish', 'ROLLED_BACK', '')), 1)
         self.assertEqual(self.events[-2:], ['readback', 'confirmed'])
 
-    def test_uncertain_deactivation_only_observes_the_journal(self):
-        self.timeout = 'maintenance-off'
-        with self.assertRaises((RuntimeError, subprocess.TimeoutExpired)):
+    def assert_recovery(self, notified):
+        with self.assertRaisesRegex(RuntimeError, 'RECLOSED_RECOVERY_REQUIRED'):
             self.publish()
-        self.assertEqual(self.events, ['watch', 'closed', 'closed', ('maintenance-off', 'ROLLBACK_STARTED', None), 'removed'])
-
-    def test_notice_timeout_never_selects_a_finish_or_retries(self):
-        self.timeout = 'dist/scripts/deployment-notify.js'
-        with self.assertRaisesRegex(RuntimeError, 'NOTICE_UNPROVEN'):
-            self.publish()
+        expected = ['maintenance-off']
+        if notified:
+            expected.append('dist/scripts/deployment-notify.js')
         self.assertEqual([row[0] for row in self.events if isinstance(row, tuple)],
-                         ['maintenance-off', 'dist/scripts/deployment-notify.js'])
+                         expected + ['maintenance-on', 'finish'])
+        self.assertEqual(self.events[-5:], ['reclosed', 'RECOVERY_REQUIRED',
+                         ('finish', 'RECOVERY_REQUIRED', ''), 'readback', 'confirmed'])
+        self.host.probe_ingress.assert_called_with(True)
+        self.public.assert_called_with(self.lock, 9)
+
+    def test_lost_off_response_with_proven_removal_recloses(self):
+        self.timeout = 'maintenance-off'
+        self.assert_recovery(False)
+
+    def test_notice_timeout_recloses_without_notification_replay(self):
+        self.timeout = 'dist/scripts/deployment-notify.js'
+        self.assert_recovery(True)
 
     def test_forged_success_cannot_finish_rollback(self):
         self.notice = (0, b'{"ok":true,"recipients":1,"result":"COMPLETED"}', b'')
+        self.assert_recovery(True)
+
+    def test_failed_open_probe_and_lost_reclosure_response_require_marker_readback(self):
+        self.live_pair = MagicMock(side_effect=RuntimeError('probe'))
+        self.timeout = 'maintenance-on'
+        self.assert_recovery(False)
+
+    def test_lost_closed_marker_blocks_recovery_finish(self):
+        self.timeout = 'dist/scripts/deployment-notify.js'
+        self.private.return_value = {}, 'other'
         with self.assertRaises(ValueError):
             self.publish()
-        self.assertEqual(self.events[-1][0], 'dist/scripts/deployment-notify.js')
+        self.assertEqual([row[0] for row in self.events if isinstance(row, tuple)],
+                         ['maintenance-off', 'dist/scripts/deployment-notify.js', 'maintenance-on'])
+
+    def test_finish_spawn_failure_can_reclose_after_outcome_selection(self):
+        def dispatch(argv, **kwargs):
+            if argv[-1] == 'finish' and kwargs['env']['DEPLOYMENT_PHASE'] == 'ROLLED_BACK':
+                raise OSError('spawn failed')
+            return self.launch(argv, **kwargs)
+        with patch.object(subprocess, 'Popen', side_effect=dispatch):
+            self.assert_recovery(True)
+
+    def test_failed_finish_readback_never_recloses_or_replays(self):
+        self.terminal_result = ('RECOVERY_REQUIRED', 'file', fixture.sha)
+        with self.assertRaises(ValueError):
+            self.publish()
+        self.assertEqual([row[0] for row in self.events if isinstance(row, tuple)],
+                         ['maintenance-off', 'dist/scripts/deployment-notify.js', 'finish'])
+
+    def test_last_dispatch_check_is_sql_after_probes_and_retention(self):
+        checks = []
+        previous = self.launch
+        def dispatch(*args, **kwargs):
+            self.assertEqual(checks[-1], 'sql')
+            return previous(*args, **kwargs)
+        self.active_sql = lambda: checks.append('sql')
+        self.active = lambda: checks.append('verify')
+        self.live_pair = lambda: checks.append('probe')
+        with patch.object(subprocess, 'Popen', side_effect=dispatch):
+            self.publish()
 
     def test_expired_lease_after_removal_blocks_notification(self):
         self.active = lambda: False if 'removed' in self.events else None

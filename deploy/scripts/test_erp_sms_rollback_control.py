@@ -48,6 +48,8 @@ class Terminal(unittest.TestCase):
     @patch.object(t.owner, 'database_transport', return_value=(SimpleNamespace(username='owner'), None, None))
     def test_selectors(self, *mocks):
         for selector, command, phase in (('rollback-off', 'maintenance-off', 'ROLLBACK_STARTED'),
+            ('rollback-reclose', 'maintenance-on', 'ROLLBACK_STARTED'),
+            ('finish-rollback-recovery', 'finish', 'RECOVERY_REQUIRED'),
             ('notify-rollback', 'dist/scripts/deployment-notify.js', 'ROLLBACK_STARTED'),
             ('finish-rollback', 'finish', 'ROLLED_BACK'),
             ('finish-rollback-notice-failure', 'finish', 'COMPLETED_WITH_NOTIFICATION_FAILURE')):
@@ -69,6 +71,6 @@ class Terminal(unittest.TestCase):
                 argv, env = render()
                 self.assertEqual(argv[-1], command)
                 self.assertEqual(env['DEPLOYMENT_PHASE'], phase)
-                if selector != 'rollback-off':
-                    self.assertEqual(env['DEPLOYMENT_RESULT'], 'ROLLED_BACK')
+                if selector not in ('rollback-off', 'rollback-reclose'):
+                    self.assertEqual(env['DEPLOYMENT_RESULT'], 'RECOVERY_REQUIRED' if phase == 'RECOVERY_REQUIRED' else 'ROLLED_BACK')
                     self.assertEqual(env['DEPLOYMENT_ORIGINAL_RESULT'], 'ROLLED_BACK' if phase == 'COMPLETED_WITH_NOTIFICATION_FAILURE' else '')

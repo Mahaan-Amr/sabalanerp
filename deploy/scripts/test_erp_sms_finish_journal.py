@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
+import erp_sms_reclose_journal as reclose
 import erp_sms_finish_journal as journal
 import erp_sms_pre_stage_history as history
 
@@ -80,6 +81,8 @@ class RollbackJournal(unittest.TestCase):
         self.stamp = ((1, 2), b'active')
 
         def named(path):
+            if path == reclose._DIRECTORY:
+                return self.info()
             if path.name != (operation + '.journal.jsonl' if self.finished else 'active-deployment.jsonl'):
                 raise FileNotFoundError
             return self.info()
@@ -140,6 +143,57 @@ class RollbackJournal(unittest.TestCase):
             self.assertEqual(result, 'ROLLED_BACK')
             self.assertEqual(pin[:3], (1, 21, len(self.raw)))
             self.assertEqual(checksum, hashlib.sha256(self.raw).hexdigest())
+
+    def test_marker_replacement_invalidates_final_sql_guard(self):
+        with self.assertRaisesRegex(RuntimeError, 'FINISH_JOURNAL_HOLD'):
+            self.recover(replace_marker=True)
+
+    def test_reclosure_requires_marker_and_append_before_recovery_finish(self):
+        self.recover()
+
+    def test_recovery_after_undispatched_finish_uses_same_descriptor(self):
+        self.recover(selected=True)
+
+    def recover(self, replace_marker=False, selected=False):
+        with self.observe() as (off, before, after, lease):
+            self.at = self.iso(datetime.now(timezone.utc))
+            self.append('ROLLBACK_STARTED', 'maintenance-deactivation-requested')
+            cut = off()
+            if selected:
+                before('ROLLED_BACK')
+            marker = {}
+            pin = 'marker-pin'
+
+            def private(host, path, *args):
+                if path.name == 'deployment-maintenance.json':
+                    return marker, pin
+                return self.current, self.stamp
+
+            host_os = journal.os
+            host_os.O_DIRECTORY = 4
+            def marker_stat(*args, **kwargs):
+                if not marker:
+                    raise FileNotFoundError
+            host_os.stat.side_effect = marker_stat
+            self.enterContext(patch.object(journal, '_private', private))
+            self.enterContext(patch.multiple(reclose, ROOT=Path.cwd(), InheritedHost=Lock,
+                              observer=Mock(), os=host_os, _private=private))
+            with reclose._rollback_reclose_journal(lock=self.lock, off_cut=cut, guard=lambda: None,
+                                                    deadline=time.monotonic()+300) as read:
+                self.at = self.iso(datetime.now(timezone.utc))
+                marker.update(deploymentId=self.current['deploymentId'], releaseId=self.current['releaseId'],
+                              message='سامانه در حال به‌روزرسانی امن است.', activatedAt=self.at)
+                self.append('ROLLBACK_STARTED', 'maintenance-activated')
+                reclosed = read()
+            self.assertEqual(reclosed[3], 'marker-pin')
+            before('RECOVERY_REQUIRED', reclosed)
+            if replace_marker:
+                pin = 'replaced'
+            self.assertEqual(lease(), self.expiry)
+            self.at = self.iso(datetime.now(timezone.utc))
+            self.append('RECOVERY_REQUIRED', 'deployment-finished')
+            self.finished = True
+            self.assertEqual(after(self.fail)[0], 'RECOVERY_REQUIRED')
 
     def test_pending_notice_binds_rollback_and_original_lease(self):
         with self.observe() as (off, before, after, lease):

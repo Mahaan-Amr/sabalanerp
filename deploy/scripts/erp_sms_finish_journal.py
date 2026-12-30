@@ -133,11 +133,14 @@ def _observe_finish(lock, cut, guard, deadline, *, rollback):
                     and last['phase'] == active_phase)
             mutation, expiry = _prepared_history(rows[:-1], original)
             last_at = timestamp(mutation['at'])
-            for heartbeat in rows[mutation['sequence']:-1]:
-                renewed_expiry = _heartbeat(heartbeat, 'MUTATION_STARTED')
+            renewals = rows[mutation['sequence']:-1]
+            require(renewals)
+            for renewal in renewals:
+                renewed_expiry = _heartbeat(renewal, 'MUTATION_STARTED')
                 require(last_at <= renewed_expiry - timedelta(seconds=1200)
-                        <= timestamp(heartbeat['at']) < expiry)
-                expiry, last_at = renewed_expiry, timestamp(heartbeat['at'])
+                        <= timestamp(renewal['at']) < expiry)
+                expiry, last_at = renewed_expiry, timestamp(renewal['at'])
+            heartbeat = renewals[-1]
             require(last_at <= timestamp(last['at']) < expiry)
             last_at = timestamp(last['at'])
         else:
@@ -230,8 +233,18 @@ def _observe_finish(lock, cut, guard, deadline, *, rollback):
             stage = -2
             raise RuntimeError(error) from None
 
+    def active_expiry():
+        # Bind every SQL observation to the exact journal on this descriptor.
+        require(rollback and stage in (0, 1, 2) and guard() is None)
+        current = (stamp, prefix) if stage == 0 else (recorded, pending)
+        require(snapshot(active) == current and datetime.now(timezone.utc) + margin < expiry)
+        return heartbeat['details']['leaseExpiresAt']
+
     try:
-        yield after_off, before_finish, after_finish
+        if rollback:
+            yield after_off, before_finish, after_finish, active_expiry
+        else:
+            yield after_off, before_finish, after_finish
         require(stage == 3 and guard() is None and snapshot(final) == (named, raw))
     finally:
         stage = -2

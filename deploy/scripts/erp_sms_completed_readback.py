@@ -164,7 +164,7 @@ def _completed_readback(*, lock, guard, advisory_pid, identity, passed, report_p
 
 
 def _rollback_readback(*, lock, guard, holder, proof, observed, session, facts, checkpoint,
-                       terminal=None, pending_notice=None):
+                       terminal=None, pending_notice=None, active_expiry=None, actors=None):
     """Compare the original pre-stage 558 restore under the retained edge guard.
 
     Use the promoted identity, original holder and proof, _finish_checkpoint facts
@@ -177,7 +177,9 @@ def _rollback_readback(*, lock, guard, holder, proof, observed, session, facts, 
     from erp_sms_gates_journal import _journal_entries
 
     try:
-        _require(type(lock) is InheritedHost and lock.fd == 9 and (terminal is not None or pending_notice is not None))
+        active = active_expiry is not None
+        _require(type(lock) is InheritedHost and lock.fd == 9 and active == (actors is not None)
+                 and active != (terminal is not None or pending_notice is not None))
         parent, held, host = os.getpid(), lock.check(), observer()
         database, original, saved, receipt = deepcopy((observed, session, checkpoint, proof))
         operation, target = original['deploymentId'], original['targetCommit']
@@ -246,14 +248,31 @@ def _rollback_readback(*, lock, guard, holder, proof, observed, session, facts, 
             return request['at'], event['at'], beat['details']['leaseExpiresAt']
 
         initial = binding()
-        times = journal_times() if terminal is not None else pending_notice
-        _require(pending_notice is None or times == pending_notice)
-        requested, finished, expiry = times
-        _require(_time(requested) <= _time(finished) < _time(expiry))
-        phase = """d.phase='COMPLETED_WITH_NOTIFICATION_FAILURE'
+        if active:
+            from erp_sms_lease import _runtime_clients
+            _require(len(actors) == 2)
+            clients, visibility = _runtime_clients(actors)
+            expiry = active_expiry
+            _time(expiry)
+            phase = f"""d.phase='ROLLBACK_STARTED' AND d."activeKey"='production' AND d."completedAt" IS NULL
+                AND d."leaseExpiresAt" > (clock_timestamp() AT TIME ZONE 'UTC') + interval '30 seconds'
+                {visibility}
+                AND NOT EXISTS (SELECT FROM pg_stat_activity WHERE pid NOT IN (pg_backend_pid(),{pid})
+                    AND backend_type IN ('client backend','logical replication worker','parallel worker','walsender')
+                    {clients})"""
+            completed = "(clock_timestamp() AT TIME ZONE 'UTC')"
+        else:
+            times = journal_times() if terminal is not None else pending_notice
+            _require(pending_notice is None or times == pending_notice)
+            requested, finished, expiry = times
+            _require(_time(requested) <= _time(finished) < _time(expiry))
+            phase = """d.phase='COMPLETED_WITH_NOTIFICATION_FAILURE'
                 AND d."errorCode"='DEPLOYMENT_NOTIFICATION_PENDING' AND d."errorMessage"='ROLLED_BACK'"""
-        if pending_notice is None:
-            phase = """d.phase='ROLLED_BACK' AND d."errorCode" IS NULL AND d."errorMessage" IS NULL"""
+            if pending_notice is None:
+                phase = """d.phase='ROLLED_BACK' AND d."errorCode" IS NULL AND d."errorMessage" IS NULL"""
+            phase += f""" AND d."activeKey" IS NULL AND d."completedAt"<d."leaseExpiresAt"
+                AND d."completedAt" BETWEEN timestamp '{requested}' AND timestamp '{finished}'"""
+            completed = 'd."completedAt"'
         payload = bytearray()
         baseline = None
         while baseline is None or len(payload) < baseline['size']:
@@ -272,18 +291,17 @@ def _rollback_readback(*, lock, guard, holder, proof, observed, session, facts, 
                 AND NOT EXISTS (SELECT FROM pg_prepared_xacts)
                 AND NOT EXISTS (SELECT FROM pg_database WHERE oid={source['oid']}::oid)
                 AND d.id='{operation}' AND d."releaseId"='{operation[7:]}' AND d."targetCommit"='{target}'
-                AND {phase} AND d."activeKey" IS NULL
-                AND d."completedAt" BETWEEN timestamp '{requested}' AND timestamp '{finished}'
-                AND d."leaseExpiresAt"=timestamp '{expiry}' AND d."completedAt"<d."leaseExpiresAt"
+                AND {phase}
+                AND d."leaseExpiresAt"=timestamp '{expiry}'
                 AND d."heartbeatAt"=d."leaseExpiresAt" - interval '1200 seconds'
-                AND NOT EXISTS (SELECT FROM public.deployment_operations other WHERE other."activeKey" IS NOT NULL
-                    OR (other.id<>d.id AND other."startedAt">=d."startedAt"))
+                AND NOT EXISTS (SELECT FROM public.deployment_operations other WHERE other.id<>d.id
+                    AND (other."activeKey" IS NOT NULL OR other."startedAt">=d."startedAt"))
                 AND sha256(convert_to(d.owner,'UTF8'))=decode('{owner}','hex')
                 AND sha256(convert_to(d."leaseToken",'UTF8'))=decode('{token}','hex')
                 AND NOT (coalesce(d."reportJson",'{{}}'::jsonb) ? 'firstRoleCutoverAcl')
                 AND EXISTS (SELECT FROM public.recovery_operations x WHERE x.id='rollback-{operation}'
                     AND x.source='RESTORED' AND x.status='COMPLETED' AND x."packageType"='COMPLETE'
-                    AND x."encryptedSha256"='{saved['checksum']}' AND x."completedAt"<=d."completedAt")
+                    AND x."encryptedSha256"='{saved['checksum']}' AND x."completedAt"<={completed})
                 AND (SELECT count(*) = 558 AND count(DISTINCT migration_name) = 558
                     AND bool_and(finished_at IS NOT NULL AND checksum IS NOT NULL)
                     AND encode(sha256(convert_to(string_agg(migration_name || ':' || checksum,
@@ -314,7 +332,7 @@ def _rollback_readback(*, lock, guard, holder, proof, observed, session, facts, 
 
 
 def _restored_terminal(*, lock, guard, holder, proof, observed, session, facts, checkpoint,
-                       reports, health, history, deadline):
+                       reports, health, history, deadline, actors):
     """Observe exactly one deactivation and finish. Never issue either command."""
     from contextlib import contextmanager
     used = False
@@ -333,7 +351,7 @@ def _restored_terminal(*, lock, guard, holder, proof, observed, session, facts, 
         _require(_same_json(session, cut[0]))
         protected()
         with _rollback_finish_journal(lock=lock, rollback_cut=cut, guard=protected,
-                                      deadline=deadline) as (off, before, after):
+                                      deadline=deadline) as (off, before, after, expiry):
             timing = None
             confirmed = False
 
@@ -344,6 +362,13 @@ def _restored_terminal(*, lock, guard, holder, proof, observed, session, facts, 
                     checkpoint=checkpoint, terminal=result, pending_notice=timing)
                 protected()
                 return verdict
+
+            def active_sql():
+                renewed = expiry()
+                _require(_rollback_readback(lock=lock, guard=protected, holder=holder,
+                    proof=proof, observed=observed, session=session, facts=facts,
+                    checkpoint=checkpoint, active_expiry=renewed, actors=actors) is None)
+                _require(expiry() == renewed)
 
             def pending(*times):
                 nonlocal timing
@@ -364,7 +389,7 @@ def _restored_terminal(*, lock, guard, holder, proof, observed, session, facts, 
                 confirmed = True
                 return result
 
-            yield off, before, finish
+            yield off, before, finish, active_sql
             _require(confirmed)
             protected()
         if timing is not None:

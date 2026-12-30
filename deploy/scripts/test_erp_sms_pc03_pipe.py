@@ -15,7 +15,7 @@ class Comparison(unittest.TestCase):
         self.assertEqual(frame, bytes(15))
 
     def test_pipe_only_and_clear_on_failure(self):
-        for result in (0, 1, 'output', 'timeout'):
+        for result in (0, 1, 'output', 'empty', 'timeout'):
             with self.subTest(result=result):
                 frame = bytearray(b'private fixture')
                 check = Mock()
@@ -30,7 +30,7 @@ class Comparison(unittest.TestCase):
                     if result == 'timeout':
                         raise TimeoutError
                     return SimpleNamespace(returncode=1 if result == 1 else 0,
-                        stdout=b'unexpected' if result == 'output' else b'', stderr=b'')
+                        stdout=b'unexpected' if result == 'output' else b'' if result == 'empty' else b'a'*64, stderr=b'')
 
                 with patch.object(owner, 'os', SimpleNamespace(pipe2=lambda flags: (8, 10),
                         write=write, close=close, O_CLOEXEC=1, O_NONBLOCK=2)), patch.object(
@@ -39,7 +39,7 @@ class Comparison(unittest.TestCase):
                     if result:
                         self.assertRaisesRegex(RuntimeError, 'COMPARISON_HOLD', owner._pc03_compare, *args)
                     else:
-                        owner._pc03_compare(*args)
+                        self.assertEqual(owner._pc03_compare(*args), 'a'*64)
                         self.assertEqual(check.call_count, 2)
                 self.assertEqual(frame, bytes(15))
                 self.assertEqual([c.args[0] for c in close.call_args_list], [10, 8])

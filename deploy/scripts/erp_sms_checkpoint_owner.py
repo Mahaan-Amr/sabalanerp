@@ -221,8 +221,7 @@ def _run_configuration_cut(*, lock, session, plan_raw, maintenance, mode, action
                             session['deploymentId'], session['releaseId'], session['targetCommit'], session['phase'],
                             *([approval] if action in installing else [])]
     if comparing:
-        _pc03_compare(argv, bootstrap, env, release_input, release_deadline, check)
-        return
+        return _pc03_compare(argv, bootstrap, env, release_input, release_deadline, check)
     if rendering:
         # The pinned bootstrap stays on stdin. Only the seven comparison
         # hashes cross this bounded pipe, never the rendered environment.
@@ -298,11 +297,12 @@ def _pc03_compare(argv, bootstrap, env, frame, deadline, check):
             child = subprocess.run(['/usr/bin/python3', '-IB', '-c', shim, str(rfd), *argv],
                 input=bootstrap, cwd=ROOT, pass_fds=(9, rfd), env=env, timeout=min(90, left),
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-            require(child.returncode == 0 and not child.stdout and not child.stderr)
+            require(child.returncode == 0 and not child.stderr and re.fullmatch(rb'[a-f0-9]{64}', child.stdout))
         finally:
             os.close(rfd)
         check()
         require(time.monotonic() < deadline)
+        return child.stdout.decode('ascii')
     except Exception:
         raise RuntimeError('ERP_PC03_COMPARISON_HOLD') from None
     finally:

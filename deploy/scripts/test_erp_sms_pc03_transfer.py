@@ -47,3 +47,12 @@ class Transfer(unittest.TestCase):
             system.write.assert_called_once_with(1, b'PC03\n')
         self.assertEqual(len(sent), 1)
         return sent[0]
+
+    def test_digest_precedes_custody_and_rejects_other_frames(self):
+        valid = b'BOUND ' + b'a'*64 + b'\n'
+        self.assertTrue(primary._matches_stage(valid, primary._STAGES[0]))
+        self.assertEqual(workstation._binding(BytesIO(valid)), 'a'*64)
+        for frame in (valid.upper(), valid[:-1], valid[:-2]+b'\n', b'BEFORE\n', valid[:-1]+b'0\n'):
+            self.assertFalse(primary._matches_stage(frame, primary._STAGES[0]))
+            with self.assertRaises((ValueError, RuntimeError)):
+                workstation._binding(BytesIO(frame))

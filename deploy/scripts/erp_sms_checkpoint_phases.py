@@ -1166,16 +1166,62 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                                 health, retained_reports = _restored_health(lock=lock, session=rollback,
                                     observed=observed, pin=pin, pair=pair, deadline=deadline,
                                     checkpoint_hash=metadata['checksum'])
-                                report = health()
-                                host.verify_rollback_report(dict(id=operation, release=rollback['releaseId'],
-                                    checksum=metadata['checksum']), report, rollback['targetCommit'])
-                                runtime_guard()
+                                from erp_sms_restored_health import _continuity, _restored_sample
                                 from erp_sms_completed_readback import _restored_terminal
-                                terminal = _restored_terminal(lock=lock, guard=owner_guard,
+                                from erp_sms_publication import _publish_restored
+                                from erp_sms_open_ingress import _open_ingress
+                                actors = pair()
+
+                                def sample():
+                                    within_window()
+                                    owner_guard()
+                                    check_sources()
+                                    require(_private(host, coordination, 0o600, 64 * 1024**2)[1] == file_pin)
+                                    state = _restored_sample(host, pin['fleet'], rollback['rollbackReleaseSet']['postgres'],
+                                                             actors, operation)
+                                    native = originals()
+                                    owner_guard()
+                                    within_window()
+                                    return state, native
+
+                                def closed_health():
+                                    runtime_guard()
+                                    require(pair() == actors)
+                                    report = health()
+                                    host.verify_rollback_report(dict(id=operation, release=rollback['releaseId'],
+                                        checksum=metadata['checksum']), report, rollback['targetCommit'])
+                                    require(pair() == actors)
+                                    runtime_guard()
+
+                                stable = _continuity(sample, closed_health)
+
+                                def active():
+                                    stable()
+                                    retained_reports()
+                                    require(_sms_saved_plan(lock=lock, session=rollback, operator_commit=operator_commit,
+                                                            phase='ROLLBACK_STARTED') == config['plan_raw'])
+
+                                def opened():
+                                    stable()
+                                    _open_ingress(lock, held)
+                                    stable()
+
+                                terminal = _restored_terminal(lock=lock, guard=stable, actors=actors,
                                     holder=holder, proof=proof, observed=observed, session=rollback,
                                     facts=tuple(facts), checkpoint=checkpoint, reports=retained_reports,
                                     health=health, history=history, deadline=deadline)
-                                return observed, health, terminal
+                                dispatched = False
+
+                                def publish_restored():
+                                    nonlocal dispatched
+                                    require(not dispatched)
+                                    dispatched = True
+                                    return _publish_restored(lock=lock, session=rollback, identity=observed,
+                                        pin=pin, candidate=pin['fleet']['backend']['container'], retained=after,
+                                        deadline=deadline, closed=closed_health, active=active,
+                                        live_pair=opened, terminal=terminal)
+
+                                return publish_restored
 
                             return install
 

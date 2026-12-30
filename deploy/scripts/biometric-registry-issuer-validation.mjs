@@ -1415,7 +1415,7 @@ function inspectInstallationGate(operationId, kind, root, uid, held, readerComma
       const dir = storage + '/erp-worker-recovery';
       check(directory(dir, uid).dev === directory(storage, uid).dev);
       const ciphertext = capture(dir + '/' + r.workerReference + '.sabrec', uid, 0o600, 600000);
-      check(sha(ciphertext) === r.workerReference);
+      check(sha(ciphertext) === r.workerReference && source.workerReference === r.workerReference);
       checkEnvelope(ciphertext);
       const evidence = restore.readerRecovery;
       check(digest(policy.workerDefinitionSha256) &&
@@ -1473,6 +1473,7 @@ function inspectInstallationGate(operationId, kind, root, uid, held, readerComma
     // is inferred from the request or the existence of a policy file.
     const binding = {...r};
     for (const key of ['format', 'kind', 'operationId']) delete binding[key];
+    if (kind === 'installation-staged') delete binding.stagedFleetSha256;
     const base = Object.freeze({operationId, kind, requestSha256:sha(request),
       policySha256:sha(policyBytes), sourceSha256:policy.sourceSha256,
       binding:Object.freeze(binding), manifest:Object.freeze(policy.manifest),

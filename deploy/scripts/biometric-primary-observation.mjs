@@ -1,0 +1,389 @@
+// Read-only administrator observer. The enclosing pinned SSH owner checks
+// the systemd operation and deployment lock around this call. No signing,
+// maintenance actions, client-selected paths or transfer-account inputs.
+import fs from 'node:fs';
+import {createRequire} from 'node:module';
+import {snapshot as registrySnapshot} from './biometric-registry-checkpoint.mjs';
+import {workerStageLocator} from './erp-worker-recovery-index.mjs';
+import {registrySource,registryTarget} from './biometric-registry-binding.mjs';
+import {execFileSync} from 'node:child_process';
+import {createHash} from 'node:crypto';
+import {fileURLToPath} from 'node:url';
+import {isDeepStrictEqual as same} from 'node:util';
+import {BrowserRoutingStore} from './browser-routing-store.mjs';
+import {compileBrowserApiBindings,erpApiService} from './browser-release-routing.mjs';
+import {erpWorkerSha256,verifyErpApiCarrier,assertServingContext} from './erp-api-carrier.mjs';
+import {readPinnedContent} from './prebuilt-release-plan.mjs';
+import * as host from './biometric-registry-host.mjs';
+
+const repository = '/opt/sabalanerp';
+const reports = repository+'/reports/deploy';
+const state = repository+'/.deploy-state';
+const volume = 'sabalanerp_recovery_coordination';
+const coordination = '/var/lib/docker/volumes/'+volume+'/_data';
+const digest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+const sha = bytes => createHash('sha256').update(bytes).digest('hex');
+const hash = value => sha(JSON.stringify(value));
+const absent = path => !fs.lstatSync(path,{throwIfNoEntry:false});
+const failure = () => new Error('BIOMETRIC_PRIMARY_OBSERVATION_UNPROVEN');
+function check(ok) { if (!ok) throw failure(); }
+function read(path,mode,maximum=65536) {
+  check((fs.lstatSync(path).mode & 0o7777) === mode);
+  return readPinnedContent(path,undefined,{maximum});
+}
+const doc = (...args) => JSON.parse(read(...args));
+
+function run(program,args) {
+  return execFileSync(program,args,{env:{PATH:'/usr/bin:/bin',LC_ALL:'C'},cwd:'/',timeout:5000,
+    stdio:['ignore','pipe','ignore'],encoding:'utf8',maxBuffer:16*1024**2}).trim();
+}
+
+// Match same-release-host.py probe_ingress(True) at both public origins,
+// through loopback TLS and the fixed upstream socket. Never follow redirects.
+function checkIngress() {
+  for (const [domain,health] of [['sabalanerp.com','200'],['inquiry.sabalanerp.com','410']]) {
+    for (const route of [['--resolve',domain+':443:127.0.0.1'],
+      ['--unix-socket','/run/sabalan-ingress/upstream.sock','-H','X-Real-IP: 127.0.0.1']]) {
+      for (const [path,code] of [['/healthz',health],['/','503'],['/api/ready','503']])
+        check(run('/usr/bin/curl',['-q','--noproxy','*','-sS','--max-time','4',...route,
+          '-o','/dev/null','-w','%{http_code}','https://'+domain+path]) === code);
+    }
+  }
+}
+
+function snapshot(input) {
+  const {deploymentId,releaseId,targetCommit,sessionPath,maintenanceSha256} = input;
+  for (const directory of [reports,state,coordination,'/etc/sabalan-runtime']) {
+    const stat = fs.lstatSync(directory);
+    check(stat.uid === 0 && stat.isDirectory() && !(stat.mode & 0o022) && fs.realpathSync(directory) === directory);
+  }
+  const stages = ['MAINTENANCE_REQUESTED','TRAFFIC_BLOCKED'];
+  const staging = input.command === 'installation-stage';
+  const after = staging || input.command === 'installation-prepare';
+  if (after) stages.push('SERVICES_DRAINED','LOCAL_CHECKPOINT_VERIFIED','REMOTE_CHECKPOINT_VERIFIED');
+  if (staging) stages.push('MUTATION_STARTED');
+  if (input.kind === 'installation-staged') {
+    const stat = fs.lstatSync(registrySource);
+    check(stat.uid === 0 && stat.isDirectory() && (stat.mode & 0o7777) === 0o700 &&
+      fs.realpathSync(registrySource) === registrySource && fs.readdirSync(registrySource).length === 0);
+  } else check(absent(registrySource));
+  check(
+    !fs.readdirSync(reports).some(name=>name.startsWith('protected-configuration.current.json') ||
+      name === 'biometric-registry.prepared.json') && absent(reports+'/biometric-registry/biometric-registry.jsonl'));
+  const session = doc(sessionPath,0o600,1024**2);
+  const scope = doc('/etc/sabalan-runtime/biometric-reader-observation.json',0o400);
+  const advisory = doc(state+'/edge-advisory-'+deploymentId+'.json',0o400,4096);
+  check(scope.format === 'sabalan-biometric-reader-observation/v1' && digest(scope.rollbackInventory) &&
+    scope.maintenanceSha256 === maintenanceSha256 && session.maintenanceImages.planSha256 === maintenanceSha256 &&
+    ['deploymentId','releaseId','targetCommit'].every(k=>session[k] === input[k] && scope[k] === input[k]) &&
+    session.bootstrap === false && session.phase === stages.at(-1) && digest(session.leaseToken) &&
+    session.previousApplicationTopology === 'erp-only' && session.targetApplicationTopology === 'erp-only' &&
+    session.maintenanceImages.content.applicationCommit === targetCommit &&
+    session.maintenanceImages.content.images.backend.image === session.controlImage);
+  const deployment = read(reports+'/active-deployment.jsonl',0o600,16*1024**2).toString('utf8');
+  check(deployment.endsWith('\n') && !deployment.includes(session.leaseToken));
+  let previous = null;
+  const rows = deployment.slice(0,-1).split('\n').map((line,i)=>{
+    const row = JSON.parse(line);
+    const {hash:d,...body} = row;
+    check(JSON.stringify(row) === line && row.deploymentId === deploymentId && row.sequence === i+1 &&
+      row.previousHash === previous && hash(body) === d &&
+      ['deployment-prepared','database-lease-acquired','phase-transition','lease-heartbeat',
+        'maintenance-activated','biometric-reader-inventory','biometric-readers-drained','biometric-installation-prepared'].includes(row.event));
+    previous = d;
+    return row;
+  });
+  const first = rows[0], beat = rows.at(-1);
+  check(first.event === 'deployment-prepared' && same(first.details.maintenanceImages,session.maintenanceImages) &&
+    !Object.hasOwn(first.details,'protectedConfiguration') && !Object.hasOwn(first.details,'protectedConfigurationRequired') &&
+    same(rows.filter(row=>row.event==='phase-transition').map(row=>row.phase),stages) &&
+    beat.event === 'lease-heartbeat' && beat.phase === session.phase);
+  const marker = doc(coordination+'/deployment-maintenance.json',0o600,8192);
+  const activated = rows.filter(row=>row.event === 'maintenance-activated');
+  check(activated.length === 1 && activated[0].phase === 'MAINTENANCE_REQUESTED' &&
+    marker.deploymentId === deploymentId && marker.releaseId === releaseId &&
+    Date.parse(marker.activatedAt) >= Date.parse(rows[activated[0].sequence-2].at) &&
+    Date.parse(marker.activatedAt) <= Date.parse(activated[0].at));
+  const records = rows.filter(row=>row.event === 'biometric-reader-inventory');
+  check(records.length === Number(input.command !== 'installation-inventory'));
+  const drained = rows.filter(row=>row.event === 'biometric-readers-drained');
+  const prepared = rows.filter(row=>row.event === 'biometric-installation-prepared');
+  check(drained.length === Number(after) && prepared.length === Number(staging));
+  if (staging) check(prepared[0].details.legacyCheckpoint === scope.legacyCheckpoint &&
+    prepared[0].details.rollbackInventory === scope.rollbackInventory);
+  return {session,scope,advisory,deployment,beat,marker,prior:records[0]?.details,closure:drained[0]?.details};
+}
+
+function engine(session,created=false) {
+  const docker = args => run('/usr/bin/docker',['--host=unix:///var/run/docker.sock',...args]);
+  const ids = docker(['ps','-aq','--no-trunc','--filter','label=com.docker.compose.project=sabalanerp']).split(/\s+/).sort();
+  check(ids.length && ids.every(digest) && new Set(ids).size === ids.length);
+  const all = JSON.parse(docker(['inspect','--type=container',...ids]));
+  check(same(all.map(row=>row.Id).sort(),ids));
+  const rows = new Map();
+  for (const row of all) {
+    const labels = row.Config.Labels;
+    const service = labels['com.docker.compose.service'];
+    check(labels['com.docker.compose.project'] === 'sabalanerp' && labels['com.docker.compose.oneoff'] === 'False' &&
+      !rows.has(service));
+    const reader = service === 'backend' || service.startsWith('backend-api-');
+    const setting = 'BIOMETRIC_WORKSTATION_REGISTRY_DIR=';
+    check(same(row.Config.Env.filter(line=>line.startsWith(setting)),created && reader ? [setting+registryTarget] : []));
+    if (!reader && service !== 'nginx') {
+      check(!row.Config.Env.some(line=>/^BACKEND_RUNTIME_ROLE=(standalone|erp-api)$/.test(line)));
+      continue;
+    }
+    const mount = row.Mounts.filter(m=>m.Destination === '/app/recovery-coordination' || m.Name === volume);
+    check(mount.length === 1 && mount[0].Name === volume && mount[0].Type === 'volume' &&
+      mount[0].Destination === '/app/recovery-coordination' && mount[0].Source === coordination &&
+      mount[0].RW === (service === 'backend') && row.Name === '/sabalanerp-'+service+'-1' &&
+      row.State.Dead === false && row.State.Error === '' && !row.State.Restarting && !row.State.Paused &&
+      !row.State.OOMKilled && !row.HostConfig.Privileged);
+    if (reader && !created) assertServingContext(row);
+    rows.set(service,row);
+  }
+  const nginx = rows.get('nginx');
+  check(nginx.Image === session.rollbackReleaseSet.nginx && nginx.State.Running && nginx.State.Pid > 1);
+  rows.delete('nginx');
+  return rows;
+}
+
+function readClaim(buildId,closed) {
+  const dir = buildId ? coordination+'/erp-api/'+sha(buildId) : coordination;
+  const bytes = read(dir+'/deployment-runtime-native.json',0o600,16384);
+  const claim = JSON.parse(bytes);
+  const encode = obj => JSON.stringify(obj,(_,item)=>item && typeof item === 'object' && !Array.isArray(item)
+    ? Object.fromEntries(Object.keys(item).sort().map(key=>[key,item[key]])) : item)
+    .replace(/[\u007f-\uffff]/g,c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0'))+'\n';
+  check(bytes.equals(Buffer.from(encode(claim))) && claim.format === 'sabalan-runtime-native/v1' &&
+    claim.role === (buildId?'erp-api':'standalone') && (!buildId || claim.buildId === buildId) &&
+    claim.phase === (closed?'QUIESCENT':'ACTIVE') && /^[a-f0-9]{48}$/.test(claim.instanceId) &&
+    claim.namespace === 'sabalan-rt-'+claim.instanceId);
+  const active = {...claim,phase:'ACTIVE'};
+  if (closed) {
+    check(claim.nativeReaped && claim.databaseQuiet && claim.nativeStatus === 0);
+    for (const key of ['nativeReaped','databaseQuiet','nativeStatus','stoppedBySignal','activeClaimSha256']) delete active[key];
+    check(sha(encode(active)) === claim.activeClaimSha256);
+  }
+  return {claim,claimSha256:sha(bytes)};
+}
+
+function census(head,session,prior,closed) {
+  const {builds,apiBindings,current,legacy} = head.registry;
+  const owners = compileBrowserApiBindings(Object.fromEntries(builds.map(build=>[build.id,build])),apiBindings);
+  const rows = engine(session);
+  const backend = rows.get('backend');
+  const priorWorker = closed ? prior.inventory.priorWorker : erpWorkerSha256(backend);
+  const expected = new Set(['backend']);
+  const readers = Object.values(owners).map(binding=>{
+    const service = erpApiService(binding);
+    const row = rows.get(service);
+    check(row.Image === binding.image);
+    if (service !== 'backend') {
+      check(!expected.has(service));
+      expected.add(service);
+      const addresses = row.Config.Env.filter(line=>line.startsWith('ERP_API_EDGE_IPV4='));
+      check(addresses.length === 1);
+      if (!closed) verifyErpApiCarrier({row,binding,workerSha256:priorWorker,edgeAddress:addresses[0].split('=')[1]});
+    }
+    return {service,buildId:binding.buildId,image:binding.image};
+  });
+  const slots = coordination+'/erp-api';
+  check(same([...rows.keys()].sort(),[...expected].sort()) && backend.Image === session.rollbackReleaseSet.backend &&
+    (absent(slots) ? rows.size === 1 : fs.realpathSync(slots) === slots &&
+      same(fs.readdirSync(slots).sort(),readers.filter(r=>r.service!=='backend').map(r=>sha(r.buildId)).sort())));
+  const fleet = [...expected].sort().map(service=>{
+    const row = rows.get(service), s = row.State;
+    const {claim,claimSha256} = readClaim(service === 'backend' ? null : readers.find(r=>r.service===service).buildId,closed);
+    check((closed ? s.Status === 'exited' && s.Pid === 0 && s.Running === false && s.ExitCode === 0 :
+      s.Status === 'running' && s.Pid > 1 && s.Running && s.Health.Status === 'healthy') &&
+      (service === 'backend' ? (closed ? claim.activeClaimSha256 : claimSha256) === priorWorker : claim.workerSha256 === priorWorker));
+    const mountHashes = row.Mounts.map(m=>hash([m.Type,m.Name??null,m.Source??null,m.Destination,m.RW,m.Mode??null,m.Propagation??null])).sort();
+    return {service,container:row.Id,image:row.Image,project:'sabalanerp',oneoff:false,registry:'absent',
+      role:claim.role,workerSha256:priorWorker,paused:s.Paused,restarting:s.Restarting,privileged:row.HostConfig.Privileged,
+      oomKilled:s.OOMKilled,startedAt:s.StartedAt,restartCount:row.RestartCount,mountHashes,claim,claimSha256,
+      status:s.Status,pid:s.Pid,running:s.Running,health:s.Health?.Status??null,exitCode:s.ExitCode,error:s.Error,
+      finishedAt:s.FinishedAt,stopSignal:row.Config.StopSignal??'',autoRemove:row.HostConfig.AutoRemove,
+      restartPolicy:{name:row.HostConfig.RestartPolicy.Name}};
+  });
+  return {publicationSha256:head.publicationSha256,rollbackBuildId:head.rollbackBuildId,priorWorker,readers,fleet,
+    currentBuildId:current.erp,legacyBuildId:legacy.erp};
+}
+
+function inventoryHash(session,prior,beat,observed,maintenanceSha256,closed) {
+  const {deploymentId,releaseId,targetCommit,rollbackReleaseSet,controlImage} = session;
+  const {publicationSha256,rollbackBuildId,priorWorker,readers,fleet} = observed;
+  const rollbackReleaseSetSha256 = hash(Object.keys(rollbackReleaseSet).sort().map(k=>[k,rollbackReleaseSet[k]]));
+  const carriers = fleet.map(item=>{
+    const {service,container:id,image,pid,startedAt,restartCount,mountHashes} = item;
+    const before = closed ? prior.inventory.carriers.find(c=>c.id === id) : null;
+    return {service,id,image,status:closed?before.status:item.status,health:closed?before.health:item.health,
+      activeClaimSha256:closed?item.claim.activeClaimSha256:item.claimSha256,
+      instanceSha256:closed?before.instanceSha256:hash([pid,startedAt,restartCount]),
+      lifetimeSha256:hash([startedAt,restartCount]),mountsSha256:hash(mountHashes)};
+  });
+  const inventory = {format:'sabalan-biometric-reader-inventory/v1',deploymentId,releaseId,targetCommit,maintenanceSha256,
+    heartbeat:prior?prior.inventory.heartbeat:beat.hash,rollbackReleaseSetSha256,publicationSha256,rollbackBuildId,priorWorker,
+    previousBackend:rollbackReleaseSet.backend,candidateBackend:controlImage,readers,carriers};
+  if (prior) check(same(prior.inventory,inventory) && prior.inventorySha256 === hash(inventory));
+  return hash(inventory);
+}
+
+async function drainFacts(input,observed,scope,session,lease,closed) {
+  const {deploymentId,releaseId} = input;
+  const {readerRecovery} = scope;
+  const executorSha256 = sha(readPinnedContent(fileURLToPath(new URL('./protected-configuration.mjs',import.meta.url))));
+  const facts = {readerRecovery,recoveryReadySha256:hash(readerRecovery),executorSha256};
+  const intent = reports+'/biometric-reader-drain-'+deploymentId+'.json';
+  if (!closed) {
+    check(absent(intent));
+    const plan = doc(state+'/legacy-backend-drain-'+deploymentId+'.json',0o400,1024**2);
+    check(plan.deploymentId === deploymentId && plan.releaseId === releaseId);
+    const {format,signalDelivered,productionMutation} = plan;
+    const {kind,containerId,image} = plan.snapshot.container;
+    return {...facts,unknownReaders:[],drainIntentSha256:null,drainPlan:{format,deploymentId,releaseId,
+      signalDelivered,productionMutation,snapshot:{container:{kind,containerId,image}}}};
+  }
+  const order = ['backend',...observed.readers.filter(r=>r.service!=='backend').map(r=>r.service)];
+  const descendants = [];
+  for (const service of order) {
+    const {container,claim:{namespace}} = observed.fleet.find(item=>item.service===service);
+    check(same(await host.observeBiometricLease(session,namespace),lease));
+    const processes = [];
+    for (const pid of fs.readdirSync('/proc').filter(p=>/^\d+$/.test(p))) {
+      try {
+        if (fs.readFileSync('/proc/'+pid+'/cgroup','utf8').includes(container)) processes.push(pid);
+      } catch (error) {
+        if (error.code !== 'ENOENT' && error.code !== 'ESRCH') throw error;
+      }
+    }
+    check(!processes.length);
+    descendants.push({service,container,namespace,processes});
+  }
+  return {...facts,drainIntentSha256:sha(read(intent,0o400)),descendants,
+    sqlQuiet:{databaseOid:lease.databaseOid,systemIdentifier:lease.systemIdentifier,
+      namespaces:descendants.map(d=>d.namespace),sessions:[],preparedTransactions:[]}};
+}
+
+function measuredBase() {
+  const script = fileURLToPath(new URL('../../backend/dist/services/biometricWorkstationRegistry.js',import.meta.url));
+  readPinnedContent(script,undefined,{maximum:1024**2});
+  const registry = createRequire(import.meta.url)(script);
+  const bytes = readPinnedContent(repository+'/deploy/.env.prod',undefined,{maximum:1024**2});
+  let initial;
+  try {
+    const lines = bytes.toString().split(/\r?\n/);
+    const key = 'BIOMETRIC_WORKSTATIONS_JSON';
+    const entries = lines.filter(line=>/^\s*(?:export\s+)?BIOMETRIC_WORKSTATIONS_JSON\s*=/.test(line));
+    check(entries.length === 1 && entries[0].startsWith(key+'=') &&
+      !lines.some(line=>/^\s*(?:export\s+)?BIOMETRIC_WORKSTATION_REGISTRY_DIR\b/.test(line)));
+    const raw = entries[0].slice(key.length+1);
+    const value = raw.startsWith("'") && raw.endsWith("'") ? raw.slice(1,-1) : raw;
+    initial = registrySnapshot(registry.parseRegistryBase(value),{});
+    return sha(initial);
+  } finally { bytes.fill(0); initial?.fill(0); }
+}
+
+function stagedFleet(session,inventory) {
+  const rows = engine(session,true);
+  check(rows.size === inventory.carriers.length);
+  return inventory.carriers.map(old=>{
+    const {service,image} = old;
+    const row = rows.get(service), h = row.HostConfig, s = row.State;
+    const buildId = service === 'backend' ? null : inventory.readers.find(r=>r.service===service).buildId;
+    const mounts = row.Mounts.filter(m=>[m.Source,m.Destination].some(path=>path && [registrySource,registryTarget]
+      .some(root=>path === root || path.startsWith(root+'/') || root.startsWith(path+'/'))));
+    check(row.Image === image && !inventory.carriers.some(c=>c.id === row.Id) && mounts.length === 1 &&
+      mounts[0].Source === registrySource && mounts[0].Destination === registryTarget &&
+      mounts[0].Type === 'bind' && mounts[0].RW === false && mounts[0].Propagation === 'rprivate' &&
+      s.Status === 'created' && !s.Running && s.Pid === 0 && s.ExitCode === 0 && row.RestartCount === 0 &&
+      s.StartedAt === '0001-01-01T00:00:00Z' && s.FinishedAt === s.StartedAt &&
+      h.RestartPolicy.Name === 'no' && !h.AutoRemove && !h.PublishAllPorts);
+    if (buildId) check(row.Config.Labels['io.sabalan.browser.build-id'] === buildId &&
+      same(row.Config.Env.filter(line=>line.startsWith('ERP_API_BUILD_ID=')),['ERP_API_BUILD_ID='+buildId]));
+    return {container:row.Id,service,image,buildId,role:buildId?'erp-api':'standalone',project:'sabalanerp',oneoff:false,
+      source:registrySource,target:registryTarget,type:'bind',readOnly:true,propagation:'rprivate',
+      state:{status:s.Status,pid:s.Pid,running:s.Running,paused:s.Paused,restarting:s.Restarting,dead:s.Dead,
+        oomKilled:s.OOMKilled,exitCode:s.ExitCode,error:s.Error,startedAt:s.StartedAt,finishedAt:s.FinishedAt},
+      restartCount:row.RestartCount,restartPolicy:{name:h.RestartPolicy.Name,maximumRetryCount:h.RestartPolicy.MaximumRetryCount},
+      autoRemove:h.AutoRemove,publishAllPorts:h.PublishAllPorts,networkMode:h.NetworkMode,
+      portBindings:h.PortBindings,ports:row.NetworkSettings.Ports};
+  });
+}
+
+function recoveryFacts(input,cut,head) {
+  const {session,scope,prior,closure,beat} = cut;
+  const {inventory,inventorySha256} = prior;
+  const initialMemberSha256 = measuredBase();
+  const {legacyCheckpoint,readerRecovery} = scope;
+  check(digest(legacyCheckpoint) && scope.initialMemberSha256 === initialMemberSha256 &&
+    inventorySha256 === hash(inventory) && readerRecovery.inventorySha256 === inventorySha256 &&
+    inventory.publicationSha256 === head.publicationSha256 && inventory.rollbackBuildId === head.rollbackBuildId &&
+    inventorySha256 === closure.inventorySha256 && closure.rollbackInventory === scope.rollbackInventory);
+  const result = {inventorySha256,initialMemberSha256,legacyCheckpoint,closureSha256:hash(closure),
+    recoveryReadySha256:hash(readerRecovery)};
+  if (input.command === 'installation-stage') {
+    const locator = workerStageLocator(inventorySha256);
+    locator.retainCopies()();
+    result.workerReference = locator.reference;
+  }
+  if (input.kind === 'installation-staged') return {...result,fleet:stagedFleet(session,inventory)};
+  const observed = census(head,session,prior,true);
+  check(inventoryHash(session,prior,beat,observed,input.maintenanceSha256,true) === inventorySha256);
+  const fleet = observed.fleet.map(({container,service,image,registry,role,status,pid,running})=>({
+    container,service,image,registry,role,state:{status,pid,running},
+    buildId:service==='backend'?null:inventory.readers.find(r=>r.service===service).buildId}));
+  return {...result,fleet};
+}
+
+async function sample(input,cut,routing) {
+  const {session,scope,advisory,beat,prior} = cut;
+  const {deploymentId,releaseId,targetCommit,operationId,command,maintenanceSha256,recoveryHandoff,sessionPath} = input;
+  const lease = await host.observeBiometricLease(session);
+  const {databaseOid,systemIdentifier,holder:[pid,birth],expires} = lease;
+  check(same(advisory.session,[pid,birth,'postgres',systemIdentifier]) &&
+    expires === Date.parse(beat.details.leaseExpiresAt) && expires > Date.now()+30000);
+  const closed = command === 'installation-drained';
+  const head = await routing.readPublication();
+  let facts;
+  if (cut.closure) facts = recoveryFacts(input,cut,head);
+  else {
+    const observed = census(head,session,prior,closed);
+    const inventorySha256 = inventoryHash(session,prior,beat,observed,maintenanceSha256,closed);
+    const drain = prior ? await drainFacts(input,observed,scope,session,lease,closed) : {};
+    facts = {inventorySha256,...observed,...drain};
+  }
+  check(same(await routing.readPublication(),head) && same(snapshot(input),cut));
+  const {controlImage,rollbackReleaseSet,previousApplicationTopology,targetApplicationTopology,phase} = session;
+  return {format:'sabalan-biometric-source-observation/v1',target:'production',repository,sessionPath,operationId,
+    maintenanceSha256,recoveryHandoff,registry:input.kind === 'installation-staged'?'empty':'absent',generation:0,priorEnrollment:'absent',recoveryReference:null,
+    journalAnchor:null,cut:{deploymentId,releaseId,targetCommit,phase,databaseOid,systemIdentifier,leaseExpiresAt:expires},
+    maintenance:'closed',holder:'sabalan-lock-'+deploymentId,advisoryId:741936425,pid,birth,heartbeat:beat.hash,
+    controlImage,rollbackReleaseSet,previousApplicationTopology,targetApplicationTopology,
+    rollbackInventory:scope.rollbackInventory,...facts};
+}
+
+export async function observeReaders(input) {
+  try {
+    check(process.platform === 'linux' && process.geteuid() === 0 &&
+      (input.kind === 'installation-gate' || (input.kind === 'installation-staged' && input.command === 'installation-stage')) &&
+      ['installation-prepare','installation-stage','installation-inventory','installation-drain-check',
+        'installation-drain','installation-drained'].includes(input.command) &&
+      input.sessionPath === reports+'/active-deployment-session.json' &&
+      [input.operationId,input.maintenanceSha256,input.recoveryHandoff].every(digest) &&
+      /^[a-zA-Z0-9_-]{1,43}$/.test(input.releaseId) && input.deploymentId === 'deploy-'+input.releaseId &&
+      /^[a-f0-9]{40}$/.test(input.targetCommit));
+    const routing = new BrowserRoutingStore({directory:state+'/erp-blue-green/publications'});
+    const cut = snapshot(input);
+    checkIngress();
+    const first = await sample(input,cut,routing);
+    const observedAt = Date.now();
+    const second = await sample(input,cut,routing);
+    checkIngress();
+    check(same(first,second) && same(cut,snapshot(input)) && Date.now() > observedAt);
+    const result = {source:{...first,observedAt},deployment:cut.deployment,
+      readback:cut.closure ? null : {...second,observedAt:Date.now()}};
+    check(!JSON.stringify(result).includes(cut.session.leaseToken));
+    return result;
+  } catch { throw failure(); }
+}

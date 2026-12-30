@@ -1,10 +1,11 @@
+import {verifyIndependentResponse} from '../deploy/scripts/biometric-independent-response.mjs';
 import {reviewInstallation} from '../deploy/scripts/biometric-installation-review.mjs';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import child from 'node:child_process';
 import {syncBuiltinESMExports} from 'node:module';
-import {createHash, generateKeyPairSync, verify} from 'node:crypto';
+import {createHash, generateKeyPairSync, sign, verify} from 'node:crypto';
 import {issueBiometricInstallationGate} from '../deploy/scripts/biometric-installation-issuer.mjs';
 
 const hash = data => createHash('sha256').update(data).digest('hex');
@@ -245,4 +246,34 @@ for (const [name,change] of Object.entries({
   const {files,result} = await automatic(t,change);
   await assert.rejects(result,/REVIEW_UNPROVEN/);
   assert.ok(!files.has(prefix+'.signed'));
+});
+
+test('staged publication covers the fleet in the request and proof, preserving the original gate binding',()=>{
+  const {publicKey,privateKey} = generateKeyPairSync('ed25519');
+  const now = Date.now(), kind = 'installation-staged', format = 'sabalan-biometric-independent/v1';
+  const binding = {command:'installation-stage',phase:'MUTATION_STARTED',approvalSha256:hash('approval'),
+    maintenanceSha256:hash('plan'),installationRequestSha256:hash('input'),workerReference:hash('ciphertext'),
+    rollbackReleaseSetSha256:hash('images'),closureSha256:hash('closure'),reviewExpiresAt:now+60000};
+  const stagedFleetSha256 = hash('created');
+  const request = file({format:'sabalan-biometric-review/v1',kind,operationId,...binding,stagedFleetSha256});
+  const inventorySha256 = hash('readers'), rollbackInventory = hash('rollback');
+  const readerRecovery = {format:'sabalan-biometric-reader-recovery/v1',workerDefinitionSha256:hash('worker'),
+    inventorySha256,rollbackInventory,rollbackReleaseSetSha256:binding.rollbackReleaseSetSha256};
+  const proposal = Object.freeze({operationId,kind,binding,stagedFleetSha256,requestSha256:hash(request),
+    policySha256:hash('policy'),sourceSha256:hash('source'),manifest:{},recoveryHandoff:hash('handoff'),
+    rollbackReleaseSetSha256:binding.rollbackReleaseSetSha256,closureSha256:binding.closureSha256,
+    readerRecovery,recoveryReadySha256:hash(JSON.stringify(readerRecovery)),inventorySha256,rollbackInventory,
+    initialMemberSha256:hash('empty'),legacyCheckpoint:hash('checkpoint'),independentReadback:hash('readback'),
+    validFrom:now-100,expiresAt:now+55000});
+  function check(change={}) {
+    const proof = {...proposal,format:'sabalan-biometric-installation-gate/v1',target:'production',
+      independentAdmission:binding.approvalSha256,...change};
+    const payload = file({format,kind,approved:true,requestSha256:proposal.requestSha256,proof});
+    const signature = sign(null,Buffer.concat([Buffer.from(format+'\n'),payload]),privateKey);
+    const response = file({payload:payload.toString('base64'),signature:signature.toString('base64')});
+    verifyIndependentResponse({proposal,request,response,publicKey,now});
+  }
+  check();
+  assert.throws(()=>check({binding:{...binding,stagedFleetSha256}}),/RESPONSE_UNPROVEN/);
+  assert.throws(()=>check({stagedFleetSha256:hash('other')}),/RESPONSE_UNPROVEN/);
 });

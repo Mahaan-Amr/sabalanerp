@@ -46,9 +46,10 @@ export function verifyIndependentResponse({proposal, request, response, publicKe
       binding.rollbackReleaseSetSha256 === rollbackReleaseSetSha256 &&
       (prepare || stage || reader ? digest(rollbackReleaseSetSha256) : rollbackReleaseSetSha256 === null));
     const {format, kind: requestedKind, operationId: requestedId, ...fields} = document(request);
+    const requested = staged ? {...binding,stagedFleetSha256:proposal.stagedFleetSha256} : binding;
     check(format === 'sabalan-biometric-review/v1' && requestedKind === kind && requestedId === operationId &&
-      same(fields, binding) && sha(request) === proposal.requestSha256 &&
-      request.equals(Buffer.from(JSON.stringify({format, kind, operationId, ...binding}) + '\n')));
+      same(fields, requested) && sha(request) === proposal.requestSha256 &&
+      request.equals(Buffer.from(JSON.stringify({format, kind, operationId, ...requested}) + '\n')));
 
     const envelope = document(response);
     const payload = decode(envelope.payload, 45000);
@@ -113,7 +114,7 @@ export function verifyIndependentResponse({proposal, request, response, publicKe
           sha(JSON.stringify(p.readerRecovery)) === p.recoveryReadySha256);
       }
     }
-    if (staged) check(digest(binding.stagedFleetSha256) && p.stagedFleetSha256 === binding.stagedFleetSha256 &&
+    if (staged) check(digest(p.stagedFleetSha256) && !Object.hasOwn(binding,'stagedFleetSha256') &&
       p.stagedFleetSha256 === proposal.stagedFleetSha256);
     if (prepare || stage) {
       for (const key of ['initialMemberSha256', 'inventorySha256', 'closureSha256', 'recoveryReadySha256',

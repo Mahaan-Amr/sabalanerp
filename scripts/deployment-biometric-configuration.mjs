@@ -25,6 +25,67 @@ export function validateWorkstations(value, allowEmpty = false) {
   return value;
 }
 
+function parseWorkstationDocument(text) {
+  const invalid = () => new Error('Invalid biometric workstation document.');
+  if (typeof text !== 'string' || Buffer.byteLength(text) > 256 * 1024) throw invalid();
+  let document;
+  try { document = JSON.parse(text); } catch { throw invalid(); }
+  // Match the registry's plain ASCII format. JSON.parse alone drops duplicate
+  // workstation IDs or secret fields before the uniqueness checks can see them.
+  validateWorkstations(document);
+  if (Object.values(document).some(station => typeof station.activeTransportKeyId !== 'string' ||
+      typeof station.transportKeysBase64 !== 'object') ||
+      text.replace(/[\t\r\n ]/g, '') !== JSON.stringify(document)) throw invalid();
+  return document;
+}
+
+function verifyBaseReader(row, api, baseJson) {
+  const service = row.Config.Labels['com.docker.compose.service'];
+  const entries = new Map();
+  for (const line of row.Config.Env) {
+    const split = line.indexOf('=');
+    const name = line.slice(0, split);
+    if (split < 1 || entries.has(name)) throw new Error('Ambiguous reader environment.');
+    entries.set(name, line.slice(split + 1));
+  }
+  const role = entries.get('BACKEND_RUNTIME_ROLE') ?? 'standalone';
+  if ((api ? !/^backend-api-[a-f0-9]{48}$/.test(service) || role !== 'erp-api'
+           : service !== 'backend' || role !== 'standalone') ||
+      entries.get('SABALAN_DATABASE_TRANSPORT') !== 'native-postgres-v1' ||
+      entries.get('BIOMETRIC_WORKSTATIONS_JSON') !== baseJson ||
+      entries.has('BIOMETRIC_WORKSTATION_REGISTRY_DIR') ||
+      row.Mounts.some(mount => mount.Destination === '/run/sabalan-biometric-registry')) {
+    throw new Error('Biometric reader does not match the protected base.');
+  }
+}
+
+// The protected caller owns the pinned reader inventory, custody and release
+// gates. The resulting document is private and must never be logged.
+export function validatePc03Addition({ baseJson, activeApi, worker, provisioningJson }) {
+  const pc03 = 'SABALAN-ACCOUNTING-PC03';
+  verifyBaseReader(activeApi, true, baseJson);
+  verifyBaseReader(worker, false, baseJson);
+  const base = parseWorkstationDocument(baseJson);
+  const addition = parseWorkstationDocument(provisioningJson);
+  if (Object.keys(addition).length !== 1 || addition[pc03]?.activeTransportKeyId !== 'transport-v1' ||
+      Object.keys(addition[pc03].transportKeysBase64).length !== 1 || Object.hasOwn(base, pc03)) {
+    throw new Error('Invalid PC03 addition.');
+  }
+  const ids = new Set();
+  const credentials = new Set();
+  for (const [id, station] of Object.entries({ ...base, ...addition })) {
+    if (ids.has(id.toUpperCase())) throw new Error('Duplicate workstation identity.');
+    ids.add(id.toUpperCase());
+    for (const key of [station.commandSecretBase64, ...Object.values(station.transportKeysBase64)]) {
+      if (credentials.has(key)) throw new Error('Duplicate workstation credential.');
+      credentials.add(key);
+    }
+  }
+  const candidate = baseJson.trimEnd().slice(0, -1) + ',' + JSON.stringify(addition).slice(1);
+  parseWorkstationDocument(candidate);
+  return candidate;
+}
+
 export function replaceWorkstations(environment, workstations) {
   const matches = environment.split(/\r?\n/).filter(line => /^BIOMETRIC_WORKSTATIONS_JSON=/.test(line));
   if (matches.length > 1) throw new Error('Duplicate workstation environment setting.');

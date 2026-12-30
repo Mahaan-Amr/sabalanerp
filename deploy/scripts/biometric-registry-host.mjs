@@ -140,6 +140,11 @@ export async function observeBiometricCheckpoint(session,expected) {
 // The administrator independently reconstructs the live definition. Only
 // the two pre-stop reviews need the existing open lock description.
 function shareReviewLock(socket) {
+  // Passing a Socket as child stdio stops the parent's reads. Keep the
+  // review reply on the original stream and inherit only its descriptor.
+  const fd = socket._handle?.fd;
+  required(Number.isSafeInteger(fd) && fd > 2 && fd !== 9 &&
+    !socket.destroyed && socket.readable && socket.writable && fs.fstatSync(fd).isSocket());
   const script = [
     'import array,os,socket,struct',
     's=socket.socket(fileno=3)',
@@ -149,7 +154,7 @@ function shareReviewLock(socket) {
     'assert s.sendmsg([b"F"],[(socket.SOL_SOCKET,socket.SCM_RIGHTS,array.array("i",[9]))])==1',
   ].join('\n');
   const child = spawn('/usr/bin/python3',['-IB','-c',script],{
-    stdio:['ignore','ignore','ignore',socket,'ignore','ignore','ignore','ignore','ignore',9],
+    stdio:['ignore','ignore','ignore',fd,'ignore','ignore','ignore','ignore','ignore',9],
     timeout:2000,env:{PATH:'/usr/bin:/bin',LC_ALL:'C'}});
   return new Promise((resolve,reject) => {
     child.once('error',reject);

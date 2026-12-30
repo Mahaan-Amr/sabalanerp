@@ -19,7 +19,7 @@ type Input = {
 };
 type Category = 'allocated'|'discount'|'credit';
 const labels = { allocated:'تخصیص دریافت', discount:'تخفیف', credit:'تخصیص اعتبار' };
-const displayText = (value:string|null|undefined) => value && !/(?:ACC|TRIP)-/i.test(value) ? value : undefined;
+const displayText = (value:string|null|undefined) => value && !/(?:ACC|TRIP)-|^مرجوعی پروژه(?: c[a-z0-9]{24})?$/i.test(value) ? value : undefined;
 const kinds:Record<string,string> = { CASH:'نقدی', BANK:'واریز بانکی', CARD:'کارت‌خوان', CHECK:'چک' };
 
 function creditOrigin(item:Account['activityItems'][number]):[NonNullable<BalanceRow['sourceKind']>,string,string] {

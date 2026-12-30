@@ -1,0 +1,138 @@
+import { createHash } from 'node:crypto';
+import { isDeepStrictEqual as same } from 'node:util';
+import { digest } from './biometric-registry-state.mjs';
+import { legacyRestorePlan, checkLegacyCreation } from './biometric-legacy-restore-plan.mjs';
+
+const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const failure = () => new Error('ERP_LEGACY_TRANSITION_HOLD');
+function check(ok) { if (!ok) throw failure(); }
+
+// Private to the original partial-replacement inspection. The host retains
+// the same lock, lease, journal, archive and member locator throughout.
+// Only the live reader comparison changes. No method mutates the Engine.
+export async function bindLegacyTransition(options, first, readerCensus) {
+  const {context, session, prior, pin, recheck: originalCheck} = options;
+  const {inventory} = context;
+  const owner = process.pid;
+  const original = hash([session, pin, prior, first]);
+  const definition = {inventorySha256: prior.inventorySha256, definitionSha256: prior.definitionSha256};
+  let state = 'original', busy = false;
+  let plan, before, expected, ids, results;
+
+  function fixed() {
+    check(state !== 'failed' && process.pid === owner && session.bootstrap === false &&
+      session.phase === 'MUTATION_STARTED' && hash([session, pin, prior, first]) === original &&
+      context.inventory === inventory && hash(inventory) === definition.inventorySha256 &&
+      (!plan || (plan.reference === prior.reference && plan.decision === prior.decision &&
+        plan.inventorySha256 === definition.inventorySha256)) &&
+      (!ids || same(ids, results)));
+  }
+
+  async function ownership() {
+    fixed();
+    check(await context.guard() === true);
+    // The host replays the signed decision against the original snapshot,
+    // not against the newly created rows.
+    check(same(await context.readVerifiedDefinitionPin(), definition));
+    check(await context.guard() === true);
+    fixed();
+  }
+
+  async function census() {
+    await ownership();
+    const rows = readerCensus();
+    check(Array.isArray(rows) && rows.every(row => digest(row.Id)) &&
+      new Set(rows.map(row => row.Id)).size === rows.length);
+    await ownership();
+    return rows;
+  }
+
+  // Keep this exact function object for the plan's one-shot render pins.
+  async function recheck() {
+    if (state === 'original') {
+      await ownership();
+      const result = await originalCheck();
+      check(result === undefined || result === true);
+      await ownership();
+    } else {
+      check(['vacant', 'comparing', 'compared'].includes(state));
+      check(hash(await census()) === expected);
+    }
+  }
+
+  async function exclusive(work) {
+    try {
+      check(!busy && state !== 'failed');
+      busy = true;
+      await work();
+      fixed();
+      busy = false;
+    } catch {
+      state = 'failed';
+      before = undefined;
+      throw failure();
+    }
+  }
+
+  const bound = Object.freeze({...options, recheck});
+  await exclusive(async () => {
+    check(typeof readerCensus === 'function' && typeof originalCheck === 'function' &&
+      Array.isArray(first) && same(await census(), first));
+    await recheck();
+    plan = await legacyRestorePlan(bound);
+    await recheck();
+  });
+
+  // Only after the owner has separately resolved any occupied staged
+  // names. Never interpret a vanished exited predecessor as a free slot.
+  async function captureBefore() {
+    await exclusive(async () => {
+      check(state === 'original');
+      const staged = new Set(plan.readers.filter(item => item.state === 'created').map(item => item.observedId));
+      const preserved = first.filter(row => !staged.has(row.Id));
+      check(first.length === preserved.length + staged.size &&
+        preserved.length + plan.readers.length === inventory.carriers.length);
+      before = await census();
+      check(same(before, preserved) && before.every(row => row.State.Status === 'exited' &&
+        inventory.carriers.some(old => old.id === row.Id && old.image === row.Image &&
+          old.service === row.Config.Labels['com.docker.compose.service'])));
+      expected = hash(before);
+      state = 'vacant';
+      await recheck();
+    });
+  }
+
+  // Only the creating owner can supply these actual results. Do not select
+  // an ID from a name, a label, an inventory entry or a census difference.
+  async function checkCreated(createdIds) {
+    await exclusive(async () => {
+      check(state === 'vacant' && createdIds instanceof Map &&
+        createdIds.size === plan.readers.length && hash(before) === expected);
+      results = createdIds;
+      ids = new Map(createdIds);
+      const previous = new Set([...inventory.carriers.map(old => old.id), ...first.map(row => row.Id)]);
+      check(new Set(ids.values()).size === ids.size && plan.readers.every(({service}) =>
+        digest(ids.get(service)) && !previous.has(ids.get(service))));
+      const after = await census();
+      const remaining = new Map(after.map(row => [row.Id, row]));
+      for (const old of before) {
+        check(same(remaining.get(old.Id), old) && remaining.delete(old.Id));
+      }
+      for (const [service, id] of ids) {
+        const row = remaining.get(id);
+        check(row && remaining.delete(id) && row.State.Status === 'created' &&
+          row.Config.Labels['com.docker.compose.service'] === service);
+      }
+      check(!remaining.size);
+      expected = hash(after);
+      state = 'comparing';
+      await recheck();
+      await checkLegacyCreation(bound, plan, {before, after, createdIds: ids});
+      await recheck();
+      before = undefined;
+      state = 'compared';
+    });
+  }
+
+  return Object.freeze({plan, recheck: () => exclusive(recheck), captureBefore, checkCreated});
+}

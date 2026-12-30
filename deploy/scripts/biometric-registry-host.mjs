@@ -2501,7 +2501,7 @@ async function inspectPartialReplacement({session, sessionPath, rows, pin, remot
   // pins the input bytes. Neither a valid render nor a census gap authorizes
   // replacement, restoration, startup or a successful inspection result.
   const {workerStageLocator} = await import('./erp-worker-recovery-index.mjs');
-  const {legacyRestorePlan} = await import('./biometric-legacy-restore-plan.mjs');
+  const {bindLegacyTransition} = await import('./biometric-legacy-transition.mjs');
   const locator = workerStageLocator(prior.inventorySha256);
   const check = async () => {
     await guard();
@@ -2530,12 +2530,13 @@ async function inspectPartialReplacement({session, sessionPath, rows, pin, remot
       await check();
       return {inventorySha256:prior.inventorySha256, definitionSha256:prior.definitionSha256};
     }});
-  const plan = await legacyRestorePlan({context, prior, session, reports:settings.reports, pin, recheck,
-    verifyRollbackInput, verifyStagingInput});
+  const transition = await bindLegacyTransition({context, prior, session, reports:settings.reports, pin, recheck,
+    verifyRollbackInput, verifyStagingInput}, first, readerCensus);
+  const {plan} = transition;
   required(plan.reference === prior.reference && plan.decision === prior.decision &&
     plan.inventorySha256 === prior.inventorySha256);
   const {observeLegacyNames} = await import('./biometric-legacy-name-check.mjs');
-  const names = await observeLegacyNames(plan, recorded, recheck);
+  const names = await observeLegacyNames(plan, recorded, transition.recheck);
   required(names.length === plan.readers.length && names.every((item, index) =>
     item.service === plan.readers[index].service && !item.previousIdPresent &&
     item.occupied === (plan.readers[index].state === 'created')), 'ERP_LEGACY_READER_NAME_CONFLICT');

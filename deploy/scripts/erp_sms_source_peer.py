@@ -45,6 +45,11 @@ def _socket_pin(*, reader=False):
 def _peer(stream, *, reader=False):
     pid, uid, gid = _CRED.unpack(stream.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, _CRED.size))
     _require(pid > 1 and uid == gid == 0 and stream.getpeername() == str(_endpoint(reader)))
+    return _systemd_owner(pid)
+
+
+def _systemd_owner(pid):
+    _require(type(pid) is int and pid > 1)
     proc = Path('/proc') / str(pid)
     status = (proc / 'status').read_bytes()
     for key in (b'Uid', b'Gid'):

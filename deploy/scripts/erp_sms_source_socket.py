@@ -17,8 +17,9 @@ from erp_sms_return import sms_installation_bytes
 from native_advisory import InheritedHost
 
 
-def _serve_source(*, lock, deadline, custody_source, installation, reference, before=False, accept_grant=None):
+def _serve_source(*, lock, deadline, custody_source, installation, reference, stage, before=False, accept_grant=None):
     """Serve one local peer synchronously. CLOSE is transport EOF, never a receipt."""
+    check_stage, notify = stage
     path = BASE / 'sms-source.sock'
     owner = os.getpid()
     created = None
@@ -59,6 +60,7 @@ def _serve_source(*, lock, deadline, custody_source, installation, reference, be
                     continue
                 require(chunk)
                 pending.extend(chunk)
+            check_stage()
             line, _, pending = pending.partition(b'\n')
             guard()
             if line == b'CLOSE':
@@ -179,7 +181,10 @@ def _serve_source(*, lock, deadline, custody_source, installation, reference, be
                 created = info
                 guard()
                 listener.listen(1)
+                guard()
+                notify(b'BEFORE\n' if before else b'AFTER\n')
                 while True:
+                    check_stage()
                     listener.settimeout(guard())
                     try:
                         peer, _ = listener.accept()

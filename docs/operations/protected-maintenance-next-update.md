@@ -166,8 +166,11 @@ configuration again. The checkpoint owner returns the REMOTE_CHECKPOINT_VERIFIED
 session and a one-use preparation function. The drain owner binds the original
 mutation deadline and returns the session, window and begin_installation
 function. Only the original owner may invoke it after the installation gates
-pass. It returns the MUTATION_STARTED session and a one-use prepare_sms
+pass. It returns the MUTATION_STARTED session and a one-use migrate_and_retain
 function bound to the same checkpoint and both original mutation deadlines.
+That function holds the comparison inputs locally, waits for independent
+admission, supervises the transaction and serves independent retention.
+It does not stage readers or advance the migration phase.
 Keep the stopped readers and their original IDs for SMS readback. The
 financial owner receives the verified created fleet only after the
 generation-one inspection and migration transition. No replacement can
@@ -177,12 +180,21 @@ runner. During compare_before the workstation calls _compare_before_sms
 with the admitted operation, target, verified checkpoint digest, original
 plan digest, control image, Worker ID, previous image and hold digest.
 After both storage forecasts and before the release owner acquires FD9,
-the workstation calls _pre_drain_scope with the published commit IDs,
+enter _workstation_owner in scripts/erp_sms_workstation_owner.py. The
+workstation calls _pre_drain_scope with the published commit IDs,
 operation and authenticated manifest, registry and review digests. A separate
 administrative SSH process acquires FD9 without waiting and rereads the
 qualified manifest, live armed fleet, database identity and protected hold
 copy around verification of the original images. It returns only the static
-comparison fields. The workstation checks the published main commit before
+comparison fields. Keep the workstation context open. Its dedicated SSH
+observer binds the private sms-stage.sock before the separate protected
+systemd launch. After the launch, use the yielded coordinate function once.
+The observer checks the unit digest, PID and process birth, FD9 lock, operation
+and target. It receives BEFORE and AFTER only once the respective data socket
+is listening. Never probe sms-source.sock for readiness. DONE requires the
+actual retained installation digest. The workstation also checks observer
+EOF and successful SSH exit. Any interruption requires reconciliation.
+The workstation checks the published main commit before
 the drain. Its compare and issue_for_maintenance closures share one attempt.
 Use only one while the original owner serves compare_before. Neither takes
 a caller-selected checkpoint. Under both storage locks, the independent

@@ -1,0 +1,142 @@
+"""One authenticated stage stream. No release commands, grants or delivery data."""
+from contextlib import contextmanager
+import os
+import re
+import select
+import socket
+import stat
+import time
+
+from erp_sms_admin_channel import _admin_session
+from erp_sms_source_peer import _CRED, _SOCKET, _node, _require, _socket_pin, _systemd_owner
+
+
+_PATH = _SOCKET.with_name('sms-stage.sock')
+_STAGES = (b'BEFORE\n', b'AFTER\n', b'DONE\n')
+
+
+def _scope(operation, target, unit):
+    _require(re.fullmatch('deploy-[0-9]{8}T[0-9]{6}Z-[a-f0-9]{16}-release', operation)
+             and re.fullmatch('[a-f0-9]{40}', target) and re.fullmatch('[a-f0-9]{64}', unit))
+    return (operation + ' ' + target + ' ' + unit).encode('ascii')
+
+
+def _endpoint():
+    info = _node(_PATH)
+    _require(stat.S_ISSOCK(info.st_mode) and info.st_gid == 0 and stat.S_IMODE(info.st_mode) == 0o600)
+    return info.st_dev, info.st_ino, info.st_ctime_ns
+
+
+def _credentials(stream):
+    pid, uid, gid = _CRED.unpack(stream.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, _CRED.size))
+    _require(pid > 1 and uid == gid == 0)
+    return pid
+
+
+def _watch(operation, target, unit):
+    """Run on a dedicated primary SSH connection before the systemd launch."""
+    scope = _scope(operation, target, unit)
+    admin = _admin_session()
+    parent = _PATH.parent
+    info = parent.lstat()
+    _require(parent.resolve(strict=True) == parent and stat.S_ISDIR(info.st_mode)
+             and info.st_uid == info.st_gid == 0 and stat.S_IMODE(info.st_mode) == 0o700)
+    end = time.monotonic() + 2100
+    poll = select.poll()
+    poll.register(0, select.POLLIN)
+    poll.register(1, 0)
+    with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as listener:
+        old = os.umask(0o177)
+        try:
+            listener.bind(str(_PATH))
+        finally:
+            os.umask(old)
+        node = _endpoint()
+        try:
+            def check():
+                admin()
+                _require(_endpoint() == node and os.path.samestat(info, parent.lstat())
+                         and time.monotonic() < end)
+
+            def wait(stream):
+                check()
+                poll.register(stream, select.POLLIN)
+                try:
+                    events = poll.poll(max(0, int((end - time.monotonic()) * 1000)))
+                    _require(events == [(stream.fileno(), select.POLLIN)])
+                finally:
+                    poll.unregister(stream)
+                check()
+
+            listener.listen(1)
+            check()
+            _require(os.write(1, b'LISTEN\n') == 7)
+            wait(listener)
+            stream, _ = listener.accept()
+            with stream:
+                listener.close()
+                stream.settimeout(10)
+                pid = _credentials(stream)
+                owner = _systemd_owner(pid)
+                _require(owner[2] == ('0::/system.slice/sabalan-erp-' + unit + '.service\n').encode('ascii'))
+                pidfd = os.pidfd_open(pid)
+                try:
+                    poll.register(pidfd, select.POLLIN)
+                    for stage in (scope, *_STAGES):
+                        wait(stream)
+                        _require(stream.recv(256) == stage and _credentials(stream) == pid
+                                 and _systemd_owner(pid) == owner)
+                        check()
+                        if stage != scope:
+                            if stage != _STAGES[-1]:
+                                _socket_pin()
+                            _require(os.write(1, stage) == len(stage))
+                        check()
+                        _require(stream.send(stage) == len(stage))
+                finally:
+                    os.close(pidfd)
+        finally:
+            _require(_endpoint() == node)
+            os.unlink(_PATH)
+
+
+@contextmanager
+def _stage_channel(lock, operation, target):
+    """Keep the original SSH observer and original FD9 until independent retention."""
+    pid = os.getpid()
+    owner = _systemd_owner(pid)
+    unit = owner[2].split(b'sabalan-erp-', 1)[1].split(b'.', 1)[0].decode('ascii')
+    scope = _scope(operation, target, unit)
+    held = lock.check()
+    node = _endpoint()
+    with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as stream:
+        stream.settimeout(10)
+        stream.connect(str(_PATH))
+        peer = _credentials(stream)
+        admin = _admin_session(peer)
+        idle = select.poll()
+        idle.register(stream, select.POLLIN)
+        index = 0
+
+        def guard():
+            _require(os.getpid() == pid and lock.check() == held and _systemd_owner(pid) == owner)
+            if index < len(_STAGES):
+                admin()
+                _require(_endpoint() == node and _credentials(stream) == peer and not idle.poll(0))
+
+        def exchange(frame):
+            guard()
+            _require(stream.send(frame) == len(frame) and stream.recv(256) == frame)
+
+        def notify(stage):
+            nonlocal index
+            _require(index < len(_STAGES) and stage == _STAGES[index])
+            exchange(stage)
+            index += 1
+            guard()
+
+        exchange(scope)
+        guard()
+        yield guard, notify
+        _require(index == len(_STAGES))
+        guard()

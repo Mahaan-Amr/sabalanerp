@@ -224,7 +224,7 @@ def _checkpoint_configuration(session):
 
 
 def _capture_drained_checkpoint(*, lock, session, identity, pin, advisory_pid, operator_commit,
-                               maintenance, configuration_mode, promotion_recheck, reader_cut=None):
+                               maintenance, configuration_mode, promotion_recheck, stage, reader_cut=None):
     """Single original owner from the drained edge through the backup child.
 
     The native release supplies the pre-drain plan pin and configuration mode.
@@ -314,7 +314,7 @@ await _captureSmsEdge({nginxId,target,head});"""
         return cut
 
     remote, begin = _finish_checkpoint(config=config, identity=identity, pin=pin, advisory_pid=advisory_pid,
-                              operator_commit=operator_commit, retained=retained, unchanged=unchanged)
+                              operator_commit=operator_commit, retained=retained, unchanged=unchanged, stage=stage)
     promotion_recheck(remote)
     unchanged()
     def prepare_mutation(approval, window):

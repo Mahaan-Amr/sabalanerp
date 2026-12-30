@@ -80,8 +80,11 @@ def _pins(commit, names):
     return {name: hashlib.sha256(source(name)).hexdigest() for name in names}
 
 
-def _command(commit, backup, scope, *, interruption=False, before=False, armed=False, checkpoint=False):
+def _command(commit, backup, scope, *, interruption=False, before=False, armed=False, checkpoint=False, watch=False):
     names = _BACKUP if backup else _PRIMARY
+    if watch:
+        _require(not (backup or interruption or before or armed or checkpoint) and len(scope) == 3)
+        names = ('erp_sms_admin_channel', 'erp_sms_source_peer', 'erp_sms_stage_channel')
     if interruption or armed:
         _require(not backup and scope is not None and not before and not (interruption and armed))
         raw = subprocess.check_output(['git', '--no-replace-objects', 'show',
@@ -100,6 +103,8 @@ def _command(commit, backup, scope, *, interruption=False, before=False, armed=F
     if backup and scope is not None:
         method, args = ('_before_pipe' if before else '_retain_pipe'), scope
     module = names[-1]
+    if watch:
+        method, args = '_watch', scope
     if checkpoint:
         _require(backup and not (before or armed or interruption) and len(scope) == 2)
         module, method, args = 'erp_sms_checkpoint_scope', '_read_checkpoint_scope', scope

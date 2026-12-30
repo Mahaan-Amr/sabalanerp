@@ -42,9 +42,27 @@ def _acquire_sms_release(*, lock, operation, maintenance, comparison, operator_c
     No switch, rollback, mutation or automatic retry is authorized by acquiring it.
     """
     require(type(lock) is InheritedHost and lock.fd == 9)
-    owner, held = os.getpid(), lock.check()
+    lock.check()
     require(Path.cwd() == ROOT and os.geteuid() == os.getegid() == 0)
     require(re.fullmatch(RELEASE, operation))
+    from erp_sms_stage_channel import _stage_channel
+    from erp_sms_installation import _reviewed_inputs
+    plan, _ = _reviewed_inputs(observer(), maintenance, comparison)
+    target = plan['applicationCommit']
+    with _stage_channel(lock, operation, target) as stage:
+        with _acquire_watched(lock=lock, operation=operation, maintenance=maintenance,
+                              comparison=comparison, operator_commit=operator_commit,
+                              registry_digest=registry_digest, manifest_digest=manifest_digest,
+                              installation_approval=installation_approval, stage=stage, target=target) as release:
+            yield release
+
+
+@contextmanager
+def _acquire_watched(*, lock, operation, maintenance, comparison, operator_commit, registry_digest,
+                     manifest_digest, installation_approval, stage, target):
+    check_stage, _ = stage
+    check_stage()
+    owner, held = os.getpid(), lock.check()
     receipt = STATE / ('edge-advisory-' + operation + '.json')
     require(not os.path.lexists(receipt))
     host = observer()
@@ -56,7 +74,9 @@ def _acquire_sms_release(*, lock, operation, maintenance, comparison, operator_c
         lock=lock, operation=operation, maintenance=maintenance, comparison=comparison,
         operator_commit=operator_commit, registry_digest=registry_digest, manifest_digest=manifest_digest,
         installation_approval=installation_approval)
-    require(identity == database and prepared['deploymentId'] == operation and lock.check() == held)
+    check_stage()
+    require(identity == database and prepared['deploymentId'] == operation
+            and prepared['targetCommit'] == target and lock.check() == held)
     active = ROOT / 'reports/deploy/active-deployment-session.json'
     session, original = _private(host, active, 0o600, 1024**2)
     require(session == prepared)
@@ -78,6 +98,7 @@ def _acquire_sms_release(*, lock, operation, maintenance, comparison, operator_c
         proof = _private(host, receipt, 0o400, 4096)
 
         def guard():
+            check_stage()
             require(os.getpid() == owner and lock.check() == held and holder.poll() is None)
             require(_private(host, receipt, 0o400, 4096) == proof and proof[0]['holder'] == holder.pid)
             check_retired()
@@ -174,7 +195,7 @@ def _acquire_sms_release(*, lock, operation, maintenance, comparison, operator_c
                     drained = _finish_sms_drain(blocked=blocked, guard=guard, **common)
                     reader_cut()
                     result, prepare_mutation = _capture_drained_checkpoint(session=drained, maintenance=maintenance,
-                        configuration_mode='legacy', promotion_recheck=promotion, reader_cut=reader_cut, **common)
+                        configuration_mode='legacy', promotion_recheck=promotion, reader_cut=reader_cut, stage=stage, **common)
                     guard()
                     # Bind to this live lease and the original post-retention
                     # checkpoint. No mutation or migration is initiated here.
@@ -187,7 +208,20 @@ def _acquire_sms_release(*, lock, operation, maintenance, comparison, operator_c
                         guard()
                         current, prepare_sms = prepare_mutation(installation_approval, window)
                         guard()
-                        return current, prepare_sms
+                        def migrate_and_retain():
+                            # Fresh admission and storage run on the independent workstation.
+                            # Only the original systemd owner enters the transaction.
+                            guard()
+                            _, _, compare_before, run = prepare_sms()
+                            compare_before()
+                            guard()
+                            installation, reference, serve_custody, bind_finish = run()
+                            guard()
+                            observe_interruption = serve_custody()
+                            guard()
+                            return installation, reference, observe_interruption, bind_finish
+
+                        return current, migrate_and_retain
 
                     return result, window[:2], begin_installation
 

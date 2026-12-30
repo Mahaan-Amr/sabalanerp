@@ -22,7 +22,9 @@ from native_source import _docker
 import native_postgres_transport as transport
 
 
-def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, retained, unchanged):
+def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, retained, unchanged, stage):
+    check_stage, notify = stage
+    check_stage()
     lock, initial = config['lock'], config['session']
     unchanged()
     require(initial['phase'] == 'SERVICES_DRAINED')
@@ -164,6 +166,7 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                                      started=facts[0], phase='MUTATION_STARTED')
 
             def boundary():
+                check_stage()
                 within_window()
                 recheck()
                 stopped()
@@ -252,7 +255,7 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
 
                     require(_serve_source(lock=lock, deadline=end, custody_source=source,
                                           installation=None, reference=None, before=True,
-                                          accept_grant=accept) == hashlib.sha256(drain).hexdigest())
+                                          accept_grant=accept, stage=stage) == hashlib.sha256(drain).hexdigest())
                     source()
                 compared = True
                 comparing = False
@@ -351,9 +354,10 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                         boundary()
                         from erp_sms_source_socket import _serve_source
                         stored = _serve_source(lock=lock, deadline=deadline, custody_source=custody_source,
-                                               installation=installation, reference=reference)
+                                               installation=installation, reference=reference, stage=stage)
                         boundary()
-                        require(source_read and not custody_failed)
+                        require(source_read and not custody_failed and stored == hashlib.sha256(installation).hexdigest())
+                        notify(b'DONE\n')
                         served = True
                         return observe_interruption
                     finally:

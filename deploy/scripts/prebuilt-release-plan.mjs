@@ -57,7 +57,7 @@ const readinessFiles=[readiness,...scripts(['erp-fleet-review.mjs','erp-schema-c
 // reviewed import graph without requiring it of every operations receipt.
 const smsPolicy='deploy/scripts/erp-sms-worker-compatibility.mjs';
 const workerRecoveryFiles=scripts(['biometric-worker-candidate-input.mjs','biometric-worker-candidate-render.mjs',
- 'biometric-legacy-restore-plan.mjs','biometric-legacy-name-check.mjs','biometric-legacy-created.mjs',
+ 'biometric-legacy-restore-plan.mjs','biometric-legacy-name-check.mjs','biometric-legacy-created.mjs','biometric-legacy-transition.mjs',
  'erp-worker-rollback-compose.mjs','erp-retained-api-rollback.mjs','erp-retained-api-recovery.mjs',
  'erp-worker-created.mjs','erp-retained-api-created.mjs','erp-enrolled-cut.mjs',
  'erp-worker-staging-compose.mjs','erp-retained-api-staging.mjs',

@@ -870,7 +870,7 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                 rollback = dict(session, phase='ROLLBACK_STARTED')
                 verify_closed(rollback)
                 if census is not None:
-                    census()
+                    closed = census()
                     # Resolve both commands without launching a container. A future
                     # execution must bind fresh inputs after configuration record.
                     from erp_sms_restore_commands import _restore_commands
@@ -895,6 +895,11 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                     from erp_sms_restore_enrollment import _restore_enrollment
                     require(holder.pid == advisory_pid)
                     compare_holder = _exchange_observer(channel, holder, check_stage, deadline)
+                    from erp_sms_restore_catalog import _restore_catalog
+                    catalog_readback = _restore_catalog(lock=lock, guard=check_stage, holder=holder,
+                        proof=proof, identity=identity, pin=pin, session=rollback, checkpoint=checkpoint,
+                        facts=facts, file_pin=file_pin, deadline=deadline)
+                    expected_child = tuple(commands[0][0])
 
                     def originals():
                         values = []
@@ -942,7 +947,9 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                             originals=originals, journal=original, read=read, deadline=deadline)
                         retained()
 
-                        def database_promoted():
+                        def database_promoted(rollback_child):
+                            require(type(rollback_child) is subprocess.Popen and rollback_child.returncode == 0
+                                    and tuple(rollback_child.args) == expected_child)
                             retained()
                             check_stage()
                             within_window()
@@ -957,6 +964,8 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                             check_stage()
                             pin_bytes, enrollment_bytes, compare = result
                             retained()
+                            transferred, installed_catalog = catalog_readback(
+                                rollback_child=rollback_child, compare=compare, promoted=(record, stamp))
                             accepted = False
 
                             def installed():
@@ -973,6 +982,9 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                                         observed=observed, ingress=host.ingress_evidence(current[1][1]))
                                 require(originals() == current and _private(host, pending, 0o600, 1024**2)[1] == stamp)
                                 retained()
+                                installed_catalog()
+                                retained()
+                                require(originals() == current)
                                 compare_holder(b'P', stamp[1])
                                 retained()
                                 require(originals() == current and pg.verify() == observed)
@@ -980,7 +992,30 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                                 check_stage()
                                 return observed
 
-                            return pin_bytes, enrollment_bytes, installed
+                            attempted = False
+
+                            def install():
+                                nonlocal attempted
+                                require(not attempted)
+                                attempted = True
+                                from erp_sms_exchange_install import _install_exchange
+
+                                def fence():
+                                    within_window()
+                                    retained()
+                                    require(rollback_child.returncode == 0 and tuple(rollback_child.args) == expected_child)
+                                    closed()
+                                    _public_maintenance(lock, held)
+                                    transferred()
+                                    retained()
+                                    within_window()
+
+                                return _install_exchange(lock=lock, session=rollback, identity=identity, saved=saved,
+                                    originals=originals, retained=retained, record=record, stamp=stamp,
+                                    pin_bytes=pin_bytes, enrollment_bytes=enrollment_bytes, installed=installed,
+                                    guard=fence, deadline=deadline)
+
+                            return install
 
                         return database_promoted
 

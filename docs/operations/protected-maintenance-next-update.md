@@ -130,7 +130,19 @@ digest requires the promoted pair. Before finalization can remove the safety
 database, the owner must read back the installed pair. The holder compares
 both new files with its own originals and checks the same promoted journal
 again before returning to a fixed OID on its original session. Ordinary
-holders always require their fixed OID. The observed enrolled host uses canonical compact JSON with
+holders always require their fixed OID.
+
+For the initial 558 rollback, the native identity installer requires the
+successful exit of the exact rollback command and the promoted database
+journal. Before and between renames it compares the transferred lease,
+original Paper receipt, ledger and checkpoint, checks both public origins
+and rechecks the stopped fleet. Both staged files must be durable before
+the first rename. Preserve all artifacts on interruption. Never restart a
+partial installation or restore an old pin over a promoted database.
+The backup host package includes the independent biometric readers and
+isolated Worker custody module. Packaging grants no signing authority.
+
+The observed enrolled host uses canonical compact JSON with
 a final LF for both files. Preserve both originals and their hashes. Derived
 bytes alone cannot authorize replacement, finalization or public traffic.
 The native owner checks for unresolved recovery and notification failures

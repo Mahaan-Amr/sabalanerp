@@ -105,6 +105,21 @@ def _rollback_census(*, lock, guard, session, identity, pin, baseline, started, 
             stopped()
             require(_private(host, active, 0o600, 1024**2)[1] == stamp)
             check()
+
+            def closed():
+                # No access to the application DB while its pin is changing.
+                # The exchange owner checks SQL and the original holder.
+                require(os.getpid() == parent and lock.check() == held and time.monotonic() < deadline)
+                stopped()
+                ids = _docker('ps', '--all', '--quiet', '--no-trunc', '--filter',
+                              'label=com.docker.compose.project=sabalanerp').decode('ascii').splitlines()
+                require(sorted(ids) == expected and _retired_postgres(postgres) == retired)
+                host.probe_ingress(True)
+                stopped()
+                require(_private(host, active, 0o600, 1024**2)[1] == stamp
+                        and lock.check() == held and time.monotonic() < deadline)
+
+            return closed
         except Exception:
             raise RuntimeError(error) from None
 

@@ -13,6 +13,36 @@ const target=args[0]==='--production'?'production':'qa';
 if(target==='production')args.shift();
 const wrapperPrefix=target==='qa'?'qa-':'';
 const pack=target+'-backup-host-pack';
+// The independent issuer's readers never enter the primary controller pack.
+// Preserve module URLs for custody paths. Resolve the graph without running it.
+const independentReaders=[
+  'backend/scripts/preserved-clamav-policy.mjs',
+  'deploy/scripts/biometric-independent-response.mjs',
+  'deploy/scripts/biometric-matched-review.mjs',
+  'deploy/scripts/biometric-reader-proposal.mjs',
+  'deploy/scripts/biometric-rebind-evidence.mjs',
+  'deploy/scripts/biometric-registry-binding.mjs',
+  'deploy/scripts/biometric-registry-checkpoint.mjs',
+  'deploy/scripts/biometric-registry-issuer-validation.mjs',
+  'deploy/scripts/biometric-registry-review.mjs',
+  'deploy/scripts/biometric-registry-state.mjs',
+  'deploy/scripts/browser-release-routing.mjs',
+  'deploy/scripts/canonical-previous-release-configuration.mjs',
+  'deploy/scripts/erp-api-carrier.mjs',
+  'deploy/scripts/erp-edge-qa-runtime.mjs',
+  'deploy/scripts/erp-enrolled-cut.mjs',
+  'deploy/scripts/erp-enrollment-fleet.mjs',
+  'deploy/scripts/erp-generation-one-boundary.mjs',
+  'deploy/scripts/erp-retained-api-recovery.mjs',
+  'deploy/scripts/erp-retained-api-staging.mjs',
+  'deploy/scripts/erp-worker-definition.mjs',
+  'deploy/scripts/erp-worker-independent-member.mjs',
+  'deploy/scripts/prebuilt-release-plan.mjs',
+  'deploy/scripts/preserved-clamav.mjs',
+  'deploy/scripts/production-image-execution-binding.mjs',
+  'deploy/scripts/protected-erp-target.mjs',
+  'deploy/scripts/qa-remote-mount-guard.mjs',
+];
 const files=[
   'deploy/scripts/provision-'+wrapperPrefix+'backup-host.sh',
   'deploy/scripts/'+wrapperPrefix+'backup-preflight-client.sh',
@@ -41,6 +71,8 @@ const files=[
     'deploy/scripts/erp_sms_admin_channel.py',
     'deploy/scripts/erp_sms_backup_pipe.py',
     'deploy/scripts/erp_sms_return.py',
+    'deploy/scripts/erp_worker_custody.py',
+    ...independentReaders,
   ]:[]),
   'deploy/scripts/backup-checkpoint-retention.cjs',
 ];
@@ -74,6 +106,21 @@ if(args.length===1&&args[0]==='--inspect'){
   'QA_RETENTION_SELECTOR_REQUIRED');
   const require=createRequire(path.join(root,'backend/package.json'));
   const esbuild=require('esbuild');
+  if(target==='production'){
+    const readerGraph=await esbuild.build({absWorkingDir:root,entryPoints:[
+      'deploy/scripts/biometric-registry-issuer-validation.mjs','deploy/scripts/biometric-independent-response.mjs',
+    ],bundle:true,platform:'node',format:'esm',write:false,metafile:true,outdir:'unused',logLevel:'silent',
+    plugins:[{name:'independent-readers',setup(builder){
+      builder.onLoad({filter:/.*/,namespace:'file'},({path:file})=>{
+        const relative=path.relative(root,file).split(path.sep).join('/');
+        assert.ok(independentReaders.includes(relative),'Unreviewed independent reader source');
+        return {contents:contents.get(relative),loader:'js'};
+      });
+    }}]});
+    assert.deepEqual(Object.keys(readerGraph.metafile.inputs).sort(),independentReaders);
+    for(const input of Object.values(readerGraph.metafile.inputs))for(const dependency of input.imports)
+      if(dependency.external)assert.ok(dependency.path.startsWith('node:')&&builtinModules.includes(dependency.path.slice(5)));
+  }
   const result=await esbuild.build({absWorkingDir:root,entryPoints:[entry],bundle:true,platform:'node',target:'node18',format:'cjs',
     write:false,metafile:true,sourcemap:false,logLevel:'silent',plugins:[{name:'qa-retention-source',setup(builder){
       builder.onLoad({filter:/.*/,namespace:'file'},({path:file})=>{

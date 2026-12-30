@@ -2103,6 +2103,12 @@ async function run(){
   const enrolled=exists('/var/lib/sabalanerp/biometric-registry') ||
     exists(path.join(reports,'protected-configuration.current.json'));
   const rendering=command==='release-worker-render' || command==='release-worker-stage';
+  const comparingPc03=command==='pc03-preflight';
+  if(comparingPc03){
+    assert.ok(maintenance==='1' && !recoveryId && !recoveryHash && args.length===7 &&
+      !enrolled && exists(session) && args[6]==='LEASE_ACQUIRED');
+    checkLock();
+  }
   const verifyingEnrollment=command==='verify-enrollment';
   if(verifyingEnrollment){
     assert.ok(maintenance==='1' && !recoveryId && !recoveryHash && args.length===7 &&
@@ -2145,7 +2151,7 @@ async function run(){
       }
     }
   }
-  if(!enrolled && !installing && !recovering){
+  if(!enrolled && !installing && !recovering && !comparingPc03){
     assert.ok(command==='legacy' || command==='status');
     if(command==='legacy')checkLock();
     if(exists(session)){
@@ -2220,7 +2226,7 @@ async function run(){
   for(const name of ['deploy/scripts/deploy.sh',policy,'deploy/scripts/preserved-clamav.mjs',
     'backend/scripts/preserved-clamav-policy.mjs','deploy/scripts/production-image-execution-binding.mjs'])verify(name);
   const url=name=>pathToFileURL(path.join(root,name)).href;
-  if(installing)args.push(expected);
+  if(installing || comparingPc03)args.push(expected);
   // Before prepare there is no saved session. Pass only the original
   // launcher-selected plan path, never a path from the incoming decision.
   if(command==='installation-preflight')args.push(planFile);
@@ -2236,7 +2242,7 @@ async function run(){
   // The externally pinned plan must also agree with the original session,
   // the first deployment row and the saved record. Do not execute resume.
   let checkCut;
-  if(verifyingEnrollment || rendering || recovering || (installing && command!=='installation-preflight')){
+  if(comparingPc03 || verifyingEnrollment || rendering || recovering || (installing && command!=='installation-preflight')){
     const binding='backend/scripts/maintenance-image-binding.mjs';
     verify(binding);
     verify('backend/scripts/preserved-clamav-policy.mjs');

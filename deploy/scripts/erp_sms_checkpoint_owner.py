@@ -142,7 +142,13 @@ def _configuration_cut(*, lock, session, plan_raw, maintenance, mode, action, ap
     rendering = replacing or action == 'release-worker-render'
     require(replacing == (replacement is not None))
     verifying = action == 'verify-enrollment'
-    if verifying:
+    comparing = action == 'pc03-preflight'
+    if comparing:
+        require(type(release_input) is bytearray and 0 < len(release_input) <= 4096
+                and type(release_deadline) is float and session['phase'] == 'LEASE_ACQUIRED'
+                and session['bootstrap'] is False and mode == 'legacy' and approval is None
+                and session['maintenanceImages']['planSha256'] == maintenance)
+    elif verifying:
         import time
         require(release_input is None and type(release_deadline) is float
                 and session['phase'] == 'GATES_PASSED' and session['bootstrap'] is False
@@ -169,7 +175,7 @@ def _configuration_cut(*, lock, session, plan_raw, maintenance, mode, action, ap
     if inspecting:
         require(mode == 'protected' and approval is None and session['phase'] == 'MUTATION_STARTED'
                 and session['bootstrap'] is False and session['maintenanceImages']['planSha256'] == maintenance)
-    elif rendering or verifying:
+    elif rendering or verifying or comparing:
         require(enrolled_cut is None and reader_cut is None)
     elif action in installing:
         require(mode == 'legacy' and session['phase'] == installing[action]
@@ -205,6 +211,9 @@ def _configuration_cut(*, lock, session, plan_raw, maintenance, mode, action, ap
                             '1', command, ROOT, ROOT / 'reports/deploy/active-deployment-session.json',
                             session['deploymentId'], session['releaseId'], session['targetCommit'], session['phase'],
                             *([approval] if action in installing else [])]
+    if comparing:
+        _pc03_compare(argv, bootstrap, env, release_input, release_deadline, check)
+        return
     if rendering:
         # The pinned bootstrap stays on stdin. Only the seven comparison
         # hashes cross this bounded pipe, never the rendered environment.
@@ -258,6 +267,37 @@ def _configuration_cut(*, lock, session, plan_raw, maintenance, mode, action, ap
     require(not verifying or time.monotonic() < release_deadline)
     expected = b'committed' if inspecting else mode.encode('ascii') if action == 'status' else b''
     require(child.returncode == 0 and not child.stderr and child.stdout == expected)
+
+
+def _pc03_compare(argv, bootstrap, env, frame, deadline, check):
+    """The owner keeps its own FD 3. Remap the anonymous pipe only in the child."""
+    import time
+    shim = ("import os,sys;fd=int(sys.argv[1]);"
+            "os.dup2(fd,3) if fd!=3 else os.set_inheritable(3,True);"
+            "os.close(fd) if fd!=3 else None;"
+            "os.execv('/usr/bin/node',sys.argv[2:])")
+    try:
+        check()
+        rfd, wfd = os.pipe2(os.O_CLOEXEC | os.O_NONBLOCK)
+        try:
+            try:
+                require(rfd > 2 and rfd != 9 and os.write(wfd, frame) == len(frame))
+            finally:
+                os.close(wfd)
+            left = deadline - time.monotonic()
+            require(0 < left <= 900)
+            child = subprocess.run(['/usr/bin/python3', '-IB', '-c', shim, str(rfd), *argv],
+                input=bootstrap, cwd=ROOT, pass_fds=(9, rfd), env=env, timeout=min(90, left),
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            require(child.returncode == 0 and not child.stdout and not child.stderr)
+        finally:
+            os.close(rfd)
+        check()
+        require(time.monotonic() < deadline)
+    except Exception:
+        raise RuntimeError('ERP_PC03_COMPARISON_HOLD') from None
+    finally:
+        frame[:] = bytes(len(frame))
 
 
 def _worker_stage(argv, bootstrap, env, rfd, deadline, check, replacement):

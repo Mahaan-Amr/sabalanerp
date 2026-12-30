@@ -217,7 +217,7 @@ function historyFor(remote, trust, challenge, rows, preparation, cut, member, ki
 // A generation-one pointer attests neither upload nor readback. The writer
 // may be the original installer or a separate, signed pointer recovery.
 export function pointerEvidence({local, remote, trust, challenge, rows, record, journalAnchor, history, linkedTemporary,
-  sessionPath, rollbackReleaseSetSha256}) {
+  sessionPath, rollbackReleaseSetSha256, staged}) {
   const {operationId, reference} = record;
   const recoveries = root => fs.readdirSync(root).filter(name => name.endsWith('-pointer-recovery.json'));
   const names = recoveries(remote);
@@ -330,12 +330,16 @@ export function pointerEvidence({local, remote, trust, challenge, rows, record, 
           isDeepStrictEqual(proof.binding, binding) && proof.independentAdmission === approvalSha256 &&
           proof.rollbackReleaseSetSha256 === rollbackReleaseSetSha256 && proof.closureSha256 === closureSha256 &&
           proof.recoveryReadySha256 === decision.proof.recoveryReadySha256 && digest(proof.recoveryHandoff) &&
+          digest(proof.stagedOperationId) && proof.stagedOperationId !== outer &&
+          proof.stagedOperationId !== operationId && digest(proof.stagedFleetSha256) &&
+          (!staged || (proof.stagedOperationId === staged.operationId && proof.stagedFleetSha256 === staged.stagedFleetSha256)) &&
           Number.isSafeInteger(proof.validFrom) && Number.isSafeInteger(proof.expiresAt) &&
           proof.validFrom <= at && at < proof.expiresAt && proof.expiresAt <= reviewExpiresAt);
         if (!gate) {
           required(['legacyCheckpoint','rollbackInventory','independentReadback'].every(key => proof[key] === cut.details[key]));
           gate = proof;
         } else required(proof.recoveryHandoff === gate.recoveryHandoff && proof.expiresAt <= gate.expiresAt &&
+          proof.stagedOperationId === gate.stagedOperationId && proof.stagedFleetSha256 === gate.stagedFleetSha256 &&
           isDeepStrictEqual(proof.completed, completed) && proof.independentReadback === independentReadback);
       }
       matched = true;

@@ -715,6 +715,17 @@ registry work, around completion and after the journal append. A running,
 restarted, replaced or exited reader invalidates the first installation.
 Ordinary fleet operations still require running or exited containers.
 
+During inspection of an interrupted first installation, created containers
+require one matching signed installation-staged request and decision for
+the same deployment, journal and database. Recheck that decision and the
+never-started identities on each read. These checks do not authorize a
+pointer repair. If a completion is recorded, verify both signed outer
+decisions against the archived fleet and join the completed registry
+journal and committed pointer to the original preparation. Keep the legacy
+checkpoint reference separate from the generation-one registry reference.
+Neither value by itself authenticates the database archive or authorizes
+traffic to reopen.
+
 For the drain check, execution and closure, executorSha256 identifies the
 installed protected-configuration.mjs that runs orderedReaderDrain. Compare
 it with the original Maintenance plan. The recovery executor has its own

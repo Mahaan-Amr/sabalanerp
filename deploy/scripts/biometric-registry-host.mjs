@@ -115,6 +115,36 @@ function activeStore(pin, session, registering = false) {
   }};
 }
 
+// The administrative observer sees the lease identity, never the token.
+export async function observeBiometricLease(session, retiredNamespace) {
+  const pin = databaseIdentity();
+  const {databaseOid,systemIdentifier,holder,expires} = await activeStore(pin,session).findActive(retiredNamespace);
+  return {databaseOid,systemIdentifier,holder,expires};
+}
+
+async function requestIndependentReview(review, command, kind) {
+  const {createConnection} = await import('node:net');
+  required(digest(review.operationId) && /^installation-[a-z-]+$/.test(command) &&
+    ['installation-gate','installation-staged'].includes(kind));
+  const socket = createConnection('/var/lib/sabalan-blue-green/sms-review.sock');
+  try {
+    await new Promise((resolve,reject) => {
+      const expected = Buffer.from('REVIEWED\n');
+      let received = Buffer.alloc(0);
+      const fail = () => reject(new Error('BIOMETRIC_REVIEW_RELAY_UNAVAILABLE'));
+      socket.setTimeout(28000, fail);
+      socket.once('error', fail);
+      socket.once('connect',() => socket.write([review.operationId, command, kind].join(' ')+'\n'));
+      socket.on('data', chunk => {
+        received = Buffer.concat([received,chunk]);
+        if (!expected.subarray(0,received.length).equals(received)) fail();
+      });
+      socket.once('end',() => received.equals(expected) ? resolve() : fail());
+      socket.once('close', fail);
+    });
+  } finally { socket.destroy(); }
+}
+
 function readerCensus() {
   const docker = args => execute('/usr/bin/docker', ['--host=unix:///var/run/docker.sock', ...args]);
   const ids = docker(['ps', '-aq', '--no-trunc', '--filter', 'label=com.docker.compose.project=sabalanerp',
@@ -1640,6 +1670,7 @@ async function stageInstallationFleet(context, verifyWorker) {
   const inspected = await inspectFleet();
   const {stagedFleetSha256} = inspected;
   await context.review.request('installation-staged', {stagedFleetSha256});
+  await requestIndependentReview(context.review, 'installation-stage', 'installation-staged');
   const proof = await context.review.read('installation-staged');
   authenticatedHandoff(proof, context.request, context.approval.rollbackReleaseSetSha256);
   required(proof.stagedFleetSha256 === stagedFleetSha256 && proof.recoveryHandoff === context.approval.recoveryHandoff &&
@@ -2183,6 +2214,11 @@ async function withInstallationOwner(input, work, observationOnly, recoverySteps
         store: new FilesystemRemoteCheckpointStore(inbox, {maxTransientUploadRetries: 0})});
       requestedAt = Date.now();
       await review.request('installation-gate', {});
+      if (preflight || capturing || checking || executing || closing || preparing || staging) {
+        await guard();
+        await requestIndependentReview(review, command, 'installation-gate');
+        await guard();
+      }
     }
     const approval = await review.read('installation-gate');
     const handoff = authenticatedHandoff(approval, request, rollbackReleaseSetSha256);

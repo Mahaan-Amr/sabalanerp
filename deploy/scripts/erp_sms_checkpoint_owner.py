@@ -130,6 +130,35 @@ def _retain_checkpoint(*, lock, session, identity, pin, heartbeat, verify):
     return retained
 
 
+def _returned_carriers(raw, session):
+    """Transport check only. The caller must observe the journal and both IDs again."""
+    require(type(raw) is bytes and 0 < len(raw) <= 8192)
+    result = json.loads(raw.decode('ascii'))
+    require(type(result) is dict and json.dumps(result, separators=(',', ':'), allow_nan=False).encode() == raw)
+    fields = ('deploymentId', 'releaseId', 'targetCommit', 'phase')
+    hashes = ('inventorySha256', 'recoveryReference', 'journalAnchor')
+    require(set(result) == {*fields, *hashes, 'carriers', 'format'} and
+            result['format'] == 'sabalan-enrolled-rollback-carriers/v1' and
+            all(result[k] == session[k] for k in fields) and
+            all(re.fullmatch('[a-f0-9]{64}', result[k]) for k in hashes))
+    carriers = result['carriers']
+    require(type(carriers) is list and len(carriers) == 2)
+    ids = set()
+    for entry, service in zip(carriers, ('backend', 'backend-api-[a-f0-9]{48}'), strict=True):
+        require(set(entry) == {'service', 'id', 'originalId', 'image', 'row'} and
+                re.fullmatch(service, entry['service']) and re.fullmatch('sha256:[a-f0-9]{64}', entry['image']))
+        for key in ('id', 'originalId'):
+            require(re.fullmatch('[a-f0-9]{64}', entry[key]) and entry[key] not in ids)
+            ids.add(entry[key])
+        row = entry['row']
+        require(type(row) is list and len(row) == 18 and row[:2] == [entry['id'], entry['image']]
+                and all(type(row[i]) is str for i in (2, 15, 16))
+                and row[3:7] == ['sabalanerp', entry['service'], 'False', 'created']
+                and all(type(row[i]) is int and row[i] == 0 for i in (7, 8, 17))
+                and all(x is False for x in row[9:14]) and row[14] == '')
+    return result
+
+
 def _configuration_cut(*, release_input=None, **config):
     # Validation and pin checks may fail before the private pipe takes ownership.
     try:
@@ -152,7 +181,14 @@ def _run_configuration_cut(*, lock, session, plan_raw, maintenance, mode, action
     require(replacing == (replacement is not None))
     verifying = action == 'verify-enrollment'
     comparing = action == 'pc03-preflight'
-    if comparing:
+    returning = action == 'enrolled-rollback-carriers'
+    if returning:
+        import time
+        require(session['phase'] in ('MUTATION_STARTED', 'MIGRATIONS_APPLIED', 'RELEASE_STARTED')
+                and session['bootstrap'] is False and mode == 'protected' and approval is None
+                and release_input is None and type(release_deadline) is float
+                and session['maintenanceImages']['planSha256'] == maintenance)
+    elif comparing:
         require(type(release_input) is bytearray and 0 < len(release_input) <= 4096
                 and type(release_deadline) is float and session['phase'] == 'LEASE_ACQUIRED'
                 and session['bootstrap'] is False and mode == 'legacy' and approval is None
@@ -184,7 +220,7 @@ def _run_configuration_cut(*, lock, session, plan_raw, maintenance, mode, action
     if inspecting:
         require(mode == 'protected' and approval is None and session['phase'] == 'MUTATION_STARTED'
                 and session['bootstrap'] is False and session['maintenanceImages']['planSha256'] == maintenance)
-    elif rendering or verifying or comparing:
+    elif rendering or verifying or comparing or returning:
         require(enrolled_cut is None and reader_cut is None)
     elif action in installing:
         require(mode == 'legacy' and session['phase'] == installing[action]
@@ -220,6 +256,14 @@ def _run_configuration_cut(*, lock, session, plan_raw, maintenance, mode, action
                             '1', command, ROOT, ROOT / 'reports/deploy/active-deployment-session.json',
                             session['deploymentId'], session['releaseId'], session['targetCommit'], session['phase'],
                             *([approval] if action in installing else [])]
+    if returning:
+        remaining = release_deadline - time.monotonic()
+        require(0 < remaining <= 900)
+        child = subprocess.run([*argv, maintenance], input=bootstrap, cwd=ROOT, pass_fds=(9,),
+                               capture_output=True, env=env, timeout=remaining)
+        check()
+        require(time.monotonic() < release_deadline and child.returncode == 0 and not child.stderr)
+        return _returned_carriers(child.stdout, session)
     if comparing:
         return _pc03_compare(argv, bootstrap, env, release_input, release_deadline, check)
     if rendering:

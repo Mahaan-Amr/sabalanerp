@@ -70,8 +70,10 @@ def _send_private_frame(stream, check):
         buf[:] = bytes(len(buf))
 
 
-def _watch(operation, target, unit):
+def _watch(operation, target, unit, release):
     """Run on a dedicated primary SSH connection before the systemd launch."""
+    from erp_sms_biometric_channel import _reviews
+    _require(release[1:3] == (operation, target))
     scope = _scope(operation, target, unit)
     admin = _admin_session()
     parent = _PATH.parent
@@ -82,7 +84,8 @@ def _watch(operation, target, unit):
     poll = select.poll()
     poll.register(0, select.POLLIN)
     poll.register(1, 0)
-    with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as listener:
+    with _reviews(release, unit, admin) as (requests, accept_review), socket.socket(
+            socket.AF_UNIX, socket.SOCK_SEQPACKET) as listener:
         old = os.umask(0o177)
         try:
             listener.bind(str(_PATH))
@@ -99,7 +102,13 @@ def _watch(operation, target, unit):
                 check()
                 poll.register(stream, select.POLLIN)
                 try:
-                    events = poll.poll(max(0, int((end - time.monotonic()) * 1000)))
+                    while True:
+                        events = poll.poll(max(0, int((end - time.monotonic()) * 1000)))
+                        if events != [(requests.fileno(), select.POLLIN)]:
+                            break
+                        check()
+                        accept_review(owner)
+                        check()
                     _require(events == [(stream.fileno(), select.POLLIN)])
                 finally:
                     poll.unregister(stream)
@@ -119,6 +128,7 @@ def _watch(operation, target, unit):
                 pidfd = os.pidfd_open(pid)
                 try:
                     poll.register(pidfd, select.POLLIN)
+                    poll.register(requests, select.POLLIN)
                     restored = False
                     for stage in (scope, *_STAGES):
                         wait(stream)

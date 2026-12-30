@@ -56,3 +56,23 @@ class Transfer(unittest.TestCase):
             self.assertFalse(primary._matches_stage(frame, primary._STAGES[0]))
             with self.assertRaises((ValueError, RuntimeError)):
                 workstation._binding(BytesIO(frame))
+
+class IssuerRelay(unittest.TestCase):
+    def test_two_fresh_challenges_only(self):
+        import json
+        operation = 'a'*64
+        selector = (operation, 'installation-preflight','installation-gate')
+        encode = lambda x: (json.dumps(x, separators=(',', ':'))+'\n').encode()
+        frames = [encode(dict(format='sabalan-biometric-observe/v1',operationId=operation,
+                              command=selector[1],kind=selector[2],nonce=n*64)) for n in 'bc']
+        replies = [b'{"source":{}}\n', b'{"source":{"fresh":true}}\n']
+        response = b''.join(len(x).to_bytes(4,'big')+x for x in replies)
+        primary, backup = Mock(), Mock()
+        primary.stdin, backup.stdin = BytesIO(), BytesIO()
+        primary.stdout, backup.stdout = BytesIO(response), BytesIO(b''.join(frames))
+        workstation._forward_reviews(primary, backup, selector, lambda:None)
+        self.assertEqual(primary.stdin.getvalue(), b''.join(frames))
+        self.assertEqual(backup.stdin.getvalue(), b''.join(replies))
+        primary.stdout, backup.stdout = BytesIO(response), BytesIO(frames[0]*2)
+        with self.assertRaises(RuntimeError):
+            workstation._forward_reviews(primary, backup, selector, lambda:None)

@@ -19,6 +19,7 @@ const independentReaders=[
   'backend/scripts/preserved-clamav-policy.mjs',
   'deploy/scripts/biometric-independent-response.mjs',
   'deploy/scripts/biometric-installation-issuer.mjs',
+  'deploy/scripts/biometric-installation-review.mjs',
   'deploy/scripts/biometric-matched-review.mjs',
   'deploy/scripts/biometric-pc03.mjs',
   'deploy/scripts/biometric-reader-proposal.mjs',
@@ -73,6 +74,7 @@ const files=[
     'deploy/scripts/erp_sms_checkpoint_scope.py',
     'deploy/scripts/erp_sms_admin_channel.py',
     'deploy/scripts/erp_sms_backup_pipe.py',
+    'deploy/scripts/erp_biometric_backup_pipe.py',
     'deploy/scripts/erp_sms_return.py',
     'deploy/scripts/erp_worker_custody.py',
     ...independentReaders,
@@ -112,6 +114,7 @@ if(args.length===1&&args[0]==='--inspect'){
   if(target==='production'){
     const readerGraph=await esbuild.build({absWorkingDir:root,entryPoints:[
       'deploy/scripts/biometric-installation-issuer.mjs',
+      'deploy/scripts/biometric-installation-review.mjs',
     ],bundle:true,platform:'node',format:'esm',write:false,metafile:true,outdir:'unused',logLevel:'silent',
     plugins:[{name:'independent-readers',setup(builder){
       builder.onLoad({filter:/.*/,namespace:'file'},({path:file})=>{

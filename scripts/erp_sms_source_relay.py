@@ -99,8 +99,8 @@ def _command(commit, backup, scope, *, interruption=False, before=False, armed=F
         _require(type(terminal_ms) is int and scope is not None and not (before or watch or armed or interruption or checkpoint))
     names = _BACKUP if backup else _PRIMARY
     if watch:
-        _require(not (backup or interruption or before or armed or checkpoint) and len(scope) == 3)
-        names = ('erp_sms_admin_channel', 'erp_sms_source_peer', 'erp_sms_stage_channel')
+        _require(not (backup or interruption or before or armed or checkpoint) and len(scope) == 4)
+        names = ('erp_sms_admin_channel', 'erp_sms_source_peer', 'erp_sms_biometric_channel', 'erp_sms_stage_channel')
     if interruption or armed:
         _require(not backup and scope is not None and not before and not (interruption and armed))
         names = _operator_modules(commit)

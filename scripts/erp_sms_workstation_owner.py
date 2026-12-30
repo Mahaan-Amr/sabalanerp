@@ -12,6 +12,75 @@ import time
 import erp_sms_source_relay as relay
 
 
+def _forward_reviews(primary, backup, selector, live):
+    operation, command, kind = selector
+    nonces = set()
+
+    def exact(size):
+        data = bytearray(size)
+        view = memoryview(data)
+        while view:
+            live()
+            count = primary.stdout.readinto(view)
+            relay._require(count and count > 0)
+            view = view[count:]
+        return data
+
+    def forward(stream, data):
+        view = memoryview(data)
+        while view:
+            live()
+            n = stream.write(view)
+            relay._require(n and n > 0)
+            view = view[n:]
+        stream.flush()
+
+    for _ in range(2):
+        live()
+        raw = backup.stdout.readline(1025)
+        challenge = json.loads(raw.decode('ascii'))
+        nonce = challenge['nonce']
+        relay._require(len(raw) <= 1024 and re.fullmatch('[a-f0-9]{64}', nonce) and nonce not in nonces and
+            challenge == dict(format='sabalan-biometric-observe/v1',operationId=operation,
+                              command=command,kind=kind,nonce=nonce) and
+            raw == (json.dumps(challenge,separators=(',',':'))+'\n').encode())
+        nonces.add(nonce)
+        forward(primary.stdin, raw)
+        length = int.from_bytes(exact(4), 'big')
+        relay._require(0 < length <= 34*1024**2)
+        reply = exact(length)
+        try:
+            relay._require(reply[-1] == 10 and reply.count(10) == 1)
+            forward(backup.stdin,reply)
+        finally:
+            reply[:] = bytes(length)
+    live()
+
+
+def _issuer_command(commit):
+    # Derive the complete dependency list from the reviewed build definition.
+    # No runtime path or command comes from the transfer account.
+    relay._reviewed(commit)
+    def source(name):
+        return subprocess.check_output(['git','--no-replace-objects','show',commit+':'+name],
+                                       cwd=relay._ROOT,stderr=subprocess.DEVNULL,timeout=10)
+    build = source('scripts/build-qa-backup-host-pack.mjs').decode('utf8')
+    listing = build.split('const independentReaders=[',1)[1].split('];',1)[0]
+    modules = [line.strip().removesuffix(',').strip("'") for line in listing.splitlines() if line.strip()]
+    names = ('erp_sms_admin_channel','erp_biometric_backup_pipe','erp_worker_custody','erp_sms_custody',
+             'independent_drill_restore','independent_drill_bootstrap','independent_drill_seed')
+    relay._require(modules == sorted(set(modules)) and all(
+        re.fullmatch(r'(?:deploy|backend)/scripts/[a-zA-Z0-9_-]+\.mjs', name) for name in modules))
+    modules.extend('deploy/scripts/'+name+'.py' for name in names)
+    pins = {name:hashlib.sha256(source(name)).hexdigest() for name in modules}
+    start = {name:pins['deploy/scripts/'+name+'.py'] for name in names[:2]}
+    root = '/root/sabalan-recovery-private/biometric-owner-'+commit+'/deploy/scripts'
+
+    def command(selector):
+        return relay._ssh_bootstrap(root,start,names[1],'_launch_review',(commit,pins,*selector),True)
+    return command
+
+
 def _binding(pipe):
     line = pipe.readline(72)
     relay._require(re.fullmatch(rb'BOUND [a-f0-9]{64}\n', line))
@@ -34,7 +103,7 @@ def _send_pc03(pipe, pc03):
 
 @contextmanager
 def _workstation_owner(*, operator_commit, operation, target, manifest_digest, registry_digest,
-                       maintenance, comparison, unit_digest, pc03):
+                       maintenance, comparison, unit_digest, pc03, installation_approval):
     """Yield one synchronous continuation only after the private SSH listener is ready."""
     def require(ok):
         if not ok:
@@ -63,7 +132,9 @@ def _workstation_owner(*, operator_commit, operation, target, manifest_digest, r
             manifest_digest=manifest_digest, registry_digest=registry_digest,
             maintenance=maintenance, comparison=comparison)
         reviewed()
-        command = relay._command(operator_commit, False, (operation, target, unit_digest), watch=True)
+        release = (operator_commit,operation,target,manifest_digest,registry_digest,maintenance,comparison,installation_approval)
+        issuer = _issuer_command(operator_commit)
+        command = relay._command(operator_commit, False, (operation, target, unit_digest, release), watch=True)
         # Outer SSH lifetime only. Never renew the owner's lease or the
         # shorter observation, transaction and custody deadlines here.
         deadline = time.monotonic() + 1200 + 900
@@ -87,9 +158,38 @@ def _workstation_owner(*, operator_commit, operation, target, manifest_digest, r
             require((os.getpid(), threading.current_thread()) == owner and not expired.is_set()
                     and time.monotonic() < deadline and not child.stdin.closed)
 
+        def read_stage():
+            while True:
+                live()
+                line = child.stdout.readline(160)
+                if not line.startswith(b'REVIEW '):
+                    return line
+                match = re.fullmatch(rb'REVIEW ([a-f0-9]{64}) (installation-[a-z-]+) (installation-gate|installation-staged)\n',line)
+                require(match)
+                selector = tuple(item.decode('ascii') for item in match.groups())
+                with subprocess.Popen(issuer(selector),stdin=subprocess.PIPE,stdout=subprocess.PIPE,
+                        stderr=subprocess.DEVNULL,close_fds=True,bufsize=0,
+                        creationflags=subprocess.CREATE_NO_WINDOW) as backup:
+                    def expire_review():
+                        timeout()
+                        backup.kill()
+                    limit = threading.Timer(29,expire_review)
+                    try:
+                        limit.start()
+                        _forward_reviews(child,backup,selector,live)
+                        require(backup.stdout.read(1) == b'' and backup.wait(timeout=2) == 0)
+                    finally:
+                        limit.cancel()
+                        limit.join()
+                        if backup.poll() is None:
+                            backup.kill()
+                live()
+                require(child.stdin.write(b'REVIEWED\n') == 9)
+                child.stdin.flush()
+
         def frame(line):
             live()
-            require(child.stdout.readline(len(line) + 1) == line)
+            require(read_stage() == line)
             live()
             # DONE can already be followed by a clean remote exit. Earlier
             # messages must still belong to the same live watcher.
@@ -115,7 +215,8 @@ def _workstation_owner(*, operator_commit, operation, target, manifest_digest, r
                 frame(b'PC03\n')
                 live()
                 _send_pc03(child.stdin, pc03)
-                binding = _binding(child.stdout)
+                from io import BytesIO
+                binding = _binding(BytesIO(read_stage()))
                 frame(b'BEFORE\n')
                 reviewed()
                 live()
@@ -130,7 +231,7 @@ def _workstation_owner(*, operator_commit, operation, target, manifest_digest, r
                                                        target=target, checkpoint_sha256=checksum)
                 require(type(stored) is str and re.fullmatch('[a-f0-9]{64}', stored))
                 live()
-                terminal = child.stdout.readline(36)
+                terminal = read_stage()
                 match = re.fullmatch(rb'RESTORED ([1-9][0-9]{12}) ([1-9][0-9]{0,9})\n', terminal)
                 restored_oid = None
                 if match:
@@ -207,7 +308,7 @@ def _launch_reviewed(*, operator_commit, operation, target, manifest_digest, reg
     unit = hashlib.sha256(json.dumps(scope, separators=(',', ':')).encode('ascii')).hexdigest()
     with _workstation_owner(operator_commit=operator_commit, operation=operation, target=target,
             manifest_digest=manifest_digest, registry_digest=registry_digest, maintenance=maintenance,
-            comparison=comparison, unit_digest=unit, pc03=pc03) as coordinate:
+            comparison=comparison, unit_digest=unit, pc03=pc03, installation_approval=installation_approval) as coordinate:
         # The authenticated observer has released its pre-drain FD9 and
         # confirmed LISTEN. Pass only public IDs and reviewed content pins.
         modules = relay._operator_modules(operator_commit)

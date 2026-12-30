@@ -163,7 +163,7 @@ def _observe_active_api(*, lock, session, identity, pin, container, worker_sha25
         service, = set(fleet) - fixed
         require(fixed <= set(fleet) and host.is_api(service))
         slot, expected = fleet[service]['slot'], fleet[service]['image']
-        require(original['phase'] == 'RELEASE_STARTED' and original['bootstrap'] is False
+        require(original['phase'] in ('RELEASE_STARTED', 'GATES_PASSED') and original['bootstrap'] is False
                 and re.fullmatch(RELEASE, original['deploymentId'])
                 and original['deploymentId'] == 'deploy-' + original['releaseId']
                 and original['previousApplicationTopology'] == original['targetApplicationTopology'] == 'erp-only'

@@ -349,14 +349,16 @@ def _migrated_census(*, lock, session, identity, pin, started):
             failed = False
             return staged_api
 
-        def running_pair(candidate, browsers):
+        def running_pair(candidate, browsers, passed_pin=None):
             nonlocal failed
             require(not failed)
             failed = True
+            current, stamp = (phase, before) if passed_pin is None else ('GATES_PASSED', passed_pin)
             require(re.fullmatch('[a-f0-9]{64}', candidate)
                     and candidate not in previous | {enrolled[1], staged_api, retired[0]}
-                    and guard(phase) == before and unchanged(candidate, staged_api, browsers)
-                    and guard(phase) == before)
+                    and (passed_pin is None or tuple(browsers) == ('frontend', 'frontend-green'))
+                    and guard(current) == stamp and unchanged(candidate, staged_api, browsers)
+                    and guard(current) == stamp)
             failed = False
             return staged_api, baseline[2][1]
 

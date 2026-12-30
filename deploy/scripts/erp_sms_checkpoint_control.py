@@ -49,7 +49,13 @@ def _drained_command(*, session, identity, graph, image_inspect, action, retenti
         gates = action == 'release-gates'
         if measuring or gates:
             _require(released)
-        if starting or released:
+        passing = action == 'finish-gates'
+        passed = phase == 'GATES_PASSED'
+        if passing or passed:
+            _require(after_retention is True and retention_sha256 is not None
+                     and re.fullmatch('[a-f0-9]{64}', session['leaseToken'])
+                     and ((released and passing) or (passed and action == 'heartbeat')))
+        elif starting or released:
             _require(after_retention is True and retention_sha256 is not None
                      and re.fullmatch('[a-f0-9]{64}', session['leaseToken'])
                      and ((starting and migrated) or (released and (measuring or gates or action == 'heartbeat'))))
@@ -70,8 +76,8 @@ def _drained_command(*, session, identity, graph, image_inspect, action, retenti
             _require(after_retention is True and retention_sha256 is not None
                      and re.fullmatch('[a-f0-9]{64}', session['leaseToken'])
                      and ((begin and phase == remote) or (mutating and (finish or action == 'heartbeat'))))
-        elif released:
-            _require(measuring or gates or action == 'heartbeat')
+        elif released or passed:
+            _require(measuring or gates or passing or action == 'heartbeat')
         elif migrated:
             _require((admission or data or starting or action == 'heartbeat') and after_retention is True
                      and re.fullmatch('[a-f0-9]{64}', session['leaseToken']))
@@ -92,10 +98,12 @@ def _drained_command(*, session, identity, graph, image_inspect, action, retenti
         stage = 'BEFORE_CHECKPOINT'
         _require(type(after_retention) is bool)
         if after_retention:
-            _require((begin or mutating or migrated or released or (action == 'heartbeat' and phase == remote))
+            _require((begin or mutating or migrated or released or passed or (action == 'heartbeat' and phase == remote))
                      and retention_sha256 is not None)
             stage = 'AFTER_CHECKPOINT'
-        if starting:
+        if passing:
+            phase, action = 'GATES_PASSED', 'transition'
+        elif starting:
             phase, action = 'RELEASE_STARTED', 'transition'
         elif begin or finish:
             # Never extend the ordinary checkpoint transition table into DDL.

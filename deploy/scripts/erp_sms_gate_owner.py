@@ -28,8 +28,8 @@ _NAMES = ('postgres-query-and-isolated-write', 'migration-history', 'shipment-st
           'database-file-references', 'checkpoint-manifest', 'database-connection-capacity')
 
 
-def _run_release_gates(*, lock, session, identity, pin, candidate, deadline, boundary, checkpoint_hash):
-    """Run the pinned application once. Do not advance the session or open ingress."""
+def _run_release_gates(*, lock, session, identity, pin, candidate, deadline, boundary, checkpoint_hash, live_pair, guard, admission):
+    """Run mandatory gates, then advance only to GATES_PASSED with ingress closed."""
     env = {}
     try:
         require(type(lock) is InheritedHost and lock.fd == 9 and Path.cwd() == ROOT
@@ -119,14 +119,66 @@ def _run_release_gates(*, lock, session, identity, pin, candidate, deadline, bou
             checkpoint = gates[-2]['details']
             require(checkpoint['checksum'] == checkpoint_hash and checkpoint['releaseId'] == session['releaseId']
                     and checkpoint['remoteReadBack'] is True)
-            return stamp, second
+            return (stamp, second), report
 
-        pins = read()
+        pins, report = read()
+        require(live_pair(report) is None)
         require(_sms_checkpoint_retention(lock=lock, session=session, stage='AFTER_CHECKPOINT') == receipt)
         boundary()
-        require(read() == pins and remaining() > 0)
-        return pins
+        latest, document = read()
+        require(latest == pins and _same_json(document, report) and remaining() > 0)
+        from erp_sms_gates_journal import _gates_journal
+        transition, renewal = _gates_journal(lock=lock, session=session, guard=guard, deadline=deadline)
+        current = session
+        for action, observe in (('finish-gates', transition), ('heartbeat', renewal)):
+            require(_sms_checkpoint_retention(lock=lock, session=current, stage='AFTER_CHECKPOINT') == receipt)
+            args, command_env = _drained_command(session=current, identity=identity, graph=graph,
+                image_inspect=control, action=action, after_retention=True,
+                retention_sha256=receipt['DEPLOYMENT_REMOTE_RETENTION_RECEIPT_SHA256'])
+            try:
+                require(all(command_env[key] == value for key, value in receipt.items()))
+                _render_checkpoint(args, command_env, graph, identity)
+                require(transport.verify_control_graph(operation, graph, candidate)
+                        == transport.verify_original_roles(identity, graph, pin['release']['operation']))
+                if action == 'finish-gates':
+                    _verify_started(candidate, session, remaining)
+                boundary(current)
+                require(read()[0] == pins)
+                # Control prints the lease. Never copy its output into logs.
+                subprocess.run(args, cwd=ROOT, env=command_env, stdin=subprocess.DEVNULL,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                               timeout=min(remaining(), 90), check=True)
+            finally:
+                command_env.clear()
+            cut = observe()
+            current = cut[0]
+            require(live_pair(phase_cut=cut) is None and read()[0] == pins)
+        require(admission() is None)
+        boundary(current)
+        require(read()[0] == pins and remaining() > 0)
+        return current, pins
     except Exception:
         raise RuntimeError('ERP_SMS_RELEASE_GATES_HOLD') from None
     finally:
         env.clear()
+
+
+def _verify_started(candidate, session, remaining):
+    """Feed the existing cheque verifier only the identity fields it consumes."""
+    projection = """[{{json .Id}},{{json .Image}},{{json .State.Running}},
+{{json (index .Config.Labels "com.docker.compose.project")}},
+{{json (index .Config.Labels "com.docker.compose.service")}}
+{{range .Config.Env}}{{$k := index (split . "=") 0}}
+{{if or (eq $k "APP_COMMIT") (eq $k "DEPLOYMENT_RELEASE_ID")}},{{json .}}{{end}}{{end}}]""".replace('\n', '')
+    raw = _docker('inspect', '--type=container', '--format', projection, candidate)
+    require(0 < len(raw) <= 1024)
+    cid, image, running, project, role, *entries = json.loads(raw)
+    require(cid == candidate and running is True and len(entries) == 2)
+    labels = {'com.docker.compose.project': project, 'com.docker.compose.service': role}
+    row = dict(Image=image, State=dict(Running=running), Config=dict(Labels=labels, Env=entries))
+    script = Path(__file__).with_name('customer-cheque-release.mjs')
+    result = subprocess.run(['/usr/bin/node', script, 'verify-started', session['controlImage'],
+                             session['targetCommit'], session['releaseId']], cwd=ROOT,
+                            env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'}, timeout=min(remaining(), 30),
+                            input=json.dumps([row]).encode(), capture_output=True, check=True)
+    require(not result.stdout and not result.stderr)

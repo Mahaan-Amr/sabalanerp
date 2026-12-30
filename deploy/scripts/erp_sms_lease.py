@@ -152,13 +152,20 @@ def _checkpoint_lease(lock, session, identity, advisory_pid, *, phase, admitted=
         # All interpolated values are checked identifiers, integers or digests.
         # Read only one bounded chunk per query. Bind all chunks to the
         # exact PostgreSQL JSONB bytes and the same lease and advisory holder.
+        # Bind the original protected receipt before the gate writer runs.
+        # Only the paired runtime can compare a newly committed report.
+        protected = ''
+        if pair is not None:
+            protected = '''AND NOT (coalesce(d."reportJson",'{}'::jsonb) ? 'firstRoleCutoverAcl')'''
         query = f"""BEGIN READ ONLY;
           SET LOCAL search_path=pg_catalog;
           SET LOCAL lock_timeout='1s';
           SET LOCAL statement_timeout='5s';
           SELECT json_build_object('checkpoint',encode(sha256(convert_to(c::text,'UTF8')),'hex'),
-            'size',octet_length(convert_to(c::text,'UTF8')),
-            'chunk',encode(substring(convert_to(c::text,'UTF8') FROM __OFFSET__ FOR __LIMIT__),'hex'),
+            'receipt',encode(sha256(convert_to((d."reportJson"->'sepidarPartyEffectiveDates')::text,'UTF8')),'hex'),
+            'size',octet_length(payload),
+            'digest',encode(sha256(payload),'hex'),
+            'chunk',encode(substring(payload FROM __OFFSET__ FOR __LIMIT__),'hex'),
             'started',to_char(d."startedAt",'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
             'paper',(SELECT encode(sha256(convert_to(logs,'UTF8')),'hex')
                        FROM public._prisma_migrations WHERE migration_name='{PAPER}'
@@ -166,13 +173,14 @@ def _checkpoint_lease(lock, session, identity, advisory_pid, *, phase, admitted=
                        AND finished_at IS NOT NULL AND checksum='{PAPER_SHA256}'))
           FROM public.deployment_operations d
           CROSS JOIN LATERAL (SELECT d."checkpointJson" AS c) AS metadata
-          WHERE ({condition}) {admission} AND current_setting('transaction_read_only')='on'
+          CROSS JOIN LATERAL (SELECT convert_to((__DOCUMENT__)::text,'UTF8') AS payload) AS document
+          WHERE ({condition}) {admission} {protected} AND current_setting('transaction_read_only')='on'
             AND EXISTS (SELECT FROM pg_stat_activity WHERE pid={pid} AND client_addr IS NULL)
             AND NOT EXISTS (SELECT FROM pg_prepared_xacts) {visibility}
             AND NOT EXISTS (SELECT FROM pg_stat_activity WHERE pid NOT IN (pg_backend_pid(),{pid})
               AND backend_type IN ('client backend','logical replication worker','parallel worker','walsender') {clients})
             AND d.id='{operation}' AND d."releaseId"='{operation[7:]}' AND d."targetCommit"='{target}'
-            AND d.phase='{phase}' AND d."activeKey"='production' AND d."completedAt" IS NULL
+            AND d.phase='__LEASE_PHASE__' AND d."activeKey"='production' AND d."completedAt" IS NULL
             AND sha256(convert_to(d.owner,'UTF8'))=decode('{owner}','hex')
             AND sha256(convert_to(d."leaseToken",'UTF8'))=decode('{token}','hex')
             AND d."leaseExpiresAt" > (clock_timestamp() AT TIME ZONE 'UTC') + interval '30 seconds'
@@ -193,14 +201,19 @@ def _checkpoint_lease(lock, session, identity, advisory_pid, *, phase, admitted=
             AND NOT (c ?| ARRAY['smsInstallation','syntheticBinding','accountingRowsSha256']);
           ROLLBACK;"""
         failed = False
-        def read(offset, size):
+        def read(offset, size, report=False):
             _require(binding() == initial)
-            sql = query.replace('__OFFSET__', str(offset + 1)).replace('__LIMIT__', str(size))
+            _require(not report or pair is not None)
+            document = '''d."reportJson" - 'sepidarPartyEffectiveDates' ''' if report else 'c'
+            sql = query.replace('__LEASE_PHASE__', phase).replace('__DOCUMENT__', document)
+            sql = sql.replace('__OFFSET__', str(offset + 1)).replace('__LIMIT__', str(size))
             row = pg.bounded_query([pg.PSQL, '-XwqAt', '-v', 'ON_ERROR_STOP=1', '-h', pg.SOCKET,
                                     '-p', '5432', '-U', database['operator'], '-d',
                                     f"dbname=sabalanerp require_auth=scram-sha-256 passfile={pg.BASE}/pgpass",
                                     '-c', sql])
-            _require(type(row) is dict and set(row) == {'checkpoint','size','chunk','started','paper'}
+            _require(type(row) is dict and set(row) == {'checkpoint','size','chunk','started','paper','digest','receipt'}
+                     and re.fullmatch('[a-f0-9]{64}', row['digest'])
+                     and (row['receipt'] is None or re.fullmatch('[a-f0-9]{64}', row['receipt']))
                      and re.fullmatch('[a-f0-9]{64}', row['checkpoint'])
                      and re.fullmatch('[a-f0-9]{64}', row['paper'])
                      and type(row['size']) is int and 0 < row['size'] <= 64 * 1024**2
@@ -215,16 +228,44 @@ def _checkpoint_lease(lock, session, identity, advisory_pid, *, phase, admitted=
             observed, chunk = read(len(raw), 384 * 1024)
             _require(observed == facts)
             raw.extend(chunk)
-        _require(hashlib.sha256(raw).hexdigest() == facts['checkpoint'])
+        _require(hashlib.sha256(raw).hexdigest() == facts['checkpoint'] == facts['digest'])
         checkpoint = json.loads(raw.decode('utf-8'), object_pairs_hook=_unique)
         _require(checkpoint['directCatalogReceiptSha256'] == facts['paper'])
 
-        def recheck():
-            nonlocal failed
+        committed = None
+
+        def recheck(report=None, phase_cut=None):
+            nonlocal failed, committed, session, phase, initial
             _require(not failed)
             failed = True
             try:
+                if phase_cut is not None:
+                    from erp_sms_checkpoint import _same_json
+                    current, stamp, _ = phase_cut
+                    _require(pair is not None and report is None and committed is not None
+                             and _same_json(current, dict(session, phase='GATES_PASSED')))
+                    if phase == 'RELEASE_STARTED':
+                        session = current.copy()
+                        phase = 'GATES_PASSED'
+                        initial = (stamp, *initial[1:])
+                    _require(phase == 'GATES_PASSED' and initial[0] == stamp)
                 _require(read(0, 0) == (facts, b''))
+                if report is not None:
+                    from erp_sms_checkpoint import _same_json
+                    _require(pair is not None and type(report) is dict and committed is None)
+                    result, data = read(0, 384 * 1024, True)
+                    _require(result['size'] <= 8 * 1024**2 and all(result[k] == facts[k]
+                             for k in ('checkpoint', 'started', 'paper', 'receipt')))
+                    content = bytearray(data)
+                    while len(content) < result['size']:
+                        observed, part = read(len(content), 384 * 1024, True)
+                        _require(observed == result)
+                        content.extend(part)
+                    _require(hashlib.sha256(content).hexdigest() == result['digest']
+                             and _same_json(json.loads(content.decode('utf-8'), object_pairs_hook=_unique), report))
+                    committed = result
+                if committed is not None:
+                    _require(read(0, 0, True) == (committed, b''))
                 failed = False
             except Exception:
                 raise ValueError('ERP_SMS_LEASE_UNPROVEN') from None

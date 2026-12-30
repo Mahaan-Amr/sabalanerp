@@ -351,6 +351,15 @@ include all mandatory results and identify the same independently
 verified checkpoint. The report alone cannot authorize a phase change,
 a new browser mapping or public traffic.
 
+Before transition, compare the report in PostgreSQL with both private
+copies under the same advisory holder, active lease and runtime claims.
+Pin the existing Sepidar receipt separately. Run the cheque runtime
+verifier against the observed Worker. Only then may the original owner
+enter GATES_PASSED. Verify the session replacement, chained transition
+and heartbeat in order. Read the cheque decision back under the renewed
+lease and preserve the original report, checkpoint and browser lifetimes.
+Any ambiguous command leaves the maintenance boundary closed.
+
 Under the original heartbeat the owner records intent,
 acknowledged removal of the never-started enrolled Worker and the actual
 Engine creation ID in three exclusive files. A partial record or lost reply

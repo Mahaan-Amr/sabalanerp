@@ -66,6 +66,7 @@ _SOURCES = (
     'erp_sms_release_edge.py',
     'erp_sms_release_gates.py',
     'erp_sms_gate_owner.py',
+    'erp_sms_gates_journal.py',
     'erp_sms_release_performance.py',
     'erp_sms_release_readback.py',
     'erp_sms_worker_observation.py',

@@ -663,9 +663,9 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                                         require(configuration() == sealed)
                                         performance()
 
-                                    def candidate_identity():
+                                    def candidate_identity(runtime=started):
                                         guard()
-                                        digest = _observe_candidate_worker(lock=lock, session=started,
+                                        digest = _observe_candidate_worker(lock=lock, session=runtime,
                                             identity=identity, prior_terminal=terminal, container=container,
                                             guard=guard, performance=performance(), config_hash=config_hash)
                                         claim, raw = host.owner.read_state(_DIRECTORY / 'deployment-runtime-native.json')
@@ -710,14 +710,16 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                                         entered_api = True
                                         from erp_sms_api_observation import _observe_active_api
 
+                                        runtime, passed_pin = started, None
+
                                         def pair():
                                             browsers = observe_browsers()
-                                            observed_id, previous = running_pair(container, browsers)
-                                            require(observed_id == api_id and candidate_identity() == pinned_worker)
-                                            api_claim = _observe_active_api(lock=lock, session=started,
+                                            observed_id, previous = running_pair(container, browsers, passed_pin)
+                                            require(observed_id == api_id and candidate_identity(runtime) == pinned_worker)
+                                            api_claim = _observe_active_api(lock=lock, session=runtime,
                                                 identity=identity, pin=pin, container=api_id, worker_sha256=pinned_worker[1],
                                                 grant=expected, prior_terminal=previous, guard=guard)
-                                            require(running_pair(container, browsers) == (api_id, previous)
+                                            require(running_pair(container, browsers, passed_pin) == (api_id, previous)
                                                     and observe_browsers() == browsers)
                                             return pinned_worker, api_claim
 
@@ -727,9 +729,16 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                                             lock, started, identity, advisory_pid, phase='RELEASE_STARTED', pair=pair)
                                         require(_same_json(saved, metadata) and recorded == facts)
 
-                                        def live_pair():
-                                            scope(started)
-                                            both()
+                                        def live_pair(report=None, *, phase_cut=None):
+                                            nonlocal runtime, passed_pin
+                                            if phase_cut is not None:
+                                                current, stamp, _ = phase_cut
+                                                require(_same_json(current, dict(started, phase='GATES_PASSED'))
+                                                        and (passed_pin is None or passed_pin == stamp))
+                                                observe_browsers(phase_cut)
+                                                runtime, passed_pin = current.copy(), stamp
+                                            scope(runtime)
+                                            both(report, phase_cut)
                                             _public_maintenance(lock, held)
                                             both()
                                             guard()

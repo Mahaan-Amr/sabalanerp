@@ -250,17 +250,17 @@ def _acquire_watched(*, lock, operation, maintenance, comparison, operator_commi
                                 live_pair()
                                 from erp_sms_release_gates import _release_gates
                                 from erp_sms_gate_owner import _run_release_gates
-                                def boundary():
+                                def boundary(current=started):
                                     guard()
-                                    _release_gates(lock=lock, session=started, identity=identity, pin=pin,
+                                    _release_gates(lock=lock, session=current, identity=identity, pin=pin,
                                         candidate=candidate, api=api, live_pair=live_pair,
                                         performance=performance, deadline=window[0])
                                     guard()
-                                report = _run_release_gates(lock=lock, session=started, identity=identity,
+                                passed, report = _run_release_gates(lock=lock, session=started, identity=identity,
                                     pin=pin, candidate=candidate, deadline=window[0], boundary=boundary,
-                                    checkpoint_hash=checkpoint_hash)
+                                    checkpoint_hash=checkpoint_hash, live_pair=live_pair, guard=guard, admission=gates)
                                 guard()
-                                return started, candidate, api, gates, live_pair, performance, report
+                                return passed, candidate, api, live_pair, performance, report
 
                             return installation, reference, observe_interruption, advance_release
 

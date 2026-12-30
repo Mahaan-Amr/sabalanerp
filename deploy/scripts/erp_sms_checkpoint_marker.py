@@ -39,7 +39,7 @@ def _checkpoint_marker(*, lock, session, pin, phase='SERVICES_DRAINED'):
         original, fleet = deepcopy((session, pin['fleet']))
         operation = original['deploymentId']
         require(re.fullmatch(RELEASE, operation) and operation == 'deploy-' + original['releaseId']
-                and phase in ('SERVICES_DRAINED', 'LOCAL_CHECKPOINT_VERIFIED', 'REMOTE_CHECKPOINT_VERIFIED')
+                and phase in ('TRAFFIC_BLOCKED', 'SERVICES_DRAINED', 'LOCAL_CHECKPOINT_VERIFIED', 'REMOTE_CHECKPOINT_VERIFIED')
                 and original['phase'] == phase and original['bootstrap'] is False
                 and original['previousApplicationTopology'] == original['targetApplicationTopology'] == 'erp-only'
                 and re.fullmatch('[a-f0-9]{40}', original['targetCommit']))

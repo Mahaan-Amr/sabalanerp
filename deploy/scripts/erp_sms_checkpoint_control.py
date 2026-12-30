@@ -29,13 +29,14 @@ def _drained_command(*, session, identity, graph, image_inspect, action, retenti
         transitions = {drained: 'LOCAL_CHECKPOINT_VERIFIED', 'LOCAL_CHECKPOINT_VERIFIED': remote}
         early = {'LEASE_ACQUIRED': 'MAINTENANCE_REQUESTED', 'MAINTENANCE_REQUESTED': 'TRAFFIC_BLOCKED'}
         serving = phase in (*early, 'TRAFFIC_BLOCKED')
+        closing = phase == 'TRAFFIC_BLOCKED' and action == 'finish-drain'
         preparing = action == 'prepare'
         acquiring = action == 'acquire'
         if preparing:
             _require(phase == 'PREFLIGHT' and 'leaseToken' not in session and retention_sha256 is None)
         elif serving:
             _require(retention_sha256 is None and re.fullmatch('[a-f0-9]{64}', session['leaseToken']))
-            _require((action == 'maintenance-on' and phase == 'MAINTENANCE_REQUESTED')
+            _require(closing or (action == 'maintenance-on' and phase == 'MAINTENANCE_REQUESTED')
                      or (action == 'transition' and phase in early)
                      or (action == 'heartbeat' and phase in early.values()))
         elif acquiring:
@@ -50,7 +51,11 @@ def _drained_command(*, session, identity, graph, image_inspect, action, retenti
         if after_retention:
             _require(action == 'heartbeat' and phase == remote and retention_sha256 is not None)
             stage = 'AFTER_CHECKPOINT'
-        if serving:
+        if closing:
+            # Only the post-stop owner uses this path. Ordinary serving
+            # transitions must still reject TRAFFIC_BLOCKED as their source.
+            phase, action = drained, 'transition'
+        elif serving:
             if action == 'transition':
                 phase = early[phase]
         elif action == 'checkpoint':

@@ -290,6 +290,21 @@ async function retainedTransportFence(state,nginxId,sessionFile,mixed) {
   const operation=checkpointSession(sessionFile);
   assert.match(operation.deploymentId,/^deploy-[a-zA-Z0-9_-]{1,43}$/);
   assert.equal(operation.phase,'SERVICES_DRAINED');
+  const {before,holds,inspect,physical}=await observeStoppedTransport(state,nginxId,operation,mixed);
+  const receipt={format:'sabalan-incident-transport-hold/v1',operation:operation.deploymentId,
+    head:state.publication.publicationSha256,originalEdge:inspect()[1].Id,transport:before,
+    businessOutcome:'UNKNOWN',retirementAllowed:false,holds};
+  const dir='/var/lib/sabalan-blue-green';
+  const file=path.join(dir,'transport-hold-'+operation.deploymentId+'.json');
+  const fd=fs.openSync(file,'wx',0o400);
+  try{fs.writeFileSync(fd,JSON.stringify(receipt)+'\n');fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
+  const parent=fs.openSync(dir,'r');try{fs.fsyncSync(parent);}finally{fs.closeSync(parent);}
+  assert.deepEqual(JSON.parse(fs.readFileSync(file)),receipt);
+  if(mixed)return ()=>assert.deepEqual(physical(),before);
+  console.error('ERP_REFRESH_TRANSPORT_CLOSED_RETAINED',holds.length);
+}
+
+async function observeStoppedTransport(state,nginxId,operation,mixed) {
   if(mixed) {
     assert.equal(operation.targetCommit,mixed.target);
     assert.equal(state.publication.generation,2);
@@ -402,17 +417,32 @@ async function retainedTransportFence(state,nginxId,sessionFile,mixed) {
   assertTerminalAcksIdle(path.join(state.root,'journals'));
   assert.deepEqual(physical(),before);
   assertProtectedLock('/opt/sabalanerp');
-  const receipt={format:'sabalan-incident-transport-hold/v1',operation:operation.deploymentId,
-    head:state.publication.publicationSha256,originalEdge:inspect()[1].Id,transport:before,
-    businessOutcome:'UNKNOWN',retirementAllowed:false,holds};
-  const dir='/var/lib/sabalan-blue-green';
-  const file=path.join(dir,'transport-hold-'+operation.deploymentId+'.json');
-  const fd=fs.openSync(file,'wx',0o400);
-  try{fs.writeFileSync(fd,JSON.stringify(receipt)+'\n');fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
-  const parent=fs.openSync(dir,'r');try{fs.fsyncSync(parent);}finally{fs.closeSync(parent);}
-  assert.deepEqual(JSON.parse(fs.readFileSync(file)),receipt);
-  if(mixed)return ()=>assert.deepEqual(physical(),before);
-  console.error('ERP_REFRESH_TRANSPORT_CLOSED_RETAINED',holds.length);
+  return {before,holds,inspect,physical};
+}
+
+// A read-only census before recording SERVICES_DRAINED. Only the original
+// checkpoint fence above can persist the incident under the drained session.
+export async function _observeSmsStops({deploymentId,nginxId,target,head}) {
+  const repository='/opt/sabalanerp';
+  const file=path.join(repository,'reports/deploy/active-deployment-session.json');
+  assert.match(nginxId,/^[a-f0-9]{64}$/);
+  assert.match(deploymentId,/^deploy-[a-zA-Z0-9_-]{1,43}$/);
+  assertProtectedLock(repository);
+  const bytes=readPinnedContent(file,undefined,{maximum:1024**2});
+  const session=JSON.parse(bytes);
+  assert.equal(session.deploymentId,deploymentId);
+  assert.equal(session.phase,'TRAFFIC_BLOCKED');
+  assert.equal(session.targetCommit,target);
+  const {state,old,service,active,current,previous}=await _smsFallbackPair({target,head});
+  assert.equal(session.rollbackReleaseSet.backend,old.image);
+  assert.equal(session.rollbackReleaseSet.frontend,previous.image);
+  const {physical,before}=await observeStoppedTransport(state,nginxId,session,
+    {target,old,service,active,current});
+  assert.deepEqual(await inspectProtectedErpFallback(repository),state);
+  assert.ok(readPinnedContent(file,undefined,{maximum:1024**2}).equals(bytes));
+  assert.deepEqual(physical(),before);
+  assertProtectedLock(repository);
+  return createHash('sha256').update(JSON.stringify(before)).digest('hex');
 }
 
 // Inspect the exact rollback pair before Maintenance and again at capture.

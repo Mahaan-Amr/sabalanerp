@@ -111,8 +111,27 @@ def _acquire_sms_release(*, lock, operation, maintenance, comparison, operator_c
             nonlocal entered
             require(not entered)
             entered = True
-            return _block_traffic(lock=lock, acquired=acquired, identity=identity, pin=pin,
-                                  operator_commit=operator_commit, advisory_pid=holder.pid, guard=guard)
+            common = dict(lock=lock, identity=identity, pin=pin, operator_commit=operator_commit,
+                          advisory_pid=holder.pid)
+            blocked = _block_traffic(acquired=acquired, guard=guard, **common)
+            finished = False
+
+            def checkpoint_after_stop():
+                # No stop authority here. Only the original drain executor
+                # may call this, after closing the installation inventory.
+                nonlocal finished
+                require(not finished)
+                finished = True
+                from erp_sms_checkpoint_owner import _capture_drained_checkpoint
+                guard()
+                drained = _finish_sms_drain(blocked=blocked, guard=guard, **common)
+                guard()
+                result = _capture_drained_checkpoint(session=drained, maintenance=maintenance,
+                                                     configuration_mode='legacy', promotion_recheck=promotion, **common)
+                guard()
+                return result
+
+            return blocked, checkpoint_after_stop
 
         yield acquired, identity, pin, promotion, holder.pid, guard, block_traffic
         guard()
@@ -177,3 +196,77 @@ def _block_traffic(*, lock, acquired, identity, pin, operator_commit, advisory_p
     _active_marker(session=blocked, **common)
     verify(blocked)
     return blocked
+
+
+def _finish_sms_drain(*, lock, blocked, identity, pin, operator_commit, advisory_pid, guard):
+    """Observe stopped carriers and the original quiet lease before advancing once."""
+    from erp_sms_checkpoint_marker import _checkpoint_marker
+    from erp_sms_drain_readback import _drain_readback
+    from erp_sms_drained_lease import _quiet_lease
+    from erp_sms_heartbeat import _sms_heartbeat
+    from erp_sms_owner_sources import _source_guard
+    from erp_sms_phase_readback import _sms_phase_readback
+
+    guard()
+    operation = blocked['deploymentId']
+    require(blocked['phase'] == 'TRAFFIC_BLOCKED')
+    common = dict(lock=lock, identity=identity, advisory_pid=advisory_pid)
+    raw = _sms_saved_plan(lock=lock, session=blocked, operator_commit=operator_commit, phase='TRAFFIC_BLOCKED')
+    sources = _source_guard(plan_raw=raw, operator_commit=operator_commit, lock=lock, session=blocked)
+    marker = _checkpoint_marker(lock=lock, session=blocked, pin=pin, phase='TRAFFIC_BLOCKED')
+    quiet, started = _quiet_lease(session=blocked, phase='TRAFFIC_BLOCKED', **common)
+
+    carriers = _drain_readback(lock=lock, blocked=blocked, identity=identity, pin=pin, started=started)
+
+    def stopped():
+        guard()
+        sources()
+        marker()
+        quiet()
+        script = """import { _observeSmsStops } from './erp-edge-fallback.mjs';
+const [deploymentId,nginxId,target,head]=process.argv.slice(1);
+process.stdout.write(await _observeSmsStops({deploymentId,nginxId,target,head}));"""
+        proc = subprocess.run(['/usr/bin/node', '--input-type=module', '-e', script, operation,
+                               pin['fleet']['nginx']['container'], blocked['targetCommit'], pin['release']['erpEdge']['head']],
+                              cwd=Path(__file__).parent, stdin=subprocess.DEVNULL, capture_output=True,
+                              env=dict(PATH='/usr/bin:/bin', LC_ALL='C'), timeout=45, pass_fds=(9,))
+        require(proc.returncode == 0 and not proc.stderr and re.fullmatch(rb'[a-f0-9]{64}', proc.stdout))
+        sources()
+        marker()
+        carriers()
+        quiet()
+        guard()
+        return proc.stdout
+
+    baseline = stopped()
+    graph = transport.render_graph(ENV_FILE, identity, ROOT)
+    require(transport.verify_control_graph(operation, graph)
+            == transport.verify_original_roles(identity, graph, pin['release']['operation']))
+    image, = json.loads(_docker('image', 'inspect', blocked['controlImage']))
+    args, env = _drained_command(session=blocked, identity=identity, graph=graph,
+                                 image_inspect=image, action='finish-drain')
+    try:
+        _render_checkpoint(args, env, graph, identity)
+        readback = _sms_phase_readback(lock=lock, session=blocked)
+        require(stopped() == baseline)
+        child = subprocess.run(args, cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
+        require(child.returncode == 0)
+    finally:
+        env.clear()
+    guard()
+    current = dict(blocked, phase='SERVICES_DRAINED')
+    drained, stamp = _quiet_lease(session=current, phase='SERVICES_DRAINED', **common)
+    require(stamp == started)
+    closed = _checkpoint_marker(lock=lock, session=current, pin=pin)
+    heartbeat = _sms_heartbeat(session=current, pin=pin, plan_raw=raw, operator_commit=operator_commit,
+                               before_retention=True, **common)
+    require(heartbeat() is True)
+    renewed = readback()
+    require(renewed == current)
+    sources()
+    closed()
+    carriers()
+    drained()
+    guard()
+    return renewed

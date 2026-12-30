@@ -13,6 +13,11 @@ from erp_sms_lease import _private, _require
 
 
 def _sms_drained_lease(*, lock, session, identity, advisory_pid):
+    return _quiet_lease(lock=lock, session=session, identity=identity, advisory_pid=advisory_pid,
+                        phase='SERVICES_DRAINED')
+
+
+def _quiet_lease(*, lock, session, identity, advisory_pid, phase):
     """Return only a bound pre-launch recheck. Do not probe during the child
     or after checkpoint publication. Both change the expected observation.
     """
@@ -25,7 +30,8 @@ def _sms_drained_lease(*, lock, session, identity, advisory_pid):
         operation = original['deploymentId']
         target = original['targetCommit']
         _require(re.fullmatch(RELEASE, operation) and original['releaseId'] == operation[7:]
-                 and original['phase'] == 'SERVICES_DRAINED' and original['bootstrap'] is False
+                 and type(phase) is str and phase in ('TRAFFIC_BLOCKED', 'SERVICES_DRAINED')
+                 and original['phase'] == phase and original['bootstrap'] is False
                  and original['previousApplicationTopology'] == original['targetApplicationTopology'] == 'erp-only'
                  and re.fullmatch('[a-f0-9]{40}', target)
                  and type(original['owner']) is str and original['owner']
@@ -71,7 +77,7 @@ def _sms_drained_lease(*, lock, session, identity, advisory_pid):
             AND (SELECT 100.0 * count(*) / current_setting('max_connections')::int FROM pg_stat_activity) < 85
             AND EXISTS (SELECT FROM public.deployment_operations d
               WHERE d.id='{operation}' AND d."releaseId"='{operation[7:]}' AND d."targetCommit"='{target}'
-                AND d.phase='SERVICES_DRAINED' AND d."activeKey"='production' AND d."completedAt" IS NULL
+                AND d.phase='{phase}' AND d."activeKey"='production' AND d."completedAt" IS NULL
                 AND d."checkpointJson" IS NULL
                 AND sha256(convert_to(d.owner,'UTF8'))=decode('{owner}','hex')
                 AND sha256(convert_to(d."leaseToken",'UTF8'))=decode('{token}','hex')

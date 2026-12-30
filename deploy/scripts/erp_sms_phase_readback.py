@@ -70,6 +70,7 @@ def _sms_phase_readback(*, lock, session):
         prior = session['phase']
         target = {'LEASE_ACQUIRED': 'MAINTENANCE_REQUESTED',
                   'MAINTENANCE_REQUESTED': 'TRAFFIC_BLOCKED',
+                  'TRAFFIC_BLOCKED': 'SERVICES_DRAINED',
                   'SERVICES_DRAINED': 'LOCAL_CHECKPOINT_VERIFIED',
                   'LOCAL_CHECKPOINT_VERIFIED': 'REMOTE_CHECKPOINT_VERIFIED'}[prior]
         require(re.fullmatch(RELEASE, operation) and operation == 'deploy-' + session['releaseId']

@@ -74,3 +74,16 @@ class Terminal(unittest.TestCase):
                 if selector not in ('rollback-off', 'rollback-reclose'):
                     self.assertEqual(env['DEPLOYMENT_RESULT'], 'RECOVERY_REQUIRED' if phase == 'RECOVERY_REQUIRED' else 'ROLLED_BACK')
                     self.assertEqual(env['DEPLOYMENT_ORIGINAL_RESULT'], 'ROLLED_BACK' if phase == 'COMPLETED_WITH_NOTIFICATION_FAILURE' else '')
+
+    @patch.object(t, 'verify_fleet_graph')
+    @patch.object(t.owner, 'database_transport', return_value=(SimpleNamespace(username='owner'), None, None))
+    def test_return_from_stopped_enrollment_only(self, *mocks):
+        def render(phase, retained=True):
+            return c._drained_command(session=dict(session, phase=phase), action='begin-rollback-558',
+                after_retention=retained, retention_sha256=sha, graph=graph, identity=identity, image_inspect=control)
+        for phase in ('MUTATION_STARTED', 'MIGRATIONS_APPLIED', 'RELEASE_STARTED'):
+            argv, env = render(phase)
+            self.assertEqual((argv[-1], env['DEPLOYMENT_PHASE']), ('transition', 'ROLLBACK_STARTED'))
+            self.assertRaises(ValueError, render, phase, False)
+        for phase in ('TRAFFIC_OPENED', 'RECOVERY_REQUIRED', 'GATES_PASSED', 'ROLLBACK_STARTED'):
+            self.assertRaises(ValueError, render, phase)

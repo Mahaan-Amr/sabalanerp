@@ -29,7 +29,7 @@ def _finish_journal(*, lock, traffic_cut, guard, deadline):
 
 
 def _rollback_finish_journal(*, lock, rollback_cut, guard, deadline):
-    """Use only the original _pre_stage_history rollback cut under the same holder.
+    """Use only the original journal rollback cut under the same holder.
 
     The caller separately verifies the restored SQL lease, ingress and terminal
     result. No renewal or other append may intervene before maintenance-off.
@@ -43,6 +43,33 @@ def _rollback_history(rows, original, require, fields, timestamp):
     last = rows[-1]
     require(set(last) == fields and last['event'] == 'phase-transition'
             and last['phase'] == active_phase)
+    if rows[-2]['event'] == 'biometric-enrolled-return-completed':
+        from erp_sms_pre_stage_history import _enrollment_history
+        heartbeat, *suffix = rows[-6:-1]
+        phase = heartbeat['phase']
+        inventory, reference, _, expiry = _enrollment_history(rows[:-5], original, phase)
+        require([r['event'] for r in suffix] == ['biometric-enrolled-return-prepared',
+                'biometric-enrolled-reader-created', 'biometric-enrolled-reader-created',
+                'biometric-enrolled-return-completed'])
+        last_at = timestamp(heartbeat['at'])
+        for event in suffix:
+            require(event['phase'] == phase and set(event) == fields | {'details'}
+                    and last_at <= timestamp(event['at']) < expiry)
+            last_at = timestamp(event['at'])
+        prepared, worker, api, completed = [r['details'] for r in suffix]
+        common = dict(inventorySha256=inventory, recoveryReference=reference, decisionSha256=prepared['decisionSha256'])
+        staged = prepared['stagedIds']
+        ids = [worker['id'], api['id']]
+        unique = [*ids, *staged, worker['originalId'], api['originalId']]
+        require(type(staged) is list and len(staged) == 2 and len(set(unique)) == 6
+                and all(re.fullmatch('[a-f0-9]{64}', value) for value in [*unique, common['decisionSha256']])
+                and worker['service'] == 'backend' and worker['image'] == original['rollbackReleaseSet']['backend']
+                and re.fullmatch('backend-api-[a-f0-9]{48}', api['service'])
+                and re.fullmatch('sha256:[a-f0-9]{64}', api['image'])
+                and set(worker) == set(api) == {'id', 'image', 'service', 'originalId'}
+                and prepared == dict(common, stagedIds=staged) and completed == dict(common, createdIds=ids)
+                and last_at <= timestamp(last['at']) < expiry)
+        return last, heartbeat, expiry, timestamp(last['at'])
     mutation, expiry = _prepared_history(rows[:-1], original)
     last_at = timestamp(mutation['at'])
     renewals = rows[mutation['sequence']:-1]

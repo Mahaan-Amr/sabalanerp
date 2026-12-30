@@ -395,4 +395,11 @@ def _migrated_census(*, lock, session, identity, pin, started):
 
         return baseline[2][0], surrounding, running_pair, vacant, prestart
 
+    def stopped_ids(phase):
+        observed = observe(phase)
+        current, staged_api = created()
+        require(current == observed == observe(phase))
+        return [current[1], staged_api]
+
+    observe.stopped_ids = stopped_ids
     return observe, partial_guard, bind_worker

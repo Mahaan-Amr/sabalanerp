@@ -244,7 +244,13 @@ def _rollback_readback(*, lock, guard, holder, proof, observed, session, facts, 
                          and _time(request['at']) <= _time(activation['at']))
             else:
                 beat, transition, request, event = rows[-4:]
-            _require(beat['event'] == 'lease-heartbeat' and beat['phase'] == 'MUTATION_STARTED'
+            if beat['event'] == 'biometric-enrolled-return-completed':
+                from erp_sms_finish_journal import _rollback_history
+                fields = {'sequence', 'at', 'deploymentId', 'phase', 'event', 'previousHash', 'hash'}
+                _, beat, _, _ = _rollback_history(rows[:transition['sequence']], original, _require, fields, _time)
+            else:
+                _require(beat['phase'] == 'MUTATION_STARTED')
+            _require(beat['event'] == 'lease-heartbeat'
                      and transition['event'] == 'phase-transition' and transition['phase'] == 'ROLLBACK_STARTED'
                      and request['event'] == 'maintenance-deactivation-requested' and request['phase'] == 'ROLLBACK_STARTED'
                      and event['event'] == 'deployment-finished' and event['phase'] == result)

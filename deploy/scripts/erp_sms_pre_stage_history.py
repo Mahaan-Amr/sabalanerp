@@ -1,4 +1,4 @@
-"""Observe the original journal before staging. No lease or staging authority."""
+"""Observe the original journal through a pre-stage or sealed return. No mutation authority."""
 
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
@@ -121,20 +121,51 @@ def _prepared_history(rows, session):
     return mutation, _heartbeat(rows[prepared['sequence'] - 2], remote['phase'])
 
 
+def _enrollment_history(rows, session, phase):
+    """The installation may complete exactly once before a stopped return."""
+    mutation, = [r for r in rows if r['event'] == 'phase-transition' and r['phase'] == _MUTATION]
+    _, expires = _prepared_history(rows[:mutation['sequence'] + 1], session)
+    inventory, = [r for r in rows if r['event'] == 'biometric-reader-inventory']
+    prepared, = [r for r in rows if r['event'] == 'biometric-installation-prepared']
+    current, at, completed = _MUTATION, _time(mutation['at']), None
+    next_phase = {_MUTATION: 'MIGRATIONS_APPLIED', 'MIGRATIONS_APPLIED': 'RELEASE_STARTED'}
+    for event in rows[mutation['sequence']:]:
+        now = _time(event['at'])
+        _require(at <= now < expires)
+        if event['event'] == 'phase-transition':
+            _require(completed and set(event) == _FIELDS and event['phase'] == next_phase[current])
+            current = event['phase']
+        elif event['event'] == 'biometric-installation-completed':
+            _require(not completed and current == event['phase'] == _MUTATION)
+            completed = event['details']
+            _require(type(completed['generation']) is int and completed['generation'] == 1
+                     and completed['installation'] == prepared['hash'] and _digest(completed['operationId'])
+                     and _digest(completed['recoveryReference'])
+                     and completed['recoveryReference'] != prepared['details']['legacyCheckpoint'])
+        else:
+            expires = _heartbeat(event, current)
+            _require(at <= expires - timedelta(seconds=1200))
+        at = now
+    _require(completed and phase == current and rows[-1]['event'] == 'lease-heartbeat')
+    return inventory['details']['inventorySha256'], completed['recoveryReference'], completed['operationId'], expires
+
+
 def _pre_stage_history(*, lock, session):
     """Bind at mutation readback. The caller separately owns the live lease and fleet census."""
-    def guard():
+    def guard(sealed=False):
         _require(os.getpid() == owner and lock.fd == 9 and lock.check() == held and _same_json(session, original))
         for path in (reports / (operation + '.journal.jsonl'), reports / 'protected-configuration.current.json',
                      Path('/var/lib/sabalanerp/biometric-registry')):
+            if sealed and path != reports / (operation + '.journal.jsonl'):
+                continue
             try:
                 path.lstat()
             except FileNotFoundError:
                 continue
             raise RuntimeError(_HOLD)
 
-    def snapshot(phase):
-        guard()
+    def snapshot(phase, sealed=False):
+        guard(sealed)
         current, pin = _private(host, active, 0o600, 1024**2)
         _require(_same_json(current, dict(original, phase=phase)))
         host.trusted(journal)
@@ -147,8 +178,71 @@ def _pre_stage_history(*, lock, session):
                 _require(os.path.samestat(before, info) and before.st_size == len(raw) == info.st_size
                          and before.st_ctime_ns == info.st_ctime_ns and before.st_mtime_ns == info.st_mtime_ns)
         _require(raw.endswith(b'\n') and _private(host, active, 0o600, 1024**2)[1] == pin)
-        guard()
+        guard(sealed)
         return pin, before, raw
+
+    def enrolled(phase):
+        # Bind to this owner's original mutation prefix and inode. The caller
+        # independently pins both sealed files and the actual stopped pair.
+        nonlocal failed
+        _require(not failed and phase in (_MUTATION, 'MIGRATIONS_APPLIED', 'RELEASE_STARTED'))
+        failed = True
+        source_pin, named, raw = snapshot(phase, True)
+        _require(os.path.samestat(inode, named) and raw.startswith(prefix)
+                 and (phase != _MUTATION or source_pin == stamp))
+        records = list(_journal_entries(operation, _require, raw))
+        inventory, reference, installation, expires = _enrollment_history(records, original, phase)
+        last_at = _time(records[-1]['at'])
+
+        def timely(at):
+            now = datetime.now(timezone.utc)
+            _require(at <= now and now + timedelta(seconds=30) < expires)
+
+        timely(last_at)
+        consumed = False
+
+        def accept():
+            nonlocal consumed
+            _require(not consumed)
+            consumed = True
+            session_pin, file, full = snapshot(phase, True)
+            _require(source_pin == session_pin and os.path.samestat(file, named) and full.startswith(raw))
+            suffix = list(_journal_entries(operation, _require, full[len(raw):], len(records), records[-1]['hash']))
+            _require(len(suffix) == 4)
+            at = last_at
+            for event in suffix:
+                _require(set(event) == _FIELDS | {'details'} and event['phase'] == phase
+                         and at <= _time(event['at']))
+                at = _time(event['at'])
+            timely(at)
+            previous = phase
+            invalid = False
+
+            def verify(expected):
+                nonlocal previous, session_pin, file, full, at, invalid
+                _require(not invalid)
+                invalid = True
+                pin, observed, data = snapshot(expected, True)
+                _require(os.path.samestat(file, observed))
+                if expected != previous:
+                    _require(previous == phase and expected == _ROLLBACK and data.startswith(full)
+                             and pin[0][0] == source_pin[0][0] and pin[0][1] != source_pin[0][1])
+                    transition, = _journal_entries(operation, _require, data[len(full):],
+                                                    suffix[-1]['sequence'], suffix[-1]['hash'])
+                    _require(set(transition) == _FIELDS and transition['event'] == 'phase-transition'
+                             and transition['phase'] == _ROLLBACK and at <= _time(transition['at']))
+                    previous, session_pin, file, full, at = expected, pin, observed, data, _time(transition['at'])
+                _require(session_pin == pin and full == data and observed.st_ctime_ns == file.st_ctime_ns
+                         and observed.st_mtime_ns == file.st_mtime_ns)
+                timely(at)
+                invalid = False
+                if expected == _ROLLBACK:
+                    return (dict(deepcopy(original), phase=expected), pin,
+                            (file.st_dev, file.st_ino, file.st_size, file.st_ctime_ns, file.st_mtime_ns))
+
+            return suffix, verify
+
+        return inventory, reference, installation, accept
 
     def check(phase):
         nonlocal prefix, stamp, inode, last, expiry, failed
@@ -203,6 +297,7 @@ def _pre_stage_history(*, lock, session):
             last = row
         failed = False
         check(_MUTATION)
+        check.enrolled = enrolled
         return check
     except Exception:
         raise RuntimeError(_HOLD) from None

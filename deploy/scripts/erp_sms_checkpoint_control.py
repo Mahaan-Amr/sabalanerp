@@ -76,7 +76,7 @@ def _drained_command(*, session, identity, graph, image_inspect, action, retenti
         elif starting or released:
             _require(after_retention is True and retention_sha256 is not None
                      and re.fullmatch('[a-f0-9]{64}', session['leaseToken'])
-                     and ((starting and migrated) or (released and (measuring or gates or action == 'heartbeat'))))
+                     and ((starting and migrated) or (released and (measuring or gates or action in ('heartbeat', 'begin-rollback-558')))))
         mutating = phase == 'MUTATION_STARTED'
         begin = action == 'begin-installation'
         finish = action == 'finish-migrations'
@@ -100,7 +100,8 @@ def _drained_command(*, session, identity, graph, image_inspect, action, retenti
         }
         returning = action in ('rollback-off', 'rollback-reclose', 'notify-rollback', *rollback_outcomes)
         if restore or rollback or rollback_gates or returning:
-            _require(phase == ('MUTATION_STARTED' if rollback else 'ROLLBACK_STARTED') and after_retention is True and retention_sha256 is not None
+            _require((mutating or migrated or released if rollback else phase == 'ROLLBACK_STARTED')
+                     and after_retention is True and retention_sha256 is not None
                      and re.fullmatch('[a-f0-9]{64}', session['leaseToken'])
                      and not {'purpose', 'firstRoleCutover', 'firstRoleRuntime', 'preservedClamav'}.intersection(session)
                      and not session['rollbackReleaseSet'].get('clamav')

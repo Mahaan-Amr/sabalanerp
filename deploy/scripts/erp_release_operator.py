@@ -922,6 +922,111 @@ def first_private(host, lock, action, digest):
         returned=host.file_digest(archive / 'closed.json'), productionAdmission=False)))
 
 
+def _supervise_sms(operator_commit, operation, target, manifest_digest, registry_digest,
+                   maintenance, comparison, installation_approval):
+    """Private systemd entry, called only by the reviewed workstation bootstrap."""
+    import fcntl
+    from erp_native_release import RELEASE, observer
+    from erp_sms_acquire import _acquire_sms_release
+    from erp_sms_installation import _reviewed_inputs
+    from erp_sms_owner_sources import _check_sms_owner_sources
+    from erp_sms_source_peer import _systemd_owner
+    from native_advisory import InheritedHost
+
+    require(sys.flags.isolated and sys.flags.no_site and sys.dont_write_bytecode
+            and sys.pycache_prefix == '/dev/null' and sys.argv == ['-c']
+            and Path.cwd() == ROOT and os.getppid() == 1 and os.geteuid() == os.getegid() == 0
+            and re.fullmatch('[a-f0-9]{40}', operator_commit) and CHECKOUT == BASE / ('operator-' + operator_commit)
+            and re.fullmatch(RELEASE, operation) and re.fullmatch('[a-f0-9]{40}', target)
+            and all(re.fullmatch(HASH, h) for h in (manifest_digest, registry_digest, maintenance,
+                                                    comparison, installation_approval)))
+    scope = (operator_commit, operation, target, manifest_digest, registry_digest,
+             maintenance, comparison, installation_approval)
+    unit = 'sabalan-erp-' + hashlib.sha256(json.dumps(scope, separators=(',', ':')).encode('ascii')).hexdigest() + '.service'
+    require(Path('/proc/self/cgroup').read_bytes() == ('0::/system.slice/' + unit + '\n').encode('ascii'))
+    os.umask(0o077)
+    os.environ.clear()
+    os.environ.update(ENV)
+    host = observer()
+    path = STATE / 'deployment.lock'
+    host.trusted(path)
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC)
+    if fd != 9:
+        try:
+            try:
+                os.fstat(9)
+            except OSError as error:
+                import errno
+                require(error.errno == errno.EBADF)
+            else:
+                raise RuntimeError('ERP_SMS_OWNER_FD_BUSY')
+            os.dup2(fd, 9, inheritable=False)
+        finally:
+            os.close(fd)
+    try:
+        fcntl.flock(9, fcntl.LOCK_NB | fcntl.LOCK_EX)
+        lock = InheritedHost()
+        owner = _systemd_owner(os.getpid())
+        plan, fleet = _reviewed_inputs(host, maintenance, comparison)
+        require(plan['applicationCommit'] == target and plan['operations']['registryReceipt']['sha256'] == registry_digest)
+        files = plan['operations']['files']
+
+        def reviewed_inputs():
+            lock.check()
+            require(_systemd_owner(os.getpid()) == owner
+                    and _reviewed_inputs(host, maintenance, comparison) == (plan, fleet))
+            _check_sms_owner_sources(operations=plan['operations'], operator_commit=operator_commit)
+            for name, digest in files.items():
+                if not name.startswith(('deploy/', 'scripts/', 'backend/scripts/')):
+                    continue
+                require(re.fullmatch(r'[A-Za-z0-9_.@-]+(?:/[A-Za-z0-9_.@-]+)*', name)
+                        and not {'.', '..'}.intersection(name.split('/')) and re.fullmatch(HASH, digest))
+                item = CHECKOUT / name
+                host.trusted(item)
+                info = item.lstat()
+                require(item.resolve(strict=True) == item and stat.S_ISREG(info.st_mode)
+                        and info.st_uid == 0 and not info.st_mode & 0o022 and host.file_digest(item) == digest)
+            lock.check()
+
+        reviewed_inputs()
+        # Native maintenance must forecast both hosts. Never request cleanup
+        # or count hypothetical reclamation against the live reserve.
+        command = ['/bin/sh', HERE / 'storage-preflight.sh', ENV_FILE, ROOT, CHECKOUT,
+                   '0', '0', 'docker-compose.prod.yml', plan['images']['backend']['image'],
+                   plan['images']['frontend']['image'], '']
+        result = subprocess.run(command, cwd=ROOT, pass_fds=(9,), check=True, timeout=300,
+            stdin=subprocess.DEVNULL, capture_output=True,
+            env=dict(ENV, DEPLOYMENT_APPLICATION_TOPOLOGY='erp-only', DEPLOYMENT_STORAGE_STAGE='native-backup'))
+        prerequisites, local, independent = map(json.loads, result.stdout.splitlines())
+        require(prerequisites == dict(format='sabalan-host-backup-retention-prerequisites/v1',
+                                      inspected=True, sshStarted=False, mutation=False))
+        require(local['mode'] == 'plan' and local['stage'] == 'maintenance' and local['project'] == 'sabalanerp'
+                and local['sufficient'] is True and independent['mode'] == 'forecast'
+                and independent['sufficient'] is True and independent['requiredBytes'] == local['remoteRequiredBytes'])
+        reviewed_inputs()
+        with _acquire_sms_release(lock=lock, operation=operation, maintenance=maintenance,
+                comparison=comparison, operator_commit=operator_commit, registry_digest=registry_digest,
+                manifest_digest=manifest_digest, installation_approval=installation_approval) as release:
+            acquired, _, _, _, _, guard, block_traffic = release
+            require(acquired['targetCommit'] == target and acquired['deploymentId'] == operation)
+            guard()
+            blocked, drain_readers = block_traffic()
+            require(blocked['phase'] == 'TRAFFIC_BLOCKED')
+            stop_and_checkpoint = drain_readers()
+            remote, window, begin_installation = stop_and_checkpoint()
+            require(remote['phase'] == 'REMOTE_CHECKPOINT_VERIFIED' and time.monotonic() < window[0])
+            current, migrate_and_retain = begin_installation()
+            require(current['phase'] == 'MUTATION_STARTED')
+            _, _, _, advance_release = migrate_and_retain()
+            passed, _, _, publish = advance_release()
+            require(passed['phase'] == 'GATES_PASSED' and time.monotonic() < window[0])
+            publish()
+            guard()
+        require(_systemd_owner(os.getpid()) == owner)
+    finally:
+        os.close(9)
+
+
 def supervise(action, digest, expected):
     import fcntl
     import erp_edge_refresh as refresh

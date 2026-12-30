@@ -2786,7 +2786,7 @@ async function inspectPartialReplacement({session, sessionPath, rows, pin, remot
   const first = readerCensus();
   // A sealed pair is also the successful staging state. Only the private
   // interruption channel may ask for a hold on this otherwise valid shape.
-  const pairedHold = process.env.SABALAN_EXPECT_READER_INVENTORY_SHA256 !== undefined &&
+  const pairedHold = (history?.intentOnly || process.env.SABALAN_EXPECT_READER_INVENTORY_SHA256 !== undefined) &&
     first.length === 2 && first.every(row => row.State.Status === 'created');
   if (!history && !pairedHold && first.length !== 1 && !(first.length === 2 &&
       first.some(row => row.State.Status === 'created') && first.some(row => row.State.Status === 'exited'))) return;
@@ -2845,7 +2845,7 @@ async function inspectPartialReplacement({session, sessionPath, rows, pin, remot
         evidence.publicationSha256 === inventory.publicationSha256 && isDeepStrictEqual(evidence.readers,inventory.readers) &&
         ['deploymentId','releaseId','targetCommit','maintenanceSha256'].every(k => evidence[k] === request[k]));
       const worker = enrollmentWorker(inventory,p.validFrom);
-      if (history) {
+      if (history && !history.intentOnly) {
         // Reconstruct only from the original authenticated cut. The journal's
         // facts are evidence for comparison, never independent admission.
         const {facts, reason} = history.prior;
@@ -2907,6 +2907,9 @@ async function inspectPartialReplacement({session, sessionPath, rows, pin, remot
     return matches[0];
   };
   const prior = observe(first);
+  // An intent can survive a crash before any Engine response. Only
+  // classify the unchanged pre-create cut, never infer a created ID.
+  if (history?.intentOnly) required(isDeepStrictEqual(prior, history.prior));
   await guard();
   const second = readerCensus();
   required(isDeepStrictEqual(first,second) && isDeepStrictEqual(prior,observe(second)));
@@ -2944,7 +2947,7 @@ async function inspectPartialReplacement({session, sessionPath, rows, pin, remot
       await check();
       return {inventorySha256:prior.inventorySha256, definitionSha256:prior.definitionSha256};
     }});
-  if (history) {
+  if (history && !history.intentOnly) {
     const {legacyRestorePlan} = await import('./biometric-legacy-restore-plan.mjs');
     const {verifyLegacyReplay} = await import('./biometric-legacy-replay.mjs');
     const {checkLegacyReplayNames} = await import('./biometric-legacy-name-check.mjs');
@@ -2977,6 +2980,13 @@ async function inspectPartialReplacement({session, sessionPath, rows, pin, remot
     item.service === plan.readers[index].service && !item.previousIdPresent &&
     item.occupied === (plan.readers[index].state === 'created')), 'ERP_LEGACY_READER_NAME_CONFLICT');
   await recheck();
+  if (history?.intentOnly) {
+    const ids = legacyJournalPrefix({plan, inventory:recorded, prior,
+      before:history.before, rows:history.rows});
+    required(ids.size === 0);
+    await transition.recheck();
+    throw new Error('ERP_LEGACY_INTENT_ONLY_HOLD');
+  }
   // This private comparison is specific to the pre-seal interruption
   // inspection. No ordinary command is allowed to consume it as admission.
   const expected = process.env.SABALAN_EXPECT_READER_INVENTORY_SHA256;

@@ -768,6 +768,12 @@ local Engine socket, a fresh API version and the verified project names.
 It cannot start or remove containers. No operator command currently grants
 authority to begin this replacement. A stage decision cannot grant recovery.
 
+After an intent alone and a new heartbeat, early inspection may report
+`ERP_LEGACY_INTENT_ONLY_HOLD` only if both the live census and name
+ownership still match the original cut and the restored plan authenticates
+that exact intent. This cannot prove an Engine request was never sent.
+Do not retry, advance or emit the staging comparison.
+
 When an independent recovery owner has recorded a nonempty prefix and a new
 heartbeat is present, early inspection compares the original stage decision,
 sealed definitions, full reader census and global name ownership.

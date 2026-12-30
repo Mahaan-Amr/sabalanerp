@@ -109,8 +109,9 @@ export function legacyHistory(rows) {
   check(index > 0 && rows[index].event === prepared && rows[index - 1].event === 'lease-heartbeat');
   let end = index + 1;
   while (rows[end]?.event === event) end++;
-  check(end > index + 1 && end <= index + 3 && end < rows.length &&
+  check(end <= index + 3 && end < rows.length &&
     rows.slice(end).every(row => row.event === 'lease-heartbeat' && row.phase === phase &&
       timestamp(row.at) >= timestamp(rows[end - 1].at)));
-  return {before:rows.slice(0,index), rows:rows.slice(0,end), prior:rows[index].details.prior};
+  return {before:rows.slice(0,index), rows:rows.slice(0,end), prior:rows[index].details.prior,
+    intentOnly:end === index + 1};
 }

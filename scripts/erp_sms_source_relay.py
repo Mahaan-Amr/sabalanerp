@@ -80,6 +80,19 @@ def _pins(commit, names):
     return {name: hashlib.sha256(source(name)).hexdigest() for name in names}
 
 
+def _operator_modules(commit):
+    raw = subprocess.check_output(['git', '--no-replace-objects', 'show',
+        commit + ':deploy/scripts/erp_sms_owner_sources.py'], cwd=_ROOT, timeout=10)
+    catalog, = [ast.literal_eval(node.value) for node in ast.parse(raw).body
+                if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)
+                and node.targets[0].id == '_SOURCES']
+    _require(all(re.fullmatch(r'[a-z0-9_-]+\.py', name) for name in catalog)
+             and 'erp_reader_census_source.py' in catalog and 'erp_sms_admission_scope.py' in catalog)
+    names = tuple(name[:-3] for name in catalog)
+    _require(len(set(names)) == len(names) and 'erp_release_operator' in names)
+    return names
+
+
 def _command(commit, backup, scope, *, interruption=False, before=False, armed=False, checkpoint=False, watch=False, terminal_ms=None):
     terminal = terminal_ms is not None
     if terminal:
@@ -90,14 +103,7 @@ def _command(commit, backup, scope, *, interruption=False, before=False, armed=F
         names = ('erp_sms_admin_channel', 'erp_sms_source_peer', 'erp_sms_stage_channel')
     if interruption or armed:
         _require(not backup and scope is not None and not before and not (interruption and armed))
-        raw = subprocess.check_output(['git', '--no-replace-objects', 'show',
-            commit + ':deploy/scripts/erp_sms_owner_sources.py'], cwd=_ROOT, timeout=10)
-        catalog, = [ast.literal_eval(node.value) for node in ast.parse(raw).body
-                    if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)
-                    and node.targets[0].id == '_SOURCES']
-        _require(all(re.fullmatch(r'[a-z0-9_-]+\.py', name) for name in catalog)
-                 and 'erp_reader_census_source.py' in catalog and 'erp_sms_admission_scope.py' in catalog)
-        names = tuple(name[:-3] for name in catalog)
+        names = _operator_modules(commit)
     pins = _pins(commit, names)
     root = ('/root/sabalan-recovery-private/sms-owner-' + commit if backup else
             '/var/lib/sabalan-blue-green/operator-' + commit + '/deploy/scripts')
@@ -117,10 +123,25 @@ def _command(commit, backup, scope, *, interruption=False, before=False, armed=F
         module, method, args = 'erp_sms_admission_scope', '_read_armed_scope', (commit, *scope)
     if interruption:
         module, method, args = 'erp_reader_census_source', '_reader_census', scope
+    return _ssh_bootstrap(root, pins, module, method, args, backup)
+
+
+def _ssh_bootstrap(root, pins, module, method, args, backup, *, unit=None):
     script = 'root,pins,module,method,args=' + repr((root, pins, module, method, args)) + '\n' + _BOOT
     encoded = base64.b64encode(script.encode('ascii')).decode('ascii')
     remote = ("exec /usr/bin/env -i HOME=/root PATH=/usr/bin:/bin /usr/bin/python3 -ISB -X pycache_prefix=/dev/null -c "
               "'import base64;exec(base64.b64decode(\"" + encoded + "\"))'")
+    if unit is not None:
+        _require(not backup and module == 'erp_release_operator' and method == '_supervise_sms'
+                 and re.fullmatch('[a-f0-9]{64}', unit))
+        # The SSH child only observes the service. Losing SSH must not
+        # restart it, replay a phase or turn its output into an admission.
+        remote = ('exec /usr/bin/systemd-run --quiet --wait --collect --service-type=exec '
+                  '--property=Restart=no --property=UMask=0077 --property=KillMode=control-group '
+                  '--property=StandardOutput=null --property=StandardError=null '
+                  '--working-directory=/opt/sabalanerp --unit=sabalan-erp-' + unit + '.service '
+                  + remote.removeprefix('exec '))
+        _require(len(remote) < 30000)
     return [r'C:\Windows\System32\OpenSSH\ssh.exe', '-T', '-a', '-x', '-l', 'root',
             '-oBatchMode=yes', '-oIdentitiesOnly=yes', '-oStrictHostKeyChecking=yes',
             '-oUpdateHostKeys=no', '-oClearAllForwardings=yes', '-oControlPath=none',
@@ -137,6 +158,22 @@ def _pre_drain_scope(*, operator_commit, operation, target, manifest_digest, reg
              and re.fullmatch('[a-f0-9]{40}', target)
              and all(re.fullmatch('[a-f0-9]{64}', value)
                      for value in (manifest_digest, registry_digest, maintenance, comparison)))
+    def check_selection():
+        # This is a separate protected workstation action for the reviewed
+        # combined migration. Never select a release from the SSH response.
+        _require(target == 'd9eac8a0a5333587c8693afd4536f417079442a9'
+                 and manifest_digest == 'b50ee080b8cf810987ab8792a77f91b02e5ccf131d3caa85564a4014991016b5')
+        _reviewed(operator_commit)
+        def git(*args):
+            return subprocess.check_output(['git', '--no-replace-objects', *args], cwd=_ROOT,
+                                           stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=12)
+        _require(git('rev-parse', 'origin/main').strip() == operator_commit.encode('ascii')
+                 and not git('status', '--porcelain', '--untracked-files=all')
+                 and git('merge-base', target, operator_commit).strip() == target.encode('ascii')
+                 and all(git('rev-parse', target + ':' + name) == git('rev-parse', operator_commit + ':' + name)
+                         for name in ('backend', 'frontend')))
+
+    check_selection()
     published = subprocess.check_output(
         ['git', 'ls-remote', '--exit-code', 'origin', 'refs/heads/main'], cwd=_ROOT,
         stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20)
@@ -193,19 +230,7 @@ def _pre_drain_scope(*, operator_commit, operation, target, manifest_digest, reg
         return consume(None)
 
     def issue_for_maintenance():
-        # This is a separate protected workstation action for the reviewed
-        # combined migration. Never select a release from the SSH response.
-        _require(target == 'd9eac8a0a5333587c8693afd4536f417079442a9'
-                 and manifest_digest == 'b50ee080b8cf810987ab8792a77f91b02e5ccf131d3caa85564a4014991016b5')
-        _reviewed(operator_commit)
-        def git(*args):
-            return subprocess.check_output(['git', '--no-replace-objects', *args], cwd=_ROOT,
-                                           stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=12)
-        _require(git('rev-parse', 'origin/main').strip() == operator_commit.encode('ascii')
-                 and not git('status', '--porcelain', '--untracked-files=all')
-                 and git('merge-base', target, operator_commit).strip() == target.encode('ascii')
-                 and all(git('rev-parse', target + ':' + name) == git('rev-parse', operator_commit + ':' + name)
-                         for name in ('backend', 'frontend')))
+        check_selection()
         _require(result is not None)
         fixed = result.copy()
         used = False

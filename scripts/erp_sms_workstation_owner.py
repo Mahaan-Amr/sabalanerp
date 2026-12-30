@@ -1,6 +1,8 @@
 """Private workstation coordination. The systemd launch belongs to the caller."""
 from contextlib import contextmanager
 import os
+import hashlib
+import json
 from pathlib import Path
 import re
 import subprocess
@@ -54,6 +56,8 @@ def _workstation_owner(*, operator_commit, operation, target, manifest_digest, r
 
     with child:
         active = used = complete = False
+        stop = threading.Event()
+        watcher = None
 
         def timeout():
             expired.set()
@@ -72,11 +76,22 @@ def _workstation_owner(*, operator_commit, operation, target, manifest_digest, r
             if line != b'DONE\n':
                 require(child.poll() is None)
 
-        def coordinate():
-            nonlocal used, complete
+        def coordinate(service=None):
+            nonlocal used, complete, watcher
             require(active and not used and (os.getpid(), threading.current_thread()) == owner)
             used = True
             try:
+                if service is not None:
+                    # Fail promptly even if systemd rejects the launch before
+                    # the owner connects. This watcher may reap only its own SSH.
+                    def watch_launch():
+                        while not stop.wait(0.5):
+                            if service.poll() not in (None, 0):
+                                timeout()
+                                return
+
+                    watcher = threading.Thread(target=watch_launch, daemon=True)
+                    watcher.start()
                 frame(b'BEFORE\n')
                 reviewed()
                 live()
@@ -120,6 +135,9 @@ def _workstation_owner(*, operator_commit, operation, target, manifest_digest, r
             require(complete)
         finally:
             active = False
+            stop.set()
+            if watcher is not None and watcher.ident is not None:
+                watcher.join()
             timer.cancel()
             if timer.ident is not None:
                 timer.join()
@@ -128,3 +146,37 @@ def _workstation_owner(*, operator_commit, operation, target, manifest_digest, r
             if child.poll() is None:
                 child.kill()
             child.wait()
+
+
+def _run_reviewed_release(*, operator_commit, operation, target, manifest_digest, registry_digest,
+                          maintenance, comparison, installation_approval):
+    """Single protected attempt for the published 558 to 560 selection. No CLI."""
+    relay._reviewed(operator_commit)
+    relay._require(re.fullmatch('[a-f0-9]{64}', installation_approval))
+    scope = (operator_commit, operation, target, manifest_digest, registry_digest,
+             maintenance, comparison, installation_approval)
+    unit = hashlib.sha256(json.dumps(scope, separators=(',', ':')).encode('ascii')).hexdigest()
+    with _workstation_owner(operator_commit=operator_commit, operation=operation, target=target,
+            manifest_digest=manifest_digest, registry_digest=registry_digest, maintenance=maintenance,
+            comparison=comparison, unit_digest=unit) as coordinate:
+        # The authenticated observer has released its pre-drain FD9 and
+        # confirmed LISTEN. Pass only public IDs and reviewed content pins.
+        modules = relay._operator_modules(operator_commit)
+        pins = relay._pins(operator_commit, modules)
+        root = '/var/lib/sabalan-blue-green/operator-' + operator_commit + '/deploy/scripts'
+        command = relay._ssh_bootstrap(root, pins, 'erp_release_operator', '_supervise_sms',
+                                       scope, False, unit=unit)
+        published = subprocess.check_output(['git', 'ls-remote', '--exit-code', 'origin', 'refs/heads/main'],
+            cwd=relay._ROOT, stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20)
+        relay._require(published.splitlines() == [(operator_commit + '\trefs/heads/main').encode('ascii')])
+        with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, close_fds=True, creationflags=subprocess.CREATE_NO_WINDOW) as service:
+            try:
+                coordinate(service)
+                relay._require(service.wait(timeout=60) == 0)
+            finally:
+                # The remote service is independent. Never signal it or
+                # issue a second launch after an ambiguous terminal result.
+                if service.poll() is None:
+                    service.kill()
+                service.wait()

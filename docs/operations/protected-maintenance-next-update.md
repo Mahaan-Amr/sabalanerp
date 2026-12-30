@@ -180,7 +180,13 @@ runner. During compare_before the workstation calls _compare_before_sms
 with the admitted operation, target, verified checkpoint digest, original
 plan digest, control image, Worker ID, previous image and hold digest.
 After both storage forecasts and before the release owner acquires FD9,
-enter _workstation_owner in scripts/erp_sms_workstation_owner.py. The
+use the private _run_reviewed_release in scripts/erp_sms_workstation_owner.py
+with the reviewed installation approval checksum. It enters _workstation_owner
+and binds the systemd unit to all eight reviewed inputs. Only the original
+privileged service process owns the deployment lock through publication.
+It measures both hosts again and checks the retention prerequisites before
+session creation. Neither a unit name nor a successful forecast substitutes
+for independent installation approval and live recovery readiness. The
 workstation calls _pre_drain_scope with the published commit IDs,
 operation and authenticated manifest, registry and review digests. A separate
 administrative SSH process acquires FD9 without waiting and rereads the
@@ -188,7 +194,7 @@ qualified manifest, live armed fleet, database identity and protected hold
 copy around verification of the original images. It returns only the static
 comparison fields. Keep the workstation context open. Its dedicated SSH
 observer binds the private sms-stage.sock before the separate protected
-systemd launch. After the launch, use the yielded coordinate function once.
+systemd launch. The launcher calls the yielded coordinate function once.
 The observer checks the unit digest, PID and process birth, FD9 lock, operation
 and target. It receives BEFORE, AFTER and TERMINAL once each respective
 data socket is listening. Never probe sms-source.sock for readiness.

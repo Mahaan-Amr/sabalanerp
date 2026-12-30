@@ -234,11 +234,13 @@ def _acquire_watched(*, lock, operation, maintenance, comparison, operator_commi
                                 require(started == dict(current, phase='RELEASE_STARTED'))
                                 stopped()
                                 guard()
-                                candidate, (before_start, after_start) = stage_worker()
+                                from erp_sms_worker_launch import _launch_worker
+                                candidate, live, publish_rebind = _launch_worker(
+                                    lock=lock, session=started, stage_worker=stage_worker, guard=guard,
+                                    performance=performance, deadline=window[0])
                                 guard()
-                                before_start()
-                                guard()
-                                return started, candidate, gates, before_start, after_start, performance
+                                live()
+                                return started, candidate, gates, live, publish_rebind, performance
 
                             return installation, reference, observe_interruption, advance_release
 

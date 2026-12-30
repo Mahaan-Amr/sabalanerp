@@ -78,6 +78,7 @@ _SOURCES = (
     'erp_sms_stop_inventory.py',
     'erp_sms_supervisor.py',
     'erp_sms_transaction_readback.py',
+    'erp_sms_worker_launch.py',
     'host_postgres.py',
     'legacy-backend-signal.py',
     'native_advisory.py',

@@ -323,6 +323,12 @@ enrollment and checks the record sequence against its release heartbeat.
 This preserves evidence while the Worker is absent. It does not supply
 a live census or permit an interrupted replacement to resume.
 
+After staging, the owner can start the recorded Worker ID once within
+the original admission window. It checks the process lifetime, health
+and active claim before handing back the private API grant publisher.
+An ambiguous start, restart or expired window requires a hold. Never
+repeat the start or open traffic on the strength of Worker health alone.
+
 Under the original heartbeat the owner records intent,
 acknowledged removal of the never-started enrolled Worker and the actual
 Engine creation ID in three exclusive files. A partial record or lost reply

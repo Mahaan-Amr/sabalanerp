@@ -737,9 +737,13 @@ function stoppedReaderDefinitions(rows, inventory, claims, registryTarget) {
       network: host.NetworkMode, cmd, entrypoint: config.Entrypoint === null ? null : Object.freeze(['docker-entrypoint.sh']),
       prior, staged });
   });
-  assert.ok(definitions.length === rows.size && definitions.some(item => item.staged.image === inventory.previousBackend) &&
+  // These are stopped predecessors. The owner checks staged coverage
+  // after verifying recovery, before allowing any carrier replacement.
+  assert.ok(definitions.length === rows.size && definitions.some(item =>
+    item.service === 'backend' && item.prior.image === inventory.previousBackend &&
+    item.staged.image === inventory.candidateBackend) &&
     inventory.readers.every(reader => definitions.some(item =>
-      reader.service === item.service && reader.image === item.staged.image)));
+      reader.service === item.service && reader.image === item.prior.image)));
   return Object.freeze(definitions);
 }
 

@@ -86,21 +86,66 @@ function storageOf(service, staged) {
 // the archived render, never a candidate service or a public Compose overlay.
 // The private JSON buffer is borrowed for one Compose interpolation pass.
 export async function withWorkerStagingCompose(canonicalService, staged, consume) {
+  try {
+    const { image, config, hostConfig: host } = staged;
+    check(image === config.Image && config.Labels['com.docker.compose.image'] === image &&
+      config.Labels['com.docker.compose.service'] === 'backend' &&
+      config.Labels['com.docker.compose.project'] === 'sabalanerp' &&
+      same(host.RestartPolicy, { Name: 'no', MaximumRetryCount: 0 }));
+    await renderStaging(canonicalService, staged, consume);
+  } catch {
+    throw failure();
+  }
+}
+
+// Compare only. The new image owns its command, labels and default environment.
+// The archived definition supplies the mount and isolation constraints. Never
+// project the previous image's effective environment onto the candidate.
+export async function compareCandidateStaging(service, image, original, registry, verify) {
+  try {
+    const { config: prior, hostConfig, mounts } = original;
+    check(image.Id === service.image && image.Id !== prior.Image &&
+      ['no', 'unless-stopped'].includes(hostConfig.RestartPolicy.Name) &&
+      hostConfig.RestartPolicy.MaximumRetryCount === 0 &&
+      same(service.healthcheck.test, prior.Healthcheck.Test) &&
+      !Object.keys(image.Config.Labels).some(key => key.startsWith('com.docker.compose.')) &&
+      !Object.hasOwn(service.environment, setting));
+    const env = new Map();
+    for (const line of image.Config.Env) {
+      const i = line.indexOf('=');
+      const key = line.slice(0, i);
+      check(i > 0 && key !== setting && !env.has(key));
+      env.set(key, line.slice(i + 1));
+    }
+    for (const [key, value] of Object.entries(service.environment)) {
+      check(typeof value === 'string');
+      env.set(key, value);
+    }
+    env.set(setting, registryTarget);
+    const lines = [...env].map(([key, value]) => key + '=' + value);
+    const config = { ...image.Config, Env: lines, StopTimeout: prior.StopTimeout, Healthcheck: prior.Healthcheck };
+    await renderStaging(service, { image: image.Id, config, hostConfig, mounts, registry }, bytes => {
+      const hash = verify(bytes, 'backend', image.Id, lines);
+      check(typeof hash === 'string' && /^[a-f0-9]{64}$/.test(hash));
+    });
+  } catch {
+    throw failure();
+  }
+}
+
+async function renderStaging(service, staged, consume) {
   let bytes;
   try {
     const { image, config, hostConfig: host } = staged;
-    const service = canonicalService;
     keysOnly(service, ['build', 'depends_on', 'image', 'restart', 'stop_grace_period', 'environment',
       'volumes', 'networks', 'healthcheck', 'group_add', 'command', 'entrypoint']);
     check(typeof consume === 'function' && /^sha256:[0-9a-f]{64}$/.test(image) &&
-      image === service.image && image === config.Image && config.Labels['com.docker.compose.image'] === image &&
-      config.Labels['com.docker.compose.service'] === 'backend' &&
-      config.Labels['com.docker.compose.project'] === 'sabalanerp' &&
+      image === service.image &&
       !Object.hasOwn(config.Labels, 'io.sabalan.browser.build-id') &&
       same(config.Cmd, command) && (service.command == null || same(service.command, command)) &&
       (config.Entrypoint === null || same(config.Entrypoint, ['docker-entrypoint.sh'])) &&
       (service.entrypoint == null || same(service.entrypoint, config.Entrypoint)) &&
-      service.restart === 'unless-stopped' && same(host.RestartPolicy, { Name: 'no', MaximumRetryCount: 0 }) &&
+      service.restart === 'unless-stopped' &&
       config.StopTimeout === 300 && ['5m', '5m0s', '300s'].includes(service.stop_grace_period) &&
       host.NetworkMode === network && (same(service.networks, { app_network: null }) ||
         same(service.networks, { app_network: {} })) && host.PublishAllPorts === false &&

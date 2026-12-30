@@ -238,6 +238,15 @@ the decrypted member and original release render, retaining the live census
 as a separate comparison. This does not authorize removal of the old Worker
 or rollback to a legacy definition after enrollment.
 
+For a different Worker image, capture and stage both render the candidate
+with its own image defaults and Compose environment, the original storage
+locations and the read-only registry bind. This comparison uses no previous
+release environment as a fallback. Final database-dependent values still
+require the post-migration owner. The stopped census matches original readers
+against their prior images. After checking recovery and before replacement,
+the host requires staged coverage for every publication and the rollback
+image. An archived Worker alone cannot satisfy that requirement.
+
 The host still refuses installation readiness and carrier staging.
 No approved executable currently recovers every interrupted installation
 under maintenance, preserves the legacy checkpoint and generation one, and

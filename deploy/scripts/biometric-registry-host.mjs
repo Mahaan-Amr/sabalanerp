@@ -845,6 +845,12 @@ async function stageInstallationFleet(context, verifyWorker) {
   await verifyWorker(before);
   await context.assertOwnership();
   required(gate.live && gate.ready && !gate.started && digest(gate.workerReference));
+  // A verified archive is not a serving reader. Preserve every published
+  // binding and the rollback carrier before entering the replacement phase.
+  required(before.definitions.some(item => item.staged.image === before.previousBackend) &&
+    before.readers.every(reader => before.definitions.some(item =>
+      reader.service === item.service && reader.image === item.staged.image)),
+    'BIOMETRIC_STAGED_READER_COVERAGE_UNPROVEN');
   gate.started = true;
   const comparisons = new Map();
   try { await createInstallationReaders(context, before, privateApis, comparisons); }
@@ -1487,11 +1493,14 @@ async function withInstallationOwner(input, work, observationOnly, recoverySteps
           required(images.length === 1);
           const original = JSON.parse(bytes.toString('utf8'));
           await withCandidateWorkerRender({session, rows, reports, request, pin, settings, assertOwnership:guard},
-            plan.worker, images[0], previous, service => {
+            plan.worker, images[0], previous, async service => {
               required(service.image === session.controlImage &&
                 isDeepStrictEqual(service.group_add, original.hostConfig.GroupAdd) &&
                 service.environment.SABALAN_DATABASE_TRANSPORT === 'native-postgres-v1' &&
                 original.config.Env.includes('DATABASE_URL=' + service.environment.DATABASE_URL));
+              const {compareCandidateStaging} = await import('./erp-worker-staging-compose.mjs');
+              const definition = plan.definitions.find(item => item.service === 'backend');
+              await compareCandidateStaging(service, images[0], original, definition.staged.registry, verifyStagingInput);
             });
         });
         required(digest(reference) && await guard());
@@ -1567,11 +1576,14 @@ async function withInstallationOwner(input, work, observationOnly, recoverySteps
                   'image','inspect',worker.image]));
                 required(candidate.length === 1);
                 await withCandidateWorkerRender({session, rows, reports, request, pin, settings, assertOwnership:guard},
-                  worker, candidate[0], previous, service => {
+                  worker, candidate[0], previous, async service => {
                     required(service.image === session.controlImage &&
                       isDeepStrictEqual(service.group_add, fresh.HostConfig.GroupAdd) &&
                       service.environment.SABALAN_DATABASE_TRANSPORT === 'native-postgres-v1' &&
                       service.environment.DATABASE_URL === canonicalService.environment.DATABASE_URL);
+                    const {compareCandidateStaging} = await import('./erp-worker-staging-compose.mjs');
+                    await compareCandidateStaging(service, candidate[0], JSON.parse(bytes.toString('utf8')),
+                      staged.registry, verifyStagingInput);
                   });
                 await guard();
               }

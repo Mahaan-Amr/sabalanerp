@@ -1,7 +1,7 @@
 import {createHash} from 'node:crypto';
 import {posix as path} from 'node:path';
 import {isDeepStrictEqual as same} from 'node:util';
-import {assertServingContext, createdErpApiCarrierPlan} from './erp-api-carrier.mjs';
+import {assertServingContext, createdErpApiCarrierPlan, nativeApiSlotBind} from './erp-api-carrier.mjs';
 import {registrySource, registryTarget} from './biometric-registry-binding.mjs';
 
 const apiCommit = '0607764cfee13baed3ee7638acd966e5e711daaf';
@@ -35,7 +35,7 @@ function healthcheck(health) {
   return result;
 }
 
-function mountsFor(row, api, definition, volumes) {
+function checkedMounts(row, api, definition) {
   const projection = row.Mounts.map(({Type,Name,Source,Destination,RW,Mode,Propagation}) =>
     ({Type,Name,Source,Destination,RW,Mode,Propagation}));
   const ordered = list => [...list].sort((a,b) => a.Destination < b.Destination ? -1 : a.Destination > b.Destination ? 1 : 0);
@@ -43,7 +43,11 @@ function mountsFor(row, api, definition, volumes) {
     new Set(projection.map(m => m.Destination)).size === projection.length &&
     hash(projection.map(m => hash([m.Type,m.Name ?? null,m.Source,m.Destination,m.RW,m.Mode,m.Propagation ?? null])).sort())
       === api.predecessor.mountsSha256);
-  const required = new Map(api.requiredMounts.map(m => [m.target,m]));
+  return projection;
+}
+
+function renderMounts(projection, requiredMounts, volumes, enrolled, service) {
+  const required = new Map(requiredMounts.map(m => [m.target,m]));
   const mounts = projection.map(({Type,Name,Source,Destination:target,RW,Mode,Propagation}) => {
     check(typeof RW === 'boolean' && typeof Mode === 'string' &&
       [target,Source].every(v => typeof v === 'string' && v !== '/' && path.isAbsolute(v) && path.resolve(v) === v && !v.includes('$')));
@@ -62,15 +66,16 @@ function mountsFor(row, api, definition, volumes) {
       volumes[Name] = {external:true,name:Name};
       return {type:'volume',source:Name,target,read_only:!RW,volume:{nocopy:true}};
     }
-    check(Type === 'bind' && ['', 'ro', 'rw', 'ro,rprivate', 'rw,rprivate', 'rprivate'].includes(Mode) && Propagation === 'rprivate' && (expected ||
+    check(Type === 'bind' && ['', 'ro', 'rw', 'ro,rprivate', 'rw,rprivate', 'rprivate'].includes(Mode) &&
+      (Propagation === 'rprivate' || (expected && nativeApiSlotBind({Type,Source,Destination:target,RW,Mode,Propagation},service))) &&
+      (expected ||
       !RW && /^\/run\/deployment-secrets\/(?:system-recovery-owner-public.pem|partner-release-trust-public.der)$/.test(target)));
     return {type:'bind',source:Source,target,read_only:!RW,bind:{create_host_path:false}};
   });
   const registry = {type:'bind',source:registrySource,target:registryTarget,read_only:true,
     bind:{create_host_path:false,propagation:'rprivate'}};
-  check(required.size === 1 && required.has(registryTarget) && same(definition.staged,
-    {image:api.image,restart:'no',status:'created',registry}));
-  return [...mounts,registry];
+  check(required.size === 1 && required.has(registryTarget));
+  return enrolled ? [...mounts,registry] : mounts;
 }
 
 // Before replacement only. The owner supplies the same frozen identity returned
@@ -174,14 +179,28 @@ function compose({plan, binding, claim, row, immutableImageInspect: image, previ
     config.Labels['com.docker.compose.image'] === api.image);
   const groups = host.GroupAdd ?? [];
   check(Array.isArray(groups) && groups.every(id => typeof id === 'string' && /^[1-9][0-9]*$/.test(id)));
+  const graph = retainedApiGraph({service,image:api.image,buildId,groups,health:config.Healthcheck,env,
+    projection:checkedMounts(row,api,definition),requiredMounts:api.requiredMounts,enrolled:true});
+  check(api.networkMode === graph.networks.app_network.name && same(definition.staged,
+    {image:api.image,restart:'no',status:'created',registry:graph.services[service].volumes.at(-1)}));
+  return graph;
+}
+
+// Shared projection for the authenticated stopped API and its encrypted
+// predecessor. Never issue a launch, mount a volume or change a binding here.
+export function retainedApiGraph({service,image,buildId,groups,health,env,projection,requiredMounts,enrolled}) {
+  check(typeof enrolled === 'boolean' && Array.isArray(groups) &&
+    groups.every(id => typeof id === 'string' && /^[1-9][0-9]*$/.test(id)));
   const volumes = {};
-  const mounts = mountsFor(row,api,definition,volumes);
-  return {name:'sabalanerp',networks:{app_network:{external:true,name:api.networkMode}},volumes,services:{
-    [service]:{image:api.image,pull_policy:'never',restart:'no',stop_grace_period:'5m',
+  const mounts = renderMounts(projection,requiredMounts,volumes,enrolled,service);
+  if (enrolled) env = {...env,BIOMETRIC_WORKSTATION_REGISTRY_DIR:registryTarget};
+  else check(!Object.hasOwn(env,'BIOMETRIC_WORKSTATION_REGISTRY_DIR'));
+  return {name:'sabalanerp',networks:{app_network:{external:true,name:'sabalanerp_app_network'}},volumes,services:{
+    [service]:{image,pull_policy:'never',restart:'no',stop_grace_period:'5m',
       group_add:[...groups],networks:['app_network'],volumes:mounts,
       labels:{'io.sabalan.browser.build-id':escape(buildId)},
       environment:Object.fromEntries(Object.entries(env).map(([k,v]) => [k,escape(v)])),
-      healthcheck:healthcheck(config.Healthcheck)}
+      healthcheck:healthcheck(health)}
   }};
 }
 

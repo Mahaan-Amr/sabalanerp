@@ -679,6 +679,25 @@ read. The owner must retain the lock, decide independently and check freshness
 and replay before issuing anything. This interface cannot sign or publish a
 decision and does not apply to a drain, migration or switch.
 
+For a mixed fleet, both the host and independent observer collect apiRows
+from their own live Docker census before drain. Include every retained API
+and exclude the Worker. The encrypted Worker definition now also binds
+retainedApis under the same full-definition digest. Each entry records the
+API's release and role overrides, full environment digest, pinned mounts,
+supplementary groups and health check. Shared environment values come from
+the encrypted original Worker. Unknown differences fail capture. Preserve
+the same ciphertext, size limits and two independently held recipients.
+
+The private reader reconstructs both stopped Compose inputs from the
+authenticated definition without the original container. Before replacement
+the host compares each against the actual stopped API render, including
+the pre-enrollment version without the registry bind. Only mount ordering
+is normalized after checking unique targets. Docker's implicit rslave mode
+is accepted only for the writable API coordination slot at its exact
+volume path, with the original mount digest and empty mode. The registry,
+grant directory and PostgreSQL socket keep their rprivate checks. These
+comparisons cannot authorize removal, launch or a Worker rebind.
+
 For installation-stage the primary host reads workerReference from the
 original root-only index and binds it to both review requests. The index is
 a locator only. Both reviews reopen the same ciphertext on the backup host.

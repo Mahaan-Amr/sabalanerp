@@ -1,3 +1,4 @@
+import {nativeApiSlotBind} from './erp-api-carrier.mjs';
 import {createHash} from 'node:crypto';
 import {isDeepStrictEqual as same} from 'node:util';
 import {registrySource, registryTarget} from './biometric-registry-binding.mjs';
@@ -56,7 +57,7 @@ function mounts(row, created, pin) {
     // grant. Preserve the exact pinned mode and compare RW independently.
     check(m.Destination !== registryTarget && m.Source !== registrySource && typeof m.RW === 'boolean' &&
       typeof m.Mode === 'string' && (m.Type === 'volume' ? typeof m.Name === 'string' && m.Driver === 'local' :
-        m.Type === 'bind' && m.Propagation === 'rprivate' && !/(^|,)[zZ](,|$)/.test(m.Mode)));
+        m.Type === 'bind' && (m.Propagation === 'rprivate' || nativeApiSlotBind(m,row.Config.Labels['com.docker.compose.service'])) && !/(^|,)[zZ](,|$)/.test(m.Mode)));
     hashes.push(sha([m.Type,m.Name ?? null,m.Source ?? null,m.Destination,m.RW,m.Mode,m.Propagation ?? null]));
   }
   check(sha(hashes.sort()) === pin);

@@ -4,6 +4,7 @@ import {
   canonicalConfigurationSha256,
   verifyCanonicalPreviousReleaseConfiguration,
 } from './canonical-previous-release-configuration.mjs';
+import {captureRetainedApis, withRecoveredApis} from './erp-retained-api-recovery.mjs';
 import { assertServingContext } from './erp-api-carrier.mjs';
 
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -96,6 +97,9 @@ export function buildWorkerRecoveryDefinition(observation, trusted) {
       sourceCommit, snapshotSha256, inventorySha256, environmentBindSha256,
       identity: proof.identity, activeClaimSha256: inventory.priorWorker,
       config: row.Config, hostConfig: row.HostConfig, mounts };
+    const retainedApis = captureRetainedApis(inventory, row.Config, observation.apiRows);
+    if (retainedApis.length) definition.retainedApis = retainedApis;
+    withRecoveredApis(definition, inventory, () => {});
     bytes = Buffer.from(JSON.stringify(sorted(definition)) + '\n');
     requireMatch(bytes.length <= 525000 && same(JSON.parse(bytes.toString('utf8')), definition));
     const definitionSha256 = sha(bytes);
@@ -155,6 +159,7 @@ export function readPreviousWorkerIdentity(bytes, inventory, pin) {
       const entries = config.Env.filter(line => line.startsWith(key + '='));
       requireMatch(entries.length === 1 && entries[0] === key + '=' + value);
     }
+    withRecoveredApis(saved, inventory, () => {});
     // Only the previous release's render pins leave this function. The caller
     // must compare the rendered configHash and retain its own lease checks.
     return Object.freeze({containerId, startedAt, backendImage: imageId, releaseId, sourceCommit,

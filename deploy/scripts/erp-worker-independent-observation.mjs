@@ -84,7 +84,7 @@ export function measureIndependentWorkerDefinition(observation, installation, in
       environmentBindSha256 === environmentBindProof.expectedSha256 &&
       environmentBindSha256 === environmentBindProof.actualSha256);
     definition = buildWorkerRecoveryDefinition({inventory, currentInspect:row, immutableImageInspect,
-      canonicalService, environmentBytes}, {deploymentId, inventorySha256, sourceCommit, releaseId,
+      canonicalService, environmentBytes, apiRows:observation.apiRows}, {deploymentId, inventorySha256, sourceCommit, releaseId,
       expectedIdentity, expectedComposeLabels, originalOverrides, configSha256, snapshotSha256,
       hostConfigProof, environmentBindProof});
     check(sha(definition.bytes) === definition.definitionSha256);

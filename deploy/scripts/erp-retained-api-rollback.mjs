@@ -1,3 +1,4 @@
+import {nativeApiSlotBind} from './erp-api-carrier.mjs';
 import {isDeepStrictEqual as same} from 'node:util';
 import {registrySource, registryTarget} from './biometric-registry-binding.mjs';
 import {withRetainedApiStaging} from './erp-retained-api-staging.mjs';
@@ -44,7 +45,7 @@ function rollbackBytes(staged, row) {
       check(same(mount, {type:'volume',source:old.Name,target,read_only:!old.RW,volume:{nocopy:true}}));
       external[old.Name] = {external:true,name:old.Name};
     } else {
-      check(old.Type === 'bind' && old.Propagation === 'rprivate' &&
+      check(old.Type === 'bind' && (old.Propagation === 'rprivate' || nativeApiSlotBind(old,name)) &&
         same(mount, {type:'bind',source:old.Source,target,read_only:!old.RW,bind:{create_host_path:false}}));
     }
   }

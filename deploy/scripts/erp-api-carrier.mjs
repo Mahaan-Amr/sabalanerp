@@ -145,6 +145,28 @@ function createdApiBinds(plan, volumeSource) {
     [coordination+directory,volumeSource+directory,true],[registryTarget,registrySource,false]];
 }
 
+// The Engine reports rslave for the writable coordination subdirectory
+// under its own volume root despite an empty Compose BindOptions object.
+// The complete effective tuple must still match the original census hash.
+export function nativeApiSlotBind(mount, service) {
+  const slot = /^\/app\/recovery-coordination\/erp-api\/([a-f0-9]{64})$/.exec(mount.Destination)?.[1];
+  return Boolean(slot && service === 'backend-api-' + slot.slice(0,48) &&
+    mount.Type === 'bind' && mount.Mode === '' && mount.Propagation === 'rslave' && mount.RW === true &&
+    mount.Source === '/var/lib/docker/volumes/sabalanerp_recovery_coordination/_data/erp-api/' + slot);
+}
+
+// The archived API and the stopped carrier must use the same fixed mounts.
+export function recoveryApiMounts(plan) {
+  assert.deepEqual(plan,erpApiCarrierPlan(plan));
+  const volume='sabalanerp_recovery_coordination';
+  const source='/var/lib/docker/volumes/'+volume+'/_data';
+  const binds=createdApiBinds(plan,source).map(([target,origin,writable])=>Object.freeze({
+    type:'bind',source:origin,target,readOnly:!writable,createHostPath:false,propagation:'rprivate',
+  }));
+  return Object.freeze([Object.freeze({type:'volume',name:volume,target:coordination,
+    readOnly:true,noCopy:true}),...binds]);
+}
+
 // Data for comparing a replacement against its drained predecessor. No
 // Compose graph, runnable command, credentials, or permission to start it.
 export function createdErpApiCarrierPlan({binding,priorWorker,claim,carrier}) {
@@ -158,11 +180,6 @@ export function createdErpApiCarrierPlan({binding,priorWorker,claim,carrier}) {
       [carrier.id,carrier.mountsSha256,carrier.activeClaimSha256,priorWorker].every(v=>typeof v==='string' && digest.test(v)) &&
       claim.activeClaimSha256===carrier.activeClaimSha256 && claim.workerSha256===priorWorker &&
       claim.commandSha256===sha('["sh","scripts/start-backend.sh"]\n'));
-    const volume='sabalanerp_recovery_coordination';
-    const source='/var/lib/docker/volumes/'+volume+'/_data';
-    const binds=createdApiBinds(plan,source).map(([target,origin,writable])=>Object.freeze({
-      type:'bind',source:origin,target,readOnly:!writable,createHostPath:false,propagation:'rprivate',
-    }));
     return Object.freeze({
       format:'sabalan-created-erp-api-plan/v1',service:plan.service,image,buildId,
       name:'/sabalanerp-'+plan.service+'-1',
@@ -176,8 +193,7 @@ export function createdErpApiCarrierPlan({binding,priorWorker,claim,carrier}) {
       requiredEnvironment:Object.freeze({BACKEND_RUNTIME_ROLE:'erp-api',ERP_API_BUILD_ID:buildId,
         ERP_API_IMAGE:image,APP_COMMIT:commit,ERP_API_EDGE_IPV4:edgeAddress,ERP_API_WORKER_SHA256:priorWorker,
         SABALAN_DATABASE_TRANSPORT:'native-postgres-v1',BIOMETRIC_WORKSTATION_REGISTRY_DIR:registryTarget}),
-      requiredMounts:Object.freeze([Object.freeze({type:'volume',name:volume,target:coordination,
-        readOnly:true,noCopy:true}),...binds]),
+      requiredMounts:recoveryApiMounts(plan),
     });
   } catch {
     throw new Error('ERP_API_CREATED_PLAN_UNPROVEN');

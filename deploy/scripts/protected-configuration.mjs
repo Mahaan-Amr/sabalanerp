@@ -556,7 +556,7 @@ async function readerInventory(request, rollbackReleaseSetSha256, guard, recorde
       assert.ok(row.State.Dead === false && row.State.Error === '' && row.State.Restarting === false &&
         row.State.Paused === false && row.State.OOMKilled === false && row.HostConfig.RestartPolicy.Name === 'unless-stopped');
       if (isStopped(row)) {
-        const { assertServingContext } = await import('./erp-api-carrier.mjs');
+        const { assertServingContext, nativeApiSlotBind } = await import('./erp-api-carrier.mjs');
         assertServingContext(row);
         const env = row.Config.Env;
         const values = key => env.filter(line => line.startsWith(key + '=')).map(line => line.slice(key.length + 1));
@@ -570,7 +570,8 @@ async function readerInventory(request, rollbackReleaseSetSha256, guard, recorde
         const bind = (destination, source, writable) => {
           const matches = row.Mounts.filter(m => m.Destination === destination);
           assert.ok(matches.length === 1 && matches[0].Type === 'bind' && matches[0].Source === source &&
-            matches[0].RW === writable && matches[0].Propagation === 'rprivate' && fs.realpathSync(source) === source);
+            matches[0].RW === writable && (matches[0].Propagation === 'rprivate' ||
+              (writable && nativeApiSlotBind(matches[0],service))) && fs.realpathSync(source) === source);
         };
         bind('/run/sabalan-postgres', '/run/sabalan-postgres', false);
         if (worker) {

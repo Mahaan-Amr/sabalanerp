@@ -662,7 +662,11 @@ and replay before issuing anything. This interface cannot sign or publish a
 decision and does not apply to a drain, migration or switch.
 
 For installation-stage, withIndependentWorkerStage reads the validated
-readerRecovery evidence twice under the same independent lock. It confers no
+readerRecovery evidence twice under the same independent lock. The independent
+decryptor transfers a disposable plaintext Buffer alongside the operation ID
+and synchronous callback. The verifier obtains the inventory from the pinned
+journal, checks the exact member header and previous Worker definition and
+clears the buffer even on failure. This comparison confers no
 signing authority. Before creating a replacement, the host compares the signed
 recovery digest and Worker definition with both encrypted copies, the recorded
 inventory and the candidate render under the live lease. Reading both copies

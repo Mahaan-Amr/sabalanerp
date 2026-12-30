@@ -202,6 +202,12 @@ bytes and the original transaction result together to the private owner.
 Keep them separate through independent readback. Never reconstruct the
 transaction result from the installation record or from a catalog query.
 
+Only after independent retention may the owner bind the one-use observer in
+erp_sms_finish.py with the original deadlines. It compares the transition
+command against the source heartbeat and reads back the new session and
+journal after the owner transitions and renews. It does not execute either
+command or establish custody.
+
 Before first installation, the independent backup owner checks the empty
 root-only custody directory under its existing storage locks with
 `check_initial_sms_custody()`. An empty directory proves neither admission

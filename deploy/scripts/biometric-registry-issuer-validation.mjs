@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual as same } from 'node:util';
+import { verifyIndependentWorkerMember } from './erp-worker-independent-member.mjs';
 import { admissionHistoryVerifier } from './biometric-registry-review.mjs';
 
 const storage = '/srv/sabalanerp-recovery/checkpoints';
@@ -1334,7 +1335,8 @@ function inspectInstallationGate(operationId, kind, root, uid, held) {
       check(digest(policy.workerDefinitionSha256) &&
         evidence.workerDefinitionSha256 === policy.workerDefinitionSha256 &&
         sha(JSON.stringify(evidence)) === policy.recoveryReadySha256);
-      stage = {readerRecovery: structuredClone(evidence), recoveryReadySha256:policy.recoveryReadySha256,
+      const inventory = rows.find(row => row.event === 'biometric-reader-inventory').details.inventory;
+      stage = {inventory, readerRecovery: structuredClone(evidence), recoveryReadySha256:policy.recoveryReadySha256,
         inventorySha256:policy.inventorySha256, closureSha256:r.closureSha256, ...restore.legacy};
     }
     if (capturing) {
@@ -1519,8 +1521,18 @@ export function withIndependentBiometricPreflight(operationId, consume) {
   return withInstallationFacts(operationId, 'installation-preflight', consume);
 }
 
-export function withIndependentWorkerStage(operationId, consume) {
-  return withInstallationFacts(operationId, 'installation-stage', consume);
+// The independent decryptor transfers a disposable plaintext buffer.
+// No caller-provided inventory, definition digest or key is accepted.
+export function withIndependentWorkerStage(operationId, plaintext, consume) {
+  try {
+    withInstallationFacts(operationId, 'installation-stage', facts => {
+      verifyIndependentWorkerMember(plaintext, facts.inventory, facts);
+      const {inventory, ...proposal} = facts;
+      check(consume(Object.freeze(structuredClone(proposal))) === undefined);
+    });
+  } finally {
+    if (Buffer.isBuffer(plaintext)) plaintext.fill(0);
+  }
 }
 
 function withInstallationFacts(operationId, command, consume) {

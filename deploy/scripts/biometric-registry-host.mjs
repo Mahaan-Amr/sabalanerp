@@ -327,6 +327,10 @@ function deploymentSettings() {
   }
   return {
     reports: root('DEPLOYMENT_REPORT_DIR_HOST'), remote, backupHost: setting('DEPLOYMENT_BACKUP_HOST'),
+    assertRegistryDisabled() {
+      required(process.env.BIOMETRIC_WORKSTATION_REGISTRY_DIR === undefined &&
+        !lines.some(line => /^\s*(?:export\s+)?BIOMETRIC_WORKSTATION_REGISTRY_DIR\b/.test(line)));
+    },
     composeBase() {
       const key = 'BIOMETRIC_WORKSTATIONS_JSON';
       const entries = lines.filter(line => /^\s*(?:export\s+)?BIOMETRIC_WORKSTATIONS_JSON\s*=/.test(line));
@@ -349,6 +353,59 @@ function deploymentSettings() {
       },
     },
   };
+}
+
+// Read-only legacy-base comparison before requesting Maintenance. The
+// runner obtains the inventory itself. No approval or mutation is issued.
+export async function nativePc03Owner() {
+  const argv = process.argv.slice(1);
+  const [runner, command, root, sessionPath, deploymentId, releaseId, targetCommit, phase, maintenanceSha256] = argv;
+  required(process.platform === 'linux' && process.geteuid() === 0 &&
+    isDeepStrictEqual(process.execArgv, ['--input-type=module']) && argv.length === 9 &&
+    runner === fileURLToPath(new URL('./protected-configuration.mjs', import.meta.url)) &&
+    command === 'pc03-preflight' && root === repository && phase === 'LEASE_ACQUIRED' &&
+    sessionPath === repository + '/reports/deploy/active-deployment-session.json' &&
+    deploymentId === 'deploy-' + releaseId && /^[0-9]{8}T[0-9]{6}Z-[a-f0-9]{16}-release$/.test(releaseId) &&
+    /^[a-f0-9]{40}$/.test(targetCommit) && digest(maintenanceSha256));
+  const settings = deploymentSettings();
+  const {reports} = settings;
+  required(reports === path.dirname(sessionPath));
+  const session = privateDocument(sessionPath, 0o600, 1024 ** 2);
+  required(session.bootstrap === false && digest(session.leaseToken) && session.phase === phase &&
+    session.deploymentId === deploymentId && session.releaseId === releaseId && session.targetCommit === targetCommit);
+  const journal = path.join(reports, 'active-deployment.jsonl');
+  const rows = readPinnedContent(journal, undefined, {maximum:8 * 1024 ** 2}).toString().trimEnd()
+    .split('\n').map(line => JSON.parse(line));
+  // The native acquisition owner pins exactly these two events. The
+  // first heartbeat is after the Maintenance request, too late for this cut.
+  const [first, acquired] = rows;
+  required(rows.length === 2 && first.phase === 'PREFLIGHT' && first.event === 'deployment-prepared' &&
+    !Object.hasOwn(first.details, 'protectedConfigurationRequired') &&
+    !Object.hasOwn(first.details, 'protectedConfiguration') && acquired.phase === phase &&
+    acquired.event === 'database-lease-acquired' && rows.every(row => row.deploymentId === deploymentId));
+  const rollback = installationRollbackPin({targetCommit, maintenanceSha256}, session, first.details);
+  const deadline = Date.parse(acquired.details.leaseExpiresAt);
+  const installed = verifiedInstallationFiles(session, reports, rows);
+  const {validateDeploymentHostJournal} = bundle('deploymentHostJournal');
+  const {biometricHostIdentity} = bundle('biometricRegistryRecovery');
+  const lock = biometricHostIdentity();
+  const state = configurationState(reports);
+  const store = activeStore(databaseIdentity(), session);
+  const guard = async () => {
+    required(biometricHostIdentity() === lock && isDeepStrictEqual(process.argv.slice(1), argv) &&
+      isDeepStrictEqual(privateDocument(sessionPath, 0o600, 1024 ** 2), session) &&
+      isDeepStrictEqual(await validateDeploymentHostJournal(journal), rows) &&
+      (await store.findActive()).leaseExpiresAt.getTime() === deadline && deadline > Date.now() + 30000);
+    settings.check();
+    settings.assertRegistryDisabled();
+    required(!state.current() && [registrySource, path.join(reports, 'biometric-registry.prepared.json'),
+      path.join(reports, 'biometric-reader-drain-' + deploymentId + '.json'),
+      path.join(repository, '.deploy-state/biometric-configuration.json')]
+      .every(file => !fs.lstatSync(file, {throwIfNoEntry:false})));
+    required(isDeepStrictEqual(verifiedInstallationFiles(session, reports, rows), installed));
+  };
+  await guard();
+  return Object.freeze({guard, rollback, anchor:acquired.hash, maintenanceSha256, composeBase:settings.composeBase});
 }
 
 export function withVerifiedDeploymentOwner(request, work) {

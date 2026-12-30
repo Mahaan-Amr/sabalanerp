@@ -33,7 +33,8 @@ export function verifyIndependentResponse({proposal, request, response, publicKe
     const {operationId, kind, binding, manifest, recoveryHandoff, rollbackReleaseSetSha256} = proposal;
     const stage = binding.command === 'installation-stage';
     const drain = binding.command === 'installation-drain';
-    const reader = drain || binding.command === 'installation-inventory';
+    const checking = binding.command === 'installation-drain-check';
+    const reader = checking || drain || binding.command === 'installation-inventory';
     check(kind === 'installation-gate' && (stage || reader || binding.command === 'installation-preflight') &&
       binding.phase === (stage ? 'MUTATION_STARTED' : reader ? 'TRAFFIC_BLOCKED' : 'PREFLIGHT') &&
       [operationId, proposal.policySha256, proposal.sourceSha256, binding.approvalSha256,
@@ -71,8 +72,10 @@ export function verifyIndependentResponse({proposal, request, response, publicKe
       check(p.observedAt === proposal.observedAt && p.readBackAt === proposal.readBackAt &&
         p.validFrom <= p.observedAt && p.observedAt < p.readBackAt && p.readBackAt <= now &&
         p.sourceSha256 !== p.independentReadback);
-      if (drain) {
-        for (const key of ['heartbeat', 'executorSha256', 'recoveryReadySha256', 'drainIntentSha256'])
+      if (checking || drain) {
+        if (checking) check(!Object.hasOwn(proposal, 'drainIntentSha256') && !Object.hasOwn(p, 'drainIntentSha256'));
+        else check(digest(proposal.drainIntentSha256) && p.drainIntentSha256 === proposal.drainIntentSha256);
+        for (const key of ['heartbeat', 'executorSha256', 'recoveryReadySha256'])
           check(digest(proposal[key]) && p[key] === proposal[key]);
         check(p.heartbeat === binding.heartbeat && p.unknownCount === 0 &&
           same(p.readerRecovery, proposal.readerRecovery) &&

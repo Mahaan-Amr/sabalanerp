@@ -1797,6 +1797,10 @@ export function withIndependentReaderInventory(operationId, consume) {
   return withInstallationFacts(operationId, 'installation-inventory', consume);
 }
 
+export function withIndependentReaderDrainCheck(operationId, consume) {
+  return withInstallationFacts(operationId, 'installation-drain-check', consume);
+}
+
 export function withIndependentReaderDrain(operationId, consume) {
   return withInstallationFacts(operationId, 'installation-drain', consume);
 }
@@ -1806,7 +1810,7 @@ function withInstallationFacts(operationId, command, consume) {
     check(typeof consume === 'function');
     const held = storageLock();
     const readFresh = () => {
-      const reader = command === 'installation-inventory' || command === 'installation-drain';
+      const reader = ['installation-inventory', 'installation-drain-check', 'installation-drain'].includes(command);
       const facts = inspect(operationId, 'installation-gate', reader ? command : undefined);
       check(facts?.binding.command === command && facts.expiresAt > Date.now() + 30000 &&
         same(storageLock(), held));

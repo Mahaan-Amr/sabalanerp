@@ -18,7 +18,7 @@ async function observe(challenge,until) {
   check(!input.isTTY && !process.stdout.isTTY);
   const chunks = [];
   let length = 0;
-  const timer = setTimeout(()=>input.destroy(failure()),Math.max(1,until-Date.now()));
+  const timer = setTimeout(()=>input.destroy(failure()),Math.max(1,Math.min(12000,until-Date.now())));
   try {
     process.stdout.write(file(challenge));
     for await (const chunk of input.iterator({destroyOnReturn:false})) {
@@ -115,7 +115,8 @@ export async function collectInstallationReview(operationId,command,kind) {
   const inputs = installationReviewInputs(operationId,command,kind);
   const {mandate:m,root} = inputs;
   const started = Date.now();
-  const until = Math.min(started+12000,m.validUntil-30000,inputs.deadline-30000);
+  const until = Math.min(started+24000,m.validUntil-30000,inputs.deadline-30000,
+    (inputs.gateUntil ?? inputs.deadline)-30000);
   function current() {
     inputs.current();
     check(m.format === 'sabalan-biometric-installation-mandate/v1' && m.target === 'production' &&
@@ -132,18 +133,14 @@ export async function collectInstallationReview(operationId,command,kind) {
   const prefix = root+'/'+kind+'.';
   if (kind === 'installation-gate') fs.mkdirSync(root,{mode:0o700});
   records.set('policy.json',file(policy));
+  write(prefix+'decision.json.automatic',file(challenge));
   for (const [name,bytes] of records) write(prefix+name,bytes);
   current();
-  return {current,async recheck() {
+  return {current,policySha256:sha(file(policy)),requestSha256:inputs.requestSha256,async recheck() {
     current();
     const latest = await observe({...challenge,nonce:randomBytes(32).toString('hex')},until);
     check(file(latest).equals(file(reply)));
     current();
-  },approve(proposal,decision) {
-    current();
-    check(proposal.policySha256 === sha(file(policy)) && proposal.requestSha256 === inputs.requestSha256);
-    write(prefix+'decision.json.automatic',file(challenge));
-    write(prefix+'decision.json',decision);
   }};
 }
 

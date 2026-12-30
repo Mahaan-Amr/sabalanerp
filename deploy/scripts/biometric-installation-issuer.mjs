@@ -127,9 +127,17 @@ async function issue(operationId,kind,validate,automatic) {
       if (!automatic) authorize(facts);
       proposal = facts;
     });
-    if (automatic) automatic.approve(proposal,decisionBytes(proposal));
+    if (automatic) {
+      automatic.current();
+      check(proposal.policySha256 === automatic.policySha256 && proposal.requestSha256 === automatic.requestSha256);
+      const path = '/run/sabalan-biometric-review/'+operationId+'/'+kind+'.decision.json';
+      const fd = fs.openSync(path,'wx',0o400);
+      try { fs.writeFileSync(fd,decisionBytes(proposal)); fs.fsyncSync(fd); }
+      finally { fs.closeSync(fd); }
+    }
     const {publicKey,uid,gid} = authorize(proposal,automatic);
-    const request = file({format:'sabalan-biometric-review/v1',kind:proposal.kind,operationId,...proposal.binding});
+    const request = file({format:'sabalan-biometric-review/v1',kind:proposal.kind,operationId,...proposal.binding,
+      ...(kind === 'installation-staged' ? {stagedFleetSha256:proposal.stagedFleetSha256} : {})});
     // A crash, failed final check or deletion in the transfer tree can never
     // authorize a retry. The private reservation survives reboot.
     const destination = pc03(kind) ? storage+'/biometric-registry' : storage;

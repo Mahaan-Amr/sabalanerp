@@ -117,6 +117,17 @@ catalog source across a read-only observation from postgres. The second
 observation requires DATABASE_PROMOTED with the same database pair, original
 advisory session and switched names and connection limits. These readers
 do not acknowledge an exchange or change the native identity pin.
+
+The SMS holder inherits a private Unix socket from the original owner.
+It accepts only the two journal digests in order, matching kernel credentials
+and the actual journal bytes. The first digest binds the staged database and
+the safety name to the original advisory session. The session observes both
+OIDs, names, owners and connection limits in the lock query. It must see the
+original pair first and can never accept the original names after exchange.
+The second digest requires the promoted pair. Ordinary holders still require
+their fixed OID. The observed enrolled host uses canonical compact JSON with
+a final LF for both files. Preserve both originals and their hashes. Derived
+bytes alone cannot authorize replacement, finalization or public traffic.
 The native owner checks for unresolved recovery and notification failures
 before prepare and again under the original advisory holder. A pending
 notification requires the existing retry procedure before a fresh attempt.

@@ -81,10 +81,18 @@ def _acquire_watched(*, lock, operation, maintenance, comparison, operator_commi
     session, original = _private(host, active, 0o600, 1024**2)
     require(session == prepared)
     require(not os.path.lexists(receipt))
-    program = Path(__file__).with_name('erp_native_release.py')
-    holder = subprocess.Popen(['/usr/bin/python3', '-ISB', '-X', 'pycache_prefix=/dev/null', program, 'hold-edge', operation, str(owner)],
-                              cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                              env=dict(PATH='/usr/sbin:/usr/bin:/sbin:/bin', LC_ALL='C', HOME='/root'), pass_fds=(9,))
+    from erp_sms_exchange_holder import _pair_channel
+    program = Path(__file__).with_name('erp_sms_exchange_holder.py')
+    channel, peer = _pair_channel()
+    try:
+        with peer:
+            holder = subprocess.Popen(['/usr/bin/python3', '-ISB', '-X', 'pycache_prefix=/dev/null',
+                                      program, 'hold-edge', operation, str(owner)],
+                                      cwd=ROOT, stdin=peer, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                      env=dict(PATH='/usr/sbin:/usr/bin:/sbin:/bin', LC_ALL='C', HOME='/root'), pass_fds=(9,))
+    except BaseException:
+        channel.close()
+        raise
     try:
         until = time.monotonic() + 10
         while not os.path.lexists(receipt):
@@ -215,7 +223,7 @@ def _acquire_watched(*, lock, operation, maintenance, comparison, operator_commi
                             recovery_bound = True
                             guard()
                             observed, _ = _private(host, active, 0o600, 1024**2)
-                            return rollback_observer(observed, guard, baseline, holder, proof)
+                            return rollback_observer(observed, guard, baseline, holder, proof, channel)
                         guard()
                         def migrate_and_retain():
                             # Fresh admission and storage run on the independent workstation.
@@ -346,6 +354,7 @@ def _acquire_watched(*, lock, operation, maintenance, comparison, operator_commi
         yield acquired, identity, pin, promotion, holder.pid, guard, block_traffic
         guard()
     finally:
+        channel.close()
         if os.getpid() == owner:
             if holder.poll() is None:
                 holder.terminate()

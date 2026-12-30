@@ -839,7 +839,7 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
 
         # Keep the original coordination and advisory pins for a possible
         # closed-traffic rollback. Never rediscover these from a later session.
-        def rollback_observer(session, owner_guard, baseline, holder, proof):
+        def rollback_observer(session, owner_guard, baseline, holder, proof, channel):
             from erp_sms_rollback_lease import _rollback_lease
             from erp_sms_dispatch_guard import _public_maintenance
             within_window()
@@ -891,7 +891,23 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                             env.clear()
                     from erp_sms_restore_identity import _restore_identity
                     from erp_sms_restore_journal import _restore_journal
+                    from erp_sms_exchange_holder import _exchange_observer
+                    from erp_sms_restore_enrollment import _restore_enrollment
                     require(holder.pid == advisory_pid)
+                    compare_holder = _exchange_observer(channel, holder, check_stage, deadline)
+
+                    def originals():
+                        values = []
+                        for path in (host.POSTGRES_PIN, host.SCRIPTS / 'native-recovery.json'):
+                            _, stamp = _private(host, path, 0o600, 16384)
+                            _, raw = host.owner.read_state(path)
+                            require(_private(host, path, 0o600, 16384)[1] == stamp)
+                            values.append((stamp, raw))
+                        return values
+
+                    saved = originals()
+                    ingress = host.ingress_evidence(saved[1][1])
+                    require(originals() == saved)
                     sample = _restore_identity(lock=lock, guard=owner_guard, holder=holder,
                         proof=proof, identity=identity, session=rollback, facts=facts,
                         file_pin=file_pin, deadline=deadline)
@@ -911,15 +927,28 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                                 facts=facts, file_pin=file_pin, deadline=deadline)
 
                         original = read()
+                        derive = _restore_enrollment(host=host, session=rollback, identity=identity, pin=pin,
+                            metadata=metadata, journal=original, original_pin=saved[0][1],
+                            original_enrollment=saved[1][1], ingress=ingress)
+                        require(originals() == saved)
                         promoted = sample(original[3])
                         require(read() == original)
+                        compare_holder(b'F', original[3][1])
+                        require(read() == original and originals() == saved)
 
                         def database_promoted():
                             check_stage()
                             within_window()
-                            promoted()
+                            from erp_sms_checkpoint_marker import _DIRECTORY
+                            pending = _DIRECTORY / 'pending-restore.json'
+                            record, stamp = _private(host, pending, 0o600, 1024**2)
+                            result = derive(database_promoted=promoted, record=record)
+                            compare_holder(b'D', stamp[1])
+                            require(_private(host, pending, 0o600, 1024**2)[1] == stamp
+                                    and originals() == saved)
                             within_window()
                             check_stage()
+                            return result
 
                         return database_promoted
 

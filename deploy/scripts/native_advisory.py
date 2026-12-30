@@ -45,6 +45,7 @@ class NativeAdvisory:
         self._used = False
         self._active = False
         self._channel = self._child = None
+        self._exchange = self._direction = None
 
     def _host_lock(self):
         if type(self._host) is InheritedHost:
@@ -95,7 +96,7 @@ class NativeAdvisory:
 
     def binding(self, operation):
         """Return the verified host, session and application identity for this operation."""
-        require(operation == self._operation)
+        require(operation == self._operation and self._exchange is None)
         return self._lock, self.check(), self._pin.copy()
 
     def _query(self, *, acquire=False):
@@ -106,15 +107,25 @@ class NativeAdvisory:
               AND classid = 0 AND objid = 741936425 AND objsubid = 1)
         """
         pin = self._pin
+        # Preserve the fixed OID for all ordinary lock owners. During the
+        # original Maintenance exchange observe the complete name/OID pair in
+        # the very same statement as the advisory proof.
+        if self._exchange is None:
+            marker = ""
+            fixed = f"""AND EXISTS (SELECT FROM pg_database WHERE datname = '{pin["database"]}'
+                           AND oid = {pin["databaseOid"]})"""
+        else:
+            require(self._active and not acquire)
+            fixed = ""
+            marker = ", " + self._exchange(self._direction)
         sql = f"""
             SELECT a.pid, extract(epoch FROM a.backend_start), current_database(),
-                   (pg_control_system()).system_identifier::text, {proof}
+                   (pg_control_system()).system_identifier::text, {proof}{marker}
               FROM pg_stat_activity a
              WHERE a.pid = pg_backend_pid() AND a.application_name = '{self._name}'
                AND current_database() = 'postgres' AND current_user = '{pin["operator"]}'
                AND (pg_control_system()).system_identifier::text = '{pin["systemIdentifier"]}'
-               AND EXISTS (SELECT FROM pg_database WHERE datname = '{pin["database"]}'
-                           AND oid = {pin["databaseOid"]})
+               {fixed}
                AND current_setting('server_version_num') = '150016'
                AND current_setting('transaction_read_only') = 'on'
                AND current_setting('is_superuser') = 'on'
@@ -136,8 +147,16 @@ class NativeAdvisory:
             part = self._channel.recv(256 - len(data))
             require(part)
             data.extend(part)
-        row = re.fullmatch(rb"([1-9]\d{0,9})\|(\d+\.\d{6})\|postgres\|(\d+)\|t\n", data)
+        row = re.fullmatch(rb"([1-9]\d{0,9})\|(\d+\.\d{6})\|postgres\|(\d+)\|t(?:\|(before|after))?\n", data)
         require(row and row[3].decode() == pin["systemIdentifier"])
+        if self._exchange is None:
+            require(row[4] is None)
+        else:
+            require(row[4] is not None)
+            direction = row[4].decode()
+            require((self._direction is not None or direction == "before")
+                    and (self._direction != "after" or direction == "after"))
+            self._sampled = direction
         return int(row[1]), row[2].decode(), "postgres", pin["systemIdentifier"]
 
     def check(self):
@@ -155,6 +174,8 @@ class NativeAdvisory:
         current = self._query()
         require(current == self.session and self._child.poll() is None
                 and self._host_lock() == self._lock)
+        if self._exchange is not None:
+            self._direction = self._sampled
         return current
 
     def _close(self):

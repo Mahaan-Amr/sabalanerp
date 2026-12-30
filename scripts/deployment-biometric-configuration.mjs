@@ -54,9 +54,10 @@ function verifyBaseReader(row, api, baseJson) {
       entries.get('SABALAN_DATABASE_TRANSPORT') !== 'native-postgres-v1' ||
       entries.get('BIOMETRIC_WORKSTATIONS_JSON') !== baseJson ||
       entries.has('BIOMETRIC_WORKSTATION_REGISTRY_DIR') ||
-      row.Mounts.some(mount => mount.Destination === '/run/sabalan-biometric-registry')) {
+      row.Mounts.some(mount => path.posix.resolve('/', mount.Destination) === '/run/sabalan-biometric-registry')) {
     throw new Error('Biometric reader does not match the protected base.');
   }
+  return entries;
 }
 
 // The protected caller owns the pinned reader inventory, custody and release
@@ -87,6 +88,63 @@ export function validatePc03Addition({ baseJson, activeApi, worker, provisioning
   const candidate = baseJson.trimEnd().slice(0, -1) + ',' + JSON.stringify(addition).slice(1);
   parseWorkstationDocument(candidate);
   return candidate;
+}
+
+function privateComparison(compare) {
+  try { return compare(); } catch {
+    // Neither parser diagnostics nor malformed inspect values may cross this boundary.
+    throw new Error('Native PC03 comparison failed.');
+  }
+}
+
+// Use the protected reader inventory's carrier and binding fields. The caller
+// authenticates the publication, claims and complete census under its lease.
+function nativePair({ carriers, readers }, rows, document) {
+  const requireMatch = condition => { if (!condition) throw new Error(); };
+  requireMatch([carriers, rows].every(list => Array.isArray(list) && list.length === 2) &&
+    Array.isArray(readers) && readers.length === 1 && carriers[0].id !== carriers[1].id);
+  const [{ service, buildId, image }] = readers;
+  requireMatch(typeof buildId === 'string' && /^[a-z][a-z0-9_-]{7,95}$/.test(buildId) &&
+    service === 'backend-api-' + hash(buildId).slice(0, 48));
+  function pinned(name) {
+    const pin = carriers.find(item => item.service === name);
+    const row = rows.find(item => item.Id === pin.id);
+    const { State: state, RestartCount: count, Config: { Labels: labels } } = row;
+    requireMatch(typeof row.Id === 'string' && /^[a-f0-9]{64}$/.test(row.Id) &&
+      typeof row.Image === 'string' && /^sha256:[a-f0-9]{64}$/.test(row.Image) && row.Image === pin.image &&
+      row.Name === '/sabalanerp-' + name + '-1' && labels['com.docker.compose.service'] === name &&
+      labels['com.docker.compose.project'] === 'sabalanerp' && labels['com.docker.compose.oneoff'] === 'False');
+    requireMatch(state.Status === 'running' && state.Running === true && state.Health.Status === 'healthy' &&
+      state.Paused === false && state.Restarting === false && state.OOMKilled === false &&
+      state.Dead === false && state.Error === '' && Number.isSafeInteger(state.Pid) && state.Pid > 1 &&
+      typeof state.StartedAt === 'string' && Number.isFinite(Date.parse(state.StartedAt)) &&
+      Number.isSafeInteger(count) && count >= 0 &&
+      hash(JSON.stringify([state.Pid, state.StartedAt, count])) === pin.instanceSha256);
+    const env = verifyBaseReader(row, name === service, document);
+    if (name === service) requireMatch(image === row.Image && labels['io.sabalan.browser.build-id'] === buildId &&
+      env.get('ERP_API_BUILD_ID') === buildId && env.get('ERP_API_IMAGE') === image);
+    return row;
+  }
+  return { activeApi: pinned(service), worker: pinned('backend') };
+}
+
+export function preflightNativePc03(input) {
+  return privateComparison(() => {
+    const { baseJson, provisioningJson, rows } = input;
+    const inventory = structuredClone(input.inventory);
+    const pair = nativePair(inventory, rows, baseJson);
+    const candidate = validatePc03Addition({ ...pair, baseJson, provisioningJson });
+    // Replacement and rollback may recreate both containers. Require fresh
+    // authenticated pins for each readback, retaining the original documents.
+    const readback = document => fresh => privateComparison(() => {
+      nativePair(fresh.inventory, fresh.rows, document);
+    });
+    return Object.freeze({
+      verifyOriginal: fresh => privateComparison(() => { nativePair(inventory, fresh, baseJson); }),
+      verifyCandidate: readback(candidate),
+      verifyPrevious: readback(baseJson),
+    });
+  });
 }
 
 export function replaceWorkstations(environment, workstations) {

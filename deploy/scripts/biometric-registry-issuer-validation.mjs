@@ -28,6 +28,8 @@ function check(ok) {
   if (!ok) throw new Error('BIOMETRIC_INDEPENDENT_EVIDENCE_UNPROVEN');
 }
 
+export {storageLock,directory,read,json,journal,gateCompletion,priorStagedFleet,compareWorkerBytes,priorGate};
+
 function storageLock() {
   check(process.platform === 'linux' && process.geteuid() === 0);
   const a = fs.lstatSync(lock, {bigint: true});

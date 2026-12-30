@@ -118,7 +118,7 @@ function activeStore(pin, session, registering = false, measuring = false) {
 // The administrative observer sees the lease identity, never the token.
 export async function observeBiometricLease(session, retiredNamespace) {
   const pin = databaseIdentity();
-  const {databaseOid,systemIdentifier,holder,expires} = await activeStore(pin,session).findActive(retiredNamespace);
+  const {databaseOid,systemIdentifier,holder,expires} = await activeStore(pin,session,session.purpose === 'biometric-pc03').findActive(retiredNamespace);
   return {databaseOid,systemIdentifier,holder,expires};
 }
 
@@ -192,6 +192,8 @@ export async function previewAdministrativeWorker(session, inventory, rows, prev
 async function requestIndependentReview(review, command, kind) {
   const {createConnection} = await import('node:net');
   required(digest(review.operationId) && (
+    ['carrier','deployment'].includes(kind) ? command === 'verify-enrollment' :
+    ['registration','registration-prepared'].includes(kind) ? command === 'register-pc03' :
     kind === 'early-return' ? command === 'early-rollback-carriers' :
     kind === 'enrolled-return' ? command === 'enrolled-rollback-carriers' :
     kind === 'installation-gate' ? /^installation-[a-z-]+$/.test(command) :
@@ -412,7 +414,7 @@ function inspectionInventory(options) {
   };
 }
 
-function inventory() {
+export function inventory() {
   const rows = readerRows();
   required(rows.every(row => ['running','exited'].includes(row.State.Status)));
   return readerInventory(rows);
@@ -3867,6 +3869,7 @@ async function withHost(request, work, mode) {
         databaseOid: pin.databaseOid, systemIdentifier: pin.systemIdentifier,
       }});
     await review.request('carrier', {});
+    if (enrolling) await requestIndependentReview(review,'verify-enrollment','carrier');
     const carrier = await review.read('carrier');
     const inspectFleet = async () => {
       await guard();
@@ -3919,6 +3922,7 @@ async function withHost(request, work, mode) {
             checkpointReference: binding.checkpointReference, ...current}));
         requested = structuredClone(binding);
         await review.request('deployment', {deployment: requested});
+        if (enrolling) await requestIndependentReview(review,'verify-enrollment','deployment');
       },
       readVerifiedDeploymentProof,
     });
@@ -4006,7 +4010,7 @@ function composeTarget(request, session, rows, current) {
     checkpointReference: receipts[0]?.details.checkpointReference ?? null};
 }
 
-function verifyRunningBind(row, empty = false) {
+export function verifyRunningBind(row, empty = false) {
   if (!row.State.Running) return;
   const pid = row.State.Pid;
   required(Number.isSafeInteger(pid) && pid > 1);
@@ -4771,6 +4775,7 @@ async function pc03Scope({session, rows, current, journalAnchor, journalRoot, lo
   };
   await inspectFleet();
   await review.request('registration', {});
+  await requestIndependentReview(review,'register-pc03','registration');
   const assertOwnership = async () => {
     const first = await review.read('registration');
     verifyPc03Decision(first, challenge, null, Date.now());
@@ -4798,6 +4803,7 @@ async function pc03Scope({session, rows, current, journalAnchor, journalRoot, lo
       historicalReview();
       backup = await checkJournal(record);
       await review.request('registration-prepared', {preparation:record, currentBackup:backup});
+      await requestIndependentReview(review,'register-pc03','registration-prepared');
       sealed = structuredClone(record);
       await assertOwnership();
       await inspectFleet();

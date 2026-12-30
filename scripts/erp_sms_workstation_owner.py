@@ -13,12 +13,14 @@ import erp_sms_source_relay as relay
 
 
 def _review_selector(line):
-    match = re.fullmatch(rb'REVIEW ([a-f0-9]{64}) ([a-z-]+) ([a-z-]+)\n', line)
+    match = re.fullmatch(rb'REVIEW ([a-f0-9]{64}) ([a-z0-9-]+) ([a-z-]+)\n', line)
     relay._require(match)
     operation, command, kind = (item.decode('ascii') for item in match.groups())
     relay._require((kind == 'installation-gate' and command in {
         'installation-preflight','installation-inventory','installation-drain-check','installation-drain',
         'installation-drained','installation-prepare','installation-stage','installation-initialize'}) or
+        (command == 'verify-enrollment' and kind in {'carrier','deployment'}) or
+        (command == 'register-pc03' and kind in {'registration','registration-prepared'}) or
         (kind == 'installation-staged' and command == 'installation-stage') or
         (command == 'installation-initialize' and kind in {'installation','initial','installation-completion'}) or
         ((kind == 'enrolled-return' and command == 'enrolled-rollback-carriers') or
@@ -71,7 +73,7 @@ def _forward_reviews(primary, backup, selector, live):
     live()
 
 
-def _issuer_command(commit):
+def _issuer_files(commit):
     # Derive the complete dependency list from the reviewed build definition.
     # No runtime path or command comes from the transfer account.
     relay._reviewed(commit)
@@ -81,13 +83,98 @@ def _issuer_command(commit):
     build = source('scripts/build-qa-backup-host-pack.mjs').decode('utf8')
     listing = build.split('const independentReaders=[',1)[1].split('];',1)[0]
     modules = [line.strip().removesuffix(',').strip("'") for line in listing.splitlines() if line.strip()]
-    names = ('erp_sms_admin_channel','erp_biometric_backup_pipe','erp_worker_custody','erp_legacy_archive','erp_sms_custody',
+    names = ('erp_sms_admin_channel','erp_biometric_backup_pipe','erp_worker_custody','erp_legacy_archive','erp_sms_custody','erp_biometric_preparation',
              'independent_drill_restore','independent_drill_bootstrap','independent_drill_seed')
     relay._require(modules == sorted(set(modules)) and all(
         re.fullmatch(r'(?:deploy|backend)/scripts/[a-zA-Z0-9_-]+\.mjs', name) for name in modules))
     modules.extend('deploy/scripts/'+name+'.py' for name in names)
     pins = {name:hashlib.sha256(source(name)).hexdigest() for name in modules}
-    start = {name:pins['deploy/scripts/'+name+'.py'] for name in names[:2]}
+    return pins
+
+
+def _prepare_reader_custody(*,operator_commit,operation,maintenance,comparison,registry_digest,target,manifest_digest):
+    """Private one-use preparation. No service state, database or traffic writes."""
+    import secrets
+    from contextlib import contextmanager
+    commit=operator_commit
+    check=relay._require
+    relay._reviewed(commit)
+    relay._published_selection(operator_commit=commit,operation=operation,target=target,
+        manifest_digest=manifest_digest,registry_digest=registry_digest,maintenance=maintenance,comparison=comparison)
+    pins=_issuer_files(commit)
+    module='erp_biometric_preparation'
+    root='/var/lib/sabalan-blue-green/operator-'+commit+'/deploy/scripts'
+    primary_pins=relay._pins(commit,relay._operator_modules(commit))
+    approval=secrets.token_hex(32)
+    first=relay._ssh_bootstrap(root,primary_pins,module,'primary',
+        (commit,operation,maintenance,comparison,registry_digest,target,approval),False)
+    base='/root/sabalan-recovery-private/biometric-owner-'+commit+'/deploy/scripts'
+    second=relay._ssh_bootstrap(base,relay._pins(commit,('erp_sms_admin_channel',module)),
+        module,'backup',(commit,pins),True)
+
+    def wire(value):
+        return json.dumps(value,ensure_ascii=False,separators=(',',':'),allow_nan=False).encode()
+    def read(child):
+        line=child.stdout.readline(2**21)
+        value=json.loads(line)
+        check(line==wire(value)+b'\n')
+        return value
+    def send(child,value):
+        packet=wire(value)+b'\n'
+        check(len(packet)<2**21 and child.stdin.write(packet)==len(packet))
+        child.stdin.flush()
+    @contextmanager
+    def channel(cmd):
+        check(len(subprocess.list2cmdline(cmd))<32000)
+        with subprocess.Popen(cmd,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
+                close_fds=True,creationflags=subprocess.CREATE_NO_WINDOW) as child:
+            timer=threading.Timer(180,child.kill)
+            try:
+                timer.start()
+                yield child
+                check(child.stdout.read(1)==b'' and child.wait(timeout=5)==0)
+            finally:
+                timer.cancel()
+                timer.join()
+                if child.poll() is None: child.kill()
+    with channel(first) as primary:
+        info=read(primary)
+        scope,payload,manifest=(info[k] for k in ('scope','payload','manifest'))
+        check(scope['deploymentId']==operation and scope['releaseId']==operation[7:] and scope['targetCommit']==target
+              and scope['maintenanceSha256']==maintenance and manifest['maintenanceSha256']==maintenance)
+        expected={'earlyRecovery':'protected-configuration.mjs','interruptionRecovery':'biometric-registry-host.mjs',
+            'carrierStaging':'biometric-registry-host.mjs','generationOneHandoff':'protected-configuration.mjs',
+            'enrolledRollback':'biometric-registry-host.mjs','publicationGates':'erp_sms_gate_owner.py'}
+        for role,name in expected.items():
+            raw=subprocess.check_output(['git','--no-replace-objects','show',commit+':deploy/scripts/'+name],cwd=relay._ROOT,timeout=10)
+            check(hashlib.sha256(raw).hexdigest()==manifest[role])
+        now=time.time_ns()//1000000
+        mandate=dict(format='sabalan-biometric-installation-mandate/v1',target='production',approved=True,
+            sessionPath='/opt/sabalanerp/reports/deploy/active-deployment-session.json',approvalSha256=approval,
+            validFrom=now-3000,validUntil=now+2400000,manifest=manifest,executorSha256=manifest['earlyRecovery'],
+            commands=['installation-preflight','installation-inventory','installation-drain-check','installation-drain',
+                'installation-drained','installation-prepare','installation-stage','installation-initialize',
+                'early-rollback-carriers','enrolled-rollback-carriers','verify-enrollment'],
+            enrollmentAuthorization=dict(approved=True,admissions=dict(carrier=secrets.token_hex(32),deployment=secrets.token_hex(32))),
+            earlyAuthorization=dict(approved=True,independentAdmission=secrets.token_hex(32),phases=['MUTATION_STARTED']),
+            returnAuthorization=dict(approved=True,independentAdmission=secrets.token_hex(32),
+                phases=['MUTATION_STARTED','MIGRATIONS_APPLIED','RELEASE_STARTED']),
+            rollbackReleaseSetSha256=payload['inventory']['rollbackReleaseSetSha256'],
+            **{k:scope[k] for k in ('deploymentId','releaseId','targetCommit','databaseOid','systemIdentifier','maintenanceSha256')})
+        with channel(second) as backup:
+            send(backup,dict(scope=scope,payload=payload,mandate=mandate))
+            recovery=read(backup)
+            check(recovery['approvalSha256']==approval and recovery['maintenanceSha256']==maintenance and
+                  recovery['initialMemberSha256']==payload['initialMemberSha256'])
+        send(primary,recovery)
+        check(read(primary)==dict(verified=hashlib.sha256(wire(recovery)).hexdigest()))
+    return approval
+
+
+def _issuer_command(commit):
+    names=('erp_sms_admin_channel','erp_biometric_backup_pipe')
+    pins=_issuer_files(commit)
+    start = {name:pins['deploy/scripts/'+name+'.py'] for name in names}
     root = '/root/sabalan-recovery-private/biometric-owner-'+commit+'/deploy/scripts'
 
     def command(selector):

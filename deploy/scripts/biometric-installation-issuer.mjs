@@ -40,12 +40,16 @@ function directory(path,privateDir = false) {
 }
 
 const inner = kind => kind === 'installation' || kind === 'initial';
+const enrollment = kind => kind === 'carrier' || kind === 'deployment';
 const pc03 = kind => kind === 'registration' || kind === 'registration-prepared';
 
 function decisionBytes(proposal) {
   const {operationId,kind,binding,requestSha256,policySha256,sourceSha256,
     recoveryHandoff,validFrom,expiresAt} = proposal;
   const {command,approvalSha256,maintenanceSha256} = binding;
+  if (enrollment(kind)) return file({format:'sabalan-biometric-enrollment-decision/v1',target:'production',
+    kind,operationId,command,approved:true,requestSha256,policySha256,sourceSha256,
+    independentAdmission:proposal.proof.independentAdmission,validFrom:proposal.proof.validFrom,expiresAt:proposal.proof.expiresAt});
   if (inner(kind)) return file({format:'sabalan-biometric-initial-decision/v1',target:'production',
     kind,operationId,command,approved:true,requestSha256,policySha256,sourceSha256,
     independentAdmission:proposal.proof.independentAdmission,validFrom:proposal.proof.validFrom,expiresAt});
@@ -70,7 +74,7 @@ function authorize(proposal,automatic) {
   for (const path of ['/etc','/etc/sabalan','/srv',recovery]) directory(path);
   directory(keys,true);
   const remote = fs.lstatSync(storage);
-  if (pc03(kind) || inner(kind)) {
+  if (pc03(kind) || inner(kind) || enrollment(kind)) {
     const dir = fs.lstatSync(storage+'/biometric-registry');
     check(dir.isDirectory() && fs.realpathSync(storage+'/biometric-registry') === storage+'/biometric-registry'
       && (dir.mode & 0o7777) === 0o700);
@@ -95,7 +99,7 @@ function issuerKey(publicKey) {
 function responseFor(proposal,publicKey) {
   const key = issuerKey(publicKey);
   const {kind,requestSha256,...claims} = proposal;
-  const proof = inner(kind) || pc03(kind) || kind === 'early-return' || kind === 'enrolled-return' ? proposal.proof : {...claims,format:'sabalan-biometric-installation-gate/v1',target:'production',
+  const proof = enrollment(kind) || inner(kind) || pc03(kind) || kind === 'early-return' || kind === 'enrolled-return' ? proposal.proof : {...claims,format:'sabalan-biometric-installation-gate/v1',target:'production',
     independentAdmission:proposal.binding.approvalSha256};
   const payload = file({format,kind,approved:true,requestSha256,proof});
   const signature = sign(null,Buffer.concat([Buffer.from(format+'\n'),payload]),key);
@@ -109,6 +113,13 @@ function syncDirectory(path) {
 
 export async function issueBiometricInstallationGate(operationId,command) {
   return issue(operationId,'installation-gate',validators.get(command));
+}
+
+export async function issueEnrollment(operationId,kind) {
+  check(enrollment(kind));
+  const {collectEnrollmentReview} = await import('./biometric-enrollment-review.mjs');
+  const automatic = await collectEnrollmentReview(operationId,kind);
+  return issue(operationId,kind,automatic.validate,automatic);
 }
 
 export async function issuePc03Registration(operationId,kind) {
@@ -155,7 +166,7 @@ async function issue(operationId,kind,validate,automatic) {
       ...(kind === 'installation-staged' ? {stagedFleetSha256:proposal.stagedFleetSha256} : {})});
     // A crash, failed final check or deletion in the transfer tree can never
     // authorize a retry. The private reservation survives reboot.
-    const destination = inner(kind) || pc03(kind) ? storage+'/biometric-registry' : storage;
+    const destination = enrollment(kind) || inner(kind) || pc03(kind) ? storage+'/biometric-registry' : storage;
     const reservation = ledger+'/'+operationId+(kind === 'installation-gate' || kind === 'early-return' || kind === 'enrolled-return' ? '' : '-'+kind);
     fs.mkdirSync(reservation,{mode:0o700});
     syncDirectory(ledger);

@@ -44,7 +44,8 @@ export function verifyIndependentResponse({proposal, request, response, publicKe
     const inner = kind === 'installation' || kind === 'initial';
     const completing = kind === 'installation-completion';
     const initializing = binding.command === 'installation-initialize';
-    if (!registration && !returning && !inner) check((staged ? stage : completing ? initializing : kind === 'installation-gate') &&
+    const enrollment = kind === 'carrier' || kind === 'deployment';
+    if (!enrollment && !registration && !returning && !inner) check((staged ? stage : completing ? initializing : kind === 'installation-gate') &&
       (initializing || prepare || stage || reader || binding.command === 'installation-preflight') &&
       binding.phase === (stage || initializing ? 'MUTATION_STARTED' : prepare ? 'REMOTE_CHECKPOINT_VERIFIED' : reader ? 'TRAFFIC_BLOCKED' : 'PREFLIGHT') &&
       [operationId, proposal.policySha256, proposal.sourceSha256, binding.approvalSha256,
@@ -63,6 +64,21 @@ export function verifyIndependentResponse({proposal, request, response, publicKe
     check(signature.length === 64 && verify(null, Buffer.concat([domain, payload]), publicKey, signature));
     const signed = document(payload);
     const p = signed.proof;
+    if (enrollment) {
+      check(binding.command === 'verify-enrollment' && binding.phase === 'GATES_PASSED' &&
+        signed.format === 'sabalan-biometric-independent/v1' && signed.approved === true &&
+        signed.requestSha256 === proposal.requestSha256 && signed.kind === kind && same(p,proposal.proof) &&
+        p.format === 'sabalan-biometric-carriers/v1' && p.target === 'production' &&
+        p.operationId === operationId && p.releaseId === binding.releaseId && same(p.images,binding.images) &&
+        p.recoveryReference === binding.recoveryReference && p.independentReadback === proposal.sourceSha256 &&
+        [operationId,proposal.policySha256,p.independentReadback,p.independentAdmission,p.restore,
+          p.recoveryReference,p.encryptedBackup].every(digest) &&
+        (kind === 'carrier' ? !Object.hasOwn(p,'deployment') && p.encryptedBackup === p.recoveryReference
+          : same(p.deployment,binding.deployment) && p.encryptedBackup === binding.deployment.checkpointReference) &&
+        [now,p.validFrom,p.expiresAt,binding.leaseExpiresAt].every(Number.isSafeInteger) &&
+        p.validFrom <= now && now + 30000 < p.expiresAt && p.expiresAt <= binding.leaseExpiresAt);
+      return;
+    }
     if (inner) {
       check(binding.command === 'initialize' && binding.action === 'initialize' && binding.generation === 0 &&
         binding.phase === 'MUTATION_STARTED' && binding.recoveryReference === null && binding.journalAnchor === null &&

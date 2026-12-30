@@ -1,5 +1,5 @@
 import {bindReaderRecovery} from './biometric-reader-recovery-pin.mjs';
-import {issueAutomaticInstallation} from './biometric-installation-issuer.mjs';
+import {issueAutomaticInstallation,issueEnrollment} from './biometric-installation-issuer.mjs';
 import fs from 'node:fs';
 import {randomBytes,createHash} from 'node:crypto';
 import {isDeepStrictEqual as same} from 'node:util';
@@ -199,6 +199,11 @@ export async function collectInstallationReview(operationId,command,kind) {
 
 export async function reviewInstallation(operationId,command,kind) {
   try {
+    if (command === 'verify-enrollment') return await issueEnrollment(operationId,kind);
+    if (command === 'register-pc03') {
+      const {reviewPc03} = await import('./biometric-pc03-review.mjs');
+      return await reviewPc03(operationId,kind);
+    }
     await issueAutomaticInstallation(operationId,command,kind);
   } catch { throw failure(); }
 }

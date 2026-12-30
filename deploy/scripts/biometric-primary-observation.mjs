@@ -6,7 +6,7 @@ import {createRequire} from 'node:module';
 import {snapshot as registrySnapshot} from './biometric-registry-checkpoint.mjs';
 import {workerStageLocator} from './erp-worker-recovery-index.mjs';
 import {configurationState} from './biometric-registry-state.mjs';
-import {registrySource,registryTarget} from './biometric-registry-binding.mjs';
+import {registrySource,registryTarget,verifyBiometricFleet} from './biometric-registry-binding.mjs';
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
@@ -41,7 +41,7 @@ function run(program,args) {
 
 // Match same-release-host.py probe_ingress(True) at both public origins,
 // through loopback TLS and the fixed upstream socket. Never follow redirects.
-function checkIngress() {
+export function checkIngress() {
   for (const [domain,health] of [['sabalanerp.com','200'],['inquiry.sabalanerp.com','410']]) {
     for (const route of [['--resolve',domain+':443:127.0.0.1'],
       ['--unix-socket','/run/sabalan-ingress/upstream.sock','-H','X-Real-IP: 127.0.0.1']]) {
@@ -548,4 +548,67 @@ export async function observeReaders(input,preview) {
     check(!JSON.stringify(result).includes(cut.session.leaseToken));
     return result;
   } catch { throw failure(); }
+}
+
+// Read a separate live PC03 cut under the administrator's original lock.
+// No provisioning bytes, lease credentials or environment leave the process.
+export async function observePc03(input,frame) {
+  try {
+    const {observedFleet} = await import('./biometric-enrollment-observation.mjs');
+    const {consumePc03Frame,bindPc03Registration} = await import('./biometric-pc03.mjs');
+    const {generationOneBoundary} = await import('./erp-generation-one-boundary.mjs');
+    const session = doc(reports+'/active-deployment-session.json',0o600,1024**2);
+    const {deploymentId,releaseId,targetCommit,phase,owner:actor} = session;
+    check(input.command === 'register-pc03' && ['registration','registration-prepared'].includes(input.kind) &&
+      digest(input.operationId) && /^deploy-pc03-[0-9a-f]{32}$/.test(deploymentId) &&
+      /^[0-9]{8}T[0-9]{6}Z-[a-f0-9]{16}-release$/.test(releaseId) && phase === 'LEASE_ACQUIRED' &&
+      actor === 'biometric-pc03' && session.purpose === actor &&
+      ['deploymentId','releaseId','targetCommit'].every(k=>input[k] === session[k]));
+    const lease = await host.observeBiometricLease(session);
+    const {databaseOid,systemIdentifier,holder:[pid,birth],expires:leaseExpiresAt} = lease;
+    check(databaseOid === input.databaseOid && systemIdentifier === input.systemIdentifier &&
+      leaseExpiresAt === input.leaseExpiresAt);
+    const log = name => read(reports+'/'+name+'.jsonl',0o600,16*1024**2).toString('utf8');
+    const parse = text => text.trimEnd().split('\n').map(line=>JSON.parse(line));
+    const deployment = log('active-deployment'), registry = log('biometric-registry/biometric-registry');
+    const archive = log('deploy-'+releaseId+'.journal');
+    const rows = parse(deployment), prefix = parse(registry), terminal = parse(archive);
+    const current = doc(reports+'/protected-configuration.current.json',0o400);
+    const {bindingSha256,approvalSha256,archiveSha256} = rows[0].details;
+    const maintenanceSha256 = session.maintenanceImages.planSha256;
+    const heartbeat = rows.at(-1).hash, journalAnchor = prefix[6].hash;
+    check(same(current,rows[0].details.protectedConfiguration) && current.generation === 1 &&
+      archiveSha256 === sha(archive) && archiveSha256 === input.archiveSha256 &&
+      approvalSha256 === input.approvalSha256 && maintenanceSha256 === input.maintenanceSha256 &&
+      bindingSha256 === input.bindingSha256 && heartbeat === input.heartbeat &&
+      terminal.at(-1).phase === 'COMPLETED' && terminal.every(r=>r.deploymentId === 'deploy-'+releaseId));
+    const {inventory:recorded} = generationOneBoundary({rows:terminal.slice(0,-4),registry:prefix.slice(0,4),current});
+    const {rows:live,expectedIds:containers,baseJson} = host.inventory();
+    const fleet = observedFleet(live);
+    const images = [...new Set(live.map(row=>row.Image))].sort();
+    const readers = recorded.details.inventory.readers.filter(reader=>reader.service !== 'backend');
+    const carriers = live.map(row=>({service:row.Config.Labels['com.docker.compose.service'],id:row.Id,
+      image:row.Image,instanceSha256:hash([row.State.Pid,row.State.StartedAt,row.RestartCount])}));
+    const inventory = {readers,carriers};
+    const service = createRequire(import.meta.url)('../../backend/dist/services/biometricWorkstationRegistry.js');
+    const base = service.parseRegistryBase(baseJson);
+    verifyBiometricFleet(service,base,containers,live);
+    const currentMemberSha256 = measuredBase(true);
+    let proposedMemberSha256;
+    consumePc03Frame(frame,provisioningJson=>{
+      bindPc03Registration({baseJson,provisioningJson,bindingSha256,inventory});
+      const bytes = registrySnapshot(base,service.parseRegistrySnapshot(provisioningJson,base));
+      try { proposedMemberSha256 = sha(bytes); } finally { bytes.fill(0); }
+    });
+    const registration = {command:'register-pc03',action:'add',actor,workstationId:'SABALAN-ACCOUNTING-PC03',
+      deploymentId,releaseId,targetCommit,phase,...current,leaseExpiresAt,heartbeat,journalAnchor,images,containers,
+      databaseOid,systemIdentifier,maintenanceSha256,archiveSha256,inventory,bindingSha256,
+      currentMemberSha256,proposedMemberSha256};
+    const cut = {deploymentId,releaseId,targetCommit,phase,databaseOid,systemIdentifier,leaseExpiresAt};
+    const source = {format:'sabalan-biometric-source-observation/v1',target:'production',purpose:actor,
+      approvalSha256,registration,completedDeploymentId:'deploy-'+releaseId,latestCompletedCommit:targetCommit,
+      cut,heartbeat,journalAnchor,...current,holder:'sabalan-lock-'+deploymentId,advisoryId:741936425,pid,birth,fleet};
+    check(same(lease,await host.observeBiometricLease(session)));
+    return {source,deployment,registry,archive};
+  } catch { throw failure(); } finally { frame.fill(0); }
 }

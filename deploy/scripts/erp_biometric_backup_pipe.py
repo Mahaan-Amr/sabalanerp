@@ -18,6 +18,8 @@ def _review_kind(command, kind):
     return ((kind == 'installation-gate' and command in {
         'installation-preflight','installation-inventory','installation-drain-check','installation-drain',
         'installation-drained','installation-prepare','installation-stage','installation-initialize'}) or
+        (command == 'verify-enrollment' and kind in {'carrier','deployment'}) or
+        (command == 'register-pc03' and kind in {'registration','registration-prepared'}) or
         (kind == 'installation-staged' and command == 'installation-stage') or
         (command == 'installation-initialize' and kind in {'installation','initial','installation-completion'}) or
         ((kind == 'enrolled-return' and command == 'enrolled-rollback-carriers') or

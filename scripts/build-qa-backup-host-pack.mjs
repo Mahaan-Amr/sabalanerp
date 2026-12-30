@@ -17,12 +17,16 @@ const pack=target+'-backup-host-pack';
 // Preserve module URLs for custody paths. Resolve the graph without running it.
 const independentReaders=[
   'backend/scripts/preserved-clamav-policy.mjs',
+  'deploy/scripts/biometric-enrollment-review.mjs',
   'deploy/scripts/biometric-independent-response.mjs',
   'deploy/scripts/biometric-installation-issuer.mjs',
   'deploy/scripts/biometric-installation-review.mjs',
   'deploy/scripts/biometric-legacy-archive.mjs',
   'deploy/scripts/biometric-matched-review.mjs',
+  'deploy/scripts/biometric-pc03-review.mjs',
   'deploy/scripts/biometric-pc03.mjs',
+  'deploy/scripts/biometric-reader-custody.mjs',
+  'deploy/scripts/biometric-reader-preview-contract.mjs',
   'deploy/scripts/biometric-reader-proposal.mjs',
   'deploy/scripts/biometric-reader-recovery-pin.mjs',
   'deploy/scripts/biometric-rebind-evidence.mjs',
@@ -80,6 +84,7 @@ const files=[
     'deploy/scripts/erp_sms_return.py',
     'deploy/scripts/erp_worker_custody.py',
     'deploy/scripts/erp_legacy_archive.py',
+    'deploy/scripts/erp_biometric_preparation.py',
     ...independentReaders,
   ]:[]),
   'deploy/scripts/backup-checkpoint-retention.cjs',
@@ -116,6 +121,7 @@ if(args.length===1&&args[0]==='--inspect'){
   const esbuild=require('esbuild');
   if(target==='production'){
     const readerGraph=await esbuild.build({absWorkingDir:root,entryPoints:[
+      'deploy/scripts/biometric-reader-custody.mjs',
       'deploy/scripts/biometric-installation-issuer.mjs',
       'deploy/scripts/biometric-installation-review.mjs',
     ],bundle:true,platform:'node',format:'esm',write:false,metafile:true,outdir:'unused',logLevel:'silent',

@@ -25,6 +25,8 @@ _SOURCES = (
     'erp_sms_acquire.py',
     'erp_sms_admin_channel.py',
     'erp_sms_biometric_channel.py',
+    'erp_biometric_preparation.py',
+    'erp_pc03_session.py', 'erp_pc03_admin.py',
     'erp_sms_acquired_readback.py',
     'erp_sms_admission_owner.py',
     'erp_sms_admission_scope.py',
@@ -161,7 +163,7 @@ def _check_sms_owner_sources(*, operations, operator_commit):
     # its JS inputs bound to the same Maintenance checkout as the child.
     js = {Path(key).name for key in operations['files']
           if re.fullmatch(r'deploy/scripts/[^/]+\.(?:mjs|cjs|js)', key)}
-    require({'biometric-primary-observation.mjs','erp-sms-maintenance-plan.mjs', 'erp-maintenance-candidate-source.mjs',
+    require({'biometric-enrollment-observation.mjs','biometric-primary-observation.mjs','erp-sms-maintenance-plan.mjs', 'erp-maintenance-candidate-source.mjs',
              'customer-cheque-release.mjs', 'preserved-clamav.mjs', 'backup-retention-host.mjs', 'backup-retention-ssh-owner.mjs',
              'protected-configuration.mjs', 'erp-protected-routing-owner.mjs',
              'prebuilt-release-plan.mjs', 'erp-sms-live-fleet.mjs', 'erp-edge-fallback.mjs',

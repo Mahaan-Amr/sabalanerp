@@ -53,7 +53,7 @@ def _exchange(receive, sample, send):
     _require(first['nonce'] != second['nonce'])
     after = sample()
     for key in ('source', 'readback'):
-        if isinstance(before[key], dict) and 'observedAt' in before[key]:
+        if isinstance(before.get(key), dict) and 'observedAt' in before[key]:
             _require(after[key]['observedAt'] >= before[key]['observedAt'])
             after[key]['observedAt'] = before[key]['observedAt']
     _require(_encode(before) == _encode(after))
@@ -252,6 +252,8 @@ const result = await observeReaders(request, async input => {
 if (!measured || ![result.source,result.readback].every(item =>
   item.readerRecovery.workerDefinitionSha256 === measured)) throw Error();
 """
+        elif command == 'verify-enrollment':
+            program += "const {observeEnrollment}=await import('./deploy/scripts/biometric-enrollment-observation.mjs');const result=await observeEnrollment(request);"
         else:
             program += 'const result = await observeReaders(request);'
         program += 'process.stdout.write(JSON.stringify(result));'
@@ -259,7 +261,7 @@ if (!measured || ![result.source,result.readback].every(item =>
         output = _observe(program, root, request, check, fd)
         pins()
         result = json.loads(output, object_pairs_hook=_unique)
-        _require(set(result) == {'source','readback','deployment'})
+        _require(set(result) == {'source','registry' if command == 'verify-enrollment' else 'readback','deployment'})
     check()
     return result
 
@@ -272,7 +274,7 @@ def _review_sequence():
         ('installation-initialize', 'installation'),
         ('installation-initialize', 'initial'),
         ('installation-initialize', 'installation-completion'),
-        ('enrolled-rollback-carriers', 'enrolled-return')]
+        ('verify-enrollment', 'carrier'), ('verify-enrollment', 'deployment')]
     children, operations = {}, {}
     failed = False
 
@@ -280,6 +282,9 @@ def _review_sequence():
         nonlocal failed
         _require(not failed)
         failed = True
+        if (command, kind) == ('enrolled-rollback-carriers', 'enrolled-return'):
+            _require(pending and pending[0] == ('verify-enrollment','carrier'))
+            pending[:] = [(command,kind)]
         if (command, kind) == ('early-rollback-carriers', 'early-return'):
             _require(('installation-stage', False) in operations and pending and
                      ('early-rollback-carriers', False) not in operations and
@@ -334,7 +339,7 @@ def _reviews(scope, unit, admin):
                     plan = _BASE / ('review-maintenance-' + maintenance + '.json')
                     phase = {'installation-preflight':'PREFLIGHT','installation-prepare':'REMOTE_CHECKPOINT_VERIFIED',
                              'installation-stage':'MUTATION_STARTED',
-                             'installation-initialize':'MUTATION_STARTED'}.get(command,'TRAFFIC_BLOCKED')
+                             'installation-initialize':'MUTATION_STARTED','verify-enrollment':'GATES_PASSED'}.get(command,'TRAFFIC_BLOCKED')
                     returning = kind in ('early-return','enrolled-return')
                     if returning:
                         session = json.loads(_pinned(_SESSION,1024**2), object_pairs_hook=_unique)
@@ -343,7 +348,7 @@ def _reviews(scope, unit, admin):
                         _require(session['deploymentId'] == deploy and session['targetCommit'] == target and
                                  phase in ('MUTATION_STARTED','MIGRATIONS_APPLIED','RELEASE_STARTED'))
                     expected = ['/usr/bin/node','--input-type=module','-',str(root),str(plan),maintenance,'','','1',
-                                command,str(_ROOT),str(_SESSION),deploy,deploy[7:],target,phase,maintenance if returning else approval]
+                                command,str(_ROOT),str(_SESSION),deploy,deploy[7:],target,phase,*([] if command == 'verify-enrollment' else [maintenance if returning else approval])]
                     def pinned():
                         admin()
                         _require(time.monotonic() < deadline and _systemd_owner(owner[0]) == owner and

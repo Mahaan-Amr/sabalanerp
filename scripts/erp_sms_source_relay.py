@@ -153,7 +153,7 @@ def _ssh_bootstrap(root, pins, module, method, args, backup, *, unit=None):
             'sabalan-backup' if backup else 'sabalan-prod', remote]
 
 
-def _pre_drain_scope(*, operator_commit, operation, target, manifest_digest, registry_digest,
+def _published_selection(*, operator_commit, operation, target, manifest_digest, registry_digest,
                      maintenance, comparison):
     # This separate SSH observation must finish before the deployment owner
     # takes FD9. It has no path to acquire a database lease or write a grant.
@@ -182,6 +182,13 @@ def _pre_drain_scope(*, operator_commit, operation, target, manifest_digest, reg
         ['git', 'ls-remote', '--exit-code', 'origin', 'refs/heads/main'], cwd=_ROOT,
         stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20)
     _require(published.splitlines() == [(operator_commit + '\trefs/heads/main').encode('ascii')])
+    return check_selection
+
+
+def _pre_drain_scope(*, operator_commit, operation, target, manifest_digest, registry_digest,
+                     maintenance, comparison):
+    check_selection = _published_selection(operator_commit=operator_commit,operation=operation,target=target,
+        manifest_digest=manifest_digest,registry_digest=registry_digest,maintenance=maintenance,comparison=comparison)
     args = operation, manifest_digest, registry_digest, maintenance, comparison
     command = _command(operator_commit, False, args, armed=True)
     with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,

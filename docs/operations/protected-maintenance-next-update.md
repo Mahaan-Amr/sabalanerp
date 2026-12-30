@@ -277,7 +277,7 @@ checkpoint and qualification in the same read-only observation. After the
 transition it repeats that comparison and checks the new session, journal
 append and first heartbeat. The function returns the RELEASE_STARTED session,
 a recheck of the stopped fleet, the existing GATES_PASSED admission reader,
-a one-use post-launch observer and a reader for the four performance
+a one-use binding for the new Worker and a reader for the four performance
 environment values. The owner reserves a new private report for the candidate
 database identity after migration. An existing report or uncertain completion
 stops this run. The infrastructure measurement uses the candidate Git tree,
@@ -299,6 +299,17 @@ lease, lock and original session. It returns only the Compose configuration
 hash. The post-launch observer requires that hash on the actual candidate
 container alongside the existing image, environment and claim checks.
 These comparisons alone cannot authorize Worker replacement.
+
+The private replacement routine is separate from the render command and
+has no standalone entry point. It requires the release owner's recovery
+and maintenance checks. Under the original heartbeat it records intent,
+acknowledged removal of the never-started enrolled Worker and the actual
+Engine creation ID in three exclusive files. A partial record or lost reply
+stops the attempt. Never infer a replacement ID from a name or retry the
+creation. Preserve the staged API and the original volumes. The pre-start
+binding checks all three records, the archived Worker reference, the new
+image, the shared marker, the closed claims and both public origins before
+handing the same ID to the one-use post-launch observer.
 
 Before handoff, the owner checks the
 original Edge publication and all five unresolved socket intents. The

@@ -10,7 +10,7 @@ function check(ok) {
 // The legacy response consumer requires a rollback plan and clears its
 // buffer. Here the owner lends the original ordered responses read-only.
 // Check the wire keys before JSON.parse could discard a duplicate.
-function returnedId(response, service) {
+export function returnedId(response, service) {
   const {status, body} = response;
   check(response.service === service && status === 201 && Buffer.isBuffer(body) &&
     body.length > 0 && body.length <= 4096);

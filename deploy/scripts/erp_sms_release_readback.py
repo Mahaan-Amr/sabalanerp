@@ -141,6 +141,14 @@ def _release_readback(*, lock, session, guard):
             require(completed['phase'] == 'MUTATION_STARTED' and completed['sequence'] < migrated['sequence']
                     and completed['details']['generation'] == 1)
 
+            inventory, = [r for r in rows if r['event'] == 'biometric-reader-inventory']
+            inventory_hash = inventory['details']['inventorySha256']
+            require(re.fullmatch('[a-f0-9]{64}', inventory_hash))
+            index_path = Path('/var/lib/sabalanerp/erp-worker-recovery') / (inventory_hash + '.index.json')
+            index, index_pin = _private(host, index_path, 0o400, 1024)
+            require(index['format'] == 'sabalan-erp-worker-recovery-index/v1'
+                    and index['inventorySha256'] == inventory_hash
+                    and re.fullmatch('[a-f0-9]{64}', index['reference']))
             retained = raw
 
             def release_journal(enrolled_cut, staged, reference):
@@ -154,16 +162,19 @@ def _release_readback(*, lock, session, guard):
                 active_now, current_pin, journal_now, history = snapshot()
                 require(_same_json(active_now, final) and current_pin == pin
                         and os.path.samestat(named, journal_now) and history.startswith(retained))
-                last_at, until = at, expires
+                last_at, until, heartbeat = at, expires, beat['hash']
                 if len(history) > len(raw):
                     for row in entries(history[len(raw):], beat['sequence'], beat['hash']):
                         next_at, new_expiry = heartbeat(row, target)
                         require(last_at <= new_expiry - duration < until)
-                        last_at, until = next_at, new_expiry
+                        last_at, until, heartbeat = next_at, new_expiry, row['hash']
                 clock = datetime.now(timezone.utc)
                 require(last_at <= clock and until > clock + timedelta(seconds=30))
                 live()
+                require(_private(host, index_path, 0o400, 1024) == (index, index_pin))
                 retained = history
+                return dict(deploymentId=operation, heartbeat=heartbeat, inventorySha256=inventory_hash,
+                            workerReference=index['reference'], stagedFleetSha256=staged, enrolledCutSha256=enrolled_cut)
 
             return final, release_journal
         except Exception:

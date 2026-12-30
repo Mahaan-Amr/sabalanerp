@@ -230,11 +230,11 @@ def _acquire_watched(*, lock, operation, maintenance, comparison, operator_commi
                                 guard()
                                 enter = financial_admission()
                                 guard()
-                                started, stopped, gates, observe_worker, performance = enter()
+                                started, stopped, gates, bind_created, performance = enter()
                                 require(started == dict(current, phase='RELEASE_STARTED'))
                                 stopped()
                                 guard()
-                                return started, stopped, gates, observe_worker, performance
+                                return started, stopped, gates, bind_created, performance
 
                             return installation, reference, observe_interruption, advance_release
 

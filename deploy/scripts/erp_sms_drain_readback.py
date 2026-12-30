@@ -162,7 +162,8 @@ def _migrated_census(*, lock, session, identity, pin, started):
             return True
         return others, stamp, claims
 
-    def created(candidate=None):
+    def created(candidate=None, *, pending=None, config_hash=None):
+        require(pending is None or (candidate is None and re.fullmatch('[a-f0-9]{64}', config_hash)))
         identities = []
         for role in sorted(readers):
             if candidate is not None and role == 'backend':
@@ -170,21 +171,29 @@ def _migrated_census(*, lock, session, identity, pin, started):
                 identities.append([candidate, role, original['controlImage'], None])
                 continue
             # Project only the build identity from Env, never other entries.
-            raw = _docker('inspect', '--type=container', '--format',
-                          projection if role == api else common + ']', 'sabalanerp-' + role + '-1')
+            pending_worker = pending is not None and role == 'backend'
+            expected_image = original['controlImage'] if pending_worker else fleet[role]['image']
+            fields = projection if role == api else common + ']'
+            if pending_worker:
+                fields = common + ',{{json .Config.Image}},{{json (index .Config.Labels "com.docker.compose.config-hash")}}]'
+            raw = _docker('inspect', '--type=container', '--format', fields,
+                          pending if pending_worker else 'sabalanerp-' + role + '-1')
             require(0 < len(raw) <= 4096)
             (cid, image, name, project_name, service, oneoff, status, pid, code, oom, running,
              restarting, paused, dead, error, birth, finish, restarts, policy, retries, auto,
              publish, network, bindings, ports, *build) = json.loads(raw)
             require(re.fullmatch('[a-f0-9]{64}', cid) and cid not in previous
                     and (image, name, project_name, service, oneoff) ==
-                    (fleet[role]['image'], '/sabalanerp-' + role + '-1', 'sabalanerp', role, 'False')
+                    (expected_image, '/sabalanerp-' + role + '-1', 'sabalanerp', role, 'False')
                     and status == 'created' and birth == finish == '0001-01-01T00:00:00Z' and error == ''
                     and all(type(n) is int and n == 0 for n in (pid, code, restarts, retries))
                     and all(b is False for b in (oom, running, restarting, paused, dead, auto, publish))
                     and policy == 'no' and network in ('none', 'sabalanerp_app_network')
                     and bindings in (None, {}) and ports in (None, {}))
-            require(build == ([build_id, 'ERP_API_BUILD_ID=' + build_id] if role == api else []))
+            if pending_worker:
+                require(cid == pending and build == [expected_image, config_hash])
+            else:
+                require(build == ([build_id, 'ERP_API_BUILD_ID=' + build_id] if role == api else []))
             identities.append([cid, role, image, build_id if role == api else None])
         ids = _docker('ps', '--all', '--quiet', '--no-trunc', '--filter', project).decode('ascii').splitlines()
         expected = [fleet[r]['container'] for r in fleet if r not in readers] + [row[0] for row in identities]
@@ -274,11 +283,29 @@ def _migrated_census(*, lock, session, identity, pin, started):
         check, staged_api = created()
         require(check == enrolled and observe(phase) == enrolled and guard(phase) == before)
 
+        pending_pin = None
+
+        def prestart(container, config_hash):
+            nonlocal failed, pending_pin
+            require(not failed)
+            failed = True
+            require(re.fullmatch('[a-f0-9]{64}', container)
+                    and container not in previous | {enrolled[1], staged_api, retired[0]}
+                    and guard(phase) == before and unchanged() == baseline)
+            actual = created(pending=container, config_hash=config_hash)
+            require(actual[0][1] == container and actual[1] == staged_api
+                    and (pending_pin is None or pending_pin == (container, config_hash, actual))
+                    and unchanged() == baseline and created(pending=container, config_hash=config_hash) == actual
+                    and guard(phase) == before)
+            pending_pin = (container, config_hash, actual)
+            failed = False
+
         def surrounding(candidate):
             nonlocal failed
             require(not failed)
             failed = True
-            require(re.fullmatch('[a-f0-9]{64}', candidate)
+            require(pending_pin is not None and pending_pin[0] == candidate
+                    and re.fullmatch('[a-f0-9]{64}', candidate)
                     and candidate not in previous | {enrolled[1], staged_api, retired[0]}
                     and guard(phase) == before and unchanged(candidate)
                     and created(candidate)[1] == staged_api
@@ -297,6 +324,6 @@ def _migrated_census(*, lock, session, identity, pin, started):
             failed = False
             return staged_api, baseline[2][1]
 
-        return baseline[2][0], surrounding, running_pair
+        return baseline[2][0], surrounding, running_pair, prestart
 
     return observe, partial_guard, bind_worker

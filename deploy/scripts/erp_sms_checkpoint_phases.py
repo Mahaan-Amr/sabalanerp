@@ -512,8 +512,9 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                                     require(configuration() == sealed and census('RELEASE_STARTED') == (fleet_digest, worker))
                                     return worker
 
-                                boundary = _checkpoint_marker(lock=lock, session=started, pin=pin,
-                                    phase='RELEASE_STARTED', enrolled_worker=retained_worker)
+                                boundary, candidate_marker = _checkpoint_marker(lock=lock, session=started,
+                                    pin=pin, phase='RELEASE_STARTED', enrolled_worker=retained_worker,
+                                    bind_candidate=True)
 
                                 def drained_release():
                                     boundary()
@@ -551,7 +552,7 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                                 from erp_sms_checkpoint_marker import _DIRECTORY
                                 from erp_sms_lease import _checkpoint_lease
                                 require(_release_edge(lock=lock, session=started, pin=pin, guard=stopped))
-                                terminal, surrounding, running_pair = bind_worker()
+                                terminal, surrounding, running_pair, prestart = bind_worker()
                                 stopped()
                                 config_hash = _configuration_cut(lock=lock, session=started,
                                     plan_raw=config['plan_raw'], maintenance=config['maintenance'],
@@ -559,12 +560,72 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                                     release_input=dict(enrolledId=worker, stagedFleetSha256=fleet_digest,
                                         enrolledCutSha256=enrolled_cut, performance=performance()))
                                 stopped()
+                                original_release = release_journal(enrolled_cut, fleet_digest,
+                                                                   sealed[0][0]['recoveryReference'])
+                                stem = 'release-worker-' + started['deploymentId'] + '-'
+                                require(not any(p.name.startswith(stem) for p in reports.iterdir()))
                                 consumed = False
 
-                                def observe_worker(container):
+                                def bind_created(container):
+                                    # Only the original owner may supply the checked 201
+                                    # ID. No census difference can select a replacement.
                                     nonlocal consumed
                                     require(not consumed)
                                     consumed = True
+                                    require(re.fullmatch('[a-f0-9]{64}', container) and container != worker)
+                                    steps = ('intent', 'removed', 'created')
+                                    names = {stem + step + '.json' for step in steps}
+
+                                    def records():
+                                        owned()
+                                        require({p.name for p in reports.iterdir() if p.name.startswith(stem)} == names)
+                                        pins = []
+                                        for step in steps:
+                                            data, stamp = _private(host, reports / (stem + step + '.json'), 0o400, 4096)
+                                            expected = dict(original_release, enrolledId=worker, image=started['controlImage'],
+                                                            configHash=config_hash, step=step,
+                                                            id=container if step == 'created' else worker)
+                                            require(_same_json(data, expected))
+                                            pins.append(stamp)
+                                        owned()
+                                        return pins
+
+                                    saved_records = records()
+                                    launched = checking = False
+
+                                    def before_start():
+                                        nonlocal checking
+                                        require(not launched and not checking)
+                                        checking = True
+                                        scope(started)
+                                        require(configuration() == sealed)
+                                        performance()
+                                        require(release_journal(enrolled_cut, fleet_digest,
+                                                sealed[0][0]['recoveryReference']) == original_release
+                                                and records() == saved_records)
+                                        candidate_marker(container)
+                                        prestart(container, config_hash)
+                                        released_quiet()
+                                        _public_maintenance(lock, held)
+                                        released_quiet()
+                                        candidate_marker(container)
+                                        prestart(container, config_hash)
+                                        require(records() == saved_records)
+                                        owned()
+                                        checking = False
+
+                                    before_start()
+
+                                    def after_start():
+                                        nonlocal launched
+                                        require(not launched and not checking)
+                                        launched = True
+                                        require(records() == saved_records)
+                                        return observe_worker(container)
+
+                                    return before_start, after_start
+
+                                def observe_worker(container):
 
                                     def guard():
                                         owned()
@@ -651,7 +712,7 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
 
                                     return live, publish_rebind
 
-                                return started, stopped, gates_readback, observe_worker, performance
+                                return started, stopped, gates_readback, bind_created, performance
 
                             return begin_release
 

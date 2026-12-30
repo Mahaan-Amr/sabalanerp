@@ -15,9 +15,9 @@ function check(ok) {
 // The release owner supplies the archived enrollment reference and the same
 // private Compose verifiers used for the previous worker. No Engine authority.
 export async function withReleaseWorkerStaging({
-  context, member, workerReference, image, verifyRollbackInput, verifyStagingInput, verifyReaderBase,
+  context, member, workerReference, image, verifyRollbackInput, verifyStagingInput, verifyReaderBase, verifyEnrolled,
 }, consume) {
-  let staged, rendered, configHash;
+  let staged, rendered, configHash, archive, enrolledHash;
   try {
     const { session, rows, pin, assertOwnership } = context;
     check(session.phase === 'RELEASE_STARTED' && typeof consume === 'function' &&
@@ -44,7 +44,9 @@ export async function withReleaseWorkerStaging({
         (input, service, id, lines) => {
           check(service === 'backend' && id === inventory.previousBackend);
           check(verifyReaderBase(lines) === undefined);
-          return verifyStagingInput(input, service, id, lines);
+          check(!enrolledHash);
+          enrolledHash = verifyStagingInput(input, service, id, lines);
+          return enrolledHash;
         });
       check(same(prior, previous) && prior.backendImage === inventory.previousBackend);
       const original = JSON.parse(bytes.toString('utf8'));
@@ -55,6 +57,12 @@ export async function withReleaseWorkerStaging({
         image: image.Id, commit: session.targetCommit, command: original.config.Cmd, socket: pin.socketDirectory };
       const registry = { type: 'bind', source: registrySource, target: registryTarget, read_only: true,
         bind: { create_host_path: false, propagation: 'rprivate' } };
+      // Compare the actual enrolled container before borrowing its name.
+      // Keep only the non-environment fields for the candidate comparison.
+      const {config, hostConfig, mounts, identity} = original;
+      check(verifyEnrolled({config, hostConfig, mounts, identity, registry}, enrolledHash) === undefined);
+      const {Env: _private, ...publicConfig} = config;
+      archive = {config:publicConfig, hostConfig, mounts, identity, registry};
       await withReleaseWorkerRender({ ...context, assertOwnership: guard }, worker, image, prior, async service => {
         check(service.image === session.controlImage && same(service.group_add, original.hostConfig.GroupAdd) &&
           service.environment.SABALAN_DATABASE_TRANSPORT === 'native-postgres-v1' &&
@@ -75,7 +83,7 @@ export async function withReleaseWorkerStaging({
     await guard();
     check(reference === workerReference && Buffer.isBuffer(staged) && sha(staged) === rendered);
     try {
-      check(await consume(staged, Object.freeze({ service: 'backend', image: image.Id, configHash })) === undefined &&
+      check(await consume(staged, Object.freeze({ service: 'backend', image: image.Id, configHash }), archive) === undefined &&
         sha(staged) === rendered);
     } finally {
       staged.fill(0);

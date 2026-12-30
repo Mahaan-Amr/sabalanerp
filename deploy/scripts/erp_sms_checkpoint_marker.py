@@ -26,7 +26,8 @@ _FORMAT = """[{{json .Id}},{{json .Image}},{{json .Name}},
 {{json .State.FinishedAt}},{{json .RestartCount}},{{json .Mounts}}]""".replace('\n', '')
 
 
-def _checkpoint_marker(*, lock, session, pin, phase='SERVICES_DRAINED', enrolled_worker=None):
+def _checkpoint_marker(*, lock, session, pin, phase='SERVICES_DRAINED', enrolled_worker=None,
+                       bind_candidate=False):
     """Borrow the original armed fleet pin and drained session under FD9.
 
     The owner separately checks the database lease, full drain, external
@@ -47,6 +48,7 @@ def _checkpoint_marker(*, lock, session, pin, phase='SERVICES_DRAINED', enrolled
         # Only the migration transition readback can supply the newly
         # created ID. Never edit the original inventory or borrow its ID.
         enrolled = enrolled_worker is not None
+        require(not bind_candidate or (enrolled and phase == 'RELEASE_STARTED'))
         if enrolled:
             require(phase in ('MIGRATIONS_APPLIED', 'RELEASE_STARTED') and callable(enrolled_worker))
             replacement = enrolled_worker()
@@ -76,18 +78,20 @@ def _checkpoint_marker(*, lock, session, pin, phase='SERVICES_DRAINED', enrolled
             require(lock.check() == held)
             return active_pin, directory.st_dev, directory.st_ino, marker_pin
 
-        def carriers():
+        def carriers(candidate=None):
             observed = []
             for role in roles:
                 item = fleet[role]
                 staged = enrolled and role == 'backend'
-                container = replacement if staged else item['container']
+                replacing = staged and candidate is not None
+                container = candidate if replacing else replacement if staged else item['container']
+                expected_image = original['controlImage'] if replacing else item['image']
                 raw = _docker('inspect', '--type=container', '--format', _FORMAT, container)
                 require(0 < len(raw) <= 1024**2)
                 (cid, image, name, project, service, status, running, pid, code, oom,
                  restarting, paused, dead, started, finished, restarts, mounts) = json.loads(raw)
                 require((cid, image, name, project, service) ==
-                        (container, item['image'], '/sabalanerp-' + role + '-1', 'sabalanerp', role)
+                        (container, expected_image, '/sabalanerp-' + role + '-1', 'sabalanerp', role)
                         and all(flag is False for flag in (oom, restarting, paused, dead))
                         and type(pid) is int and type(restarts) is int and restarts >= 0)
                 if role == 'nginx':
@@ -130,6 +134,29 @@ def _checkpoint_marker(*, lock, session, pin, phase='SERVICES_DRAINED', enrolled
                 raise ValueError('ERP_SMS_CHECKPOINT_MARKER_UNPROVEN') from None
 
         recheck()
-        return recheck
+        if not bind_candidate:
+            return recheck
+
+        bound = None
+
+        def candidate_marker(container):
+            nonlocal failed, bound
+            require(not failed)
+            failed = True
+            require(re.fullmatch('[a-f0-9]{64}', container) and container != replacement
+                    and all(container != item['container'] for item in fleet.values())
+                    and original['controlImage'] != fleet['backend']['image']
+                    and files() == baseline)
+            observed = carriers(container)
+            # Keep the original Nginx lifetime and the very same shared marker
+            # mount. Only the never-started Worker's ID and image may change.
+            require(observed[0] == original_carriers[0] and observed[1][1:] == original_carriers[1][1:]
+                    and (bound is None or bound == observed))
+            host.probe_ingress(True)
+            require(files() == baseline and carriers(container) == observed and files() == baseline)
+            bound = observed
+            failed = False
+
+        return recheck, candidate_marker
     except Exception:
         raise ValueError('ERP_SMS_CHECKPOINT_MARKER_UNPROVEN') from None

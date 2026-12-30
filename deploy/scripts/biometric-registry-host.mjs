@@ -889,12 +889,42 @@ async function renderReleaseWorker(context, member, workerReference, enrollment,
   };
   const observed = inspect();
   await withReleaseWorkerEngine({context, member, workerReference, image:images[0], ...observed,
-    verifyRollbackInput, verifyStagingInput, verifyReaderBase}, async (body, identity) => {
+    verifyRollbackInput, verifyStagingInput, verifyReaderBase,
+    verifyEnrolled({config, hostConfig, mounts, identity, registry:bind}, hash) {
+      const row = observed.previous;
+      required(identity.imageId === row.Image && identity.containerId !== row.Id && digest(hash));
+      const staged = {image:row.Image, mounts, registry:bind,
+        config:{...config, Env:[...config.Env, 'BIOMETRIC_WORKSTATION_REGISTRY_DIR=' + registryTarget]},
+        hostConfig:{...hostConfig, RestartPolicy:{Name:'no', MaximumRetryCount:0}}};
+      verifyCreatedRestoredWorker({row, staged, expectedIdentity:identity,
+        expectedComposeLabels:stagingLabels('backend', row.Image, hash, row)});
+    }}, async (body, identity, archive) => {
     required(await assertOwnership() === true && isDeepStrictEqual(inspect(), observed));
     const request = JSON.parse(body);
     required(isDeepStrictEqual(request.Labels,
       stagingLabels('backend', session.controlImage, identity.configHash, observed.previous)));
-    required(await assertOwnership() === true && await consume(body, identity) === undefined);
+    const {verifyReleaseWorkerCreated} = await import('./erp-release-worker-created.mjs');
+    const {verifyReleaseWorkerCensus} = await import('./erp-release-worker-census.mjs');
+    const bodyHash = sha(body);
+    const compare = (bytes, {removedId, vacant, current, response}) => {
+      required(sha(bytes) === bodyHash);
+      const id = verifyReleaseWorkerCensus({session, enrollment, identity, first:observed.readers,
+        removedId, vacant, current, response, checkCreatedIdentity, requireNeverStartedReader});
+      if (response === null) return;
+      required(digest(id));
+      verifyReleaseWorkerCreated({session, archive, image:images[0], request:JSON.parse(bytes), identity, enrolledId,
+        createdId:id, row:current.find(row => row.Id === id)});
+      verifyBiometricFleet(registry, base, current.map(row => row.Id), current);
+      return id;
+    };
+    const {assertFreshReleaseWorker} = await import('./erp-release-worker-record.mjs');
+    const options = Object.freeze({context, enrollment, identity, workerReference});
+    await assertFreshReleaseWorker(options);
+    const before = () => required(isDeepStrictEqual(inspect(), observed));
+    before();
+    required(await assertOwnership() === true && await consume(body, identity, {compare, before, options}) === undefined &&
+      sha(body) === bodyHash);
+    before();
   });
   required(await assertOwnership() === true);
 }
@@ -1089,8 +1119,12 @@ async function compareStoppedReaders(context, plan, privateApis, comparisons, pr
 // arbitrary Engine method, environment forwarding or create retry.
 function submitInstallationReader(version, service, bytes) {
   const gate = installationGate.getStore();
-  required(gate?.ready && gate.live && gate.started && gate.stagingRoot && !gate.inspectingCreated &&
-    /^(backend|backend-api-[a-f0-9]{48})$/.test(service) && /^1\.[1-9][0-9]{0,2}$/.test(version) &&
+  required(gate?.ready && gate.live && gate.started && gate.stagingRoot && !gate.inspectingCreated);
+  return submitStoppedReader(version, service, bytes);
+}
+
+function submitStoppedReader(version, service, bytes) {
+  required(/^(backend|backend-api-[a-f0-9]{48})$/.test(service) && /^1\.[1-9][0-9]{0,2}$/.test(version) &&
     Buffer.isBuffer(bytes) && bytes.length > 0 && bytes.length <= 16 * 1024 ** 2);
   const url = 'http://localhost/v' + version + '/containers/create?name=sabalanerp-' + service + '-1';
   const child = spawnSync('/usr/bin/curl', [
@@ -1106,6 +1140,78 @@ function submitInstallationReader(version, service, bytes) {
       raw.length > 3 && raw.length <= 4099 && raw.toString('latin1',raw.length-3) === '201');
     return {service, status:201, body:Buffer.from(raw.subarray(0,-3))};
   } finally { raw?.fill(0); }
+}
+
+// Private to a separately admitted release owner. The render command never
+// enters this path. Finish the entire archive read and its final checks before
+// removing anything. No launch, retry, volume removal or name-based deletion.
+async function stageReleaseWorker(context, enrollment, readEnrollment, expectedHash, assertReplacement) {
+  const {withReleaseWorkerRecord, readReleaseWorkerRecord} = await import('./erp-release-worker-record.mjs');
+  const {returnedId} = await import('./erp-installation-prefix.mjs');
+  const {enrolledId} = enrollment;
+  const pid = process.pid;
+  let bytes, prepared, response, createdId;
+  required(digest(expectedHash) && context.session.phase === 'RELEASE_STARTED' &&
+    typeof assertReplacement === 'function' && await assertReplacement() === true);
+  try {
+    await withReleaseStaging(context, enrollment, readEnrollment, async (body, identity, cut) => {
+      required(!bytes && identity.configHash === expectedHash && identity.service === 'backend');
+      bytes = Buffer.from(body);
+      prepared = cut;
+    });
+    const {options, compare, before} = prepared;
+    const pin = sha(bytes);
+    const docker = args => execute('/usr/bin/docker', ['--host=unix:///var/run/docker.sock', ...args]);
+    const endpoint = () => {
+      const st = fs.lstatSync('/var/run/docker.sock',{bigint:true});
+      required(st.isSocket() && st.uid === 0n && !(st.mode & 2n));
+      return [st.dev,st.ino,docker(['version','--format','{{.Server.APIVersion}}'])];
+    };
+    const socket = endpoint();
+    const project = () => docker(['ps','-aq','--no-trunc','--filter','label=com.docker.compose.project=sabalanerp'])
+      .split(/\s+/).sort();
+    const original = project();
+    required(original.length === 7 && original.includes(enrolledId) &&
+      original.every(digest) && new Set(original).size === original.length);
+    const others = original.filter(id => id !== enrolledId);
+    async function check(ids) {
+      required(pid === process.pid && await assertReplacement() === true &&
+        await options.context.assertOwnership() === true && sha(bytes) === pin &&
+        isDeepStrictEqual(endpoint(), socket) && isDeepStrictEqual(project(), ids));
+    }
+    await withReleaseWorkerRecord(options, async record => {
+      await check(original);
+      before();
+      await record.intent();
+      await check(original);
+      before();
+      const removedId = docker(['container','rm',enrolledId]);
+      required(removedId === enrolledId);
+      await record.removed();
+      await check(others);
+      const vacant = readerCensus();
+      compare(bytes, {removedId, vacant, current:null, response:null});
+      await check(others);
+      required(isDeepStrictEqual(readerCensus(), vacant));
+      response = submitStoppedReader(socket[2], 'backend', bytes);
+      createdId = returnedId(response, 'backend');
+      required(!original.includes(createdId));
+      await record.created(createdId);
+      const expected = [...others,createdId].sort();
+      await check(expected);
+      const current = readerCensus();
+      required(compare(bytes, {removedId, vacant, current, response}) === createdId);
+      await check(expected);
+      required(isDeepStrictEqual(readerCensus(), current));
+    });
+    const saved = await readReleaseWorkerRecord(options);
+    required(saved.step === 'created' && saved.createdId === createdId);
+    await check([...others,createdId].sort());
+    return createdId;
+  } finally {
+    response?.body.fill(0);
+    bytes?.fill(0);
+  }
 }
 
 async function createInstallationReaders(context, plan, comparisons, inputs, apiPins) {

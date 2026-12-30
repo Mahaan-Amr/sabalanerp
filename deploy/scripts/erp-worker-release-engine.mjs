@@ -45,7 +45,7 @@ export async function withReleaseWorkerEngine(options, consume) {
         original = { volumes: graph.volumes, mounts: graph.services.backend.volumes };
         return hash;
       },
-    }, async (input, { service, image: id, configHash }) => {
+    }, async (input, { service, image: id, configHash }, archive) => {
       const graph = JSON.parse(input.toString('utf8'));
       const spec = graph.services.backend;
       check(service === 'backend' && graph.name === 'sabalanerp' && same(Object.keys(graph.services), [service]) &&
@@ -84,7 +84,7 @@ export async function withReleaseWorkerEngine(options, consume) {
         NetworkingConfig: { EndpointsConfig: { [network]: { Aliases: [name, service] } } },
       }));
       try {
-        check(await consume(body, Object.freeze({ name, service, image: id, configHash })) === undefined);
+        check(await consume(body, Object.freeze({ name, service, image: id, configHash }), archive) === undefined);
       } finally {
         body.fill(0);
       }

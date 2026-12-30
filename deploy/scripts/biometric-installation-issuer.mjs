@@ -145,12 +145,21 @@ export async function issueAutomaticInstallation(operationId,command,kind) {
 async function issue(operationId,kind,validate,automatic) {
   try {
     check(validate && typeof operationId === 'string' && /^[a-f0-9]{64}$/.test(operationId));
+    // The automatic reader proof comes from the independently pinned
+    // recovery file, outside the request validator. Bind both observations
+    // identically, after rechecking the file and the original storage lock.
+    function bindCustody(facts) {
+      check(facts.kind === kind);
+      if (!automatic?.readerCustodySha256 || kind !== 'installation-gate') return facts;
+      automatic.current();
+      check(!Object.hasOwn(facts,'readerCustodySha256') &&
+        /^[a-f0-9]{64}$/.test(automatic.readerCustodySha256));
+      return Object.freeze({...facts,readerCustodySha256:automatic.readerCustodySha256});
+    }
     let proposal;
     await validate(operationId,facts=>{
-      check(facts.kind === kind);
       if (!automatic) authorize(facts);
-      proposal = automatic?.readerCustodySha256 && kind === 'installation-gate'
-        ? Object.freeze({...facts,readerCustodySha256:automatic.readerCustodySha256}) : facts;
+      proposal = bindCustody(facts);
     });
     if (automatic) {
       automatic.current();
@@ -189,7 +198,7 @@ async function issue(operationId,kind,validate,automatic) {
     // Leave the staged file inaccessible behind a root-only directory until
     // the final locked double read, authorization and response checks pass.
     if (automatic) await automatic.recheck();
-    await validate(operationId,current=>{ check(same(current,proposal)); });
+    await validate(operationId,current=>{ check(same(bindCustody(current),proposal)); });
     const current = authorize(proposal,automatic);
     check(current.publicKey.equals(publicKey) && current.uid === uid && current.gid === gid);
     issuerKey(publicKey);

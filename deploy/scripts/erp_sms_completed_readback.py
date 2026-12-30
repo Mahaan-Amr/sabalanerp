@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 
 import native_postgres as pg
 from native_advisory import InheritedHost
@@ -160,3 +161,153 @@ def _completed_readback(*, lock, guard, advisory_pid, identity, passed, report_p
                  and _same_json(read_report(), report) and binding() == initial)
     except Exception:
         raise RuntimeError('SMS completed readback unproven') from None
+
+
+def _rollback_readback(*, lock, guard, holder, proof, observed, session, facts, checkpoint,
+                       terminal=None, pending_notice=None):
+    """Compare the original pre-stage 558 restore under the retained edge guard.
+
+    Use the promoted identity, original holder and proof, _finish_checkpoint facts
+    and _rollback_lease checkpoint. Only the journal callback supplies pending_notice.
+    """
+    from copy import deepcopy
+    from erp_native_checkpoint import LEDGER_SHA256
+    from erp_native_release import RELEASE
+    from erp_sms_pre_stage_history import _time
+    from erp_sms_gates_journal import _journal_entries
+
+    try:
+        _require(type(lock) is InheritedHost and lock.fd == 9 and (terminal is not None or pending_notice is not None))
+        parent, held, host = os.getpid(), lock.check(), observer()
+        database, original, saved, receipt = deepcopy((observed, session, checkpoint, proof))
+        operation, target = original['deploymentId'], original['targetCommit']
+        started, paper, pid, birth = facts
+        source = saved['sourceDatabase']
+        _require(re.fullmatch(RELEASE, operation) and operation == 'deploy-' + original['releaseId']
+                 and original['phase'] == 'ROLLBACK_STARTED' and original['bootstrap'] is False
+                 and original['previousApplicationTopology'] == original['targetApplicationTopology'] == 'erp-only'
+                 and not {'purpose', 'firstRoleCutover', 'firstRoleRuntime'}.intersection(original)
+                 and re.fullmatch('[a-f0-9]{40}', target) and re.fullmatch('[a-f0-9]{64}', original['leaseToken'])
+                 and type(original['owner']) is str and original['owner']
+                 and database['database'] == 'sabalanerp' and database['auth'] == 'scram'
+                 and database['operator'] == database['peerRole'] != 'sabalan_application_runtime'
+                 and type(pid) is int and pid > 1 and type(holder.pid) is int and holder.pid > 1
+                 and receipt[0] == dict(holder=holder.pid, session=[pid, birth, 'postgres', database['systemIdentifier']])
+                 and saved['id'] == saved['deploymentId'] == operation and saved['releaseId'] == original['releaseId']
+                 and saved['targetCommit'] == target and saved['captureMethod'] == 'PROTECTED_MAINTENANCE_COMPLETE'
+                 and re.fullmatch('[a-f0-9]{64}', saved['checksum']) and re.fullmatch('[a-f0-9]{64}', paper)
+                 and saved['directCatalogReceiptSha256'] == paper and 'smsInstallation' not in saved
+                 and source['name'] == database['database'] and source['systemIdentifier'] == database['systemIdentifier']
+                 and re.fullmatch('[1-9][0-9]{0,9}', source['oid']) and source['oid'] != database['databaseOid'])
+        advisory = STATE / ('edge-advisory-' + operation + '.json')
+        owner = hashlib.sha256(original['owner'].encode('utf-8')).hexdigest()
+        token = hashlib.sha256(original['leaseToken'].encode('ascii')).hexdigest()
+
+        def binding():
+            _require(os.getpid() == parent and lock.check() == held and guard() is None
+                     and holder.poll() is None and holder.pid == receipt[0]['holder']
+                     and proof == receipt == _private(host, advisory, 0o400, 4096)
+                     and observed == database == pg.verify() and _same_json(original, session)
+                     and _same_json(saved, checkpoint) and tuple(facts) == (started, paper, pid, birth))
+            pin, uid, gid = pg.preflight()
+            pg.check_identity(pin, database)
+            server = pg.process(uid, gid)
+            condition = holder_sql(operation, pin, receipt[0]['session'])
+            _require(server[0] == database['pid'] and guard() is None and lock.check() == held)
+            return condition, server
+
+        def journal_times():
+            result, stamp, digest = terminal
+            journal = ROOT / 'reports/deploy' / (operation + '.journal.jsonl')
+
+            def check_file(info):
+                _require(stat.S_ISREG(info.st_mode) and info.st_uid == 0 and info.st_nlink == 1
+                         and stat.S_IMODE(info.st_mode) == 0o600 and 0 < info.st_size <= 8 * 1024**2
+                         and stamp == (info.st_dev, info.st_ino, info.st_size, info.st_ctime_ns, info.st_mtime_ns))
+
+            host.trusted(journal)
+            check_file(journal.lstat())
+            with os.fdopen(os.open(journal, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as stream:
+                check_file(os.fstat(stream.fileno()))
+                raw = stream.read(stamp[2] + 1)
+                check_file(os.fstat(stream.fileno()))
+            check_file(journal.lstat())
+            _require(len(raw) == stamp[2] and raw.endswith(b'\n') and hashlib.sha256(raw).hexdigest() == digest)
+            beat, transition, request, event = list(_journal_entries(operation, _require, raw))[-4:]
+            _require(beat['event'] == 'lease-heartbeat' and beat['phase'] == 'MUTATION_STARTED'
+                     and transition['event'] == 'phase-transition' and transition['phase'] == 'ROLLBACK_STARTED'
+                     and request['event'] == 'maintenance-deactivation-requested' and request['phase'] == 'ROLLBACK_STARTED'
+                     and event['event'] == 'deployment-finished' and event['phase'] == result)
+            if pending_notice is None:
+                _require(result == 'ROLLED_BACK' and 'details' not in event)
+            else:
+                _require(result == 'COMPLETED_WITH_NOTIFICATION_FAILURE'
+                         and event['details'] == {'originalResult': 'ROLLED_BACK'})
+            return request['at'], event['at'], beat['details']['leaseExpiresAt']
+
+        initial = binding()
+        times = journal_times() if terminal is not None else pending_notice
+        _require(pending_notice is None or times == pending_notice)
+        requested, finished, expiry = times
+        _require(_time(requested) <= _time(finished) < _time(expiry))
+        phase = """d.phase='COMPLETED_WITH_NOTIFICATION_FAILURE'
+                AND d."errorCode"='DEPLOYMENT_NOTIFICATION_PENDING' AND d."errorMessage"='ROLLED_BACK'"""
+        if pending_notice is None:
+            phase = """d.phase='ROLLED_BACK' AND d."errorCode" IS NULL AND d."errorMessage" IS NULL"""
+        payload = bytearray()
+        baseline = None
+        while baseline is None or len(payload) < baseline['size']:
+            sql = f"""BEGIN READ ONLY;
+              SET LOCAL search_path=pg_catalog;
+              SET LOCAL lock_timeout='1s';
+              SET LOCAL statement_timeout='5s';
+              SELECT json_build_object('started',to_char(d."startedAt",'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
+                'size',octet_length(data),'digest',encode(sha256(data),'hex'),
+                'chunk',encode(substring(data FROM {len(payload)+1} FOR 393216),'hex'))
+              FROM public.deployment_operations d
+              CROSS JOIN LATERAL (SELECT convert_to(d."checkpointJson"::text,'UTF8') AS data) meta
+              WHERE ({initial[0]}) AND current_setting('transaction_read_only')='on'
+                AND current_setting('listen_addresses')=''
+                AND EXISTS (SELECT FROM pg_stat_activity WHERE pid={pid} AND client_addr IS NULL)
+                AND NOT EXISTS (SELECT FROM pg_prepared_xacts)
+                AND NOT EXISTS (SELECT FROM pg_database WHERE oid={source['oid']}::oid)
+                AND d.id='{operation}' AND d."releaseId"='{operation[7:]}' AND d."targetCommit"='{target}'
+                AND {phase} AND d."activeKey" IS NULL
+                AND d."completedAt" BETWEEN timestamp '{requested}' AND timestamp '{finished}'
+                AND d."leaseExpiresAt"=timestamp '{expiry}' AND d."completedAt"<d."leaseExpiresAt"
+                AND d."heartbeatAt"=d."leaseExpiresAt" - interval '1200 seconds'
+                AND NOT EXISTS (SELECT FROM public.deployment_operations other WHERE other."activeKey" IS NOT NULL
+                    OR (other.id<>d.id AND other."startedAt">=d."startedAt"))
+                AND sha256(convert_to(d.owner,'UTF8'))=decode('{owner}','hex')
+                AND sha256(convert_to(d."leaseToken",'UTF8'))=decode('{token}','hex')
+                AND NOT (coalesce(d."reportJson",'{{}}'::jsonb) ? 'firstRoleCutoverAcl')
+                AND EXISTS (SELECT FROM public.recovery_operations x WHERE x.id='rollback-{operation}'
+                    AND x.source='RESTORED' AND x.status='COMPLETED' AND x."packageType"='COMPLETE'
+                    AND x."encryptedSha256"='{saved['checksum']}' AND x."completedAt"<=d."completedAt")
+                AND (SELECT count(*) = 558 AND count(DISTINCT migration_name) = 558
+                    AND bool_and(finished_at IS NOT NULL AND checksum IS NOT NULL)
+                    AND encode(sha256(convert_to(string_agg(migration_name || ':' || checksum,
+                        chr(10) ORDER BY migration_name COLLATE "C"),'UTF8')),'hex')='{LEDGER_SHA256}'
+                    FROM public._prisma_migrations WHERE rolled_back_at IS NULL)
+                AND EXISTS (SELECT FROM public._prisma_migrations WHERE migration_name='{PAPER}'
+                    AND rolled_back_at IS NULL AND checksum='{PAPER_SHA256}' AND applied_steps_count=1
+                    AND sha256(convert_to(logs,'UTF8'))=decode('{paper}','hex'));
+              ROLLBACK;"""
+            row = pg.bounded_query([pg.PSQL, '-XwqAt', '-v', 'ON_ERROR_STOP=1', '-h', pg.SOCKET,
+                                    '-p', '5432', '-U', database['operator'], '-d',
+                                    f"dbname=sabalanerp require_auth=scram-sha-256 passfile={pg.BASE}/pgpass",
+                                    '-c', sql])
+            _require(binding() == initial and type(row) is dict and set(row) == {'started', 'size', 'digest', 'chunk'})
+            chunk = bytes.fromhex(row.pop('chunk'))
+            _require(row['started'] == started and type(row['size']) is int and 0 < row['size'] <= 64 * 1024**2
+                     and len(chunk) == min(393216, row['size'] - len(payload))
+                     and (baseline is None or baseline == row))
+            baseline = row
+            payload.extend(chunk)
+        _require(hashlib.sha256(payload).hexdigest() == baseline['digest']
+                 and _same_json(json.loads(payload.decode('utf-8'), object_pairs_hook=_unique), saved)
+                 and (terminal is None or journal_times() == times) and binding() == initial)
+        if pending_notice is not None:
+            return 'DEPLOYMENT_NOTIFICATION_PENDING'
+    except Exception:
+        raise RuntimeError('ERP_SMS_ROLLBACK_READBACK_UNPROVEN') from None

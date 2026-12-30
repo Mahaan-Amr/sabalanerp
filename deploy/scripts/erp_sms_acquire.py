@@ -36,7 +36,8 @@ def _unblocked(identity):
 
 
 @contextmanager
-def _acquire_sms_release(*, lock, operation, maintenance, comparison, operator_commit, registry_digest, manifest_digest):
+def _acquire_sms_release(*, lock, operation, maintenance, comparison, operator_commit, registry_digest,
+                         manifest_digest, installation_approval):
     """The original owner must keep this scope through finalization or incident hold.
     No switch, rollback, mutation or automatic retry is authorized by acquiring it.
     """
@@ -51,7 +52,8 @@ def _acquire_sms_release(*, lock, operation, maintenance, comparison, operator_c
     _unblocked(database)
     prepared, identity, pin, promotion, before_stop = _prepare_sms_release(
         lock=lock, operation=operation, maintenance=maintenance, comparison=comparison,
-        operator_commit=operator_commit, registry_digest=registry_digest, manifest_digest=manifest_digest)
+        operator_commit=operator_commit, registry_digest=registry_digest, manifest_digest=manifest_digest,
+        installation_approval=installation_approval)
     require(identity == database and prepared['deploymentId'] == operation and lock.check() == held)
     active = ROOT / 'reports/deploy/active-deployment-session.json'
     session, original = _private(host, active, 0o600, 1024**2)
@@ -113,28 +115,52 @@ def _acquire_sms_release(*, lock, operation, maintenance, comparison, operator_c
             entered = True
             common = dict(lock=lock, identity=identity, pin=pin, operator_commit=operator_commit,
                           advisory_pid=holder.pid)
-            blocked = _block_traffic(acquired=acquired, guard=guard, **common)
+            from erp_sms_checkpoint_owner import _configuration_cut, _capture_drained_checkpoint
+            from erp_sms_frontend_stop import _close_installation_readers
+            blocked, beat = _block_traffic(acquired=acquired, guard=guard, **common)
             guard()
-            before_stop(blocked=blocked, advisory_pid=holder.pid)
+            baseline = before_stop(blocked=blocked, advisory_pid=holder.pid)
             guard()
-            finished = False
+            raw = _sms_saved_plan(lock=lock, session=blocked, operator_commit=operator_commit, phase='TRAFFIC_BLOCKED')
+            config = dict(lock=lock, session=blocked, plan_raw=raw, maintenance=maintenance,
+                          mode='legacy', approval=installation_approval)
+            # The original traffic-block heartbeat is still the journal tail.
+            _configuration_cut(**config, action='installation-inventory')
+            guard()
+            beat()
+            _configuration_cut(**config, action='installation-drain-check')
+            guard()
+            closing = False
 
-            def checkpoint_after_stop():
+            def after_readers():
                 # No stop authority here. Only the original drain executor
-                # may call this, after closing the installation inventory.
-                nonlocal finished
-                require(not finished)
-                finished = True
-                from erp_sms_checkpoint_owner import _capture_drained_checkpoint
-                guard()
-                drained = _finish_sms_drain(blocked=blocked, guard=guard, **common)
-                guard()
-                result = _capture_drained_checkpoint(session=drained, maintenance=maintenance,
-                                                     configuration_mode='legacy', promotion_recheck=promotion, **common)
-                guard()
-                return result
+                # may enter after the admitted API and Worker stops.
+                nonlocal closing
+                require(not closing)
+                closing = True
+                beat(stopped=True)
+                stop_frontends, reader_cut = _close_installation_readers(
+                    blocked=blocked, baseline=baseline, maintenance=maintenance,
+                    approval=installation_approval, guard=guard, **common)
+                finished = False
 
-            return blocked, checkpoint_after_stop
+                def stop_and_checkpoint():
+                    nonlocal finished
+                    require(not finished)
+                    finished = True
+                    reader_cut()
+                    stop_frontends()
+                    reader_cut()
+                    drained = _finish_sms_drain(blocked=blocked, guard=guard, **common)
+                    reader_cut()
+                    result = _capture_drained_checkpoint(session=drained, maintenance=maintenance,
+                        configuration_mode='legacy', promotion_recheck=promotion, reader_cut=reader_cut, **common)
+                    guard()
+                    return result
+
+                return stop_and_checkpoint
+
+            return blocked, after_readers
 
         yield acquired, identity, pin, promotion, holder.pid, guard, block_traffic
         guard()
@@ -164,10 +190,12 @@ def _block_traffic(*, lock, acquired, identity, pin, operator_commit, advisory_p
                             phase=current['phase'])
         guard()
 
-    def control(current, action):
+    def control(current, action, *, stopped=False):
+        if stopped:
+            require(action == 'heartbeat' and current['phase'] == 'TRAFFIC_BLOCKED')
         verify(current)
         graph = transport.render_graph(ENV_FILE, identity, ROOT)
-        require(transport.verify_control_graph(operation, graph, worker)
+        require(transport.verify_control_graph(operation, graph, None if stopped else worker)
                 == transport.verify_original_roles(identity, graph, pin['release']['operation']))
         image, = json.loads(_docker('image', 'inspect', acquired['controlImage']))
         args, env = _drained_command(session=current, identity=identity, graph=graph,
@@ -198,7 +226,20 @@ def _block_traffic(*, lock, acquired, identity, pin, operator_commit, advisory_p
     blocked = advance(requested, 'TRAFFIC_BLOCKED')
     _active_marker(session=blocked, **common)
     verify(blocked)
-    return blocked
+    def beat(*, stopped=False):
+        if stopped:
+            from erp_sms_checkpoint_marker import _checkpoint_marker
+            from erp_sms_drained_lease import _quiet_lease
+            marker = _checkpoint_marker(lock=lock, session=blocked, pin=pin, phase='TRAFFIC_BLOCKED')
+            quiet, _ = _quiet_lease(lock=lock, session=blocked, identity=identity,
+                                    advisory_pid=advisory_pid, phase='TRAFFIC_BLOCKED')
+        control(blocked, 'heartbeat', stopped=stopped)
+        verify(blocked)
+        if stopped:
+            marker()
+            quiet()
+
+    return blocked, beat
 
 
 def _finish_sms_drain(*, lock, blocked, identity, pin, operator_commit, advisory_pid, guard):

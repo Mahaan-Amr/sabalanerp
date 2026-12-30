@@ -1619,7 +1619,7 @@ async function interruptedDrainCommand(mode) {
 
 // Read-only at the checkpoint cut. The existing record owner and the
 // checkpoint consumer still authenticate and bind the actual registry backup.
-function verifySmsCheckpointBoundary() {
+async function verifySmsCheckpointBoundary() {
   assert.ok(process.argv.length === 9 && repository === '/opt/sabalanerp' &&
     sessionPath === path.join(repository, 'reports/deploy/active-deployment-session.json') &&
     phase === 'SERVICES_DRAINED' && deploymentId === 'deploy-' + releaseId &&
@@ -1643,8 +1643,54 @@ function verifySmsCheckpointBoundary() {
       Number.isSafeInteger(details.expiresAt));
     expires = Math.min(expires, details.expiresAt);
   } else {
-    assert.equal(before.rows[0].details?.protectedConfigurationRequired, undefined);
+    const first = before.rows[0].details;
+    assert.equal(first?.protectedConfigurationRequired, undefined);
+    assert.equal(first?.protectedConfiguration, undefined);
     assert.equal(verified.length, 0);
+    assert.ok(!stat(path.join(reports, 'biometric-registry.prepared.json')) &&
+      before.rows.every(row => !row.event.startsWith('biometric-installation-')));
+    if (before.rows.some(row => row.event === inventoryEvent || row.event === drainEvent) ||
+        stat(drainIntentPath())) {
+      // Only a completed drain can carry an installation across the
+      // checkpoint. A partial inventory still belongs to recovery.
+      const request = {command, maintenanceSha256:first.maintenanceImages.planSha256,
+        heartbeat:before.previousHash};
+      const rollback = rollbackBinding(first);
+      const prior = recordedReaderInventory(before, request, rollback);
+      assert.ok(prior.closure && digest(prior.closureSha256));
+      const intent = JSON.parse(readPinnedContent(drainIntentPath(), undefined,
+        {privatePlan:true, maximum:65536}));
+      assert.notEqual(intent.admission, prior.closure.independentReadback);
+      const pin = verifyDrainIntent(before, prior, intent, request);
+      const closure = before.rows.find(row => row.event === drainEvent);
+      const record = JSON.parse(readPinnedContent(path.join(reports, 'frontend-drain-' + deploymentId + '.json'),
+        undefined, {privatePlan:true, maximum:16384}));
+      assert.ok(record.deploymentId === deploymentId && record.targetCommit === targetCommit &&
+        record.maintenanceSha256 === request.maintenanceSha256 && record.readerClosure === closure.hash &&
+        record.readerIntent === pin);
+      assert.deepEqual(record.frontends.map(row => row.service), ['frontend','frontend-green']);
+      assert.equal(new Set(record.frontends.map(row => row.container)).size, 2);
+      for (const row of record.frontends) {
+        assert.ok(digest(row.container) && /^sha256:[a-f0-9]{64}$/.test(row.image));
+        const projection = '[{{json .Id}},{{json .Name}},{{json .Image}},{{json .State.StartedAt}},' +
+          '{{json .RestartCount}},{{json .State.Status}},{{json .State.ExitCode}},{{json .State.OOMKilled}}]';
+        const raw = execFileSync('/usr/bin/docker', ['--host=unix:///var/run/docker.sock',
+          'inspect','--type=container','--format',projection,row.container], {encoding:'utf8',
+          env:{PATH:'/usr/bin:/bin'}, stdio:['ignore','pipe','pipe'], timeout:8000, maxBuffer:4096});
+        assert.deepEqual(JSON.parse(raw), [row.container,'/sabalanerp-' + row.service + '-1',row.image,
+          row.startedAt,row.restartCount,'exited',0,false]);
+      }
+      const guard = async () => {
+        assertProtectedLock(repository);
+        assert.ok(expires > Date.now() + 30000 && !enrollment());
+        assert.deepEqual(observeSession(), before);
+        assert.equal(rollbackBinding(first), rollback);
+        assert.equal(verifyDrainIntent(before, prior, intent, request), pin);
+      };
+      const terminal = await readerInventory(request, rollback, guard, prior.inventory, true);
+      assert.deepEqual(terminal, prior.closure.terminalClaims);
+      await guard();
+    }
   }
   assert.ok(expires > Date.now() + 30000);
   maintenanceGuard(before, expires)();

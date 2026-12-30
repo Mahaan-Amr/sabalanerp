@@ -46,7 +46,8 @@ def _previous(pin, identity):
     return previous, images
 
 
-def _prepare_sms_release(*, lock, operation, maintenance, comparison, operator_commit, registry_digest, manifest_digest):
+def _prepare_sms_release(*, lock, operation, maintenance, comparison, operator_commit, registry_digest,
+                         manifest_digest, installation_approval):
     """Only after storage, independent owner, rollback and installation preflight.
     Retain FD9 throughout. Never retry a partial binding, role pin or session.
     """
@@ -96,6 +97,8 @@ def _prepare_sms_release(*, lock, operation, maintenance, comparison, operator_c
                     rollbackPerformanceEnvironment=previous)
     config = dict(lock=lock, session=expected, plan_raw=raw, maintenance=maintenance, mode='legacy')
     _configuration_cut(**config, action='status')
+    _configuration_cut(**config, action='installation-preflight', approval=installation_approval)
+    idle()
     binding, pair = _refresh_review(operator_commit=operator_commit, registry_digest=registry_digest,
                                     manifest_digest=manifest_digest, prior_plan=maintenance,
                                     prior_fleet=comparison, recheck_only=True)

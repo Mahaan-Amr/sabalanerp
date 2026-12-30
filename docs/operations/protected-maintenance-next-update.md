@@ -117,13 +117,25 @@ reopens that inventory immediately after the traffic block, before another
 heartbeat or stop. A changed identity or missing image requires reconciliation.
 Image availability alone does not demonstrate restart or rollback readiness.
 
-The traffic block returns the blocked session and a one-shot checkpoint
-continuation. Keep both in the original process. Only after the independent
-drain owner has closed the exact readers and frontends can it invoke that
-continuation. It checks the original terminal claims, live ingress, quiet
-database and transport holds before recording `SERVICES_DRAINED`. The
-transition and heartbeat are read back before checkpoint capture. Neither
-the inventory nor the continuation issues a stop or replaces recovery admission.
+For the combined first installation, supply the independently authorized
+installation digest before prepare. The original owner runs the protected
+preflight before durable session creation, then inventory and the drain
+check after the traffic block. Neither check issues a reader stop. The
+blocked session and its continuation must remain inside that same owner.
+The independent reader executor must close the exact API and Worker first.
+
+The continuation renews the lease, verifies the installation owner's
+closure append and binds both frontend IDs to that append in an exclusive
+`frontend-drain-<deploymentId>.json` intent. Only the returned one-shot
+stop and checkpoint operation can signal those two IDs. It checks every
+exit before advancing. Preserve a partial intent or lost response under
+maintenance for recovery. Never repeat the signal or replace a missing ID.
+
+At SERVICES_DRAINED the owner reopens the inventory, both intents, the
+terminal claims and frontend lifetimes under the original journal prefix.
+A new generic status request still rejects an interrupted installation.
+The normal post-checkpoint installation and independent recovery gates
+remain mandatory. This private path has no standalone release command.
 
 Before draining, `_pin_sms_roles` binds the standing Worker identity to
 the original allocation and cheque queries. Pass its exact qualification

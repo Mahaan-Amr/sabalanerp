@@ -129,9 +129,15 @@ def _retain_checkpoint(*, lock, session, identity, pin, heartbeat, verify):
     return retained
 
 
-def _configuration_cut(*, lock, session, plan_raw, maintenance, mode, action):
+def _configuration_cut(*, lock, session, plan_raw, maintenance, mode, action, approval=None):
     """Run the exact configuration bootstrap pinned in the operator's deploy.sh."""
-    require(mode in ('legacy', 'protected') and action in ('status', 'record', 'verify'))
+    installing = {'installation-preflight': 'PREFLIGHT', 'installation-inventory': 'TRAFFIC_BLOCKED',
+                  'installation-drain-check': 'TRAFFIC_BLOCKED', 'installation-drained': 'TRAFFIC_BLOCKED'}
+    if action in installing:
+        require(mode == 'legacy' and session['phase'] == installing[action]
+                and type(approval) is str and re.fullmatch('[a-f0-9]{64}', approval))
+    else:
+        require(approval is None and mode in ('legacy', 'protected') and action in ('status', 'record', 'verify'))
     require(re.fullmatch('[a-f0-9]{64}', maintenance) and hashlib.sha256(plan_raw).hexdigest() == maintenance)
     held = lock.check()
     host = observer()
@@ -155,10 +161,11 @@ def _configuration_cut(*, lock, session, plan_raw, maintenance, mode, action):
                 and host.file_digest(shell) == shell_pin and lock.check() == held)
 
     check()
-    command = 'legacy' if mode == 'legacy' and action != 'status' else action
+    command = 'legacy' if mode == 'legacy' and action in ('record', 'verify') else action
     child = subprocess.run(['/usr/bin/node', '--input-type=module', '-', shell.parents[2], plan, maintenance,
                             '', '', '1', command, ROOT, ROOT / 'reports/deploy/active-deployment-session.json',
-                            session['deploymentId'], session['releaseId'], session['targetCommit'], session['phase']],
+                            session['deploymentId'], session['releaseId'], session['targetCommit'], session['phase'],
+                            *([approval] if action in installing else [])],
                            input=bootstrap, cwd=ROOT, pass_fds=(9,), capture_output=True,
                            env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'})
     check()
@@ -166,8 +173,19 @@ def _configuration_cut(*, lock, session, plan_raw, maintenance, mode, action):
             and child.stdout == (mode.encode('ascii') if action == 'status' else b''))
 
 
+def _checkpoint_configuration(session):
+    operation = session['deploymentId']
+    scripts = Path(__file__).parent
+    check = subprocess.run(['/usr/bin/node', scripts / 'protected-configuration.mjs', 'sms-checkpoint-boundary',
+                            ROOT, ROOT / 'reports/deploy/active-deployment-session.json', operation,
+                            session['releaseId'], session['targetCommit'], session['phase']],
+                           pass_fds=(9,), cwd=ROOT, env={'PATH':'/usr/bin:/bin', 'LC_ALL':'C'},
+                           stdin=subprocess.DEVNULL, capture_output=True, timeout=36)
+    require(check.returncode == 0 and not check.stdout and not check.stderr)
+
+
 def _capture_drained_checkpoint(*, lock, session, identity, pin, advisory_pid, operator_commit,
-                               maintenance, configuration_mode, promotion_recheck):
+                               maintenance, configuration_mode, promotion_recheck, reader_cut=None):
     """Single original owner from the drained edge through the backup child.
 
     The native release supplies the pre-drain plan pin and configuration mode.
@@ -188,7 +206,16 @@ def _capture_drained_checkpoint(*, lock, session, identity, pin, advisory_pid, o
             and session['maintenanceImages']['content']['uploadPolicy'] == 'no-malware-scan'
             and 'preservedClamav' not in session and not session['rollbackReleaseSet'].get('clamav'))
     config = dict(lock=lock, session=session, plan_raw=raw, maintenance=maintenance, mode=configuration_mode)
-    _configuration_cut(**config, action='status')
+    if reader_cut is None:
+        _configuration_cut(**config, action='status')
+    else:
+        # The generic status probe deliberately refuses an interrupted
+        # inventory. Resume only the closure verified by this live owner.
+        require(configuration_mode == 'legacy')
+        reader_cut()
+        _configuration_cut(**config, action='verify')
+        _checkpoint_configuration(session)
+        reader_cut()
     heartbeat = _sms_heartbeat(lock=lock, session=session, pin=pin, identity=identity, advisory_pid=advisory_pid,
                                plan_raw=raw, operator_commit=operator_commit, before_retention=True)
     require(heartbeat() is True)
@@ -201,6 +228,8 @@ def _capture_drained_checkpoint(*, lock, session, identity, pin, advisory_pid, o
     def verify():
         require(os.getpid() == owner and lock.check() == held and (session, identity, pin) == original)
         sources()
+        if reader_cut is not None:
+            reader_cut()
         require(previous == [host.file_digest(p) for p in files])
         marker()
         guard()
@@ -241,6 +270,8 @@ await _captureSmsEdge({nginxId,target,head});"""
     def unchanged():
         require(os.getpid() == owner and lock.check() == held and (session, identity, pin) == original)
         sources()
+        if reader_cut is not None:
+            reader_cut()
         require(previous == [host.file_digest(p) for p in files] and _edge_archive(session, name) == archive)
 
     remote = _finish_checkpoint(config=config, identity=identity, pin=pin, advisory_pid=advisory_pid,
@@ -374,13 +405,7 @@ def _capture_checkpoint(*, lock, session, identity, pin, advisory_pid, plan_raw,
         check_serving_catalog(identity)
         guard()
         sources()
-        scripts = Path(__file__).parent
-        check = subprocess.run(['/usr/bin/node', scripts / 'protected-configuration.mjs', 'sms-checkpoint-boundary',
-                                ROOT, ROOT / 'reports/deploy/active-deployment-session.json', operation,
-                                session['releaseId'], session['targetCommit'], session['phase']],
-                               pass_fds=(9,), cwd=ROOT, env={'PATH':'/usr/bin:/bin', 'LC_ALL':'C'},
-                               stdin=subprocess.DEVNULL, capture_output=True, timeout=36)
-        require(check.returncode == 0 and not check.stdout and not check.stderr)
+        _checkpoint_configuration(session)
         marker()
         require(_held(host, pin['release'], operation, previous, source) == pin['release']['buyerSmsReviewSha256'])
         require(_stopped(worker['container'], previous, start) == stopped)

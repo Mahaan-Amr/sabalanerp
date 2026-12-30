@@ -23,7 +23,7 @@ from native_source import _docker
 def _stop_inventory(*, lock, operation, identity, pin):
     """Bind the first armed_hold pin before prepare. Call the returned reader
     under the same owner after block_traffic, immediately before the first
-    signal. Success returns None and never substitutes for stop authority.
+    signal. The returned baseline stays private to this owner.
     """
     def guard():
         require(os.getpid() == owner and lock.check() == held and _same_json(pin, armed) and _same_json(identity, database))
@@ -183,6 +183,7 @@ def _stop_inventory(*, lock, operation, identity, pin):
             available()
             require(snapshot() == baseline and files() == before)
             guard()
+            return baseline
         except Exception:
             raise RuntimeError('ERP_SMS_STOP_INVENTORY_HOLD') from None
 

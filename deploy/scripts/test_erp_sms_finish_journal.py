@@ -149,9 +149,22 @@ class RollbackJournal(unittest.TestCase):
             self.at = self.iso(datetime.now(timezone.utc))
             self.append(failure, 'deployment-finished', dict(originalResult='ROLLED_BACK'))
             self.finished = True
-            notice = Mock()
+            notice = Mock(return_value='DEPLOYMENT_NOTIFICATION_PENDING')
             self.assertEqual(after(notice)[0], failure)
             notice.assert_called_once_with(requested, self.at, self.expiry)
+
+    def test_rollback_rejects_missing_pending_notice_confirmation(self):
+        with self.assertRaisesRegex(RuntimeError, 'FINISH_JOURNAL_HOLD'), self.observe() as (off, before, after):
+            self.at = self.iso(datetime.now(timezone.utc))
+            self.append('ROLLBACK_STARTED', 'maintenance-deactivation-requested')
+            off()
+            failure = 'COMPLETED_WITH_NOTIFICATION_FAILURE'
+            before(failure)
+            self.at = self.iso(datetime.now(timezone.utc))
+            self.append(failure, 'deployment-finished', dict(originalResult='ROLLED_BACK'))
+            self.finished = True
+            after(lambda *_: None)
+            self.fail('accepted an unconfirmed pending notice')
 
     def test_same_bytes_rewritten_during_notification_invalidate_the_off_observation(self):
         with self.assertRaisesRegex(RuntimeError, 'FINISH_JOURNAL_HOLD'), self.observe() as (off, before, _):

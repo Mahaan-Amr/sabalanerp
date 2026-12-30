@@ -219,7 +219,9 @@ def _observe_finish(lock, cut, guard, deadline, *, rollback):
                 require(set(event) == fields)
             else:
                 require(set(event) == fields | {'details'} and event['details'] == {'originalResult': result})
-                pending_notice(requested['at'], event['at'], heartbeat['details']['leaseExpiresAt'])
+                confirmation = pending_notice(requested['at'], event['at'], heartbeat['details']['leaseExpiresAt'])
+                if rollback:
+                    require(confirmation == 'DEPLOYMENT_NOTIFICATION_PENDING')
             require(stage == -1)
             require(guard() is None and snapshot(final) == (named, raw))
             stage = 3

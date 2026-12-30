@@ -6,6 +6,14 @@ import erp_sms_checkpoint_owner as owner
 
 
 class Comparison(unittest.TestCase):
+    def test_private_input_cleared_on_invalid_phase_before_pipe_setup(self):
+        frame = bytearray(b'private fixture')
+        with self.assertRaises(ValueError):
+            owner._configuration_cut(lock=None, session={'phase': 'PREFLIGHT'}, plan_raw=b'',
+                                     maintenance='a'*64, mode='legacy', action='pc03-preflight',
+                                     release_input=frame, release_deadline=time.monotonic() + 10)
+        self.assertEqual(frame, bytes(15))
+
     def test_pipe_only_and_clear_on_failure(self):
         for result in (0, 1, 'output', 'timeout'):
             with self.subTest(result=result):

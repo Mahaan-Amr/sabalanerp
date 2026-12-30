@@ -2,6 +2,7 @@
 // authenticates the decision and observation through independent custody.
 // No CLI, client-selected paths, caller-provided proofs or signing callbacks.
 import fs from 'node:fs';
+import {execFileSync} from 'node:child_process';
 import {createPrivateKey, createPublicKey, sign} from 'node:crypto';
 import {isDeepStrictEqual as same} from 'node:util';
 import {readPinnedContent} from './prebuilt-release-plan.mjs';
@@ -111,8 +112,16 @@ export async function issueBiometricInstallationGate(operationId,command) {
     issuerKey(publicKey);
     check(fs.readFileSync(staged).equals(response));
     verify();
-    fs.linkSync(staged,storage+'/'+operationId+'-installation-gate.signed');
-    fs.unlinkSync(staged);
+    // A hard link would expose two names until unlink, violating the
+    // reader's single-link check. Fail closed if RENAME_NOREPLACE is unavailable.
+    const publish = `import ctypes, os, sys
+renameat2 = ctypes.CDLL(None).renameat2
+AT_FDCWD, RENAME_NOREPLACE = -100, 1
+sys.exit(renameat2(AT_FDCWD, os.fsencode(sys.argv[1]), AT_FDCWD, os.fsencode(sys.argv[2]), RENAME_NOREPLACE))
+`;
+    execFileSync('/usr/bin/python3',['-IB','-c',publish,staged,storage+'/'+operationId+'-installation-gate.signed'],
+      {env:{LC_ALL:'C'},cwd:'/',stdio:'ignore',timeout:5000});
     syncDirectory(storage);
+    syncDirectory(reservation);
   } catch { throw new Error('BIOMETRIC_INSTALLATION_ISSUANCE_UNPROVEN'); }
 }

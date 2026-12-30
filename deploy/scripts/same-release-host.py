@@ -478,14 +478,18 @@ SQL = """SELECT json_build_object(
         AND current_deployment."targetCommit"='c7cc8358d2a742f1d1623508d14060eabdbc0585'
         AND current_deployment."checkpointJson"->>'checksum'='d625a3eaecdc108f5d1d2cd04bc0e635ea5b3b6f06f5fb9698d99117d91745a6'
         AND current_deployment."checkpointJson" @> '{"localVerified":true,"remoteVerified":true,"restoreVerified":true,"manifestReadable":true}'::jsonb
-        AND later.id='deploy-20261230T105619Z-ea704bd48011229b-release'
         AND later.id='deploy-'||later."releaseId"
         AND later."targetCommit"='d9eac8a0a5333587c8693afd4536f417079442a9'
         AND later.phase='ABORTED' AND later."activeKey" IS NULL
         AND later."startedAt">current_deployment."completedAt"
-        AND later."startedAt"=timestamp '2026-12-30 11:04:13.489'
-        AND later."heartbeatAt"=later."startedAt"
-        AND later."completedAt"=timestamp '2026-12-30 11:08:55.481'
+        AND ((later.id='deploy-20261230T105619Z-ea704bd48011229b-release'
+              AND later."startedAt"=timestamp '2026-12-30 11:04:13.489'
+              AND later."heartbeatAt"=later."startedAt"
+              AND later."completedAt"=timestamp '2026-12-30 11:08:55.481')
+          OR (later.id='deploy-20261230T112147Z-bd4a7801ce22f0e3-release'
+              AND later."startedAt"=timestamp '2026-12-30 11:29:34.641'
+              AND later."heartbeatAt"=timestamp '2026-12-30 11:31:43.704'
+              AND later."completedAt"=timestamp '2026-12-30 11:37:50.017'))
         AND later."checkpointJson" IS NULL AND later."reportJson" IS NULL
         AND later."errorCode" IS NULL AND later."errorMessage" IS NULL
         AND (SELECT count(*)=558 AND count(DISTINCT migration_name)=558
@@ -917,10 +921,16 @@ def collect(interrupted, *, listening, rebinding=False, returning=None):
     if database['operation'] == 'deploy-20261228T153353Z-f7aa9e9013212de8-release':
         verify_drained_incident()
     if database['operation'] == 'deploy-20261228T175252Z-f7d5949766506ebe-release':
-        # The only additional terminal operation admitted above stopped at LEASE_ACQUIRED.
+        # The first stopped at LEASE_ACQUIRED. The second reopened only after all 15 prior gates.
         journal = root / 'reports/deploy/deploy-20261230T105619Z-ea704bd48011229b-release.journal.jsonl'
         trusted(journal)
         require(file_digest(journal) == '9f576ff85c1ad51de9f4951c8279655dc4eda91fea31c790f4a27034618b9633')
+        for suffix, digest in (
+                ('.journal.jsonl', 'b4e558cfacc8ae428491991b0ee7492bb061b14c19915d9ba5fdfee0c5701212'),
+                ('.previous.json', 'eb5c60b73ff8e346e2821bd4cf5d23492c4a988595d9cfcd59c9190a1ae4ed75')):
+            proof = journal.parent / ('deploy-20261230T112147Z-bd4a7801ce22f0e3-release' + suffix)
+            trusted(proof)
+            require(file_digest(proof) == digest)
     verify_database(release, database, interrupted)
     if release['operation'] == RESTORED_ADOPTION and release['oid'] == '3854070':
         proof = restored_lineage()

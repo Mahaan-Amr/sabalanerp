@@ -186,3 +186,44 @@ export function consumePc03Frame(frame, consume) {
     } finally { frame.fill(0); }
   });
 }
+
+// Additional semantic checks only. The host authenticates the signature,
+// operation, request bytes, issuer, lease and carrier claims before this cut.
+export function verifyPc03Decision(proof, binding, preparation, now) {
+  privateComparison(() => {
+    if (!isDeepStrictEqual(proof.registration, binding) || !isDeepStrictEqual(proof.preparation, preparation) ||
+        !Number.isSafeInteger(proof.validFrom) || proof.validFrom > now ||
+        !Number.isSafeInteger(proof.expiresAt) || proof.expiresAt <= now + 30000 ||
+        proof.encryptedBackup !== (preparation ? preparation.reference : binding.recoveryReference) ||
+        proof.registryMemberSha256 !== (preparation ? binding.proposedMemberSha256 : binding.currentMemberSha256)) {
+      throw new Error();
+    }
+  });
+}
+
+// The authenticated registry prefix ends with generation one's checkpoint.
+// Return only the distinct backup reference for the issuer's current-member check.
+export function verifyPc03Journal(scope, suffix, preparation, evidence) {
+  return privateComparison(() => {
+    const {actor, operationId, releaseId, deploymentId, recoveryReference:previous} = scope;
+    const common = {actor, operationId, releaseId, previous, action:'add', workstationId:'SABALAN-ACCOUNTING-PC03'};
+    const current = suffix[1].details.reference;
+    const reference = suffix[3].details.reference;
+    const events = ['started','stored','protected','stored','prepared'];
+    if (evidence !== undefined) events.push('completed');
+    if (!isDeepStrictEqual(suffix.map(row => row.event), events) ||
+        ![current, reference, previous].every(value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)) ||
+        new Set([current, reference, previous]).size !== 3 ||
+        !isDeepStrictEqual(preparation, {generation:2, previous, reference, operationId, journalAnchor:suffix[4].hash}) ||
+        (evidence !== undefined && !isDeepStrictEqual(evidence,
+          {generation:2, recoveryReference:reference, journalAnchor:suffix[5].hash}))) throw new Error();
+    let prior = scope.journalAnchor;
+    for (const [i,row] of suffix.entries()) {
+      if (row.deploymentId !== deploymentId || row.phase !== 'BIOMETRIC_REGISTRY' || row.previousHash !== prior ||
+          !isDeepStrictEqual(row.details, {...common, ...(i ? {reference:i < 3 ? current : reference} : {}),
+            ...(row.event === 'stored' ? {phase:i === 1 ? 'current' : 'proposed'} : {})})) throw new Error();
+      prior = row.hash;
+    }
+    return current;
+  });
+}

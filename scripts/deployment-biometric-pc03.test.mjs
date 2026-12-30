@@ -248,3 +248,54 @@ test('live registration keeps both approved bases intact and requires only the o
     }
   }
 });
+
+test('registration review must authorize this input and the measured recovery member for this exact step', async () => {
+  const {verifyPc03Decision} = await import('../deploy/scripts/biometric-pc03.mjs');
+  const binding = {action:'add', bindingSha256:sha('approved'), recoveryReference:sha('original'),
+    currentMemberSha256:sha('legacy'), proposedMemberSha256:sha('addition')};
+  const proposed = {generation:2, previous:binding.recoveryReference, reference:sha('proposed'),
+    journalAnchor:sha('prepared'), operationId:sha('operation')};
+  for (const preparation of [null, proposed]) {
+    const proof = {registration:binding, preparation, validFrom:100, expiresAt:32000,
+      encryptedBackup:preparation?.reference ?? binding.recoveryReference,
+      registryMemberSha256:preparation ? binding.proposedMemberSha256 : binding.currentMemberSha256};
+    const check = changes => verifyPc03Decision({...proof, ...changes}, binding, preparation, 1000);
+    assert.equal(check({}), undefined);
+    for (const change of [{registration:{...binding, bindingSha256:sha('another')}},
+      {registration:undefined}, {preparation:preparation ? null : proposed},
+      {encryptedBackup:sha('other')}, {registryMemberSha256:sha('other')},
+      {validFrom:1001}, {expiresAt:31000}]) assert.throws(() => check(change));
+  }
+});
+
+test('generation two must journal the preserved current member before the proposed PC03 addition', async () => {
+  const {verifyPc03Journal} = await import('../deploy/scripts/biometric-pc03.mjs');
+  const scope = {actor:'owner', deploymentId:'registration', releaseId:'release', operationId:sha('operation'),
+    recoveryReference:sha('previous'), journalAnchor:sha('checkpoint')};
+  const {actor, operationId, releaseId, deploymentId, recoveryReference:previous} = scope;
+  const details = {actor, operationId, releaseId, previous, action:'add', workstationId:pc03};
+  const current = sha('current');
+  const reference = sha('proposed');
+  const preparation = {generation:2, previous, reference, operationId, journalAnchor:sha('4')};
+  const suffix = ['started','stored','protected','stored','prepared','completed'].map((event,i) => ({
+    event, deploymentId, phase:'BIOMETRIC_REGISTRY', hash:sha(String(i)),
+    previousHash:i ? sha(String(i-1)) : scope.journalAnchor,
+    details:{...details, ...(i ? {reference:i < 3 ? current : reference} : {}),
+      ...(event === 'stored' ? {phase:i === 1 ? 'current' : 'proposed'} : {})},
+  }));
+  const evidence = {generation:2, recoveryReference:reference, journalAnchor:suffix.at(-1).hash};
+  assert.equal(verifyPc03Journal(scope, suffix.slice(0,5), preparation), current);
+  assert.equal(verifyPc03Journal(scope, suffix, preparation, evidence), current);
+  for (const change of [
+    rows => rows.splice(2,1),
+    rows => { rows[0].previousHash = sha('another'); },
+    rows => { rows[2].details.reference = reference; },
+    rows => { rows[3].details.phase = 'current'; },
+    rows => { rows[4].details.workstationId = 'OTHER'; },
+    rows => { rows[5].details.reference = previous; },
+  ]) {
+    const changed = structuredClone(suffix);
+    change(changed);
+    assert.throws(() => verifyPc03Journal(scope, changed, preparation, evidence));
+  }
+});

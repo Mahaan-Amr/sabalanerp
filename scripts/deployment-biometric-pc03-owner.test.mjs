@@ -50,3 +50,13 @@ test('a caller-supplied owner cannot register PC03 and loses its private frame o
   assert.equal(consulted, false);
   assert.ok(frame.every(byte => byte === 0));
 });
+
+test('private registration rejects a deployment session or caller-provided lease and clears input', async () => {
+  const {registerPc03UnderLease} = await import('../deploy/scripts/biometric-registry-host.mjs');
+  for (const request of [{phase:'GATES_PASSED'}, {phase:'LEASE_ACQUIRED', owner:{assertOwnership:() => true}}]) {
+    const frame = Buffer.from('not a credential');
+    await assert.rejects(registerPc03UnderLease(request, frame, 'a'.repeat(64)),
+      {message:'BIOMETRIC_PC03_REGISTRATION_UNPROVEN'});
+    assert.ok(frame.every(byte => byte === 0));
+  }
+});

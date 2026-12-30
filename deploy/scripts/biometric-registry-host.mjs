@@ -54,7 +54,7 @@ function databaseIdentity() {
 
 // Host-only, read-only snapshot following erp_native_checkpoint.py. No new Prisma
 // pool or application database credentials. Never return the database token over stdout.
-function activeStore(pin, session) {
+function activeStore(pin, session, registering = false) {
   let holder;
   const query = `SELECT json_build_object('deploymentId',d.id,'releaseId',d."releaseId",
     'targetCommit',d."targetCommit",'owner',d.owner,'phase',d.phase,
@@ -97,7 +97,14 @@ function activeStore(pin, session) {
     }
     const row = JSON.parse(execute(pin.psqlPath, ['-XwqAt', '-v', 'ON_ERROR_STOP=1', '-h', pin.socketDirectory,
       '-p', '5432', '-U', pin.operator, '-d', 'dbname=sabalanerp require_auth=scram-sha-256 passfile=/etc/sabalan-postgres/pgpass'],
-    query + quiet + ';', {...env, PGCONNECT_TIMEOUT: '4', PGCLIENTENCODING: 'UTF8',
+    query + quiet + (registering ? ` AND EXISTS (
+      SELECT FROM public.deployment_operations original
+      WHERE original.id='deploy-'||d."releaseId" AND original."releaseId"=d."releaseId"
+        AND original."targetCommit"=d."targetCommit" AND original.phase='COMPLETED'
+        AND original."activeKey" IS NULL AND original."completedAt"<d."startedAt"
+        AND NOT EXISTS (SELECT FROM public.deployment_operations other
+          WHERE other.id<>d.id AND other.id<>original.id AND other."startedAt">=original."completedAt")
+    )` : '') + ';', {...env, PGCONNECT_TIMEOUT: '4', PGCLIENTENCODING: 'UTF8',
       PGOPTIONS: '-c default_transaction_read_only=on -c statement_timeout=5000 -c search_path=pg_catalog'}));
     required(['operator','databaseOid','systemIdentifier'].every(k => row[k] === pin[k]) &&
       ['deploymentId','releaseId','targetCommit','owner','phase'].every(k => row[k] === session[k]) &&
@@ -473,6 +480,26 @@ export function withVerifiedDeploymentOwner(request, work) {
 
 export function withComposeOwner(request, work) {
   return withHost(request, work, true);
+}
+
+const pc03Lease = Symbol();
+
+// Only for the pinned private operator after release completion. No CLI route.
+// Expects the standard installationRequest identity with command register-pc03,
+// action add and phase LEASE_ACQUIRED. The separate session must name the
+// completed release and commit, with its own deployment ID, token, active
+// journal, maintenance binding and purpose biometric-pc03. The lease owner
+// retains responsibility for denial audit, interruption recovery and closure.
+export async function registerPc03UnderLease(request, frame, bindingSha256) {
+  try {
+    const identity = installationRequest(request);
+    required(identity.command === 'register-pc03' && identity.action === 'add' &&
+      identity.phase === 'LEASE_ACQUIRED' && digest(bindingSha256) &&
+      Buffer.isBuffer(frame) && frame.length > 0 && frame.length <= 4096);
+    await withHost(identity, {frame, bindingSha256}, pc03Lease);
+  } catch {
+    throw new Error('BIOMETRIC_PC03_REGISTRATION_UNPROVEN');
+  } finally { if (Buffer.isBuffer(frame)) frame.fill(0); }
 }
 
 const firstInstall = Symbol();
@@ -3183,6 +3210,7 @@ export async function stageEnrolledRelease(request, frame) {
 }
 
 async function withHost(request, work, mode) {
+  const registering = mode === pc03Lease;
   const replacing = mode === releaseStage;
   const rendering = mode === releaseRender || replacing;
   const repairing = mode === reconcilePointer;
@@ -3191,7 +3219,7 @@ async function withHost(request, work, mode) {
   const installing = mode === firstInstall || inspecting || early;
   const compose = mode === true;
   const lifecycle = {linked: false, sealed: false};
-  if (installing) {
+  if (installing || registering) {
     required(!activeInstallationCheck, 'BIOMETRIC_INSTALLATION_BUSY');
     activeInstallationCheck = true;
   }
@@ -3211,7 +3239,8 @@ async function withHost(request, work, mode) {
     const enrolling = mode === false && command === 'verify-enrollment' &&
       action === 'checkpoint' && phase === 'GATES_PASSED';
     required(sessionPath === path.join(reports, 'active-deployment-session.json') &&
-      (rendering ? command === (replacing ? 'release-worker-stage' : 'release-worker-render') && action === 'verify' && phase === 'RELEASE_STARTED' :
+      (registering ? command === 'register-pc03' && action === 'add' && phase === 'LEASE_ACQUIRED' :
+        rendering ? command === (replacing ? 'release-worker-stage' : 'release-worker-render') && action === 'verify' && phase === 'RELEASE_STARTED' :
         early ? command === 'inspect-early-installation' && action === 'verify' &&
           ['REMOTE_CHECKPOINT_VERIFIED','MUTATION_STARTED'].includes(phase) :
         repairing ? command === 'reconcile-installation-pointer' && action === 'reconcile' && phase === 'MUTATION_STARTED' :
@@ -3235,7 +3264,9 @@ async function withHost(request, work, mode) {
       required(stat.isFile() && stat.nlink === 1n);
       return [stat.dev, stat.ino, stat.ctimeNs, stat.mtimeNs, stat.size];
     });
-    const identities = installing ? null : enrolledFiles();
+    if (registering) required(session.purpose === 'biometric-pc03' && deploymentId !== 'deploy-' + releaseId &&
+      /^[0-9]{8}T[0-9]{6}Z-[a-f0-9]{16}-release$/.test(releaseId) && /^[a-f0-9]{40}$/.test(targetCommit));
+    const identities = installing || registering ? null : enrolledFiles();
     const inspected = mode === inspectInstall || rendering || enrolling ? state.inspectGenerationOne() : null;
     const current = inspected?.value ?? state.current();
     if (repairing) required(current === null);
@@ -3255,7 +3286,7 @@ async function withHost(request, work, mode) {
       rows.every(row => row.deploymentId === deploymentId) && heartbeat.event === 'lease-heartbeat' &&
       heartbeat.phase === phase && leaseExpiresAt > Date.now() + 30000);
     const pin = databaseIdentity();
-    const store = activeStore(pin, session);
+    const store = activeStore(pin, session, registering);
     required((await store.findActive()).leaseExpiresAt.getTime() === leaseExpiresAt);
     const journalRoot = path.join(reports, 'biometric-registry');
     const localRoot = '/var/lib/sabalanerp/biometric-checkpoints';
@@ -3286,7 +3317,7 @@ async function withHost(request, work, mode) {
       required(live && recovery.biometricHostIdentity() === lock && leaseExpiresAt > Date.now() + 30000 &&
         fs.statSync(early ? remote : remoteRoot).dev === mountDev &&
         (inspected ? isDeepStrictEqual(state.inspectGenerationOne(), inspected) :
-          isDeepStrictEqual(state.current(), current) || (installing && committed && isDeepStrictEqual(state.current(), committed))) &&
+          isDeepStrictEqual(state.current(), current) || ((installing || registering) && committed && isDeepStrictEqual(state.current(), committed))) &&
         isDeepStrictEqual(privateDocument(sessionPath, 0o600, 1024 ** 2), session));
       settings.check();
       trust.current();
@@ -3297,8 +3328,8 @@ async function withHost(request, work, mode) {
       checkLiveHost();
       const observed = await store.findActive();
       required(observed.leaseExpiresAt.getTime() === leaseExpiresAt);
-      if (enrolling) required(isDeepStrictEqual(await validateDeploymentHostJournal(active), rows));
-      if (!installing) required(isDeepStrictEqual(state.current(), current) &&
+      if (enrolling || registering) required(isDeepStrictEqual(await validateDeploymentHostJournal(active), rows));
+      if (!installing && !registering) required(isDeepStrictEqual(state.current(), current) &&
         isDeepStrictEqual(enrolledFiles(), identities));
       return true;
     };
@@ -3402,6 +3433,11 @@ async function withHost(request, work, mode) {
     if (!early) verifyBiometricFleet(registry, base, initial.expectedIds, initial.rows);
     const images = [...new Set(initial.rows.map(row => row.Image))].sort();
     await guard();
+    if (registering) return await pc03Scope({session, rows, current, journalAnchor, journalRoot, localRoot,
+      reviewStore:new FilesystemRemoteCheckpointStore(remoteRoot, {maxTransientUploadRetries:0}),
+      remoteRoot, memoryRoot, checkpointStorage, trust, guard, mounted, registry, recovery, store, actor,
+      initial, base, images, pin, leaseExpiresAt, validateDeploymentHostJournal, journalFile, work, settings, state,
+      allowCommit:next => { committed = next; }});
     if (installing) {
       required(isDeepStrictEqual(registry.parseRegistryBase(settings.composeBase()), base));
       if (early) return await earlyInterruption({observeReaders, session, rows, reports, active, validateDeploymentHostJournal,
@@ -3550,7 +3586,7 @@ async function withHost(request, work, mode) {
     throw new Error('BIOMETRIC_HOST_AUTHORITY_UNAVAILABLE');
   } finally {
     live = false;
-    if (installing) activeInstallationCheck = false;
+    if (installing || registering) activeInstallationCheck = false;
     if (runtime) liveOwners.delete(runtime);
   }
 }
@@ -4227,4 +4263,192 @@ async function inspectInterruption({challenge, cut, rows, guardCut, inspectFleet
       evidenceOperationId: interruption.evidence.writer, linkedTemporary: interruption.evidence.linkedTemporary,
     } : {}),
     recoveryReference: binding.recoveryReference, preparedReference: reference, expiresAt: proof.expiresAt});
+}
+
+async function pc03Scope({session, rows, current, journalAnchor, journalRoot, localRoot, reviewStore,
+  remoteRoot, memoryRoot, checkpointStorage, trust, guard, mounted, registry, recovery, store, actor,
+  initial, base, images, pin, leaseExpiresAt, validateDeploymentHostJournal, journalFile, work, settings, state, allowCommit}) {
+  const {bindPc03Registration, consumePc03Frame, verifyPc03Decision, verifyPc03Journal} = await import('./biometric-pc03.mjs');
+  const {deploymentId, releaseId, targetCommit, leaseToken, phase} = session;
+  const {reports} = settings;
+  const {frame, bindingSha256} = work;
+  const baseJson = settings.composeBase();
+  const workstationId = 'SABALAN-ACCOUNTING-PC03';
+  const pointer = state.inspectGenerationOne();
+  required(pointer?.pending === null && isDeepStrictEqual(pointer.value, current) &&
+    baseJson === initial.baseJson && current.generation === 1 &&
+    isDeepStrictEqual(rows[0].details.protectedConfiguration, current) &&
+    rows[0].phase === 'PREFLIGHT' && rows[1].event === 'database-lease-acquired' &&
+    rows.slice(1).every((row,i) => row.phase === phase && (!i || row.event === 'lease-heartbeat')));
+  const installed = verifiedInstallationFiles(session, reports, rows);
+  const preparationFile = path.join(reports, 'biometric-registry.prepared.json');
+  const original = privateDocument(preparationFile, 0o400, 1024);
+  const prefix = await validateDeploymentHostJournal(journalFile);
+  const archive = path.join(reports, 'deploy-' + releaseId + '.journal.jsonl');
+  const archiveSha256 = sha(readPinnedContent(archive, undefined, {maximum:16 * 1024 ** 2}));
+  const terminal = await validateDeploymentHostJournal(archive);
+  const prior = terminal.slice(0,-4), beat = prior.at(-1);
+  const {receipt, inventory:recorded} = generationOneBoundary({rows:prior, registry:prefix.slice(0,4), current});
+  required(isDeepStrictEqual(terminal.slice(-4).map(row => [row.event,row.phase]), [
+    ['phase-transition','TRAFFIC_OPENED'], ['lease-heartbeat','TRAFFIC_OPENED'],
+    ['maintenance-deactivation-requested','TRAFFIC_OPENED'], ['deployment-finished','COMPLETED']]) &&
+    terminal.every(row => row.deploymentId === 'deploy-' + releaseId) &&
+    isDeepStrictEqual(terminal[0].details.maintenanceImages, session.maintenanceImages) &&
+    receipt.details.targetCommit === targetCommit && journalAnchor === prefix[6].hash &&
+    isDeepStrictEqual(original, {generation:1, previous:null, reference:current.recoveryReference,
+      journalAnchor:prefix[2].hash, operationId:prefix[0].details.operationId}));
+  // Replay the archived decisions as historical evidence only. Both signed
+  // requests must cover this exact fleet and checkpoint before seeking add
+  // authority. The separate active session remains the only live lease.
+  const historical = {deploymentId:receipt.deploymentId, releaseId, targetCommit, phase:beat.phase};
+  const operationId = prefix[4].details.operationId;
+  required(digest(operationId));
+  const history = installationHistoryReader(remoteRoot, fs.statSync(remoteRoot));
+  const verifier = admissionHistoryVerifier();
+  const historicalReview = () => {
+    const evidence = {...current, journalAnchor};
+    const deployment = {...historical, ...current, checkpointReference:prefix[5].details.reference};
+    let decision;
+    for (const kind of ['carrier','deployment','evidence']) {
+      const expected = {format:'sabalan-biometric-review/v1', kind, operationId,
+        command:'verify-enrollment', action:'checkpoint', ...historical, ...current,
+        leaseExpiresAt:Date.parse(beat.details.leaseExpiresAt), heartbeat:beat.hash, journalAnchor:prefix[3].hash,
+        images, containers:initial.expectedIds, databaseOid:pin.databaseOid, systemIdentifier:pin.systemIdentifier,
+        ...(kind === 'deployment' ? {deployment} : kind === 'evidence' ? {evidence} : {})};
+      const name = operationId + '-' + kind;
+      const raw = history(name + '.json');
+      required(raw.equals(readPinnedContent(path.join(localRoot, name + '.json'), undefined, {maximum:65536})) &&
+        isDeepStrictEqual(JSON.parse(raw), expected));
+      if (kind === 'evidence') continue;
+      const signed = verifier.verify(JSON.parse(history(name + '.signed')));
+      const proof = signed.proof;
+      required(signed.format === 'sabalan-biometric-independent/v1' && signed.approved === true &&
+        signed.kind === kind && signed.requestSha256 === sha(raw) &&
+        proof.format === 'sabalan-biometric-carriers/v1' && proof.target === 'production' &&
+        proof.operationId === operationId && proof.releaseId === releaseId && isDeepStrictEqual(proof.images, images) &&
+        proof.recoveryReference === current.recoveryReference &&
+        [proof.encryptedBackup, proof.independentReadback, proof.restore, proof.independentAdmission].every(digest) &&
+        Number.isSafeInteger(proof.expiresAt) && proof.expiresAt <= expected.leaseExpiresAt &&
+        proof.expiresAt > Date.parse(prefix[6].at));
+      if (kind === 'deployment') decision = proof;
+    }
+    completedEnrollmentCheckpoint({registry:prefix, prefix:prefix.slice(0,4),
+      session:{...historical, owner:prefix[0].details.actor}, evidence,
+      operation:decision.operationId, binding:decision.deployment, beat, now:Date.parse(terminal.at(-4).at)});
+  };
+  historicalReview();
+
+  const readers = recorded.details.inventory.readers.filter(reader => reader.service !== 'backend');
+  const carriers = initial.rows.map(row => ({service:row.Config.Labels['com.docker.compose.service'],
+    id:row.Id, image:row.Image, instanceSha256:sha(JSON.stringify([row.State.Pid,row.State.StartedAt,row.RestartCount]))}));
+  const pins = {readers, carriers};
+  const measure = entries => {
+    const bytes = snapshot(base, entries);
+    try { return sha(bytes); } finally { bytes.fill(0); }
+  };
+  let bound, proposedMemberSha256;
+  consumePc03Frame(Buffer.from(frame), provisioningJson => {
+    bound = bindPc03Registration({baseJson, provisioningJson, bindingSha256, inventory:pins});
+    proposedMemberSha256 = measure(registry.parseRegistrySnapshot(provisioningJson, base));
+  });
+  const challenge = {command:'register-pc03', action:'add', actor, workstationId, deploymentId, releaseId,
+    targetCommit, phase, ...current, leaseExpiresAt, heartbeat:rows.at(-1).hash, journalAnchor, images,
+    containers:initial.expectedIds, databaseOid:pin.databaseOid, systemIdentifier:pin.systemIdentifier,
+    maintenanceSha256:session.maintenanceImages.planSha256, archiveSha256, inventory:pins, bindingSha256,
+    currentMemberSha256:measure({}), proposedMemberSha256};
+  let sealed, completed, backup;
+  const guardCut = async () => {
+    await guard();
+    required(isDeepStrictEqual(verifiedInstallationFiles(session, reports, rows), installed) &&
+      !fs.readdirSync(reports).some(name => /^(protected-configuration\.current|biometric-registry\.prepared)\.json\./.test(name)));
+    readPinnedContent(archive, archiveSha256, {maximum:16 * 1024 ** 2});
+    const record = privateDocument(preparationFile, 0o400, 1024);
+    required((!completed && isDeepStrictEqual(record, original)) || (sealed && isDeepStrictEqual(record, sealed)));
+    if (!completed) required(isDeepStrictEqual(state.inspectGenerationOne(), pointer));
+  };
+  const review = independentRegistryReview({trust, store:reviewStore, local:localRoot, remote:remoteRoot,
+    guard:guardCut, challenge});
+  const scope = {...challenge, operationId:review.operationId};
+  const inspectFleet = async () => {
+    await guardCut();
+    const observed = inventory();
+    verifyBiometricFleet(registry, base, initial.expectedIds, observed.rows);
+    // Match the archived enrollment identities without treating the new
+    // registration session as an original GATES_PASSED deployment session.
+    const worker = observed.rows.find(row => row.Config.Labels['com.docker.compose.service'] === 'backend');
+    required(isDeepStrictEqual(observed.expectedIds, initial.expectedIds) &&
+      worker.Image === session.controlImage && worker.Image === recorded.details.inventory.candidateBackend &&
+      worker.Config.Labels['io.sabalan.performance.source-commit'] === targetCommit &&
+      worker.Config.Env.includes('APP_COMMIT=' + targetCommit) &&
+      worker.Config.Env.includes('DEPLOYMENT_RELEASE_ID=' + releaseId) &&
+      observed.rows.every(row => row.RestartCount === 0 && row.State.ExitCode === 0));
+    const entries = registry.readRegistry(registrySource, base, true);
+    if (!completed && isDeepStrictEqual(entries, {})) bound.verifyEmpty({...observed, entries});
+    else {
+      required(sealed);
+      bound.verifyPublished({...observed, entries});
+    }
+    for (const row of observed.rows) verifyRunningBind(row);
+    return observed;
+  };
+  const checkJournal = async (record, evidence) => {
+    const journal = await validateDeploymentHostJournal(journalFile);
+    required(isDeepStrictEqual(journal.slice(0,prefix.length), prefix));
+    return verifyPc03Journal(scope, journal.slice(prefix.length), record, evidence);
+  };
+  await inspectFleet();
+  await review.request('registration', {});
+  const assertOwnership = async () => {
+    const first = await review.read('registration');
+    verifyPc03Decision(first, challenge, null, Date.now());
+    if (sealed) {
+      const proposed = await review.read('registration-prepared');
+      verifyPc03Decision(proposed, challenge, sealed, Date.now());
+      required(proposed.currentBackup === backup && proposed.currentMemberSha256 === challenge.currentMemberSha256 &&
+        proposed.independentReadback !== first.independentReadback && proposed.independentAdmission !== first.independentAdmission);
+    }
+    await guardCut();
+    return true;
+  };
+  await assertOwnership();
+  const owner = Object.freeze({...scope, inventory:pins, baseJson, reports, leaseToken, store, registry, recovery,
+    checkpointStorage, assertOwnership, inspectFleet, assertFirstInstallation:async () => false,
+    async verifiedStorage() {
+      await mounted();
+      await assertOwnership();
+      required(isDeepStrictEqual(await validateDeploymentHostJournal(journalFile), prefix));
+      return {localRoot, remoteRoot, memoryRoot, journalRoot, journalAnchor};
+    },
+    async pinPreparation(record) {
+      required(!sealed);
+      await assertOwnership();
+      historicalReview();
+      backup = await checkJournal(record);
+      await review.request('registration-prepared', {preparation:record, currentBackup:backup});
+      sealed = structuredClone(record);
+      await assertOwnership();
+      await inspectFleet();
+      required(await checkJournal(record) === backup && isDeepStrictEqual(registry.readRegistry(registrySource, base, true), {}));
+      return true;
+    },
+    async verifyPreparation(record, evidence) {
+      required(!completed && isDeepStrictEqual(record, sealed) && await checkJournal(record, evidence) === backup);
+      await assertOwnership();
+      completed = structuredClone(evidence);
+      await inspectFleet();
+      allowCommit({generation:2, recoveryReference:evidence.recoveryReference});
+      return true;
+    }});
+  liveOwners.add(owner);
+  try {
+    await registerNativePc03(owner, frame, bindingSha256);
+    required(completed && await checkJournal(sealed, completed) === backup);
+    await assertOwnership();
+    await review.seal(completed);
+    historicalReview();
+    await inspectFleet();
+    await assertOwnership();
+    required(isDeepStrictEqual(state.current(), {generation:2, recoveryReference:completed.recoveryReference}) &&
+      await checkJournal(sealed, completed) === backup);
+  } finally { liveOwners.delete(owner); }
 }

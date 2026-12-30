@@ -315,11 +315,38 @@ function measuredBase(enrolled) {
   } finally { bytes.fill(0); initial?.fill(0); }
 }
 
-function stagedFleet(session,inventory) {
+function stagedFleet(session,inventory,returning) {
   const rows = engine(session,true);
   check(rows.size === inventory.carriers.length);
-  return inventory.carriers.map(old=>{
-    const {service,image} = old;
+  const worker = rows.get('backend');
+  let workerChange = null;
+  if (returning) {
+    const {deploymentId,releaseId,targetCommit,controlImage} = session;
+    const stem = 'release-worker-'+deploymentId+'-';
+    const names = fs.readdirSync(reports).filter(name=>name.startsWith(stem)).sort();
+    if (worker.Image === inventory.previousBackend) check(!names.length);
+    else {
+      const steps = ['intent','removed','created'];
+      const configHash = worker.Config.Labels['com.docker.compose.config-hash'];
+      check(session.phase === 'RELEASE_STARTED' && digest(configHash) && worker.Image === controlImage &&
+        worker.Config.Labels['io.sabalan.performance.source-commit'] === targetCommit &&
+        ['APP_COMMIT='+targetCommit,'PERFORMANCE_RELEASE_COMMIT='+targetCommit,'DEPLOYMENT_RELEASE_ID='+releaseId,
+          'PERFORMANCE_RELEASE_BACKEND_IMAGE='+controlImage].every(value=>worker.Config.Env.includes(value)) &&
+        same(names,steps.map(step=>stem+step+'.json').sort()));
+      const records = steps.map(step=>{
+        const bytes = read(reports+'/'+stem+step+'.json',0o400,4096);
+        const record = JSON.parse(bytes);
+        check(bytes.equals(Buffer.from(JSON.stringify(record)+'\n')) && record.step === step &&
+          record.deploymentId === deploymentId && record.configHash === configHash && record.image === controlImage);
+        return record;
+      });
+      check(records[2].id === worker.Id);
+      workerChange = {configHash,records};
+    }
+  }
+  const fleet = inventory.carriers.map(old=>{
+    const {service} = old;
+    const image = service === 'backend' && workerChange ? session.controlImage : old.image;
     const row = rows.get(service), h = row.HostConfig, s = row.State;
     const buildId = service === 'backend' ? null : inventory.readers.find(r=>r.service===service).buildId;
     const mounts = row.Mounts.filter(m=>[m.Source,m.Destination].some(path=>path && [registrySource,registryTarget]
@@ -330,6 +357,12 @@ function stagedFleet(session,inventory) {
       s.Status === 'created' && !s.Running && s.Pid === 0 && s.ExitCode === 0 && row.RestartCount === 0 &&
       s.StartedAt === '0001-01-01T00:00:00Z' && s.FinishedAt === s.StartedAt &&
       h.RestartPolicy.Name === 'no' && !h.AutoRemove && !h.PublishAllPorts);
+    if (returning) check(row.Config.Image === image && row.Config.Labels['com.docker.compose.image'] === image &&
+      digest(row.Config.Labels['com.docker.compose.config-hash']) && !Object.hasOwn(row.Config.Labels,'com.docker.compose.replace') &&
+      new Set(row.Config.Env.map(line=>line.split('=',1)[0])).size === row.Config.Env.length &&
+      !row.Config.Env.some(line=>/^(DEPLOYMENT_SMS_|DEPLOYMENT_LEASE_TOKEN=|SABALAN_DIRECT_TARGET=|DEPLOYMENT_ACCOUNTING_GRANT_SHA256=)/.test(line)) &&
+      row.Config.Env.includes('SABALAN_DATABASE_TRANSPORT=native-postgres-v1') && !h.Init && !h.PidMode &&
+      !h.CapAdd?.length && !h.Devices?.length);
     if (buildId) check(row.Config.Labels['io.sabalan.browser.build-id'] === buildId &&
       same(row.Config.Env.filter(line=>line.startsWith('ERP_API_BUILD_ID=')),['ERP_API_BUILD_ID='+buildId]));
     return {container:row.Id,service,image,buildId,role:buildId?'erp-api':'standalone',project:'sabalanerp',oneoff:false,
@@ -340,6 +373,7 @@ function stagedFleet(session,inventory) {
       autoRemove:h.AutoRemove,publishAllPorts:h.PublishAllPorts,networkMode:h.NetworkMode,
       portBindings:h.PortBindings,ports:row.NetworkSettings.Ports};
   });
+  return {fleet,workerChange};
 }
 
 function recoveryFacts(input,cut,head) {
@@ -359,9 +393,9 @@ function recoveryFacts(input,cut,head) {
     result.workerReference = locator.reference;
   }
   if (cut.sealed || input.kind === 'installation-staged') {
-    const fleet = stagedFleet(session,inventory);
+    const {fleet,workerChange} = stagedFleet(session,inventory,Boolean(cut.sealed));
     if (cut.sealed) check(fleet.length === 2 && fleet[0].service === 'backend' && fleet[1].role === 'erp-api');
-    return {...result,...cut.sealed,fleet};
+    return {...result,...cut.sealed,fleet,...(cut.sealed?{workerChange}:{})};
   }
   const observed = census(head,session,prior,true);
   check(inventoryHash(session,prior,beat,observed,input.maintenanceSha256,true) === inventorySha256);

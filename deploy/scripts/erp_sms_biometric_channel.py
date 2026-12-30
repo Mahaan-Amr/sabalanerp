@@ -149,6 +149,37 @@ process.stdout.write(JSON.stringify(result));"""
     return result
 
 
+def _review_sequence():
+    """Only the gate owner may complete its review, in the same Node process."""
+    pending = [(command, 'installation-gate') for command in _COMMANDS] + [
+        ('installation-stage', 'installation-staged'),
+        ('installation-initialize', 'installation-gate'),
+        ('installation-initialize', 'installation'),
+        ('installation-initialize', 'initial'),
+        ('installation-initialize', 'installation-completion'),
+        ('enrolled-rollback-carriers', 'enrolled-return')]
+    children, operations = {}, {}
+    failed = False
+
+    def accept(operation, command, kind, child):
+        nonlocal failed
+        _require(not failed)
+        failed = True
+        _require(re.fullmatch('[a-f0-9]{64}', operation) and pending and pending.pop(0) == (command, kind))
+        _require(children.setdefault(command, child) == child)
+        # Registry preparation belongs to the nested installation request.
+        # Its ID is distinct from the gate and its completion decision.
+        key = (command, kind in ('installation', 'initial'))
+        if key in operations:
+            _require(operations[key] == operation)
+        else:
+            _require(operation not in operations.values())
+            operations[key] = operation
+        failed = False
+
+    return accept
+
+
 @contextmanager
 def _reviews(scope, unit, admin):
     """Serve only requests from the current lock owner's pinned Node child."""
@@ -156,9 +187,7 @@ def _reviews(scope, unit, admin):
     commit, deploy, target, manifest, registry, maintenance, comparison, approval = scope
     _require(all(re.fullmatch('[a-f0-9]{64}', value) for value in (manifest, registry, maintenance, comparison, approval))
              and re.fullmatch('[a-f0-9]{40}', commit))
-    allowed = [(command, 'installation-gate') for command in _COMMANDS] + [
-        ('installation-stage','installation-staged'), ('enrolled-rollback-carriers','enrolled-return')]
-    seen = set()
+    accept_selector = _review_sequence()
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
         previous = os.umask(0o177)
         try:
@@ -178,14 +207,12 @@ def _reviews(scope, unit, admin):
                     process = Path('/proc') / str(pid)
                     line = _line(stream.fileno(), deadline)
                     operation, command, kind = line[:-1].decode('ascii').split(' ')
-                    _require(re.fullmatch('[a-f0-9]{64}', operation) and allowed and
-                             (command, kind) == allowed.pop(0) and (operation,kind) not in seen)
-                    seen.add((operation,kind))
                     selector = (operation, command, kind)
                     root = _BASE / ('operator-' + commit)
                     plan = _BASE / ('review-maintenance-' + maintenance + '.json')
                     phase = {'installation-preflight':'PREFLIGHT','installation-prepare':'REMOTE_CHECKPOINT_VERIFIED',
-                             'installation-stage':'MUTATION_STARTED'}.get(command,'TRAFFIC_BLOCKED')
+                             'installation-stage':'MUTATION_STARTED',
+                             'installation-initialize':'MUTATION_STARTED'}.get(command,'TRAFFIC_BLOCKED')
                     returning = kind == 'enrolled-return'
                     if returning:
                         session = json.loads(_pinned(_SESSION,1024**2), object_pairs_hook=_unique)
@@ -205,6 +232,7 @@ def _reviews(scope, unit, admin):
                                  os.path.samefile(process/'fd/9',Path('/proc')/str(owner[0])/'fd/9'))
                         return fields[19]
                     start = pinned()
+                    accept_selector(*selector, (pid, start))
 
                     def check():
                         _require(pinned() == start and not select.select([stream], [], [], 0)[0])

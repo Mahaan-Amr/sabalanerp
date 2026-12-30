@@ -1,4 +1,4 @@
-import {installationReviewInputs} from '../deploy/scripts/biometric-registry-issuer-validation.mjs';
+import {installationReviewInputs,checkReturnPair} from '../deploy/scripts/biometric-registry-issuer-validation.mjs';
 import {verifyIndependentResponse} from '../deploy/scripts/biometric-independent-response.mjs';
 import {reviewInstallation} from '../deploy/scripts/biometric-installation-review.mjs';
 import {test} from 'node:test';
@@ -364,4 +364,33 @@ test('return refuses a stage-only mandate, missing fresh authorization, or use o
   assert.equal(challenge.kind,kind);
   assert.equal(challenge.command,command);
   assert.ok(!files.has(review+'.signed'));
+});
+
+test('only a complete release acknowledgement chain may replace the original staged Worker',()=>{
+  const image = 'sha256:'+hash('original'), controlImage = 'sha256:'+hash('candidate');
+  const stagedFleetSha256 = hash('staged'), receiptHash = hash('receipt'), configHash = hash('config');
+  const api = {service:'backend-api-abc',container:hash('api'),image:'sha256:'+hash('apiImage')};
+  const worker = {service:'backend',container:hash('enrolled'),image,state:{status:'created',pid:0}};
+  const created = {...worker,image:controlImage,container:hash('replacement')};
+  const request = {phase:'RELEASE_STARTED',deploymentId:'deploy-20261230T010200Z-abcdef1234567890-release',
+    heartbeat:hash('heartbeat'),workerReference:hash('cipher'),inventorySha256:hash('inventory'),recoveryReference:hash('registry')};
+  const {deploymentId,heartbeat,inventorySha256,workerReference,recoveryReference} = request;
+  const records = ['intent','removed','created'].map((step,i)=>({deploymentId,heartbeat,inventorySha256,workerReference,
+    enrolledId:worker.container,stagedFleetSha256,enrolledCutSha256:hash(JSON.stringify([stagedFleetSha256,receiptHash,recoveryReference])),
+    image:controlImage,configHash,step,id:i===2?created.container:worker.container}));
+  const observed = {fleet:[created,api],controlImage,workerChange:{configHash,records}};
+  const initial = {containers:[worker.container,api.container].sort(),images:[worker.image,api.image].sort()};
+  const validate = (source,r=request)=>checkReturnPair({source,r,original:[worker,api],initial,receiptHash,stagedFleetSha256});
+  validate(observed);
+  const untouched = {fleet:[worker,api],controlImage,workerChange:null};
+  validate(untouched);
+  for (const change of [null,{configHash,records:records.slice(0,2)},
+    {configHash,records:records.map(row=>({...row,heartbeat:hash('other')}))},
+    {configHash,records:records.map(row=>({...row,enrolledCutSha256:hash('other')}))},
+    {configHash,records:[records[1],records[0],records[2]]}])
+    assert.throws(()=>validate({...observed,workerChange:change}));
+  assert.throws(()=>validate(observed,{...request,phase:'MIGRATIONS_APPLIED'}));
+  assert.throws(()=>validate({...observed,fleet:[created,{...api,container:hash('other')}]}));
+  assert.throws(()=>validate({...observed,fleet:[{...created,state:{status:'running',pid:4}},api]}));
+  assert.throws(()=>validate({...untouched,workerChange:observed.workerChange}));
 });

@@ -14,15 +14,20 @@ def _require(ok):
         raise RuntimeError('ERP_INDEPENDENT_REVIEW_HOLD')
 
 
+def _review_kind(command, kind):
+    return ((kind == 'installation-gate' and command in {
+        'installation-preflight','installation-inventory','installation-drain-check','installation-drain',
+        'installation-drained','installation-prepare','installation-stage','installation-initialize'}) or
+        (kind == 'installation-staged' and command == 'installation-stage') or
+        (command == 'installation-initialize' and kind in {'installation','initial','installation-completion'}) or
+        (kind == 'enrolled-return' and command == 'enrolled-rollback-carriers'))
+
+
 def _launch_review(commit, pins, operation, command, kind):
     import fcntl
     admin = _admin_session()
     _require(re.fullmatch('[a-f0-9]{40}', commit) and re.fullmatch('[a-f0-9]{64}', operation))
-    _require((kind == 'installation-gate' and command in {
-        'installation-preflight','installation-inventory','installation-drain-check','installation-drain',
-        'installation-drained','installation-prepare','installation-stage'}) or
-        (kind == 'installation-staged' and command == 'installation-stage') or
-        (kind == 'enrolled-return' and command == 'enrolled-rollback-carriers'))
+    _require(_review_kind(command, kind))
     base = Path('/root/sabalan-recovery-private') / ('biometric-owner-' + commit)
     entry = 'deploy/scripts/biometric-installation-review.mjs'
     _require(Path(__file__) == base / 'deploy/scripts/erp_biometric_backup_pipe.py' and

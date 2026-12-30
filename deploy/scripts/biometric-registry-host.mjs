@@ -124,8 +124,8 @@ export async function observeBiometricLease(session, retiredNamespace) {
 
 async function requestIndependentReview(review, command, kind) {
   const {createConnection} = await import('node:net');
-  required(digest(review.operationId) && /^installation-[a-z-]+$/.test(command) &&
-    ['installation-gate','installation-staged'].includes(kind));
+  required(digest(review.operationId) && (kind === 'enrolled-return' ? command === 'enrolled-rollback-carriers' : /^installation-[a-z-]+$/.test(command) &&
+    ['installation-gate','installation-staged'].includes(kind)));
   const socket = createConnection('/var/lib/sabalan-blue-green/sms-review.sock');
   try {
     await new Promise((resolve,reject) => {
@@ -574,7 +574,7 @@ const installationExecutors = Object.freeze({
   interruptionRecovery: 'deploy/scripts/biometric-registry-host.mjs', // Pointer repair only.
   carrierStaging: 'deploy/scripts/biometric-registry-host.mjs',
   generationOneHandoff: 'deploy/scripts/protected-configuration.mjs',
-  enrolledRollback: null,
+  enrolledRollback: 'deploy/scripts/biometric-registry-host.mjs',
   publicationGates: 'deploy/scripts/erp_sms_gate_owner.py',
 });
 
@@ -3245,7 +3245,134 @@ export async function stageEnrolledRelease(request, frame) {
   } finally { fs.closeSync(fd); }
 }
 
+const returnMode = Symbol();
+
+export async function restoreEnrolledCarriers(request, work) {
+  const runner = fileURLToPath(new URL('./protected-configuration.mjs', import.meta.url));
+  required(request.command === 'enrolled-rollback-carriers' && request.action === 'return' &&
+    isDeepStrictEqual(process.execArgv, ['--input-type=module']) &&
+    isDeepStrictEqual(process.argv.slice(1),[runner,request.command,repository,request.sessionPath,
+      request.deploymentId,request.releaseId,request.targetCommit,request.phase,request.maintenanceSha256]));
+  return withHost(Object.freeze({...request}),work,returnMode);
+}
+
+async function returnScope({request,session,rows,reports,pin,active,guard,mounted,settings,validateDeploymentHostJournal,
+    remote,mount,remoteRoot,memoryRoot,localRoot,registry,recovery,trust,sessionPath,state,journalFile,journalAnchor,
+    checkLiveHost,reviewStore,leaseExpiresAt,work}) {
+  const {deploymentId,releaseId,targetCommit,phase,maintenanceSha256} = request;
+  const {readEnrolledReturn} = await import('./erp-enrolled-return.mjs');
+  const {workerStageLocator} = await import('./erp-worker-recovery-index.mjs');
+  const {readReleaseWorkerHistory} = await import('./erp-release-worker-history.mjs');
+  const {bindLegacyTransition} = await import('./biometric-legacy-transition.mjs');
+  const {observeLegacyNames} = await import('./biometric-legacy-name-check.mjs');
+  const original = work.snapshot();
+  required(isDeepStrictEqual(original.rows,rows) && session.maintenanceImages.planSha256 === maintenanceSha256 &&
+    session.deploymentId === 'deploy-'+releaseId && digest(journalAnchor));
+  const installed = verifiedInstallationFiles(session,reports,rows,true,true);
+  const manifest = {format:'sabalan-biometric-recovery-handoff/v1',maintenanceSha256};
+  for (const [role,file] of Object.entries(installationExecutors)) {
+    required(file !== null && digest(installed.get(file)), 'BIOMETRIC_INSTALLATION_RECOVERY_UNAVAILABLE');
+    manifest[role] = installed.get(file);
+  }
+  const inventoryRows = rows.filter(row=>row.event === inventoryEvent);
+  required(inventoryRows.length === 1);
+  const locator = workerStageLocator(inventoryRows[0].details.inventorySha256);
+  async function assertOwnership() {
+    await guard();
+    locator.recheck();
+    const snapshot = work.snapshot();
+    required(isDeepStrictEqual(snapshot.rows.slice(0,rows.length),rows) &&
+      isDeepStrictEqual(await validateDeploymentHostJournal(active),snapshot.rows));
+    await guard();
+    return true;
+  }
+  const context = {session,rows,reports,pin,assertOwnership};
+  async function readHost(historical) {
+    await assertOwnership();
+    const base = registry.parseRegistryBase(settings.composeBase());
+    const staged = signedStageHistory({mode:inspectInstall,...historical,sessionPath,pin,remote,mount,trust})();
+    return {initial:{staged},base,trust,localRoot,remoteRoot,sessionPath,pointer:state.inspectGenerationOne(),
+      current:state.current(),record:privateDocument(path.join(reports,'biometric-registry.prepared.json'),0o400,1024),
+      journal:await validateDeploymentHostJournal(journalFile),
+      journalBytes:readPinnedContent(journalFile,undefined,{maximum:65536}),
+      reportNames:fs.readdirSync(reports),files:fs.readdirSync(registrySource),
+      entries:registry.readRegistry(registrySource,base,true)};
+  }
+  const cut = await readEnrolledReturn({context,readHost,readerClosure,installationRollbackPin,
+    installationHistory,pointerEvidence,readerCensus,requireNeverStartedReader,preservedReaderMounts,
+    checkCreatedIdentity,registry,read:installationHistoryReader(remote,mount),
+    readInstallation:installationHistoryReader(remoteRoot,mount),verifier:admissionHistoryVerifier(),
+    workerReference:locator.reference,async readAcknowledgements(options) {
+      if (options.identity) return readReleaseWorkerHistory(options);
+      required(!fs.readdirSync(reports).some(name=>name.startsWith('release-worker-'+deploymentId+'-')));
+      return null;
+    }});
+  required(cut.staged.recoveryHandoff === sha(JSON.stringify(manifest)) &&
+    cut.recoveryReference === state.current().recoveryReference && await cut.recheck() === true);
+  const first = readerCensus();
+  const worker = first.find(row=>row.Id === cut.stagedIds[0]);
+  const images = [...new Set(first.map(row=>row.Image))].sort();
+  const challenge = {command:request.command,action:request.action,deploymentId,releaseId,targetCommit,phase,
+    leaseExpiresAt,heartbeat:rows.at(-1).hash,databaseOid:pin.databaseOid,systemIdentifier:pin.systemIdentifier,
+    maintenanceSha256,inventorySha256:cut.inventorySha256,workerReference:cut.workerReference,
+    definitionSha256:cut.definitionSha256,recoveryReference:cut.recoveryReference,generation:1,journalAnchor,
+    stagedIds:cut.stagedIds,images,stageDecisionSha256:cut.decisionSha256,stageOperationId:cut.staged.operationId};
+  const review = independentRegistryReview({trust,store:reviewStore,local:memoryRoot,remote,
+    guard:assertOwnership,challenge});
+  await review.request('enrolled-return',{});
+  await requestIndependentReview(review,request.command,'enrolled-return');
+  const proof = await review.read('enrolled-return');
+  required(isDeepStrictEqual(proof.rollback,challenge) && proof.encryptedBackup === cut.workerReference &&
+    Number.isSafeInteger(proof.validFrom) && proof.validFrom >= Date.parse(rows.at(-1).at) &&
+    proof.validFrom <= Date.now() && proof.expiresAt > Date.now()+30000 &&
+    proof.independentAdmission !== cut.gateDecisionSha256);
+  const deadline = proof.expiresAt;
+  const decision = sha(JSON.stringify(proof));
+  const check = () => {
+    required(checkLiveHost() === true && Date.now()+30000 < deadline);
+    work.snapshot();
+    locator.recheck();
+    return true;
+  };
+  const retain = async () => {
+    check();
+    required(isDeepStrictEqual(await review.read('enrolled-return'),proof));
+    await assertOwnership();
+    check();
+    return true;
+  };
+  const {inventory,prior} = cut;
+  const storage = recovery.workerRecoveryStorage({
+    localRoot:'/var/lib/sabalanerp/erp-worker-recovery',remoteRoot:path.join(remote,'erp-worker-recovery'),
+    memoryRoot,localKey:settings.checkpointStorage.readSecret('DEPLOYMENT_LOCAL_ROLLBACK_KEY'),
+    remotePublicKey:settings.checkpointStorage.readConfiguredFile('DEPLOYMENT_REMOTE_RECOVERY_PUBLIC_KEY')},retain);
+  const owner = Object.freeze({inventory,guard:retain,returnSession:session,
+    replacement:worker.Id === cut.enrollment.enrolledId ? undefined : {id:worker.Id,image:worker.Image},
+    storage:Object.freeze({open:storage.open.bind(storage)}),
+    async readVerifiedDefinitionPin() {
+      required(await cut.recheckArchive() === true);
+      return {inventorySha256:cut.inventorySha256,definitionSha256:cut.definitionSha256};
+    }});
+  const transition = await bindLegacyTransition({context:owner,prior,session,reports,pin,
+    recheck:cut.recheck,execute,checkLiveHost:check,verifyRollbackInput,verifyStagingInput},first,readerCensus);
+  const names = await observeLegacyNames(transition.plan,inventory,transition.recheck);
+  required(names.length === 2 && names.every(item=>item.occupied && !item.previousIdPresent) &&
+    isDeepStrictEqual(transition.plan.readers.map(row=>row.observedId),cut.stagedIds));
+  await mounted();
+  await retain();
+  required(isDeepStrictEqual(verifiedInstallationFiles(session,reports,rows,true,true),installed));
+  await transition.recheck();
+  await work.restore({transition,session,cut,decision,expires:deadline,checkLiveHost:check});
+  await transition.recheck();
+  await retain();
+  await mounted();
+  required(isDeepStrictEqual(verifiedInstallationFiles(session,reports,rows,true,true),installed));
+  return readerCensus();
+}
+
+
 async function withHost(request, work, mode) {
+  const returning = mode === returnMode;
   const registering = mode === pc03Lease;
   const replacing = mode === releaseStage;
   const rendering = mode === releaseRender || replacing;
@@ -3255,7 +3382,7 @@ async function withHost(request, work, mode) {
   const installing = mode === firstInstall || inspecting || early;
   const compose = mode === true;
   const lifecycle = {linked: false, sealed: false};
-  if (installing || registering) {
+  if (returning || installing || registering) {
     required(!activeInstallationCheck, 'BIOMETRIC_INSTALLATION_BUSY');
     activeInstallationCheck = true;
   }
@@ -3275,7 +3402,9 @@ async function withHost(request, work, mode) {
     const enrolling = mode === false && command === 'verify-enrollment' &&
       action === 'checkpoint' && phase === 'GATES_PASSED';
     required(sessionPath === path.join(reports, 'active-deployment-session.json') &&
-      (registering ? command === 'register-pc03' && action === 'add' && phase === 'LEASE_ACQUIRED' :
+      (returning ? command === 'enrolled-rollback-carriers' && action === 'return' &&
+        ['MUTATION_STARTED','MIGRATIONS_APPLIED','RELEASE_STARTED'].includes(phase) :
+      registering ? command === 'register-pc03' && action === 'add' && phase === 'LEASE_ACQUIRED' :
         rendering ? command === (replacing ? 'release-worker-stage' : 'release-worker-render') && action === 'verify' && phase === 'RELEASE_STARTED' :
         early ? command === 'inspect-early-installation' && action === 'verify' &&
           ['REMOTE_CHECKPOINT_VERIFIED','MUTATION_STARTED'].includes(phase) :
@@ -3303,11 +3432,11 @@ async function withHost(request, work, mode) {
     if (registering) required(session.purpose === 'biometric-pc03' && deploymentId !== 'deploy-' + releaseId &&
       /^[0-9]{8}T[0-9]{6}Z-[a-f0-9]{16}-release$/.test(releaseId) && /^[a-f0-9]{40}$/.test(targetCommit));
     const identities = installing || registering ? null : enrolledFiles();
-    const inspected = mode === inspectInstall || rendering || enrolling ? state.inspectGenerationOne() : null;
+    const inspected = mode === inspectInstall || returning || rendering || enrolling ? state.inspectGenerationOne() : null;
     const current = inspected?.value ?? state.current();
     if (repairing) required(current === null);
     let committed;
-    required(rendering || enrolling ? inspected?.pending === null && current?.generation === 1 :
+    required(returning || rendering || enrolling ? inspected?.pending === null && current?.generation === 1 :
       inspecting ? current === null || current.generation === 1 : installing ? current === null : current && ((compose && phase === 'RELEASE_STARTED') || ['SERVICES_DRAINED','ROLLBACK_STARTED','LEASE_ACQUIRED','MAINTENANCE_REQUESTED',
       'TRAFFIC_BLOCKED','LOCAL_CHECKPOINT_VERIFIED','REMOTE_CHECKPOINT_VERIFIED','GATES_PASSED'].includes(phase)));
     readPinnedContent(active, undefined, {maximum: 16 * 1024 ** 2});
@@ -3316,7 +3445,7 @@ async function withHost(request, work, mode) {
     const replaying = rows.some(row => row.event.startsWith('biometric-legacy-'));
     if (replaying) required(mode === inspectEarly && phase === 'MUTATION_STARTED' && current === null);
     const leaseExpiresAt = Date.parse(heartbeat?.details?.leaseExpiresAt);
-    required(rows[0]?.event === 'deployment-prepared' && (installing || rendering || enrolling ?
+    required(rows[0]?.event === 'deployment-prepared' && (installing || returning || rendering || enrolling ?
       !Object.hasOwn(rows[0].details, 'protectedConfigurationRequired') && !Object.hasOwn(rows[0].details, 'protectedConfiguration') :
       rows[0].details?.protectedConfigurationRequired === true) &&
       rows.every(row => row.deploymentId === deploymentId) && heartbeat.event === 'lease-heartbeat' &&
@@ -3382,6 +3511,10 @@ async function withHost(request, work, mode) {
         recovery,settings,memoryRoot});
     }
     required(!replaying, 'ERP_LEGACY_JOURNAL_HOLD');
+    if (returning) return await returnScope({request,session,rows,reports,pin,active,guard,mounted,settings,
+      validateDeploymentHostJournal,remote,mount,remoteRoot,memoryRoot,localRoot,registry,recovery,trust,sessionPath,
+      state,journalFile,journalAnchor,checkLiveHost,reviewStore:new FilesystemRemoteCheckpointStore(remote,
+        {maxTransientUploadRetries:0}),leaseExpiresAt,work});
     if (rendering) {
       const {readEnrollment} = await import('./erp-release-enrollment-history.mjs');
       const {performance, ...enrollment} = replacing ? work.input : work;
@@ -3622,7 +3755,7 @@ async function withHost(request, work, mode) {
     throw new Error('BIOMETRIC_HOST_AUTHORITY_UNAVAILABLE');
   } finally {
     live = false;
-    if (installing || registering) activeInstallationCheck = false;
+    if (returning || installing || registering) activeInstallationCheck = false;
     if (runtime) liveOwners.delete(runtime);
   }
 }

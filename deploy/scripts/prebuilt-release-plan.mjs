@@ -66,7 +66,7 @@ const workerRecoveryFiles=scripts(['biometric-pc03.mjs','biometric-primary-obser
  'erp-worker-bind-identity.mjs','erp-worker-created.mjs','erp-retained-api-created.mjs','erp-enrolled-cut.mjs',
  'erp-generation-one-boundary.mjs','erp-enrollment-fleet.mjs',
  'erp-worker-staging-compose.mjs','erp-worker-release-staging.mjs','erp-release-enrolled-reader.mjs','erp-release-member-context.mjs','erp-release-owner-input.mjs','erp-release-enrollment-history.mjs',
- 'erp-release-worker-created.mjs','erp-release-worker-census.mjs','erp-release-worker-record.mjs','erp-release-worker-history.mjs','erp-enrollment-archived-readers.mjs','erp-enrolled-worker-restore.mjs','erp-worker-release-engine.mjs','erp-retained-api-staging.mjs',
+ 'erp-release-worker-created.mjs','erp-release-worker-census.mjs','erp-release-worker-record.mjs','erp-release-worker-history.mjs','erp-enrollment-archived-readers.mjs','erp-enrolled-worker-restore.mjs','erp-enrolled-return.mjs','erp-enrolled-return-journal.mjs','erp-worker-release-engine.mjs','erp-retained-api-staging.mjs',
  'erp-worker-restoration.mjs','erp-worker-recovery-index.mjs','erp-worker-previous-release.mjs',
  'erp-worker-recovery-member.mjs','erp-worker-definition.mjs',
  'canonical-previous-release-configuration.mjs']);

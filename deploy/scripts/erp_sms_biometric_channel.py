@@ -156,7 +156,8 @@ def _reviews(scope, unit, admin):
     commit, deploy, target, manifest, registry, maintenance, comparison, approval = scope
     _require(all(re.fullmatch('[a-f0-9]{64}', value) for value in (manifest, registry, maintenance, comparison, approval))
              and re.fullmatch('[a-f0-9]{40}', commit))
-    allowed = [(command, 'installation-gate') for command in _COMMANDS] + [('installation-stage','installation-staged')]
+    allowed = [(command, 'installation-gate') for command in _COMMANDS] + [
+        ('installation-stage','installation-staged'), ('enrolled-rollback-carriers','enrolled-return')]
     seen = set()
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
         previous = os.umask(0o177)
@@ -185,8 +186,14 @@ def _reviews(scope, unit, admin):
                     plan = _BASE / ('review-maintenance-' + maintenance + '.json')
                     phase = {'installation-preflight':'PREFLIGHT','installation-prepare':'REMOTE_CHECKPOINT_VERIFIED',
                              'installation-stage':'MUTATION_STARTED'}.get(command,'TRAFFIC_BLOCKED')
+                    returning = kind == 'enrolled-return'
+                    if returning:
+                        session = json.loads(_pinned(_SESSION,1024**2), object_pairs_hook=_unique)
+                        phase = session['phase']
+                        _require(session['deploymentId'] == deploy and session['targetCommit'] == target and
+                                 phase in ('MUTATION_STARTED','MIGRATIONS_APPLIED','RELEASE_STARTED'))
                     expected = ['/usr/bin/node','--input-type=module','-',str(root),str(plan),maintenance,'','','1',
-                                command,str(_ROOT),str(_SESSION),deploy,deploy[7:],target,phase,approval]
+                                command,str(_ROOT),str(_SESSION),deploy,deploy[7:],target,phase,maintenance if returning else approval]
                     def pinned():
                         admin()
                         _require(time.monotonic() < deadline and _systemd_owner(owner[0]) == owner and

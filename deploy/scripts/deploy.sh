@@ -2103,6 +2103,12 @@ async function run(){
   const enrolled=exists('/var/lib/sabalanerp/biometric-registry') ||
     exists(path.join(reports,'protected-configuration.current.json'));
   const rendering=command==='release-worker-render' || command==='release-worker-stage';
+  const returning=command==='enrolled-rollback-carriers';
+  if(returning){
+    assert.ok(maintenance==='1' && !recoveryId && !recoveryHash && args.length===8 && args[7]===planHash &&
+      enrolled && exists(session) && ['MUTATION_STARTED','MIGRATIONS_APPLIED','RELEASE_STARTED'].includes(args[6]));
+    checkLock();
+  }
   const comparingPc03=command==='pc03-preflight';
   if(comparingPc03){
     assert.ok(maintenance==='1' && !recoveryId && !recoveryHash && args.length===7 &&
@@ -2242,7 +2248,7 @@ async function run(){
   // The externally pinned plan must also agree with the original session,
   // the first deployment row and the saved record. Do not execute resume.
   let checkCut;
-  if(comparingPc03 || verifyingEnrollment || rendering || recovering || (installing && command!=='installation-preflight')){
+  if(returning || comparingPc03 || verifyingEnrollment || rendering || recovering || (installing && command!=='installation-preflight')){
     const binding='backend/scripts/maintenance-image-binding.mjs';
     verify(binding);
     verify('backend/scripts/preserved-clamav-policy.mjs');
@@ -2267,6 +2273,11 @@ async function run(){
   checkLock();
   for(const name of verified)verify(name);
   if(command==='compose')runnerModule.releaseComposeResult();
+  if(returning){
+    checkCut();
+    checkLock();
+    runnerModule.releaseEnrolledReturn();
+  }
   if(command==='installation-preflight'){
     assert.ok(read(planFile,8*1024**2,0o400n).equals(raw));
     assert.ok(!exists(session));

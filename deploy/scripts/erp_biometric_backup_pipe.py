@@ -21,7 +21,8 @@ def _launch_review(commit, pins, operation, command, kind):
     _require((kind == 'installation-gate' and command in {
         'installation-preflight','installation-inventory','installation-drain-check','installation-drain',
         'installation-drained','installation-prepare','installation-stage'}) or
-        (kind == 'installation-staged' and command == 'installation-stage'))
+        (kind == 'installation-staged' and command == 'installation-stage') or
+        (kind == 'enrolled-return' and command == 'enrolled-rollback-carriers'))
     base = Path('/root/sabalan-recovery-private') / ('biometric-owner-' + commit)
     entry = 'deploy/scripts/biometric-installation-review.mjs'
     _require(Path(__file__) == base / 'deploy/scripts/erp_biometric_backup_pipe.py' and

@@ -90,7 +90,8 @@ async function renderPair({context, prior, session, reports, pin, recheck,
     const guard = async () => {
       const current = await recheck();
       check(current === undefined || current === true);
-      check(session.phase === 'MUTATION_STARTED' && session.bootstrap === false &&
+      check((session.phase === 'MUTATION_STARTED' || (context.returnSession === session &&
+        ['MIGRATIONS_APPLIED','RELEASE_STARTED'].includes(session.phase))) && session.bootstrap === false &&
         same(prior, cut) && sha(JSON.stringify(inventory)) === cut.inventorySha256);
     };
     await guard();

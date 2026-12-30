@@ -37,7 +37,7 @@ function stopped(row, old, target) {
 // first is the owner's authenticated readerCensus snapshot. removed is an
 // ordered array of full IDs from that owner, never inferred from absences.
 // Success only compares snapshots. It does not imply that every name is free.
-export function verifyInstallationRecoveryCensus({plan, inventory, first, current, removed}) {
+export function verifyInstallationRecoveryCensus({plan, inventory, first, current, removed, replacement}) {
   try {
     check(inventory.format === 'sabalan-biometric-reader-inventory/v1' &&
       inventory.previousBackend !== inventory.candidateBackend && hash(inventory) === plan.inventorySha256 &&
@@ -71,7 +71,11 @@ export function verifyInstallationRecoveryCensus({plan, inventory, first, curren
       const service = row.Config.Labels['com.docker.compose.service'];
       const old = originals.get(service);
       check(old && originals.delete(service));
-      stopped(row, old, targets.get(service));
+      if (replacement && service === 'backend') {
+        check(replacement.id === row.Id && replacement.image === inventory.candidateBackend &&
+          replacement.image !== old.image && targets.get(service)?.state === 'created');
+        stopped(row, {...old,image:replacement.image}, targets.get(service));
+      } else stopped(row, old, targets.get(service));
       if (!removed.includes(row.Id)) remaining.set(row.Id, row);
     }
     for (const service of originals.keys()) check(targets.get(service)?.state === 'census-gap');

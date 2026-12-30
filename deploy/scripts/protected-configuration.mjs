@@ -380,33 +380,11 @@ function legacyCreationRecorder({before, plan, prior, checkLiveHost}) {
     assert.ok(!attempted && !busy && head !== initial && index === 0 && transition.plan === plan);
     attempted = true;
     current();
-    const identity = socketIdentity();
-    const staged = plan.readers.filter(item => item.state === 'created');
-    let position = 0, accepting = true;
-    function guardRemoval() {
-      assert.ok(accepting && !busy && index === 0);
-      assertProtectedLock(repository);
+    await vacate(transition, () => {
+      assert.ok(!busy && index === 0);
       current();
       verifyPrefix();
-      assert.deepEqual(socketIdentity(), identity);
-    }
-    try {
-      await transition.captureBefore(item => {
-        guardRemoval();
-        assert.ok(item === staged[position] && digest(item.observedId) && item.state === 'created');
-        const reply = execFileSync('/usr/bin/docker', ['--host=unix://' + socket, 'container', 'rm', item.observedId],
-          {cwd:'/', encoding:'ascii', env:{PATH:'/usr/bin:/bin', LC_ALL:'C'},
-            stdio:['ignore','pipe','ignore'], timeout:12000, maxBuffer:128});
-        guardRemoval();
-        assert.equal(reply, item.observedId + '\n');
-        position++;
-        return item.observedId;
-      });
-      guardRemoval();
-      assert.equal(position, staged.length);
-    } finally {
-      accepting = false;
-    }
+    });
     current();
     await withLegacySubmit({transition, recorder, before:initial, inventory, prior, checkLiveHost});
     current();
@@ -429,8 +407,39 @@ function socketIdentity() {
 // Owner only, after prepare() and captureBefore(). serverApiVersion is the
 // live Engine Server.APIVersion on this socket, never the Compose version.
 // Only the sealed transition receives submit. No transport is returned.
+async function vacate(transition, guard) {
+    const identity = socketIdentity();
+    const staged = transition.plan.readers.filter(item => item.state === 'created');
+    let position = 0, accepting = true;
+    function guardRemoval() {
+      assert.ok(accepting);
+      assertProtectedLock(repository);
+      guard();
+      assert.deepEqual(socketIdentity(), identity);
+    }
+    try {
+      await transition.captureBefore(item => {
+        guardRemoval();
+        assert.ok(item === staged[position] && digest(item.observedId) && item.state === 'created');
+        const reply = execFileSync('/usr/bin/docker', ['--host=unix://' + socket, 'container', 'rm', item.observedId],
+          {cwd:'/', encoding:'ascii', env:{PATH:'/usr/bin:/bin', LC_ALL:'C'},
+            stdio:['ignore','pipe','ignore'], timeout:12000, maxBuffer:128});
+        guardRemoval();
+        assert.equal(reply, item.observedId + '\n');
+        position++;
+        return item.observedId;
+      });
+      guardRemoval();
+      assert.equal(position, staged.length);
+    } finally {
+      accepting = false;
+    }
+}
+
+const enrolledSubmit = Symbol();
+
 async function withLegacySubmit({transition, recorder, before, inventory, prior,
-  checkLiveHost}) {
+  checkLiveHost, mode}) {
   let active = false;
   try {
     const {plan} = transition;
@@ -446,7 +455,7 @@ async function withLegacySubmit({transition, recorder, before, inventory, prior,
       check(active && process.pid === owner && checkLiveHost() === true);
       assertProtectedLock(repository);
       const {rows} = recorder.snapshot();
-      const prefix = legacyJournalPrefix({plan, inventory, prior, before:initial, rows});
+      const prefix = mode === enrolledSubmit ? recorder.prefix() : legacyJournalPrefix({plan, inventory, prior, before:initial, rows});
       check(same(prefix, recorded) && Date.now() + 30000 < expires);
       const observed = socketIdentity();
       if (!identity) identity = observed;
@@ -2099,7 +2108,67 @@ async function comparePc03() {
   process.stdout.write(comparison.bindingSha256());
 }
 
+let returnedFrame;
+async function restoreEnrolled() {
+  const maintenanceSha256 = process.argv[9];
+  assert.ok(process.argv.length === 10 && digest(maintenanceSha256) && fs.fstatSync(1).isFIFO());
+  const {restoreEnrolledCarriers} = await import('./biometric-registry-host.mjs');
+  const {bindReturnJournal} = await import('./erp-enrolled-return-journal.mjs');
+  const before = observeSession();
+  let writer, frame;
+  const rows = await restoreEnrolledCarriers({command,repository,sessionPath,deploymentId,releaseId,
+    targetCommit,phase,maintenanceSha256,action:'return'}, Object.freeze({
+    snapshot() {
+      if (writer) return writer.snapshot();
+      assert.deepEqual(observeSession(),before);
+      return structuredClone(before);
+    },
+    async restore({transition,session,cut,decision,expires,checkLiveHost}) {
+      assert.ok(!writer && checkLiveHost() === true);
+      const {inventory,prior,inventorySha256,recoveryReference} = cut;
+      writer = bindReturnJournal({session,before,cut,decision,expires,observe:observeSession,append});
+      writer.prepare();
+      await vacate(transition, () => {
+        assert.ok(checkLiveHost() === true && writer.prefix().size === 0);
+      });
+      await withLegacySubmit({transition,recorder:writer,before,inventory,prior,checkLiveHost,mode:enrolledSubmit});
+      await transition.recheck();
+      assert.ok(checkLiveHost() === true && writer.prefix().size === 2);
+      const journalAnchor = writer.finish();
+      frame = {format:'sabalan-enrolled-rollback-carriers/v1',deploymentId,releaseId,targetCommit,phase,
+        inventorySha256,recoveryReference,journalAnchor,carriers:inventory.carriers};
+    }
+  }));
+  assert.equal(rows.length,2);
+  const ids = writer.prefix();
+  frame.carriers = frame.carriers.map(({service,id:originalId,image}) => {
+    const id = ids.get(service);
+    const item = rows.find(candidate=>candidate.Id === id);
+    const labels = item.Config.Labels, state = item.State;
+    const row = [item.Id,item.Image,item.Name,labels['com.docker.compose.project'],
+      labels['com.docker.compose.service'],labels['com.docker.compose.oneoff'],state.Status,state.Pid,
+      state.ExitCode,state.OOMKilled,state.Running,state.Restarting,state.Paused,state.Dead,state.Error,
+      state.StartedAt,state.FinishedAt,item.RestartCount];
+    const zero = '0001-01-01T00:00:00Z';
+    assert.deepEqual(row,[id,image,'/sabalanerp-'+service+'-1','sabalanerp',service,'False','created',
+      0,0,false,false,false,false,false,'',zero,zero,0]);
+    assert.equal(item.HostConfig.RestartPolicy.Name,'no');
+    return {service,originalId,id,image,row};
+  });
+  assert.equal(writer.snapshot().previousHash,frame.journalAnchor);
+  returnedFrame = Buffer.from(JSON.stringify(frame));
+}
+
+export function releaseEnrolledReturn() {
+  assert.ok(command === 'enrolled-rollback-carriers' && !process.exitCode && fs.fstatSync(1).isFIFO() &&
+    returnedFrame?.length <= 8192);
+  const bytes = returnedFrame;
+  returnedFrame = undefined;
+  process.stdout.write(bytes);
+}
+
 async function main() {
+  if (command === 'enrolled-rollback-carriers') return restoreEnrolled();
   if (command === 'pc03-preflight') return comparePc03();
   if (['release-worker-render','release-worker-stage'].includes(command)) return releaseWorkerCut();
   if (command === 'sms-checkpoint-boundary') return verifySmsCheckpointBoundary();

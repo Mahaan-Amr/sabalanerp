@@ -164,7 +164,7 @@ def _workstation_owner(*, operator_commit, operation, target, manifest_digest, r
                 line = child.stdout.readline(160)
                 if not line.startswith(b'REVIEW '):
                     return line
-                match = re.fullmatch(rb'REVIEW ([a-f0-9]{64}) (installation-[a-z-]+) (installation-gate|installation-staged)\n',line)
+                match = re.fullmatch(rb'REVIEW ([a-f0-9]{64}) (installation-[a-z-]+|enrolled-rollback-carriers) (installation-gate|installation-staged|enrolled-return)\n',line)
                 require(match)
                 selector = tuple(item.decode('ascii') for item in match.groups())
                 with subprocess.Popen(issuer(selector),stdin=subprocess.PIPE,stdout=subprocess.PIPE,

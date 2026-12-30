@@ -27,7 +27,8 @@ export async function bindLegacyTransition(options, first, readerCensus) {
 
   function fixed() {
     check(state !== 'failed' && process.pid === owner && session.bootstrap === false &&
-      session.phase === 'MUTATION_STARTED' && hash([session, pin, prior, first]) === original &&
+      (session.phase === 'MUTATION_STARTED' || (context.returnSession === session &&
+        ['MIGRATIONS_APPLIED','RELEASE_STARTED'].includes(session.phase))) && hash([session, pin, prior, first]) === original &&
       context.inventory === inventory && hash(inventory) === definition.inventorySha256 &&
       (!plan || (plan.reference === prior.reference && plan.decision === prior.decision &&
         plan.inventorySha256 === definition.inventorySha256)) &&
@@ -130,7 +131,8 @@ export async function bindLegacyTransition(options, first, readerCensus) {
         !types.isGeneratorFunction(removeStaged) && !types.isProxy(removeStaged));
       await recheck();
       const removed = [];
-      const verify = current => verifyInstallationRecoveryCensus({plan, inventory, first, current, removed});
+      const verify = current => verifyInstallationRecoveryCensus({plan, inventory, first, current, removed,
+        replacement:context.returnSession === session ? context.replacement : undefined});
       state = 'vacating';
       verify(await census());
       for (const item of plan.readers) {

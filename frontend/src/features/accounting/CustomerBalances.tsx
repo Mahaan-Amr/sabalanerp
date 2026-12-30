@@ -109,7 +109,7 @@ function BalanceItem({ row, customerId, onNavigate, onEvidence, canEdit, canMana
     </span>
   }>
     <div className="space-y-3">
-      {row.sourceKind === 'DISCOUNT' && <p>فقط برای فاکتور فروش همین مشتری</p>}
+      {row.sourceKind === 'DISCOUNT' && !row.description?.includes('فقط برای فاکتور') && <p>فقط برای فاکتور فروش همین مشتری</p>}
       <ErpSummaryGrid items={amounts(row)} columns={row.kind === 'contract' ? 2 : 3} />
       {row.details.map((detail, index) => <div key={index} className="flex flex-wrap items-center gap-3 text-sm">
         <span>{detail.label}</span>

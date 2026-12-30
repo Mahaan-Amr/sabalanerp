@@ -111,6 +111,9 @@ test('free amounts show source descriptions and count only receipts as receipts'
     kind="receipt" asOf="" customerId="p" canEdit canRefund onNavigate={() => {}} />);
   for (const label of ['تخفیف مشتری', 'تخفیف خرید پاییز', 'جمع دریافت‌های آزاد', '۱۵۰ ریال', '۱۸۰ ریال',
     'تخصیص اعتبار', 'فقط برای فاکتور فروش همین مشتری']) assert.ok(html.includes(label), label);
+  const restricted = renderToStaticMarkup(<BalanceResults report={{ canExport: false, issues: [],
+    rows: [{ ...discount, description: 'فقط برای فاکتورهای فروش همین مشتری · پاییز' }] }} kind="receipt" asOf="" />);
+  assert.equal(restricted.match(/فقط برای فاکتور/g)?.length, 1);
   assert.equal(html.match(/>استرداد</g)?.length, 1);
   assert.equal(html.match(/قابل استرداد/g)?.length, 1);
 });

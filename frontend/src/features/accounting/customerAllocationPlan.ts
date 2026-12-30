@@ -85,10 +85,33 @@ export function customerAllocationData(account: CustomerAccount) {
       label: typeLabel + ' · ' + dateFa(row.occurredAt),
       note: check ? `${check.bankName} · ${accountStatusLabels[check.status] || 'وضعیت نیازمند بررسی'} · سررسید ${dateFa(check.dueAt)}` : '' };
   });
-  sources.push(...account.openItems.filter(row => row.kind === 'CREDIT' && BigInt(row.freeRials ?? row.remainingRials) > ZERO).map(row => ({ total: row.originalRials == null ? undefined : BigInt(row.originalRials), date: dateFa(row.postedAt), key: `credit:${row.id}`, creditItemId: row.id, discount: row.sourceKind === 'DISCOUNT', remaining: BigInt(row.freeRials ?? row.remainingRials), label: row.sourceKind === 'DISCOUNT' ? `تخفیف مشتری · ${row.description}` : `بستانکاری · ${accountText(row.invoiceNumber,'اعتبار مستقل')}`, note: row.sourceKind === 'DISCOUNT' ? 'فقط برای فاکتور فروش همین مشتری' : 'اعتبار مستقل؛ بدون دریافت نقدی' })));
+  const returnIds = new Set<string>();
+  for (const row of account.openItems) {
+    if (row.kind !== 'CREDIT') continue;
+    const remaining = BigInt(row.freeRials ?? row.remainingRials);
+    if (remaining <= ZERO) continue;
+    const discount = row.sourceKind === 'DISCOUNT';
+    const returned = row.sourceKind === 'PROJECT_RETURN';
+    if (returned) returnIds.add(row.id);
+    const label = returned ? ['مرجوعی پروژه', row.invoiceId && accountText(row.invoiceNumber, '')].filter(Boolean).join(' · ')
+      : discount ? `تخفیف مشتری · ${row.description}` : `بستانکاری · ${accountText(row.invoiceNumber,'اعتبار مستقل')}`;
+    sources.push({ total: row.originalRials == null ? undefined : BigInt(row.originalRials), date: dateFa(row.postedAt),
+      key: `credit:${row.id}`, creditItemId: row.id, discount, remaining, label,
+      note: returned ? '' : discount ? 'فقط برای فاکتور فروش همین مشتری' : 'اعتبار مستقل؛ بدون دریافت نقدی' });
+  }
   const labels = new Map<string, number>();
   for (const source of sources) labels.set(source.label, (labels.get(source.label) || 0) + 1);
-  for (const source of sources) if ((labels.get(source.label) || 0) > 1) source.label += ` · مرجع ${source.receiptId || source.creditItemId}`;
+  const positions = new Map<string, number>();
+  for (const source of sources) {
+    if ((labels.get(source.label) || 0) <= 1) continue;
+    if (!source.creditItemId || !returnIds.has(source.creditItemId)) {
+      source.label += ` · مرجع ${source.receiptId || source.creditItemId}`;
+      continue;
+    }
+    const index = (positions.get(source.label) || 0) + 1;
+    positions.set(source.label, index);
+    source.label += ' · ' + index.toLocaleString('fa-IR');
+  }
   return { groups, debts, sources };
 }
 

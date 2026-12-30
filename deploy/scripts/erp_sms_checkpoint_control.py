@@ -92,7 +92,8 @@ def _drained_command(*, session, identity, graph, image_inspect, action, retenti
             _require(mutation_deadline_ms is None)
         restore = {'rollback-558': 'deployment-rollback', 'finalize-558': 'deployment-finalize-recovery'}.get(action)
         rollback = action == 'begin-rollback-558'
-        if restore or rollback:
+        rollback_gates = action == 'rollback-gates'
+        if restore or rollback or rollback_gates:
             _require(phase == ('MUTATION_STARTED' if rollback else 'ROLLBACK_STARTED') and after_retention is True and retention_sha256 is not None
                      and re.fullmatch('[a-f0-9]{64}', session['leaseToken'])
                      and not {'purpose', 'firstRoleCutover', 'firstRoleRuntime', 'preservedClamav'}.intersection(session)
@@ -124,7 +125,7 @@ def _drained_command(*, session, identity, graph, image_inspect, action, retenti
         stage = 'BEFORE_CHECKPOINT'
         _require(type(after_retention) is bool)
         if after_retention:
-            _require((restore or begin or mutating or migrated or released or passed or opened or (action == 'heartbeat' and phase == remote))
+            _require((restore or rollback_gates or begin or mutating or migrated or released or passed or opened or (action == 'heartbeat' and phase == remote))
                      and retention_sha256 is not None)
             stage = 'AFTER_CHECKPOINT'
         outcome = outcomes.get(action)
@@ -257,8 +258,9 @@ def _drained_command(*, session, identity, graph, image_inspect, action, retenti
             env['DEPLOYMENT_ORIGINAL_RESULT'] = 'COMPLETED' if outcome == 'COMPLETED_WITH_NOTIFICATION_FAILURE' else ''
         if admission:
             env['DEPLOYMENT_CUSTOMER_CHEQUE_MUTATION_DEADLINE_MS'] = str(mutation_deadline_ms)
-        if gates:
-            env.update(DEPLOYMENT_GATE_MODE='RELEASE', DEPLOYMENT_ALLOW_MISSING_PERFORMANCE_EXPORT_TABLE='false')
+        if gates or rollback_gates:
+            env.update(DEPLOYMENT_GATE_MODE='ROLLBACK' if rollback_gates else 'RELEASE',
+                       DEPLOYMENT_ALLOW_MISSING_PERFORMANCE_EXPORT_TABLE='false')
         if 'preservedClamav' in session:
             scanner = json.dumps(session['preservedClamav'], separators=(',', ':'), ensure_ascii=False,
                                  allow_nan=False).encode()
@@ -296,7 +298,7 @@ def _drained_command(*, session, identity, graph, image_inspect, action, retenti
             argv.extend(['scripts/with-backend-control-ownership.sh', 'node', 'dist/scripts/deployment-checkpoint.js'])
         elif notice:
             argv.extend(['node', 'dist/scripts/deployment-notify.js'])
-        elif gates:
+        elif gates or rollback_gates:
             argv.extend(['node', 'dist/scripts/deployment-gates.js'])
         elif measuring:
             argv.extend(['node', 'dist/scripts/deployment-performance-identity.js',

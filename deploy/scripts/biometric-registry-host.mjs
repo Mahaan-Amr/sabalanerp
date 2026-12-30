@@ -9,7 +9,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { isDeepStrictEqual } from 'node:util';
-import { readPinnedContent } from './prebuilt-release-plan.mjs';
+import { configurationImports, readPinnedContent } from './prebuilt-release-plan.mjs';
 import { readMaintenanceRecord, validateMaintenanceResume } from '../../backend/scripts/maintenance-image-binding.mjs';
 import { assertProtectedErpRemoteMount, verifyProtectedErpTarget } from './protected-erp-target.mjs';
 import { configurationState, digest, privateDocument, required } from './biometric-registry-state.mjs';
@@ -399,8 +399,8 @@ const installationExecutors = Object.freeze({
   custody: 'backend/dist/services/biometricRegistryRecovery.js',
   earlyRecovery: null, // The drain controller covers only unchanged carriers before mutation.
   interruptionRecovery: 'deploy/scripts/biometric-registry-host.mjs', // Pointer repair only.
-  carrierStaging: null, // A created-carrier plan is not a fleet stager.
-  generationOneHandoff: null, // Initialization stops at the enrollment boundary.
+  carrierStaging: 'deploy/scripts/biometric-registry-host.mjs',
+  generationOneHandoff: 'deploy/scripts/protected-configuration.mjs',
   enrolledRollback: null,
   publicationGates: null,
 });
@@ -3899,7 +3899,7 @@ function installationFilesFromPlan(plan, recoveringReaders) {
   required(/^sabalan-maintenance-image-selection\/v[12]$/.test(plan.format));
   const files = plan.operations.files;
   const installed = new Map();
-  for (const name of [runner, 'deploy/scripts/deploy.sh', 'deploy/scripts/prebuilt-release-plan.mjs',
+  const pending = new Set([runner, 'deploy/scripts/deploy.sh', 'deploy/scripts/prebuilt-release-plan.mjs',
     'deploy/scripts/erp-generation-one-boundary.mjs', 'deploy/scripts/erp-enrollment-fleet.mjs',
     'deploy/scripts/erp-enrolled-cut.mjs', 'deploy/scripts/biometric-drain-executor.mjs',
     ...(recoveringReaders ? ['deploy/scripts/erp-api-carrier.mjs', 'deploy/scripts/browser-release-routing.mjs'] : []),
@@ -3908,9 +3908,13 @@ function installationFilesFromPlan(plan, recoveringReaders) {
     ...['host','controller','state','review','checkpoint','operations','binding'].map(role =>
       'deploy/scripts/biometric-registry-' + role + '.mjs'),
     ...['biometricRegistryRecovery','biometricWorkstationRegistry','deploymentHostJournal','deploymentCheckpointStorage']
-      .map(service => 'backend/dist/services/' + service + '.js')]) {
+      .map(service => 'backend/dist/services/' + service + '.js')]);
+  // The host and configuration runner each implement more than one role.
+  // Revisit their full reviewed import graph before accepting a handoff.
+  for (const name of pending) {
     required(Object.hasOwn(files, name) && digest(files[name]));
-    readPinnedContent(path.join(root, name), files[name]);
+    const bytes = readPinnedContent(path.join(root, name), files[name]);
+    for (const dependency of configurationImports(name, bytes, true) ?? []) pending.add(dependency);
     installed.set(name, files[name]);
   }
   return installed;

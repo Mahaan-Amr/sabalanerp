@@ -17,9 +17,12 @@ from erp_sms_return import sms_installation_bytes
 from native_advisory import InheritedHost
 
 
-def _serve_source(*, lock, deadline, custody_source, installation, reference, stage, before=False, accept_grant=None):
+def _serve_source(*, lock, deadline, custody_source, installation, reference, stage, before=False, accept_grant=None,
+                  terminal_checksum=None):
     """Serve one local peer synchronously. CLOSE is transport EOF, never a receipt."""
     check_stage, notify = stage
+    terminal = terminal_checksum is not None
+    require(not terminal or (not before and re.fullmatch('[a-f0-9]{64}', terminal_checksum)))
     path = BASE / 'sms-source.sock'
     owner = os.getpid()
     created = None
@@ -104,7 +107,7 @@ def _serve_source(*, lock, deadline, custody_source, installation, reference, st
                 continue
             if line.startswith(b'STORED '):
                 require(not before)
-                digest = hashlib.sha256(installation).hexdigest()
+                digest = expected
                 require(seen and not pending and line == b'STORED ' + digest.encode('ascii'))
                 # Only the still-connected administrative session may report
                 # the completed independent SSH result before closing stdin.
@@ -136,6 +139,9 @@ def _serve_source(*, lock, deadline, custody_source, installation, reference, st
                         and checkpoint['targetCommit'] == evidence['targetCommit']
                         and sms_installation_bytes(identity, evidence) == installation)
                 message.update(catalog=evidence, reference=original, installation=encoded)
+                if terminal:
+                    require(checkpoint['checksum'] == terminal_checksum)
+                    message['completed'] = expected
             raw = (json.dumps(message, sort_keys=True, ensure_ascii=True, allow_nan=False,
                               separators=(',', ':')) + '\n').encode('ascii')
             require(len(raw) <= 96 * 1024**2)
@@ -164,6 +170,15 @@ def _serve_source(*, lock, deadline, custody_source, installation, reference, st
                 require(accept_grant is None and type(installation) is bytes and 0 < len(installation) <= 16384 and type(reference) is dict)
                 original = reference.copy()
                 encoded = base64.b64encode(installation).decode('ascii')
+                expected = hashlib.sha256(installation).hexdigest()
+                if terminal:
+                    row = json.loads(installation)
+                    latest = dict(database=row['database'], databaseOid=row['databaseOid'],
+                        systemIdentifier=row['systemIdentifier'], latest_deployment_id=original['deploymentId'],
+                        latest_target_commit=original['targetCommit'], checkpoint_sha256=terminal_checksum,
+                        installation_sha256=expected)
+                    expected = hashlib.sha256((json.dumps(latest, sort_keys=True,
+                        separators=(',', ':')) + '\n').encode('ascii')).hexdigest()
             held = lock.check()
             directory = os.open(BASE, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY | os.O_CLOEXEC)
             guard()
@@ -182,7 +197,7 @@ def _serve_source(*, lock, deadline, custody_source, installation, reference, st
                 guard()
                 listener.listen(1)
                 guard()
-                notify(b'BEFORE\n' if before else b'AFTER\n')
+                notify(b'BEFORE\n' if before else b'TERMINAL\n' if terminal else b'AFTER\n')
                 while True:
                     check_stage()
                     listener.settimeout(guard())

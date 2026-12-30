@@ -12,7 +12,7 @@ from erp_sms_source_peer import _CRED, _SOCKET, _node, _require, _socket_pin, _s
 
 
 _PATH = _SOCKET.with_name('sms-stage.sock')
-_STAGES = (b'BEFORE\n', b'AFTER\n', b'DONE\n')
+_STAGES = (b'BEFORE\n', b'AFTER\n', b'TERMINAL\n', b'DONE\n')
 
 
 def _scope(operation, target, unit):

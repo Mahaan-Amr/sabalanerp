@@ -42,7 +42,11 @@ def _before_pipe(operation, target, checkpoint_sha256):
     _exchange(_scope(operation, target, checkpoint_sha256), pre=True)
 
 
-def _exchange(expected_scope, *, pre=False):
+def _terminal_pipe(operation, target, checkpoint_sha256):
+    _exchange(_scope(operation, target, checkpoint_sha256), terminal=True)
+
+
+def _exchange(expected_scope, *, pre=False, terminal=False):
     deadline = time.monotonic() + (180 if pre else 720)
 
     def check(ok):
@@ -142,7 +146,12 @@ def _exchange(expected_scope, *, pre=False):
                                   live=live, deadline=deadline) as delivery:
                 check(live() and re.fullmatch('[a-f0-9]{64}', delivery))
         else:
-            with _hold_initial_source(read=read, live=live, deadline=deadline) as observation:
+            if terminal:
+                from erp_sms_terminal_archive import _hold_terminal_source
+                context = _hold_terminal_source(read, live, deadline, expected_scope)
+            else:
+                context = _hold_initial_source(read=read, live=live, deadline=deadline)
+            with context as observation:
                 before = observation.binding()
                 live()
                 retained = None
@@ -150,7 +159,7 @@ def _exchange(expected_scope, *, pre=False):
                     from erp_sms_custody import retain_authenticated_receipt
                     check(_writers.get() is None and observation.release_scope() == expected_scope)
 
-                    class InitialOwner:
+                    class ReceiptOwner:
                         def binding(self):
                             check(_active_custodian() is self and live()
                                   and observation.release_scope() == expected_scope
@@ -160,19 +169,24 @@ def _exchange(expected_scope, *, pre=False):
                         def read_authenticated_receipts(self):
                             self.binding()
                             pair = observation.readback()
-                            check(set(pair) == {'installation_bytes', 'installation_sha256'})
+                            keys = {'installation_bytes', 'installation_sha256'}
+                            if terminal:
+                                keys.update(('latest_bytes', 'latest_sha256'))
+                            check(set(pair) == keys)
                             self.binding()
                             return pair
 
                     # Reject directory drift between the large ciphertext
                     # comparison and the first append, under the same locks.
                     from erp_sms_custody_preflight import check_initial_sms_custody
-                    check_initial_sms_custody()
-                    writer = InitialOwner()
+                    if not terminal:
+                        check_initial_sms_custody()
+                    writer = ReceiptOwner()
                     token = _writers.set(writer)
                     try:
                         retained = retain_authenticated_receipt()
-                        check(retained == writer.read_authenticated_receipts()['installation_sha256'])
+                        key = 'latest_sha256' if terminal else 'installation_sha256'
+                        check(retained == writer.read_authenticated_receipts()[key])
                     finally:
                         _writers.reset(token)
                 check(observation.binding() == before)

@@ -90,6 +90,12 @@ def _workstation_owner(*, operator_commit, operation, target, manifest_digest, r
                 stored = relay._retain_live_sms_source(operator_commit=operator_commit, operation=operation,
                                                        target=target, checkpoint_sha256=checksum)
                 require(type(stored) is str and re.fullmatch('[a-f0-9]{64}', stored))
+                frame(b'TERMINAL\n')
+                reviewed()
+                live()
+                require(child.poll() is None)
+                latest = relay._relay(operator_commit, (operation, target, checksum), terminal_pin=stored)
+                require(type(latest) is str and re.fullmatch('[a-f0-9]{64}', latest))
                 frame(b'DONE\n')
                 require(child.stdout.read(1) == b'')
                 live()

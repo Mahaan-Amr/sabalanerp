@@ -17,7 +17,7 @@ _ROOT = Path(__file__).resolve().parents[1]
 _PRIMARY = ('erp_sms_admin_channel', 'erp_sms_source_peer', 'erp_sms_primary_pipe')
 _BACKUP = ('erp_sms_admin_channel', 'independent_drill_bootstrap', 'independent_drill_restore', 'independent_drill_seed',
            'erp_sms_custody', 'erp_sms_custody_preflight', 'erp_sms_return', 'erp_sms_install_compare',
-           'erp_sms_initial_archive', 'erp_sms_initial_source', 'erp_sms_initial_admission', 'erp_sms_checkpoint_scope', 'erp_sms_backup_pipe')
+           'erp_sms_initial_archive', 'erp_sms_initial_source', 'erp_sms_terminal_archive', 'erp_sms_initial_admission', 'erp_sms_checkpoint_scope', 'erp_sms_backup_pipe')
 _BOOT = """
 import hashlib, json, os, stat, sys
 from pathlib import Path
@@ -80,7 +80,9 @@ def _pins(commit, names):
     return {name: hashlib.sha256(source(name)).hexdigest() for name in names}
 
 
-def _command(commit, backup, scope, *, interruption=False, before=False, armed=False, checkpoint=False, watch=False):
+def _command(commit, backup, scope, *, interruption=False, before=False, armed=False, checkpoint=False, watch=False, terminal=False):
+    if terminal:
+        _require(backup and scope is not None and not (before or watch or armed or interruption or checkpoint))
     names = _BACKUP if backup else _PRIMARY
     if watch:
         _require(not (backup or interruption or before or armed or checkpoint) and len(scope) == 3)
@@ -101,7 +103,7 @@ def _command(commit, backup, scope, *, interruption=False, before=False, armed=F
     method = '_compare_pipe' if backup else '_read_pipe'
     args = ()
     if backup and scope is not None:
-        method, args = ('_before_pipe' if before else '_retain_pipe'), scope
+        method, args = ('_before_pipe' if before else '_terminal_pipe' if terminal else '_retain_pipe'), scope
     module = names[-1]
     if watch:
         method, args = '_watch', scope
@@ -341,15 +343,18 @@ def _reviewed(operator_commit):
     _require(reviewed == Path(__file__).read_bytes())
 
 
-def _relay(operator_commit, scope, *, admitted=None, deadline=None, sender=None):
+def _relay(operator_commit, scope, *, admitted=None, deadline=None, sender=None, terminal_pin=None):
     """Call only from the reviewed checkout during serve_custody. Never retry."""
     try:
         _reviewed(operator_commit)
         before = admitted is not None
+        terminal = terminal_pin is not None
+        if terminal:
+            _require(not before and scope is not None and re.fullmatch('[a-f0-9]{64}', terminal_pin))
         _require((not before or scope is not None) and (sender is None or before and callable(sender)))
         observation = None
         verb = b'DRAIN ' if before else b'STORED '
-        commands = [_command(operator_commit, backup, scope, before=before) for backup in (False, True)]
+        commands = [_command(operator_commit, backup, scope, before=before, terminal=terminal and backup) for backup in (False, True)]
         with ExitStack() as stack:
             if before:
                 _require(0 < deadline - time.monotonic() <= 180)
@@ -417,6 +422,12 @@ def _relay(operator_commit, scope, *, admitted=None, deadline=None, sender=None)
                     raw = base64.b64decode(source['installation'], validate=True)
                     _require(0 < len(raw) <= 16384)
                     digest = hashlib.sha256(raw).hexdigest()
+                    if terminal:
+                        _require(digest == terminal_pin)
+                        digest = source['completed']
+                        _require(re.fullmatch('[a-f0-9]{64}', digest))
+                    else:
+                        _require('completed' not in source)
                     _require(installation is None or installation == digest)
                     installation = digest
                     del source, raw, catalog

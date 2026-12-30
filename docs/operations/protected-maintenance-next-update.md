@@ -190,9 +190,16 @@ comparison fields. Keep the workstation context open. Its dedicated SSH
 observer binds the private sms-stage.sock before the separate protected
 systemd launch. After the launch, use the yielded coordinate function once.
 The observer checks the unit digest, PID and process birth, FD9 lock, operation
-and target. It receives BEFORE and AFTER only once the respective data socket
-is listening. Never probe sms-source.sock for readiness. DONE requires the
-actual retained installation digest. The workstation also checks observer
+and target. It receives BEFORE, AFTER and TERMINAL once each respective
+data socket is listening. Never probe sms-source.sock for readiness.
+Keep the original stage observer connected after independent installation.
+Only after a verified COMPLETED journal, database and ingress readback
+may the same owner serve TERMINAL. The independent host rechecks the
+original archive under both locks and compares the existing installation
+before retaining the checkpoint receipt. Each observation must agree
+with the same deployment, target, database and original checksum.
+DONE requires both independent storage acknowledgements. A failure at
+this point requires reconciliation with possible public writes. The workstation also checks observer
 EOF and successful SSH exit. Any interruption requires reconciliation.
 The workstation checks the published main commit before
 the drain. Its compare and issue_for_maintenance closures share one attempt.
@@ -240,7 +247,7 @@ host-key-checked SSH sessions to sabalan-prod and sabalan-backup. The
 primary peer lives in the pinned operator checkout. The backup reader
 requires the reviewed Python dependencies under the independent root's
 /root/sabalan-recovery-private/sms-owner-<operator-commit> directory.
-Run the relay only while serve_custody holds the original source. Both
+Run the relay only while the matching stage owns its source socket. Both
 ends must exit successfully. The comparison entry point cannot write. Only the trusted workstation's
 private _retain_live_sms_source entry may request first installation.
 It needs the admitted deployment ID, target commit and verified remote

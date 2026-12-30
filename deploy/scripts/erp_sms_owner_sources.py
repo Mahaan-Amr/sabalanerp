@@ -36,6 +36,7 @@ _SOURCES = (
     'erp_sms_reclose_journal.py',
     'erp_sms_reclose_lease.py',
     'erp_sms_completed_readback.py',
+    'erp_sms_terminal_source.py',
     'erp_sms_attempt.py',
     'erp_sms_before_mutation.py',
     'erp_sms_boundary.py',

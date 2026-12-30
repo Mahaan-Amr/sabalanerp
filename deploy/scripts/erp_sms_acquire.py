@@ -230,7 +230,7 @@ def _acquire_watched(*, lock, operation, maintenance, comparison, operator_commi
                                 guard()
                                 enter = financial_admission()
                                 guard()
-                                started, stopped, gates, stage_worker, performance, checkpoint_hash, stored = enter()
+                                started, stopped, gates, stage_worker, performance, checkpoint_hash, stored, file_pin = enter()
                                 require(started == dict(current, phase='RELEASE_STARTED'))
                                 stopped()
                                 guard()
@@ -285,14 +285,27 @@ def _acquire_watched(*, lock, operation, maintenance, comparison, operator_commi
                                             guard=guard, deadline=window[0], plan_raw=raw, frozen=frozen,
                                             checkpoint_hash=checkpoint_hash, retained=retained, boundary=boundary,
                                             live_pair=live_pair, removed=removed, before=before)
-                                        outcome, _, _ = after()
-                                        require(outcome == 'COMPLETED')
+                                        terminal = after()
+                                        require(terminal[0] == 'COMPLETED')
                                         _completed_readback(lock=lock, guard=guard, advisory_pid=holder.pid,
                                             identity=identity, passed=committed, report_pins=report,
                                             installation=installation, stored=stored,
                                             checkpoint_hash=checkpoint_hash, frozen=frozen)
                                         from erp_sms_open_ingress import _open_ingress
                                         _open_ingress(lock, held)
+                                        from erp_sms_terminal_source import _terminal_source
+                                        from erp_sms_source_socket import _serve_source
+                                        with _terminal_source(lock=lock, guard=guard, advisory_pid=holder.pid,
+                                                identity=identity, passed=committed, report_pins=report,
+                                                installation=installation, reference=reference, stored=stored,
+                                                checkpoint_hash=checkpoint_hash, frozen=frozen, file_pin=file_pin,
+                                                terminal=terminal, deadline=window[0]) as source:
+                                            latest = _serve_source(lock=lock, deadline=window[0], custody_source=source,
+                                                installation=installation, reference=reference, stage=stage,
+                                                terminal_checksum=checkpoint_hash)
+                                            require(latest is not None)
+                                    guard()
+                                    stage[1](b'DONE\n')
                                     guard()
 
                                 return deepcopy(passed), candidate, api, publish

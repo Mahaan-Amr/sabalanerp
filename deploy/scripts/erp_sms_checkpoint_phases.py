@@ -25,7 +25,7 @@ import native_postgres_transport as transport
 
 
 def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, retained, unchanged, stage):
-    check_stage, notify = stage
+    check_stage, _ = stage
     check_stage()
     lock, initial = config['lock'], config['session']
     unchanged()
@@ -387,7 +387,6 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                                                installation=installation, reference=reference, stage=stage)
                         boundary()
                         require(source_read and not custody_failed and stored == hashlib.sha256(installation).hexdigest())
-                        notify(b'DONE\n')
                         served = True
                         return observe_interruption
                     finally:
@@ -784,7 +783,7 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                                             enrolledCutSha256=enrolled_cut, performance=performance()),
                                         replacement=(config_hash, stopped, acknowledge))
 
-                                return started, stopped, gates_readback, stage_worker, performance, metadata['checksum'], stored
+                                return started, stopped, gates_readback, stage_worker, performance, metadata['checksum'], stored, file_pin
 
                             return begin_release
 

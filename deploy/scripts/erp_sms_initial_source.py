@@ -24,12 +24,12 @@ def _check(ok):
         raise ValueError('ERP_SMS_INITIAL_SOURCE_UNPROVEN')
 
 
-def _compare(raw, nonce):
+def _compare(raw, nonce, *, terminal=False):
     _check(type(raw) is bytes and 0 < len(raw) <= 96 * MIB and raw.endswith(b'\n'))
     record = parse(raw.decode('ascii'))
     _check(type(record) is dict and set(record) == {
         'nonce', 'identity', 'checkpoint', 'catalog', 'reference', 'installation'
-    } and record['nonce'] == nonce)
+    } | ({'completed'} if terminal else set()) and record['nonce'] == nonce)
     canonical = json.dumps(record, sort_keys=True, separators=(',', ':'), allow_nan=False)
     _check(raw == (canonical + '\n').encode('ascii'))
     identity, checkpoint = record['identity'], record['checkpoint']
@@ -49,6 +49,13 @@ def _compare(raw, nonce):
     pair = _compare_initial_installation(
         installation, operation=catalog['deploymentId'], identity=identity, target=catalog['targetCommit'],
         receipt_sha256=catalog['receiptSha256'], activation_micros=catalog['activationMicros'])
+    if terminal:
+        import hashlib
+        latest = {key: identity[key] for key in ('database', 'databaseOid', 'systemIdentifier')}
+        latest.update(latest_deployment_id=catalog['deploymentId'], latest_target_commit=catalog['targetCommit'],
+                      checkpoint_sha256=checkpoint['checksum'], installation_sha256=pair['installation_sha256'])
+        expected = (json.dumps(latest, sort_keys=True, separators=(',', ':')) + '\n').encode('ascii')
+        _check(record['completed'] == hashlib.sha256(expected).hexdigest())
     return identity, checkpoint, catalog, pair
 
 

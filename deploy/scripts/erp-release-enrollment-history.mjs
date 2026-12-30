@@ -20,12 +20,19 @@ export function readArchivedEnrollment(options) {
   return verifyEnrollment(options, true);
 }
 
+// Recovery can inspect the completed installation before a release starts.
+// Keep both existing release readers restricted to RELEASE_STARTED.
+export function readReturnEnrollment(options) {
+  return verifyEnrollment(options, true, true);
+}
+
 async function verifyEnrollment({context, enrollment, readHost, readerClosure,
-  installationRollbackPin, installationHistory, pointerEvidence}, archived) {
+  installationRollbackPin, installationHistory, pointerEvidence}, archived, returning = false) {
   const {session, rows: active, pin, assertOwnership} = context;
+  const phase = session.phase;
   async function guard() {
-    check(session.phase === 'RELEASE_STARTED' && await assertOwnership() === true &&
-      context.session === session && context.rows === active && session.phase === 'RELEASE_STARTED');
+    check((phase === 'RELEASE_STARTED' || (returning && ['MUTATION_STARTED','MIGRATIONS_APPLIED'].includes(phase))) &&
+      await assertOwnership() === true && context.session === session && context.rows === active && session.phase === phase);
   }
   try {
     await guard();

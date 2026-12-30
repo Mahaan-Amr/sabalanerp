@@ -19,7 +19,7 @@ function event(rows, name) {
 
 // Only the private release owner supplies installationHistoryReader and
 // admissionHistoryVerifier. Signed history identifies bytes, never a live grant.
-function archivedPin({ read, verifier, context, staged, receipt, inventory, inventorySha256, reference }) {
+export function archivedPin({ read, verifier, context, staged, receipt, inventory, inventorySha256, reference }) {
   const { rows, session, reports, pin } = context;
   const { deploymentId, releaseId, targetCommit } = session;
   const { operationId, stagedFleetSha256, recoveryReadySha256, recoveryHandoff } = staged;

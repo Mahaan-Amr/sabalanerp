@@ -485,6 +485,27 @@ SQL = """SELECT json_build_object(
             AND later."completedAt"=timestamp '2026-12-28 16:35:40.061'
             AND later."errorCode"='EDGE_DRAIN_ABORT_VERIFIED_PREVIOUS'
             AND later."errorMessage"='Pre-mutation socket drain refused. Original containers reopened after unchanged gates. Incident attempt-614f20b14c55.'))
+       ) IS NOT TRUE
+   AND (current_deployment.id='deploy-20261228T175252Z-f7d5949766506ebe-release'
+        AND current_deployment."targetCommit"='c7cc8358d2a742f1d1623508d14060eabdbc0585'
+        AND current_deployment."checkpointJson"->>'checksum'='d625a3eaecdc108f5d1d2cd04bc0e635ea5b3b6f06f5fb9698d99117d91745a6'
+        AND current_deployment."checkpointJson" @> '{"localVerified":true,"remoteVerified":true,"restoreVerified":true,"manifestReadable":true}'::jsonb
+        AND later.id='deploy-20261230T105619Z-ea704bd48011229b-release'
+        AND later.id='deploy-'||later."releaseId"
+        AND later."targetCommit"='d9eac8a0a5333587c8693afd4536f417079442a9'
+        AND later.phase='ABORTED' AND later."activeKey" IS NULL
+        AND later."startedAt">current_deployment."completedAt"
+        AND later."startedAt"=timestamp '2026-12-30 11:04:13.489'
+        AND later."heartbeatAt"=later."startedAt"
+        AND later."completedAt"=timestamp '2026-12-30 11:08:55.481'
+        AND later."checkpointJson" IS NULL AND later."reportJson" IS NULL
+        AND later."errorCode" IS NULL AND later."errorMessage" IS NULL
+        AND (SELECT count(*)=558 AND count(DISTINCT migration_name)=558
+             AND bool_and(finished_at IS NOT NULL AND checksum IS NOT NULL)
+             AND encode(sha256(convert_to(string_agg(migration_name || ':' || checksum,
+                 chr(10) ORDER BY migration_name COLLATE "C"),'UTF8')),'hex')=
+                 '10c11e96e950fe14640bbadd075ac51dfb1c261cf2bc2d4c01d74766df9b69d6'
+             FROM public._prisma_migrations WHERE rolled_back_at IS NULL)
        ) IS NOT TRUE)
  ORDER BY "startedAt" DESC LIMIT 1"""
 
@@ -911,6 +932,11 @@ def collect(interrupted, *, listening, rebinding=False, returning=None):
     release['operation'] = database['operation']
     if database['operation'] == 'deploy-20261228T153353Z-f7aa9e9013212de8-release':
         verify_drained_incident()
+    if database['operation'] == 'deploy-20261228T175252Z-f7d5949766506ebe-release':
+        # The only additional terminal operation admitted above stopped at LEASE_ACQUIRED.
+        journal = root / 'reports/deploy/deploy-20261230T105619Z-ea704bd48011229b-release.journal.jsonl'
+        trusted(journal)
+        require(file_digest(journal) == '9f576ff85c1ad51de9f4951c8279655dc4eda91fea31c790f4a27034618b9633')
     verify_database(release, database, interrupted)
     if release['operation'] == RESTORED_ADOPTION and release['oid'] == '3854070':
         proof = restored_lineage()

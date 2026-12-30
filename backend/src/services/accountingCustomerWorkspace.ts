@@ -739,7 +739,7 @@ export async function recordCustomerAccountOperation(database: PrismaClient, id:
       } else {
         const credit = projection.openItems.find(row => row.id === input.creditItemId && row.kind === 'CREDIT');
         if (credit?.sourceKind === 'DISCOUNT') return fail('DISCOUNT_RESTRICTED', 'تخفیف مشتری فقط برای فاکتور فروش خودش قابل استفاده است.');
-        if (transfer && (!credit || credit.freeRials < value || !['CREDIT', 'SET_BALANCE', 'OPENING', 'TRANSFER_IN'].includes(credit.sourceKind)))
+        if (transfer && (!credit || credit.freeRials < value || !['CREDIT', 'SET_BALANCE', 'OPENING', 'TRANSFER_IN', 'PROJECT_RETURN'].includes(credit.sourceKind)))
           return fail('TRANSFER_INSUFFICIENT', 'اعتبار آزاد و بدون محدودیت برای انتقال کافی نیست.');
         if (!credit || credit.freeRials < value) return fail('REFUND_EXCEEDS_CREDIT', 'مبلغ استرداد از بستانکاری قابل استرداد بیشتر است.');
         if (credit.refundableRials < value) return fail('RETURN_CASH_UNPROVEN', 'استرداد اعتبار برگشت فقط تا مبلغ وصول یا جایگزینی نقدی مستند مجاز است.');

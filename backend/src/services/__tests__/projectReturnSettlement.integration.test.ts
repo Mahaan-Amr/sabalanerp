@@ -5,10 +5,11 @@ import { customerFinanceFixture, signedCustomerContract } from './customerFinanc
 import { createAccountingLedgerApplication, hashAccountingEvidence, IRR_ROUNDING_RULE_V1 } from '../accountingLedgerFoundation';
 import { createAccountingLedgerPrismaRepository } from '../accountingLedgerPrismaRepository';
 import { reverseProjectReturnWithin, settleProjectReturnWithin } from '../projectReturnSettlement';
-import { readCustomerWorkspace, recordCustomerAccountOperation } from '../accountingCustomerWorkspace';
+import { prepareCustomerAllocationIntent } from '../accountingCustomerAllocationIntent';
+import { readCustomerWorkspace, recordCustomerAccountOperation, recordCustomerWorkspaceTreasury } from '../accountingCustomerWorkspace';
 
 const url = process.env.ACCOUNTING_LEDGER_TEST_DATABASE_URL;
-test('return settlement offsets 50 and fences 40 from free credit of 10', { skip: !url, timeout: 300000 }, async () => {
+test('return posting keeps 100 free and 50 debt outstanding without cash backing', { skip: !url, timeout: 300000 }, async () => {
   const f = await customerFinanceFixture(url!);
   try {
     const customer = await f.customer();
@@ -40,8 +41,7 @@ test('return settlement offsets 50 and fences 40 from free credit of 10', { skip
       dueAt:f.common.occurredAt, postedAt:f.common.occurredAt, sourceKind:'PROJECT_RETURN', description:'مرجوعی پروژه', profileId:debit.profileId,
       contractId:contract.id, ledgerVoucherId:posted.id } });
     const group = { draftId:randomUUID(), caseId:randomUUID(), profileId:credit.profileId, contractId:contract.id,
-      referenceInvoiceId:null, rows:[], amountRials:'100', offsetRials:'50', freeRials:'10', designatedRials:'40',
-      allocations:[{openItemId:before.openItems[0].id,amountRials:'50'}] };
+      referenceInvoiceId:null, rows:[], amountRials:'100', offsetRials:'0', freeRials:'100', designatedRials:'0', allocations:[] };
     const context = { bookId:f.book.id, periodId:f.common.periodId, fiscalYearId:f.year.id, documentDate:f.common.occurredAt,
       receivableLedgerId:f.receivable.id, customerAdvanceLedgerId:f.advance.id, actor:f.actor };
     await assert.rejects(db.$transaction(tx=>settleProjectReturnWithin(tx,group,credit.id,{...context,actor:{id:'viewer',profile:'VIEWER'}})));
@@ -50,16 +50,31 @@ test('return settlement offsets 50 and fences 40 from free credit of 10', { skip
     await assert.rejects(post());
     const after = await read();
     const item = after.openItems.find(row=>row.id === credit.id)!;
-    assert.equal(after.debitOpenRials,0n);
-    assert.deepEqual([item.freeRials,item.designatedRials,item.refundableRials],[10n,40n,0n]);
+    assert.equal(after.debitOpenRials,50n);
+    assert.deepEqual([item.freeRials,item.designatedRials,item.refundableRials],[100n,0n,0n]);
     const effects = [{creditItemId:credit.id,draftId:group.draftId,command,delivery:[]}];
     await assert.rejects(db.$transaction(tx=>reverseProjectReturnWithin(tx,effects,context,f.common.reason)),
       { code:'ACCOUNTING_MANAGER_REQUIRED' });
+    const manual = { ...f.common, kind:'ALLOCATION' as const, amountRials:0n, allocations:[], idempotencyKey:randomUUID(),
+      sourceAllocations:[{ creditItemId:credit.id, allocations:[{openItemId:before.openItems[0].id,amountRials:30n}] }] };
+    await prepareCustomerAllocationIntent(db,customer,manual);
+    const allocation = await recordCustomerWorkspaceTreasury(db,customer,manual);
+    assert.ok('allocationIds' in allocation && Array.isArray(allocation.allocationIds));
+    const partial = await read();
+    assert.equal(partial.debitOpenRials,20n);
+    assert.equal(partial.openItems.find(row=>row.id === credit.id)?.freeRials,70n);
+    assert.equal(partial.netBalanceRials,after.netBalanceRials);
+    assert.equal(partial.receipts.length,0);
+    const manager = { ...f.actor, profile:'ACCOUNTING_MANAGER' as const };
+    await assert.rejects(db.$transaction(tx=>reverseProjectReturnWithin(tx,effects,{...context,actor:manager},f.common.reason)),
+      { status:409 });
+    await recordCustomerWorkspaceTreasury(db,customer,{ ...f.common,actor:manager,kind:'REVERSE_ALLOCATION',
+      allocationId:allocation.allocationIds[0],amountRials:0n,allocations:[],idempotencyKey:randomUUID() });
     // The correction owner performs GL cancellation and replacement after undo. Simulate a later failure.
     await assert.rejects(db.$transaction(async tx=>{
       await reverseProjectReturnWithin(tx,effects,{...context,actor:{...f.actor,profile:'ACCOUNTING_MANAGER'}},f.common.reason);
       throw new Error('simulated replacement failure');
     }), /simulated replacement failure/);
-    assert.equal((await read()).debitOpenRials,0n);
+    assert.equal((await read()).debitOpenRials,50n);
   } finally { await f.close(); }
 });

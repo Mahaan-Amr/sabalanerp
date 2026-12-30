@@ -14,9 +14,9 @@ export function ProjectReturnSettlementPreview({ preview }: { preview: ProjectRe
             { label: 'سهم تخفیف تسویه', value: displayReturnToman(group.discountRials) },
           ] : []),
           ...(group.amountRials ? [{ label: 'بستانکاری خالص', value: displayReturnToman(group.amountRials) }] : []),
-          { label: 'تهاتر بدهی', value: displayReturnToman(group.offsetRials) },
-          { label: 'اعتبار آزاد', value: displayReturnToman(group.freeRials) },
-          { label: 'اختصاص به قرارداد', value: displayReturnToman(group.designatedRials) },
+          ...(group.offsetRials !== '0' ? [{ label: 'تهاتر بدهی', value: displayReturnToman(group.offsetRials) }] : []),
+          { label: 'اعتبار آزاد برای تخصیص دستی', value: displayReturnToman(group.freeRials) },
+          ...(group.designatedRials !== '0' ? [{ label: 'اختصاص به قرارداد', value: displayReturnToman(group.designatedRials) }] : []),
         ]} />
         {group.rows.map((row, i) => <ProjectReturnFacts key={i} className="grid-cols-2 md:grid-cols-4" items={[
           { label: row.product + ' · برگشت قطعی', value: displayStoneReturnQuantity(row.finalQuantity, row.unit) + ' · ' + displayReturnToman(row.finalRials) },

@@ -23,6 +23,22 @@ change to shared launchers. A release without the live reader cannot serve the
 registry. Install compatible readers and bindings across the entire rollback
 set in an authorized protected release before enabling registration.
 
+### Native PC03 base configuration
+
+The private in-memory validator in `scripts/deployment-biometric-configuration.mjs`
+compares the protected base with both pinned readers and checks a single
+additive PC03 entry. Keep the candidate and the installer input out of
+logs, Git and command arguments. Validation supplies no installation
+authority. The legacy configuration command cannot apply this candidate
+to the native PostgreSQL fleet. A protected owner must bind the input,
+checkpoint the prior bytes, apply the candidate to both readers, verify
+all existing entries and support recovery before admitting this change.
+Never edit the live environment directly.
+
+Distinguish recognition in both effective server configurations from a
+signed HEALTH response on the workstation. The workstation owner verifies
+the scanner and driver approval on the first authorized operation.
+
 ## Reader and operator
 
 Keep the existing nonempty `BIOMETRIC_WORKSTATIONS_JSON` as the authoritative

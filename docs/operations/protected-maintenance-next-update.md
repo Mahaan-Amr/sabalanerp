@@ -131,6 +131,18 @@ observation requires DATABASE_PROMOTED with the same database pair, original
 advisory session and switched names and connection limits. These readers
 do not acknowledge an exchange or change the native identity pin.
 
+The private pre-stage continuation binds a one-shot launch after finalize.
+Where AFTER was acknowledged, the backup owner must compare the original
+installation bytes under the existing locks. RESTORED carries the new
+database OID separately. HELD confirms retention only. Neither message
+authorizes publication, receipt reuse or a second attempt. The launch
+sequence observes the original Worker, its new ACTIVE digest, the API grant
+for the original container and both retained browsers under closed ingress.
+It does not finish the deployment journal or reopen ingress. Do not invoke
+the continuation from the shell or use it after a staging attempt. A later
+failure requires recovery for the actual replacement inventory. After public
+writes, an older checkpoint cannot substitute for a current-data return.
+
 The SMS holder inherits a private Unix socket from the original owner.
 It checks the two journal digests in order, matching kernel credentials
 and the actual journal bytes. The first digest binds the staged database and

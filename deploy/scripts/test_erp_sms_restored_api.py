@@ -76,7 +76,10 @@ class RestoredApi(unittest.TestCase):
     def test_manual_restart_before_first_claim_holds_even_with_zero_restarts(self):
         self.check_launch(restarted=True)
 
-    def check_launch(self, restarted=False):
+    def test_returned_api_gets_a_fresh_grant_after_the_original_claim_closes(self):
+        self.check_launch(returned=True)
+
+    def check_launch(self, restarted=False, returned=False):
         self.bind()
         start = '2025-01-01T00:00:00.000000000Z'
         stop = '2025-01-01T00:01:00.000000000Z'
@@ -107,6 +110,12 @@ class RestoredApi(unittest.TestCase):
                'ERP_API_BUILD_ID=api-build', 'ERP_API_WORKER_SHA256=' + 'a'*64, 'ERP_API_EDGE_IPV4=172.31.0.2',
                'SABALAN_DATABASE_TRANSPORT=native-postgres-v1']
         baseline = ({self.service: row[:18]}, {}, ('a'*64, self.digest(self.original)))
+        if returned:
+            baseline[0][self.service][0] = '9'*64
+            row[6] = 'created'
+            row[24] = 'no'
+            row[15] = row[16] = '0001-01-01T00:00:00Z'
+            self.api.update(originalId='9'*64, returnedRow=row[:18])
         lock = object.__new__(restored.InheritedHost)
         lock.check = lambda: 10
         host.trusted = host.verify_old_namespace = host.verify_fd9 = Mock()

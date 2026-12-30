@@ -128,6 +128,59 @@ class RollbackJournal(unittest.TestCase):
         return journal._rollback_finish_journal(lock=self.lock, rollback_cut=cut,
                                                 guard=lambda: None, deadline=time.monotonic()+300)
 
+    def test_prior_publication_is_not_erased_by_another_mutation_heartbeat(self):
+        guard = history._pre_stage_history(lock=self.lock, session=self.session)
+        records = [json.loads(row) for row in self.raw.splitlines()]
+        self.append('MUTATION_STARTED', 'biometric-installation-completed',
+                    dict(installation=records[-3]['hash'], generation=1, operationId='9'*64, recoveryReference='8'*64))
+        self.append('MUTATION_STARTED', 'maintenance-deactivation-requested')
+        self.beat('MUTATION_STARTED')
+        with self.assertRaises(ValueError):
+            guard.enrolled('MUTATION_STARTED')
+
+    def test_closed_enrollment_journal_retains_original_lease_until_rollback(self):
+        guard = history._pre_stage_history(lock=self.lock, session=self.session)
+        records = [json.loads(row) for row in self.raw.splitlines()]
+        prepared = records[-3]['hash']
+        self.append('MUTATION_STARTED', 'biometric-installation-completed',
+                    dict(installation=prepared, generation=1, operationId='9'*64, recoveryReference='8'*64))
+        self.beat('MUTATION_STARTED')
+        for phase in ('MIGRATIONS_APPLIED', 'RELEASE_STARTED'):
+            self.append(phase)
+            self.beat(phase)
+        self.current = dict(self.session, phase=phase)
+        self.stamp = ((1, 4), b'released')
+        inventory, reference, operation, accept = guard.enrolled(phase)
+        self.assertEqual((reference, operation), ('8'*64, '9'*64))
+        self.assertEqual(inventory, records[7]['details']['inventorySha256'])
+        common = dict(inventorySha256=inventory, recoveryReference=reference, decisionSha256='7'*64)
+        self.append(phase, 'biometric-enrolled-return-prepared', dict(common, stagedIds=['1'*64, '2'*64]))
+        for role, cid, original in [('backend', '3'*64, '5'*64), ('backend-api-'+'e'*48, '4'*64, '6'*64)]:
+            self.append(phase, 'biometric-enrolled-reader-created', dict(service=role, originalId=original,
+                        id=cid, image=self.session['rollbackReleaseSet']['backend']))
+        self.append(phase, 'biometric-enrolled-return-completed', dict(common, createdIds=['3'*64, '4'*64]))
+        suffix, check = accept()
+        self.assertEqual(len(suffix), 4)
+        check(phase)
+        self.current = dict(self.session, phase='ROLLBACK_STARTED')
+        self.stamp = ((1, 5), b'rollback')
+        self.append('ROLLBACK_STARTED')
+        cut = check('ROLLBACK_STARTED')
+        self.assertEqual(cut[0], self.current)
+        with journal._rollback_finish_journal(lock=self.lock, rollback_cut=cut, guard=lambda: None,
+                deadline=time.monotonic()+300) as (off, before, after, expiry):
+            self.assertEqual(expiry(), self.expiry)
+            self.at = self.iso(datetime.now(timezone.utc))
+            self.append('ROLLBACK_STARTED', 'maintenance-deactivation-requested')
+            off()
+            before('ROLLED_BACK')
+            self.at = self.iso(datetime.now(timezone.utc))
+            self.append('ROLLED_BACK', 'deployment-finished')
+            self.finished = True
+            self.assertEqual(after(self.fail)[0], 'ROLLED_BACK')
+        with self.assertRaises((ValueError, RuntimeError)):
+            check('ROLLBACK_STARTED')
+
     def test_original_owner_observes_single_deactivation_and_renamed_rollback(self):
         with self.observe() as (off, before, after, lease):
             self.assertEqual(lease(), self.expiry)

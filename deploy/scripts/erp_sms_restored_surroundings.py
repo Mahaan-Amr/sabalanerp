@@ -21,6 +21,19 @@ from native_advisory import InheritedHost
 from native_source import _docker
 
 
+def _returned_row(item, original):
+    """Preserve the held lifetime separately from the fresh created reader."""
+    if 'returnedRow' not in item:
+        require('originalId' not in item and original[:2] == [item['container'], item['image']])
+        return None
+    row = item['returnedRow']
+    zero = '0001-01-01T00:00:00Z'
+    require(item['originalId'] == original[0] != item['container'] and original[1] == item['image']
+            and _same_json(row, [item['container'], *original[1:6], 'created', 0, 0,
+                                  False, False, False, False, False, '', zero, zero, 0]))
+    return row
+
+
 def _bind_start(reader):
     """Require the healthy start's exact lifetime before accepting any claim."""
     lifetime = None
@@ -119,11 +132,22 @@ def _restored_surroundings(*, lock, session, pin, baseline, closed, guard, deadl
             item = fleet[role]
             row = inspect('inspect', '--type=container', '--format', projection, item['container'])
             prior = initial[role]
-            require(len(row) == len(prior) == 22 and _same_json(row[:6], prior[:6])
+            returned = _returned_row(item, prior)
+            require(len(row) == len(prior) == 22 and _same_json(row[:6], (returned or prior)[:6])
                     and row[:2] == [item['container'], item['image']] and row[4] == role
                     and _same_json(row[19:21], prior[19:21]))
             active = (running and role == 'backend') or (pair and (role == api or role in browsers))
+            if returned:
+                require(role in ('backend', api) and carrier[:3] == [*prior[:2], prior[15]]
+                        and carrier[4] == prior[17] and _nanos(prior[15]) < _nanos(carrier[3]) < time.time_ns())
             if not active:
+                if returned:
+                    require(_same_json(row[:18], returned))
+                    if role == 'backend':
+                        worker = row
+                    else:
+                        others[role] = row
+                    continue
                 require(_same_json(row[:2] + row[15:18], carrier))
                 if role in gateways:
                     require(_same_json(row, prior))
@@ -195,7 +219,7 @@ def _restored_surroundings(*, lock, session, pin, baseline, closed, guard, deadl
         require(hold['format'] == 'sabalan-incident-transport-hold/v1' and hold['operation'] == operation
                 and hold['head'] == head and hold['originalEdge'] == fleet['erp-release-edge']['container']
                 and hold['businessOutcome'] == 'UNKNOWN' and hold['retirementAllowed'] is False
-                and hold['transport']['worker'] == fleet['backend']['container']
+                and hold['transport']['worker'] == initial['backend'][0]
                 and hold['transport']['quiet'] is True and type(hold['holds']) is list and len(hold['holds']) == 5
                 and hold['transport']['pid'] == initial['erp-release-edge'][7]
                 and hold['transport']['finished'] == hold['transport']['carriers'][2][3])
@@ -252,5 +276,13 @@ def _restored_surroundings(*, lock, session, pin, baseline, closed, guard, deadl
                 and row[:2] == others[role][:2])
         browsers[role] = deepcopy(row)
 
+    def stopped_transport():
+        check()
+        require(lifetime is None and not browsers and closed() is None)
+        mapping()
+        require(_same_json(list(sample(False)), [others, stopped]) and closed() is None)
+        return pinned[2]
+
+    observe.stopped_transport = stopped_transport
     observe.accept_browser = accept_browser
     return observe

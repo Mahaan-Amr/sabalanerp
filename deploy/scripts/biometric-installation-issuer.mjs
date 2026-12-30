@@ -1,3 +1,4 @@
+import {collectInstallationReview} from './biometric-installation-review.mjs';
 // Backup storage owner only, under its original exclusive FD 9. The owner
 // authenticates the decision and observation through independent custody.
 // No CLI, client-selected paths, caller-provided proofs or signing callbacks.
@@ -9,6 +10,7 @@ import {readPinnedContent} from './prebuilt-release-plan.mjs';
 import {verifyIndependentResponse} from './biometric-independent-response.mjs';
 import {
   withIndependentBiometricPreflight, withIndependentReaderInventory,
+  withIndependentDrainedReaders, withIndependentPreparation, withIndependentStagedReaders,
   withIndependentReaderDrainCheck, withIndependentReaderDrain, withIndependentWorkerStage, withIndependentPc03
 } from './biometric-registry-issuer-validation.mjs';
 
@@ -17,6 +19,8 @@ const validators = new Map([
   ['installation-inventory',withIndependentReaderInventory],
   ['installation-drain-check',withIndependentReaderDrainCheck],
   ['installation-drain',withIndependentReaderDrain],
+  ['installation-drained',withIndependentDrainedReaders],
+  ['installation-prepare',withIndependentPreparation],
   ['installation-stage',withIndependentWorkerStage]
 ]);
 const keys = '/etc/sabalan/biometric-admission';
@@ -37,17 +41,24 @@ function directory(path,privateDir = false) {
 
 const pc03 = kind => kind === 'registration' || kind === 'registration-prepared';
 
-function authorize(proposal) {
+function decisionBytes(proposal) {
   const {operationId,kind,binding,requestSha256,policySha256,sourceSha256,
     recoveryHandoff,validFrom,expiresAt} = proposal;
   const {command,approvalSha256,maintenanceSha256} = binding;
-  const expected = pc03(kind) ? file({format:'sabalan-pc03-issuer-decision/v1', target:'production',
+  return pc03(kind) ? file({format:'sabalan-pc03-issuer-decision/v1', target:'production',
     kind,operationId,approved:true,requestSha256,policySha256,sourceSha256,
     independentAdmission:proposal.proof.independentAdmission,validFrom:proposal.proof.validFrom,expiresAt})
     : file({format:'sabalan-biometric-issuer-decision/v1',target:'production',
     kind,operationId,command,approved:true,requestSha256,policySha256,sourceSha256,
     approvalSha256,maintenanceSha256,recoveryHandoff,validFrom,expiresAt});
+}
+
+function authorize(proposal,automatic) {
+  const {kind,operationId} = proposal;
+  const expected = decisionBytes(proposal);
   const decision = '/run/sabalan-biometric-review/' + operationId + '/' + kind + '.decision.json';
+  if (automatic) automatic.current();
+  else check(!fs.lstatSync(decision+'.automatic',{throwIfNoEntry:false}));
   check(read(decision,4096).equals(expected));
   for (const path of ['/etc','/etc/sabalan','/srv',recovery]) directory(path);
   directory(keys,true);
@@ -98,21 +109,31 @@ export async function issuePc03Registration(operationId,kind) {
   return issue(operationId,kind,(id,consume)=>withIndependentPc03(id,kind,consume));
 }
 
-async function issue(operationId,kind,validate) {
+export async function issueAutomaticInstallation(operationId,command,kind) {
+  check(validators.has(command) && (kind === 'installation-gate' ||
+    (kind === 'installation-staged' && command === 'installation-stage')));
+  for (const path of ['/etc','/etc/sabalan','/srv',recovery,'/run']) directory(path);
+
+  const automatic = await collectInstallationReview(operationId,command,kind);
+  return issue(operationId,kind,kind === 'installation-staged' ? withIndependentStagedReaders : validators.get(command),automatic);
+}
+
+async function issue(operationId,kind,validate,automatic) {
   try {
     check(validate && typeof operationId === 'string' && /^[a-f0-9]{64}$/.test(operationId));
     let proposal;
     await validate(operationId,facts=>{
       check(facts.kind === kind);
-      authorize(facts);
+      if (!automatic) authorize(facts);
       proposal = facts;
     });
-    const {publicKey,uid,gid} = authorize(proposal);
+    if (automatic) automatic.approve(proposal,decisionBytes(proposal));
+    const {publicKey,uid,gid} = authorize(proposal,automatic);
     const request = file({format:'sabalan-biometric-review/v1',kind:proposal.kind,operationId,...proposal.binding});
     // A crash, failed final check or deletion in the transfer tree can never
     // authorize a retry. The private reservation survives reboot.
     const destination = pc03(kind) ? storage+'/biometric-registry' : storage;
-    const reservation = ledger+'/'+operationId+(pc03(kind) ? '-'+kind : '');
+    const reservation = ledger+'/'+operationId+(pc03(kind) || kind === 'installation-staged' ? '-'+kind : '');
     fs.mkdirSync(reservation,{mode:0o700});
     syncDirectory(ledger);
     const response = responseFor(proposal,publicKey);
@@ -127,12 +148,14 @@ async function issue(operationId,kind,validate) {
     } finally { fs.closeSync(fd); }
     // Leave the staged file inaccessible behind a root-only directory until
     // the final locked double read, authorization and response checks pass.
+    if (automatic) await automatic.recheck();
     await validate(operationId,current=>{ check(same(current,proposal)); });
-    const current = authorize(proposal);
+    const current = authorize(proposal,automatic);
     check(current.publicKey.equals(publicKey) && current.uid === uid && current.gid === gid);
     issuerKey(publicKey);
     check(fs.readFileSync(staged).equals(response));
     verify();
+    automatic?.current();
     // A hard link would expose two names until unlink, violating the
     // reader's single-link check. Fail closed if RENAME_NOREPLACE is unavailable.
     const publish = `import ctypes, os, sys

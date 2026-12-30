@@ -1,4 +1,4 @@
-"""Single-use launch continuation for a finalized, pre-stage native rollback.
+"""Single-use launch continuation for a finalized, native rollback.
 
 Never decides whether to restore, transition a lease, or open ingress.
 """
@@ -13,6 +13,7 @@ from erp_sms_checkpoint import _same_json
 from erp_sms_drain import _nanos
 from erp_sms_lease import _unique
 from erp_sms_restored_api import _restored_api
+from erp_sms_restored_surroundings import _returned_row
 from erp_sms_worker_launch import _HEALTH
 from native_advisory import InheritedHost
 from native_source import _docker
@@ -38,22 +39,26 @@ def _restored_launch(*, lock, session, pin, observed, baseline, worker, guard, c
         cid = fleet[role]['container']
         require(re.fullmatch('[a-f0-9]{64}', cid))
         prior = baseline[0][role]
-        require(prior[:2] == [cid, fleet[role]['image']] and prior[4] == role)
+        returned = _returned_row(fleet[role], prior)
+        require(prior[4] == role and (not returned or role in ('backend', api)))
 
         def inspect():
             current()
             raw = _docker('inspect', '--type=container', '--format', _HEALTH, cid)
             require(0 < len(raw) <= 4096)
             row = json.loads(raw, object_pairs_hook=_unique)
-            require(len(row) == 19 and _same_json(row[:6], prior[:6]))
+            require(len(row) == 19 and _same_json(row[:6], (returned or prior)[:6]))
             return row
 
         stopped = inspect()
-        require(_same_json(stopped[6:15], ['exited', 0, 0, False, False, False, False, False, ''])
-                and stopped[15] == prior[15] and stopped[17] == prior[17])
+        if returned:
+            require(_same_json(stopped[:18], returned))
+        else:
+            require(_same_json(stopped[6:15], ['exited', 0, 0, False, False, False, False, False, ''])
+                    and stopped[15] == prior[15] and stopped[17] == prior[17])
         current()
         lower = time.time_ns()
-        require(_nanos(stopped[15]) < _nanos(stopped[16]) <= lower)
+        require(returned is not None or _nanos(stopped[15]) < _nanos(stopped[16]) <= lower)
         require(_docker('container', 'start', cid) == (cid + '\n').encode('ascii'))
         lifetime = None
         while True:

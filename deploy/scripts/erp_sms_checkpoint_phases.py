@@ -181,7 +181,13 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
         opened = False
         after_receipt = None
         stage_started = False
+        stopped_pair = None
+        initialized = None
         uncertain = False
+
+        def enrolled_seal():
+            return tuple(_private(host, ROOT / 'reports/deploy' / name, 0o400, 1024)
+                         for name in ('protected-configuration.current.json', 'biometric-registry.prepared.json'))
 
         def prepare_sms():
             # Keep the actual stopped identities through the transaction.
@@ -408,7 +414,7 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                     # Only this original owner may enter first installation after
                     # the migration and independent readback. A failed stage can
                     # still be observed, but can never be retried by this owner.
-                    nonlocal bound_finish, enrollment_attempted, stage_started
+                    nonlocal bound_finish, enrollment_attempted, stage_started, stopped_pair, initialized
                     require(not enrollment_attempted and not bound_finish and not serving and served
                             and source_read and not custody_failed and stored == hashlib.sha256(installation).hexdigest())
                     enrollment_attempted = True
@@ -465,6 +471,11 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                                        action='installation-initialize', approval=approval)
                     check(target, staged_quiet)
                     require(_same_json(current_catalog(), reference))
+                    # An interrupted stage or unsealed generation cannot authorize
+                    # the enrolled return. Preserve the observed API ID separately.
+                    initialized = enrolled_seal()
+                    staged_ids = census.stopped_ids('MUTATION_STARTED')
+                    stopped_pair = census.stopped_ids
                     used = False
 
                     def after_transition(observe, quiet):
@@ -502,12 +513,9 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                                 prior()
                                 reports = ROOT / 'reports/deploy'
 
-                                def configuration():
-                                    return tuple(_private(host, reports / name, 0o400, 1024)
-                                        for name in ('protected-configuration.current.json',
-                                                     'biometric-registry.prepared.json'))
-
+                                configuration = enrolled_seal
                                 sealed = configuration()
+                                require(sealed == initialized)
                                 worker = enrolled_worker()
                                 pointer_pin, prepared_pin, enrolled_cut, enrolled_id, fleet_digest = enrollment
                                 require(worker == enrolled_id and (sealed[0][1], sealed[1][1]) == (pointer_pin, prepared_pin))
@@ -632,6 +640,7 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                                     failed = False
 
                                 def bind_created(container, saved_records):
+                                    nonlocal stopped_pair
                                     launched = checking = False
 
                                     def before_start():
@@ -656,6 +665,13 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                                         checking = False
 
                                     before_start()
+
+                                    def replacement_pair(phase):
+                                        require(phase == 'RELEASE_STARTED')
+                                        before_start()
+                                        return [container, staged_ids[1]]
+
+                                    stopped_pair = replacement_pair
 
                                     def after_start():
                                         nonlocal launched
@@ -855,7 +871,7 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
             from erp_sms_dispatch_guard import _public_maintenance
             within_window()
             require(_same_json(session, dict(target, phase=session['phase'])) and
-                    session['phase'] in ('MUTATION_STARTED', 'MIGRATIONS_APPLIED', 'RELEASE_STARTED', 'GATES_PASSED'))
+                    session['phase'] in ('MUTATION_STARTED', 'MIGRATIONS_APPLIED', 'RELEASE_STARTED'))
 
             def verify_closed(current):
                 within_window()
@@ -867,27 +883,56 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                 owner_guard()
                 within_window()
 
+            rollback_history, rollback_files = history, files
+            runtime_pin = pin
+
             def configuration(current):
                 within_window()
                 check_stage()
-                require(config['mode'] == 'legacy' and not stage_started and not uncertain
-                        and 'protectedConfiguration' not in metadata
-                        and current['phase'] in ('MUTATION_STARTED', 'ROLLBACK_STARTED'))
-                history(current['phase'])
-                files(current['phase'])
-                history(current['phase'])
+                require(config['mode'] == 'legacy' and not uncertain and 'protectedConfiguration' not in metadata
+                        and current['phase'] in (session['phase'], 'ROLLBACK_STARTED')
+                        and (stage_started == (runtime_pin is not pin)))
+                rollback_history(current['phase'])
+                rollback_files(current['phase'])
+                rollback_history(current['phase'])
                 within_window()
 
             verify_closed(session)
-            census = None
-            if session['phase'] == 'MUTATION_STARTED':
-                from erp_sms_rollback_census import _rollback_census
-                census = _rollback_census(lock=lock, guard=owner_guard, session=session,
-                    identity=identity, pin=pin, baseline=baseline, started=facts[0], deadline=deadline)
-            observe = _rollback_lease(lock=lock, guard=owner_guard, advisory_pid=advisory_pid,
-                identity=identity, pin=pin, session=session, facts=tuple(facts), file_pin=file_pin, deadline=deadline)
+            from erp_sms_rollback_census import _rollback_census, _return_enrolled
+            require(after_receipt is not None and not uncertain and config['mode'] == 'legacy'
+                    and 'protectedConfiguration' not in metadata
+                    and (callable(stopped_pair) if stage_started else session['phase'] == 'MUTATION_STARTED'))
 
-            def readback():
+            def prepare_return():
+                nonlocal runtime_pin, rollback_files, rollback_history
+                phase = session['phase']
+                if not stage_started:
+                    return recheck
+
+                def guard():
+                    check_stage()
+                    unchanged()
+                    verify_closed(session)
+                    require(_private(host, coordination, 0o600, 64 * 1024**2)[1] == file_pin)
+
+                def dispatch():
+                    return _configuration_cut(**dict(config, session=session, mode='protected'),
+                        action='enrolled-rollback-carriers', approval=None, release_deadline=deadline)
+
+                guard()
+                quiet, checkpoint, *observed = _read_sms_lease(lock, session, identity, advisory_pid, phase=phase)
+                require(_same_json(checkpoint, metadata) and observed == facts)
+                runtime_pin, seal_guard, rollback_history = _return_enrolled(session=session, pin=pin,
+                    history=history, pair=lambda: stopped_pair(phase), seal=enrolled_seal, initialized=initialized,
+                    dispatch=dispatch, quiet=quiet, guard=guard)
+
+                def sealed_files(_phase):
+                    seal_guard()
+
+                rollback_files = sealed_files
+                return quiet
+
+            def readback(observe, census):
                 checkpoint = observe()
                 rollback = dict(session, phase='ROLLBACK_STARTED')
                 verify_closed(rollback)
@@ -898,18 +943,22 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                     check_sources = _source_guard(plan_raw=config['plan_raw'], operator_commit=operator_commit,
                                                   lock=lock, session=rollback)
 
+                    if stage_started:
+                        from erp_sms_restored_surroundings import _restored_surroundings
+                        mapping = _restored_surroundings(lock=lock, session=rollback, pin=runtime_pin,
+                            baseline=baseline, closed=closed, guard=check_stage, deadline=deadline)
+
                     def transport_digest():
                         closed()
                         check_sources()
-                        digest = _stopped_transport(rollback, pin)
+                        digest = mapping.stopped_transport() if stage_started else _stopped_transport(rollback, pin)
                         check_sources()
                         closed()
                         return digest
 
                     original_transport = transport_digest()
-                    # The ordinary legacy CLI rejects any installation attempt.
-                    # Only this owner's sealed, unchanged pre-stage cut can
-                    # establish the absence of an enrolled configuration here.
+                    # Keep the original legacy cut or the exact sealed generation
+                    # and return journal throughout the database exchange.
                     configuration(rollback)
                     from erp_sms_restore_child import _restore_child, _acknowledge_pair
                     from erp_sms_restore_commands import _restore_commands
@@ -995,7 +1044,7 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                             during_child()
                             require(running())
                             during_exchange(cid)
-                            history(rollback['phase'])
+                            configuration(rollback)
                             archive()
                             require(read() == original and originals() == saved)
                             require(running())
@@ -1150,11 +1199,11 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
 
                                 from erp_sms_restored_worker import _restored_worker
                                 observe_worker = _restored_worker(lock=lock, session=rollback,
-                                    pin=pin, observed=observed, facts=tuple(facts), holder=holder,
+                                    pin=runtime_pin, observed=observed, facts=tuple(facts), holder=holder,
                                     proof=proof, guard=runtime_guard, deadline=deadline,
                                     baseline=baseline, closed=finalized, verify_runtime=verify_runtime)
                                 from erp_sms_restored_launch import _restored_launch
-                                launch = _restored_launch(lock=lock, session=rollback, pin=pin,
+                                launch = _restored_launch(lock=lock, session=rollback, pin=runtime_pin,
                                     observed=observed, baseline=baseline, worker=observe_worker,
                                     guard=runtime_guard, closed=finalized, deadline=deadline,
                                     verify_runtime=verify_runtime)
@@ -1164,7 +1213,7 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                                 from erp_sms_restored_health import _restored_health
                                 pair = launch()
                                 health, retained_reports = _restored_health(lock=lock, session=rollback,
-                                    observed=observed, pin=pin, pair=pair, deadline=deadline,
+                                    observed=observed, pin=runtime_pin, pair=pair, deadline=deadline,
                                     checkpoint_hash=metadata['checksum'])
                                 from erp_sms_restored_health import _continuity, _restored_sample
                                 from erp_sms_completed_readback import _restored_terminal
@@ -1177,7 +1226,9 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                                     owner_guard()
                                     check_sources()
                                     require(_private(host, coordination, 0o600, 64 * 1024**2)[1] == file_pin)
-                                    state = _restored_sample(host, pin['fleet'], rollback['rollbackReleaseSet']['postgres'],
+                                    if stage_started:
+                                        rollback_files(rollback['phase'])
+                                    state = _restored_sample(host, runtime_pin['fleet'], rollback['rollbackReleaseSet']['postgres'],
                                                              actors, operation)
                                     native = originals()
                                     owner_guard()
@@ -1209,7 +1260,7 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                                 terminal = _restored_terminal(lock=lock, guard=stable, actors=actors,
                                     holder=holder, proof=proof, observed=observed, session=rollback,
                                     facts=tuple(facts), checkpoint=checkpoint, reports=retained_reports,
-                                    health=health, history=history, deadline=deadline)
+                                    health=health, history=rollback_history, deadline=deadline)
                                 dispatched = False
 
                                 def publish_restored():
@@ -1217,7 +1268,7 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                                     require(not dispatched)
                                     dispatched = True
                                     return _publish_restored(lock=lock, session=rollback, identity=observed,
-                                        pin=pin, candidate=pin['fleet']['backend']['container'], retained=after,
+                                        pin=runtime_pin, candidate=runtime_pin['fleet']['backend']['container'], retained=after,
                                         deadline=deadline, closed=closed_health, active=active,
                                         live_pair=opened, terminal=terminal)
 
@@ -1249,18 +1300,25 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
 
             def recover():
                 nonlocal used
-                # The workstation can acknowledge RESTORED only after AFTER.
-                # An uncertain transaction or attempted replacement requires
-                # a separate recovery for the actual inventory.
-                require(not used and census is not None and after_receipt is not None
-                        and not uncertain and not stage_started)
+                require(not used)
                 used = True
+                quiet = prepare_return()
+                configuration(session)
+                census = _rollback_census(lock=lock, guard=owner_guard, session=session,
+                    identity=identity, pin=pin, baseline=baseline, started=facts[0], deadline=deadline,
+                    returned=runtime_pin if stage_started else None)
+                observe = _rollback_lease(lock=lock, guard=owner_guard, advisory_pid=advisory_pid,
+                    identity=identity, pin=pin, session=session, facts=tuple(facts), file_pin=file_pin, deadline=deadline)
+
                 def before_transition():
                     configuration(session)
                     verify_closed(session)
-                    recheck()
+                    census.verify()
+                    quiet()
+                    within_window()
+
                 execute(session, 'begin-rollback-558', after, before_transition)
-                return readback()
+                return readback(observe, census)
 
             return recover
 

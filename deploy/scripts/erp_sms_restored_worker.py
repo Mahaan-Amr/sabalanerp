@@ -16,7 +16,7 @@ from erp_sms_checkpoint import _same_json
 from erp_sms_checkpoint_marker import _DIRECTORY, _TARGET, _VOLUME
 from erp_sms_drain import _held, _nanos, _stopped
 from erp_sms_lease import _private, _unique
-from erp_sms_restored_surroundings import _bind_start, _prior_active, _restored_surroundings
+from erp_sms_restored_surroundings import _bind_start, _prior_active, _restored_surroundings, _returned_row
 from erp_sms_worker_observation import _WORKER
 
 
@@ -155,7 +155,16 @@ def _restored_worker(*, lock, session, pin, observed, facts, holder, proof, guar
         surroundings = _restored_surroundings(lock=lock, session=session, pin=pin, baseline=baseline,
             closed=closed, guard=guard, deadline=deadline)
         initial, stopped_state, stopped_at = boundary()
-        lifetime = _stopped(container, image, _nanos(started))
+        returned = _returned_row(worker, baseline[0]['backend'])
+
+        def stopped_lifetime():
+            if returned:
+                row = inspect()
+                require(_same_json(row[:18], returned) and row[19] == image)
+                return row[:18]
+            return _stopped(container, image, _nanos(started))
+
+        lifetime = stopped_lifetime()
         stopped = inspect()
         host.trusted(claim_file)
         terminal_claim, terminal = host.owner.assert_closed(_DIRECTORY)
@@ -169,7 +178,7 @@ def _restored_worker(*, lock, session, pin, observed, facts, holder, proof, guar
         terminal_digest = hashlib.sha256(terminal).hexdigest()
         archive = terminal_digest + '.json'
         require(boundary() == (initial, stopped_state, stopped_at) and host.owner.assert_closed(_DIRECTORY) == (terminal_claim, terminal)
-                and _stopped(container, image, _nanos(started)) == lifetime and inspect() == stopped)
+                and stopped_lifetime() == lifetime and inspect() == stopped)
         require(verify_runtime() is None and closed() is None)
         latest_stop = time.time_ns()
         pinned = None

@@ -15,7 +15,7 @@ from erp_sms_checkpoint import _same_json
 from erp_sms_checkpoint_marker import _DIRECTORY, _TARGET, _VOLUME
 from erp_sms_drain import _nanos
 from erp_sms_lease import _private, _unique
-from erp_sms_restored_surroundings import _bind_start, _prior_active
+from erp_sms_restored_surroundings import _bind_start, _prior_active, _returned_row
 from native_advisory import InheritedHost
 from native_source import _docker
 
@@ -88,7 +88,7 @@ def _restored_api(*, lock, session, pin, observed, baseline, worker, guard, dead
                 and all(flag is False for flag in (oom, restarting, paused, dead, privileged, auto, publish))
                 and type(pid) is int and type(restarts) is int and restarts >= 0
                 and type(code) is int and code == 0 and type(retries) is int and retries == 0
-                and policy == 'unless-stopped' and not pid_mode and not init and bindings in (None, {})
+                and policy == ('no' if returned else 'unless-stopped') and not pid_mode and not init and bindings in (None, {})
                 and all(value is None for value in (ports or {}).values())
                 and cmd == ['sh', 'scripts/with-backend-control-ownership.sh', 'sh', 'scripts/start-backend.sh']
                 and build == terminal['buildId'] and commit == terminal['commit'])
@@ -122,6 +122,8 @@ def _restored_api(*, lock, session, pin, observed, baseline, worker, guard, dead
                     and set(networks) == {'sabalanerp_app_network'}
                     and service in networks['sabalanerp_app_network']['Aliases']
                     and _same_json(row[19:32] + row[34:], stopped[19:32] + stopped[34:]))
+        elif returned:
+            require(_same_json(row[:18], returned))
         else:
             require(status == 'exited' and pid == 0 and birth == initial[15] and restarts == initial[17]
                     and 0 < _nanos(birth) < _nanos(finish) <= time.time_ns())
@@ -159,6 +161,7 @@ def _restored_api(*, lock, session, pin, observed, baseline, worker, guard, dead
         api = fleet[service]
         slot, container = api['slot'], api['container']
         initial = deepcopy(baseline[0][service])
+        returned = _returned_row(api, initial)
         old_worker, old_api = baseline[2]
         require(original['phase'] == 'ROLLBACK_STARTED' and original['bootstrap'] is False
                 and original['previousApplicationTopology'] == original['targetApplicationTopology'] == 'erp-only'
@@ -166,7 +169,7 @@ def _restored_api(*, lock, session, pin, observed, baseline, worker, guard, dead
                 and original['deploymentId'] == 'deploy-' + original['releaseId']
                 and original['rollbackReleaseSet']['backend'] == fleet['backend']['image']
                 and fixed <= set(fleet) and len({item['container'] for item in fleet.values()}) == 6
-                and initial[:2] == [container, api['image']] and old_worker == armed['activeSha256']
+                and old_worker == armed['activeSha256']
                 and re.fullmatch('[a-f0-9]{64}', slot) and service == 'backend-api-' + slot[:48]
                 and re.fullmatch('sha256:[a-f0-9]{64}', api['image']))
         boundary()

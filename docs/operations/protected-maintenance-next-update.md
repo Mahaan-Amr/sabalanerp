@@ -268,6 +268,18 @@ before handing the financial owner the same Worker and API census.
 The original gateways, stopped frontends, marker and terminal claims
 must remain unchanged. No reader starts during this handoff.
 
+After the financial child succeeds, `financial_admission()` returns the
+one-use `begin_release` function. The original owner must keep Maintenance
+closed and both original mutation deadlines in force. Before crossing from
+MIGRATIONS_APPLIED to RELEASE_STARTED, the native lease reader compares the
+committed cheque decision with the exact deployment, release, target,
+checkpoint and qualification in the same read-only observation. After the
+transition it repeats that comparison and checks the new session, journal
+append and first heartbeat. The function returns the RELEASE_STARTED session,
+a recheck of the stopped fleet and the existing GATES_PASSED admission reader.
+This phase change does not launch a candidate, grant permission to route
+traffic or replace the later financial check. Never retry an ambiguous exit.
+
 On the native host the retained Compose PostgreSQL container is stopped.
 The complete project inventory therefore contains the six ERP services
 plus that specific exited container. Compare its original ID, immutable

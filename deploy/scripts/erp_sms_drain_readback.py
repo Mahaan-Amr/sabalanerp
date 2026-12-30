@@ -201,14 +201,19 @@ def _migrated_census(*, lock, session, identity, pin, started):
     measured = None
     failed = False
 
-    migrated = False
+    migrated = released = False
 
     def observe(phase):
-        nonlocal measured, failed, migrated
+        nonlocal measured, failed, migrated, released
         try:
             require(not failed)
             failed = True
-            require(phase == 'MIGRATIONS_APPLIED' if migrated else phase in ('MUTATION_STARTED','MIGRATIONS_APPLIED'))
+            if phase == 'RELEASE_STARTED':
+                require(migrated and measured is not None)
+                released = True
+            else:
+                require(not released and (phase == 'MIGRATIONS_APPLIED' if migrated else
+                        phase in ('MUTATION_STARTED', 'MIGRATIONS_APPLIED')))
             if phase == 'MIGRATIONS_APPLIED':
                 require(measured is not None)
                 migrated = True

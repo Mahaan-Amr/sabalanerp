@@ -40,7 +40,7 @@ def _checkpoint_marker(*, lock, session, pin, phase='SERVICES_DRAINED', enrolled
         operation = original['deploymentId']
         require(re.fullmatch(RELEASE, operation) and operation == 'deploy-' + original['releaseId']
                 and phase in ('TRAFFIC_BLOCKED', 'SERVICES_DRAINED', 'LOCAL_CHECKPOINT_VERIFIED',
-                              'REMOTE_CHECKPOINT_VERIFIED', 'MUTATION_STARTED', 'MIGRATIONS_APPLIED')
+                              'REMOTE_CHECKPOINT_VERIFIED', 'MUTATION_STARTED', 'MIGRATIONS_APPLIED', 'RELEASE_STARTED')
                 and original['phase'] == phase and original['bootstrap'] is False
                 and original['previousApplicationTopology'] == original['targetApplicationTopology'] == 'erp-only'
                 and re.fullmatch('[a-f0-9]{40}', original['targetCommit']))
@@ -48,7 +48,7 @@ def _checkpoint_marker(*, lock, session, pin, phase='SERVICES_DRAINED', enrolled
         # created ID. Never edit the original inventory or borrow its ID.
         enrolled = enrolled_worker is not None
         if enrolled:
-            require(phase == 'MIGRATIONS_APPLIED' and callable(enrolled_worker))
+            require(phase in ('MIGRATIONS_APPLIED', 'RELEASE_STARTED') and callable(enrolled_worker))
             replacement = enrolled_worker()
             require(re.fullmatch('[a-f0-9]{64}', replacement)
                     and all(replacement != row['container'] for row in fleet.values()))

@@ -34,11 +34,12 @@ def _sms_heartbeat(*, lock, session, identity, pin, advisory_pid, plan_raw, oper
     active = reports / 'active-deployment-session.json'
     journal = reports / 'active-deployment.jsonl'
     phase = session['phase']
+    release = phase == 'RELEASE_STARTED'
     mutation = phase in ('MUTATION_STARTED', 'MIGRATIONS_APPLIED')
-    require(phase in ('SERVICES_DRAINED', 'REMOTE_CHECKPOINT_VERIFIED', 'MUTATION_STARTED', 'MIGRATIONS_APPLIED')
+    require(phase in ('SERVICES_DRAINED', 'REMOTE_CHECKPOINT_VERIFIED', 'MUTATION_STARTED', 'MIGRATIONS_APPLIED', 'RELEASE_STARTED')
             and (not before_retention or phase == 'SERVICES_DRAINED') and not session.get('firstRoleCutover')
             and pin['fleet']['backend']['image'] == session['rollbackReleaseSet']['backend'])
-    require(type(after_retention) is bool and (after_retention if mutation else
+    require(type(after_retention) is bool and (after_retention if mutation or release else
             (not after_retention or phase == 'REMOTE_CHECKPOINT_VERIFIED')))
     stage = 'AFTER_CHECKPOINT' if after_retention else 'BEFORE_CHECKPOINT'
     original, session_pin = _private(host, active, 0o600, 1024**2)
@@ -49,7 +50,10 @@ def _sms_heartbeat(*, lock, session, identity, pin, advisory_pid, plan_raw, oper
         require(os.getpid() == owner and lock.check() == held and session == original)
         require(_private(host, active, 0o600, 1024**2) == (original, session_pin))
         # During capture the database is intentionally not quiet.
-        release_lock('check-mutation-heartbeat' if mutation else 'check-edge-drain',
+        # At release entry no application may be running. Use the existing
+        # exact holder + checkpoint + SQL quiet probe, never the child exemption.
+        release_lock('check-edge-rollback' if release else
+                     'check-mutation-heartbeat' if mutation else 'check-edge-drain',
                      operation, advisory_pid, session_file=active)
         require(lock.check() == held)
 

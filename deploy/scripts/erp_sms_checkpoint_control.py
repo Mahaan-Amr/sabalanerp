@@ -43,6 +43,12 @@ def _drained_command(*, session, identity, graph, image_inspect, action, retenti
         else:
             _require(data_step is None)
         migrated = phase == 'MIGRATIONS_APPLIED'
+        starting = action == 'begin-release'
+        released = phase == 'RELEASE_STARTED'
+        if starting or released:
+            _require(after_retention is True and retention_sha256 is not None
+                     and re.fullmatch('[a-f0-9]{64}', session['leaseToken'])
+                     and ((starting and migrated) or (released and action == 'heartbeat')))
         mutating = phase == 'MUTATION_STARTED'
         begin = action == 'begin-installation'
         finish = action == 'finish-migrations'
@@ -60,8 +66,10 @@ def _drained_command(*, session, identity, graph, image_inspect, action, retenti
             _require(after_retention is True and retention_sha256 is not None
                      and re.fullmatch('[a-f0-9]{64}', session['leaseToken'])
                      and ((begin and phase == remote) or (mutating and (finish or action == 'heartbeat'))))
+        elif released:
+            _require(action == 'heartbeat')
         elif migrated:
-            _require((admission or data or action == 'heartbeat') and after_retention is True
+            _require((admission or data or starting or action == 'heartbeat') and after_retention is True
                      and re.fullmatch('[a-f0-9]{64}', session['leaseToken']))
         elif preparing:
             _require(phase == 'PREFLIGHT' and 'leaseToken' not in session and retention_sha256 is None)
@@ -80,10 +88,12 @@ def _drained_command(*, session, identity, graph, image_inspect, action, retenti
         stage = 'BEFORE_CHECKPOINT'
         _require(type(after_retention) is bool)
         if after_retention:
-            _require((begin or mutating or migrated or (action == 'heartbeat' and phase == remote))
+            _require((begin or mutating or migrated or released or (action == 'heartbeat' and phase == remote))
                      and retention_sha256 is not None)
             stage = 'AFTER_CHECKPOINT'
-        if begin or finish:
+        if starting:
+            phase, action = 'RELEASE_STARTED', 'transition'
+        elif begin or finish:
             # Never extend the ordinary checkpoint transition table into DDL.
             phase, action = ('MUTATION_STARTED' if begin else 'MIGRATIONS_APPLIED'), 'transition'
         elif closing:

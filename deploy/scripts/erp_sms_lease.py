@@ -56,11 +56,11 @@ def _sms_remote_lease(*, lock, session, identity, advisory_pid):
     return _read_sms_lease(lock, session, identity, advisory_pid, phase='REMOTE_CHECKPOINT_VERIFIED')
 
 
-def _read_sms_lease(lock, session, identity, advisory_pid, *, phase):
+def _read_sms_lease(lock, session, identity, advisory_pid, *, phase, admitted=False):
     """Read the live checkpoint once. Return its private facts and a recheck bound to this owner."""
     try:
         _require(type(phase) is str and phase in ('SERVICES_DRAINED', 'LOCAL_CHECKPOINT_VERIFIED',
-                                                  'REMOTE_CHECKPOINT_VERIFIED', 'MUTATION_STARTED', 'MIGRATIONS_APPLIED'))
+                                                  'REMOTE_CHECKPOINT_VERIFIED', 'MUTATION_STARTED', 'MIGRATIONS_APPLIED', 'RELEASE_STARTED'))
         _require(type(lock) is InheritedHost and type(session) is dict and type(identity) is dict
                  and type(advisory_pid) is int and advisory_pid > 1)
         held = lock.check()
@@ -103,6 +103,20 @@ def _read_sms_lease(lock, session, identity, advisory_pid, *, phase):
         _require(lock.check() == held and pg.verify() == database)
         initial = binding()
         condition, pid, birth = initial[-3:]
+        # Bind the actual committed decision to the very same checkpoint,
+        # holder and quiet snapshot. Never project financial data to stdout.
+        _require(type(admitted) is bool and (not admitted or phase == 'MIGRATIONS_APPLIED'))
+        admission = ''
+        if admitted or phase == 'RELEASE_STARTED':
+            qualification = session['customerChequeQualification']
+            manifest = qualification['manifestSha256']
+            _require(set(qualification) == {'receipt', 'lifecycle', 'manifestSha256'}
+                     and qualification['receipt'] is True and qualification['lifecycle'] is True
+                     and re.fullmatch('[a-f0-9]{64}', manifest))
+            admission = f'''AND d."customerChequeAdmission" = jsonb_build_object(
+                'format','sabalan-customer-cheque-admission/v1','deploymentId',d.id,'releaseId',d."releaseId",
+                'buildCommit',d."targetCommit",'checkpointSha256',c->>'checksum',
+                'receipt',true,'lifecycle',true,'manifestSha256','{manifest}'::text)'''
         # All interpolated values are checked identifiers, integers or digests.
         # Read only one bounded chunk per query. Bind all chunks to the
         # exact PostgreSQL JSONB bytes and the same lease and advisory holder.
@@ -120,7 +134,7 @@ def _read_sms_lease(lock, session, identity, advisory_pid, *, phase):
                        AND finished_at IS NOT NULL AND checksum='{PAPER_SHA256}'))
           FROM public.deployment_operations d
           CROSS JOIN LATERAL (SELECT d."checkpointJson" AS c) AS metadata
-          WHERE ({condition}) AND current_setting('transaction_read_only')='on'
+          WHERE ({condition}) {admission} AND current_setting('transaction_read_only')='on'
             AND EXISTS (SELECT FROM pg_stat_activity WHERE pid={pid} AND client_addr IS NULL)
             AND NOT EXISTS (SELECT FROM pg_prepared_xacts)
             AND NOT EXISTS (SELECT FROM pg_stat_activity WHERE pid NOT IN (pg_backend_pid(),{pid})

@@ -65,7 +65,7 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
         require(transport.verify_original_roles(identity, graph, pin['release']['operation']) == roles)
         image, = json.loads(_docker('image', 'inspect', current['controlImage']))
         args, env = _drained_command(session=current, identity=identity, graph=graph, image_inspect=image,
-                                     action=action, after_retention=action == 'begin-installation',
+                                     action=action, after_retention=action in ('begin-installation', 'begin-release'),
                                      retention_sha256=receipt['DEPLOYMENT_REMOTE_RETENTION_RECEIPT_SHA256'])
         try:
             require(all(env[key] == value for key, value in receipt.items()))
@@ -76,7 +76,7 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                 _owned_preparation(args, env, heartbeat, host=False, discard=True)
             else:
                 # The control output contains the lease token.
-                require(action in ('transition', 'heartbeat', 'begin-installation'))
+                require(action in ('transition', 'heartbeat', 'begin-installation', 'begin-release'))
                 result = subprocess.run(args, cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
                 require(result.returncode == 0)
@@ -380,10 +380,10 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                                 and _private(host, coordination, 0o600, 64 * 1024**2)[1] == file_pin)
                         within_window()
 
-                    def lease(current_session):
+                    def lease(current_session, *, admitted=False):
                         owned()
                         quiet, checkpoint, *observed = _read_sms_lease(
-                            lock, current_session, identity, advisory_pid, phase=current_session['phase'])
+                            lock, current_session, identity, advisory_pid, phase=current_session['phase'], admitted=admitted)
                         require(_same_json(checkpoint, metadata) and observed == facts)
                         return quiet
 
@@ -417,7 +417,63 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                             owned()
                             marker()
                             check(migrated, quiet)
-                            return admit(migrated, enrolled_worker)
+                            gates_readback = admit(migrated, enrolled_worker)
+                            require(callable(gates_readback))
+                            entered_release = False
+
+                            def begin_release():
+                                # No launch here. Preserve the financial gate callback
+                                # for GATES_PASSED, and the original mutation deadline.
+                                nonlocal entered_release
+                                require(not entered_release)
+                                entered_release = True
+                                from erp_sms_release_readback import _release_readback
+                                decision = lease(migrated, admitted=True)
+
+                                def prior():
+                                    marker()
+                                    check(migrated, decision)
+
+                                prior()
+                                renewal = _sms_heartbeat(**common, session=migrated,
+                                    plan_raw=config['plan_raw'], after_retention=True)
+                                require(renewal() is True)
+                                prior()
+                                reports = ROOT / 'reports/deploy'
+
+                                def configuration():
+                                    return tuple(_private(host, reports / name, 0o400, 1024)
+                                        for name in ('protected-configuration.current.json',
+                                                     'biometric-registry.prepared.json'))
+
+                                sealed = configuration()
+                                worker = enrolled_worker()
+                                prior()
+                                read = _release_readback(lock=lock, session=migrated, guard=owned)
+                                execute(migrated, 'begin-release', after, prior)
+                                started = dict(migrated, phase='RELEASE_STARTED')
+                                released_quiet = lease(started)
+
+                                def retained_worker():
+                                    owned()
+                                    require(configuration() == sealed and census('RELEASE_STARTED')[1] == worker)
+                                    return worker
+
+                                boundary = _checkpoint_marker(lock=lock, session=started, pin=pin,
+                                    phase='RELEASE_STARTED', enrolled_worker=retained_worker)
+
+                                def stopped():
+                                    boundary()
+                                    check(started, released_quiet)
+
+                                stopped()
+                                renew_started = _sms_heartbeat(**common, session=started,
+                                    plan_raw=config['plan_raw'], after_retention=True)
+                                require(renew_started() is True and _same_json(read(), started))
+                                stopped()
+                                return started, stopped, gates_readback
+
+                            return begin_release
 
                         return migrated, financial_admission
 

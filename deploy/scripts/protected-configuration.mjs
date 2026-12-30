@@ -364,6 +364,7 @@ async function installationUnderHold() {
       if (result.linkedTemporary) assert.notEqual(result.evidenceOperationId, operationId);
       assert.deepEqual(initialPointer.value, { generation, recoveryReference });
     }
+    assert.equal(Object.hasOwn(result, 'stagedFleetSha256'), Boolean(completion));
     assert.equal(Object.hasOwn(result, 'completionHash'), Boolean(completion));
     assert.equal(Object.hasOwn(result, 'legacyCheckpoint'), Boolean(completion));
     if (completion) {
@@ -388,15 +389,27 @@ async function installationUnderHold() {
     }
     else assert.ok(!stat(pointer));
     assert.ok(expires > Date.now() + 30000 && expiresAt > Date.now() + (early || repairing ? 30000 : 0));
-    return status;
+    // Only a verified completion binds the staged fleet. A committed pointer
+    // alone (including a repaired pointer) supplies no handoff.
+    let enrolled;
+    if (completion) {
+      assert.ok(command === 'inspect-installation' && phase === 'MUTATION_STARTED' && committed &&
+        generation === 1 && digest(result.stagedFleetSha256) && digest(recoveryReference));
+      enrolled = Object.freeze({ stagedFleetSha256: result.stagedFleetSha256,
+        completionHash: completion.hash, recoveryReference });
+    }
+    return { status, enrolled };
   };
 }
 
 export function releaseInstallationResult() {
   assert.ok(['inspect-installation', 'inspect-early-installation', 'reconcile-installation-pointer'].includes(command) && !process.exitCode && inspection);
-  const status = inspection();
+  const read = inspection;
   inspection = undefined;
+  const { status, enrolled } = read();
   process.stdout.write(status);
+  // Same-process observation only. No capability survives the host lease.
+  return enrolled;
 }
 
 // Required extension to the pinned host owner. The host must authenticate

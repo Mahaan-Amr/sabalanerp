@@ -2254,7 +2254,17 @@ async function run(){
     assert.ok(!exists(session));
   }
   if(checkCut){checkCut();checkLock();}
-  if(recovering)runnerModule.releaseInstallationResult();
+  if(recovering){
+    const enrolled=runnerModule.releaseInstallationResult();
+    // The native transition owner compares its own observation against
+    // this independently verified result. A digest can only veto the cut.
+    const expectedCut=process.env.SABALAN_EXPECT_ENROLLED_CUT_SHA256;
+    if(expectedCut!==undefined){
+      assert.ok(command==='inspect-installation' && enrolled && digest.test(expectedCut));
+      assert.equal(hash(JSON.stringify([enrolled.stagedFleetSha256,enrolled.completionHash,
+        enrolled.recoveryReference])),expectedCut);
+    }
+  }
 }
 try{await run();}catch{
   console.error('Protected configuration requires the original verified operations files and deployment lock.');

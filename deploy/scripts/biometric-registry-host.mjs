@@ -3423,7 +3423,7 @@ async function inspectInterruption({challenge, cut, rows, guardCut, inspectFleet
   });
   required(adapter.generation === Number(completed) && adapter.recoveryReference === (completed ? reference : null));
   await readBack(adapter, reference, expected);
-  await inspectFleet();
+  const finalFleet = await inspectFleet();
   await assertOwnership();
   if (repairing) {
     const evidence = await adapter.evidence();
@@ -3461,8 +3461,13 @@ async function inspectInterruption({challenge, cut, rows, guardCut, inspectFleet
       expiresAt: proof.expiresAt});
   }
   const completedEntry = rows.find(row => row.event === 'biometric-installation-completed');
+  if (completedEntry) {
+    required(interruption.status === 'committed' && binding.generation === 1 &&
+      isDeepStrictEqual(finalFleet.staged, initial.staged) && digest(finalFleet.staged?.stagedFleetSha256));
+  }
   return Object.freeze({status: interruption.status, installation: cut.hash, heartbeat: challenge.heartbeat,
-    ...(completedEntry ? {completionHash: completedEntry.hash, legacyCheckpoint: cut.details.legacyCheckpoint} : {}),
+    ...(completedEntry ? {completionHash: completedEntry.hash, legacyCheckpoint: cut.details.legacyCheckpoint,
+      stagedFleetSha256: finalFleet.staged.stagedFleetSha256} : {}),
     operationId, reviewOperationId: review.operationId, journalAnchor, generation: binding.generation,
     ...(interruption.status === 'pointer-evidence-pending' ? {
       evidenceOperationId: interruption.evidence.writer, linkedTemporary: interruption.evidence.linkedTemporary,

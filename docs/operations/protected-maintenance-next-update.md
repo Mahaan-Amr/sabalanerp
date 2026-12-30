@@ -168,9 +168,10 @@ mutation deadline and returns the session, window and begin_installation
 function. Only the original owner may invoke it after the installation gates
 pass. It returns the MUTATION_STARTED session and a one-use prepare_sms
 function bound to the same checkpoint and both original mutation deadlines.
-Keep the stopped readers and their original IDs for SMS and financial
-readback. The supervisor needs those exact identities. No replacement can
-borrow them after creation. Preparation returns the drain observation,
+Keep the stopped readers and their original IDs for SMS readback. The
+financial owner also needs a verified handoff to the created fleet before
+it can continue after enrollment. No replacement can borrow the original
+container IDs. Preparation returns the drain observation,
 expected grant bytes for comparison and a one-use runner. Supply only
 independently authenticated pins to that runner. It checks the closed fleet,
 maintenance and lease on both sides of the supervised command and keeps the
@@ -229,9 +230,16 @@ transaction result from the installation record or from a catalog query.
 
 Only after independent retention may the owner bind the one-use observer in
 erp_sms_finish.py with the original deadlines. It compares the transition
-command against the source heartbeat and reads back the new session and
-journal after the owner transitions and renews. It does not execute either
-command or establish custody.
+command against the source heartbeat. For first enrollment, keep the
+original stopped readers through the SMS transaction and independent
+retention. Stage and enroll through the protected installation owner before
+leaving MUTATION_STARTED. Renew the same lease after the completion append.
+The transition observer invokes the pinned inspection bootstrap, comparing
+the created fleet, completion hash and generation-one reference against
+the independently verified observation. A committed pointer alone cannot
+satisfy this comparison. The observer rechecks the same identities and
+sealed pointer after the owner transitions and renews. It does not run the
+transition, authorize a reader start or establish SMS custody.
 
 Before first installation, the independent backup owner checks the empty
 root-only custody directory under its existing storage locks with

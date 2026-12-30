@@ -69,7 +69,7 @@ def _finish_migrations_readback(*, lock, session, identity, graph, image_inspect
             if env is not None:
                 env.clear()
         require(inputs(original) == (raw, retained))
-        observe = _sms_phase_readback(lock=lock, session=original)
+        observe = _sms_phase_readback(lock=lock, session=original, enrollment_plan=raw)
         guard()
         used = False
     except Exception:

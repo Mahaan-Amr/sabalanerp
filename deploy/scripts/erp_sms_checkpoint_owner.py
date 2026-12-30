@@ -129,13 +129,23 @@ def _retain_checkpoint(*, lock, session, identity, pin, heartbeat, verify):
     return retained
 
 
-def _configuration_cut(*, lock, session, plan_raw, maintenance, mode, action, approval=None):
+def _configuration_cut(*, lock, session, plan_raw, maintenance, mode, action, approval=None, enrolled_cut=None):
     """Run the exact configuration bootstrap pinned in the operator's deploy.sh."""
     installing = {'installation-preflight': 'PREFLIGHT', 'installation-inventory': 'TRAFFIC_BLOCKED',
                   'installation-drain-check': 'TRAFFIC_BLOCKED', 'installation-drain': 'TRAFFIC_BLOCKED',
                   'installation-drained': 'TRAFFIC_BLOCKED',
                   'installation-prepare': 'REMOTE_CHECKPOINT_VERIFIED'}
-    if action in installing:
+    inspecting = action == 'inspect-installation'
+    env = {'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'}
+    if inspecting:
+        require(type(enrolled_cut) is str and re.fullmatch('[a-f0-9]{64}', enrolled_cut))
+        env['SABALAN_EXPECT_ENROLLED_CUT_SHA256'] = enrolled_cut
+    else:
+        require(enrolled_cut is None)
+    if inspecting:
+        require(mode == 'protected' and approval is None and session['phase'] == 'MUTATION_STARTED'
+                and session['bootstrap'] is False and session['maintenanceImages']['planSha256'] == maintenance)
+    elif action in installing:
         require(mode == 'legacy' and session['phase'] == installing[action]
                 and type(approval) is str and re.fullmatch('[a-f0-9]{64}', approval))
     else:
@@ -165,14 +175,14 @@ def _configuration_cut(*, lock, session, plan_raw, maintenance, mode, action, ap
     check()
     command = 'legacy' if mode == 'legacy' and action in ('record', 'verify') else action
     child = subprocess.run(['/usr/bin/node', '--input-type=module', '-', shell.parents[2], plan, maintenance,
-                            '', '', '1', command, ROOT, ROOT / 'reports/deploy/active-deployment-session.json',
+                            session['deploymentId'] if inspecting else '', maintenance if inspecting else '',
+                            '1', command, ROOT, ROOT / 'reports/deploy/active-deployment-session.json',
                             session['deploymentId'], session['releaseId'], session['targetCommit'], session['phase'],
                             *([approval] if action in installing else [])],
-                           input=bootstrap, cwd=ROOT, pass_fds=(9,), capture_output=True,
-                           env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'})
+                           input=bootstrap, cwd=ROOT, pass_fds=(9,), capture_output=True, env=env)
     check()
-    require(child.returncode == 0 and not child.stderr
-            and child.stdout == (mode.encode('ascii') if action == 'status' else b''))
+    expected = b'committed' if inspecting else mode.encode('ascii') if action == 'status' else b''
+    require(child.returncode == 0 and not child.stderr and child.stdout == expected)
 
 
 def _checkpoint_configuration(session):

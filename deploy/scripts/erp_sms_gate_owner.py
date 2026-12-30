@@ -28,12 +28,16 @@ _NAMES = ('postgres-query-and-isolated-write', 'migration-history', 'shipment-st
           'database-file-references', 'checkpoint-manifest', 'database-connection-capacity')
 
 
-def _run_release_gates(*, lock, session, identity, pin, candidate, deadline, boundary, checkpoint_hash, live_pair, guard, admission, maintenance, plan_raw):
-    """Run mandatory gates, then advance only to GATES_PASSED with ingress closed."""
+def _run_native_gates(*, lock, session, identity, pin, candidate, deadline, boundary, checkpoint_hash, mode):
+    """Run exactly one gate command and retain both private report readers."""
     env = {}
     try:
         require(type(lock) is InheritedHost and lock.fd == 9 and Path.cwd() == ROOT
-                and session['phase'] == 'RELEASE_STARTED' and re.fullmatch('[a-f0-9]{64}', checkpoint_hash))
+                and mode in ('RELEASE', 'ROLLBACK') and session['phase'] == mode + '_STARTED'
+                and re.fullmatch('[a-f0-9]{64}', checkpoint_hash))
+        rollback = mode == 'ROLLBACK'
+        if rollback:
+            require(candidate == pin['fleet']['backend']['container'])
         owner, held = os.getpid(), lock.check()
         host = observer()
         operation = session['deploymentId']
@@ -41,10 +45,10 @@ def _run_release_gates(*, lock, session, identity, pin, candidate, deadline, bou
         image = session['rollbackReleaseSet']['nginx']
         require(image == pin['fleet']['nginx']['image'] and re.fullmatch('[a-f0-9]{64}', nginx))
         state = ROOT / '.deploy-state'
-        prefix = 'ingress-' + operation + '-RELEASE-' + nginx
+        prefix = 'ingress-' + operation + '-' + mode + '-' + nginx
         overlay, hosts = state / (prefix + '.yml'), state / (prefix + '.hosts')
         reports = ROOT / 'reports/deploy'
-        target = reports / (operation + '.json')
+        target = reports / (operation + ('.rollback.json' if rollback else '.json'))
         shared = _DIRECTORY / 'deployment-report.json'
 
         def remaining():
@@ -54,7 +58,7 @@ def _run_release_gates(*, lock, session, identity, pin, candidate, deadline, bou
 
         def ingress():
             result = subprocess.run(['/usr/bin/python3', '-ISB', '-X', 'pycache_prefix=/dev/null', str(Path(__file__).with_name('erp_ingress_gate.py')),
-                                     'check', operation, 'RELEASE', nginx, image], pass_fds=(9,), cwd=ROOT,
+                                     'check', operation, mode, nginx, image], pass_fds=(9,), cwd=ROOT,
                                     env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'}, stdin=subprocess.DEVNULL,
                                     capture_output=True, check=True, timeout=min(remaining(), 30))
             require(not result.stderr and 0 < len(result.stdout) < 256)
@@ -74,9 +78,12 @@ def _run_release_gates(*, lock, session, identity, pin, candidate, deadline, bou
                 == transport.verify_original_roles(identity, graph, pin['release']['operation']))
         control, = json.loads(_docker('image', 'inspect', session['controlImage']))
         args, env = _drained_command(session=session, identity=identity, graph=graph, image_inspect=control,
-            action='release-gates', after_retention=True,
+            action='rollback-gates' if rollback else 'release-gates', after_retention=True,
             retention_sha256=receipt['DEPLOYMENT_REMOTE_RETENTION_RECEIPT_SHA256'])
-        require(all(env[key] == value for key, value in receipt.items()))
+        require(all(env[key] == value for key, value in receipt.items())
+                and env['DEPLOYMENT_GATE_MODE'] == mode
+                and env['DEPLOYMENT_ALLOW_MISSING_PERFORMANCE_EXPORT_TABLE'] == 'false'
+                and args[-2:] == ['node', 'dist/scripts/deployment-gates.js'])
         expected = _render_checkpoint(args, env, graph, identity)
         original = ingress()
         # As in deploy.sh, share only the verified private ingress namespace.
@@ -111,10 +118,12 @@ def _run_release_gates(*, lock, session, identity, pin, candidate, deadline, bou
             require(stamp[1] == second[1] and _same_json(report, copy)
                     and started <= stamp[0][4] <= time.time_ns() and started <= second[0][4] <= time.time_ns()
                     and report['format'] == 'sabalan-deployment-report' and report['version'] == 2
-                    and report['mode'] == 'RELEASE' and report['applicationTopology'] == 'erp-only'
+                    and report['mode'] == mode and report['applicationTopology'] == 'erp-only'
                     and all(report[key] == session[key] for key in ('deploymentId', 'releaseId', 'targetCommit')))
             gates = report['gates']
-            require(tuple(row['name'] for row in gates) == _NAMES
+            # deployment-gates.js skips the three release-only migration checks during rollback.
+            expected_names = _NAMES[:1] + _NAMES[4:] if rollback else _NAMES
+            require(tuple(row['name'] for row in gates) == expected_names
                     and all(row['passed'] is True and 'error' not in row for row in gates))
             checkpoint = gates[-2]['details']
             require(checkpoint['checksum'] == checkpoint_hash and checkpoint['releaseId'] == session['releaseId']
@@ -122,6 +131,29 @@ def _run_release_gates(*, lock, session, identity, pin, candidate, deadline, bou
             return (stamp, second), report
 
         pins, report = read()
+
+        def verify(current):
+            require(ingress() == original and remaining() > 0
+                    and _sms_checkpoint_retention(lock=lock, session=current, stage='AFTER_CHECKPOINT') == receipt)
+            latest, document = read()
+            require(latest == pins and _same_json(document, report) and remaining() > 0)
+            return document
+
+        if rollback:
+            # Never retain the rendered environment or expose a transition to the rollback reader.
+            return lambda: verify(session)
+        return pins, report, receipt, read, verify, remaining, graph, control
+    finally:
+        env.clear()
+
+
+def _run_release_gates(*, lock, session, identity, pin, candidate, deadline, boundary, checkpoint_hash, live_pair, guard, admission, maintenance, plan_raw):
+    """Run mandatory gates, then advance only to GATES_PASSED with ingress closed."""
+    try:
+        operation = session['deploymentId']
+        pins, report, receipt, read, verify, remaining, graph, control = _run_native_gates(
+            lock=lock, session=session, identity=identity, pin=pin, candidate=candidate,
+            deadline=deadline, boundary=boundary, checkpoint_hash=checkpoint_hash, mode='RELEASE')
         frozen = live_pair(report)
         require(type(frozen) is dict and set(frozen) == {'checkpoint', 'started', 'paper', 'receipt', 'digest', 'size'})
         require(_sms_checkpoint_retention(lock=lock, session=session, stage='AFTER_CHECKPOINT') == receipt)
@@ -165,9 +197,7 @@ def _run_release_gates(*, lock, session, identity, pin, candidate, deadline, bou
         _configuration_cut(lock=lock, session=current, plan_raw=plan_raw, maintenance=maintenance,
                            mode='protected', action='verify-enrollment', release_deadline=deadline)
         boundary(current)
-        latest, document = read()
-        require(latest == pins and _same_json(document, report) and ingress() == original
-                and _sms_checkpoint_retention(lock=lock, session=current, stage='AFTER_CHECKPOINT') == receipt)
+        verify(current)
         boundary(current)
         # A phase transition and a maintenance marker change are distinct.
         # Both observations still require closed public ingress. No command
@@ -186,14 +216,12 @@ def _run_release_gates(*, lock, session, identity, pin, candidate, deadline, bou
                 require(not consumed)
                 consumed = True
                 boundary(current)
-                require(ingress() == original and read()[0] == pins)
+                verify(current)
                 opened = advance(current, 'begin-traffic', transition_read)[0]
                 boundary(opened)
                 cut = advance(opened, 'heartbeat', heartbeat_read)
                 boundary(cut[0])
-                latest, document = read()
-                require(latest == pins and _same_json(document, report) and ingress() == original
-                        and _sms_checkpoint_retention(lock=lock, session=cut[0], stage='AFTER_CHECKPOINT') == receipt)
+                verify(cut[0])
                 boundary(cut[0])
                 require(remaining() > 0)
                 return cut
@@ -203,8 +231,6 @@ def _run_release_gates(*, lock, session, identity, pin, candidate, deadline, bou
         return current, pins, frozen, receipt.copy(), advance_traffic
     except Exception:
         raise RuntimeError('ERP_SMS_RELEASE_GATES_HOLD') from None
-    finally:
-        env.clear()
 
 
 def _verify_started(candidate, session, remaining):

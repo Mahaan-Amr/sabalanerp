@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto';
 import {isDeepStrictEqual as same} from 'node:util';
-import {erpApiCarrierPlan, recoveryApiMounts} from './erp-api-carrier.mjs';
+import {erpApiCarrierPlan, recoveryApiMounts, blockedApiHealth, closedPredecessor} from './erp-api-carrier.mjs';
 import {retainedApiGraph} from './erp-retained-api-staging.mjs';
 import {canonicalConfigurationSha256 as canonical} from './canonical-previous-release-configuration.mjs';
 
@@ -37,7 +37,9 @@ export function captureRetainedApis(inventory, worker, readers = []) {
     const {Config: config, HostConfig: host, State: state, RestartCount, Image, Mounts} = matches[0];
     const labels = config.Labels;
     check(Image === old.image && config.Image === Image && state.Status === 'running' &&
-      state.Running && !state.Paused && !state.Restarting && state.Health.Status === 'healthy' &&
+      state.Running && !state.Paused && !state.Restarting &&
+      (closedPredecessor(old) ? blockedApiHealth(matches[0], inventory.deploymentId) === old.health :
+        state.Health.Status === 'healthy') &&
       hash([state.Pid,state.StartedAt,RestartCount]) === old.instanceSha256 &&
       hash([state.StartedAt,RestartCount]) === old.lifetimeSha256 &&
       labels['com.docker.compose.project'] === 'sabalanerp' && labels['com.docker.compose.service'] === old.service &&
@@ -45,7 +47,7 @@ export function captureRetainedApis(inventory, worker, readers = []) {
       !host.Privileged && !host.AutoRemove && !host.PublishAllPorts && !host.CapAdd?.length &&
       !host.PidMode && !host.Init && !Object.keys(host.PortBindings ?? {}).length && config.StopTimeout === 300);
     const env = environment(config.Env);
-    check(old.status === 'running' && old.health === 'healthy' && digest(old.activeClaimSha256) &&
+    check(old.status === 'running' && (old.health === 'healthy' || closedPredecessor(old)) && digest(old.activeClaimSha256) &&
       same(config.Cmd,['sh','scripts/with-backend-control-ownership.sh','sh','scripts/start-backend.sh']) &&
       (config.Entrypoint === null || same(config.Entrypoint,['docker-entrypoint.sh'])) &&
       !Object.keys(env).some(k => k.startsWith('DEPLOYMENT_SMS_') || k === 'ERP_API_QA_SHA256' ||

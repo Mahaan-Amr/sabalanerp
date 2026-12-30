@@ -1,6 +1,6 @@
 import { legacyHistory, legacyJournalPrefix } from './biometric-legacy-journal.mjs';
 import { priorWorkerTuples } from './erp-worker-bind-identity.mjs';
-import {nativeApiSlotBind} from './erp-api-carrier.mjs';
+import {nativeApiSlotBind,closedPredecessor,blockedApiHealth} from './erp-api-carrier.mjs';
 import fs from 'node:fs';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import path from 'node:path';
@@ -822,7 +822,7 @@ function recordedReaders(rows, request, session, approval, capturing = false) {
   }
   required(inventory.readers.length && new Set(inventory.carriers.map(c => c.id)).size === services.size &&
     isDeepStrictEqual(inventory.carriers.map(c => c.service), [...services.keys()].sort()) &&
-    inventory.carriers.every(c => c.status === 'running' && c.health === 'healthy' && c.image === services.get(c.service) &&
+    inventory.carriers.every(c => c.status === 'running' && (c.health === 'healthy' || closedPredecessor(c)) && c.image === services.get(c.service) &&
       [c.id, c.activeClaimSha256, c.instanceSha256, c.lifetimeSha256, c.mountsSha256].every(digest)) &&
     inventory.carriers[0].activeClaimSha256 === inventory.priorWorker);
   if (!beforeDrain) required(approval.closureSha256 === readerClosure(rows, session));
@@ -1976,7 +1976,9 @@ function readerRecoverySteps({reports, remote, trust, request, binding, approval
           claim.databaseQuiet === true && claim.nativeStatus === 0 &&
           sha(JSON.stringify(claim)) === terminalClaims[position]);
       } else {
-        required(state.Status === 'running' && state.Running === true && state.Health?.Status === 'healthy' &&
+        required(state.Status === 'running' && state.Running === true &&
+          (state.Health?.Status === 'healthy' || (closedPredecessor(current) &&
+            blockedApiHealth(row,deploymentId) === current.health)) &&
           state.Pid > 1 && claim.phase === 'ACTIVE' &&
           sha(JSON.stringify([state.Pid, state.StartedAt, row.RestartCount])) === current.instanceSha256);
         if (standalone) required(current.activeClaimSha256 === workerSha256 && erpWorkerSha256(row) === workerSha256);

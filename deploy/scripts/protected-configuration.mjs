@@ -805,13 +805,14 @@ async function readerInventory(request, rollbackReleaseSetSha256, guard, recorde
   const inventoryHeartbeat = recorded ? recorded.heartbeat : request.heartbeat;
   // During an ordered drain, only the exact prefix already stopped may
   // have terminal claims. All remaining identities must still be live.
+  const blockedDeployment = phase === 'TRAFFIC_BLOCKED' && command.startsWith('installation-') ? deploymentId : undefined;
   const stopped = closed === true ? new Set(recorded.carriers.map(row => row.id)) :
     closed === false || closed === inspectInterruptedDrain ? new Set() : closed;
   const isStopped = row => stopped.has(row.Id);
   const { verifyRetiredApi } = await import('./erp-frontend-slots.mjs');
   const { BrowserRoutingStore } = await import('./browser-routing-store.mjs');
   const { compileBrowserApiBindings, erpApiService } = await import('./browser-release-routing.mjs');
-  const { erpWorkerSha256, verifyErpApiCarrier, verifyApiSlotInventory } = await import('./erp-api-carrier.mjs');
+  const { erpWorkerSha256, verifyErpApiCarrier, verifyApiSlotInventory, closedPredecessor } = await import('./erp-api-carrier.mjs');
   const routing = new BrowserRoutingStore({ directory: path.join(repository, '.deploy-state/erp-blue-green/publications') });
   const docker = args => execFileSync('/usr/bin/docker', ['--host=unix:///var/run/docker.sock', ...args], {
     encoding: 'utf8', env: { PATH: '/usr/bin:/bin' }, timeout: 10000, maxBuffer: 16 * 1024 ** 2,
@@ -895,7 +896,9 @@ async function readerInventory(request, rollbackReleaseSetSha256, guard, recorde
     }
     if (isStopped(row)) assert.ok(row.State.Status === 'exited' && row.State.Running === false &&
       row.State.Pid === 0 && row.State.ExitCode === 0 && !row.State.Error && Number.isFinite(Date.parse(row.State.FinishedAt)));
-    else assert.ok(row.State.Status === 'running' && row.State.Running && row.State.Health?.Status === 'healthy' && row.State.Pid > 1);
+    else assert.ok(row.State.Status === 'running' && row.State.Running && row.State.Pid > 1 &&
+      (row.State.Health?.Status === 'healthy' || (blockedDeployment && row.State.Health?.Status === 'unhealthy' &&
+        closedPredecessor({service,id:row.Id,image:row.Image,health:'maintenance-closed'}))));
     rows.set(service, row);
   }
   const backend = rows.get('backend');
@@ -914,7 +917,7 @@ async function readerInventory(request, rollbackReleaseSetSha256, guard, recorde
       assert.ok(!expected.has(service));
       const addresses = row.Config.Env.filter(line => line.startsWith('ERP_API_EDGE_IPV4='));
       assert.equal(addresses.length, 1);
-      if (!isStopped(row)) verifyErpApiCarrier({ row, binding, workerSha256: priorWorker, edgeAddress: addresses[0].split('=')[1] });
+      if (!isStopped(row)) verifyErpApiCarrier({ row, binding, blockedDeployment, workerSha256: priorWorker, edgeAddress: addresses[0].split('=')[1] });
       // A stopped API's terminal claim still belongs to the drained Worker.
       const claimWorker = recovering && isStopped(row) ? originalWorker : priorWorker;
       claims.set(service, readerClaim(binding.buildId, claimWorker, isStopped(row),
@@ -932,7 +935,9 @@ async function readerInventory(request, rollbackReleaseSetSha256, guard, recorde
   } else assert.equal(expectedSlots.length, 0);
   const carriers = [...expected].sort().map(service => {
     const row = rows.get(service);
-    return { service, id: row.Id, image: row.Image, status: row.State.Status, health: row.State.Health?.Status ?? null,
+    return { service, id: row.Id, image: row.Image, status: row.State.Status,
+      health: !isStopped(row) && blockedDeployment && row.State.Health.Status === 'unhealthy' ?
+        'maintenance-closed' : row.State.Health?.Status ?? null,
       activeClaimSha256: claims.get(service).active,
       instanceSha256: hash([row.State.Pid, row.State.StartedAt, row.RestartCount]),
       lifetimeSha256: hash([row.State.StartedAt, row.RestartCount]), mountsSha256: readerMountsSha256(row.Mounts) };

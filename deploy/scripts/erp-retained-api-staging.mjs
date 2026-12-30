@@ -1,7 +1,7 @@
 import {createHash} from 'node:crypto';
 import {posix as path} from 'node:path';
 import {isDeepStrictEqual as same} from 'node:util';
-import {assertServingContext, createdErpApiCarrierPlan, nativeApiSlotBind} from './erp-api-carrier.mjs';
+import {assertServingContext, createdErpApiCarrierPlan, nativeApiSlotBind, retainedMaintenanceTest} from './erp-api-carrier.mjs';
 import {registrySource, registryTarget} from './biometric-registry-binding.mjs';
 
 const apiCommit = '0607764cfee13baed3ee7638acd966e5e711daaf';
@@ -22,11 +22,14 @@ const apiHealthTest = ['CMD','node','-e',
   + "process.exit(r.ok&&body.ready===true&&body.runtimeRole==='erp-api'&&"
   + "(terminal&&store?cap==='durable-v1':!terminal&&!store&&cap===null)?0:1)}).catch(()=>process.exit(1))"];
 
-function healthcheck(health) {
+function healthcheck(health, service, image) {
   check(same(health.Test, legacyApiHealthTest) || same(health.Test, apiHealthTest));
   check(health.Interval === 3000000000 && health.Timeout === 3000000000 && health.Retries === 10 &&
     Object.keys(health).every(k => ['Test','Interval','Timeout','Retries','StartPeriod','StartInterval'].includes(k)));
-  const result = {test:health.Test.map(escape), interval:'3s', timeout:'3s', retries:10};
+  const retained = service==='backend-api-eef95fa19bdf392147f29ef40d825e292a10511308981c54' &&
+    image==='sha256:1c079f5e0b3f12bd410ccb8b2dc267d19426b961394fddd911131497784d6f13';
+  if (retained) check(same(health.Test,legacyApiHealthTest));
+  const result = {test:(retained ? retainedMaintenanceTest : health.Test).map(escape), interval:'3s', timeout:'3s', retries:10};
   for (const [key, name] of [['StartPeriod','start_period'], ['StartInterval','start_interval']]) {
     if (!Object.hasOwn(health,key)) continue;
     check(Number.isSafeInteger(health[key]) && health[key] >= 0);
@@ -201,7 +204,7 @@ export function retainedApiGraph({service,image,buildId,groups,health,env,projec
       group_add:[...groups],networks:['app_network'],volumes:mounts,
       labels:{'io.sabalan.browser.build-id':escape(buildId)},
       environment:Object.fromEntries(Object.entries(env).map(([k,v]) => [k,escape(v)])),
-      healthcheck:healthcheck(health)}
+      healthcheck:healthcheck(health,service,image)}
   }};
 }
 

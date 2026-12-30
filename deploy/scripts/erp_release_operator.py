@@ -1043,6 +1043,27 @@ def _supervise_sms(operator_commit, operation, target, manifest_digest, registry
             publish()
             guard()
         require(_systemd_owner(os.getpid()) == owner)
+    except BaseException as failure:
+        # Keep the unit streams closed. Only code locations are diagnostic,
+        # never messages, frame values, process arguments or source lines.
+        try:
+            require(lock.check() and _systemd_owner(os.getpid()) == owner)
+            trace, seen = [], set()
+            error = failure
+            while error is not None and id(error) not in seen and len(seen) < 12:
+                seen.add(id(error))
+                frame = error.__traceback__
+                while frame is not None and len(trace) < 64:
+                    file = Path(frame.tb_frame.f_code.co_filename)
+                    if file.parent == HERE and re.fullmatch(r'[a-z0-9_-]+[.]py', file.name):
+                        trace.append([file.name, frame.tb_lineno])
+                    frame = frame.tb_next
+                error = error.__cause__ or error.__context__
+            exclusive(host, BASE / ('hold-' + operation + '.json'),
+                      host.owner.encode(dict(operator=operator_commit, operation=operation, trace=trace)))
+        except Exception:
+            pass  # Preserve the original failure and its terminal code.
+        raise
     finally:
         os.close(9)
 

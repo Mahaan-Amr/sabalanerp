@@ -12,7 +12,7 @@ from erp_release_operator import BASE, ENV_FILE, ROOT, require
 from erp_sms_checkpoint_control import _drained_command
 from erp_sms_checkpoint_owner import _configuration_cut, _render_checkpoint
 from erp_sms_installation import _pin_sms_roles, _reviewed_inputs, armed_hold
-from erp_sms_lease import _unique
+from erp_sms_lease import _private, _unique
 from erp_sms_owner_sources import _check_sms_owner_sources
 from erp_sms_plan import _check_enrolled_observer, _refresh_review, inspect_plan
 from erp_sms_prepared_readback import _prepared_readback
@@ -86,12 +86,39 @@ def _prepare_sms_release(*, lock, operation, maintenance, comparison, operator_c
     first = armed_hold(host, lock, fleet['previousBackendImage'])[0]
     database = pg.verify()
     before_stop = _stop_inventory(lock=lock, operation=operation, identity=database, pin=first)
+
+    # The independent reader admission consumes the original Worker's plan.
+    # Produce it while the host is still serving, never after the first signal.
+    drain = ROOT / '.deploy-state' / ('legacy-backend-drain-' + operation + '.json')
+    worker = first['fleet']['backend']
+    tool = Path(__file__).with_name('legacy-backend-signal.py')
+    require(host.file_digest(tool) == plan['operations']['files']['deploy/scripts/legacy-backend-signal.py'])
+    for suffix in ('.json', '.signal-intent.json', '.signal-result.json', '.observer-deadline.json'):
+        require(not os.path.lexists(drain.with_suffix(suffix)))
+    idle()
+    result = subprocess.run(['/usr/bin/python3', '-ISB', '-X', 'pycache_prefix=/dev/null', tool,
+                             '--preflight', files[1], ENV_FILE, worker['image'], drain],
+                            pass_fds=(9,), cwd=ROOT, stdin=subprocess.DEVNULL, capture_output=True,
+                            env=dict(PATH='/usr/bin:/bin', LC_ALL='C', DEPLOYMENT_ID=operation,
+                                     DEPLOYMENT_RELEASE_ID=operation[7:], DEPLOYMENT_APPLICATION_TOPOLOGY='erp-only'),
+                            timeout=90, check=True)
+    idle()
+    proof, drain_pin = _private(host, drain, 0o400, 1024**2)
+    require(not result.stderr and json.loads(result.stdout, object_pairs_hook=_unique) ==
+            dict(format='sabalan-legacy-backend-signal/v2', mode='--preflight', passResult=True))
+    original = proof['snapshot']['container']
+    require(proof['format'] == 'sabalan-legacy-backend-signal/v2' and proof['deploymentId'] == operation
+            and proof['releaseId'] == operation[7:] and proof['signalDelivered'] is False
+            and proof['productionMutation'] is False and original['kind'] == 'NATIVE_WRAPPER_NOT_REQUIRED'
+            and original['containerId'] == worker['container'] and original['image'] == worker['image']
+            and proof['legacyExternalEffectRisk'] is None and proof['manualStopPreflight'] is None)
     previous, rollback = _previous(first, database)
     from erp_sms_drain import _retired_postgres
     retired = _retired_postgres(rollback['postgres'])
 
     def check_retired():
-        require(lock.check() == held and _retired_postgres(rollback['postgres']) == retired)
+        require(lock.check() == held and _retired_postgres(rollback['postgres']) == retired
+                and _private(host, drain, 0o400, 1024**2) == (proof, drain_pin))
     project = _docker('ps', '-aq', '--no-trunc', '--filter',
                       'label=com.docker.compose.project=sabalanerp').decode('ascii').splitlines()
     expected_ids = [item['container'] for item in first['fleet'].values()] + [retired[0]]

@@ -33,7 +33,7 @@ def _stop_inventory(*, lock, operation, identity, pin):
         require(0 < len(raw) <= 1024**2)
         return json.loads(raw, object_pairs_hook=_unique)
 
-    def snapshot():
+    def snapshot(blocked=None):
         guard()
         ids = _docker('ps', '--no-trunc', '-q', '--filter',
                       'label=com.docker.compose.project=sabalanerp').decode('ascii').split()
@@ -51,10 +51,24 @@ def _stop_inventory(*, lock, operation, identity, pin):
             row = inspect('inspect', '--type=container', '--format', projection, item['container'])
             (cid, image, name, project, service, oneoff, status, pid, code, oom, running, restarting,
              paused, dead, error, birth, finish, restarts, health, build, commit, links) = row
+            # This retained image closes loopback readiness with the public marker.
+            # Bind its closed response to the exact healthy, pre-block lifetime.
+            if role == api and blocked is not None and image == 'sha256:1c079f5e0b3f12bd410ccb8b2dc267d19426b961394fddd911131497784d6f13':
+                require(cid == '54af2b78e0ab4edb2b6c35d831ea25127316a88b17818d10bbb383b4f2361f8c'
+                        and service == 'backend-api-eef95fa19bdf392147f29ef40d825e292a10511308981c54'
+                        and commit == '0607764cfee13baed3ee7638acd966e5e711daaf'
+                        and birth == '2026-12-28T18:26:53.78984932Z' and restarts == 0
+                        and health == 'unhealthy' and baseline[0][api][18] == 'healthy'
+                        and blocked['phase'] == 'TRAFFIC_BLOCKED' and blocked['deploymentId'] == operation)
+                probe = """fetch('http://127.0.0.1:5000/api/ready',{redirect:'error',signal:AbortSignal.timeout(2000)})
+.then(async r=>{if(r.status===503 && (await r.text())==='{"ready":false}')console.log('closed')})"""
+                require(_docker('exec',cid,'node','-e',probe) == b'closed\n')
+            else:
+                require(health == 'healthy')
             require((cid, image, name, project, service, oneoff) ==
                     (item['container'], item['image'], '/sabalanerp-' + role + '-1', 'sabalanerp', role, 'False')
                     and status == 'running' and running is True and type(pid) is int and pid > 1
-                    and health == 'healthy' and error == '' and type(restarts) is int and restarts >= 0
+                    and error == '' and type(restarts) is int and restarts >= 0
                     and all(flag is False for flag in (oom, restarting, paused, dead))
                     and 0 < _nanos(birth) <= time.time_ns())
             require(set(links) == ({app, ingress} if role in gateways else {app}))
@@ -67,6 +81,7 @@ def _stop_inventory(*, lock, operation, identity, pin):
             if role == api:
                 require(api in links[app]['Aliases'] and re.fullmatch('[a-z][a-z0-9_-]{7,95}', build)
                         and hashlib.sha256(build.encode('ascii')).hexdigest() == slot)
+            # Health is verified above at each sample. Compare all other fields exactly.
             observed[role] = row
 
         edge_ip = observed['erp-release-edge'][-1][app]['IPAddress']
@@ -174,14 +189,21 @@ def _stop_inventory(*, lock, operation, identity, pin):
                         _private(host, marker, 0o600, 8192)[1],
                         _private(host, receipt, 0o400, 4096)[1])
 
+            def same_carriers():
+                sample = snapshot(blocked)
+                expected = deepcopy(baseline)
+                if expected[0][api][1] == 'sha256:1c079f5e0b3f12bd410ccb8b2dc267d19426b961394fddd911131497784d6f13':
+                    expected[0][api][18] = 'unhealthy'
+                return sample == expected
+
             before = files()
             _active_marker(lock=lock, session=blocked, pin=armed, advisory_pid=advisory_pid)
             hold()
             _verify_early_lease(lock, current=blocked, database=database,
                                 advisory_pid=advisory_pid, phase='TRAFFIC_BLOCKED')
-            require(snapshot() == baseline and files() == before)
+            require(same_carriers() and files() == before)
             available()
-            require(snapshot() == baseline and files() == before)
+            require(same_carriers() and files() == before)
             guard()
             # The inventory and independent drain check can take time.
             # Re-observe the same six carriers after the execution heartbeat,
@@ -197,10 +219,10 @@ def _stop_inventory(*, lock, operation, identity, pin):
                 require(_same_json(blocked, original) and files() == before)
                 hold()
                 available()
-                require(snapshot() == baseline)
+                require(same_carriers())
                 _verify_early_lease(lock, current=blocked, database=database,
                                     advisory_pid=advisory_pid, phase='TRAFFIC_BLOCKED')
-                require(files() == before and snapshot() == baseline and files() == before)
+                require(files() == before and same_carriers() and files() == before)
                 guard()
                 return baseline
 

@@ -775,8 +775,19 @@ function readerObservations(r, rows, policy, source, second, step) {
         typeof claim.stoppedBySignal === 'boolean');
       for (const key of ['nativeReaped','databaseQuiet','nativeStatus','stoppedBySignal','activeClaimSha256']) delete active[key];
       terminals.set(service, sha(JSON.stringify(JSON.parse(bytes))));
-    } else check(item.status === 'running' && item.health === 'healthy' && item.running === true &&
-      Number.isSafeInteger(item.pid) && item.pid > 1);
+    } else {
+      // Only the original reader's loopback probe closes with the marker.
+      // Both independently captured samples above must agree, including the claim.
+      const blocked = item.health === 'maintenance-closed' && beat.phase === 'TRAFFIC_BLOCKED' &&
+        ['installation-inventory','installation-drain-check','installation-drain'].includes(r.command) &&
+        service === 'backend-api-eef95fa19bdf392147f29ef40d825e292a10511308981c54' &&
+        item.container === '54af2b78e0ab4edb2b6c35d831ea25127316a88b17818d10bbb383b4f2361f8c' &&
+        item.image === 'sha256:1c079f5e0b3f12bd410ccb8b2dc267d19426b961394fddd911131497784d6f13' &&
+        item.startedAt === '2026-12-28T18:26:53.78984932Z' && item.restartCount === 0 &&
+        claim.commit === '0607764cfee13baed3ee7638acd966e5e711daaf' && item.error === '';
+      check(item.status === 'running' && (item.health === 'healthy' || blocked) && item.running === true &&
+        Number.isSafeInteger(item.pid) && item.pid > 1);
+    }
     const activeClaimSha256 = sha(nativeReaderBytes(active));
     const lifetimeSha256 = sha(JSON.stringify([item.startedAt, item.restartCount]));
     check((!closed || claim.activeClaimSha256 === activeClaimSha256) &&

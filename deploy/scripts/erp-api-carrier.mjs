@@ -24,6 +24,65 @@ const apiHealthTest = ['CMD','node','-e',
   + "process.exit(r.ok&&body.ready===true&&body.runtimeRole==='erp-api'&&"
   + "(terminal&&store?cap==='durable-v1':!terminal&&!store&&cap===null)?0:1)}).catch(()=>process.exit(1))"];
 
+// A retained API has no public admission while the shared marker exists.
+// Verify the live guardian, its precise Worker and the closed HTTP listener.
+// Without a marker the original API readiness/DB check is mandatory.
+export const retainedMaintenanceTest = ['CMD','node','-e',String.raw`
+const fs=require('node:fs'), crypto=require('node:crypto'), assert=require('node:assert/strict');
+const root='/app/recovery-coordination/', env=process.env;
+const hash=bytes=>crypto.createHash('sha256').update(bytes).digest('hex');
+function read(file) {
+  const stat=fs.lstatSync(file);
+  assert(stat.isFile() && stat.uid===0 && stat.nlink===1 && stat.size<=16384 &&
+    !(stat.mode & 0o077) && fs.realpathSync(file)===file);
+  return fs.readFileSync(file);
+}
+function marker() {
+  try {return read(root+'deployment-maintenance.json');}
+  catch (error) {if(error.code!=='ENOENT')throw error;return null;}
+}
+async function probe() {
+  assert(env.BACKEND_RUNTIME_ROLE==='erp-api' && env.ERP_API_IMAGE==='sha256:1c079f5e0b3f12bd410ccb8b2dc267d19426b961394fddd911131497784d6f13' &&
+    env.APP_COMMIT==='0607764cfee13baed3ee7638acd966e5e711daaf');
+  const slot=hash(env.ERP_API_BUILD_ID);
+  assert('backend-api-'+slot.slice(0,48)==='backend-api-eef95fa19bdf392147f29ef40d825e292a10511308981c54');
+  const before=marker();
+  const response=await fetch('http://127.0.0.1:5000/api/ready',{redirect:'error',signal:AbortSignal.timeout(2000)});
+  const body=await response.json();
+  if(!before) {
+    assert(response.status===200 && body.ready===true && body.runtimeRole==='erp-api' && !marker());
+    return;
+  }
+  const m=JSON.parse(before);
+  assert(/^deploy-[0-9]{8}T[0-9]{6}Z-[a-f0-9]{16}-release$/.test(m.deploymentId) &&
+    m.deploymentId==='deploy-'+m.releaseId && Number.isFinite(Date.parse(m.activatedAt)));
+  assert.equal(response.status,503);
+  assert.deepEqual(body,{ready:false});
+  const dir=root+'erp-api/'+slot+'/';
+  const file=dir+'deployment-runtime-native.json';
+  const workerFile=root+'deployment-runtime-native.json';
+  const active=read(file), original=read(workerFile);
+  const api=JSON.parse(active), worker=JSON.parse(original);
+  assert(api.role==='erp-api' && api.phase==='ACTIVE' && worker.role==='standalone' && worker.phase==='ACTIVE' &&
+    api.format===worker.format && api.format==='sabalan-runtime-native/v1' &&
+    api.workerSha256===hash(original) && api.clusterIdentifier===worker.clusterIdentifier &&
+    api.buildId===env.ERP_API_BUILD_ID && api.commit===env.APP_COMMIT && api.edgeAddress===env.ERP_API_EDGE_IPV4);
+  assert.deepEqual(api.initialDatabase,worker.initialDatabase);
+  assert.deepEqual(api.connection,worker.connection);
+  const guard=api.guardian, fd=fs.statSync('/proc/1/fd/9',{bigint:true});
+  const lock=fs.lstatSync(dir+'deployment-runtime-control.lock',{bigint:true});
+  assert(guard.pid===1 && guard.pidNamespace===fs.readlinkSync('/proc/1/ns/pid') &&
+    guard.startTicks===fs.readFileSync('/proc/1/stat','utf8').split(') ').at(-1).split(' ')[19] &&
+    guard.bootId===fs.readFileSync('/proc/sys/kernel/random/boot_id','utf8').trim() &&
+    lock.isFile() && lock.nlink===1n && fd.ino===lock.ino && fd.dev===lock.dev &&
+    api.lock.inode===String(fd.ino) && api.lock.device===String(fd.dev) &&
+    fs.readFileSync('/proc/1/fdinfo/9','utf8').split('\n').some(line=>/^lock:\s+\d+:\s+FLOCK\s+ADVISORY\s+WRITE\s+/.test(line) &&
+      line.trim().endsWith(':'+fd.ino+' 0 EOF')));
+  assert(read(file).equals(active) && read(workerFile).equals(original) && before.equals(marker()));
+}
+probe().then(()=>process.exit(0),()=>process.exit(1));
+`];
+
 export function erpApiCarrierPlan({buildId,image,commit,workerSha256,edgeAddress}) {
   assert.match(image,/^sha256:[a-f0-9]{64}$/);
   assert.match(commit,/^[a-f0-9]{40}$/);
@@ -134,6 +193,45 @@ export function erpWorkerSha256(backend) {
   return sha(raw);
 }
 
+// The original API responds 503 to its own role-only readiness test during
+// Maintenance. Never reuse this result for serving, launch or publication.
+const predecessorId = '54af2b78e0ab4edb2b6c35d831ea25127316a88b17818d10bbb383b4f2361f8c';
+const predecessorImage = 'sha256:1c079f5e0b3f12bd410ccb8b2dc267d19426b961394fddd911131497784d6f13';
+const predecessorService = 'backend-api-eef95fa19bdf392147f29ef40d825e292a10511308981c54';
+export function closedPredecessor(carrier) {
+  return carrier.id === predecessorId && carrier.image === predecessorImage &&
+    carrier.service === predecessorService && carrier.health === 'maintenance-closed';
+}
+
+export function blockedApiHealth(row, deploymentId) {
+  const {Config:config,State:state} = row;
+  const service = config.Labels['com.docker.compose.service'];
+  if (row.Id !== predecessorId || !deploymentId) {
+    assert.equal(state.Health?.Status,'healthy');
+    return 'healthy';
+  }
+  assert.ok(service === predecessorService && row.Image === predecessorImage &&
+    config.Labels['io.sabalan.performance.source-commit'] === '0607764cfee13baed3ee7638acd966e5e711daaf' &&
+    row.RestartCount === 0 && state.StartedAt === '2026-12-28T18:26:53.78984932Z' &&
+    state.Running && !state.Paused && !state.Restarting && !state.Dead && !state.OOMKilled &&
+    state.Error === '' && state.Health.Status === 'unhealthy' && state.Health.FailingStreak >= 10);
+  assert.deepEqual(config.Healthcheck.Test,legacyApiHealthTest);
+  const marker = volumeFor(row,false)+'/deployment-maintenance.json';
+  assert.equal(marker,'/var/lib/docker/volumes/sabalanerp_recovery_coordination/_data/deployment-maintenance.json');
+  const bytes = readClaim(marker);
+  const value = JSON.parse(bytes);
+  const session = JSON.parse(readClaim('/opt/sabalanerp/reports/deploy/active-deployment-session.json'));
+  assert.ok(session.phase === 'TRAFFIC_BLOCKED' && session.deploymentId === deploymentId &&
+    value.deploymentId === deploymentId && value.releaseId === session.releaseId &&
+    'deploy-'+value.releaseId === deploymentId && Date.parse(value.activatedAt) > Date.parse(state.StartedAt));
+  const probe = `fetch('http://127.0.0.1:5000/api/ready',{redirect:'error',signal:AbortSignal.timeout(2000)})
+    .then(async r=>{if(r.status===503 && (await r.text())==='{"ready":false}')console.log('closed')})`;
+  assert.equal(execFileSync('/usr/bin/docker',['--host=unix:///var/run/docker.sock','exec',row.Id,'node','-e',probe],
+    {env:{PATH:'/usr/bin:/bin'},stdio:['ignore','pipe','pipe'],timeout:5000,encoding:'utf8'}),'closed\n');
+  assert.deepEqual(readClaim(marker),bytes);
+  return 'maintenance-closed';
+}
+
 export function verifyErpApiCarrier(input) {
   return verifyCarrier(input,'unless-stopped');
 }
@@ -177,7 +275,7 @@ export function createdErpApiCarrierPlan({binding,priorWorker,claim,carrier}) {
     const plan=erpApiCarrierPlan({buildId,image,commit,workerSha256:priorWorker,edgeAddress});
     verifyErpApiClaim({claim,plan,interrupted:true});
     assert.deepEqual(binding,{...plan.binding,buildId,browserManifestSha256:binding.browserManifestSha256});
-    assert.ok(carrier.service===plan.service && carrier.image===image && carrier.status==='running' && carrier.health==='healthy' &&
+    assert.ok(carrier.service===plan.service && carrier.image===image && carrier.status==='running' && (carrier.health==='healthy'||closedPredecessor(carrier)) &&
       [carrier.id,carrier.mountsSha256,carrier.activeClaimSha256,priorWorker].every(v=>typeof v==='string' && digest.test(v)) &&
       claim.activeClaimSha256===carrier.activeClaimSha256 && claim.workerSha256===priorWorker &&
       claim.commandSha256===sha('["sh","scripts/start-backend.sh"]\n'));
@@ -270,7 +368,7 @@ export function verifyEphemeralApi({row,binding,workerSha256,edgeAddress,nonce})
   return verifyCarrier({row,binding,workerSha256,edgeAddress},'no');
 }
 
-function verifyCarrier({row,binding,workerSha256,edgeAddress,interrupted=false,rebinding=false,returnSource,qaPlanSha256},restart) {
+function verifyCarrier({row,binding,workerSha256,edgeAddress,blockedDeployment,interrupted=false,rebinding=false,returnSource,qaPlanSha256},restart) {
   const {Config:config,HostConfig:host,State:state}=row;
   assertServingContext(row,qaPlanSha256!=null);
   const labels=config.Labels, env=envOf(row);
@@ -290,7 +388,7 @@ function verifyCarrier({row,binding,workerSha256,edgeAddress,interrupted=false,r
     && host.RestartPolicy.Name===restart && state.Running && state.Pid>1
     && Object.keys(row.NetworkSettings.Networks).join()===network
     && row.NetworkSettings.Networks[network].Aliases.includes(service)
-    && (interrupted || rebinding || buildId===returnSource || state.Health.Status==='healthy'),'ERP_API_CARRIER_CHANGED');
+    && (interrupted || rebinding || buildId===returnSource || (blockedDeployment ? blockedApiHealth(row,blockedDeployment) : state.Health.Status==='healthy')),'ERP_API_CARRIER_CHANGED');
   assert.deepEqual(config.Cmd,['sh','scripts/with-backend-control-ownership.sh','sh','scripts/start-backend.sh']);
   const grants=row.Mounts.filter(m=>m.Destination===grantMount);
   assert.ok(grants.length===1 && !grants[0].RW && grants[0].Type==='bind' && grants[0].Source===plan.grants);
@@ -310,7 +408,11 @@ function verifyCarrier({row,binding,workerSha256,edgeAddress,interrupted=false,r
   // --no-recreate and publication can both reuse a running container.
   // Only a pre-receipt image may keep the exact historical role-only probe.
   const test=config.Healthcheck?.Test;
-  if (Array.isArray(test) && test.length===legacyApiHealthTest.length && legacyApiHealthTest.every((v,i)=>test[i]===v)) {
+  const retained = Array.isArray(test) && test.length===retainedMaintenanceTest.length &&
+    retainedMaintenanceTest.every((v,i)=>test[i]===v);
+  if (retained) assert.ok(image===predecessorImage && service===predecessorService &&
+    commit==='0607764cfee13baed3ee7638acd966e5e711daaf' && restart==='no');
+  if (retained || (Array.isArray(test) && test.length===legacyApiHealthTest.length && legacyApiHealthTest.every((v,i)=>test[i]===v))) {
     const files=fs.readdirSync('/proc/'+state.Pid+'/root/app/dist/services');
     verifyGuardian(row,claim,slot);
     assert.ok(!files.includes('realtimeTerminal.js') && !files.includes('realtimeReceiptStore.js'),

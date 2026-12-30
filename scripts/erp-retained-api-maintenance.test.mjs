@@ -1,0 +1,63 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import {retainedMaintenanceTest,closedPredecessor} from '../deploy/scripts/erp-api-carrier.mjs';
+
+const image = 'sha256:1c079f5e0b3f12bd410ccb8b2dc267d19426b961394fddd911131497784d6f13';
+const service = 'backend-api-eef95fa19bdf392147f29ef40d825e292a10511308981c54';
+const id = '54af2b78e0ab4edb2b6c35d831ea25127316a88b17818d10bbb383b4f2361f8c';
+const commit = '0607764cfee13baed3ee7638acd966e5e711daaf';
+
+test('closed reader cannot stand in for the worker or a different API lifetime', () => {
+  const carrier = {image,service,id,health:'maintenance-closed'};
+  assert.ok(closedPredecessor(carrier));
+  for (const change of [{image:'sha256:'+'1'.repeat(64)},{id:'a'.repeat(64)},{service:'backend'},{health:'unhealthy'}])
+    assert.equal(closedPredecessor({...carrier,...change}),false);
+});
+
+test('retained API requires a live Worker, marker and guardian during closure and real readiness after opening', async () => {
+  const buildId='erp_dbf58792210205f74ec668f4d7200245';
+  const env = {ERP_API_BUILD_ID:buildId,ERP_API_IMAGE:image,BACKEND_RUNTIME_ROLE:'erp-api',APP_COMMIT:commit,ERP_API_EDGE_IPV4:'10.0.0.2'};
+  const common = {format:'sabalan-runtime-native/v1',phase:'ACTIVE',clusterIdentifier:'1',
+    initialDatabase:{name:'sabalanerp',oid:'123'},connection:{user:'runtime'}};
+  const worker=Buffer.from(JSON.stringify({...common,role:'standalone'}));
+  const api={...common,role:'erp-api',buildId,commit,edgeAddress:env.ERP_API_EDGE_IPV4,
+    workerSha256:createHash('sha256').update(worker).digest('hex'),
+    guardian:{pid:1,pidNamespace:'pid1',startTicks:'5',bootId:'boot'},lock:{device:'1',inode:'2'}};
+  const releaseId='20261230T112147Z-0000000000000000-release';
+  const marker={deploymentId:'deploy-'+releaseId,releaseId,activatedAt:'2026-12-30T11:31:00Z'};
+  const stat={isFile:()=>true,uid:0,nlink:1,size:10,mode:0o600};
+  function run(status, body, markerValue, change={}) {
+    const fs={
+      realpathSync:path=>path,
+      statSync:()=>({ino:2n,dev:1n}),
+      lstatSync(path) {
+        if(path.endsWith('maintenance.json')&&!markerValue)throw Object.assign(new Error(),{code:'ENOENT'});
+        return path.endsWith('lock')?{...stat,nlink:1n,ino:2n,dev:1n}:stat;
+      },
+      readlinkSync:()=> 'pid1',
+      readFileSync(path) {
+        if(path.endsWith('maintenance.json'))return Buffer.from(JSON.stringify(markerValue));
+        if(path.endsWith('native.json'))return path.includes('/erp-api/')?Buffer.from(JSON.stringify({...api,...change})):worker;
+        if(path.endsWith('/stat'))return '1 (init) '+Array(20).fill('5').join(' ');
+        if(path.endsWith('/boot_id'))return 'boot';
+        if(path.endsWith('/fdinfo/9'))return 'lock: 1: FLOCK ADVISORY WRITE 1 1:1:2 0 EOF';
+        throw new Error('unknown file');
+      },
+    };
+    const modules={'node:fs':fs,'node:crypto':{createHash},'node:assert/strict':assert};
+    return new Promise((exit,reject)=>{
+      const evaluate=Function('require','process','fetch',retainedMaintenanceTest[3]);
+      try {evaluate(key=>modules[key],{env,exit},async()=>({status,json:async()=>body}));}
+      catch (error) {reject(error);}
+    });
+  }
+  const closed={ready:false},open={ready:true,runtimeRole:'erp-api'};
+  assert.equal(await run(503,closed,marker),0);
+  assert.equal(await run(503,closed,undefined),1);
+  assert.equal(await run(200,open,marker),1);
+  assert.equal(await run(200,open,undefined),0);
+  assert.equal(await run(503,closed,marker,{workerSha256:'0'.repeat(64)}),1);
+  assert.equal(await run(503,closed,marker,{guardian:{...api.guardian,startTicks:'7'}}),1);
+  assert.equal(await run(503,{...closed,reason:'SHUTTING_DOWN'},marker),1);
+});

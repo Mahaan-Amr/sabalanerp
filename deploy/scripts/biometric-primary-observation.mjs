@@ -225,6 +225,7 @@ function readClaim(buildId,closed) {
 export function census(head,session,prior,closed) {
   const {builds,apiBindings,current,legacy} = head.registry;
   const owners = compileBrowserApiBindings(Object.fromEntries(builds.map(build=>[build.id,build])),apiBindings);
+  const blockedDeployment = session.phase === 'TRAFFIC_BLOCKED' ? session.deploymentId : undefined;
   const rows = engine(session);
   const backend = rows.get('backend');
   const priorWorker = closed ? prior.inventory.priorWorker : erpWorkerSha256(backend);
@@ -238,7 +239,7 @@ export function census(head,session,prior,closed) {
       expected.add(service);
       const addresses = row.Config.Env.filter(line=>line.startsWith('ERP_API_EDGE_IPV4='));
       check(addresses.length === 1);
-      if (!closed) verifyErpApiCarrier({row,binding,workerSha256:priorWorker,edgeAddress:addresses[0].split('=')[1]});
+      if (!closed) verifyErpApiCarrier({row,binding,blockedDeployment,workerSha256:priorWorker,edgeAddress:addresses[0].split('=')[1]});
     }
     return {service,buildId:binding.buildId,image:binding.image};
   });
@@ -250,13 +251,14 @@ export function census(head,session,prior,closed) {
     const row = rows.get(service), s = row.State;
     const {claim,claimSha256} = readClaim(service === 'backend' ? null : readers.find(r=>r.service===service).buildId,closed);
     check((closed ? s.Status === 'exited' && s.Pid === 0 && s.Running === false && s.ExitCode === 0 :
-      s.Status === 'running' && s.Pid > 1 && s.Running && s.Health.Status === 'healthy') &&
+      s.Status === 'running' && s.Pid > 1 && s.Running && (s.Health.Status === 'healthy' ||
+        (service !== 'backend' && blockedDeployment && s.Health.Status === 'unhealthy'))) &&
       (service === 'backend' ? (closed ? claim.activeClaimSha256 : claimSha256) === priorWorker : claim.workerSha256 === priorWorker));
     const mountHashes = row.Mounts.map(m=>hash([m.Type,m.Name??null,m.Source??null,m.Destination,m.RW,m.Mode??null,m.Propagation??null])).sort();
     return {service,container:row.Id,image:row.Image,project:'sabalanerp',oneoff:false,registry:'absent',
       role:claim.role,workerSha256:priorWorker,paused:s.Paused,restarting:s.Restarting,privileged:row.HostConfig.Privileged,
       oomKilled:s.OOMKilled,startedAt:s.StartedAt,restartCount:row.RestartCount,mountHashes,claim,claimSha256,
-      status:s.Status,pid:s.Pid,running:s.Running,health:s.Health?.Status??null,exitCode:s.ExitCode,error:s.Error,
+      status:s.Status,pid:s.Pid,running:s.Running,health:!closed && s.Health.Status==='unhealthy'?'maintenance-closed':s.Health?.Status??null,exitCode:s.ExitCode,error:s.Error,
       finishedAt:s.FinishedAt,stopSignal:row.Config.StopSignal??'',autoRemove:row.HostConfig.AutoRemove,
       restartPolicy:{name:row.HostConfig.RestartPolicy.Name}};
   });

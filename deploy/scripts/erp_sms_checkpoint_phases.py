@@ -1249,7 +1249,11 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
 
             def recover():
                 nonlocal used
-                require(not used and census is not None and not uncertain and not stage_started)
+                # The workstation can acknowledge RESTORED only after AFTER.
+                # An uncertain transaction or attempted replacement requires
+                # a separate recovery for the actual inventory.
+                require(not used and census is not None and after_receipt is not None
+                        and not uncertain and not stage_started)
                 used = True
                 def before_transition():
                     configuration(session)

@@ -922,6 +922,22 @@ def first_private(host, lock, action, digest):
         returned=host.file_digest(archive / 'closed.json'), productionAdmission=False)))
 
 
+def _return_before_stage(bind_rollback):
+    # This never returns success to the launcher. Only the original checkpoint
+    # owner can provide both one-shot continuations under the same holder.
+    try:
+        recover = bind_rollback()
+    except Exception:
+        raise SystemExit(75) from None
+    try:
+        publish_restored = recover()
+        phase, _, _ = publish_restored()
+        require(phase == 'ROLLED_BACK')
+    except Exception:
+        raise SystemExit(76) from None
+    raise SystemExit(77) from None
+
+
 def _supervise_sms(operator_commit, operation, target, manifest_digest, registry_digest,
                    maintenance, comparison, installation_approval):
     """Private systemd entry, called only by the reviewed workstation bootstrap."""
@@ -1022,14 +1038,7 @@ def _supervise_sms(operator_commit, operation, target, manifest_digest, registry
                 passed, _, _, publish = advance_release()
                 require(passed['phase'] == 'GATES_PASSED' and time.monotonic() < window[0])
             except Exception:
-                # Read only. SQL quiet and closed ingress do not certify
-                # stopped carriers or confer permission to restore a DB.
-                # Export a failure code only. Neither result permits a retry.
-                try:
-                    bind_rollback()
-                except Exception:
-                    raise SystemExit(75) from None
-                raise SystemExit(76) from None
+                _return_before_stage(bind_rollback)
             # Never enter the rollback branch after a publication attempt.
             publish()
             guard()

@@ -5,7 +5,7 @@ import time
 import unittest
 from contextlib import contextmanager
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 import erp_sms_publication as publication
 import test_erp_sms_rollback_control as fixture
@@ -202,3 +202,28 @@ class RestoredPublication(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, 'lease lost'):
                     self.publish()
                 self.assertEqual(sum(isinstance(row, tuple) for row in self.events), stop)
+
+class SupervisedReturn(unittest.TestCase):
+    def test_only_confirmed_rollback_has_distinct_failure_status(self):
+        from erp_release_operator import _return_before_stage
+        for outcome, status in (('ROLLED_BACK', 77), ('COMPLETED', 76), ('RECOVERY_REQUIRED', 76)):
+            bind = Mock()
+            publish = bind.return_value.return_value
+            publish.return_value = (outcome, 'pin', 'digest')
+            with self.assertRaises(SystemExit) as caught:
+                _return_before_stage(bind)
+            self.assertEqual(caught.exception.code, status)
+            bind.assert_called_once_with()
+            bind.return_value.assert_called_once_with()
+            publish.assert_called_once_with()
+
+    def test_no_retry_after_failed_ownership_restore_or_finish(self):
+        from erp_release_operator import _return_before_stage
+        for stage in range(3):
+            bind = Mock()
+            calls = [bind, bind.return_value, bind.return_value.return_value]
+            calls[stage].side_effect = RuntimeError('hold')
+            with self.assertRaises(SystemExit) as caught:
+                _return_before_stage(bind)
+            self.assertEqual(caught.exception.code, 75 if stage == 0 else 76)
+            self.assertEqual([x.call_count for x in calls], [int(i <= stage) for i in range(3)])

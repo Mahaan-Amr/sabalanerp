@@ -43,7 +43,29 @@ the document to that owner. The controller checks the acquired session on
 both sides of the comparison, before requesting maintenance. FD 3 belongs
 only to the comparison child. Neither the observer nor the backup host
 receives a combined workstation document. This check discards its candidate.
-It cannot prove application or enable registration.
+The authenticated observer returns only a BOUND digest for the base,
+installer and candidate. The workstation owner exposes it to the private
+caller only after a successful release. It cannot prove application or
+enable registration.
+
+Keep generation one unchanged. A subsequent protected add requires a
+distinct live production lease with purpose biometric-pc03, a new operation
+ID and the original completed release ID and commit. Supply the installer
+again in memory. The host checks both readers before and after the add.
+Do not start a second addition after an uncertain result.
+
+On the backup host the private issuePc03Registration entry accepts only
+registration and registration-prepared under the storage lock. Each needs
+an independently measured source, policy, journal prefixes, archive.jsonl
+for the completed deployment, recovery member measurements and a separate
+root-owned decision.json under its own kind prefix. The policy and source
+must independently bind the registration, including both member digests,
+the inventory and the archive digest. The second verification requires
+the signed first decision, its request digest, the current-member backup
+and the exact prepared generation-two member. Never derive custody inputs
+from the request. The signing routines do not collect live observations,
+authorize a decision or create a lease. The registration launcher and
+interruption recovery are still required before activation.
 
 Distinguish recognition in both effective server configurations from a
 signed HEALTH response on the workstation. The workstation owner verifies

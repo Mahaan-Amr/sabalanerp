@@ -143,9 +143,16 @@ release identity and the two original rollback reports. The one-use terminal
 observer follows the exact deactivation append and terminal rename, checks
 the promoted 558 database under the same advisory holder and preserves
 notification failures for reconciliation. It issues no deactivation,
-notification or finish command. The launcher still cannot reopen ingress
-on this path. Do not invoke
-the continuation from the shell or use it after a staging attempt. A later
+notification or finish command. The supervisor can consume the private
+publisher once after independent AFTER retention and before a staging
+attempt. It requires the original session, heartbeat, six healthy
+lifetimes, two native claims, restored database and both reports. A
+confirmed deactivation followed by failure before finish dispatch requires
+one guarded reclosure and RECOVERY_REQUIRED. Never replay a notification
+or finish on a lost response. Status 77 means confirmed rollback, 75
+means ownership could not be established and 76 requires reconciliation.
+None of these statuses means release success. Do not invoke the
+continuation from the shell or use it after a staging attempt. A later
 failure requires recovery for the actual replacement inventory. After public
 writes, an older checkpoint cannot substitute for a current-data return.
 

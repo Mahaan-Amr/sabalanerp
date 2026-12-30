@@ -228,9 +228,11 @@ def _launch_reviewed(*, operator_commit, operation, target, manifest_digest, reg
                 # These are failure hints only. A lost SSH result is never
                 # sufficient evidence to resume a unit or repeat a command.
                 status = service.poll()
+                if status == 77:
+                    raise RuntimeError('ERP_SMS_RELEASE_ROLLED_BACK') from None
                 if status in (75, 76):
                     raise RuntimeError('ERP_SMS_ROLLBACK_OWNERSHIP_UNPROVEN' if status == 75
-                                       else 'ERP_SMS_CLOSED_ROLLBACK_HOLD') from None
+                                       else 'ERP_SMS_ROLLBACK_RECONCILIATION_REQUIRED') from None
                 raise
             finally:
                 # The remote service is independent. Never signal it or

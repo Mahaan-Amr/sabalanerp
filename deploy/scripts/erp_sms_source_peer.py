@@ -31,15 +31,20 @@ def _node(path):
     return info
 
 
-def _socket_pin():
-    info = _node(_SOCKET)
+def _endpoint(reader):
+    _require(type(reader) is bool)
+    return _SOCKET.with_name('reader-observation.sock') if reader else _SOCKET
+
+
+def _socket_pin(*, reader=False):
+    info = _node(_endpoint(reader))
     _require(stat.S_ISSOCK(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o600)
     return info.st_dev, info.st_ino, info.st_ctime_ns
 
 
-def _peer(stream):
+def _peer(stream, *, reader=False):
     pid, uid, gid = _CRED.unpack(stream.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, _CRED.size))
-    _require(pid > 1 and uid == gid == 0 and stream.getpeername() == str(_SOCKET))
+    _require(pid > 1 and uid == gid == 0 and stream.getpeername() == str(_endpoint(reader)))
     proc = Path('/proc') / str(pid)
     status = (proc / 'status').read_bytes()
     for key in (b'Uid', b'Gid'):

@@ -19,6 +19,8 @@ _SOURCES = (
     'erp_native_checkpoint.py',
     'erp_native_release.py',
     'erp_release_operator.py',
+    'erp_reader_observation_owner.py',
+    'erp_reader_census_source.py',
     'erp_sms_acquire.py',
     'erp_sms_acquired_readback.py',
     'erp_sms_admission_owner.py',

@@ -10,7 +10,7 @@ from erp_native_release import RELEASE, ROOT, observer
 from erp_release_operator import require
 from erp_sms_checkpoint import _same_json
 from erp_sms_checkpoint_marker import _DIRECTORY
-from erp_sms_drain import _FORMAT, _nanos, _stopped
+from erp_sms_drain import _FORMAT, _nanos, _retired_postgres, _stopped
 from erp_sms_lease import _private
 from native_advisory import InheritedHost
 from native_source import _docker
@@ -135,6 +135,7 @@ def _migrated_census(*, lock, session, identity, pin, started):
             closed, raw = host.owner.assert_closed(directory)
             require(closed and host.owner.encode(closed) == raw)
             claims.append(raw)
+        require(_retired_postgres(original['rollbackReleaseSet']['postgres']) == retired)
         return others, stamp, claims
 
     def created():
@@ -159,7 +160,8 @@ def _migrated_census(*, lock, session, identity, pin, started):
             identities.append([cid, role, image, build_id if role == api else None])
         ids = _docker('ps', '--all', '--quiet', '--no-trunc', '--filter', project).decode('ascii').splitlines()
         expected = [fleet[r]['container'] for r in fleet if r not in readers] + [row[0] for row in identities]
-        require(len(set(expected)) == 6 and sorted(ids) == sorted(expected))
+        require(len(set(expected)) == 6 and retired[0] not in expected
+                and sorted(ids) == sorted([*expected, retired[0]]))
         digest = hashlib.sha256(json.dumps(sorted(identities), separators=(',', ':')).encode('ascii')).hexdigest()
         worker, = [row[0] for row in identities if row[1] == 'backend']
         return digest, worker
@@ -185,6 +187,7 @@ def _migrated_census(*, lock, session, identity, pin, started):
         projection = (common + ',{{json (index .Config.Labels "io.sabalan.browser.build-id")}}'
                       '{{range .Config.Env}}{{if ge (len .) 17}}{{if eq (slice . 0 17) "ERP_API_BUILD_ID="}}'
                       ',{{json .}}{{end}}{{end}}{{end}}]')
+        retired = _retired_postgres(original['rollbackReleaseSet']['postgres'])
         stamp = guard('MUTATION_STARTED')
         baseline = unchanged()
         build_id = json.loads(baseline[2][1])['buildId']
@@ -222,4 +225,12 @@ def _migrated_census(*, lock, session, identity, pin, started):
         except Exception:
             raise RuntimeError('ERP_SMS_MIGRATED_CENSUS_HOLD') from None
 
-    return observe
+    def partial_guard():
+        # This is deliberately unusable as a successful fleet observation.
+        # Keep the original marker, non-readers and both closed claims fixed
+        # while the separate peer enumerates missing or replaced readers.
+        require(not failed and not migrated and measured is None
+                and guard('MUTATION_STARTED') == stamp and unchanged() == baseline
+                and guard('MUTATION_STARTED') == stamp)
+
+    return observe, partial_guard

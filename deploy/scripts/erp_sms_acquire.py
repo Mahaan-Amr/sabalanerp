@@ -52,7 +52,7 @@ def _acquire_sms_release(*, lock, operation, maintenance, comparison, operator_c
     _unblocked(database)
     from erp_sms_data_steps import _ordinary_data_scope
     _ordinary_data_scope()
-    prepared, identity, pin, promotion, before_stop = _prepare_sms_release(
+    prepared, identity, pin, promotion, before_stop, check_retired = _prepare_sms_release(
         lock=lock, operation=operation, maintenance=maintenance, comparison=comparison,
         operator_commit=operator_commit, registry_digest=registry_digest, manifest_digest=manifest_digest,
         installation_approval=installation_approval)
@@ -80,6 +80,7 @@ def _acquire_sms_release(*, lock, operation, maintenance, comparison, operator_c
         def guard():
             require(os.getpid() == owner and lock.check() == held and holder.poll() is None)
             require(_private(host, receipt, 0o400, 4096) == proof and proof[0]['holder'] == holder.pid)
+            check_retired()
             release_lock('check-edge', operation, holder.pid)
             require(holder.poll() is None and lock.check() == held)
 

@@ -33,6 +33,26 @@ def _nanos(value):
     return timegm(instant.timetuple()) * 10**9 + int(match[2].ljust(9, '0'))
 
 
+def _retired_postgres(image):
+    # The native database replaced this specific Compose carrier. Preserve
+    # its full identity separately from the six ERP services and never start it.
+    require(re.fullmatch('sha256:[a-f0-9]{64}', image))
+    cid, = _docker('ps', '--all', '--quiet', '--no-trunc',
+                   '--filter', 'label=com.docker.compose.project=sabalanerp',
+                   '--filter', 'label=com.docker.compose.service=postgres').decode('ascii').splitlines()
+    require(re.fullmatch('[a-f0-9]{64}', cid))
+    raw = _docker('inspect', '--type=container', '--format', _FORMAT, cid)
+    require(0 < len(raw) <= 4096)
+    (actual, ref, name, project, service, oneoff, status, pid, code, oom, running,
+     restarting, paused, dead, error, birth, finish, restarts) = json.loads(raw)
+    require((actual, ref, name, project, service, oneoff) ==
+            (cid, image, '/sabalanerp-postgres-1', 'sabalanerp', 'postgres', 'False')
+            and status == 'exited' and type(pid) is int and type(code) is int and pid == code == 0
+            and all(value is False for value in (oom, running, restarting, paused, dead))
+            and error == '' and type(restarts) is int and restarts >= 0 and _nanos(birth) < _nanos(finish))
+    return cid, raw
+
+
 def _stopped(worker, image, started):
     ids = _docker('ps', '--all', '--quiet', '--no-trunc',
                   '--filter', 'label=com.docker.compose.project=sabalanerp',

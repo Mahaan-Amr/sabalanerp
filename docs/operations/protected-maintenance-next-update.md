@@ -216,6 +216,20 @@ the actual transition and heartbeat before handing the financial owner the
 same verified Worker and API census. No preparation or readback issues a
 grant, establishes custody or starts a switch.
 
+On the native host the retained Compose PostgreSQL container is stopped.
+The complete project inventory therefore contains the six ERP services
+plus that specific exited container. Compare its original ID, immutable
+rollback image and stopped lifetime. Do not start it or remove it. Any
+other extra container or missing retained database fails the comparison.
+
+If replacement stops partway through, the returned observe_interruption
+function consumes the normal finish path. During MUTATION_STARTED it
+checks the same lease, closed claims and unchanged non-readers while a
+separate privileged peer enumerates all container names and project IDs
+twice. The peer must use the original armed pin and authenticated stage
+inventory. The observation can identify a missing reader or one replaced
+reader. It grants no restart, recovery or promotion authority.
+
 The generation-one controller accepts completion only after comparing the
 one appended journal entry, original rollback checkpoint and committed
 registry pointer inside the same live ownership scope. A later inspection

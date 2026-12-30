@@ -1,0 +1,260 @@
+"""Primary SSH peer's second observation of a partial two-reader replacement."""
+from contextlib import contextmanager
+from copy import deepcopy
+import hashlib
+import json
+import os
+import re
+import select
+import signal
+import socket
+import time
+
+from erp_native_release import ROOT, observer
+from erp_release_operator import require
+from erp_sms_drain import _FORMAT, _nanos, _retired_postgres
+from erp_sms_lease import _private
+from erp_sms_source_peer import _peer, _socket_pin
+from native_source import _docker
+
+
+_PROJECT = 'label=com.docker.compose.project=sabalanerp'
+_HEX = '[0-9a-f]{64}'
+_FIXED = {'frontend', 'frontend-green', 'nginx', 'erp-release-edge'}
+_STATE = _FORMAT.replace('{{json .State.Error}}', '{{json (eq .State.Error "")}}')
+_DETAIL = (
+    ',{{json .Config.Image}},{{json .HostConfig.RestartPolicy.Name}},'
+    '{{json .HostConfig.RestartPolicy.MaximumRetryCount}},{{json .HostConfig.AutoRemove}},'
+    '{{json .HostConfig.PublishAllPorts}},{{json .HostConfig.NetworkMode}},'
+    '{{if .HostConfig.PortBindings}}true{{else}}false{{end}},'
+    '{{if .NetworkSettings.Ports}}true{{else}}false{{end}},'
+    '{{json .HostConfig.Privileged}},{{json .HostConfig.PidMode}},{{json .HostConfig.Init}},'
+    '{{if .HostConfig.CapAdd}}true{{else}}false{{end}},'
+    '{{json (index .Config.Labels "io.sabalan.performance.source-commit")}},'
+    '{{json (index .Config.Labels "io.sabalan.browser.build-id")}}'
+    '{{range .Mounts}}{{if eq .Destination "/run/sabalan-biometric-registry"}}'
+    ',{{if and (eq .Type "bind") (eq .Source "/var/lib/sabalanerp/biometric-registry") '
+    '(not .RW) (eq .Propagation "rprivate")}}"bind"{{else}}"invalid"{{end}}{{end}}{{end}}'
+)
+
+
+def _digest(value):
+    return hashlib.sha256(json.dumps(value, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
+
+
+def _projection(build, worker):
+    # Only emit fixed comparison tokens. Both interpolated values are checked
+    # against restricted alphabets before entering the Docker Go template.
+    require(re.fullmatch('[a-z][a-z0-9_-]{7,95}', build) and re.fullmatch(_HEX, worker))
+    template = _STATE[:-1] + _DETAIL + '{{range .Config.Env}}'
+    for key, value, token in (
+            ('ERP_API_BUILD_ID=', build, 'build'),
+            ('ERP_API_WORKER_SHA256=', worker, 'worker'),
+            ('BIOMETRIC_WORKSTATION_REGISTRY_DIR=', '/run/sabalan-biometric-registry', 'registry')):
+        n = str(len(key))
+        template += ('{{if ge (len .) ' + n + '}}{{if eq (slice . 0 ' + n + ') "' + key + '"}}'
+                     ',{{if eq . "' + key + value + '"}}"' + token + '"{{else}}"invalid"{{end}}{{end}}{{end}}')
+    return template + '{{end}}]'
+
+
+@contextmanager
+def _reader_connection():
+    """One protected observation in the dedicated primary SSH peer."""
+    owner = os.getpid()
+    deadline = time.monotonic() + 90
+
+    def remaining():
+        left = deadline - time.monotonic()
+        require(left > 0)
+        return left
+
+    def expired(*_):
+        raise TimeoutError('ERP_READER_CENSUS_HOLD')
+
+    # Interrupt blocked Docker reads too. Never replace another owner's timer.
+    require(os.getresuid() == os.getresgid() == (0, 0, 0)
+            and signal.getitimer(signal.ITIMER_REAL) == (0, 0)
+            and signal.SIGALRM not in signal.pthread_sigmask(signal.SIG_BLOCK, set()))
+    previous = signal.signal(signal.SIGALRM, expired)
+    try:
+        signal.setitimer(signal.ITIMER_REAL, remaining())
+        endpoint = _socket_pin(reader=True)
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stream:
+            stream.settimeout(remaining())
+            stream.connect('/var/lib/sabalan-blue-green/reader-observation.sock')
+            peer = _peer(stream, reader=True)
+            fd = os.pidfd_open(peer[0])
+            try:
+                process = select.poll()
+                process.register(fd, select.POLLIN)
+                pending = select.poll()
+                pending.register(stream, select.POLLIN | select.POLLRDHUP)
+
+                def guard():
+                    require(os.getpid() == owner and os.getresuid() == os.getresgid() == (0, 0, 0)
+                            and not process.poll(0) and _socket_pin(reader=True) == endpoint
+                            and _peer(stream, reader=True) == peer and not process.poll(0))
+                    stream.settimeout(remaining())
+
+                def quiet():
+                    guard()
+                    require(not pending.poll(0))
+
+                quiet()
+                stream.sendall(b'OBSERVE\n')
+                reply = b''
+                while len(reply) < 6:
+                    guard()
+                    chunk = stream.recv(6 - len(reply))
+                    require(chunk)
+                    reply += chunk
+                    require(b'READY\n'.startswith(reply))
+                quiet()
+                yield quiet
+                quiet()
+                stream.sendall(b'DONE\n')
+                guard()
+                require(stream.recv(1) == b'')
+                # The server retains its socket and FD9 until our write EOF.
+                guard()
+                stream.shutdown(socket.SHUT_WR)
+                remaining()
+            finally:
+                os.close(fd)
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+
+
+def _reader_census(*, pin, inventory, inventory_sha256):
+    """The caller authenticates the stage inventory digest and armed pin
+    and retains the deployment lease during the dedicated observation.
+    """
+    try:
+        armed, recorded = deepcopy((pin, inventory))
+        host = observer()
+        active = ROOT / 'reports/deploy/active-deployment-session.json'
+        session, stamp = _private(host, active, 0o600, 1024**2)
+        require(session['phase'] == 'MUTATION_STARTED' and session['bootstrap'] is False
+                and session['previousApplicationTopology'] == session['targetApplicationTopology'] == 'erp-only'
+                and recorded['format'] == 'sabalan-biometric-reader-inventory/v1'
+                and _digest(recorded) == inventory_sha256
+                and all(session[k] == recorded[k] for k in ('deploymentId', 'releaseId', 'targetCommit'))
+                and recorded['maintenanceSha256'] == session['maintenanceImages']['planSha256']
+                and recorded['previousBackend'] == session['rollbackReleaseSet']['backend']
+                and recorded['candidateBackend'] == session['controlImage'] != recorded['previousBackend']
+                and recorded['priorWorker'] == armed['activeSha256'])
+        fleet = armed['fleet']
+        api, = set(fleet) - _FIXED - {'backend'}
+        slot = fleet[api]['slot']
+        require(re.fullmatch(_HEX, slot) and api == 'backend-api-' + slot[:48]
+                and set(fleet) == _FIXED | {'backend', api})
+        previous = {item['container'] for item in fleet.values()}
+        require(len(previous) == 6 and all(re.fullmatch(_HEX, cid) for cid in previous)
+                and all(re.fullmatch('sha256:' + _HEX, item['image']) for item in fleet.values()))
+        worker, reader = recorded['carriers']
+        require(worker['service'] == 'backend' and reader['service'] == api
+                and worker['activeClaimSha256'] == recorded['priorWorker']
+                and worker['image'] == recorded['previousBackend'])
+        readers = {'backend': worker, api: reader}
+        for role, old in readers.items():
+            require(old['id'] == fleet[role]['container'] and old['image'] == fleet[role]['image'])
+        entry, = [item for item in recorded['readers'] if item['service'] == api]
+        build = entry['buildId']
+        require(entry['image'] == reader['image'] and hashlib.sha256(build.encode('ascii')).hexdigest() == slot)
+        projection = _projection(build, recorded['priorWorker'])
+
+        def guard():
+            check_peer()
+            require(pin == armed and _digest(inventory) == inventory_sha256
+                    and _private(host, active, 0o600, 1024**2)[1] == stamp)
+            check_peer()
+
+        def docker(*args):
+            guard()
+            raw = _docker(*args)
+            guard()
+            require(0 < len(raw) <= 1024**2)
+            return raw
+
+        def listing():
+            # Include stopped, created, unlabelled and one-off containers.
+            names = {}
+            for line in docker('ps', '--all', '--no-trunc', '--format', '{{.ID}} {{.Names}}').decode('ascii').splitlines():
+                cid, name = line.split(' ')
+                require(re.fullmatch(_HEX, cid) and cid not in names and name)
+                names[cid] = name
+            project = sorted(docker('ps', '-aq', '--no-trunc', '--filter', _PROJECT).decode('ascii').splitlines())
+            require(len(project) in (6, 7) and len(set(project)) == len(project) and set(project) <= names.keys())
+            guard()
+            require(_retired_postgres(session['rollbackReleaseSet']['postgres']) == retired
+                    and retired[0] in project and names[retired[0]] == 'sabalanerp-postgres-1')
+            guard()
+            project.remove(retired[0])
+            require(all(cid in project for cid, name in names.items()
+                        if cid in previous or name.startswith('sabalanerp-backend-')))
+            return names, project
+
+        def observe():
+            names, project = listing()
+            unchanged = {fleet[r]['container']: r for r in _FIXED}
+            found = {}
+            states = []
+            for cid in project:
+                fixed = unchanged.pop(cid, None)
+                raw = docker('inspect', '--type=container', '--format', _STATE if fixed else projection, cid)
+                require(len(raw) <= 4096)
+                (actual, image, name, label, role, oneoff, status, pid, code, oom, running, restarting,
+                 paused, dead, clean, birth, finish, restarts, *extra) = json.loads(raw)
+                require(actual == cid and label == 'sabalanerp' and oneoff == 'False'
+                        and name == '/' + names[cid] == '/sabalanerp-' + role + '-1'
+                        and image == fleet[role]['image'] and clean is True
+                        and all(flag is False for flag in (oom, restarting, paused, dead))
+                        and all(type(n) is int for n in (pid, code, restarts)) and restarts >= 0)
+                states.append(raw)
+                if fixed in ('nginx', 'erp-release-edge'):
+                    require(role == fixed and running is True and status == 'running' and pid > 1)
+                    continue
+                require(running is False and pid == code == 0)
+                if fixed:
+                    require(role == fixed and status == 'exited' and _nanos(birth) < _nanos(finish))
+                    continue
+                require(role in readers and role not in found)
+                old = readers[role]
+                (configured, policy, retry, auto, publish, network, bindings, ports, privileged,
+                 pid_mode, init, caps, commit, build_label, *tokens) = extra
+                require(configured == image and auto is publish is privileged is caps is False
+                        and not pid_mode and (init is None or init is False) and bindings is False)
+                expected = ['build', 'worker'] if role == api else []
+                if role == api:
+                    require(build_label == build)
+                else:
+                    require(commit == armed['release']['commit'] and re.fullmatch('[a-f0-9]{40}', commit))
+                if cid == old['id']:
+                    require(status == 'exited' and _nanos(birth) < _nanos(finish)
+                            and _digest([birth, restarts]) == old['lifetimeSha256'])
+                else:
+                    require(cid not in previous and old['id'] not in names and status == 'created'
+                            and birth == finish == '0001-01-01T00:00:00Z' and restarts == 0
+                            and policy == 'no' and retry == 0 and ports is False
+                            and network in ('none', 'sabalanerp_app_network'))
+                    expected.extend(('bind', 'registry'))
+                require(sorted(tokens) == sorted(expected))
+                found[role] = (role, cid, image, status, birth, finish, restarts)
+            require(not unchanged and listing() == (names, project))
+            missing = sorted(readers.keys() - found.keys())
+            require((len(missing) == 1 and readers[missing[0]]['id'] not in names)
+                    or (not missing and sorted(row[3] for row in found.values()) == ['created', 'exited']))
+            return names, project, states, tuple(sorted(found.values())), tuple(missing)
+
+        with _reader_connection() as check_peer:
+            guard()
+            retired = _retired_postgres(session['rollbackReleaseSet']['postgres'])
+            guard()
+            first = observe()
+            require(observe() == first)
+            guard()
+        return dict(deploymentId=session['deploymentId'], inventorySha256=inventory_sha256,
+                    readers=first[3], missing=first[4])
+    except Exception:
+        raise RuntimeError('ERP_READER_CENSUS_HOLD') from None

@@ -188,7 +188,8 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                     grant_digest=grant_digest, drain_digest=drain_digest, hold_digest=hold_digest)
                 boundary()
                 from erp_sms_drain_readback import _migrated_census
-                census = _migrated_census(lock=lock, session=target, identity=identity, pin=pin, started=facts[0])
+                census, partial_guard = _migrated_census(
+                    lock=lock, session=target, identity=identity, pin=pin, started=facts[0])
                 boundary()
                 bound_finish = False
                 custody_failed = False
@@ -214,6 +215,35 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                     source_read = True
                     return source, checkpoint, observed
 
+                def observe_interruption():
+                    # A partial replacement consumes the normal transition.
+                    # Even a successful observation must stay in Maintenance.
+                    nonlocal bound_finish
+                    require(served and not serving and not custody_failed and not bound_finish)
+                    bound_finish = True
+                    from erp_reader_observation_owner import _serve_observation
+
+                    within_window()
+                    unchanged()
+                    partial_guard()
+                    quiet, checkpoint, *observed = _read_sms_lease(
+                        lock, target, identity, advisory_pid, phase='MUTATION_STARTED')
+                    require(_same_json(checkpoint, metadata) and observed == facts)
+
+                    def verify():
+                        within_window()
+                        unchanged()
+                        quiet()
+                        partial_guard()
+                        _public_maintenance(lock, held)
+                        require(_sms_checkpoint_retention(lock=lock, session=target, stage='AFTER_CHECKPOINT') == after)
+                        quiet()
+                        within_window()
+
+                    verify()
+                    _serve_observation(lock=lock, deadline=deadline, verify=verify)
+                    verify()
+
                 def serve_custody():
                     # Only the original owner may service the private SSH
                     # reader. Closing this channel is not a storage receipt.
@@ -228,6 +258,7 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                         boundary()
                         require(source_read and not custody_failed)
                         served = True
+                        return observe_interruption
                     finally:
                         serving = False
                         if not served:

@@ -87,6 +87,17 @@ def _prepare_sms_release(*, lock, operation, maintenance, comparison, operator_c
     database = pg.verify()
     before_stop = _stop_inventory(lock=lock, operation=operation, identity=database, pin=first)
     previous, rollback = _previous(first, database)
+    from erp_sms_drain import _retired_postgres
+    retired = _retired_postgres(rollback['postgres'])
+
+    def check_retired():
+        require(lock.check() == held and _retired_postgres(rollback['postgres']) == retired)
+    project = _docker('ps', '-aq', '--no-trunc', '--filter',
+                      'label=com.docker.compose.project=sabalanerp').decode('ascii').splitlines()
+    expected_ids = [item['container'] for item in first['fleet'].values()] + [retired[0]]
+    require(len(set(expected_ids)) == 7 and sorted(project) == sorted(expected_ids))
+    check_retired()
+
     owner, = [line.partition('=')[2] for line in ENV_FILE.read_text().splitlines()
               if line.startswith('DEPLOYMENT_OWNER=')]
     require(owner and owner == owner.strip())
@@ -120,6 +131,7 @@ def _prepare_sms_release(*, lock, operation, maintenance, comparison, operator_c
                 and armed_hold(host, lock, fleet['previousBackendImage'])[0] == pin)
         _configuration_cut(**config, action='status')
         idle()
+        check_retired()
         saved = dict(format='sabalan-maintenance-image-record/v1', binding=binding,
                      planRawBase64=base64.b64encode(raw).decode('ascii'))
         _write(record, (json.dumps(saved, separators=(',', ':'), ensure_ascii=False) + '\n').encode(), 0o400)
@@ -134,4 +146,5 @@ def _prepare_sms_release(*, lock, operation, maintenance, comparison, operator_c
     session = _prepared_readback(lock=lock, expected=expected)
     require(_sms_saved_plan(lock=lock, session=session, operator_commit=operator_commit, phase='PREFLIGHT') == raw)
     check()
-    return session, identity, pin, recheck, before_stop
+    check_retired()
+    return session, identity, pin, recheck, before_stop, check_retired

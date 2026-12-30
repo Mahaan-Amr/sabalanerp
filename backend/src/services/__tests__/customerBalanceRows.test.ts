@@ -17,29 +17,33 @@ const project = (account:object,contracts:object[]=[],checks=new Map()) => custo
 test('one dispatch groups contract postings, active receipts, corrections, discounts and returns without reopening a bounced settlement',()=>{
   const {rows}=project({activityItems:[sale,{...sale,id:'paid',invoiceId:'other',contractId:'B',originalRials:100n,remainingRials:0n},
     {...sale,id:'bounce',invoiceId:null,sourceKind:'BOUNCED_CHECK',remainingRials:90n},
-    {id:'disc',kind:'CREDIT',sourceKind:'DISCOUNT'},{id:'note',kind:'CREDIT',invoiceId:'return'},
-    {id:'adjust',kind:'CREDIT',sourceKind:'DISPATCH_CORRECTION'}],
+    {id:'disc',kind:'CREDIT',freeRials:0n,sourceKind:'DISCOUNT'},{id:'note',kind:'CREDIT',freeRials:0n,invoiceId:'return'},
+    {id:'adjust',kind:'CREDIT',freeRials:0n,sourceKind:'DISPATCH_CORRECTION'}],
     receipts:[receipt,{...receipt,id:'second',freeRials:0n,allocations:[{occurredAt:at,lines:[{openItemId:'paid',amountRials:100n}]}]}],
     creditAllocations:[{...settlement(50n),creditItemId:'disc'},{...settlement(20n),creditItemId:'note'},{...settlement(10n),creditItemId:'adjust'}]});
   const invoices=rows.filter(row=>row.kind==='invoice');
   assert.equal(invoices.length,1);
-  const {invoiceId,original,remaining,allocated,discount,returned,corrected}=invoices[0];
-  assert.deepEqual({invoiceId,original,remaining,allocated,discount,returned,corrected},
-    {invoiceId:'sale',original:'600',remaining:'120',allocated:'400',discount:'50',returned:'20',corrected:'-10'});
-  assert.equal(rows.find(row=>row.kind==='other')?.remaining,'90');
+  const {invoiceId,original,remaining,allocated,discount,credit}=invoices[0];
+  assert.deepEqual({invoiceId,original,remaining,allocated,discount,credit},
+    {invoiceId:'sale',original:'600',remaining:'120',allocated:'400',discount:'50',credit:'30'});
+  assert.doesNotMatch(JSON.stringify(invoices),/برگشت از فروش|اصلاح فروش|corrected|returned/);
+  assert.deepEqual(rows.map(row=>row.kind),['invoice','receipt']);
 });
 
-test('free receipt excludes designations while the unspent share offsets goods plus invoice debt just once',()=>{
+test('free receipt excludes designations while the unspent share offsets only uninvoiced goods',()=>{
   const contract={id:'A',contractNumber:'9',currentFinal:true,createdAt:at,advance:{grossRials:750n,awaitingExitRials:250n,designatedRials:100n}};
   const {rows,issues}=project({activityItems:[sale],receipts:[receipt],
     advanceMovements:[{id:'advance',receiptId:'cash',occurredAt:at,contractId:'A',deltaRials:100n,reservedDeltaRials:0n},
       {id:'hold',originId:'advance',receiptId:'cash',occurredAt:at,contractId:'A',deltaRials:0n,reservedDeltaRials:40n}]},
     [contract,{...contract,id:'B',historyUnavailable:true},{...contract,id:'C',advance:{grossRials:850n,awaitingExitRials:850n,designatedRials:0n}}]);
-  assert.deepEqual(rows.filter(row=>row.kind==='contract').map(row=>row.remaining),['270','850']);
+  assert.deepEqual(rows.filter(row=>row.kind==='contract').map(row=>row.remaining),['150','850']);
   assert.equal(issues.length,1);
   assert.equal(rows.find(row=>row.kind==='receipt')?.remaining,'50');
-  assert.equal(rows.find(row=>row.kind==='advance')?.reserved,'40');
-  assert.equal(rows.find(row=>row.kind==='advance')?.remaining,'100');
+  const {invoicedPaid,invoicedOpen,uninvoicedPaid,uninvoicedOpen}=rows.find(row=>row.kind==='contract')!;
+  assert.deepEqual([invoicedPaid,invoicedOpen,uninvoicedPaid,uninvoicedOpen],['380','120','100','150']);
+  assert.deepEqual(rows.map(row=>row.kind),['invoice','contract','contract','receipt']);
+  const covered={...contract,advance:{...contract.advance,designatedRials:260n}};
+  assert.deepEqual(project({activityItems:[sale]},[covered]).rows.map(row=>row.remaining),['120']);
 });
 
 test('a partially settled cheque shows its known status alongside the free balance',()=>{
@@ -89,4 +93,22 @@ test('allocation survives a later reversal at the earlier cutoff and uses the pr
   const after=await report(reversedBy.createdAt);
   assert.equal(after.find(row=>row.kind==='invoice')?.remaining,'500');
   assert.equal(after.find(row=>row.kind==='receipt')?.remaining,'450');
+});
+
+test('only free portions of receipts and credits enter the open pool, with distinct origins and no automatic settlement',()=>{
+  const credit={kind:'CREDIT',occurredAt:at,originalRials:90n,remainingRials:70n,freeRials:40n,
+    designatedRials:30n,reservedRials:0n,refundableRials:0n};
+  const {rows}=project({receipts:[receipt],activityItems:[sale,
+    {...credit,id:'return',sourceKind:'PROJECT_RETURN',description:'بازگشت سنگ'},
+    {...credit,id:'disc',sourceKind:'DISCOUNT',freeRials:10n},
+    {...credit,id:'transfer',sourceKind:'TRANSFER_IN',freeRials:15n},
+    {...credit,id:'adjust',sourceKind:'DISPATCH_CORRECTION',freeRials:5n},
+    {...credit,id:'held',sourceKind:'CREDIT',freeRials:0n}]});
+  const pool=rows.filter(row=>row.kind==='receipt');
+  assert.deepEqual(pool.map(r=>[r.id,r.sourceKind,r.remaining]),[
+    ['cash','RECEIPT','50'],['return','PROJECT_RETURN','40'],['disc','DISCOUNT','10'],
+    ['transfer','TRANSFER','15'],['adjust','DISPATCH_CORRECTION','5']]);
+  assert.ok(pool.every(row=>row.label && row.description));
+  assert.match(pool[1].description!,/بازگشت سنگ/);
+  assert.equal(rows.find(row=>row.kind==='invoice')?.remaining,'120');
 });

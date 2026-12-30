@@ -22,3 +22,16 @@ test('a stale or repeated selection never exports a different balance',()=>{
   assert.throws(()=>selectBalanceRows([choice],[{...row,remaining:'50'}]));
   assert.throws(()=>selectBalanceRows([choice],[]));
 });
+
+test('pooled exports identify each origin and total only actual receipts in the receipt subtotal',()=>{
+  const receipt:BalanceRow={...row,kind:'receipt',sourceKind:'RECEIPT',label:'نقدی',description:'دریافت مشتری'};
+  const credit:BalanceRow={...receipt,id:'2',sourceKind:'DISCOUNT',label:'تخفیف مستقل',description:'توافق پاییز',remaining:'20'};
+  const rows=[receipt,credit];
+  const html=balanceHtml(rows,new Date());
+  assert.match(html,/مبالغ باز تخصیص‌نیافته/);
+  assert.match(html,/توافق پاییز/);
+  const book=XLSX.read(balanceWorkbook(rows,new Date()));
+  const sheet=XLSX.utils.sheet_to_json<unknown[]>(book.Sheets[book.SheetNames[0]],{header:1});
+  assert.equal(sheet.at(-2)?.at(-1),80);
+  assert.equal(sheet.at(-1)?.at(-1),100);
+});

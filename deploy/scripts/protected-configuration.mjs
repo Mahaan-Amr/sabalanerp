@@ -1117,6 +1117,41 @@ async function recoverInterruptedReaders(owner, request) {
     assert.ok(decision.expiresAt > Date.now() + 30000);
     return decision.expiresAt;
   };
+  // Docker acknowledges start before the health check and native claim
+  // are ready. Observe only this incarnation. A restart, lost admission or
+  // timeout leaves the durable intent held and never issues a second start.
+  const waitForReader = async (id, until) => {
+    const prior = inventory.carriers.find(row => row.id === id);
+    const finished = measured.finished[measured.stopped.indexOf(id)];
+    const fields = '[{{json .Id}},{{json .Image}},{{json .State.Status}},{{json .State.Pid}},' +
+      '{{json .State.StartedAt}},{{json .RestartCount}},{{json .State.Health.Status}},' +
+      '{{json .State.Running}},{{json .State.Dead}},{{json .State.Paused}},' +
+      '{{json .State.Restarting}},{{json .State.OOMKilled}},{{json .State.Error}}]';
+    let instance;
+    for (;;) {
+      await check();
+      verifyMaintenance();
+      for (const [api, grant] of admittedGrants) rebindChecks.get(api).verify(grant);
+      const left = until - Date.now() - 30000;
+      assert.ok(Number.isSafeInteger(left) && left > 0);
+      const raw = execFileSync('/usr/bin/docker', ['--host=unix:///var/run/docker.sock',
+        'inspect', '--type=container', '--format', fields, id], {
+        encoding: 'utf8', env: { PATH: '/usr/bin:/bin' }, stdio: ['ignore', 'pipe', 'pipe'],
+        timeout: Math.min(10000, left), maxBuffer: 4096,
+      });
+      const [actual,image,status,pid,start,count,health,running,dead,paused,restarting,oom,error] = JSON.parse(raw);
+      assert.ok(actual === id && image === prior.image && status === 'running' && running === true &&
+        [dead,paused,restarting,oom].every(value => value === false) && error === '' &&
+        Number.isSafeInteger(pid) && pid > 1 && count === 0 && Date.parse(start) > finished &&
+        ['starting','healthy'].includes(health));
+      instance ??= hash([pid,start,count]);
+      assert.equal(instance, hash([pid,start,count]));
+      await check();
+      assert.ok(until > Date.now() + 30000);
+      if (health === 'healthy') return instance;
+      await new Promise(resolve => setTimeout(resolve, 1000));
+    }
+  };
   await census();
   const admissionUntil = await review('intent', -1);
   const fd = fs.openSync(file, 'wx', 0o400);
@@ -1133,7 +1168,9 @@ async function recoverInterruptedReaders(owner, request) {
     const reply = execFileSync('/usr/bin/docker', ['--host=unix:///var/run/docker.sock', 'start', id],
       { encoding: 'utf8', env: { PATH: '/usr/bin:/bin' }, stdio: ['ignore', 'pipe', 'pipe'], timeout, maxBuffer: 4096 });
     assert.equal(reply.trim(), id);
+    const instance = await waitForReader(id, Math.min(admissionUntil, deadline, expiresAt));
     await review('after', index);
+    assert.equal(expected.carriers.find(row => row.id === id).instanceSha256, instance);
   }
   assert.ok(remaining.size === 0 && admissionUntil > Date.now() + 30000);
   await check();

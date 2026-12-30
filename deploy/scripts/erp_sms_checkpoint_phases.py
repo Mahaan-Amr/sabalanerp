@@ -1153,7 +1153,12 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                                     pin=pin, observed=observed, facts=tuple(facts), holder=holder,
                                     proof=proof, guard=runtime_guard, deadline=deadline,
                                     baseline=baseline, closed=finalized, verify_runtime=verify_runtime)
-                                return observed, observe_worker
+                                from erp_sms_restored_launch import _restored_launch
+                                launch = _restored_launch(lock=lock, session=rollback, pin=pin,
+                                    observed=observed, baseline=baseline, worker=observe_worker,
+                                    guard=runtime_guard, closed=finalized, deadline=deadline,
+                                    verify_runtime=verify_runtime)
+                                return observed, launch
 
                             return install
 

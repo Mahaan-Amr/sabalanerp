@@ -207,4 +207,5 @@ def _restored_worker(*, lock, session, pin, observed, facts, holder, proof, guar
             raise RuntimeError(error) from None
 
     readback.observe_pair = observe_pair
+    readback.accept_browser = surroundings.accept_browser
     return readback

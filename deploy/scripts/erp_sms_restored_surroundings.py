@@ -51,7 +51,7 @@ def _restored_surroundings(*, lock, session, pin, baseline, closed, guard, deadl
         if pair:
             # The pair reader checks the API successor and its archived
             # terminal claim. The other three file pins and hold stay fixed.
-            return session_pin, marker_pin, receipt_pin, hold, pinned[-1]
+            return session_pin, marker_pin, receipt_pin, hold
         terminal, raw = host.owner.assert_closed(_DIRECTORY / 'erp-api' / fleet[api]['slot'])
         require(terminal and terminal['activeClaimSha256'] == api_hash and terminal['role'] == 'erp-api'
                 and terminal['initialDatabase']['oid'] == armed['release']['oid']
@@ -65,7 +65,7 @@ def _restored_surroundings(*, lock, session, pin, baseline, closed, guard, deadl
         return json.loads(raw.decode('utf-8'), object_pairs_hook=_unique)
 
     def sample(running, pair=False):
-        require(files(pair) == pinned)
+        require(files(pair) == (pinned[:4] if pair else pinned))
         ids = _docker('ps', '--all', '--quiet', '--no-trunc', '--filter',
                       'label=com.docker.compose.project=sabalanerp').decode('ascii').splitlines()
         require(sorted(ids) == expected and _retired_postgres(postgres) == retired)
@@ -75,6 +75,7 @@ def _restored_surroundings(*, lock, session, pin, baseline, closed, guard, deadl
         if pair:
             require(running)
             attached.add(api)
+            attached.update(browsers)
         links = {}
         for name, members in ((app, attached), (ingress, gateways)):
             net, internal, endpoints = inspect('network', 'inspect', '--format',
@@ -95,7 +96,7 @@ def _restored_surroundings(*, lock, session, pin, baseline, closed, guard, deadl
             require(len(row) == len(prior) == 22 and _same_json(row[:6], prior[:6])
                     and row[:2] == [item['container'], item['image']] and row[4] == role
                     and _same_json(row[19:21], prior[19:21]))
-            active = (running and role == 'backend') or (pair and role == api)
+            active = (running and role == 'backend') or (pair and (role == api or role in browsers))
             if not active:
                 require(_same_json(row[:2] + row[15:18], carrier))
                 if role in gateways:
@@ -123,7 +124,7 @@ def _restored_surroundings(*, lock, session, pin, baseline, closed, guard, deadl
                 require(link['NetworkID'] == networks[app][0] and re.fullmatch('[a-f0-9]{64}', link['EndpointID'])
                         and link['EndpointID'] == endpoint['EndpointID'] and endpoint['Name'] == row[2][1:]
                         and link['IPAddress'] == str(IPv4Interface(endpoint['IPv4Address']).ip))
-        require(files(pair) == pinned)
+        require(files(pair) == (pinned[:4] if pair else pinned))
         return others, worker
 
     def mapping():
@@ -181,6 +182,7 @@ def _restored_surroundings(*, lock, session, pin, baseline, closed, guard, deadl
         require(_same_json(list(sample(False)), [others, stopped]) and closed() is None)
         check()
         lower = time.time_ns()
+        browsers = {}
         api_lifetime = None
         lifetime, healthy, failed = None, False, False
     except Exception:
@@ -198,21 +200,31 @@ def _restored_surroundings(*, lock, session, pin, baseline, closed, guard, deadl
                 surrounding, worker = sample(True, pair)
                 expected_others = others
                 if pair:
+                    for role, lifetime_row in browsers.items():
+                        browser = surrounding.pop(role)
+                        require(browser[18] == 'healthy' and _same_json(browser[:18], lifetime_row))
                     live_api = surrounding.pop(api)
                     require(live_api[18] == 'healthy' and
                             (api_lifetime is None or _same_json(live_api, api_lifetime)))
                     api_lifetime = live_api
-                    expected_others = {k: v for k, v in others.items() if k != api}
+                    expected_others = {k: v for k, v in others.items() if k != api and k not in browsers}
                 current = worker[:18] + worker[19:]
                 require(_same_json(surrounding, expected_others) and (lifetime is None or _same_json(current, lifetime))
                         and (not healthy or worker[18] == 'healthy'))
                 lifetime, healthy = current, worker[18] == 'healthy'
             check()
-            require(guard() is None and files(pair) == pinned)
+            require(guard() is None and files(pair) == (pinned[:4] if pair else pinned))
             check()
             return worker[7], worker[15], worker[18]
         except Exception:
             failed = True
             raise RuntimeError(error) from None
 
+    def accept_browser(role, row):
+        require(not failed and api_lifetime is not None and len(browsers) < 2
+                and role == ('frontend', 'frontend-green')[len(browsers)]
+                and row[:2] == others[role][:2])
+        browsers[role] = deepcopy(row)
+
+    observe.accept_browser = accept_browser
     return observe

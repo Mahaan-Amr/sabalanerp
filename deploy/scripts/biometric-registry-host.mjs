@@ -815,10 +815,10 @@ function inspectCreatedReaders(context, plan, comparisons) {
 // environment. Never return the private document or Docker diagnostics.
 // Private release callback. Use host-owned validators for both the rollback
 // member and candidate, and never export the decrypted member or environment.
-async function withReleaseStaging(context, member, workerReference, consume) {
+async function withReleaseStaging(context, member, workerReference, enrolledId, consume) {
   const {session, settings, assertOwnership} = context;
   required(session.phase === 'RELEASE_STARTED' && await assertOwnership() === true);
-  const {withReleaseWorkerStaging} = await import('./erp-worker-release-staging.mjs');
+  const {withReleaseWorkerEngine} = await import('./erp-worker-release-engine.mjs');
   const registry = bundle('biometricWorkstationRegistry');
   const base = registry.parseRegistryBase(settings.composeBase());
   const verifyReaderBase = lines => {
@@ -829,8 +829,31 @@ async function withReleaseStaging(context, member, workerReference, consume) {
   const images = JSON.parse(execute('/usr/bin/docker', ['--host=unix:///var/run/docker.sock',
     'image','inspect',session.controlImage]));
   required(images.length === 1 && images[0].Id === session.controlImage && await assertOwnership() === true);
-  await withReleaseWorkerStaging({context, member, workerReference, image:images[0],
-    verifyRollbackInput, verifyStagingInput, verifyReaderBase}, consume);
+  const inspect = () => {
+    const rows = readerRows();
+    required(rows.length === 2 && digest(enrolledId));
+    for (const row of rows) requireNeverStartedReader(row);
+    const previous = rows.find(row => row.Id === enrolledId);
+    required(previous?.Config.Labels['com.docker.compose.service'] === 'backend' &&
+      previous.Image === session.rollbackReleaseSet.backend);
+    const names = previous.Mounts.filter(m => m.Type === 'volume').map(m => m.Name).sort();
+    required(names.length === 9 && new Set(names).size === names.length &&
+      names.every(name => /^sabalanerp_[a-z_]+$/.test(name)));
+    const docker = args => execute('/usr/bin/docker', ['--host=unix:///var/run/docker.sock', ...args]);
+    const volumes = JSON.parse(docker(['volume','inspect',...names])).map(
+      ({Name,Driver,Scope,Mountpoint,Options}) => ({Name,Driver,Scope,Mountpoint,Options}));
+    const composeVersion = docker(['compose','version','--short']).replace(/^v/, '');
+    return {previous, volumes, composeVersion};
+  };
+  const observed = inspect();
+  await withReleaseWorkerEngine({context, member, workerReference, image:images[0], ...observed,
+    verifyRollbackInput, verifyStagingInput, verifyReaderBase}, async (body, identity) => {
+    required(await assertOwnership() === true && isDeepStrictEqual(inspect(), observed));
+    const request = JSON.parse(body);
+    required(isDeepStrictEqual(request.Labels,
+      stagingLabels('backend', session.controlImage, identity.configHash, observed.previous)));
+    required(await assertOwnership() === true && await consume(body, identity) === undefined);
+  });
   required(await assertOwnership() === true);
 }
 

@@ -219,7 +219,24 @@ def _acquire_watched(*, lock, operation, maintenance, comparison, operator_commi
                             guard()
                             observe_interruption = serve_custody()
                             guard()
-                            return installation, reference, observe_interruption, bind_finish
+                            def advance_release():
+                                # The owner consumes each phase exactly once. Never
+                                # continue a failed stage with a replacement session.
+                                guard()
+                                finish = bind_finish()
+                                guard()
+                                migrated, financial_admission = finish()
+                                require(migrated == dict(current, phase='MIGRATIONS_APPLIED'))
+                                guard()
+                                enter = financial_admission()
+                                guard()
+                                started, stopped, gates, observe_worker, performance = enter()
+                                require(started == dict(current, phase='RELEASE_STARTED'))
+                                stopped()
+                                guard()
+                                return started, stopped, gates, observe_worker, performance
+
+                            return installation, reference, observe_interruption, advance_release
 
                         return current, migrate_and_retain
 

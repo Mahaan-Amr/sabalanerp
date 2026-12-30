@@ -292,15 +292,18 @@ unstarted API and the original non-reader lifetimes. Only that Worker may
 add local application sessions to the checkpoint lease observation. All
 earlier phases still require full quiet. This observer cannot renew the
 lease, authorize API rebind or recover an interrupted replacement.
-The returned live guard and expected rebind bytes bind the actual staged
-API ID to the new Worker claim. Calculating them publishes no grant.
-The third result is a single-use observer for the same API after startup.
+The returned live guard and one-use publisher bind the actual staged
+API ID to the new Worker claim. The publisher checks the read-only mount
+and the exact existing grant or creates the missing file without replacement.
+It checks the private file and stopped API again before returning the API ID
+and a single-use observer for the same API after startup.
 It checks the actual mounted grant, terminal archive, guardian and complete
 project membership. Both distinct reader namespaces must have local runtime
 sessions and other application connections still fail the lease check.
 This observation requires restart disabled and cannot authorize traffic.
-The private staging callback verifies the previous recovery member before
-exposing a temporary candidate buffer. Neither callback starts a service.
+The private staging callback verifies the previous recovery member, volumes
+and Compose labels before exposing a temporary Engine request. It cannot
+submit the request or start a service.
 This phase change does not launch a candidate, grant permission to route
 traffic or replace the later financial check. Never retry an ambiguous exit.
 
@@ -382,8 +385,11 @@ Only after independent retention may the owner bind the one-use observer in
 erp_sms_finish.py with the original deadlines. It compares the transition
 command against the source heartbeat. For first enrollment, keep the
 original stopped readers through the SMS transaction and independent
-retention. Stage and enroll through the protected installation owner before
-leaving MUTATION_STARTED. Renew the same lease after the completion append.
+retention. The private advance_release callback stages and enrolls through
+the protected installation owner before leaving MUTATION_STARTED. It renews
+the same lease before each command, checks the original readers up to staging
+and pins both created IDs before initialization. Failure consumes the attempt.
+The independent recovery and staging gates remain required. Renew the same lease after the completion append.
 The transition observer invokes the pinned inspection bootstrap, comparing
 the created fleet, completion hash and generation-one reference against
 the independently verified observation. A committed pointer alone cannot

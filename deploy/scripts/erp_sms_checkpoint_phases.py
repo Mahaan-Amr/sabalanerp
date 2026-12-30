@@ -302,7 +302,7 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                 census, partial_guard, bind_worker = _migrated_census(
                     lock=lock, session=target, identity=identity, pin=pin, started=facts[0])
                 boundary()
-                bound_finish = False
+                bound_finish = enrollment_attempted = False
                 custody_failed = False
                 source_read = False
                 serving = served = False
@@ -392,9 +392,19 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                             custody_failed = True
 
                 def bind_finish():
-                    nonlocal bound_finish
-                    require(not bound_finish and not serving and served and source_read and not custody_failed
-                            and stored == hashlib.sha256(installation).hexdigest())
+                    # Only this original owner may enter first installation after
+                    # the migration and independent readback. A failed stage can
+                    # still be observed, but can never be retried by this owner.
+                    nonlocal bound_finish, enrollment_attempted
+                    require(not enrollment_attempted and not bound_finish and not serving and served
+                            and source_read and not custody_failed and stored == hashlib.sha256(installation).hexdigest())
+                    enrollment_attempted = True
+                    boundary()
+                    require(_same_json(current_catalog(), reference) and renew() is True)
+                    boundary()
+                    _configuration_cut(**dict(config, session=target), action='installation-stage', approval=approval)
+                    # Stage replaced the exited readers. Do not query their old
+                    # container IDs again. Seal the exact created pair instead.
                     bound_finish = True
                     from erp_sms_finish import _finish_migrations_readback
 
@@ -433,6 +443,13 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                         owned()
 
                     owned()
+                    staged_quiet = lease(target)
+                    check(target, staged_quiet)
+                    require(_same_json(current_catalog(), reference) and renew() is True)
+                    check(target, staged_quiet)
+                    _configuration_cut(**dict(config, session=target),
+                                       action='installation-initialize', approval=approval)
+                    check(target, staged_quiet)
                     require(_same_json(current_catalog(), reference))
                     used = False
 
@@ -574,6 +591,9 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                                     pinned_worker = worker_identity()
                                     api_id = surrounding(container)
                                     live()
+                                    from erp_sms_grant_readback import _bind_grant
+                                    publish = _bind_grant(lock=lock, session=started, pin=pin,
+                                        container=api_id, expected=expected, guard=live)
                                     entered_api = False
 
                                     def observe_api():
@@ -607,7 +627,13 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                                         live_pair()
                                         return live_pair
 
-                                    return live, expected, observe_api
+                                    def publish_rebind():
+                                        require(worker_identity() == pinned_worker and surrounding(container) == api_id)
+                                        publish()
+                                        live()
+                                        return api_id, observe_api
+
+                                    return live, publish_rebind
 
                                 return started, stopped, gates_readback, observe_worker, performance
 

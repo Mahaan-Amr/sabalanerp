@@ -134,7 +134,8 @@ def _configuration_cut(*, lock, session, plan_raw, maintenance, mode, action, ap
     installing = {'installation-preflight': 'PREFLIGHT', 'installation-inventory': 'TRAFFIC_BLOCKED',
                   'installation-drain-check': 'TRAFFIC_BLOCKED', 'installation-drain': 'TRAFFIC_BLOCKED',
                   'installation-drained': 'TRAFFIC_BLOCKED',
-                  'installation-prepare': 'REMOTE_CHECKPOINT_VERIFIED'}
+                  'installation-prepare': 'REMOTE_CHECKPOINT_VERIFIED',
+                  'installation-stage': 'MUTATION_STARTED', 'installation-initialize': 'MUTATION_STARTED'}
     partial = action == 'inspect-early-installation'
     inspecting = partial or action == 'inspect-installation'
     env = {'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'}

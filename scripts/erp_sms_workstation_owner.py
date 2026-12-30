@@ -12,6 +12,12 @@ import time
 import erp_sms_source_relay as relay
 
 
+def _binding(pipe):
+    line = pipe.readline(72)
+    relay._require(re.fullmatch(rb'BOUND [a-f0-9]{64}\n', line))
+    return line[6:-1].decode('ascii')
+
+
 def _send_pc03(pipe, pc03):
     packet = bytearray(4098)
     try:
@@ -109,6 +115,7 @@ def _workstation_owner(*, operator_commit, operation, target, manifest_digest, r
                 frame(b'PC03\n')
                 live()
                 _send_pc03(child.stdin, pc03)
+                binding = _binding(child.stdout)
                 frame(b'BEFORE\n')
                 reviewed()
                 live()
@@ -151,6 +158,7 @@ def _workstation_owner(*, operator_commit, operation, target, manifest_digest, r
                 # A verified hold is never a successful software release.
                 require(restored_oid is None)
                 complete = True
+                return binding
             except Exception:
                 raise RuntimeError('ERP_SMS_WORKSTATION_HOLD') from None
 
@@ -213,8 +221,9 @@ def _launch_reviewed(*, operator_commit, operation, target, manifest_digest, reg
         with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL, close_fds=True, creationflags=subprocess.CREATE_NO_WINDOW) as service:
             try:
-                coordinate(service)
+                binding = coordinate(service)
                 relay._require(service.wait(timeout=60) == 0)
+                return binding
             except Exception:
                 # These are failure hints only. A lost SSH result is never
                 # sufficient evidence to resume a unit or repeat a command.

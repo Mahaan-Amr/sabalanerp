@@ -12,10 +12,12 @@ from erp_sms_source_peer import _CRED, _SOCKET, _node, _require, _socket_pin, _s
 
 
 _PATH = _SOCKET.with_name('sms-stage.sock')
-_STAGES = (b'BEFORE\n', b'AFTER\n', b'TERMINAL\n', b'DONE\n')
+_STAGES = (b'BOUND\n', b'BEFORE\n', b'AFTER\n', b'TERMINAL\n', b'DONE\n')
 
 
 def _matches_stage(frame, expected):
+    if expected == b'BOUND\n':
+        return re.fullmatch(rb'BOUND [a-f0-9]{64}\n', frame) is not None
     if expected != b'TERMINAL\n':
         return frame == expected
     restored = re.fullmatch(rb'RESTORED ([1-9][0-9]{12}) ([1-9][0-9]{0,9})\n', frame)
@@ -125,7 +127,7 @@ def _watch(operation, target, unit):
                         _require(_matches_stage(frame, expected) and _credentials(stream) == pid
                                  and _systemd_owner(pid) == owner)
                         check()
-                        if stage == _STAGES[2]:
+                        if stage == _STAGES[-2]:
                             restored = frame.startswith(b'RESTORED ')
                         if stage == scope:
                             def peer_check():
@@ -133,7 +135,7 @@ def _watch(operation, target, unit):
                                 _require(_credentials(stream) == pid and _systemd_owner(pid) == owner)
                             _send_private_frame(stream, peer_check)
                         else:
-                            if stage != _STAGES[-1]:
+                            if stage in _STAGES[1:-1]:
                                 _socket_pin()
                             _require(os.write(1, frame) == len(frame))
                         check()
@@ -177,9 +179,9 @@ def _stage_channel(lock, operation, target):
         def notify(stage):
             nonlocal index, restored
             _require(index < len(_STAGES))
-            expected = b'HELD\n' if restored and index == 3 else _STAGES[index]
+            expected = b'HELD\n' if restored and index == len(_STAGES) - 1 else _STAGES[index]
             _require(_matches_stage(stage, expected))
-            if index == 2:
+            if index == len(_STAGES) - 2:
                 restored = stage.startswith(b'RESTORED ')
             exchange(stage)
             index += 1

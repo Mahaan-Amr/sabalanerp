@@ -140,9 +140,11 @@ def _acquire_watched(*, lock, operation, maintenance, comparison, operator_commi
         from erp_sms_checkpoint_owner import _configuration_cut
         raw = _sms_saved_plan(lock=lock, session=acquired, operator_commit=operator_commit, phase='LEASE_ACQUIRED')
         guard()
-        _configuration_cut(lock=lock, session=acquired, plan_raw=raw, maintenance=maintenance,
+        binding = _configuration_cut(lock=lock, session=acquired, plan_raw=raw, maintenance=maintenance,
                            mode='legacy', action='pc03-preflight', release_input=pc03,
                            release_deadline=time.monotonic() + 90)
+        guard()
+        stage[1](b'BOUND ' + binding.encode('ascii') + b'\n')
         guard()
         require(_acquired_readback(lock=lock, prepared=prepared, identity=identity, advisory_pid=holder.pid) == acquired)
         guard()

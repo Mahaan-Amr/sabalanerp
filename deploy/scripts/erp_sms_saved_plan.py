@@ -76,7 +76,7 @@ def _sms_saved_plan(*, lock, session, operator_commit, phase):
         require(encoded == canonical(binding['content'])
                 and hashlib.sha256(encoded).hexdigest() == binding['contentSha256'])
         _source_guard(plan_raw=raw, operator_commit=operator_commit, lock=lock, session=current)
-        require(read()[2:] == pins and lock.check() == held)
+        require(read()[2:] == tuple(pins) and lock.check() == held)
         return raw
     except Exception:
         raise RuntimeError('ERP_SMS_SAVED_PLAN_UNPROVEN') from None

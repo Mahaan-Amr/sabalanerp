@@ -67,7 +67,8 @@ def _launch_review(commit, pins, operation, command, kind):
         check()
         subprocess.run(['/usr/bin/node',base / entry,operation,command,kind], cwd=base,
             env={'PATH':'/usr/bin:/bin','LC_ALL':'C'}, pass_fds=(9,), stderr=subprocess.DEVNULL,
-            timeout=146 if command == 'installation-prepare' else 26, check=True)
+            timeout=146 if command == 'installation-prepare' else
+                    70 if command in ('installation-drain-check', 'installation-drain') else 26, check=True)
         check()
     finally:
         os.close(9)

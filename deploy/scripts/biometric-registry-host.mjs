@@ -215,11 +215,12 @@ async function requestIndependentReview(review, command, kind) {
       const expected = Buffer.from('REVIEWED\n');
       let received = Buffer.alloc(0);
       const fail = () => reject(new Error('BIOMETRIC_REVIEW_RELAY_UNAVAILABLE'));
-      socket.setTimeout(command === 'installation-prepare' ? 148000 : 28000, fail);
+      const preview = kind === 'installation-gate' && ['installation-drain-check','installation-drain'].includes(command);
+      socket.setTimeout(command === 'installation-prepare' ? 148000 : preview ? 72000 : 28000, fail);
       socket.once('error', fail);
       socket.once('connect',() => socket.write([review.operationId, command, kind].join(' ')+'\n',error => {
         if (error) return fail();
-        if (kind === 'installation-gate' && ['installation-drain-check','installation-drain'].includes(command)) {
+        if (preview) {
           try {
             const current = fs.lstatSync(endpoint);
             required(info.dev === current.dev && info.ino === current.ino);

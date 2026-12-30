@@ -272,7 +272,9 @@ def _workstation_owner(*, operator_commit, operation, target, manifest_digest, r
                     def expire_review():
                         timeout()
                         backup.kill()
-                    limit = threading.Timer(149 if selector[1] == 'installation-prepare' else 29,expire_review)
+                    preview = selector[1] in ('installation-drain-check', 'installation-drain')
+                    seconds = 149 if selector[1] == 'installation-prepare' else 73 if preview else 29
+                    limit = threading.Timer(seconds, expire_review)
                     try:
                         limit.start()
                         _forward_reviews(child,backup,selector,live)

@@ -505,7 +505,11 @@ SQL = """SELECT json_build_object(
           OR (later.id='deploy-20261230T120204Z-fc9a0a1debadac86-release'
               AND later."startedAt"=timestamp '2026-12-30 12:10:13.045'
               AND later."heartbeatAt"=timestamp '2026-12-30 12:13:43.396'
-              AND later."completedAt"=timestamp '2026-12-30 12:15:40.310'))
+              AND later."completedAt"=timestamp '2026-12-30 12:15:40.310')
+          OR (later.id='deploy-20261230T173002Z-4d902c8cf1305a41-release'
+              AND later."startedAt"=timestamp '2026-12-30 17:37:55.370'
+              AND later."heartbeatAt"=timestamp '2026-12-30 17:41:28.643'
+              AND later."completedAt"=timestamp '2026-12-30 17:43:13.675'))
         AND later."checkpointJson" IS NULL AND later."reportJson" IS NULL
         AND later."errorCode" IS NULL AND later."errorMessage" IS NULL
         AND (SELECT count(*)=558 AND count(DISTINCT migration_name)=558
@@ -941,7 +945,7 @@ def collect(interrupted, *, listening, rebinding=False, returning=None):
     if database['operation'] == 'deploy-20261228T153353Z-f7aa9e9013212de8-release':
         verify_drained_incident()
     if database['operation'] == 'deploy-20261228T175252Z-f7d5949766506ebe-release':
-        # The first stopped at LEASE_ACQUIRED. Both traffic holds ended only after all 15 previous-release gates.
+        # The first stopped at LEASE_ACQUIRED. All three traffic holds ended only after all 15 previous-release gates.
         journal = root / 'reports/deploy/deploy-20261230T105619Z-ea704bd48011229b-release.journal.jsonl'
         trusted(journal)
         require(file_digest(journal) == '9f576ff85c1ad51de9f4951c8279655dc4eda91fea31c790f4a27034618b9633')
@@ -955,6 +959,12 @@ def collect(interrupted, *, listening, rebinding=False, returning=None):
                 ('.journal.jsonl', 'eee9c6972f2a433f55d3fc07015414c8d4a2c2c5ac265f44728b044534ebc680'),
                 ('.previous.json', '7df67fa272c80b14cf67cb16f3f8ce3ace78fcbc60121eefdb24df3604c54e64')):
             proof = journal.parent / ('deploy-20261230T120204Z-fc9a0a1debadac86-release' + suffix)
+            trusted(proof)
+            require(file_digest(proof) == digest)
+        for suffix, digest in (
+                ('.journal.jsonl', 'ddda5196fe1761ceddb36ff941a742e24ac3142783b142961b09088c4e70b38f'),
+                ('.previous.json', 'd0c0d0d736695abafe793080480d237b2a6e329274f627dd4c1aeee12a7889a7')):
+            proof = journal.parent / ('deploy-20261230T173002Z-4d902c8cf1305a41-release' + suffix)
             trusted(proof)
             require(file_digest(proof) == digest)
     verify_database(release, database, interrupted)

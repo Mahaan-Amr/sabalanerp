@@ -12,6 +12,10 @@ const hash = obj => sha(JSON.stringify(obj));
 const failure = () => new Error('BIOMETRIC_INSTALLATION_REVIEW_UNPROVEN');
 function check(ok) { if (!ok) throw failure(); }
 
+function workerPreview(command) {
+  return command === 'installation-drain-check' || command === 'installation-drain';
+}
+
 // Only the independently authenticated administrator relay may own this
 // private pipe. Never connect it to the checkpoint account or forced command.
 async function observe(challenge,until) {
@@ -19,7 +23,8 @@ async function observe(challenge,until) {
   check(!input.isTTY && !process.stdout.isTTY);
   const chunks = [];
   let length = 0;
-  const timer = setTimeout(()=>input.destroy(failure()),Math.max(1,Math.min(12000,until-Date.now())));
+  const sampleMs = workerPreview(challenge.command) ? 32000 : 12000;
+  const timer = setTimeout(()=>input.destroy(failure()),Math.max(1,Math.min(sampleMs,until-Date.now())));
   try {
     process.stdout.write(file(challenge));
     for await (const chunk of input.iterator({destroyOnReturn:false})) {
@@ -146,7 +151,9 @@ export async function collectInstallationReview(operationId,command,kind) {
   const inputs = installationReviewInputs(operationId,command,kind);
   const {mandate:m,root} = inputs;
   const started = Date.now();
-  const until = Math.min(started+(command === 'installation-prepare' ? 144000 : 24000),m.validUntil-30000,inputs.deadline-30000,
+  // Both independent samples must still finish within the original grant and lease.
+  const reviewMs = command === 'installation-prepare' ? 144000 : workerPreview(command) ? 68000 : 24000;
+  const until = Math.min(started+reviewMs,m.validUntil-30000,inputs.deadline-30000,
     (inputs.gateUntil ?? inputs.deadline)-30000);
   function current() {
     inputs.current();

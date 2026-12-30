@@ -160,7 +160,9 @@ if fd != 9:
     os.close(fd)
 os.execv('/usr/bin/node',sys.argv[3:])"""
         argv = ['/usr/bin/python3','-ISB','-c',shim,str(os.getpid()),str(fd),*argv]
-    deadline = time.monotonic() + 10
+    # A borrowed FD means this sample also rebuilds the previous Worker
+    # twice and verifies the maintenance boundary around every live read.
+    deadline = time.monotonic() + (30 if fd is not None else 10)
     check()
     with subprocess.Popen(argv, cwd=root, env={'PATH':'/usr/bin:/bin','LC_ALL':'C'},
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -179,6 +181,17 @@ os.execv('/usr/bin/node',sys.argv[3:])"""
             check()
             _require(child.returncode == 0 and not err and len(output) <= 34*1024**2)
             return output
+        except Exception:
+            # No command arguments, channel bytes, error text or identities in the journal.
+            if fd is not None:
+                try:
+                    import syslog
+                    reason = ('deadline' if time.monotonic() >= deadline else
+                              'child' if child.poll() is not None else 'guard')
+                    syslog.syslog(syslog.LOG_ERR, 'ERP_WORKER_OBSERVATION_HOLD ' + reason)
+                except Exception:
+                    pass
+            raise
         finally:
             if child.poll() is None:
                 child.kill()
@@ -334,6 +347,8 @@ def _reviews(scope, unit, admin):
                     operation, command, kind = line[:-1].decode('ascii').split(' ')
                     if command == 'installation-prepare':
                         deadline += 120
+                    elif _preview(command, kind):
+                        deadline += 44
                     selector = (operation, command, kind)
                     root = _BASE / ('operator-' + commit)
                     plan = _BASE / ('review-maintenance-' + maintenance + '.json')

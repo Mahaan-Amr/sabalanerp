@@ -93,7 +93,12 @@ def _drained_command(*, session, identity, graph, image_inspect, action, retenti
         restore = {'rollback-558': 'deployment-rollback', 'finalize-558': 'deployment-finalize-recovery'}.get(action)
         rollback = action == 'begin-rollback-558'
         rollback_gates = action == 'rollback-gates'
-        if restore or rollback or rollback_gates:
+        rollback_outcomes = {
+            'finish-rollback': 'ROLLED_BACK',
+            'finish-rollback-notice-failure': 'COMPLETED_WITH_NOTIFICATION_FAILURE',
+        }
+        returning = action in ('rollback-off', 'notify-rollback', *rollback_outcomes)
+        if restore or rollback or rollback_gates or returning:
             _require(phase == ('MUTATION_STARTED' if rollback else 'ROLLBACK_STARTED') and after_retention is True and retention_sha256 is not None
                      and re.fullmatch('[a-f0-9]{64}', session['leaseToken'])
                      and not {'purpose', 'firstRoleCutover', 'firstRoleRuntime', 'preservedClamav'}.intersection(session)
@@ -125,12 +130,19 @@ def _drained_command(*, session, identity, graph, image_inspect, action, retenti
         stage = 'BEFORE_CHECKPOINT'
         _require(type(after_retention) is bool)
         if after_retention:
-            _require((restore or rollback_gates or begin or mutating or migrated or released or passed or opened or (action == 'heartbeat' and phase == remote))
+            _require((restore or rollback_gates or returning or begin or mutating or migrated or released or passed or opened or (action == 'heartbeat' and phase == remote))
                      and retention_sha256 is not None)
             stage = 'AFTER_CHECKPOINT'
         outcome = outcomes.get(action)
         recovery = action in ('finish-recovery', 'notify-recovery')
-        if rollback:
+        if returning:
+            notice = action == 'notify-rollback'
+            outcome = rollback_outcomes.get(action)
+            if outcome:
+                phase, action = outcome, 'finish'
+            elif not notice:
+                action = 'maintenance-off'
+        elif rollback:
             phase, action = 'ROLLBACK_STARTED', 'transition'
         elif opening:
             phase, action = 'TRAFFIC_OPENED', 'transition'
@@ -253,9 +265,10 @@ def _drained_command(*, session, identity, graph, image_inspect, action, retenti
                 f'/app/deployment-reports/remote-retention-{operation}-{stage}.json')
             env['DEPLOYMENT_REMOTE_RETENTION_RECEIPT_SHA256'] = retention_sha256
         if notice or outcome:
-            _require(opened)
-            env['DEPLOYMENT_RESULT'] = 'RECOVERY_REQUIRED' if recovery else 'COMPLETED'
-            env['DEPLOYMENT_ORIGINAL_RESULT'] = 'COMPLETED' if outcome == 'COMPLETED_WITH_NOTIFICATION_FAILURE' else ''
+            _require(opened or returning)
+            result = 'ROLLED_BACK' if returning else 'RECOVERY_REQUIRED' if recovery else 'COMPLETED'
+            env['DEPLOYMENT_RESULT'] = result
+            env['DEPLOYMENT_ORIGINAL_RESULT'] = result if outcome == 'COMPLETED_WITH_NOTIFICATION_FAILURE' else ''
         if admission:
             env['DEPLOYMENT_CUSTOMER_CHEQUE_MUTATION_DEADLINE_MS'] = str(mutation_deadline_ms)
         if gates or rollback_gates:
@@ -308,7 +321,7 @@ def _drained_command(*, session, identity, graph, image_inspect, action, retenti
         elif admission:
             argv.extend(['scripts/with-backend-control-ownership.sh', 'node', 'dist/scripts/deployment-control.js', action])
         elif action in ('prepare', 'acquire', 'transition', 'heartbeat', 'maintenance-on') or (
-                opened and action in ('maintenance-off', 'finish')):
+                (opened or returning) and action in ('maintenance-off', 'finish')):
             argv.extend(['node', 'dist/scripts/deployment-control.js', action])
         else:
             argv.extend(['node', 'dist/scripts/deployment-retention-local.js', action, stage])

@@ -1,0 +1,74 @@
+import unittest
+from unittest.mock import patch
+from types import SimpleNamespace
+import erp_sms_checkpoint_control as c
+t = c.transport
+sha = 'a' * 64
+image = 'sha256:' + sha
+release = '20261230T010200Z-abcdef1234567890-release'
+app = 'b' * 40
+plan = dict(
+    uploadPolicy='no-malware-scan',
+    applicationCommit=app,
+    target=dict(composeFile='docker-compose.prod.yml', qaPlanSha256=None), inquirySourceCommit=None,
+    images=dict(backend=dict(image=image)))
+session = dict(
+    owner='test', leaseToken=sha, bootstrap=False,
+    controlImage=image, releaseId=release, deploymentId='deploy-' + release,
+    targetCommit=app,
+    rollbackReleaseSet=dict.fromkeys(('backend', 'postgres', 'frontend', 'nginx'), 'sha256:' + '1' * 64),
+    previousApplicationTopology='erp-only', targetApplicationTopology='erp-only',
+    maintenanceImages=dict(format='sabalan-maintenance-image-binding/v2', planSha256=sha, content=plan))
+env = dict(
+    SABALAN_DATABASE_TRANSPORT=t.TRANSPORT, BACKEND_RUNTIME_ROLE='control',
+    DEPLOYMENT_CHECKPOINT_RUNTIME_USER=t.RUNTIME,
+    RECOVERY_COORDINATION_DIR='/app/recovery-coordination',
+    DEPLOYMENT_LOCAL_ROLLBACK_KEY_FILE='/run/deployment-secrets/local-rollback-key',
+    DEPLOYMENT_REMOTE_RECOVERY_PUBLIC_KEY_FILE='/run/deployment-secrets/remote-recovery-public.pem',
+    DEPLOYMENT_REMOTE_MOUNT='/app/deployment-remote',
+    DEPLOYMENT_REPORT_DIR='/app/deployment-reports', DATABASE_URL='fixture')
+volumes = [dict(type='bind',
+    target=k, source=v, read_only=k.startswith('/run')) for k, v in [('/run/sabalan-postgres', '/run/sabalan-postgres'),
+            ('/run/deployment-secrets', '/private'),
+            ('/app/deployment-remote', '/mnt/sabalanerp-independent-recovery'),
+            ('/app/deployment-reports', '/opt/sabalanerp/reports/deploy')]]
+graph = dict(
+    name='sabalanerp', services=dict(deployment=dict(volumes=volumes, environment=env, group_add=['123'])))
+identity = dict(
+    socketGid=123, auth='scram', socketDirectory='/run/sabalan-postgres',
+    database='sabalanerp', peerRole='owner', operator='owner')
+control = dict(
+    Id=image,
+    Config=dict(WorkingDir='/app', Labels={'io.sabalan.performance.source-commit': app}, Env=[]))
+
+
+class Terminal(unittest.TestCase):
+
+    @patch.object(t, 'verify_fleet_graph')
+    @patch.object(t.owner, 'database_transport', return_value=(SimpleNamespace(username='owner'), None, None))
+    def test_selectors(self, *mocks):
+        for selector, command, phase in (('rollback-off', 'maintenance-off', 'ROLLBACK_STARTED'),
+            ('notify-rollback', 'dist/scripts/deployment-notify.js', 'ROLLBACK_STARTED'),
+            ('finish-rollback', 'finish', 'ROLLED_BACK'),
+            ('finish-rollback-notice-failure', 'finish', 'COMPLETED_WITH_NOTIFICATION_FAILURE')):
+            with self.subTest(selector=selector):
+
+                def render(source='ROLLBACK_STARTED', after=True,
+                    action=selector):
+                    return c._drained_command(session=dict(session, phase=source),
+                    action=action,
+                    after_retention=after,
+                    retention_sha256=sha, graph=graph, identity=identity,
+                    image_inspect=control)
+                for source in ('TRAFFIC_OPENED', 'MUTATION_STARTED', 'GATES_PASSED', 'RELEASE_STARTED'):
+                    self.assertRaises(ValueError, render, source)
+                self.assertRaises(ValueError, render, after=False)
+                for action in ('finish-success', 'maintenance-off', 'notify-success', 'finish-notice-failure'):
+                    self.assertRaises(ValueError, render,
+                    action=action)
+                argv, env = render()
+                self.assertEqual(argv[-1], command)
+                self.assertEqual(env['DEPLOYMENT_PHASE'], phase)
+                if selector != 'rollback-off':
+                    self.assertEqual(env['DEPLOYMENT_RESULT'], 'ROLLED_BACK')
+                    self.assertEqual(env['DEPLOYMENT_ORIGINAL_RESULT'], 'ROLLED_BACK' if phase == 'COMPLETED_WITH_NOTIFICATION_FAILURE' else '')

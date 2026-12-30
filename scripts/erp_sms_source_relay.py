@@ -39,16 +39,29 @@ def verify():
               and not info.st_mode & 0o022 and hashlib.sha256(path.read_bytes()).hexdigest() == pin)
         if name in sys.modules:
             check(Path(sys.modules[name].__file__) == path)
+    for loaded in tuple(sys.modules.values()):
+        origin = getattr(loaded, '__file__', None)
+        if origin and Path(origin).is_relative_to(base):
+            check(Path(origin).parent == base and Path(origin).suffix == '.py'
+                  and Path(origin).stem in pins)
 verify()
-check(not os.path.lexists(base / '__pycache__'))
+# -B alone permits loading previously compiled bytecode. Resolve every
+# cache lookup below the null character device instead, even for nested
+# imports. Keep the independent backup bundle entirely cache-free.
+null = os.lstat('/dev/null')
+check(sys.pycache_prefix == '/dev/null' and stat.S_ISCHR(null.st_mode)
+      and null.st_uid == 0 and null.st_rdev == os.makedev(1, 3))
+if module == 'erp_sms_backup_pipe':
+    check(not os.path.lexists(base / '__pycache__'))
 sys.path.append(str(base))
 import importlib
 entry = importlib.import_module(module)
 verify()
 result = getattr(entry, method)(*args)
 verify()
-if method == '_reader_census':
-    check(result['hold'] is True)
+if method in ('_reader_census', '_read_armed_scope'):
+    if method == '_reader_census':
+        check(result['hold'] is True)
     frame = (json.dumps(result, sort_keys=True, separators=(',', ':')) + chr(10)).encode('ascii')
     check(len(frame) <= 1024 and os.write(1, frame) == len(frame))
 """
@@ -67,17 +80,17 @@ def _pins(commit, names):
     return {name: hashlib.sha256(source(name)).hexdigest() for name in names}
 
 
-def _command(commit, backup, scope, *, interruption=False, before=False):
+def _command(commit, backup, scope, *, interruption=False, before=False, armed=False):
     names = _BACKUP if backup else _PRIMARY
-    if interruption:
-        _require(not backup and scope is not None)
+    if interruption or armed:
+        _require(not backup and scope is not None and not before and not (interruption and armed))
         raw = subprocess.check_output(['git', '--no-replace-objects', 'show',
             commit + ':deploy/scripts/erp_sms_owner_sources.py'], cwd=_ROOT, timeout=10)
         catalog, = [ast.literal_eval(node.value) for node in ast.parse(raw).body
                     if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)
                     and node.targets[0].id == '_SOURCES']
         _require(all(re.fullmatch(r'[a-z0-9_-]+\.py', name) for name in catalog)
-                 and 'erp_reader_census_source.py' in catalog)
+                 and 'erp_reader_census_source.py' in catalog and 'erp_sms_admission_scope.py' in catalog)
         names = tuple(name[:-3] for name in catalog)
     pins = _pins(commit, names)
     root = ('/root/sabalan-recovery-private/sms-owner-' + commit if backup else
@@ -87,17 +100,61 @@ def _command(commit, backup, scope, *, interruption=False, before=False):
     if backup and scope is not None:
         method, args = ('_before_pipe' if before else '_retain_pipe'), scope
     module = names[-1]
+    if armed:
+        module, method, args = 'erp_sms_admission_scope', '_read_armed_scope', (commit, *scope)
     if interruption:
         module, method, args = 'erp_reader_census_source', '_reader_census', scope
     script = 'root,pins,module,method,args=' + repr((root, pins, module, method, args)) + '\n' + _BOOT
     encoded = base64.b64encode(script.encode('ascii')).decode('ascii')
-    remote = ("exec /usr/bin/env -i HOME=/root PATH=/usr/bin:/bin /usr/bin/python3 -ISB -c "
+    remote = ("exec /usr/bin/env -i HOME=/root PATH=/usr/bin:/bin /usr/bin/python3 -ISB -X pycache_prefix=/dev/null -c "
               "'import base64;exec(base64.b64decode(\"" + encoded + "\"))'")
     return [r'C:\Windows\System32\OpenSSH\ssh.exe', '-T', '-a', '-x', '-l', 'root',
             '-oBatchMode=yes', '-oIdentitiesOnly=yes', '-oStrictHostKeyChecking=yes',
             '-oUpdateHostKeys=no', '-oClearAllForwardings=yes', '-oControlPath=none',
             '-oConnectTimeout=10', '-oServerAliveInterval=10', '-oServerAliveCountMax=2',
             'sabalan-backup' if backup else 'sabalan-prod', remote]
+
+
+def _pre_drain_scope(*, operator_commit, operation, target, manifest_digest, registry_digest,
+                     maintenance, comparison):
+    # This separate SSH observation must finish before the deployment owner
+    # takes FD9. It has no path to acquire a database lease or write a grant.
+    _reviewed(operator_commit)
+    _require(re.fullmatch('deploy-[0-9]{8}T[0-9]{6}Z-[a-f0-9]{16}-release', operation)
+             and re.fullmatch('[a-f0-9]{40}', target)
+             and all(re.fullmatch('[a-f0-9]{64}', value)
+                     for value in (manifest_digest, registry_digest, maintenance, comparison)))
+    args = operation, manifest_digest, registry_digest, maintenance, comparison
+    command = _command(operator_commit, False, args, armed=True)
+    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, close_fds=True,
+                          creationflags=subprocess.CREATE_NO_WINDOW) as child:
+        try:
+            _require(child.wait(timeout=540) == 0)
+            raw = child.stdout.read(1025)
+        finally:
+            if child.poll() is None:
+                child.kill()
+    _require(0 < len(raw) <= 1024 and raw.endswith(b'\n') and raw.count(b'\n') == 1)
+    result = json.loads(raw)
+    _require(raw == (json.dumps(result, sort_keys=True, separators=(',', ':')) + '\n').encode('ascii')
+             and set(result) == {'operator_commit', 'operation', 'target', 'plan_sha256',
+                                 'control_image', 'worker', 'previous', 'hold_sha256'}
+             and (result['operator_commit'], result['operation'], result['target'], result['plan_sha256'])
+             == (operator_commit, operation, target, maintenance)
+             and result['control_image'] != result['previous']
+             and all(re.fullmatch('sha256:[a-f0-9]{64}', result[k]) for k in ('control_image', 'previous'))
+             and all(re.fullmatch('[a-f0-9]{64}', result[k]) for k in ('worker', 'hold_sha256')))
+    _reviewed(operator_commit)
+    # Borrow this exact observation once. An interrupted read cannot be
+    # retried using a different operation, worker or checkpoint.
+    def compare(*, checkpoint_sha256):
+        nonlocal result
+        current, result = result, None
+        _require(current is not None)
+        return _compare_before_sms(**current, checkpoint_sha256=checkpoint_sha256)
+
+    return compare
 
 
 def _observe_interrupted_readers(*, operator_commit, operation, target):

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { isDeepStrictEqual as same } from 'node:util';
+import { isDeepStrictEqual as same, types } from 'node:util';
 import { digest } from './biometric-registry-state.mjs';
 import { enrollmentWorker } from './erp-enrolled-cut.mjs';
 import { withRecoveredApis } from './erp-retained-api-recovery.mjs';
@@ -47,16 +47,34 @@ function classify(inventory, prior) {
   return result;
 }
 
-// Reuse the host's private, synchronous Compose checks inside the lifetime
-// of the original buffers. Return only comparison data, never a document,
-// command, receipt, or permission to create or start a container.
-export async function legacyRestorePlan({context, prior, session, reports, pin, recheck,
-  verifyRollbackInput, verifyStagingInput}) {
+// Keep comparison pins for both readers, even when the exited peer is
+// omitted from the restore list. Never cache Compose bytes or owner state.
+const comparisons = new WeakMap();
+
+export async function legacyRestorePlan(options) {
+  const {plan, pins} = await renderPair(options);
+  comparisons.set(plan, pins);
+  return plan;
+}
+
+// Borrow both legacy buffers synchronously, once, in the original host
+// inspection. The host retains its name checks and unconditional hold.
+export async function withLegacyRestoreInputs(options, plan, consume) {
+  const pins = comparisons.get(plan);
+  check(pins && comparisons.delete(plan) && typeof consume === 'function' &&
+    !types.isAsyncFunction(consume) && !types.isGeneratorFunction(consume) && !types.isProxy(consume));
+  const result = await renderPair(options, {plan, pins, consume});
+  check(same(result.plan, plan));
+}
+
+async function renderPair({context, prior, session, reports, pin, recheck,
+  verifyRollbackInput, verifyStagingInput}, borrow) {
   try {
     const inventory = context.inventory;
     const cut = structuredClone(prior);
     const guard = async () => {
-      await recheck();
+      const current = await recheck();
+      check(current === undefined || current === true);
       check(session.phase === 'MUTATION_STARTED' && session.bootstrap === false &&
         same(prior, cut) && sha(JSON.stringify(inventory)) === cut.inventorySha256);
     };
@@ -64,6 +82,15 @@ export async function legacyRestorePlan({context, prior, session, reports, pin, 
     check([cut.decision, cut.reference, cut.inventorySha256, cut.definitionSha256].every(digest));
     const observed = classify(inventory, cut);
     const plans = new Map();
+    const renders = new Map();
+    let consumed = false;
+    if (borrow) {
+      const {pins, plan} = borrow;
+      check(pins.context.deref() === context && pins.recheck.deref() === recheck &&
+        pins.rollback.deref() === verifyRollbackInput && pins.staging.deref() === verifyStagingInput &&
+        pins.definition === cut.definitionSha256 && plan.reference === cut.reference &&
+        plan.decision === cut.decision && plan.inventorySha256 === cut.inventorySha256);
+    }
     const reference = await readWorkerRecoveryIndex(context, async (bytes, previous) => {
       await guard();
       check(sha(bytes) === cut.definitionSha256);
@@ -78,19 +105,13 @@ export async function legacyRestorePlan({context, prior, session, reports, pin, 
         const before = sha(input);
         const configHash = verifyRollbackInput(input, service, image, lines, mounts);
         check(digest(configHash) && sha(input) === before);
+        renders.set(service, {configHash, inputSha256: before});
         plans.set(service, Object.freeze({service, previousId: id, image, mountsSha256,
           ...observed.get(service), configHash}));
         return configHash;
       }
 
-      const original = await verifyWorkerRollbackMember(context, bytes, {reports, session, pin},
-        (input, service, image, lines, mounts) => {
-          check(service === worker.service && image === worker.image);
-          return compare(worker, input, lines, mounts);
-        }, verifyStagingInput);
-      check(same(original, previous));
-      await guard();
-      withRecoveredApis(saved, inventory, (service, enrolled, input) => {
+      function compareApi(workerInput, service, enrolled, input) {
         if (enrolled) return;
         const [entry] = saved.retainedApis;
         check(service === api.service && entry.service === service && entry.id === api.id && entry.image === api.image);
@@ -107,7 +128,36 @@ export async function legacyRestorePlan({context, prior, session, reports, pin, 
         const mounts = entry.mounts.map(([Type, Name, Source, Destination, RW, Mode, Propagation]) =>
           ({Type, Name, Source, Destination, RW, Mode, Propagation}));
         compare(api, input, lines, mounts);
-      });
+        if (borrow) {
+          const readers = [...plans.values()].filter(item => item.state !== 'exited');
+          check(!consumed && plans.size === 2 && same(readers, borrow.plan.readers) &&
+            same(renders, borrow.pins.renders) && sha(workerInput) === renders.get(worker.service).inputSha256 &&
+            sha(bytes) === cut.definitionSha256 && same(prior, cut) &&
+            sha(JSON.stringify(inventory)) === cut.inventorySha256);
+          consumed = true;
+          const {consume} = borrow;
+          check(consume(workerInput, input) === undefined &&
+            sha(workerInput) === renders.get(worker.service).inputSha256 &&
+            sha(input) === renders.get(api.service).inputSha256);
+        }
+      }
+
+      const original = await verifyWorkerRollbackMember(context, bytes, {reports, session, pin},
+        async (input, service, image, lines, mounts) => {
+          check(service === worker.service && image === worker.image);
+          const hash = compare(worker, input, lines, mounts);
+          await guard();
+          try {
+            // The API helper zeroes each buffer immediately on return.
+            // No await, buffer copy or escaping reference inside its callback.
+            withRecoveredApis(saved, inventory, (name, enrolled, apiInput) =>
+              compareApi(input, name, enrolled, apiInput));
+          } finally {
+            await guard();
+          }
+          return hash;
+        }, verifyStagingInput);
+      check(same(original, previous) && (!borrow || consumed));
       check(plans.size === 2);
       await guard();
     });
@@ -117,8 +167,11 @@ export async function legacyRestorePlan({context, prior, session, reports, pin, 
     // recreated. Preserve the exited predecessor without scheduling a rebuild.
     const readers = [...plans.values()].filter(item => item.state !== 'exited');
     check(readers.length > 0);
-    return Object.freeze({inventorySha256: cut.inventorySha256, decision: cut.decision,
+    const plan = Object.freeze({inventorySha256: cut.inventorySha256, decision: cut.decision,
       reference, readers: Object.freeze(readers)});
+    return {plan, pins: {context: new WeakRef(context), recheck: new WeakRef(recheck),
+      rollback: new WeakRef(verifyRollbackInput), staging: new WeakRef(verifyStagingInput),
+      definition: cut.definitionSha256, renders}};
   } catch {
     throw new Error('ERP_LEGACY_RESTORE_PLAN_UNPROVEN');
   }

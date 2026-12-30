@@ -176,7 +176,16 @@ expected grant bytes for comparison, a single-use comparison and a one-use
 runner. During compare_before the workstation calls _compare_before_sms
 with the admitted operation, target, verified checkpoint digest, original
 plan digest, control image, Worker ID, previous image and hold digest.
-Pin these independently before the drain. The workstation reads all 560
+After both storage forecasts and before the release owner acquires FD9,
+the workstation calls _pre_drain_scope with the published commit IDs,
+operation and authenticated manifest, registry and review digests. A separate
+administrative SSH process acquires FD9 without waiting and rereads the
+qualified manifest, live armed fleet, database identity and protected hold
+copy around verification of the original images. It returns only the static
+comparison fields. Use its one-shot closure with the independently verified
+checkpoint digest while the original owner serves compare_before. No receipt
+bytes, lease token or message contents enter the pre-drain response.
+The workstation reads all 560
 migration blobs directly from the selected application commit and compares
 the 558 baseline and both additions with the pinned controller. Only the
 original FD9 owner rechecks the live lease. The workstation removes the

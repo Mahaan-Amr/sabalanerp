@@ -24,6 +24,16 @@ from native_source import _docker
 import native_postgres_transport as transport
 
 
+def _renew_enrollment(*, check, seal, pair, renew):
+    """Bind the first post-completion heartbeat before handing off to finish."""
+    check()
+    initialized, staged = seal(), pair()
+    require(renew() is True)
+    check()
+    require(seal() == initialized and pair() == staged)
+    return initialized, staged
+
+
 def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, retained, unchanged, stage):
     check_stage, _ = stage
     check_stage()
@@ -469,13 +479,14 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                     check(target, staged_quiet)
                     _configuration_cut(**dict(config, session=target),
                                        action='installation-initialize', approval=approval)
-                    check(target, staged_quiet)
-                    require(_same_json(current_catalog(), reference))
-                    # An interrupted stage or unsealed generation cannot authorize
-                    # the enrolled return. Preserve the observed API ID separately.
-                    initialized = enrolled_seal()
-                    staged_ids = census.stopped_ids('MUTATION_STARTED')
+                    # Completion appends without a heartbeat. Renew under the
+                    # original quiet lease before catalog readback or handoff.
+                    # Never arm recovery for partial staging or an uncertain beat.
+                    initialized, staged_ids = _renew_enrollment(
+                        check=lambda: check(target, staged_quiet), seal=enrolled_seal,
+                        pair=lambda: census.stopped_ids('MUTATION_STARTED'), renew=renew)
                     stopped_pair = census.stopped_ids
+                    require(_same_json(current_catalog(), reference))
                     used = False
 
                     def after_transition(observe, quiet):
@@ -833,10 +844,7 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                             _render_checkpoint(args, env, graph, identity)
                             require(_same_json(current_catalog(), reference))
                             check(target, quiet)
-                            # Completion appends without a heartbeat. Renew only
-                            # the original lease before pinning the journal prefix.
-                            require(renew() is True)
-                            check(target, quiet)
+                            require(enrolled_seal() == initialized and census.stopped_ids('MUTATION_STARTED') == staged_ids)
                             observe = _finish_migrations_readback(lock=lock, session=target, identity=identity,
                                 graph=graph, image_inspect=image, operator_commit=operator_commit,
                                 deadline=deadline, mutation_deadline_ms=deadline_ms, census=census,

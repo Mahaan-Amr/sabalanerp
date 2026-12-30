@@ -19,7 +19,15 @@ export function verifyIndependentWorkerMember(plaintext, inventory, facts) {
       plaintext.length - offset - 1 <= 525000);
 
     const { binding, readerRecovery, inventorySha256, recoveryReadySha256 } = facts;
-    const stage = facts.kind === 'installation-gate' && binding.command === 'installation-stage';
+    const stage = ['installation-gate','installation-staged'].includes(facts.kind) &&
+      binding.command === 'installation-stage' && binding.phase === 'MUTATION_STARTED';
+    const returning = facts.kind === 'enrolled-return' && binding.command === 'enrolled-rollback-carriers' &&
+      binding.action === 'return' && binding.generation === 1 &&
+      ['MUTATION_STARTED','MIGRATIONS_APPLIED','RELEASE_STARTED'].includes(binding.phase) &&
+      binding.definitionSha256 === readerRecovery.workerDefinitionSha256 &&
+      binding.inventorySha256 === inventorySha256 && binding.workerReference !== binding.recoveryReference &&
+      [facts.completionHash,binding.stageDecisionSha256,binding.stageOperationId,binding.workerReference,
+        binding.recoveryReference,binding.journalAnchor].every(value=>typeof value === 'string' && /^[a-f0-9]{64}$/.test(value));
     const recorded = facts.kind === 'interruption' && binding.kind === facts.kind &&
       binding.command === 'inspect-installation' && binding.action === 'verify' &&
       binding.operationId === facts.operationId && binding.generation === 1 &&
@@ -30,8 +38,8 @@ export function verifyIndependentWorkerMember(plaintext, inventory, facts) {
       [facts.completionHash, binding.workerReference, binding.recoveryReference, binding.journalAnchor]
         .every(value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)) &&
       binding.workerReference !== binding.recoveryReference;
-    check((stage || recorded) &&
-      binding.phase === 'MUTATION_STARTED' && binding.closureSha256 === facts.closureSha256 &&
+    check((returning || ((stage || recorded) && binding.phase === 'MUTATION_STARTED')) &&
+      binding.closureSha256 === facts.closureSha256 &&
       readerRecovery.format === 'sabalan-biometric-reader-recovery/v1' &&
       sha(JSON.stringify(readerRecovery)) === recoveryReadySha256 &&
       readerRecovery.inventorySha256 === inventorySha256 && sha(JSON.stringify(inventory)) === inventorySha256 &&

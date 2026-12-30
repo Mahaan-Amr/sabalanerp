@@ -839,7 +839,7 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
 
         # Keep the original coordination and advisory pins for a possible
         # closed-traffic rollback. Never rediscover these from a later session.
-        def rollback_observer(session, owner_guard, baseline):
+        def rollback_observer(session, owner_guard, baseline, holder, proof):
             from erp_sms_rollback_lease import _rollback_lease
             from erp_sms_dispatch_guard import _public_maintenance
             within_window()
@@ -889,6 +889,41 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                     finally:
                         for _, env in commands:
                             env.clear()
+                    from erp_sms_restore_identity import _restore_identity
+                    from erp_sms_restore_journal import _restore_journal
+                    require(holder.pid == advisory_pid)
+                    sample = _restore_identity(lock=lock, guard=owner_guard, holder=holder,
+                        proof=proof, identity=identity, session=rollback, facts=facts,
+                        file_pin=file_pin, deadline=deadline)
+                    consumed = False
+
+                    def files_promoted():
+                        nonlocal consumed
+                        require(not consumed)
+                        consumed = True
+
+                        # During exchange the application database is fenced.
+                        # Check the owner channel and query postgres only.
+                        def read():
+                            within_window()
+                            return _restore_journal(lock=lock, guard=check_stage, session=rollback,
+                                identity=identity, pin=pin, checkpoint=checkpoint, metadata=metadata,
+                                facts=facts, file_pin=file_pin, deadline=deadline)
+
+                        original = read()
+                        promoted = sample(original[3])
+                        require(read() == original)
+
+                        def database_promoted():
+                            check_stage()
+                            within_window()
+                            promoted()
+                            within_window()
+                            check_stage()
+
+                        return database_promoted
+
+                    return files_promoted
 
             return readback
 

@@ -111,6 +111,12 @@ launcher issues no restore or rollback transition. For MUTATION_STARTED
 the owner also compares both stopped claims and the entire original fleet
 with the pre-drain snapshot, including the retired database container.
 This witness cannot cover replaced readers or authorize database changes.
+For the original readers, bind the exchange reader while the journal and
+acknowledgement are absent. It compares FILES_PROMOTED and the archived
+catalog source across a read-only observation from postgres. The second
+observation requires DATABASE_PROMOTED with the same database pair, original
+advisory session and switched names and connection limits. These readers
+do not acknowledge an exchange or change the native identity pin.
 The native owner checks for unresolved recovery and notification failures
 before prepare and again under the original advisory holder. A pending
 notification requires the existing retry procedure before a fresh attempt.

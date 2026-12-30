@@ -37,6 +37,8 @@ _SOURCES = (
     'erp_sms_reclose_lease.py',
     'erp_sms_recovery_finish.py',
     'erp_sms_restore_commands.py',
+    'erp_sms_restore_identity.py',
+    'erp_sms_restore_journal.py',
     'erp_sms_rollback_census.py',
     'erp_sms_rollback_lease.py',
     'erp_sms_completed_readback.py',

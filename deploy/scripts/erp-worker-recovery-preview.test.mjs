@@ -16,7 +16,7 @@ const hooks = registerHooks({resolve(name,context,next) {
     ['./erp-worker-independent-observation.mjs',['measureIndependentWorkerDefinition']],
     ['./erp-worker-definition.mjs',['buildWorkerRecoveryDefinition','readPreviousWorkerIdentity']],
     ['./erp-worker-previous-release.mjs',['observeWorkerInputs','renderPreviousWorker']],
-    ['./erp-api-carrier.mjs',['erpWorkerSha256']],
+    ['./erp-api-carrier.mjs',['erpWorkerSha256','blockedApiHealth','closedPredecessor']],
     ['./prebuilt-release-plan.mjs',['readPinnedContent']],
     ['./maintenance-image-selection.mjs',['assertLock']],
   ]).get(name);
@@ -27,7 +27,7 @@ const hooks = registerHooks({resolve(name,context,next) {
 const {previewWorkerRecovery:preview} = await import('./erp-worker-recovery-preview.mjs?fixture');
 hooks.deregister();
 
-function fixture(t) {
+function fixture(t, blocked=false) {
   const identity = {deploymentId:'deploy-live',releaseId:'live',targetCommit:'a'.repeat(40)};
   const maintenanceImages = {planSha256:sha('plan')};
   const session = {...identity,phase:'TRAFFIC_BLOCKED',bootstrap:false,previousApplicationTopology:'erp-only',
@@ -41,6 +41,7 @@ function fixture(t) {
   append('deployment-prepared',{maintenanceImages});
   append('lease-heartbeat',{leaseExpiresAt:new Date(Date.now()+120000).toISOString()});
   const carriers = ['backend',api].map(service=>({service,id:sha(service),image:service==='backend'?image:'sha256:'+sha(api)}));
+  if (blocked) carriers[1].health='maintenance-closed';
   const inventory = {...identity,format:'sabalan-biometric-reader-inventory/v1',priorWorker:sha('active'),
     previousBackend:image,heartbeat:rows.at(-1).hash,maintenanceSha256:maintenanceImages.planSha256,carriers};
   append('biometric-reader-inventory',{inventory,inventorySha256:hash(inventory)});
@@ -49,6 +50,7 @@ function fixture(t) {
     Config:{Env:['BIOMETRIC_WORKSTATIONS_JSON={}'],Labels:{'com.docker.compose.project':'sabalanerp',
       'com.docker.compose.oneoff':'False','com.docker.compose.service':service}},HostConfig:{Privileged:false},
     State:{Status:'running',Running:true,Health:{Status:'healthy'},Paused:false,Restarting:false,Dead:false,OOMKilled:false,Error:''}}));
+  if (blocked) readers[1].State.Health.Status='unhealthy';
   const settings = {reports,composeBase:()=>'{}',assertRegistryDisabled(){},check(){}};
   const pin = {socketGid:222,socketDirectory:'/run/sabalan-postgres'};
   const source = {session,inventory,rows,pin,settings,reports,guard:async()=>true};
@@ -86,6 +88,25 @@ function fixture(t) {
   t.after(()=>delete globalThis.previewMocks);
   return {mocks,readers,source,secret,bytes,calls:()=>calls};
 }
+
+test('the blocked API needs both the exact predecessor and a fresh closure probe on every census',async t=>{
+  const {mocks,source,calls} = fixture(t,true);
+  mocks.closedPredecessor = () => false;
+  mocks.blockedApiHealth = () => 'maintenance-closed';
+  await assert.rejects(preview(source),failure);
+  assert.equal(calls(),0);
+  mocks.closedPredecessor = c => c.id === source.inventory.carriers[1].id;
+  let probes = 0;
+  mocks.blockedApiHealth = (row,op) => {
+    assert.equal(op,source.session.deploymentId);
+    assert.equal(row.State.Health.Status,'unhealthy');
+    probes++;
+    return 'maintenance-closed';
+  };
+  await preview(source);
+  assert.equal(probes,2);
+  assert.equal(calls(),1);
+});
 
 test('the private preview returns only the digest and clears disposable inputs',async t=>{
   const {source,secret,bytes,calls} = fixture(t);

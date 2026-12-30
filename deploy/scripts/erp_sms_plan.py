@@ -110,7 +110,12 @@ process.stdout.write(JSON.stringify(result));"""
         require(binding['planSha256'] == prior_plan and binding['content']['applicationCommit'] == plan['applicationCommit']
                 and inputs() == (plan, fleet, active) and lock.check() == held)
         return binding, rollback
-    require(proc.returncode == 0 and not proc.stderr and len(proc.stdout) <= 256)
+    if proc.returncode or proc.stderr:
+        # Keep assertion values and all raw child streams inside the owner.
+        sites = re.findall(rb'/([a-z0-9-]+[.]mjs:[0-9]+:[0-9]+)\)?(?:\n|$)', proc.stderr)
+        raise RuntimeError('ERP_REVIEW_HOLD ' + str(proc.returncode) + ' ' + ','.join(
+            value.decode('ascii') for value in sites[:6]))
+    require(len(proc.stdout) <= 256)
     maintenance, comparison, admission = json.loads(proc.stdout)
     require(admission is False and all(re.fullmatch(HASH, h) for h in (maintenance, comparison)))
     selected = reviewed(host, BASE / ('review-maintenance-' + maintenance + '.json'), maintenance, maximum=8 * 1024**2)

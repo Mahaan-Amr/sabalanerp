@@ -1,4 +1,4 @@
-import {nativeApiSlotBind} from './erp-api-carrier.mjs';
+import {nativeApiSlotBind, legacyApiHealthTest, retainedMaintenanceTest} from './erp-api-carrier.mjs';
 import {createHash} from 'node:crypto';
 import {isDeepStrictEqual as same} from 'node:util';
 import {registrySource, registryTarget} from './biometric-registry-binding.mjs';
@@ -29,7 +29,14 @@ function configuration(row, api) {
     Labels['com.docker.compose.image'] === api.image && Labels['com.docker.compose.container-number'] === '1');
   for (const [key,value] of Object.entries(api.requiredLabels)) check(Labels[key] === value);
   const labels = Object.fromEntries(Object.entries(Labels).filter(([k]) => !k.startsWith('com.docker.compose.')));
-  // Includes the complete healthcheck, user, entrypoint, volumes and stop policy.
+  // Replace only the role-only probe on the exact archived predecessor.
+  // Compare all timing, retry, mount and launch fields without normalization.
+  if (row.Id === '54af2b78e0ab4edb2b6c35d831ea25127316a88b17818d10bbb383b4f2361f8c') {
+    check(row.Image === 'sha256:1c079f5e0b3f12bd410ccb8b2dc267d19426b961394fddd911131497784d6f13' &&
+      api.service === 'backend-api-eef95fa19bdf392147f29ef40d825e292a10511308981c54' &&
+      same(rest.Healthcheck.Test,legacyApiHealthTest));
+    rest.Healthcheck = {...rest.Healthcheck, Test:retainedMaintenanceTest};
+  }
   return {labels,rest};
 }
 

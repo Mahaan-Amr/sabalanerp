@@ -12,7 +12,7 @@ const sha = value => createHash('sha256').update(value).digest('hex');
 const digest = /^[a-f0-9]{64}$/;
 const grantMount = '/run/sabalan-api-grants';
 const coordination = '/app/recovery-coordination';
-const legacyApiHealthTest = ['CMD','node','-e',"fetch('http://127.0.0.1:5000/api/ready',{signal:AbortSignal.timeout(2000)}).then(async r=>process.exit(r.ok&&(await r.json()).runtimeRole==='erp-api'?0:1))"];
+export const legacyApiHealthTest = ['CMD','node','-e',"fetch('http://127.0.0.1:5000/api/ready',{signal:AbortSignal.timeout(2000)}).then(async r=>process.exit(r.ok&&(await r.json()).runtimeRole==='erp-api'?0:1))"];
 // The same Compose graph can launch a retained image. A missing header alone
 // cannot identify it: an unavailable receipt store also omits that header.
 // The bundled modules can only require proof, never substitute for it.

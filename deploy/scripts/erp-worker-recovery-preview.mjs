@@ -6,7 +6,7 @@ import {isDeepStrictEqual as same} from 'node:util';
 import {assertLock} from './maintenance-image-selection.mjs';
 import {readPinnedContent} from './prebuilt-release-plan.mjs';
 import {validatePreservationJournal} from './preserved-clamav.mjs';
-import {erpWorkerSha256} from './erp-api-carrier.mjs';
+import {erpWorkerSha256, blockedApiHealth, closedPredecessor} from './erp-api-carrier.mjs';
 import {observeWorkerInputs, renderPreviousWorker} from './erp-worker-previous-release.mjs';
 import {measureIndependentWorkerDefinition} from './erp-worker-independent-observation.mjs';
 import {buildWorkerRecoveryDefinition, readPreviousWorkerIdentity} from './erp-worker-definition.mjs';
@@ -39,7 +39,8 @@ function inspect(inventory, settings) {
   });
   const base = JSON.parse(settings.composeBase());
   check(live.length === 2);
-  const [currentInspect,api] = inventory.carriers.map(({id,image,service})=>{
+  const [currentInspect,api] = inventory.carriers.map(carrier=>{
+    const {id,image,service}=carrier;
     const row = live.find(item=>item.Id === id);
     const {State:s,Config:{Env,Labels}} = row;
     const entries = Env.filter(line=>line.startsWith('BIOMETRIC_WORKSTATIONS_JSON='));
@@ -47,7 +48,9 @@ function inspect(inventory, settings) {
       Labels['com.docker.compose.project'] === 'sabalanerp' && Labels['com.docker.compose.oneoff'] === 'False' &&
       Labels['com.docker.compose.service'] === service && !row.HostConfig.Privileged &&
       s.Status === 'running' && s.Running && !s.Paused && !s.Restarting && !s.Dead && !s.OOMKilled &&
-      s.Error === '' && s.Health.Status === 'healthy' && entries.length === 1 &&
+      s.Error === '' && (carrier.health === 'maintenance-closed'
+        ? closedPredecessor(carrier) && blockedApiHealth(row,inventory.deploymentId) === carrier.health
+        : s.Health.Status === 'healthy') && entries.length === 1 &&
       same(JSON.parse(entries[0].slice('BIOMETRIC_WORKSTATIONS_JSON='.length)),base));
     return row;
   });

@@ -56,7 +56,7 @@ def _read_pipe():
             seen = set()
             admin = _admin_session()
             bound = False
-            with _connect_source() as (read, bind_storage):
+            with _connect_source() as (read, bind_result):
                 while True:
                     guard()
                     line = bytearray()
@@ -72,9 +72,9 @@ def _read_pipe():
                         break
                     require(not bound)
                     admin()
-                    if line.startswith(b'STORED '):
-                        require(seen and re.fullmatch(rb'STORED [a-f0-9]{64}\n', line))
-                        bind_storage(bytes(line[7:-1]))
+                    if line.startswith((b'STORED ', b'DRAIN ')):
+                        require(seen and re.fullmatch(rb'(STORED|DRAIN) [0-9a-f]{64}\n', line))
+                        bind_result(bytes(line))
                         admin()
                         bound = True
                         send(b'BOUND\n')

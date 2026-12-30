@@ -175,13 +175,58 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
             boundary()
             drain, comparison, execute_sms = _open_sms_owner(**common, session=target, deadline=deadline)
             boundary()
-            attempted = False
+            attempted = comparing = compared = False
+
+            def compare_before():
+                # No authority or expected grant is sent to the archive host.
+                # Keep the original timestamps and both file descriptors.
+                nonlocal comparing, compared
+                require(not attempted and not comparing and not compared)
+                comparing = True
+                from contextlib import ExitStack
+                from erp_sms_drain import _nanos
+                from erp_sms_inputs import _base, _reader
+                from erp_sms_source_socket import _serve_source
+
+                boundary()
+                observed = json.loads(drain)
+                hold_pin = pin['release']['buyerSmsReviewSha256']
+                require(observed['hold'] == hold_pin and observed['operation'] == operation)
+                start_ns = _nanos(observed['observedAt'])
+                left = 180_000_000_000 - (time.time_ns() - start_ns)
+                require(0 < left <= 180_000_000_000)
+                end = min(deadline, time.monotonic() + left / 1e9)
+                with ExitStack() as stack:
+                    directory, base_guard = _base(stack)
+                    read_hold, _ = _reader(stack, directory, 'sms-hold-' + hold_pin + '.json',
+                                           hold_pin, 16384, with_bytes=True)
+                    read_drain, _ = _reader(stack, directory, 'sms-drain-' + operation + '.json',
+                                            hashlib.sha256(drain).hexdigest(), 65536, with_bytes=True)
+
+                    def source():
+                        boundary()
+                        base_guard()
+                        record, raw = read_hold()
+                        require(_same_json(record['heldBuyerSms'], pin['release']['heldBuyerSms'])
+                                and read_drain()[1] == drain)
+                        database = {key: identity[key] for key in
+                                    ('database', 'databaseOid', 'systemIdentifier', 'operator', 'peerRole', 'auth')}
+                        base_guard()
+                        within_window()
+                        require(time.monotonic() < end and 0 <= time.time_ns() - start_ns < 180_000_000_000)
+                        return database, deepcopy(metadata), (drain, raw)
+
+                    require(_serve_source(lock=lock, deadline=end, custody_source=source,
+                                          installation=None, reference=None, before=True) == hashlib.sha256(drain).hexdigest())
+                    source()
+                compared = True
+                comparing = False
 
             def run(*, grant_digest, drain_digest, hold_digest):
                 # The protected owner supplies independent pins. Nothing
                 # computed from the comparison here can admit the transaction.
                 nonlocal attempted
-                require(not attempted)
+                require(not attempted and compared and not comparing)
                 attempted = True
                 boundary()
                 # No lease or quiet queries until the supervised child exits.
@@ -382,7 +427,7 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
 
                 return installation, reference.copy(), serve_custody, bind_finish
 
-            return drain, comparison, run
+            return drain, comparison, compare_before, run
 
         return target, prepare_sms
 

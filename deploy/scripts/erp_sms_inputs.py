@@ -64,7 +64,7 @@ def _identity(info, limit):
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
-def _reader(stack, directory, name, digest, limit):
+def _reader(stack, directory, name, digest, limit, *, with_bytes=False):
     def named():
         return _identity(os.stat(name, dir_fd=directory, follow_symlinks=False), limit)
 
@@ -82,7 +82,7 @@ def _reader(stack, directory, name, digest, limit):
         _check(len(raw) == original[2] and hashlib.sha256(raw).hexdigest() == digest)
         value = json.loads(raw.decode('utf-8'), object_pairs_hook=_unique, parse_constant=_invalid_constant)
         _check(type(value) is dict)
-        return value
+        return (value, raw) if with_bytes else value
 
     check()
     return read, check

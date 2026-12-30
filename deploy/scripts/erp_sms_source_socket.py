@@ -17,7 +17,7 @@ from erp_sms_return import sms_installation_bytes
 from native_advisory import InheritedHost
 
 
-def _serve_source(*, lock, deadline, custody_source, installation, reference):
+def _serve_source(*, lock, deadline, custody_source, installation, reference, before=False):
     """Serve one local peer synchronously. CLOSE is transport EOF, never a receipt."""
     path = BASE / 'sms-source.sock'
     owner = os.getpid()
@@ -75,7 +75,17 @@ def _serve_source(*, lock, deadline, custody_source, installation, reference):
                 return stored
             require(stored is None)
             admin()
+            if before and line.startswith(b'DRAIN '):
+                require(seen and not pending)
+                _, _, (drain, _) = custody_source()
+                admin()
+                stored = hashlib.sha256(drain).hexdigest()
+                require(line == b'DRAIN ' + stored.encode('ascii'))
+                peer.settimeout(guard())
+                peer.sendall(b'BOUND\n')
+                continue
             if line.startswith(b'STORED '):
+                require(not before)
                 digest = hashlib.sha256(installation).hexdigest()
                 require(seen and not pending and line == b'STORED ' + digest.encode('ascii'))
                 # Only the still-connected administrative session may report
@@ -92,14 +102,22 @@ def _serve_source(*, lock, deadline, custody_source, installation, reference):
             nonce = match[1].decode('ascii')
             require(nonce not in seen)
             seen.add(nonce)
-            identity, checkpoint, catalog = custody_source()
+            identity, checkpoint, evidence = custody_source()
             guard()
-            require(_same_json(catalog, original) and _same_json(reference, original)
-                    and checkpoint['deploymentId'] == catalog['deploymentId']
-                    and checkpoint['targetCommit'] == catalog['targetCommit']
-                    and sms_installation_bytes(identity, catalog) == installation)
-            message = dict(nonce=nonce, identity=identity, checkpoint=checkpoint,
-                           catalog=catalog, reference=original, installation=encoded)
+            message = dict(nonce=nonce, identity=identity, checkpoint=checkpoint)
+            if before:
+                drain, hold = evidence
+                require(type(drain) is bytes and 0 < len(drain) <= 65536
+                        and type(hold) is bytes and 0 < len(hold) <= 16384)
+                message.update(drain=base64.b64encode(drain).decode('ascii'),
+                               hold=base64.b64encode(hold).decode('ascii'))
+                del drain, hold
+            else:
+                require(_same_json(evidence, original) and _same_json(reference, original)
+                        and checkpoint['deploymentId'] == evidence['deploymentId']
+                        and checkpoint['targetCommit'] == evidence['targetCommit']
+                        and sms_installation_bytes(identity, evidence) == installation)
+                message.update(catalog=evidence, reference=original, installation=encoded)
             raw = (json.dumps(message, sort_keys=True, ensure_ascii=True, allow_nan=False,
                               separators=(',', ':')) + '\n').encode('ascii')
             require(len(raw) <= 96 * 1024**2)
@@ -113,7 +131,7 @@ def _serve_source(*, lock, deadline, custody_source, installation, reference):
                         continue
                     require(count > 0)
                     offset += count
-            del raw, message, identity, checkpoint, catalog
+            del raw, message, identity, checkpoint, evidence
             guard()
 
     try:
@@ -121,11 +139,14 @@ def _serve_source(*, lock, deadline, custody_source, installation, reference):
             require(threading.current_thread() is threading.main_thread()
                     and type(lock) is InheritedHost and lock.fd == 9
                     and type(deadline) in (float, int) and callable(custody_source)
-                    and type(installation) is bytes and 0 < len(installation) <= 16384
-                    and type(reference) is dict)
+                    and type(before) is bool)
+            if before:
+                require(installation is None and reference is None)
+            else:
+                require(type(installation) is bytes and 0 < len(installation) <= 16384 and type(reference) is dict)
+                original = reference.copy()
+                encoded = base64.b64encode(installation).decode('ascii')
             held = lock.check()
-            original = reference.copy()
-            encoded = base64.b64encode(installation).decode('ascii')
             directory = os.open(BASE, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY | os.O_CLOEXEC)
             guard()
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:

@@ -15,7 +15,7 @@ _ROOT = Path(__file__).resolve().parents[1]
 _PRIMARY = ('erp_sms_admin_channel', 'erp_sms_source_peer', 'erp_sms_primary_pipe')
 _BACKUP = ('erp_sms_admin_channel', 'independent_drill_bootstrap', 'independent_drill_restore', 'independent_drill_seed',
            'erp_sms_custody', 'erp_sms_custody_preflight', 'erp_sms_return', 'erp_sms_install_compare',
-           'erp_sms_initial_archive', 'erp_sms_initial_source', 'erp_sms_backup_pipe')
+           'erp_sms_initial_archive', 'erp_sms_initial_source', 'erp_sms_initial_admission', 'erp_sms_backup_pipe')
 _BOOT = """
 import hashlib, json, os, stat, sys
 from pathlib import Path
@@ -65,7 +65,7 @@ def _pins(commit, names):
     return {name: hashlib.sha256(source(name)).hexdigest() for name in names}
 
 
-def _command(commit, backup, scope, *, interruption=False):
+def _command(commit, backup, scope, *, interruption=False, before=False):
     names = _BACKUP if backup else _PRIMARY
     if interruption:
         _require(not backup and scope is not None)
@@ -83,7 +83,7 @@ def _command(commit, backup, scope, *, interruption=False):
     method = '_compare_pipe' if backup else '_read_pipe'
     args = ()
     if backup and scope is not None:
-        method, args = '_retain_pipe', scope
+        method, args = ('_before_pipe' if before else '_retain_pipe'), scope
     module = names[-1]
     if interruption:
         module, method, args = 'erp_reader_census_source', '_reader_census', scope
@@ -137,6 +137,13 @@ def _compare_live_sms_source(operator_commit):
     _relay(operator_commit, None)
 
 
+def _compare_before_sms(*, operator_commit, operation, target, checkpoint_sha256):
+    # This comparison is never a grant and returns no admission pins.
+    _require(re.fullmatch('deploy-[0-9]{8}T[0-9]{6}Z-[a-f0-9]{16}-release', operation)
+             and re.fullmatch('[a-f0-9]{40}', target) and re.fullmatch('[a-f0-9]{64}', checkpoint_sha256))
+    _relay(operator_commit, (operation, target, checkpoint_sha256), before=True)
+
+
 def _retain_live_sms_source(*, operator_commit, operation, target, checkpoint_sha256):
     # The protected workstation supplies these from the admitted operation
     # and verified remote checkpoint before opening either SSH connection.
@@ -155,13 +162,15 @@ def _reviewed(operator_commit):
     _require(reviewed == Path(__file__).read_bytes())
 
 
-def _relay(operator_commit, scope):
+def _relay(operator_commit, scope, *, before=False):
     """Call only from the reviewed checkout during serve_custody. Never retry."""
     try:
         _reviewed(operator_commit)
-        commands = [_command(operator_commit, backup, scope) for backup in (False, True)]
+        _require(type(before) is bool and (not before or scope is not None))
+        verb = b'DRAIN ' if before else b'STORED '
+        commands = [_command(operator_commit, backup, scope, before=before) for backup in (False, True)]
         with ExitStack() as stack:
-            deadline = time.monotonic() + 720
+            deadline = time.monotonic() + (180 if before else 720)
             def start(command):
                 proc = stack.enter_context(subprocess.Popen(
                     command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
@@ -186,9 +195,9 @@ def _relay(operator_commit, scope):
                     _require(seen and (scope is None or stored is not None))
                     break
                 _require(stored is None)
-                if request.startswith(b'STORED '):
+                if request.startswith(verb):
                     _require(scope is not None and installation is not None
-                             and request == b'STORED ' + installation.encode('ascii') + b'\n')
+                             and request == verb + installation.encode('ascii') + b'\n')
                     stored = installation
                     continue
                 _require(re.fullmatch(rb'READ [0-9a-f]{64}\n', request) and request not in seen)
@@ -200,7 +209,18 @@ def _relay(operator_commit, scope):
                 _require(0 < len(response) <= limit and response.isascii() and response.endswith(b'\n')
                          and json.loads(response)['nonce'] == request[5:-1].decode('ascii')
                          and primary.poll() is None and independent.poll() is None)
-                if scope is not None:
+                if before:
+                    source = json.loads(response)
+                    checkpoint = source['checkpoint']
+                    _require(set(source) == {'nonce','checkpoint','identity','drain','hold'}
+                             and (checkpoint['deploymentId'], checkpoint['targetCommit'], checkpoint['checksum']) == scope)
+                    raw = base64.b64decode(source['drain'], validate=True)
+                    _require(0 < len(raw) <= 65536)
+                    digest = hashlib.sha256(raw).hexdigest()
+                    _require(installation is None or installation == digest)
+                    installation = digest
+                    del source, raw, checkpoint
+                elif scope is not None:
                     source = json.loads(response)
                     catalog = source['catalog']
                     _require((catalog['deploymentId'], catalog['targetCommit'], source['checkpoint']['checksum'])
@@ -228,7 +248,7 @@ def _relay(operator_commit, scope):
                 _require(stored == installation and re.fullmatch('[a-f0-9]{64}', stored))
                 close_backup()
                 _require(primary.poll() is None and time.monotonic() < deadline)
-                primary.stdin.write(b'STORED ' + stored.encode('ascii') + b'\n')
+                primary.stdin.write(verb + stored.encode('ascii') + b'\n')
                 primary.stdin.flush()
                 _require(primary.stdout.readline(7) == b'BOUND\n'
                          and primary.poll() is None and time.monotonic() < deadline)

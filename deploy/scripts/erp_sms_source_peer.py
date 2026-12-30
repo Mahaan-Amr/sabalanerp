@@ -135,12 +135,12 @@ def _connect_source():
                     raise ValueError('ERP_SMS_SOURCE_PEER_UNPROVEN') from None
 
             try:
-                def bind_storage(digest):
+                def bind_result(frame):
                     nonlocal ready
-                    _require(ready and re.fullmatch(rb'[a-f0-9]{64}', digest))
+                    _require(ready and re.fullmatch(rb'(?:STORED|DRAIN) [a-f0-9]{64}\n', frame))
                     ready = False
                     guard()
-                    stream.sendall(b'STORED ' + digest + b'\n')
+                    stream.sendall(frame)
                     deadline = time.monotonic() + 120
                     remaining = b'BOUND\n'
                     while remaining:
@@ -149,7 +149,7 @@ def _connect_source():
                         remaining = remaining[len(piece):]
                     ready = True
 
-                yield read, bind_storage
+                yield read, bind_result
                 _require(ready)
                 ready = False
                 guard()

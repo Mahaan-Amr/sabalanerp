@@ -26,16 +26,24 @@ def _compare_pipe():
     _exchange(None)
 
 
-def _retain_pipe(operation, target, checkpoint_sha256):
+def _scope(operation, target, checkpoint_sha256):
     """Fixed scope from the trusted workstation's SSH launch, never from stdin."""
     if not (re.fullmatch(r'deploy-[0-9]{8}T[0-9]{6}Z-[a-f0-9]{16}-release', operation)
             and re.fullmatch('[a-f0-9]{40}', target) and re.fullmatch('[a-f0-9]{64}', checkpoint_sha256)):
         raise RuntimeError('SMS_ADMIN_SCOPE_UNPROVEN')
-    _exchange((operation, target, checkpoint_sha256))
+    return operation, target, checkpoint_sha256
 
 
-def _exchange(expected_scope):
-    deadline = time.monotonic() + 720
+def _retain_pipe(operation, target, checkpoint_sha256):
+    _exchange(_scope(operation, target, checkpoint_sha256))
+
+
+def _before_pipe(operation, target, checkpoint_sha256):
+    _exchange(_scope(operation, target, checkpoint_sha256), pre=True)
+
+
+def _exchange(expected_scope, *, pre=False):
+    deadline = time.monotonic() + (180 if pre else 720)
 
     def check(ok):
         if not ok:
@@ -127,44 +135,53 @@ def _exchange(expected_scope):
         seen = set()
         live()
         # The context performs fresh comparisons on both entry and exit.
-        with _hold_initial_source(read=read, live=live, deadline=deadline) as observation:
-            before = observation.binding()
-            live()
-            retained = None
-            if expected_scope is not None:
-                from erp_sms_custody import retain_authenticated_receipt
-                check(_writers.get() is None and observation.release_scope() == expected_scope)
+        if pre:
+            from erp_sms_initial_admission import _hold_before_sms
+            with _hold_before_sms(operation=expected_scope[0], target=expected_scope[1],
+                                  checkpoint_sha256=expected_scope[2], read=read,
+                                  live=live, deadline=deadline) as delivery:
+                check(live() and re.fullmatch('[a-f0-9]{64}', delivery))
+        else:
+            with _hold_initial_source(read=read, live=live, deadline=deadline) as observation:
+                before = observation.binding()
+                live()
+                retained = None
+                if expected_scope is not None:
+                    from erp_sms_custody import retain_authenticated_receipt
+                    check(_writers.get() is None and observation.release_scope() == expected_scope)
 
-                class InitialOwner:
-                    def binding(self):
-                        check(_active_custodian() is self and live()
-                              and observation.release_scope() == expected_scope
-                              and observation.binding() == before)
-                        return observation.binding()
+                    class InitialOwner:
+                        def binding(self):
+                            check(_active_custodian() is self and live()
+                                  and observation.release_scope() == expected_scope
+                                  and observation.binding() == before)
+                            return observation.binding()
 
-                    def read_authenticated_receipts(self):
-                        self.binding()
-                        pair = observation.readback()
-                        check(set(pair) == {'installation_bytes', 'installation_sha256'})
-                        self.binding()
-                        return pair
+                        def read_authenticated_receipts(self):
+                            self.binding()
+                            pair = observation.readback()
+                            check(set(pair) == {'installation_bytes', 'installation_sha256'})
+                            self.binding()
+                            return pair
 
-                # Reject directory drift between the large ciphertext
-                # comparison and the first append, under the same locks.
-                from erp_sms_custody_preflight import check_initial_sms_custody
-                check_initial_sms_custody()
-                writer = InitialOwner()
-                token = _writers.set(writer)
-                try:
-                    retained = retain_authenticated_receipt()
-                    check(retained == writer.read_authenticated_receipts()['installation_sha256'])
-                finally:
-                    _writers.reset(token)
-            check(observation.binding() == before)
+                    # Reject directory drift between the large ciphertext
+                    # comparison and the first append, under the same locks.
+                    from erp_sms_custody_preflight import check_initial_sms_custody
+                    check_initial_sms_custody()
+                    writer = InitialOwner()
+                    token = _writers.set(writer)
+                    try:
+                        retained = retain_authenticated_receipt()
+                        check(retained == writer.read_authenticated_receipts()['installation_sha256'])
+                    finally:
+                        _writers.reset(token)
+                check(observation.binding() == before)
         check(seen)
         # Both locks and the observation scope have exited successfully.
         # ACK closes the transport only. The relay must still verify our exit.
-        if expected_scope is None:
+        if pre:
+            send(b'DRAIN ' + delivery.encode('ascii') + b'\n')
+        elif expected_scope is None:
             check(retained is None)
         else:
             check(type(retained) is str and re.fullmatch('[a-f0-9]{64}', retained))

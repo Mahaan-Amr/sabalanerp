@@ -172,7 +172,14 @@ Keep the stopped readers and their original IDs for SMS readback. The
 financial owner receives the verified created fleet only after the
 generation-one inspection and migration transition. No replacement can
 borrow the original container IDs. Preparation returns the drain observation,
-expected grant bytes for comparison and a one-use runner. Supply only
+expected grant bytes for comparison, a single-use comparison and a one-use
+runner. During compare_before the workstation calls _compare_before_sms
+with the admitted operation, target and verified checkpoint digest. Under
+both storage locks the backup host compares the encrypted archive, stopped
+Worker observation and predecessor hold for exactly three messages. Only
+after successful backup exit can the workstation return the original drain
+digest. This consumes the original 180-second window, creates no grant and
+writes no receipt. Failure requires a new protected operation. Supply only
 independently authenticated pins to that runner. It checks the closed fleet,
 maintenance and lease on both sides of the supervised command and keeps the
 child result separate from the installation record. Its third result,

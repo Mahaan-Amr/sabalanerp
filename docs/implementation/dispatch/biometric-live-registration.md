@@ -694,6 +694,15 @@ recovery digest and Worker definition with both encrypted copies, the recorded
 inventory and the candidate render under the live lease. Reading both copies
 with the local key cannot establish independent recovery by the backup host.
 
+The first SMS installation compares the publication digest and both original
+reader identities in the independent inventory with generation 2. Its legacy
+support window closed at 2026-12-29T18:30:10.005Z. This does not release the
+rollback binding or resolve any outstanding socket intent. The independent
+owner also matches the empty-registry snapshot of the decrypted predecessor's
+base with the original restore measurement. The primary host checks that same
+measurement against the environment file and both Worker renders before
+replacing any reader.
+
 Transfer-owned input is untrusted. The validator reads the bounded request
 from the biometric-registry subdirectory of the independent checkpoints tree,
 replays both pinned journals and checks the exact lease, phase, generation,

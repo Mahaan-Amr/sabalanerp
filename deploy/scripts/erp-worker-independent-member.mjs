@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { snapshot } from './biometric-registry-checkpoint.mjs';
 import { readPreviousWorkerIdentity } from './erp-worker-definition.mjs';
 
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -31,6 +32,17 @@ export function verifyIndependentWorkerMember(plaintext, inventory, facts) {
     const definitionSha256 = readerRecovery.workerDefinitionSha256;
     const definition = plaintext.subarray(offset + 1);
     const previous = readPreviousWorkerIdentity(definition, inventory, {inventorySha256, definitionSha256});
+    // Match the exact independently restored empty registry with the base
+    // carried by the previous Worker. No station identities leave custody.
+    const {config} = JSON.parse(definition.toString('utf8'));
+    const key = 'BIOMETRIC_WORKSTATIONS_JSON=';
+    const values = config.Env.filter(line => line.startsWith(key));
+    check(values.length === 1 && !config.Env.some(line => line.startsWith('BIOMETRIC_WORKSTATION_REGISTRY_DIR=')));
+    const base = JSON.parse(values[0].slice(key.length));
+    check(base && typeof base === 'object' && !Array.isArray(base) && Object.keys(base).length > 0);
+    const initial = snapshot(base, {});
+    try { check(sha(initial) === facts.initialMemberSha256); }
+    finally { initial.fill(0); }
     // The header identifies the installation. The inner releaseId and commit
     // identify the previous Worker. Preserve the writer's exact order and LF.
     const expected = {

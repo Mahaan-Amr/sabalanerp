@@ -475,7 +475,9 @@ export async function _smsFallbackPair({target,head}) {
   assert.equal(erpFrontendService(current.slotId,current.id),'frontend-green');
   const previous=registry.builds.find(row=>row.id===old.buildId);
   assert.equal(previous.id,registry.legacy.erp);
-  assert.ok(previous.retiredAt && Date.parse(previous.supportUntil)<=Date.now());
+  assert.equal(previous.retiredAt,'2026-12-28T18:29:10.005Z');
+  assert.equal(previous.supportUntil,'2026-12-29T18:30:10.005Z');
+  assert.ok(Date.parse(previous.supportUntil)<=Date.now());
   assert.equal(current.retiredAt,null);
   assert.equal(current.supportUntil,null);
   assertProtectedLock(repository);

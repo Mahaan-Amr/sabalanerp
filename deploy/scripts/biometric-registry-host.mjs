@@ -1509,6 +1509,20 @@ async function withInstallationOwner(input, work, observationOnly, recoverySteps
         action: 'initialize', command: 'initialize'};
       gate.readerRecovery = {closureSha256: binding.closureSha256, recoveryReadySha256: approval.recoveryReadySha256};
     }
+    // Compare the unchanged base on both sides of replacement. The
+    // registry itself must still be absent when inspecting the predecessor.
+    function verifyReaderBase(lines) {
+      const key = 'BIOMETRIC_WORKSTATIONS_JSON=';
+      const entries = lines.filter(line => line.startsWith(key));
+      const registry = bundle('biometricWorkstationRegistry');
+      const base = registry.parseRegistryBase(settings.composeBase());
+      required(entries.length === 1 && isDeepStrictEqual(registry.parseRegistryBase(entries[0].slice(key.length)), base));
+      if (staging) {
+        const initial = snapshot(base, {});
+        try { required(sha(initial) === approval.initialMemberSha256); }
+        finally { initial.fill(0); }
+      }
+    }
     let inspectingWorker = false;
     const workerMemberContext = (inventory, guard) => {
       required((executing || recovering || (staging && inspectingWorker)) && installationGate.getStore() === gate && gate.ready &&
@@ -1546,13 +1560,14 @@ async function withInstallationOwner(input, work, observationOnly, recoverySteps
           required(isDeepStrictEqual(prior, previous) && prior.backendImage === plan.previousBackend &&
             prior.containerId === plan.worker.predecessor.id);
           previousWorker = prior;
+          const original = JSON.parse(bytes.toString('utf8'));
+          verifyReaderBase(original.config.Env);
           if (plan.previousBackend === plan.candidateBackend) return;
           const {withCandidateWorkerRender} = await import('./biometric-worker-candidate-render.mjs');
           await guard();
           const images = JSON.parse(execute('/usr/bin/docker', ['--host=unix:///var/run/docker.sock',
             'image','inspect',plan.candidateBackend]));
           required(images.length === 1);
-          const original = JSON.parse(bytes.toString('utf8'));
           await withCandidateWorkerRender({session, rows, reports, request, pin, settings, assertOwnership:guard},
             plan.worker, images[0], previous, async service => {
               required(service.image === session.controlImage &&
@@ -1563,6 +1578,7 @@ async function withInstallationOwner(input, work, observationOnly, recoverySteps
               const definition = plan.definitions.find(item => item.service === 'backend');
               const registry = definition.staged.registry;
               await compareCandidateStaging(service, images[0], original, registry, (input, name, image, lines) => {
+                verifyReaderBase(lines);
                 const hash = verifyStagingInput(input, name, image, lines);
                 const labels = stagingLabels(name, image, hash, {Config:original.config});
                 const id = prior.containerId;
@@ -1611,6 +1627,7 @@ async function withInstallationOwner(input, work, observationOnly, recoverySteps
       let environmentBytes;
       try {
         const currentInspect = await live();
+        verifyReaderBase(currentInspect.Config.Env);
         const images = JSON.parse(execute('/usr/bin/docker', ['--host=unix:///var/run/docker.sock',
           'image','inspect',old.image]));
         required(images.length === 1 && images[0].Id === old.image);
@@ -1659,7 +1676,10 @@ async function withInstallationOwner(input, work, observationOnly, recoverySteps
                       service.environment.DATABASE_URL === canonicalService.environment.DATABASE_URL);
                     const {compareCandidateStaging} = await import('./erp-worker-staging-compose.mjs');
                     await compareCandidateStaging(service, candidate[0], JSON.parse(bytes.toString('utf8')),
-                      staged.registry, verifyStagingInput);
+                      staged.registry, (input, name, image, lines) => {
+                        verifyReaderBase(lines);
+                        return verifyStagingInput(input, name, image, lines);
+                      });
                   });
                 await guard();
               }

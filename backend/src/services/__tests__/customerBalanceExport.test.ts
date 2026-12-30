@@ -15,6 +15,14 @@ test('balance files separate informational shares, keep numeric totals, escape m
   const sheet=XLSX.utils.sheet_to_json<unknown[]>(book.Sheets[book.SheetNames[0]],{header:1});
   assert.equal(sheet.at(-1)?.at(-1),80);
 });
+test('contract export displays both balances and sums only the unsent open portion',()=>{
+  const contract:BalanceRow={...row,kind:'contract',remaining:'400',totalOpen:'700',invoicedOpen:'300'};
+  const book=XLSX.read(balanceWorkbook([contract],new Date()));
+  const sheet=XLSX.utils.sheet_to_json<unknown[]>(book.Sheets[book.SheetNames[0]],{header:1});
+  assert.ok(sheet.some(line=>line.includes(700)));
+  assert.equal(sheet.at(-1)?.at(-1),400);
+  assert.match(balanceHtml([contract],new Date()),/مانده کل قرارداد/);
+});
 test('a stale or repeated selection never exports a different balance',()=>{
   const choice={customerId:'c',kind:'invoice',id:'1',remaining:'80'};
   assert.deepEqual(selectBalanceRows([choice],[row]),[row]);

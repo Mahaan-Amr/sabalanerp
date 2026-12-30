@@ -46,6 +46,18 @@ test('free receipt excludes designations while the unspent share offsets only un
   assert.deepEqual(project({activityItems:[sale]},[covered]).rows.map(row=>row.remaining),['120']);
 });
 
+test('contract header includes open invoice shares while the report adds only unsent open value',()=>{
+  const contract={id:'A',contractNumber:'9',currentFinal:true,createdAt:at,advance:{grossRials:1000n,awaitingExitRials:500n,designatedRials:100n}};
+  const {rows}=project({activityItems:[{...sale,originalRials:350n,remainingRials:300n},
+    {...sale,id:'fullyPaid',invoiceId:'prior',invoiceNumber:'100',originalRials:150n,remainingRials:0n}],
+    advanceMovements:[{id:'advance',receiptId:'cash',occurredAt:at,contractId:'A',deltaRials:100n,reservedDeltaRials:0n}]},[contract]);
+  const row=rows.find(item=>item.kind==='contract')!;
+  assert.deepEqual([row.totalOpen,row.remaining,row.invoicedPaid],['700','400','200']);
+  assert.deepEqual(row.details.map(detail=>[detail.part,detail.amount]),[
+    ['invoicedPaid','50'],['invoicedPaid','150'],['invoicedOpen','300'],['uninvoicedPaid','100']]);
+  assert.equal(rows.reduce((sum,item)=>sum+BigInt(item.remaining),0n),700n);
+});
+
 test('a partially settled cheque shows its known status alongside the free balance',()=>{
   const {rows}=project({receipts:[{...receipt,componentKind:'CHECK',checkInstrumentId:'c'}]},[],
     new Map([['c',{serialNumber:'123',status:'PARTIAL_SETTLED'}]]));

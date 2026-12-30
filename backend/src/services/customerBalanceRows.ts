@@ -4,18 +4,18 @@ import type { customerPosition } from './customerPosition';
 
 type Account = Awaited<ReturnType<typeof projectCustomerAccountPrisma>>;
 type Contract = Awaited<ReturnType<typeof customerPosition>>['contracts'][number];
-type Detail = { openShare?:boolean; label:string; amount?:string; at?:string; contractId?:string; contractNumber?:string; voucherId?:string; invoiceId?:string };
+type Detail = { part?:'invoicedPaid'|'invoicedOpen'|'uninvoicedPaid'|'uninvoicedOpen'; openShare?:boolean; label:string; amount?:string; at?:string; contractId?:string; contractNumber?:string; voucherId?:string; invoiceId?:string };
 export type BalanceRow = {
   kind:'invoice'|'contract'|'receipt'; id:string; customerId:string; customerName:string;
   label:string; at?:string; contractId?:string; contractNumber?:string; invoiceId?:string; original:string; remaining:string;
   sourceKind?:'RECEIPT'|'PROJECT_RETURN'|'DISCOUNT'|'DISPATCH_CORRECTION'|'TRANSFER'|'CREDIT'; description?:string;
   allocated?:string; discount?:string; credit?:string; goods?:string;
-  invoicedPaid?:string; invoicedOpen?:string; uninvoicedPaid?:string; uninvoicedOpen?:string;
+  totalOpen?:string; invoicedPaid?:string; invoicedOpen?:string; uninvoicedPaid?:string; uninvoicedOpen?:string;
   invoices?:string; designated?:string; reserved?:string; refundable?:string; status?:string; details:Detail[];
 };
 type Input = {
   customerId:string; customerName:string; account:Account|null; contracts:Contract[];
-  dispatch:Map<string,{id:string;number:string}>; checks:Map<string,{serialNumber:string;status:string}>;
+  pending?:Map<string,string[]>; dispatch:Map<string,{id:string;number:string}>; checks:Map<string,{serialNumber:string;status:string}>;
 };
 type Category = 'allocated'|'discount'|'credit';
 const labels = { allocated:'تخصیص دریافت', discount:'تخفیف', credit:'تخصیص اعتبار' };
@@ -37,7 +37,7 @@ function creditOrigin(item:Account['activityItems'][number]):[NonNullable<Balanc
   }
 }
 
-export function customerBalanceRows({customerId,customerName,account,contracts,dispatch,checks}:Input) {
+export function customerBalanceRows({customerId,customerName,account,contracts,dispatch,checks,pending}:Input) {
   const identity = {customerId,customerName};
   const rows:BalanceRow[] = [];
   const issues:string[] = [];
@@ -86,13 +86,22 @@ export function customerBalanceRows({customerId,customerName,account,contracts,d
     group.push(item);
     groups.set(key,group);
   }
+  const paidDetails = new Map<string,Detail[]>();
   const unpaid = new Map<string,Detail[]>();
   for (const group of groups.values()) {
     const first = group.find(item=>item.remainingRials>0n);
-    if (!first) continue;
-    const invoiceId = first.invoiceId ?? first.correctionInvoiceId!;
+    const representative = first ?? group[0];
+    const invoiceId = representative.invoiceId ?? representative.correctionInvoiceId!;
     const doc = dispatch.get(invoiceId);
     const label = ['فاکتور',doc?.number ?? displayText(sales.get(invoiceId))].filter(Boolean).join(' ');
+    for (const item of group) {
+      if (!item.contractId || item.originalRials===item.remainingRials) continue;
+      const entries=paidDetails.get(item.contractId) ?? [];
+      entries.push({part:'invoicedPaid',label,amount:String(item.originalRials-item.remainingRials),
+        at:item.occurredAt.toISOString(),voucherId:item.ledgerVoucherId ?? undefined});
+      paidDetails.set(item.contractId,entries);
+    }
+    if (!first) continue;
     const totals = {original:0n,remaining:0n,allocated:0n,discount:0n,credit:0n};
     const details:Detail[] = [];
     for (const item of group) {
@@ -109,7 +118,7 @@ export function customerBalanceRows({customerId,customerName,account,contracts,d
         const share = {...link,openShare:item.remainingRials>0n,label:'مانده '+label,amount:String(item.remainingRials),at:item.occurredAt.toISOString()};
         details.push(share);
         const debts = unpaid.get(item.contractId) ?? [];
-        if (item.remainingRials>0n) debts.push(share);
+        if (item.remainingRials>0n) debts.push({...share,part:'invoicedOpen',voucherId:item.ledgerVoucherId ?? undefined});
         unpaid.set(item.contractId,debts);
       }
     }
@@ -130,9 +139,9 @@ export function customerBalanceRows({customerId,customerName,account,contracts,d
     const detail = {...link,label,amount:String(remaining),at:origin.occurredAt.toISOString(),
       voucherId:source?.postedVoucherId ?? credit?.ledgerVoucherId ?? undefined};
     const entries = movementDetails.get(origin.contractId) ?? [];
-    entries.push(detail);
+    entries.push({...detail,part:'uninvoicedPaid'});
     movementDetails.set(origin.contractId,entries);
-    if (reserved>0n) entries.push({...link,label:'رزرو از پیش‌دریافت',amount:String(reserved)});
+    if (reserved>0n) entries.push({...link,part:'uninvoicedPaid',label:'از این مبلغ رزرو شده',amount:String(reserved)});
   }
   for (const contract of contracts) {
     const {id,contractNumber,advance,historyUnavailable,currentFinal} = contract;
@@ -143,13 +152,15 @@ export function customerBalanceRows({customerId,customerName,account,contracts,d
     if (!currentFinal || !advance) continue;
     const debts = unpaid.get(id) ?? [];
     const invoices = debts.reduce((sum,row)=>sum+BigInt(row.amount!),0n);
-    const remaining = advance.awaitingExitRials - advance.designatedRials;
+    const remaining = BigInt(advance.awaitingExitRials) - BigInt(advance.designatedRials);
     if (remaining<=0n) continue;
     rows.push({...identity,...contractLink(id),kind:'contract',id,label:'قرارداد '+contractNumber,at:contract.createdAt.toISOString(),
       original:String(advance.grossRials),remaining:String(remaining),goods:String(advance.awaitingExitRials),
       invoicedPaid:String(invoicedPaid.get(id) ?? 0n),invoicedOpen:String(invoices),
       uninvoicedPaid:String(advance.designatedRials),uninvoicedOpen:String(remaining),
-      invoices:String(invoices),designated:String(advance.designatedRials),details:[...debts,...movementDetails.get(id) ?? []]});
+      invoices:String(invoices),designated:String(advance.designatedRials),totalOpen:String(invoices+remaining),
+      details:[...paidDetails.get(id) ?? [],...debts,...movementDetails.get(id) ?? [],
+        ...(pending?.get(id) ?? []).map(label=>({part:'uninvoicedOpen' as const,label}))]});
   }
   const statuses:Record<string,string> = {RECEIVED:'دریافت شده',CLEARED:'وصول شده',DEPOSITED:'در جریان وصول',
     PARTIAL_SETTLED:'بخشی وصول، بخشی پرداخت‌نشده',ENDORSED:'واگذار شده',BOUNCED:'برگشتی',RETURNED:'مسترد شده',CANCELLED:'باطل شده',REPLACED:'جایگزین شده'};

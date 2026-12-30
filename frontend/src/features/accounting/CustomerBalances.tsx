@@ -2,10 +2,16 @@
 
 import React, { useEffect, useState } from 'react';
 import { ErpBadge, ErpButton, ErpCard, ErpDisclosure, ErpField, ErpInlineState, ErpInput,
-  ErpLoading, ErpMetricGrid, ErpPersianDateField, ErpSegmentedControl, ErpSummaryGrid } from '@/components/erp';
+  ErpPressable, ErpLoading, ErpMetricGrid, ErpPersianDateField, ErpSegmentedControl, ErpSummaryGrid } from '@/components/erp';
 import { accountMoney } from './customerAccountModel';
 import { accountingFailureMessage, dateFa } from './accountingUi';
 
+const persianNumber = (text:string) => text.replace(/\d/g, digit => '۰۱۲۳۴۵۶۷۸۹'[Number(digit)]);
+const parts = {
+  invoicedPaid: 'فاکتورشده و تسویه‌شده', invoicedOpen: 'فاکتورشده و تسویه‌نشده',
+  uninvoicedPaid: 'فاکتورنشده و تسویه‌شده', uninvoicedOpen: 'فاکتورنشده و تسویه‌نشده',
+};
+type Part = keyof typeof parts;
 export type BalanceRow = {
   kind: 'invoice' | 'contract' | 'receipt';
   sourceKind?: 'RECEIPT' | 'PROJECT_RETURN' | 'DISCOUNT' | 'DISPATCH_CORRECTION' | 'TRANSFER' | 'CREDIT';
@@ -14,9 +20,9 @@ export type BalanceRow = {
   at?: string; contractId?: string; contractNumber?: string; invoiceId?: string;
   original: string; remaining: string; allocated?: string; discount?: string;
   credit?: string;
-  invoicedPaid?: string; invoicedOpen?: string; uninvoicedPaid?: string; uninvoicedOpen?: string;
+  totalOpen?: string; invoicedPaid?: string; invoicedOpen?: string; uninvoicedPaid?: string; uninvoicedOpen?: string;
   designated?: string; reserved?: string; refundable?: string; status?: string;
-  details: { label: string; amount?: string; at?: string; contractId?: string;
+  details: { part?: Part; label: string; amount?: string; at?: string; contractId?: string;
     contractNumber?: string; voucherId?: string; invoiceId?: string; openShare?: boolean }[];
 };
 
@@ -70,10 +76,7 @@ function refundable(row: BalanceRow) {
 }
 
 function amounts(row: BalanceRow) {
-  const values: [string, string | undefined][] = row.kind === 'contract' ? [
-    ['فاکتورشده و تسویه‌شده', row.invoicedPaid], ['فاکتورشده و تسویه‌نشده', row.invoicedOpen],
-    ['فاکتورنشده و تسویه‌شده', row.uninvoicedPaid], ['فاکتورنشده و تسویه‌نشده', row.uninvoicedOpen],
-  ] : [
+  const values: [string, string | undefined][] = [
     [row.sourceKind === 'RECEIPT' ? 'مبلغ مؤثر' : 'مبلغ اولیه', row.original],
     ['تخصیص از دریافت', row.allocated], ['سایر اعتبارها', row.credit],
     ['تخفیف', row.discount],
@@ -83,9 +86,49 @@ function amounts(row: BalanceRow) {
   return values.flatMap(([label, amount]) => amount == null ? [] : [{ label, value: accountMoney(amount) }]);
 }
 
+function contractOpen(row: BalanceRow) {
+  return row.totalOpen ?? String(BigInt(row.remaining) + BigInt(row.invoicedOpen ?? '0'));
+}
+
+function ContractBreakdown({row, selected, select}: {
+  row: BalanceRow; selected?: Part; select: (part?: Part) => void;
+}) {
+  const sum = (a: Part, b: Part) => accountMoney(String(BigInt(row[a] ?? '0') + BigInt(row[b] ?? '0')));
+  const cell = (part: Part) => <td className="p-2">
+    <ErpPressable size="compact" variant={selected === part ? 'solid' : 'soft'}
+      tone={part.endsWith('Paid') ? 'success' : 'danger'}
+      className="w-full px-3 py-2 font-semibold" aria-expanded={selected === part}
+      aria-label={parts[part] + '، ' + accountMoney(row[part])}
+      onClick={() => select(selected === part ? undefined : part)}>
+      {accountMoney(row[part])}
+    </ErpPressable>
+  </td>;
+  return <div className="overflow-x-auto">
+    <table className="w-full whitespace-nowrap text-center text-sm" aria-label="تفکیک تسویه قرارداد">
+      <thead className="sds-text-secondary"><tr>
+        {['وضعیت','مبلغ کل','تسویه‌شده','تسویه‌نشده'].map(label=><th key={label} scope="col" className="p-2">{label}</th>)}
+      </tr></thead>
+      <tbody>
+        <tr><th scope="row">فاکتور شده</th><td>{sum('invoicedPaid','invoicedOpen')}</td>
+          {cell('invoicedPaid')}{cell('invoicedOpen')}</tr>
+        <tr><th scope="row">ارسال نشده</th><td>{sum('uninvoicedPaid','uninvoicedOpen')}</td>
+          {cell('uninvoicedPaid')}{cell('uninvoicedOpen')}</tr>
+      </tbody>
+      <tfoot className="border-t border-[var(--sds-border-subtle)] font-bold"><tr>
+        <th scope="row" className="p-3">جمع</th>
+        <td>{accountMoney(String(BigInt(contractOpen(row)) + BigInt(row.invoicedPaid ?? '0') + BigInt(row.uninvoicedPaid ?? '0')))}</td>
+        <td>{sum('invoicedPaid','uninvoicedPaid')}</td><td>{accountMoney(contractOpen(row))}</td>
+      </tr></tfoot>
+    </table>
+  </div>;
+}
+
 function BalanceItem({ row, customerId, onNavigate, onEvidence, canEdit, canManage, canRefund, asOf }: Props & {
   row: BalanceRow; asOf: string;
 }) {
+  const [selected, select] = useState<Part>();
+  const contract = row.kind === 'contract';
+  const details = contract ? row.details.filter(detail => selected && detail.part === selected) : row.details;
   const navigate = asOf || !customerId || row.customerId !== customerId ? undefined : onNavigate;
   const debt = row.kind === 'invoice';
   const shared = row.kind === 'invoice' && new Set(row.details.map(detail => detail.invoiceId).filter(Boolean)).size > 1;
@@ -99,25 +142,36 @@ function BalanceItem({ row, customerId, onNavigate, onEvidence, canEdit, canMana
   return <ErpDisclosure density="compact" title={
     <span className="flex flex-wrap items-center gap-x-4 gap-y-2">
       {!customerId && <strong>{row.customerName}</strong>}
-      <span className="min-w-0 break-words">{row.label}
+      <span className="min-w-0 break-words">{contract ? persianNumber(row.label) : row.label}
         {row.description && <span className="block text-xs sds-text-secondary">{row.description}</span>}
       </span>
       {!shared && row.kind !== 'contract' && row.contractNumber && <span>قرارداد {row.contractNumber}</span>}
       {row.at && <span className="text-xs sds-text-secondary">{dateFa(row.at)}</span>}
       {row.status && <ErpBadge tone="info">{row.status}</ErpBadge>}
-      <strong className="ms-auto">{accountMoney(row.remaining)}</strong>
+      {contract ? <span className="ms-auto flex flex-wrap gap-x-5 gap-y-1">
+        {[['مبلغ قرارداد',row.original],['مانده کل قرارداد',contractOpen(row)],['مانده ارسال‌نشده',row.remaining]].map(([label,value]) =>
+          <span key={label} className="grid gap-1"><span className="text-xs sds-text-secondary">{label}</span>
+            <strong>{accountMoney(value)}</strong></span>)}
+      </span> : <strong className="ms-auto">{accountMoney(row.remaining)}</strong>}
     </span>
   }>
     <div className="space-y-3">
       {row.sourceKind === 'DISCOUNT' && !row.description?.includes('فقط برای فاکتور') && <p>فقط برای فاکتور فروش همین مشتری</p>}
-      <ErpSummaryGrid items={amounts(row)} columns={row.kind === 'contract' ? 2 : 3} />
-      {row.details.map((detail, index) => <div key={index} className="flex flex-wrap items-center gap-3 text-sm">
-        <span>{detail.label}</span>
+      {contract ? <ContractBreakdown row={row} selected={selected} select={select} /> : <ErpSummaryGrid items={amounts(row)} columns={3} />}
+      {contract && selected && <div role="status" className="flex items-center flex-wrap gap-3 text-sm">
+        <strong>{selected === 'uninvoicedOpen' ? 'اقلام در انتظار ارسال' : selected === 'uninvoicedPaid' ? 'پیش‌دریافت‌های مصرف‌نشده' : parts[selected]}</strong>
+        {!details.length && <span className="sds-text-secondary">{BigInt(row[selected] ?? '0') === BigInt(0) ? 'موردی وجود ندارد.' : 'جزئیات این مبلغ در دسترس نیست.'}</span>}
+        {selected === 'uninvoicedOpen' && canEdit && navigate && <ErpButton label="تخصیص به قرارداد" size="compact" onClick={()=>navigate(row,'allocate')} />}
+      </div>}
+      {details.map((detail, index) => <div key={index} className="flex flex-wrap items-center gap-3 text-sm">
+        <span>{contract ? persianNumber(detail.label) : detail.label}</span>
         {detail.at && <span>{dateFa(detail.at)}</span>}
-        {detail.contractNumber && <span>قرارداد {detail.contractNumber}</span>}
+        {detail.contractNumber && <span>قرارداد {persianNumber(detail.contractNumber)}</span>}
         {detail.amount != null && <strong>{accountMoney(detail.amount)}</strong>}
         {!asOf && customerId && onEvidence && detail.voucherId && <ErpButton label="مشاهده سند" tone="neutral"
           onClick={() => onEvidence(detail.voucherId!)} />}
+        {selected === 'invoicedOpen' && detail.invoiceId && canEdit && navigate &&
+          <ErpButton size="compact" label="تخصیص به فاکتور" onClick={()=>navigate({...row,kind:'invoice',invoiceId:detail.invoiceId},'allocate')} />}
         {detail.invoiceId && shared && openShares.get(detail.invoiceId) === detail && debtActions({ ...row, invoiceId: detail.invoiceId,
           contractId: detail.contractId, contractNumber: detail.contractNumber })}
       </div>)}
@@ -186,7 +240,7 @@ export function BalanceResults({ report, kind, asOf, ...props }: Props & {
       {report.issues.map(issue => <p key={issue}>{issue}</p>)}
     </ErpDisclosure>}
     {(rows.length > 0 || combined !== undefined) && <ErpMetricGrid label={title} items={[
-        { label: 'جمع مانده', value: accountMoney(total.toString()), tone: 'primary' },
+        { label: kind === 'contract' ? 'جمع مانده ارسال‌نشده' : 'جمع مانده', value: accountMoney(total.toString()), tone: 'primary' },
         ...(combined !== undefined ? [{ label: 'جمع ماندهٔ فاکتورها و قراردادها', value: accountMoney(combined.toString()) }] : []),
         ...(kind === 'receipt' ? [{ label: 'جمع دریافت‌های آزاد', value: accountMoney(receipts.toString()) }] : []),
         { label: 'تعداد اقلام', value: rows.length.toLocaleString('fa-IR') },

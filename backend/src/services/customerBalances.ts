@@ -71,10 +71,11 @@ async function reportPage(tx:Prisma.TransactionClient,input:Query){
         customerCreditAmountRials:true,customerCreditPromisedDate:true},orderBy:{id:'asc'},
     });
     // Never expose a partial partner account or let its inaccessible records block unrelated customers.
+    const pending = new Map<string,string[]>();
     const unavailable=new Set<string>();
     const internal = (await Promise.all(owners.filter(row=>row.sourceKind==='PARTNER').map(async owner=>{
       try {
-        return (await internalContracts(tx,owner.customerId,asOf)).map(row=>({...row,customerId:owner.customerId}));
+        return (await internalContracts(tx,owner.customerId,asOf,pending)).map(row=>({...row,customerId:owner.customerId}));
       } catch(error) {
         if(input.customerId || !(error instanceof AccountingCustomerTreasuryError && error.code==='PARTNER_ACCOUNT_FORBIDDEN')) throw error;
         unavailable.add(owner.customerId);
@@ -86,7 +87,7 @@ async function reportPage(tx:Prisma.TransactionClient,input:Query){
       currentFinal:isCommerciallyFinal(contract) && !commercialDeadlinePassed(contract,asOf),
     }));
     const advances = await previewAdvances(tx,contracts.filter(row=>row.currentFinal && !row.historyUnavailable),
-      {advanceMovements:projections.flatMap(row=>row.advanceMovements)},'',asOf);
+      {advanceMovements:projections.flatMap(row=>row.advanceMovements)},'',asOf,pending);
     const postings = projections.flatMap(account=>account.activityItems.flatMap(item=>item.invoiceId?[item.invoiceId]:[]));
     const invoices = postings.length ? await tx.accountingCommercialCustomerInvoice.findMany({
       where:{id:{in:postings},dispatchInvoiceId:{not:null}},select:{id:true,dispatchInvoice:{select:{id:true,number:true}}},
@@ -112,7 +113,7 @@ async function reportPage(tx:Prisma.TransactionClient,input:Query){
       const account = projections.find(row=>row.profile.id===owner.profile?.id) ?? null;
       const result = customerBalanceRows({
         customerId:owner.profile?.id ?? owner.sourceKind.toLowerCase()+':'+owner.customerId,customerName:owner.displayName,
-        account,dispatch,checks,contracts:contracts.filter(row=>row.customerId===owner.customerId &&
+        account,dispatch,checks,pending,contracts:contracts.filter(row=>row.customerId===owner.customerId &&
           ('internal' in row)===(owner.sourceKind==='PARTNER')).map(row=>({...row,advance:advances.get(row.id)})),
       });
       rows.push(...result.rows);

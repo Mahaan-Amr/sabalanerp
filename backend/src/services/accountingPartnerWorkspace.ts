@@ -30,7 +30,8 @@ export async function partnerOwner(tx:Tx, id:string, access?:PartnerAccess) {
   return account;
 }
 
-export async function internalContracts(tx:Tx, commercialAccountId:string, asOf:Date) {
+import { recordPendingProduct } from './customerAdvanceBalance';
+export async function internalContracts(tx:Tx, commercialAccountId:string, asOf:Date, pending?: Map<string,string[]>) {
   const sales=await tx.sabalanToPartnerSaleRecord.findMany({where:{commercialAccountId,
     case:{state:'COMMITTED',committedAt:{lte:asOf}}},include:{case:{select:{committedAt:true,profile:{select:{userId:true}}}}},
     orderBy:{id:'asc'}});
@@ -45,9 +46,12 @@ export async function internalContracts(tx:Tx, commercialAccountId:string, asOf:
     if (!gross?.isInteger()) return forbidden();
     const projection=await readPartnerShipmentQuantityProjection(tx,sale.caseId,{cutoff:asOf.toISOString()});
     let needsReview=false;
-    const lines=products.map(item=>{
+    const lines=products.map((item,index)=>{
       const row=projection.rows.find(row=>row.productRowId===item.productRowId);
       if (!row?.quantities || row.health!=='CURRENT') needsReview=true;
+      if (pending && row?.quantities && row.health==='CURRENT') {
+        recordPendingProduct(pending,sale.id,'ردیف '+(index+1).toLocaleString('fa-IR'),row.unit,row.quantities);
+      }
       return {id:item.productRowId,gross:item.wholesaleLineTotal ?? new Prisma.Decimal(item.quantity).mul(item.wholesaleUnitPrice).toFixed(),contracted:row?.quantities?.contracted ?? '1',
         approvedGrossContracted: row?.quantities?.approvedGrossContracted,
         dispatched: row?.quantities?.physicallyDispatched ?? '0'};

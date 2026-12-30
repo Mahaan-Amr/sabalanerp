@@ -1,3 +1,4 @@
+import { recordPendingProduct } from './customerAdvanceBalance';
 import { internalContracts } from './accountingPartnerWorkspace';
 import { customerCompoundCommandWithin } from './accountingCustomerCommand';
 import { advanceShares } from './customerAdvanceRelease';
@@ -32,13 +33,13 @@ export function allocationVersion(account: Projection) {
   });
 }
 
-export async function previewAdvances(tx: Prisma.TransactionClient, contracts: Contract[], account: Pick<Projection,"advanceMovements">, snapshot: string, asOf: Date) {
+export async function previewAdvances(tx: Prisma.TransactionClient, contracts: Contract[], account: Pick<Projection,"advanceMovements">, snapshot: string, asOf: Date, pending?: Map<string,string[]>) {
   const eligible = contracts.filter(isCommerciallyFinal);
   const contractIds = eligible.filter(row=>!row.internal).map(row => row.id);
   const result = new Map<string, { grossRials: bigint; awaitingExitRials: bigint; designatedRials: bigint; version: string; needsReview: boolean }>();
   if (!eligible.length) return result;
   const items = await tx.contractItem.findMany({ where: { contractId: { in: contractIds }, retiredAt: null },
-    orderBy: { id: 'asc' }, select: { id: true, contractId: true, totalPrice: true, productType: true } });
+    orderBy: { id: 'asc' }, select: { id: true, contractId: true, totalPrice: true, productType: true, ...(pending ? {product:{select:{namePersian:true}}} : {}) } });
   const facts = items.length ? await readLogisticsReportContractQuantities(tx, contractIds, asOf.toISOString()) : null;
   const quantities = new Map(facts?.projection.rows.map(row => [row.contractItemId, row]));
   for (const contract of eligible) {
@@ -49,6 +50,9 @@ export async function previewAdvances(tx: Prisma.TransactionClient, contracts: C
     const lines = items.filter(item => item.contractId === contract.id && item.productType?.toLowerCase() !== 'service').map(item => {
       const row = quantities.get(item.id);
       if (!row?.quantities || row.health !== 'CURRENT') needsReview = true;
+      if (pending && row?.quantities && row.health === 'CURRENT') {
+        recordPendingProduct(pending, contract.id, item.product?.namePersian, row.unit, row.quantities);
+      }
       return { id: item.id, gross: item.totalPrice.toFixed(), contracted: row?.quantities?.contracted ?? '1',
         approvedGrossContracted: row?.quantities?.approvedGrossContracted,
         dispatched: row?.quantities?.physicallyDispatched ?? '0' };

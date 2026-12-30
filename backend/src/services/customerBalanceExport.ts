@@ -5,7 +5,7 @@ import { AccountingCustomerTreasuryError } from './accountingCustomerTreasury';
 type Selection={customerId:string;kind:string;id:string;remaining:string};
 const key=(r:Selection)=>JSON.stringify([r.customerId,r.kind,r.id]);
 const headings={invoice:'فاکتورهای تسویه‌نشده',contract:'قراردادهای تسویه‌نشده',receipt:'مبالغ باز تخصیص‌نیافته'};
-const labels={original:'مبلغ کل',allocated:'تخصیص از دریافت',credit:'اعتبار',discount:'تخفیف',invoicedPaid:'فاکتورشده تسویه‌شده',invoicedOpen:'فاکتورشده باز',uninvoicedPaid:'فاکتورنشده تسویه‌شده',designated:'پیش‌دریافت مصرف‌نشده',reserved:'رزرو',refundable:'قابل استرداد',remaining:'مانده'};
+const labels={original:'مبلغ کل',allocated:'تخصیص از دریافت',credit:'اعتبار',discount:'تخفیف',invoicedPaid:'فاکتورشده تسویه‌شده',invoicedOpen:'فاکتورشده باز',uninvoicedPaid:'فاکتورنشده تسویه‌شده',designated:'پیش‌دریافت مصرف‌نشده',reserved:'رزرو',totalOpen:'مانده کل قرارداد',refundable:'قابل استرداد',remaining:'مانده'};
 const date=(at?:string|Date)=>at ? new Date(at).toLocaleDateString('fa-IR',{timeZone:'Asia/Tehran'}):'';
 const money=(value?:string)=>value==null?'':value.replace('-','').length>15?value:Number(value);
 

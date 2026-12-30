@@ -87,7 +87,11 @@ test('contract drilldown separates invoiced and uninvoiced settlement without ad
     kind="contract" asOf="" />);
   for (const label of ['فاکتورشده و تسویه‌شده', 'فاکتورشده و تسویه‌نشده', 'فاکتورنشده و تسویه‌شده', 'فاکتورنشده و تسویه‌نشده',
     '۲۰۰ ریال', '۳۰۰ ریال', '۱۰۰ ریال', '۴۰۰ ریال']) assert.ok(html.includes(label), label);
-  assert.doesNotMatch(html, /۷۰۰ ریال|مانده صورتحساب‌ها/);
+  assert.match(html, /مانده کل قرارداد/);
+  assert.match(html, /مانده ارسال‌نشده/);
+  assert.match(html, /۷۰۰ ریال/);
+  assert.equal(html.match(/<td[^>]*><button/g)?.length,4);
+  assert.match(html, /جمع مانده[^]*?۴۰۰ ریال/);
 });
 
 test('a zero ledger with open invoices and free credit prompts manual allocation for the same customer', () => {

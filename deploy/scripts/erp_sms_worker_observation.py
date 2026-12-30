@@ -25,10 +25,13 @@ _WORKER = _FORMAT[:-1] + """,{{if .State.Health}}{{json .State.Health.Status}}{{
 {{range .Config.Env}}{{$k := index (split . "=") 0}}
 {{if or (eq $k "APP_COMMIT") (eq $k "PERFORMANCE_RELEASE_COMMIT") (eq $k "DEPLOYMENT_RELEASE_ID")
 (eq $k "DEPLOYMENT_BACKEND_IMAGE") (eq $k "DEPLOYMENT_APPLICATION_TOPOLOGY")
+(eq $k "BIOMETRIC_WORKSTATION_REGISTRY_DIR") (eq $k "PERFORMANCE_RELEASE_SCHEMA_HASH")
+(eq $k "PERFORMANCE_RELEASE_POLICY_HASH") (eq $k "PERFORMANCE_RELEASE_SOURCE_HASH")
+(eq $k "PERFORMANCE_RELEASE_INFRASTRUCTURE_HASH") (eq $k "PERFORMANCE_RUNTIME_INFRASTRUCTURE_HASH")
 (eq $k "SABALAN_DATABASE_TRANSPORT") (eq $k "BACKEND_RUNTIME_ROLE")}},{{json .}}{{end}}{{end}}]""".replace('\n', ' ')
 
 
-def _observe_candidate_worker(*, lock, session, identity, prior_terminal, container, guard):
+def _observe_candidate_worker(*, lock, session, identity, prior_terminal, container, guard, performance):
     """Return only the exact ACTIVE file digest under the post-launch guard.
 
     The caller pins the original terminal bytes before replacement and the
@@ -65,6 +68,21 @@ def _observe_candidate_worker(*, lock, session, identity, prior_terminal, contai
                 and env['DEPLOYMENT_BACKEND_IMAGE'] == candidate and env['DEPLOYMENT_RELEASE_ID'] == release
                 and env['DEPLOYMENT_APPLICATION_TOPOLOGY'] == 'erp-only'
                 and env['SABALAN_DATABASE_TRANSPORT'] == 'native-postgres-v1')
+        target = '/run/sabalan-biometric-registry'
+        source_dir = '/var/lib/sabalanerp/biometric-registry'
+        registry, = [m for m in mounts if m.get('Source') == source_dir or m['Destination'] == target
+                     or m['Destination'].startswith(target + '/') or target.startswith(m['Destination'] + '/')]
+        require(registry['Type'] == 'bind' and registry['RW'] is False
+                and registry['Source'] == source_dir and registry['Destination'] == target
+                and registry['Propagation'] == 'rprivate' and env['BIOMETRIC_WORKSTATION_REGISTRY_DIR'] == target
+                and set(performance) == {'PERFORMANCE_RELEASE_SCHEMA_HASH', 'PERFORMANCE_RELEASE_POLICY_HASH',
+                                         'PERFORMANCE_RELEASE_INFRASTRUCTURE_HASH', 'PERFORMANCE_RUNTIME_INFRASTRUCTURE_HASH'}
+                and all(env[key] == value for key, value in performance.items())
+                and env['PERFORMANCE_RELEASE_SOURCE_HASH'] == binding['content']['applicationSourceHash']
+                and env['PERFORMANCE_RELEASE_INFRASTRUCTURE_HASH'] == env['PERFORMANCE_RUNTIME_INFRASTRUCTURE_HASH']
+                and all(re.fullmatch('[a-f0-9]{64}', env[key]) for key in
+                        ('PERFORMANCE_RELEASE_SCHEMA_HASH', 'PERFORMANCE_RELEASE_POLICY_HASH',
+                         'PERFORMANCE_RELEASE_INFRASTRUCTURE_HASH')))
         mount, = [m for m in mounts if m.get('Name') == _VOLUME or m['Destination'] == _TARGET
                   or m['Destination'].startswith(_TARGET + '/')]
         require(mount['Type'] == 'volume' and mount['Name'] == _VOLUME and mount['RW'] is True

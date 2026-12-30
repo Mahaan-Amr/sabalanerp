@@ -45,10 +45,13 @@ def _drained_command(*, session, identity, graph, image_inspect, action, retenti
         migrated = phase == 'MIGRATIONS_APPLIED'
         starting = action == 'begin-release'
         released = phase == 'RELEASE_STARTED'
+        measuring = action == 'performance-identity'
+        if measuring:
+            _require(released)
         if starting or released:
             _require(after_retention is True and retention_sha256 is not None
                      and re.fullmatch('[a-f0-9]{64}', session['leaseToken'])
-                     and ((starting and migrated) or (released and action == 'heartbeat')))
+                     and ((starting and migrated) or (released and (measuring or action == 'heartbeat'))))
         mutating = phase == 'MUTATION_STARTED'
         begin = action == 'begin-installation'
         finish = action == 'finish-migrations'
@@ -67,7 +70,7 @@ def _drained_command(*, session, identity, graph, image_inspect, action, retenti
                      and re.fullmatch('[a-f0-9]{64}', session['leaseToken'])
                      and ((begin and phase == remote) or (mutating and (finish or action == 'heartbeat'))))
         elif released:
-            _require(action == 'heartbeat')
+            _require(measuring or action == 'heartbeat')
         elif migrated:
             _require((admission or data or starting or action == 'heartbeat') and after_retention is True
                      and re.fullmatch('[a-f0-9]{64}', session['leaseToken']))
@@ -234,6 +237,9 @@ def _drained_command(*, session, identity, graph, image_inspect, action, retenti
         argv.append('deployment')
         if action == 'checkpoint':
             argv.extend(['scripts/with-backend-control-ownership.sh', 'node', 'dist/scripts/deployment-checkpoint.js'])
+        elif measuring:
+            argv.extend(['node', 'dist/scripts/deployment-performance-identity.js',
+                         '/app/deployment-reports/performance-database-' + operation + '.json'])
         elif data:
             argv.extend(steps[data_step][0])
         elif admission:

@@ -1,3 +1,4 @@
+import { lstatSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -5,7 +6,7 @@ import { isDeepStrictEqual as same } from 'node:util';
 import { readMaintenanceRecord } from '../../backend/scripts/maintenance-image-binding.mjs';
 import { assertLock } from './maintenance-image-selection.mjs';
 import { readPinnedContent } from './prebuilt-release-plan.mjs';
-import { candidateWorkerComposeInputs } from './biometric-worker-candidate-input.mjs';
+import { candidateWorkerComposeInputs, releaseWorkerComposeInputs } from './biometric-worker-candidate-input.mjs';
 
 const root = '/opt/sabalanerp';
 const envFile = root + '/deploy/.env.prod';
@@ -52,6 +53,46 @@ function validateNative(bytes, pin) {
 // recovery member while the original owner still holds the lease. This is
 // the base service only, before registry projection or final database binding.
 export async function withCandidateWorkerRender(context, worker, image, previous, consume) {
+  return renderWorker(context, worker, image, previous, consume, false);
+}
+
+// The owner must retain the four exports of refresh_performance_database_identity
+// (including refresh_runtime_hash) from this post-migration release. The
+// infrastructure hash covers the protected overlay, not this base graph.
+export async function withReleaseWorkerRender(context, worker, image, previous, consume) {
+  return renderWorker(context, worker, image, previous, consume, true);
+}
+
+function releasePerformance({session, rows, reports, readPerformance}) {
+  const active = name => JSON.parse(readPinnedContent(reports + '/' + name, undefined, {maximum: 1024 ** 2}));
+  check(same(active('active-deployment-session.json'), session));
+  const history = readPinnedContent(reports + '/active-deployment.jsonl', undefined, {maximum: 16 * 1024 ** 2});
+  const journal = rows.map(row => JSON.stringify(row) + '\n').join('');
+  check(history.equals(Buffer.from(journal)));
+  const start = rows.findLast(row => row.event === 'phase-transition');
+  const file = reports + '/performance-database-' + session.deploymentId + '.json';
+  const stamp = () => {
+    const st = lstatSync(file, {bigint:true});
+    check((st.mode & 0o7777n) === 0o600n && st.mtimeNs >= BigInt(Date.parse(start.at)) * 1000000n);
+    return [st.dev, st.ino, st.size, st.mtimeNs, st.ctimeNs];
+  };
+  const pin = stamp();
+  const raw = readPinnedContent(file, undefined, {maximum: 1024});
+  const {schemaHash, policyHash} = JSON.parse(raw);
+  check(raw.equals(Buffer.from(JSON.stringify({schemaHash, policyHash}))));
+  const exports = readPerformance();
+  check(same(Object.keys(exports).sort(), [...pending].sort()));
+  const measured = Object.fromEntries(pending.map(key => [key, exports[key]]));
+  check(
+    pending.every(key => typeof measured[key] === 'string' && /^[a-f0-9]{64}$/.test(measured[key])) &&
+    measured.PERFORMANCE_RELEASE_SCHEMA_HASH === schemaHash &&
+    measured.PERFORMANCE_RELEASE_POLICY_HASH === policyHash &&
+    measured.PERFORMANCE_RELEASE_INFRASTRUCTURE_HASH === measured.PERFORMANCE_RUNTIME_INFRASTRUCTURE_HASH &&
+    same(stamp(), pin));
+  return {pin, values: measured};
+}
+
+async function renderWorker(context, worker, image, previous, consume, release) {
   let bytes;
   try {
     const {session, reports, pin, settings, assertOwnership} = context;
@@ -62,12 +103,13 @@ export async function withCandidateWorkerRender(context, worker, image, previous
       /^[a-f0-9]{64}$/.test(previous.environmentBindSha256));
     const envPin = previous.environmentBindSha256;
     const record = reports + '/maintenance-images-' + session.deploymentId + '.json';
-    const inputs = () => candidateWorkerComposeInputs(context,
-      readMaintenanceRecord(record, session.maintenanceImages), worker, image);
+    const derive = release ? releaseWorkerComposeInputs : candidateWorkerComposeInputs;
+    const inputs = () => derive(context, readMaintenanceRecord(record, session.maintenanceImages), worker, image, previous);
     check(await assertOwnership() === true);
     assertLock(root);
     settings.check();
     const overrides = inputs();
+    const performance = release ? releasePerformance(context) : null;
     const commit = overrides.APP_COMMIT;
     const tree = session.maintenanceImages.content.applicationTree;
     const git = (...args) => execute('/usr/bin/git', ['--no-replace-objects', ...args],
@@ -88,6 +130,12 @@ export async function withCandidateWorkerRender(context, worker, image, previous
       settings.check();
       check(same(inputs(), overrides) && session.maintenanceImages.content.applicationTree === tree &&
         git('rev-parse', commit + '^{tree}').toString().trim() === tree && same(paths, overlays()));
+      if (release) {
+        const observed = JSON.parse(execute('/usr/bin/docker', ['--host=unix:///var/run/docker.sock',
+          'image', 'inspect', overrides.DEPLOYMENT_BACKEND_IMAGE]));
+        check(observed.length === 1 && observed[0].Id === image.Id && same(observed[0].Config, image.Config) &&
+          same(releasePerformance(context), performance));
+      }
       check(git('show', commit + ':' + base).equals(source));
       readPinnedContent(root + '/' + base, livePin, {maximum: 1024 ** 2});
       readPinnedContent(envFile, envPin, {maximum: 1024 ** 2}).fill(0);
@@ -95,7 +143,7 @@ export async function withCandidateWorkerRender(context, worker, image, previous
     await guard();
     // Override stale values in the private env file without inventing post-
     // migration identities. No command for create, pull, build or up exists.
-    const env = {...overrides, ...Object.fromEntries(pending.map(key => [key, '']))};
+    const env = {...overrides, ...(release ? performance.values : Object.fromEntries(pending.map(key => [key, ''])))};
     bytes = execute('/usr/bin/docker', ['--host=unix:///var/run/docker.sock', 'compose',
       '--env-file', envFile, '--project-directory', root, '-p', 'sabalanerp', '-f', '-',
       '-f', paths[0], '-f', paths[1], '--profile', 'deployment', 'config', '--format', 'json'], env, source);
@@ -117,6 +165,7 @@ export async function withCandidateWorkerRender(context, worker, image, previous
       'PERFORMANCE_RELEASE_FRONTEND_IMAGE', 'PERFORMANCE_RELEASE_INQUIRY_IMAGE', ...pending]) {
       check(values[key] === env[key]);
     }
+    if (release) check(values.BIOMETRIC_WORKSTATIONS_JSON === settings.composeBase());
     for (const name of [...Object.keys(values), ...image.Config.Env.map(line => line.split('=', 1)[0])]) {
       check(!/^(ERP_API_|DEPLOYMENT_SMS_)/.test(name) &&
         !['DEPLOYMENT_LEASE_TOKEN', 'DEPLOYMENT_ACCOUNTING_GRANT_SHA256', 'SABALAN_DIRECT_TARGET',

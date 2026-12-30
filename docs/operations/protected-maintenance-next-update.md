@@ -277,7 +277,14 @@ checkpoint and qualification in the same read-only observation. After the
 transition it repeats that comparison and checks the new session, journal
 append and first heartbeat. The function returns the RELEASE_STARTED session,
 a recheck of the stopped fleet, the existing GATES_PASSED admission reader
-and a one-use post-launch observer. Before handoff, the owner checks the
+a one-use post-launch observer and a reader for the four performance
+environment values. The owner reserves a new private report for the candidate
+database identity after migration. An existing report or uncertain completion
+stops this run. The infrastructure measurement uses the candidate Git tree,
+the pinned native overlays and the read-only registry mount observed on the
+enrolled Worker. It is a Compose config measurement only. The release render
+must consume these values under the same owner and the live Worker must
+match all four. Before handoff, the owner checks the
 original Edge publication and all five unresolved socket intents. The
 observer requires a full candidate ID from creation, the archived terminal
 claim, a healthy new Worker with its own guardian and namespace, the same
@@ -285,6 +292,8 @@ unstarted API and the original non-reader lifetimes. Only that Worker may
 add local application sessions to the checkpoint lease observation. All
 earlier phases still require full quiet. This observer cannot renew the
 lease, authorize API rebind or recover an interrupted replacement.
+The returned live guard and expected rebind bytes bind the actual staged
+API ID to the new Worker claim. Calculating them publishes no grant.
 This phase change does not launch a candidate, grant permission to route
 traffic or replace the later financial check. Never retry an ambiguous exit.
 

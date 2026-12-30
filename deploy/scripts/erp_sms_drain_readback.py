@@ -268,6 +268,7 @@ def _migrated_census(*, lock, session, identity, pin, started):
                     and created(candidate)[1] == staged_api
                     and unchanged(candidate) and guard(phase) == before)
             failed = False
+            return staged_api
 
         return baseline[2][0], surrounding
 

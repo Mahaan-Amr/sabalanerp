@@ -2,6 +2,8 @@
 from copy import deepcopy
 import hashlib
 import json
+import os
+import re
 import subprocess
 import time
 
@@ -59,18 +61,42 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
         verify()
         return verify, facts
 
-    def execute(current, action, receipt, verify, heartbeat=None):
+    def execute(current, action, receipt, verify, heartbeat=None, *, deadline_limit=None):
         graph = transport.render_graph(ENV_FILE, identity, ROOT)
         roles = transport.verify_control_graph(operation, graph)
         require(transport.verify_original_roles(identity, graph, pin['release']['operation']) == roles)
         image, = json.loads(_docker('image', 'inspect', current['controlImage']))
         args, env = _drained_command(session=current, identity=identity, graph=graph, image_inspect=image,
-                                     action=action, after_retention=action in ('begin-installation', 'begin-release'),
+                                     action=action, after_retention=action in ('begin-installation', 'begin-release', 'performance-identity'),
                                      retention_sha256=receipt['DEPLOYMENT_REMOTE_RETENTION_RECEIPT_SHA256'])
         try:
             require(all(env[key] == value for key, value in receipt.items()))
             _render_checkpoint(args, env, graph, identity)
             verify()
+            if action == 'performance-identity':
+                # The candidate script writes the same report used by deploy.sh.
+                # Reserve a fresh inode. Never truncate a prior measurement.
+                report = ROOT / 'reports/deploy' / ('performance-database-' + operation + '.json')
+                host.trusted(report.parent, True)
+                fd = os.open(report, os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_WRONLY, 0o600)
+                try:
+                    remaining = min(90, deadline_limit - time.monotonic())
+                    require(remaining > 0)
+                    subprocess.run(args, cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                   close_fds=True, timeout=remaining, check=True)
+                    os.fsync(fd)
+                    require(os.path.samestat(os.fstat(fd), report.lstat()))
+                    observed, stamp = _private(host, report, 0o600, 1024)
+                    require(set(observed) == {'schemaHash', 'policyHash'}
+                            and all(re.fullmatch('[a-f0-9]{64}', value) for value in observed.values())
+                            and stamp[1] == hashlib.sha256(json.dumps(observed, separators=(',', ':')).encode()).digest()
+                            and os.path.samestat(os.fstat(fd), report.lstat()))
+                finally:
+                    os.close(fd)
+                verify()
+                unchanged()
+                return report, observed, stamp
             if action == 'apply':
                 require(receipt == _sms_checkpoint_retention(lock=lock, session=current, stage='AFTER_CHECKPOINT'))
                 _owned_preparation(args, env, heartbeat, host=False, discard=True)
@@ -466,15 +492,33 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                                 boundary = _checkpoint_marker(lock=lock, session=started, pin=pin,
                                     phase='RELEASE_STARTED', enrolled_worker=retained_worker)
 
-                                def stopped():
+                                def drained_release():
                                     boundary()
                                     check(started, released_quiet)
 
-                                stopped()
+                                drained_release()
                                 renew_started = _sms_heartbeat(**common, session=started,
                                     plan_raw=config['plan_raw'], after_retention=True)
                                 require(renew_started() is True and _same_json(read(), started))
-                                stopped()
+                                drained_release()
+                                report, measured, report_pin = execute(started, 'performance-identity',
+                                    after, drained_release, deadline_limit=deadline)
+
+                                from erp_sms_release_performance import _release_performance
+                                settings_pin = host.file_digest(ENV_FILE)
+                                exports = _release_performance(session=started, identity=identity, worker=worker,
+                                    measured=measured, stopped=drained_release)
+
+                                def performance():
+                                    owned()
+                                    require(_private(host, report, 0o600, 1024) == (measured, report_pin))
+                                    require(host.file_digest(ENV_FILE) == settings_pin)
+                                    return exports.copy()
+
+                                def stopped():
+                                    drained_release()
+                                    performance()
+
                                 from erp_sms_release_edge import _release_edge
                                 from erp_sms_worker_observation import _observe_candidate_worker
                                 from erp_sms_checkpoint_marker import _DIRECTORY
@@ -492,12 +536,14 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                                     def guard():
                                         owned()
                                         require(configuration() == sealed)
+                                        performance()
 
                                     def worker_identity():
                                         guard()
                                         surrounding(container)
                                         digest = _observe_candidate_worker(lock=lock, session=started,
-                                            identity=identity, prior_terminal=terminal, container=container, guard=guard)
+                                            identity=identity, prior_terminal=terminal, container=container,
+                                            guard=guard, performance=performance())
                                         claim, raw = host.owner.read_state(_DIRECTORY / 'deployment-runtime-native.json')
                                         require(hashlib.sha256(raw).hexdigest() == digest)
                                         guard()
@@ -518,9 +564,13 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                                         guard()
 
                                     live()
-                                    return live
+                                    from erp_sms_rebind import _rebind_bytes
+                                    expected = _rebind_bytes(lock=lock, session=started, pin=pin,
+                                        container=container, surrounding=surrounding,
+                                        worker_identity=worker_identity, guard=live)
+                                    return live, expected
 
-                                return started, stopped, gates_readback, observe_worker
+                                return started, stopped, gates_readback, observe_worker, performance
 
                             return begin_release
 

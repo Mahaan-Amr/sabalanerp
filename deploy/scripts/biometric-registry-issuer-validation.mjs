@@ -1397,13 +1397,18 @@ function inspectInstallationGate(operationId, kind, root, uid, held, readerComma
   const source = json(pinned('sourceSha256', 'source.json'));
   let listing;
   let verifier;
-  let stage, second;
+  let stage, second, preparation;
   if (!early) gateRequest(r, policy, source);
   if (r.command !== 'installation-preflight') {
     const rows = journal(pinned('deploymentJournalSha256', 'deployment.jsonl', 16 * 1024 ** 2));
     const capturing = beforeDrain(r) && !early;
     const restore = capturing ? null : json(pinned('restoreSha256', 'restore.json', 16384));
     gateCut(early ? {...r, reviewExpiresAt: expires} : r, rows, policy, source, restore);
+    if (r.command === 'installation-prepare') {
+      preparation = {...restore.legacy, initialMemberSha256:restore.initialMemberSha256,
+        inventorySha256:policy.inventorySha256, closureSha256:r.closureSha256,
+        recoveryReadySha256:policy.recoveryReadySha256, readerRecovery:restore.readerRecovery};
+    }
     if (r.command === 'installation-stage') {
       // The reference is only a locator. The independent journal and policy
       // authenticate the definition. Reopen this exact object on both cuts.
@@ -1463,7 +1468,7 @@ function inspectInstallationGate(operationId, kind, root, uid, held, readerComma
   // writer is installed. A policy digest cannot confer either capability.
   if (recovering(r)) throw new Error('BIOMETRIC_READER_RECOVERY_EXECUTOR_UNAVAILABLE');
   if (readerCommand) check(r.command === readerCommand && second);
-  if (kind === 'installation-gate' && (r.command === 'installation-preflight' || stage || readerCommand)) {
+  if (kind === 'installation-staged' || (kind === 'installation-gate' && (r.command === 'installation-preflight' || stage || preparation || readerCommand))) {
     // Keep these facts inside the lock owner. No decision or authorization
     // is inferred from the request or the existence of a policy file.
     const binding = {...r};
@@ -1472,7 +1477,17 @@ function inspectInstallationGate(operationId, kind, root, uid, held, readerComma
       policySha256:sha(policyBytes), sourceSha256:policy.sourceSha256,
       binding:Object.freeze(binding), manifest:Object.freeze(policy.manifest),
       recoveryHandoff:policy.recoveryHandoff, rollbackReleaseSetSha256:policy.rollbackReleaseSetSha256,
-      validFrom:policy.validFrom, expiresAt:policy.validUntil, ...stage});
+      validFrom:policy.validFrom, expiresAt:policy.validUntil, ...stage, ...preparation,
+      ...(kind === 'installation-staged' ? {stagedFleetSha256:policy.stagedFleetSha256} : {})});
+    if (readerCommand === 'installation-drained') {
+      check(policy.readerRecoveryExecutorSha256 === policy.manifest.earlyRecovery &&
+        digest(policy.workerDefinitionSha256) && source.readerRecovery.workerDefinitionSha256 === policy.workerDefinitionSha256);
+      const fields = ['inventorySha256','rollbackInventory','independentReadback','observedAt','readBackAt',
+        'heartbeat','executorSha256','recoveryReadySha256','drainIntentSha256','terminalClaims',
+        'descendantClosureSha256','sqlQuietSha256','remainingDescendants','remainingSessions','preparedTransactions'];
+      return Object.freeze({...base, ...Object.fromEntries(fields.map(key=>[key,policy[key]])),
+        readerRecovery:source.readerRecovery});
+    }
     return readerCommand ? readerProposal({base, policy, source, second}) : base;
   }
 }
@@ -1866,12 +1881,20 @@ function compareWorkerBytes(facts, held, readFresh) {
   check(same(storageLock(), held) && same(readFresh(), facts));
 }
 
-export async function withIndependentWorkerStage(operationId, consume) {
+export function withIndependentWorkerStage(operationId, consume) {
+  return workerReview(operationId, 'installation-gate', consume);
+}
+
+export function withIndependentStagedReaders(operationId, consume) {
+  return workerReview(operationId, 'installation-staged', consume);
+}
+
+async function workerReview(operationId, kind, consume) {
   try {
     check(typeof consume === 'function');
     const held = storageLock();
     const readFresh = () => {
-      const facts = inspect(operationId, 'installation-gate');
+      const facts = inspect(operationId, kind);
       check(facts?.binding.command === 'installation-stage' && facts.expiresAt > Date.now() + 30000 &&
         same(storageLock(), held));
       return facts;
@@ -1898,12 +1921,20 @@ export function withIndependentReaderDrain(operationId, consume) {
   return withInstallationFacts(operationId, 'installation-drain', consume);
 }
 
+export function withIndependentDrainedReaders(operationId, consume) {
+  return withInstallationFacts(operationId, 'installation-drained', consume);
+}
+
+export function withIndependentPreparation(operationId, consume) {
+  return withInstallationFacts(operationId, 'installation-prepare', consume);
+}
+
 function withInstallationFacts(operationId, command, consume) {
   try {
     check(typeof consume === 'function');
     const held = storageLock();
     const readFresh = () => {
-      const reader = ['installation-inventory', 'installation-drain-check', 'installation-drain'].includes(command);
+      const reader = ['installation-inventory', 'installation-drain-check', 'installation-drain', 'installation-drained'].includes(command);
       const facts = inspect(operationId, 'installation-gate', reader ? command : undefined);
       check(facts?.binding.command === command && facts.expiresAt > Date.now() + 30000 &&
         same(storageLock(), held));
@@ -1915,4 +1946,61 @@ function withInstallationFacts(operationId, command, consume) {
   } catch {
     throw new Error('BIOMETRIC_INDEPENDENT_EVIDENCE_UNPROVEN');
   }
+}
+
+// Capture only the fixed backup-side inputs. The transfer request supplies
+// correlation and a deadline ceiling. It never selects authority or scope.
+export function installationReviewInputs(operationId, command, kind) {
+  check(digest(operationId) && (kind === 'installation-gate' ||
+    (kind === 'installation-staged' && command === 'installation-stage')));
+  const held = storageLock();
+  const keys = '/etc/sabalan/biometric-admission';
+  directory(keys, 0);
+  directory(custody, 0);
+  const uid = Number(execFileSync('/usr/bin/id', ['-u', 'sabalan-backup'], {
+    env:{PATH:'/usr/bin:/bin', LC_ALL:'C'}, timeout:2000, stdio:['ignore','pipe','ignore']
+  }).toString().trim());
+  check(Number.isSafeInteger(uid) && uid > 0);
+  directory(storage, uid);
+  const captured = [];
+  function capture(...args) {
+    const bytes = read(...args);
+    captured.push({args,bytes});
+    return bytes;
+  }
+  const mandate = json(capture(keys+'/installation.json',0,0o400,16384));
+  const raw = capture(storage+'/'+operationId+'-'+kind+'.json',uid,0o600,65536);
+  const request = json(raw);
+  check(request.command === command && request.operationId === operationId && request.kind === kind);
+  const root = custody+'/'+operationId;
+  let gateDecisionSha256, gateUntil;
+  if (kind === 'installation-staged') {
+    directory(root,0);
+    gateUntil = json(capture(root+'/installation-gate.policy.json',0,0o400,16384)).validUntil;
+    gateDecisionSha256 = sha(capture(storage+'/'+operationId+'-installation-gate.signed',uid,0o600,65536));
+  }
+  let recovery, drainDecisionSha256;
+  if (!['installation-preflight','installation-inventory'].includes(command)) {
+    recovery = json(capture(keys+'/recovery.json',0,0o400,16384));
+    if (command === 'installation-drained') {
+      const prior = recovery.drainOperationId;
+      check(digest(prior));
+      const envelope = json(capture(storage+'/'+prior+'-installation-gate.signed',uid,0o600,65536));
+      drainDecisionSha256 = sha(JSON.stringify(admissionHistoryVerifier().verify(envelope)));
+    }
+  }
+  function current() {
+    check(same(storageLock(),held));
+    directory(keys,0);
+    directory(custody,0);
+    directory(storage,uid);
+    for (const {args,bytes} of captured) check(read(...args).equals(bytes));
+  }
+  return {mandate, recovery, root, requestSha256:sha(raw), deadline:request.reviewExpiresAt,
+    gateDecisionSha256, gateUntil, drainDecisionSha256, current};
+}
+
+export function independentDrainIntent(source, deployment, policy) {
+  const inventory = journal(Buffer.from(deployment)).find(row=>row.event === 'biometric-reader-inventory').details.inventory;
+  return drainIntent({...source.cut,heartbeat:source.heartbeat},inventory,policy);
 }

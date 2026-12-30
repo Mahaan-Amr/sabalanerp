@@ -31,17 +31,20 @@ export function verifyIndependentResponse({proposal, request, response, publicKe
       request.length > 0 && request.length <= 65536 && response.length > 0 && response.length <= 65536 &&
       publicKey instanceof KeyObject && publicKey.type === 'public' && publicKey.asymmetricKeyType === 'ed25519');
     const {operationId, kind, binding, manifest, recoveryHandoff, rollbackReleaseSetSha256} = proposal;
+    const staged = kind === 'installation-staged';
     const stage = binding.command === 'installation-stage';
+    const prepare = binding.command === 'installation-prepare';
+    const closed = binding.command === 'installation-drained';
     const drain = binding.command === 'installation-drain';
     const checking = binding.command === 'installation-drain-check';
-    const reader = checking || drain || binding.command === 'installation-inventory';
+    const reader = closed || checking || drain || binding.command === 'installation-inventory';
     const registration = kind === 'registration' || kind === 'registration-prepared';
-    if (!registration) check(kind === 'installation-gate' && (stage || reader || binding.command === 'installation-preflight') &&
-      binding.phase === (stage ? 'MUTATION_STARTED' : reader ? 'TRAFFIC_BLOCKED' : 'PREFLIGHT') &&
+    if (!registration) check((staged ? stage : kind === 'installation-gate') && (prepare || stage || reader || binding.command === 'installation-preflight') &&
+      binding.phase === (stage ? 'MUTATION_STARTED' : prepare ? 'REMOTE_CHECKPOINT_VERIFIED' : reader ? 'TRAFFIC_BLOCKED' : 'PREFLIGHT') &&
       [operationId, proposal.policySha256, proposal.sourceSha256, binding.approvalSha256,
         binding.maintenanceSha256, binding.installationRequestSha256, recoveryHandoff].every(digest) &&
       binding.rollbackReleaseSetSha256 === rollbackReleaseSetSha256 &&
-      (stage || reader ? digest(rollbackReleaseSetSha256) : rollbackReleaseSetSha256 === null));
+      (prepare || stage || reader ? digest(rollbackReleaseSetSha256) : rollbackReleaseSetSha256 === null));
     const {format, kind: requestedKind, operationId: requestedId, ...fields} = document(request);
     check(format === 'sabalan-biometric-review/v1' && requestedKind === kind && requestedId === operationId &&
       same(fields, binding) && sha(request) === proposal.requestSha256 &&
@@ -94,23 +97,31 @@ export function verifyIndependentResponse({proposal, request, response, publicKe
       check(p.observedAt === proposal.observedAt && p.readBackAt === proposal.readBackAt &&
         p.validFrom <= p.observedAt && p.observedAt < p.readBackAt && p.readBackAt <= now &&
         p.sourceSha256 !== p.independentReadback);
-      if (checking || drain) {
+      if (closed) {
+        check(Array.isArray(p.terminalClaims) && p.terminalClaims.length > 0 && p.terminalClaims.every(digest) &&
+          same(p.terminalClaims, proposal.terminalClaims) &&
+          ['remainingDescendants','remainingSessions','preparedTransactions'].every(k=>p[k] === 0 && proposal[k] === 0) &&
+          ['sqlQuietSha256','descendantClosureSha256'].every(k=>digest(p[k]) && p[k] === proposal[k]));
+      }
+      if (checking || drain || closed) {
         if (checking) check(!Object.hasOwn(proposal, 'drainIntentSha256') && !Object.hasOwn(p, 'drainIntentSha256'));
         else check(digest(proposal.drainIntentSha256) && p.drainIntentSha256 === proposal.drainIntentSha256);
         for (const key of ['heartbeat', 'executorSha256', 'recoveryReadySha256'])
           check(digest(proposal[key]) && p[key] === proposal[key]);
-        check(p.heartbeat === binding.heartbeat && p.unknownCount === 0 &&
+        check(p.heartbeat === binding.heartbeat && (closed || p.unknownCount === 0) &&
           same(p.readerRecovery, proposal.readerRecovery) &&
           sha(JSON.stringify(p.readerRecovery)) === p.recoveryReadySha256);
       }
     }
-    if (stage) {
+    if (staged) check(digest(binding.stagedFleetSha256) && p.stagedFleetSha256 === binding.stagedFleetSha256 &&
+      p.stagedFleetSha256 === proposal.stagedFleetSha256);
+    if (prepare || stage) {
       for (const key of ['initialMemberSha256', 'inventorySha256', 'closureSha256', 'recoveryReadySha256',
         'legacyCheckpoint', 'rollbackInventory', 'independentReadback']) {
         check(digest(proposal[key]) && p[key] === proposal[key]);
       }
       const evidence = p.readerRecovery;
-      check(digest(binding.workerReference) && p.closureSha256 === binding.closureSha256 &&
+      check((prepare || digest(binding.workerReference)) && p.closureSha256 === binding.closureSha256 &&
         same(evidence, proposal.readerRecovery) && evidence.format === 'sabalan-biometric-reader-recovery/v1' &&
         digest(evidence.workerDefinitionSha256) && sha(JSON.stringify(evidence)) === p.recoveryReadySha256 &&
         evidence.inventorySha256 === p.inventorySha256 && evidence.rollbackInventory === p.rollbackInventory &&

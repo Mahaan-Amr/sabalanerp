@@ -1,3 +1,4 @@
+import {reviewInstallation} from '../deploy/scripts/biometric-installation-review.mjs';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -46,7 +47,7 @@ function host(t) {
     [keys+'/issuer.der',publicKey.export({format:'der',type:'spki'})],
     [keys+'/issuer.pem',Buffer.from(privateKey.export({format:'pem',type:'pkcs8'}))]]);
   const dirs = new Set(['/srv','/srv/sabalanerp-recovery',storage,'/srv/sabalanerp-recovery/biometric-issuer',
-    '/etc','/etc/sabalan',keys,'/run/sabalan-biometric-review','/run/sabalan-biometric-review/'+operationId]);
+    '/etc','/etc/sabalan',keys,'/run','/run/sabalan-biometric-review','/run/sabalan-biometric-review/'+operationId]);
   const lock = '/run/lock/sabalan-backup-storage.lock';
   const stat = (name,options) => {
     if (name === 9) name = lock;
@@ -97,7 +98,7 @@ function host(t) {
     return Buffer.alloc(0);
   });
   syncBuiltinESMExports();
-  return {files,os,publicKey,requestSha256,binding};
+  return {files,os,publicKey,requestSha256,binding,dirs};
 }
 
 test('independent preflight publishes a client-verifiable decision for the exact request',async t=>{
@@ -193,5 +194,55 @@ test('a preflight can never supply another command or arbitrary payload',async t
     'installation-drain-check','installation-stage','installation-completion',{}]) {
     await assert.rejects(issueBiometricInstallationGate(operationId,other),/ISSUANCE_UNPROVEN/);
   }
+  assert.ok(!files.has(prefix+'.signed'));
+});
+
+async function automatic(t, change = {}) {
+  const {PassThrough} = await import('node:stream');
+
+  const {files,os,dirs} = host(t);
+  dirs.delete('/run/sabalan-biometric-review/'+operationId);
+  const source = JSON.parse(files.get(custody+'.source.json'));
+  const {manifest,validFrom,approvalSha256,maintenanceSha256,sessionPath} = JSON.parse(files.get(custody+'.policy.json'));
+  for (const suffix of ['source','policy','decision']) files.delete(custody+'.'+suffix+'.json');
+  const path = keys+'/installation.json';
+  files.set(path,file({format:'sabalan-biometric-installation-mandate/v1',target:'production',approved:true,
+    validFrom,validUntil:validFrom+120000,approvalSha256,maintenanceSha256,manifest,sessionPath,commands:[command],
+    ...change.mandate}));
+  const input = new PassThrough();
+  t.mock.getter(process,'stdin',()=>input);
+  const out = new PassThrough();
+  t.mock.getter(process,'stdout',()=>out);
+  let prior;
+  out.on('data',bytes=>{
+    const challenge = JSON.parse(bytes);
+    assert.equal(challenge.format,'sabalan-biometric-observe/v1');
+    assert.match(challenge.nonce,/^[a-f0-9]{64}$/);
+    change.during?.({files,os,path});
+    assert.notEqual(challenge.nonce,prior);
+    input.write(file({...challenge,format:'sabalan-biometric-observation/v1',source,deployment:null,
+      readback:null,...change.reply,...(prior ? change.second : {})}));
+    prior = challenge.nonce;
+  });
+  const result = reviewInstallation(operationId,command,kind);
+  return {files,result};
+}
+
+test('the locked administrator relay collects fresh evidence and issues only within its independent mandate',async t=>{
+  const {files,result} = await automatic(t);
+  await result;
+  assert.ok(files.has(prefix+'.signed'));
+  assert.equal(JSON.parse(files.get(custody+'.decision.json')).approved,true);
+});
+
+for (const [name,change] of Object.entries({
+  revoked:{mandate:{approved:false}},scope:{mandate:{commands:['installation-stage']}},
+  pin:{mandate:{approvalSha256:hash('wrong')}},expiry:{mandate:{validUntil:0}},
+  nonce:{reply:{nonce:hash('replay')}},crossCut:{reply:{operationId:hash('other')}},
+  drift:{second:{source:{registry:'absent'}}},source:{reply:{source:{registry:'absent'}}},lock:{during:({os})=>{os.locked=false}},
+  removal:{during:({files,path})=>files.delete(path)}
+})) test('automatic review withholds publication on '+name,async t=>{
+  const {files,result} = await automatic(t,change);
+  await assert.rejects(result,/REVIEW_UNPROVEN/);
   assert.ok(!files.has(prefix+'.signed'));
 });

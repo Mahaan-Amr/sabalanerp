@@ -43,6 +43,11 @@ def _rollback_history(rows, original, require, fields, timestamp):
     last = rows[-1]
     require(set(last) == fields and last['event'] == 'phase-transition'
             and last['phase'] == active_phase)
+    if rows[-2]['event'] == 'biometric-legacy-reader-created':
+        from erp_sms_pre_stage_history import _legacy_history
+        heartbeat, expiry = _legacy_history(rows[:-1], original)
+        require(timestamp(rows[-2]['at']) <= timestamp(last['at']) < expiry)
+        return last, heartbeat, expiry, timestamp(last['at'])
     if rows[-2]['event'] == 'biometric-enrolled-return-completed':
         from erp_sms_pre_stage_history import _enrollment_history
         heartbeat, *suffix = rows[-6:-1]

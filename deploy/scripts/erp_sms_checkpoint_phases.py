@@ -192,6 +192,7 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
         after_receipt = None
         stage_started = False
         stopped_pair = None
+        early_witness = None
         initialized = None
         uncertain = False
 
@@ -424,15 +425,17 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                     # Only this original owner may enter first installation after
                     # the migration and independent readback. A failed stage can
                     # still be observed, but can never be retried by this owner.
-                    nonlocal bound_finish, enrollment_attempted, stage_started, stopped_pair, initialized
+                    nonlocal bound_finish, enrollment_attempted, stage_started, stopped_pair, initialized, early_witness
                     require(not enrollment_attempted and not bound_finish and not serving and served
                             and source_read and not custody_failed and stored == hashlib.sha256(installation).hexdigest())
                     enrollment_attempted = True
                     boundary()
                     require(_same_json(current_catalog(), reference) and renew() is True)
                     boundary()
+                    early_witness = partial_guard
                     stage_started = True
                     _configuration_cut(**dict(config, session=target), action='installation-stage', approval=approval)
+                    early_witness = lambda: census('MUTATION_STARTED')
                     # Stage replaced the exited readers. Do not query their old
                     # container IDs again. Seal the exact created pair instead.
                     bound_finish = True
@@ -479,9 +482,10 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                     check(target, staged_quiet)
                     _configuration_cut(**dict(config, session=target),
                                        action='installation-initialize', approval=approval)
+                    early_witness = None
                     # Completion appends without a heartbeat. Renew under the
                     # original quiet lease before catalog readback or handoff.
-                    # Never arm recovery for partial staging or an uncertain beat.
+                    # An uncertain enrollment heartbeat must remain on hold.
                     initialized, staged_ids = _renew_enrollment(
                         check=lambda: check(target, staged_quiet), seal=enrolled_seal,
                         pair=lambda: census.stopped_ids('MUTATION_STARTED'), renew=renew)
@@ -906,10 +910,12 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                 within_window()
 
             verify_closed(session)
-            from erp_sms_rollback_census import _rollback_census, _return_enrolled
+            from erp_sms_rollback_census import _rollback_census, _return_early, _return_enrolled
+            early = (stage_started and initialized is None and stopped_pair is None
+                     and session['phase'] == 'MUTATION_STARTED' and callable(early_witness))
             require(after_receipt is not None and not uncertain and config['mode'] == 'legacy'
                     and 'protectedConfiguration' not in metadata
-                    and (callable(stopped_pair) if stage_started else session['phase'] == 'MUTATION_STARTED'))
+                    and ((early or callable(stopped_pair)) if stage_started else session['phase'] == 'MUTATION_STARTED'))
 
             def prepare_return():
                 nonlocal runtime_pin, rollback_files, rollback_history
@@ -924,15 +930,23 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                     require(_private(host, coordination, 0o600, 64 * 1024**2)[1] == file_pin)
 
                 def dispatch():
+                    if early:
+                        return _configuration_cut(**dict(config, session=session, mode='legacy'),
+                            action='early-rollback-carriers', approval=None, release_deadline=deadline)
                     return _configuration_cut(**dict(config, session=session, mode='protected'),
                         action='enrolled-rollback-carriers', approval=None, release_deadline=deadline)
 
                 guard()
                 quiet, checkpoint, *observed = _read_sms_lease(lock, session, identity, advisory_pid, phase=phase)
                 require(_same_json(checkpoint, metadata) and observed == facts)
-                runtime_pin, seal_guard, rollback_history = _return_enrolled(session=session, pin=pin,
-                    history=history, pair=lambda: stopped_pair(phase), seal=enrolled_seal, initialized=initialized,
-                    dispatch=dispatch, quiet=quiet, guard=guard)
+                if early:
+                    runtime_pin, seal_guard, rollback_history = _return_early(session=session, pin=pin,
+                        host=host, history=history, renew=renew, dispatch=dispatch, quiet=quiet,
+                        guard=guard, witness=early_witness, baseline=baseline)
+                else:
+                    runtime_pin, seal_guard, rollback_history = _return_enrolled(session=session, pin=pin,
+                        history=history, pair=lambda: stopped_pair(phase), seal=enrolled_seal, initialized=initialized,
+                        dispatch=dispatch, quiet=quiet, guard=guard)
 
                 def sealed_files(_phase):
                     seal_guard()

@@ -244,7 +244,7 @@ def _rollback_readback(*, lock, guard, holder, proof, observed, session, facts, 
                          and _time(request['at']) <= _time(activation['at']))
             else:
                 beat, transition, request, event = rows[-4:]
-            if beat['event'] == 'biometric-enrolled-return-completed':
+            if beat['event'] in ('biometric-enrolled-return-completed', 'biometric-legacy-reader-created'):
                 from erp_sms_finish_journal import _rollback_history
                 fields = {'sequence', 'at', 'deploymentId', 'phase', 'event', 'previousHash', 'hash'}
                 _, beat, _, _ = _rollback_history(rows[:transition['sequence']], original, _require, fields, _time)

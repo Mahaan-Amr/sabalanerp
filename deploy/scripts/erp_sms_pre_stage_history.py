@@ -150,6 +150,76 @@ def _enrollment_history(rows, session, phase):
     return inventory['details']['inventorySha256'], completed['recoveryReference'], completed['operationId'], expires
 
 
+def _early_prefix(rows, session):
+    mutation, expiry = _prepared_history(rows, session)
+    at = _time(mutation['at'])
+    for row in rows[mutation['sequence']:]:
+        renewed = _heartbeat(row, _MUTATION)
+        _require(at <= renewed - timedelta(seconds=1200) <= _time(row['at']) < expiry)
+        expiry, at = renewed, _time(row['at'])
+    entry, = [r for r in rows if r['event'] == 'biometric-reader-inventory']
+    inventory = entry['details']['inventory']
+    worker, api = inventory['carriers']
+    _require(worker['service'] == 'backend' and re.fullmatch('backend-api-[a-f0-9]{48}', api['service'])
+             and worker['image'] == inventory['previousBackend'] != inventory['candidateBackend']
+             and all(_digest(old['id']) and _digest(old['mountsSha256'])
+                     and re.fullmatch('sha256:[a-f0-9]{64}', old['image']) for old in (worker, api)))
+    return inventory, expiry
+
+
+def _legacy_history(rows, session):
+    """Match legacyIntent and the entire plan, including the API-first interruption."""
+    prepared, = [row for row in rows if row['event'] == 'biometric-legacy-restore-prepared']
+    index = prepared['sequence'] - 1
+    inventory, expiry = _early_prefix(rows[:index], session)
+    heartbeat = rows[index-1]
+    at = _time(heartbeat['at'])
+    for row in rows[index:]:
+        _require(row['phase'] == _MUTATION and set(row) == _FIELDS | {'details'}
+                 and at <= _time(row['at']) < expiry - timedelta(seconds=30))
+        at = _time(row['at'])
+    prior = prepared['details']['prior']
+    _require(set(prepared['details']) == {'prior','planSha256'}
+             and set(prior) == {'decision','reference','inventorySha256','definitionSha256','facts','reason'}
+             and all(_digest(prior[k]) for k in ('decision','reference','definitionSha256'))
+             and prior['inventorySha256'] == _hash(inventory))
+    facts = prior['facts']
+    _require(type(facts) is list and len(facts) in (1,2))
+    original = {old['service']:old for old in inventory['carriers']}
+    used = {old['id'] for old in original.values()}
+    observed = {}
+    for service, cid, created, finished in facts:
+        _require(service in original and service not in observed and _digest(cid) and type(created) is bool)
+        if created:
+            _require(cid not in used and finished == '0001-01-01T00:00:00Z')
+            used.add(cid)
+        else:
+            from erp_sms_drain import _nanos
+            _require(cid == original[service]['id'] and 0 < _nanos(finished) <= int(round(at.timestamp()*1000))*1000000 + 999999)
+        observed[service] = ('created' if created else 'exited', cid)
+    states = [observed.get(role, ('census-gap',None)) for role in original]
+    reasons = {('exited','census-gap'):'API_CENSUS_GAP', ('exited','created'):'API_CREATED_PEER_EXITED',
+               ('census-gap','created'):'WORKER_CENSUS_GAP', ('created','created'):'PAIR_CREATED'}
+    pair = tuple(state for state,_ in states)
+    _require(pair in reasons and prior['reason'] == 'BIOMETRIC_ENROLLMENT_'+reasons[pair]+'_HOLD')
+    changed = [(old,state,cid) for old,(state,cid) in zip(original.values(),states,strict=True) if state!='exited']
+    plans = []
+    for row,(old,state,observed_id) in zip(rows[index+1:],changed,strict=True):
+        item = row['details']
+        cid, config = item['id'],item['configHash']
+        _require(row['event'] == 'biometric-legacy-reader-created' and _digest(config)
+                 and _digest(cid) and cid not in used and _same_json(item,dict(decision=prior['decision'],
+                 reference=prior['reference'],inventorySha256=prior['inventorySha256'],service=old['service'],
+                 previousId=old['id'],id=cid,configHash=config)))
+        used.add(cid)
+        plans.append(dict(service=old['service'],previousId=old['id'],image=old['image'],
+                          mountsSha256=old['mountsSha256'],state=state,observedId=observed_id,configHash=config))
+    plan = dict(inventorySha256=prior['inventorySha256'],decision=prior['decision'],reference=prior['reference'],
+                readers=plans)
+    _require(prepared['details']['planSha256'] == _hash(plan))
+    return heartbeat, expiry
+
+
 def _pre_stage_history(*, lock, session):
     """Bind at mutation readback. The caller separately owns the live lease and fleet census."""
     def guard(sealed=False):
@@ -181,7 +251,7 @@ def _pre_stage_history(*, lock, session):
         guard(sealed)
         return pin, before, raw
 
-    def enrolled(phase):
+    def returning(phase, renew=None):
         # Bind to this owner's original mutation prefix and inode. The caller
         # independently pins both sealed files and the actual stopped pair.
         nonlocal failed
@@ -191,7 +261,11 @@ def _pre_stage_history(*, lock, session):
         _require(os.path.samestat(inode, named) and raw.startswith(prefix)
                  and (phase != _MUTATION or source_pin == stamp))
         records = list(_journal_entries(operation, _require, raw))
-        inventory, reference, installation, expires = _enrollment_history(records, original, phase)
+        if renew is not None:
+            _require(phase == _MUTATION)
+            inventory, expires = _early_prefix(records, original)
+        else:
+            inventory, reference, installation, expires = _enrollment_history(records, original, phase)
         last_at = _time(records[-1]['at'])
 
         def timely(at):
@@ -199,6 +273,16 @@ def _pre_stage_history(*, lock, session):
             _require(at <= now and now + timedelta(seconds=30) < expires)
 
         timely(last_at)
+        if renew is not None:
+            _require(renew() is True)
+            current_pin, observed, full = snapshot(phase, True)
+            _require(current_pin == source_pin and os.path.samestat(named, observed) and full.startswith(raw))
+            beat, = _journal_entries(operation, _require, full[len(raw):], len(records), records[-1]['hash'])
+            renewed = _heartbeat(beat, phase)
+            _require(last_at <= renewed - timedelta(seconds=1200) <= _time(beat['at']) < expires)
+            last_at, expires, named, raw = _time(beat['at']), renewed, observed, full
+            records.append(beat)
+            timely(last_at)
         consumed = False
 
         def accept():
@@ -208,7 +292,10 @@ def _pre_stage_history(*, lock, session):
             session_pin, file, full = snapshot(phase, True)
             _require(source_pin == session_pin and os.path.samestat(file, named) and full.startswith(raw))
             suffix = list(_journal_entries(operation, _require, full[len(raw):], len(records), records[-1]['hash']))
-            _require(len(suffix) == 4)
+            if renew is not None:
+                _require(len(suffix) in (2,3) and _legacy_history(records+suffix, original) == (records[-1],expires))
+            else:
+                _require(len(suffix) == 4)
             at = last_at
             for event in suffix:
                 _require(set(event) == _FIELDS | {'details'} and event['phase'] == phase
@@ -242,6 +329,8 @@ def _pre_stage_history(*, lock, session):
 
             return suffix, verify
 
+        if renew is not None:
+            return inventory, accept
         return inventory, reference, installation, accept
 
     def check(phase):
@@ -297,7 +386,8 @@ def _pre_stage_history(*, lock, session):
             last = row
         failed = False
         check(_MUTATION)
-        check.enrolled = enrolled
+        check.enrolled = lambda phase: returning(phase)
+        check.early = lambda renew: returning(_MUTATION, renew)
         return check
     except Exception:
         raise RuntimeError(_HOLD) from None

@@ -122,6 +122,54 @@ export async function observeBiometricLease(session, retiredNamespace) {
   return {databaseOid,systemIdentifier,holder,expires};
 }
 
+// The administrator independently reconstructs the live definition. Only
+// the two pre-stop reviews need the existing open lock description.
+function shareReviewLock(socket) {
+  const script = [
+    'import array,os,socket,struct',
+    's=socket.socket(fileno=3)',
+    'pid,uid,gid=struct.unpack("3i",s.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12))',
+    'assert pid>1 and uid==gid==0',
+    'assert os.path.samestat(os.fstat(9), os.lstat("/opt/sabalanerp/.deploy-state/deployment.lock"))',
+    'assert s.sendmsg([b"F"],[(socket.SOL_SOCKET,socket.SCM_RIGHTS,array.array("i",[9]))])==1',
+  ].join('\n');
+  const child = spawnSync('/usr/bin/python3',['-IB','-c',script],{
+    stdio:['ignore','ignore','ignore',socket,'ignore','ignore','ignore','ignore','ignore',9],
+    timeout:2000,env:{PATH:'/usr/bin:/bin',LC_ALL:'C'}});
+  required(!child.error && !child.signal && child.status === 0);
+}
+
+export async function observeArchivedReaderRecovery(template) {
+  const {archivedReaderRecovery} = await import('./biometric-reader-recovery-pin.mjs');
+  const settings = deploymentSettings();
+  const {remote,backupHost} = settings;
+  settings.check();
+  await assertProtectedErpRemoteMount(remote,backupHost,false);
+  const mount = fs.statSync(remote);
+  const result = archivedReaderRecovery(template,fs.readdirSync(remote),
+    installationHistoryReader(remote,mount),admissionHistoryVerifier());
+  await assertProtectedErpRemoteMount(remote,backupHost,false);
+  required(fs.statSync(remote).dev === mount.dev);
+  settings.check();
+  return result;
+}
+
+export async function previewAdministrativeWorker(session, inventory, rows, preview, guard) {
+  required(typeof preview === 'function' && session.phase === 'TRAFFIC_BLOCKED' &&
+    rows.at(-1)?.event === 'lease-heartbeat' && await guard() === true);
+  const settings = deploymentSettings();
+  const pin = databaseIdentity();
+  settings.check();
+  settings.assertRegistryDisabled();
+  const result = await preview({session,inventory,rows,pin,guard,reports:settings.reports,
+    settings:Object.freeze({composeBase:settings.composeBase,reports:settings.reports,
+      check:settings.check,assertRegistryDisabled:settings.assertRegistryDisabled})});
+  settings.check();
+  required(await guard() === true && isDeepStrictEqual(databaseIdentity(),pin) &&
+    digest(result?.workerDefinitionSha256));
+  return result.workerDefinitionSha256;
+}
+
 async function requestIndependentReview(review, command, kind) {
   const {createConnection} = await import('node:net');
   required(digest(review.operationId) && (
@@ -129,7 +177,11 @@ async function requestIndependentReview(review, command, kind) {
     kind === 'installation-gate' ? /^installation-[a-z-]+$/.test(command) :
     kind === 'installation-staged' ? command === 'installation-stage' :
     command === 'installation-initialize' && ['installation','initial','installation-completion'].includes(kind)));
-  const socket = createConnection('/var/lib/sabalan-blue-green/sms-review.sock');
+  const endpoint = '/var/lib/sabalan-blue-green/sms-review.sock';
+  const info = fs.lstatSync(endpoint);
+  required(info.isSocket() && info.uid === 0 && (info.mode & 0o7777) === 0o600 &&
+    fs.realpathSync(endpoint) === endpoint);
+  const socket = createConnection(endpoint);
   try {
     await new Promise((resolve,reject) => {
       const expected = Buffer.from('REVIEWED\n');
@@ -137,7 +189,16 @@ async function requestIndependentReview(review, command, kind) {
       const fail = () => reject(new Error('BIOMETRIC_REVIEW_RELAY_UNAVAILABLE'));
       socket.setTimeout(28000, fail);
       socket.once('error', fail);
-      socket.once('connect',() => socket.write([review.operationId, command, kind].join(' ')+'\n'));
+      socket.once('connect',() => socket.write([review.operationId, command, kind].join(' ')+'\n',error => {
+        if (error) return fail();
+        if (kind === 'installation-gate' && ['installation-drain-check','installation-drain'].includes(command)) {
+          try {
+            const current = fs.lstatSync(endpoint);
+            required(info.dev === current.dev && info.ino === current.ino);
+            shareReviewLock(socket);
+          } catch { fail(); }
+        }
+      }));
       socket.on('data', chunk => {
         received = Buffer.concat([received,chunk]);
         if (!expected.subarray(0,received.length).equals(received)) fail();

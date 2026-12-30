@@ -156,7 +156,13 @@ def _acquire_sms_release(*, lock, operation, maintenance, comparison, operator_c
                     result = _capture_drained_checkpoint(session=drained, maintenance=maintenance,
                         configuration_mode='legacy', promotion_recheck=promotion, reader_cut=reader_cut, **common)
                     guard()
-                    return result
+                    # Bind to this live lease and the original post-retention
+                    # checkpoint. No mutation or migration is initiated here.
+                    from erp_sms_admission_owner import _bind_cheque_admission
+                    window = _bind_cheque_admission(acquired=acquired, remote=result,
+                                                    guard=guard, **common)
+                    guard()
+                    return result, window
 
                 return stop_and_checkpoint
 

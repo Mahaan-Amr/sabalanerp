@@ -240,18 +240,22 @@ function authenticatedHandoff(proof, request, rollbackReleaseSetSha256) {
     manifest: Object.freeze(structuredClone(manifest))});
 }
 
+function initialInstallationFiles(request) {
+  required(request.command === 'installation-preflight' && process.argv.length === 12 &&
+    process.argv[1] === fileURLToPath(new URL('./protected-configuration.mjs', import.meta.url)));
+  const raw = readPinnedContent(process.argv[11], request.maintenanceSha256,
+    {privatePlan:true, maximum:8 * 1024 ** 2});
+  const plan = JSON.parse(raw);
+  required(isDeepStrictEqual(plan.target, {composeFile:'docker-compose.prod.yml', qaPlanSha256:null}));
+  return installationFilesFromPlan(plan, true);
+}
+
 function requireInstallationRecovery(handoff, {session, reports, rows, closureSha256, recoveryReadySha256}) {
   // Preflight authenticates the launcher's original plan. All later
   // phases must use the persisted Maintenance record and original journal.
   if (session === null) {
-    required(handoff.request.command === 'installation-preflight' && rows.length === 0 &&
-      handoff.rollbackReleaseSetSha256 === null && process.argv.length === 12 &&
-      process.argv[1] === fileURLToPath(new URL('./protected-configuration.mjs', import.meta.url)));
-    const raw = readPinnedContent(process.argv[11], handoff.request.maintenanceSha256,
-      {privatePlan:true, maximum:8 * 1024 ** 2});
-    const plan = JSON.parse(raw);
-    required(isDeepStrictEqual(plan.target, {composeFile:'docker-compose.prod.yml', qaPlanSha256:null}));
-    const installed = installationFilesFromPlan(plan, true);
+    required(rows.length === 0 && handoff.rollbackReleaseSetSha256 === null);
+    const installed = initialInstallationFiles(handoff.request);
     for (const [role, name] of Object.entries(installationExecutors)) {
       if (name !== null) required(installed.get(name) === handoff.manifest[role]);
     }
@@ -1247,6 +1251,15 @@ async function withInstallationOwner(input, work, observationOnly, recoverySteps
     const {reports, remote, backupHost} = settings;
     required(sessionPath === path.join(reports, 'active-deployment-session.json'));
     const state = configurationState(reports);
+    if (preflight) {
+      // Reject locally before requesting a timed independent decision.
+      // Presence alone cannot admit a release. The handoff rechecks the
+      // installed bytes against the independent manifest under live ownership.
+      required(!fs.lstatSync(sessionPath, {throwIfNoEntry:false}) && !state.current());
+      const files = initialInstallationFiles(request);
+      required(Object.values(installationExecutors).every(name => name !== null && files.has(name)),
+        'BIOMETRIC_INSTALLATION_RECOVERY_UNAVAILABLE');
+    }
     const trust = admissionTrust();
     const recovery = bundle('biometricRegistryRecovery');
     const lock = recovery.biometricHostIdentity();
@@ -1473,10 +1486,8 @@ async function withInstallationOwner(input, work, observationOnly, recoverySteps
                 isDeepStrictEqual(staged.registry, {type:'bind', source:registrySource, target:registryTarget,
                   read_only:true, bind:{create_host_path:false, propagation:'rprivate'}}) &&
                 sha(JSON.stringify(staged.mounts.map(tuple => sha(JSON.stringify(tuple))).sort())) === old.mountsSha256);
-              const {withWorkerRollbackCompose} = await import('./erp-worker-rollback-compose.mjs');
-              await withWorkerRollbackCompose(context, bytes, canonicalService, staged, input => {
-                verifyRollbackInput(input, 'backend', old.image, fresh.Config.Env, fresh.Mounts);
-              });
+              const {verifyWorkerRollbackMember} = await import('./erp-worker-rollback-compose.mjs');
+              await verifyWorkerRollbackMember(context, bytes, {reports, session, pin}, verifyRollbackInput);
               if (inventory.candidateBackend === inventory.previousBackend) {
                 const {withWorkerStagingCompose} = await import('./erp-worker-staging-compose.mjs');
                 await guard();

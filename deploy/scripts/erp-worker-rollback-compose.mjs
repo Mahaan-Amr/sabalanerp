@@ -1,3 +1,5 @@
+import { renderPreviousWorker } from './erp-worker-previous-release.mjs';
+import { readPreviousWorkerIdentity } from './erp-worker-definition.mjs';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual as same } from 'node:util';
 import { registrySource, registryTarget } from './biometric-registry-binding.mjs';
@@ -94,6 +96,70 @@ export async function withWorkerRollbackCompose(owner, bytes, canonicalService, 
         await verifyOwner();
       }
     });
+  } catch {
+    throw failure();
+  }
+}
+
+// Private pre-enrollment comparison only. The installation owner retains
+// the lease, enrollment boundary and independent definition pin. Use the
+// existing decrypted member during capture, before publishing its index.
+// The original container is not an input to this reconstruction.
+export async function verifyWorkerRollbackMember(owner, bytes, { reports, session, pin }, verifyRollbackInput) {
+  try {
+    const { inventory, guard } = owner;
+    const { socketGid } = pin;
+    const { nginx: nginxImage, backend: backendImage } = session.rollbackReleaseSet;
+    const checkOwner = async () => {
+      check(await guard() === true);
+      const images = session.rollbackReleaseSet;
+      const roles = ['backend', 'frontend', 'nginx', 'postgres'];
+      if (Object.hasOwn(images, 'clamav')) roles.push('clamav');
+      check(Object.keys(images).length === roles.length &&
+        roles.every(role => typeof images[role] === 'string' && /^sha256:[a-f0-9]{64}$/.test(images[role])) &&
+        sha(JSON.stringify(roles.sort().map(role => [role, images[role]]))) === inventory.rollbackReleaseSetSha256 &&
+        images.nginx === nginxImage && images.backend === backendImage && backendImage === inventory.previousBackend &&
+        socketGid === pin.socketGid && session.deploymentId === inventory.deploymentId &&
+        session.releaseId === inventory.releaseId && session.targetCommit === inventory.targetCommit &&
+        session.controlImage === inventory.candidateBackend && session.maintenanceImages.planSha256 === inventory.maintenanceSha256);
+    };
+    check(typeof verifyRollbackInput === 'function');
+    await checkOwner();
+    const previous = readPreviousWorkerIdentity(bytes, inventory, await owner.readVerifiedDefinitionPin());
+    await checkOwner();
+    check(previous.backendImage === backendImage);
+    const { releaseId, sourceCommit, environmentBindSha256 } = previous;
+    const { canonicalService, configHash } = renderPreviousWorker({
+      reports, releaseId, sourceCommit, backendImage, nginxImage, socketGid, environmentBindSha256,
+    });
+    check(configHash === previous.configHash);
+    await checkOwner();
+
+    // Reconstruct the intermediate projection on a private copy. The shared
+    // renderer checks it against the original bytes and removes both registry
+    // additions before exposing the legacy document to the comparison.
+    const { config, hostConfig, mounts } = JSON.parse(bytes.toString('utf8'));
+    const lines = config.Env.slice();
+    config.Env.push('BIOMETRIC_WORKSTATION_REGISTRY_DIR=' + registryTarget);
+    hostConfig.RestartPolicy.Name = 'no';
+    const registry = { type: 'bind', source: registrySource, target: registryTarget, read_only: true,
+      bind: { create_host_path: false, propagation: 'rprivate' } };
+    const staged = { image: backendImage, config, hostConfig, mounts, registry };
+    const originalMounts = mounts.map(([Type, Name, Source, Destination, RW, Mode, Propagation]) =>
+      ({ Type, Name, Source, Destination, RW, Mode, Propagation }));
+    await withWorkerRollbackCompose(owner, bytes, canonicalService, staged, async input => {
+      await checkOwner();
+      const before = sha(input);
+      try {
+        // restart=no changes the legacy render hash. Only the original
+        // release render above must match the captured Compose label.
+        const hash = await verifyRollbackInput(input, 'backend', backendImage, lines, originalMounts);
+        check(typeof hash === 'string' && /^[a-f0-9]{64}$/.test(hash) && sha(input) === before);
+      } finally {
+        await checkOwner();
+      }
+    });
+    await checkOwner();
   } catch {
     throw failure();
   }

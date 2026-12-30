@@ -29,14 +29,18 @@ def _same_json(left, right):
 
 
 def check_sms_checkpoint(*, session, checkpoint, metadata, identity, pin, paper_receipt):
-    return _compare(session, checkpoint, metadata, identity, pin, paper_receipt, before=False)
+    return _compare(session, checkpoint, metadata, identity, pin, paper_receipt, phase='MUTATION_STARTED')
 
 
 def _check_remote_sms_checkpoint(*, session, checkpoint, metadata, identity, pin, paper_receipt):
-    return _compare(session, checkpoint, metadata, identity, pin, paper_receipt, before=True)
+    return _compare(session, checkpoint, metadata, identity, pin, paper_receipt, phase='REMOTE_CHECKPOINT_VERIFIED')
 
 
-def _compare(session, checkpoint, metadata, identity, pin, paper_receipt, *, before):
+def _check_migrated_checkpoint(*, session, checkpoint, metadata, identity, pin, paper_receipt):
+    return _compare(session, checkpoint, metadata, identity, pin, paper_receipt, phase='MIGRATIONS_APPLIED')
+
+
+def _compare(session, checkpoint, metadata, identity, pin, paper_receipt, *, phase):
     """Compare the live owner's checkpointJson to separately verified canonical metadata.
 
     The caller owns the session, pre-drain armed pin, native DB identity and
@@ -54,7 +58,7 @@ def _compare(session, checkpoint, metadata, identity, pin, paper_receipt, *, bef
         target = session['targetCommit']
         _require(_matches(r'deploy-\d{8}T\d{6}Z-[a-f0-9]{16}-release', operation)
                  and operation == 'deploy-' + session['releaseId']
-                 and session['phase'] == ('REMOTE_CHECKPOINT_VERIFIED' if before else 'MUTATION_STARTED') and session['bootstrap'] is False
+                 and session['phase'] == phase and session['bootstrap'] is False
                  and session['previousApplicationTopology'] == session['targetApplicationTopology'] == 'erp-only'
                  and _matches('[a-f0-9]{40}', target)
                  and checkpoint['id'] == checkpoint['deploymentId'] == operation

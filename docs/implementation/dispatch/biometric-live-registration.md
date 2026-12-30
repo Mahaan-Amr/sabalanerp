@@ -227,9 +227,16 @@ no decision for either new review kind.
 
 Before a session exists, installation preflight reopens the launcher's
 original private plan against its pinned digest and verifies installed files.
+The dispatcher accepts the preflight command but requests no independent
+decision while any local recovery role is missing.
 Later phases use the persisted Maintenance record. A single handoff check
 runs between live ownership checks and rechecks expiry before returning.
 A drain observation cannot grant execution authority.
+
+During capture the owner reconstructs the legacy Worker Compose input from
+the decrypted member and original release render, retaining the live census
+as a separate comparison. This does not authorize removal of the old Worker
+or rollback to a legacy definition after enrollment.
 
 The host still refuses installation readiness and carrier staging.
 No approved executable currently recovers every interrupted installation

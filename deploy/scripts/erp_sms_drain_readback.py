@@ -20,6 +20,10 @@ def _drain_readback(*, lock, blocked, identity, pin, started):
     """Bind actual carrier lifetimes and terminal claims across the transition.
     The original owner separately observes the journal, lease and quiet Edge.
     """
+    return _stopped_fleet(lock=lock, blocked=blocked, identity=identity, pin=pin, started=started, phase='TRAFFIC_BLOCKED')
+
+
+def _stopped_fleet(*, lock, blocked, identity, pin, started, phase):
     def guard():
         require(os.getpid() == owner and lock.check() == held and identity == database
                 and pin == armed and _same_json(blocked, original))
@@ -77,7 +81,8 @@ def _drain_readback(*, lock, blocked, identity, pin, started):
         original, database, armed = deepcopy((blocked, identity, pin))
         operation, fleet = original['deploymentId'], armed['fleet']
         require(re.fullmatch(RELEASE, operation) and operation == 'deploy-' + original['releaseId']
-                and original['phase'] == 'TRAFFIC_BLOCKED' and original['bootstrap'] is False
+                and phase in ('TRAFFIC_BLOCKED', 'MIGRATIONS_APPLIED')
+                and original['phase'] == phase and original['bootstrap'] is False
                 and original['previousApplicationTopology'] == original['targetApplicationTopology'] == 'erp-only')
         api, = set(fleet) - {'backend', 'frontend', 'frontend-green', 'nginx', 'erp-release-edge'}
         slot = fleet[api]['slot']

@@ -1705,9 +1705,10 @@ async function main() {
   if (command === 'installation-drain-recover') return interruptedDrainCommand(recoveryExecution);
   if (['inspect-installation', 'inspect-early-installation', 'reconcile-installation-pointer'].includes(command))
     return installationUnderHold();
-  // No stop operation is exposed here. These commands require independent
-  // admission for inventory, the pre-stop comparison or terminal evidence.
-  if (['installation-inventory', 'installation-drain-check', 'installation-drained'].includes(command)) return install();
+  // Preflight under the pinned launcher precedes session creation. None
+  // of these commands can stop a reader, stage a carrier or enroll a host.
+  if (['installation-preflight', 'installation-inventory', 'installation-drain-check',
+    'installation-drained'].includes(command)) return install();
   // Also reject direct invocations of the authenticated runner. Enabling
   // staging alone cannot supply enrollment-aware publication and rollback.
   if (command.startsWith('installation-')) throw new Error('BIOMETRIC_INSTALLATION_HANDOFF_UNAVAILABLE');

@@ -1,6 +1,7 @@
 """Private native Maintenance arguments only. No lease, admission or process."""
 import json
 import re
+import time
 
 import native_postgres_transport as transport
 
@@ -15,8 +16,9 @@ def _sms_checkpoint_control(*, session, identity, graph, image_inspect, retentio
                             action='checkpoint', retention_sha256=retention_sha256)
 
 
-def _drained_command(*, session, identity, graph, image_inspect, action, retention_sha256=None, after_retention=False):
-    """Use only the original pre-drain and verified checkpoint commands.
+def _drained_command(*, session, identity, graph, image_inspect, action, retention_sha256=None, after_retention=False,
+                     mutation_deadline_ms=None):
+    """Render only the original phase-specific Maintenance commands.
 
     The owner must keep the same production project, overlays, mounts, image,
     role pin, receipt and drained lease guarded across Compose resolution and
@@ -32,7 +34,22 @@ def _drained_command(*, session, identity, graph, image_inspect, action, retenti
         closing = phase == 'TRAFFIC_BLOCKED' and action == 'finish-drain'
         preparing = action == 'prepare'
         acquiring = action == 'acquire'
-        if preparing:
+        admission = action == 'admit-customer-cheques'
+        migrated = phase == 'MIGRATIONS_APPLIED'
+        if admission:
+            qualification = session['customerChequeQualification']
+            now_ms = time.time_ns() // 1_000_000
+            _require(migrated and type(mutation_deadline_ms) is int
+                     and 2 <= mutation_deadline_ms - now_ms <= 900_000
+                     and set(qualification) == {'receipt', 'lifecycle', 'manifestSha256'}
+                     and qualification['receipt'] is True and qualification['lifecycle'] is True
+                     and re.fullmatch('[a-f0-9]{64}', qualification['manifestSha256']))
+        else:
+            _require(mutation_deadline_ms is None)
+        if migrated:
+            _require((admission or action == 'heartbeat') and after_retention is True
+                     and re.fullmatch('[a-f0-9]{64}', session['leaseToken']))
+        elif preparing:
             _require(phase == 'PREFLIGHT' and 'leaseToken' not in session and retention_sha256 is None)
         elif serving:
             _require(retention_sha256 is None and re.fullmatch('[a-f0-9]{64}', session['leaseToken']))
@@ -49,7 +66,7 @@ def _drained_command(*, session, identity, graph, image_inspect, action, retenti
         stage = 'BEFORE_CHECKPOINT'
         _require(type(after_retention) is bool)
         if after_retention:
-            _require(action == 'heartbeat' and phase == remote and retention_sha256 is not None)
+            _require((migrated or (action == 'heartbeat' and phase == remote)) and retention_sha256 is not None)
             stage = 'AFTER_CHECKPOINT'
         if closing:
             # Only the post-stop owner uses this path. Ordinary serving
@@ -156,6 +173,8 @@ def _drained_command(*, session, identity, graph, image_inspect, action, retenti
             env['DEPLOYMENT_REMOTE_RETENTION_RECEIPT'] = (
                 f'/app/deployment-reports/remote-retention-{operation}-{stage}.json')
             env['DEPLOYMENT_REMOTE_RETENTION_RECEIPT_SHA256'] = retention_sha256
+        if admission:
+            env['DEPLOYMENT_CUSTOMER_CHEQUE_MUTATION_DEADLINE_MS'] = str(mutation_deadline_ms)
         if 'preservedClamav' in session:
             scanner = json.dumps(session['preservedClamav'], separators=(',', ':'), ensure_ascii=False,
                                  allow_nan=False).encode()
@@ -179,7 +198,7 @@ def _drained_command(*, session, identity, graph, image_inspect, action, retenti
         if action == 'checkpoint':
             argv.extend(['--name', 'sabalan-checkpoint-' + operation])
         argv.extend(['--no-deps', '--pull=never'])
-        if action == 'checkpoint':
+        if action == 'checkpoint' or admission:
             argv.extend(['--entrypoint', 'sh'])
         argv.extend(['--label', 'io.sabalan.deployment.id=' + operation])
         for key in env:
@@ -187,6 +206,8 @@ def _drained_command(*, session, identity, graph, image_inspect, action, retenti
         argv.append('deployment')
         if action == 'checkpoint':
             argv.extend(['scripts/with-backend-control-ownership.sh', 'node', 'dist/scripts/deployment-checkpoint.js'])
+        elif admission:
+            argv.extend(['scripts/with-backend-control-ownership.sh', 'node', 'dist/scripts/deployment-control.js', action])
         elif action in ('prepare', 'acquire', 'transition', 'heartbeat', 'maintenance-on'):
             argv.extend(['node', 'dist/scripts/deployment-control.js', action])
         else:

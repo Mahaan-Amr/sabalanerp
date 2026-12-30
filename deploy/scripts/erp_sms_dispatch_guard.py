@@ -69,19 +69,7 @@ def _attest_dispatch(*, lock, session, pin, advisory_pid):
                                     capture_output=True, check=True)
             require(not result.stdout and not result.stderr and lock.check() == held)
 
-        # The marker probes local ingress. Also verify both public hostnames
-        # through public DNS, without inheriting proxy or curl configuration.
-        settings = [line for line in ENV_FILE.read_text().splitlines()
-                    if line.startswith(('DOMAIN=', 'INQUIRY_DOMAIN='))]
-        for key in ('DOMAIN', 'INQUIRY_DOMAIN'):
-            domain, = [line.partition('=')[2] for line in settings if line.startswith(key + '=')]
-            require(re.fullmatch(r'[A-Za-z0-9.-]+(?::[0-9]{1,5})?', domain) and lock.check() == held)
-            result = subprocess.run(['/usr/bin/curl', '--disable', '--noproxy', '*', '--proto', '=https',
-                                     '--connect-timeout', '5', '--max-time', '12', '-sS', '-o', '/dev/null',
-                                     '-w', '%{http_code}', '--', 'https://' + domain + '/'],
-                                    cwd=ROOT, env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'},
-                                    stdin=subprocess.DEVNULL, capture_output=True, check=True)
-            require(result.stdout == b'503' and not result.stderr and lock.check() == held)
+        _public_maintenance(lock, held)
 
         stopped()
         result = subprocess.run(['/usr/bin/python3', '-IB', scripts / 'dispatch-volume-transition.py',
@@ -95,3 +83,19 @@ def _attest_dispatch(*, lock, session, pin, advisory_pid):
         require(lock.check() == held)
     except Exception:
         raise RuntimeError('ERP_SMS_DISPATCH_UNPROVEN') from None
+
+
+def _public_maintenance(lock, held):
+    # The marker probes local ingress. Also verify both public hostnames
+    # through public DNS, without inheriting proxy or curl configuration.
+    settings = [line for line in ENV_FILE.read_text().splitlines()
+                if line.startswith(('DOMAIN=', 'INQUIRY_DOMAIN='))]
+    for key in ('DOMAIN', 'INQUIRY_DOMAIN'):
+        domain, = [line.partition('=')[2] for line in settings if line.startswith(key + '=')]
+        require(re.fullmatch(r'[A-Za-z0-9.-]+(?::[0-9]{1,5})?', domain) and lock.check() == held)
+        result = subprocess.run(['/usr/bin/curl', '--disable', '--noproxy', '*', '--proto', '=https',
+                                 '--connect-timeout', '5', '--max-time', '12', '-sS', '-o', '/dev/null',
+                                 '-w', '%{http_code}', '--', 'https://' + domain + '/'],
+                                cwd=ROOT, env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'},
+                                stdin=subprocess.DEVNULL, capture_output=True, check=True)
+        require(result.stdout == b'503' and not result.stderr and lock.check() == held)

@@ -60,7 +60,7 @@ def _read_sms_lease(lock, session, identity, advisory_pid, *, phase):
     """Read the live checkpoint once. Return its private facts and a recheck bound to this owner."""
     try:
         _require(type(phase) is str and phase in ('SERVICES_DRAINED', 'LOCAL_CHECKPOINT_VERIFIED',
-                                                  'REMOTE_CHECKPOINT_VERIFIED', 'MUTATION_STARTED'))
+                                                  'REMOTE_CHECKPOINT_VERIFIED', 'MUTATION_STARTED', 'MIGRATIONS_APPLIED'))
         _require(type(lock) is InheritedHost and type(session) is dict and type(identity) is dict
                  and type(advisory_pid) is int and advisory_pid > 1)
         held = lock.check()

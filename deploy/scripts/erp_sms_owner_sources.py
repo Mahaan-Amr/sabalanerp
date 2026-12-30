@@ -21,6 +21,8 @@ _SOURCES = (
     'erp_release_operator.py',
     'erp_sms_acquire.py',
     'erp_sms_acquired_readback.py',
+    'erp_sms_admission_owner.py',
+    'erp_sms_admission_readback.py',
     'erp_sms_attempt.py',
     'erp_sms_before_mutation.py',
     'erp_sms_boundary.py',

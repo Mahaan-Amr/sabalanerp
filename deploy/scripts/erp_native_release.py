@@ -246,7 +246,13 @@ def release_lock(action, operation, process, session_file=None):
         finally:
             os.close(parent)
         return
-    require(action in ('check-edge', 'check-edge-gates', 'check-edge-rollback', 'check-edge-drain', 'check-edge-quiet'))
+    admission = action == 'check-cheque-heartbeat'
+    if admission:
+        # Private renewals while the original controlled child may still
+        # own its SQL connection. Never use this probe as a quiet check.
+        require(session_file == ROOT / 'reports/deploy/active-deployment-session.json')
+    else:
+        require(action in ('check-edge', 'check-edge-gates', 'check-edge-rollback', 'check-edge-drain', 'check-edge-quiet'))
     pg.owned(receipt, stat.S_ISREG, 0o400)
     proof = json.loads(receipt.read_bytes())
     require(proof['holder'] == pid)
@@ -257,7 +263,8 @@ def release_lock(action, operation, process, session_file=None):
         transport.pinned_overlays()
         session = json.loads(session_file.read_bytes()) if session_file else json.load(sys.stdin)
         phase = session['phase']
-        allowed = {'check-edge-drain': ('TRAFFIC_BLOCKED','SERVICES_DRAINED','REMOTE_CHECKPOINT_VERIFIED'),
+        allowed = {'check-cheque-heartbeat': ('MIGRATIONS_APPLIED',),
+                   'check-edge-drain': ('TRAFFIC_BLOCKED','SERVICES_DRAINED','REMOTE_CHECKPOINT_VERIFIED'),
                    'check-edge-quiet': ('TRAFFIC_BLOCKED','SERVICES_DRAINED'),
                    'check-edge-gates': ('GATES_PASSED',),
                    'check-edge-rollback': ('MUTATION_STARTED','MIGRATIONS_APPLIED','RELEASE_STARTED',
@@ -273,7 +280,7 @@ def release_lock(action, operation, process, session_file=None):
               AND "activeKey"='production' AND "completedAt" IS NULL
               AND sha256(convert_to("leaseToken",'UTF8'))=decode('{digest}','hex')
               AND "leaseExpiresAt" > clock_timestamp() AT TIME ZONE 'UTC' + interval '30 seconds')"""
-        if action == 'check-edge-rollback' or phase in ('REMOTE_CHECKPOINT_VERIFIED','GATES_PASSED'):
+        if admission or action == 'check-edge-rollback' or phase in ('REMOTE_CHECKPOINT_VERIFIED','GATES_PASSED'):
             condition += f""" AND EXISTS (SELECT FROM public.deployment_operations
                 WHERE id='{operation}' AND "checkpointJson"->>'deploymentId'=id
                   AND "checkpointJson"->>'releaseId'="releaseId"

@@ -47,6 +47,14 @@ function withBase(document) {
   return input;
 }
 
+test('matching readers cannot omit either protected workstation from the PC03 base', () => {
+  for (const id of Object.keys(previous)) {
+    const incomplete = { ...previous, OTHER: station(8) };
+    delete incomplete[id];
+    assert.throws(() => validatePc03Addition(withBase(JSON.stringify(incomplete))));
+  }
+});
+
 test('rejects aliases and credential reuse across stations, purposes and key history', () => {
   for (const n of [1, 2, 3, 4, 5, 7]) {
     const addition = { [pc03]: { ...station(6), commandSecretBase64: key(n) } };

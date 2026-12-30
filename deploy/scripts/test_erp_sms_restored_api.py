@@ -71,6 +71,12 @@ class RestoredApi(unittest.TestCase):
                 check(dict(current, **{key: self.original[key]}))
 
     def test_owner_publishes_once_and_holds_on_changed_api_lifetime(self):
+        self.check_launch()
+
+    def test_manual_restart_before_first_claim_holds_even_with_zero_restarts(self):
+        self.check_launch(restarted=True)
+
+    def check_launch(self, restarted=False):
         self.bind()
         start = '2025-01-01T00:00:00.000000000Z'
         stop = '2025-01-01T00:01:00.000000000Z'
@@ -103,7 +109,8 @@ class RestoredApi(unittest.TestCase):
         baseline = ({self.service: row[:18]}, {}, ('a'*64, self.digest(self.original)))
         lock = object.__new__(restored.InheritedHost)
         lock.check = lambda: 10
-        host.trusted = host.verify_old_namespace = host.verify_guardian = host.verify_fd9 = Mock()
+        host.trusted = host.verify_old_namespace = host.verify_fd9 = Mock()
+        host.verify_guardian = Mock()
         host.owner.assert_closed = Mock(return_value=(self.closed, self.encode(self.closed)))
         host.owner.assert_api_fleet_closed = Mock()
         current = dict(self.original, initialDatabase=self.worker['initialDatabase'],
@@ -145,6 +152,15 @@ class RestoredApi(unittest.TestCase):
             row[15] = datetime.now(timezone.utc).isoformat(timespec='microseconds').replace('+00:00', 'Z')
             row[18] = 'healthy'
             row[33] = {'sabalanerp_app_network': dict(Aliases=[self.service])}
+            pair.accept_start(row[:18])
+            if restarted:
+                # A manual start can reuse the PID and leave RestartCount zero.
+                time.sleep(0.002)
+                row[15] = datetime.now(timezone.utc).isoformat(timespec='microseconds').replace('+00:00', 'Z')
+                with self.assertRaises(RuntimeError):
+                    pair()
+                host.verify_guardian.assert_not_called()
+                return
             self.assertEqual(pair(), (worker.return_value, (current['namespace'], self.digest(current))))
             row[7] = 78
             with self.assertRaises(RuntimeError):

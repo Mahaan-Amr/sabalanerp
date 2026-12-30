@@ -15,6 +15,7 @@ from erp_sms_checkpoint import _same_json
 from erp_sms_checkpoint_marker import _DIRECTORY, _TARGET, _VOLUME
 from erp_sms_drain import _nanos
 from erp_sms_lease import _private, _unique
+from erp_sms_restored_surroundings import _bind_start, _prior_active
 from native_advisory import InheritedHost
 from native_source import _docker
 
@@ -36,12 +37,9 @@ def _restored_binding(host, pin, database, service, prior_digest, terminal, work
             and terminal['role'] == 'erp-api' and terminal['phase'] == 'QUIESCENT'
             and terminal['nativeReaped'] is True and terminal['databaseQuiet'] is True
             and type(terminal['nativeStatus']) is int and terminal['nativeStatus'] == 0
-            and type(terminal['stoppedBySignal']) is bool and terminal['activeClaimSha256'] == prior_digest
+            and type(terminal['stoppedBySignal']) is bool
             and hashlib.sha256(terminal['buildId'].encode('ascii')).hexdigest() == slot)
-    prior = dict(terminal, phase='ACTIVE')
-    for key in ('activeClaimSha256', 'nativeReaped', 'databaseQuiet', 'nativeStatus', 'stoppedBySignal'):
-        del prior[key]
-    require(hashlib.sha256(host.owner.encode(prior)).hexdigest() == prior_digest)
+    prior = _prior_active(host.owner, terminal, prior_digest)
     (file, grant), = host.api_grants(dict(activeSha256=active, fleet={service: api}))
     require(grant['container'] == container)
     host.owner.verify_api_rebind(grant, active, slot, image, container[:12])
@@ -205,6 +203,7 @@ def _restored_api(*, lock, session, pin, observed, baseline, worker, guard, dead
         boundary()
         require(worker.observe_pair() == identity and published() == stamp)
         row = inspect(True)
+        verify_start(row)
         host.trusted(archive)
         require(host.owner.assert_closed(archive.parent, archive.name) == (terminal, raw))
         host.trusted(directory / name)
@@ -230,4 +229,5 @@ def _restored_api(*, lock, session, pin, observed, baseline, worker, guard, dead
             pinned = False
             raise RuntimeError(error) from None
 
+    verify_start = _bind_start(read_pair)
     return container, read_pair

@@ -67,6 +67,9 @@ export function validatePc03Addition({ baseJson, activeApi, worker, provisioning
   verifyBaseReader(worker, false, baseJson);
   const base = parseWorkstationDocument(baseJson);
   const addition = parseWorkstationDocument(provisioningJson);
+  if (!Object.hasOwn(base, 'SABALAN-ACCOUNTING-PC02') || !Object.hasOwn(base, 'SABALAN-LAPTOP-BIOMINI')) {
+    throw new Error('Incomplete protected workstation inventory.');
+  }
   if (Object.keys(addition).length !== 1 || addition[pc03]?.activeTransportKeyId !== 'transport-v1' ||
       Object.keys(addition[pc03].transportKeysBase64).length !== 1 || Object.hasOwn(base, pc03)) {
     throw new Error('Invalid PC03 addition.');

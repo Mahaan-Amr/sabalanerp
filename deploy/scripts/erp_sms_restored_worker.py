@@ -16,7 +16,7 @@ from erp_sms_checkpoint import _same_json
 from erp_sms_checkpoint_marker import _DIRECTORY, _TARGET, _VOLUME
 from erp_sms_drain import _held, _nanos, _stopped
 from erp_sms_lease import _private, _unique
-from erp_sms_restored_surroundings import _restored_surroundings
+from erp_sms_restored_surroundings import _bind_start, _prior_active, _restored_surroundings
 from erp_sms_worker_observation import _WORKER
 
 
@@ -95,6 +95,7 @@ def _restored_worker(*, lock, session, pin, observed, facts, holder, proof, guar
         fixed, running_state, updated = boundary(pair)
         require(fixed == initial)
         row = inspect()
+        verify_start(row)
         process = row[7]
         require(lifetime == (process, row[15], 'healthy') and row[18] == lifetime[2]
                 and _same_json(row[19:], stopped[19:]) and row[6] == 'running'
@@ -159,14 +160,10 @@ def _restored_worker(*, lock, session, pin, observed, facts, holder, proof, guar
         host.trusted(claim_file)
         terminal_claim, terminal = host.owner.assert_closed(_DIRECTORY)
         require(terminal_claim and terminal == host.owner.encode(terminal_claim) and terminal_claim['nativeStatus'] == 0
-                and type(terminal_claim['nativeStatus']) is int and type(terminal_claim['stoppedBySignal']) is bool
-                and terminal_claim['activeClaimSha256'] == armed['activeSha256'])
-        previous = dict(terminal_claim, phase='ACTIVE')
-        for key in ('nativeReaped', 'databaseQuiet', 'nativeStatus', 'stoppedBySignal', 'activeClaimSha256'):
-            del previous[key]
+                and type(terminal_claim['nativeStatus']) is int and type(terminal_claim['stoppedBySignal']) is bool)
+        previous = _prior_active(host.owner, terminal_claim, armed['activeSha256'])
         host.owner.verify_standalone(previous, host=host.PG_SOCKET)
-        require(hashlib.sha256(host.owner.encode(previous)).hexdigest() == armed['activeSha256']
-                and previous['clusterIdentifier'] == release['system']
+        require(previous['clusterIdentifier'] == release['system']
                 and previous['initialDatabase'] == dict(name='sabalanerp', oid=source['oid']))
         host.verify_old_namespace(_DIRECTORY)
         terminal_digest = hashlib.sha256(terminal).hexdigest()
@@ -206,6 +203,7 @@ def _restored_worker(*, lock, session, pin, observed, facts, holder, proof, guar
             pinned = False
             raise RuntimeError(error) from None
 
+    verify_start = _bind_start(readback)
     readback.observe_pair = observe_pair
     readback.accept_browser = surroundings.accept_browser
     return readback

@@ -78,12 +78,12 @@ def _restored_launch(*, lock, session, pin, observed, baseline, worker, guard, c
         closed()
         verify_runtime()
         closed()
-        start('backend')
+        worker.accept_start(start('backend'))
         # Binding publishes one grant only after Worker health and SQL proof.
         container, pair = _restored_api(lock=lock, session=session, pin=pin, observed=observed,
             baseline=baseline, worker=worker, guard=guard, deadline=deadline, verify_runtime=verify_runtime)
         require(container == fleet[api]['container'])
-        start(api)
+        pair.accept_start(start(api))
         actors = pair()
         for role in ('frontend', 'frontend-green'):
             worker.accept_browser(role, start(role))

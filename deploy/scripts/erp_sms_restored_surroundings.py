@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 from ipaddress import IPv4Interface
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -18,6 +19,31 @@ from erp_sms_lease import _private, _unique
 from erp_sms_release_edge import _READ
 from native_advisory import InheritedHost
 from native_source import _docker
+
+
+def _bind_start(reader):
+    """Require the healthy start's exact lifetime before accepting any claim."""
+    lifetime = None
+
+    def accept_start(row):
+        nonlocal lifetime
+        require(lifetime is None and len(row) == 18)
+        lifetime = deepcopy(row)
+
+    def verify_start(row):
+        require(lifetime is not None and _same_json(row[:18], lifetime))
+
+    reader.accept_start = accept_start
+    return verify_start
+
+
+def _prior_active(owner, terminal, digest):
+    require(terminal['activeClaimSha256'] == digest)
+    prior = dict(terminal, phase='ACTIVE')
+    for key in ('activeClaimSha256', 'nativeReaped', 'databaseQuiet', 'nativeStatus', 'stoppedBySignal'):
+        del prior[key]
+    require(hashlib.sha256(owner.encode(prior)).hexdigest() == digest)
+    return prior
 
 
 def _restored_surroundings(*, lock, session, pin, baseline, closed, guard, deadline):

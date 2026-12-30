@@ -17,7 +17,7 @@ from erp_native_release import RELEASE, ROOT, STATE, observer
 from erp_sms_checkpoint import _compare, _same_json
 from erp_sms_checkpoint_marker import _DIRECTORY
 from erp_sms_drain import _held
-from erp_sms_lease import _private, _require, _unique
+from erp_sms_lease import _private, _require, _runtime_clients, _unique
 
 
 def _restore_catalog(*, lock, guard, holder, proof, identity, pin, session, checkpoint, facts,
@@ -45,7 +45,8 @@ def _restore_catalog(*, lock, guard, holder, proof, identity, pin, session, chec
                  and lock.check() == held and time.monotonic() < deadline)
         return (server, stamp, marker_pin), config
 
-    def sample(config, catalog, disk):
+    def sample(config, catalog, disk, *, actors=None):
+        clients, visibility = ('', '') if actors is None else _runtime_clients(actors)
         # Bind the original hold file even after the active DB OID changes.
         _require(_held(host, release, operation, worker_image, saved['sourceDatabase']) == hold_digest)
         condition = holder_sql(operation, config, original_proof[0]['session'])
@@ -102,9 +103,9 @@ def _restore_catalog(*, lock, guard, holder, proof, identity, pin, session, chec
               JOIN public._prisma_migrations m ON m.migration_name='{PAPER}' AND m.rolled_back_at IS NULL
               WHERE ({condition}) AND current_setting('transaction_read_only')='on'
                 AND EXISTS (SELECT FROM pg_stat_activity WHERE pid={pid} AND client_addr IS NULL)
-                AND NOT EXISTS (SELECT FROM pg_prepared_xacts)
+                AND NOT EXISTS (SELECT FROM pg_prepared_xacts) {visibility}
                 AND NOT EXISTS (SELECT FROM pg_stat_activity WHERE pid NOT IN (pg_backend_pid(),{pid})
-                  AND backend_type IN ('client backend','logical replication worker','parallel worker','walsender'))
+                  AND backend_type IN ('client backend','logical replication worker','parallel worker','walsender') {clients})
                 AND (SELECT 100.0 * count(*) / current_setting('max_connections')::int FROM pg_stat_activity)<85
                 AND d.id='{operation}' AND d."releaseId"='{operation[7:]}' AND d."targetCommit"='{target}'
                 AND d.phase='ROLLBACK_STARTED' AND d."activeKey"='production' AND d."completedAt" IS NULL

@@ -73,7 +73,7 @@ def _workstation_owner(*, operator_commit, operation, target, manifest_digest, r
             live()
             # DONE can already be followed by a clean remote exit. Earlier
             # messages must still belong to the same live watcher.
-            if line != b'DONE\n':
+            if line not in (b'DONE\n', b'HELD\n'):
                 require(child.poll() is None)
 
         def coordinate(service=None):
@@ -106,21 +106,33 @@ def _workstation_owner(*, operator_commit, operation, target, manifest_digest, r
                                                        target=target, checkpoint_sha256=checksum)
                 require(type(stored) is str and re.fullmatch('[a-f0-9]{64}', stored))
                 live()
-                terminal = child.stdout.readline(25)
-                require(re.fullmatch(rb'TERMINAL [1-9][0-9]{12}\n', terminal))
-                terminal_ms = int(terminal[9:-1])
+                terminal = child.stdout.readline(36)
+                match = re.fullmatch(rb'RESTORED ([1-9][0-9]{12}) ([1-9][0-9]{0,9})\n', terminal)
+                restored_oid = None
+                if match:
+                    terminal_ms = int(match[1])
+                    restored_oid = match[2].decode('ascii')
+                else:
+                    require(re.fullmatch(rb'TERMINAL [1-9][0-9]{12}\n', terminal))
+                    terminal_ms = int(terminal[9:-1])
                 require(0 < terminal_ms - time.time_ns() // 1_000_000 <= 900000)
                 reviewed()
                 live()
                 require(child.poll() is None)
                 latest = relay._relay(operator_commit, (operation, target, checksum), terminal_pin=stored,
-                                      terminal_ms=terminal_ms)
+                                      terminal_ms=terminal_ms, restored_oid=restored_oid)
                 require(type(latest) is str and re.fullmatch('[a-f0-9]{64}', latest))
-                frame(b'DONE\n')
+                if restored_oid is not None:
+                    require(latest == stored)
+                    frame(b'HELD\n')
+                else:
+                    frame(b'DONE\n')
                 require(child.stdout.read(1) == b'')
                 live()
                 require(child.wait() == 0)
                 live()
+                # A verified hold is never a successful software release.
+                require(restored_oid is None)
                 complete = True
             except Exception:
                 raise RuntimeError('ERP_SMS_WORKSTATION_HOLD') from None

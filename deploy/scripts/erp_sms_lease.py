@@ -72,6 +72,29 @@ def _cheque_predicate(session):
         'receipt',true,'lifecycle',true,'manifestSha256','{manifest}'::text)'''
 
 
+def _runtime_clients(actors):
+    # The caller binds both claim digests and namespaces before and after SQL.
+    _require(type(actors) is tuple and len(actors) in (1, 2)
+             and len({name for name, _ in actors}) == len(actors)
+             and len({digest for _, digest in actors}) == len(actors))
+    predicates = []
+    for namespace, digest in actors:
+        _require(re.fullmatch('sabalan-rt-[a-f0-9]{48}', namespace)
+                 and re.fullmatch('[a-f0-9]{64}', digest))
+        predicates.append(f"""(backend_type='client backend' AND datname=current_database()
+               AND usename='sabalan_application_runtime' AND client_addr IS NULL
+               AND application_name='{namespace}')""")
+    clients = 'AND (' + ' OR '.join(predicates) + ') IS NOT TRUE'
+    present = ' '.join('AND EXISTS (SELECT FROM pg_stat_activity WHERE ' + sql + ')' for sql in predicates)
+    visibility = f"""AND current_setting('track_activities')='on'
+      AND EXISTS (SELECT FROM pg_roles WHERE rolname=current_user AND
+                  (rolsuper OR pg_has_role(current_user,'pg_read_all_stats','USAGE')))
+      {present}
+      AND (SELECT count(*) FROM pg_stat_activity WHERE backend_type='client backend')
+           < current_setting('max_connections')::integer * 0.85"""
+    return clients, visibility
+
+
 def _checkpoint_lease(lock, session, identity, advisory_pid, *, phase, admitted=False, worker=None, pair=None):
     """Only the live release owner can replace full quiet with a bound Worker."""
     try:
@@ -108,24 +131,8 @@ def _checkpoint_lease(lock, session, identity, advisory_pid, *, phase, admitted=
         if observer_fn is not None:
             _require(phase == 'RELEASE_STARTED' and callable(observer_fn))
             actors = (worker(),) if pair is None else pair()
-            _require(type(actors) is tuple and len(actors) == (1 if pair is None else 2)
-                     and len({name for name, _ in actors}) == len(actors)
-                     and len({digest for _, digest in actors}) == len(actors))
-            predicates = []
-            for namespace, digest in actors:
-                _require(re.fullmatch('sabalan-rt-[a-f0-9]{48}', namespace)
-                         and re.fullmatch('[a-f0-9]{64}', digest))
-                predicates.append(f"""(backend_type='client backend' AND datname=current_database()
-                       AND usename='sabalan_application_runtime' AND client_addr IS NULL
-                       AND application_name='{namespace}')""")
-            clients = 'AND (' + ' OR '.join(predicates) + ') IS NOT TRUE'
-            present = ' '.join('AND EXISTS (SELECT FROM pg_stat_activity WHERE ' + sql + ')' for sql in predicates)
-            visibility = f"""AND current_setting('track_activities')='on'
-              AND EXISTS (SELECT FROM pg_roles WHERE rolname=current_user AND
-                          (rolsuper OR pg_has_role(current_user,'pg_read_all_stats','USAGE')))
-              {present}
-              AND (SELECT count(*) FROM pg_stat_activity WHERE backend_type='client backend')
-                   < current_setting('max_connections')::integer * 0.85"""
+            _require(type(actors) is tuple and len(actors) == (1 if pair is None else 2))
+            clients, visibility = _runtime_clients(actors)
 
         def binding():
             if observer_fn is not None:

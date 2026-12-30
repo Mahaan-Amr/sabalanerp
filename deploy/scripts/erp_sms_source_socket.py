@@ -18,12 +18,14 @@ from native_advisory import InheritedHost
 
 
 def _serve_source(*, lock, deadline, custody_source, installation, reference, stage, before=False, accept_grant=None,
-                  terminal_checksum=None, terminal_ms=None):
+                  terminal_checksum=None, terminal_ms=None, restored_oid=None):
     """Serve one local peer synchronously. CLOSE is transport EOF, never a receipt."""
     check_stage, notify = stage
     terminal = terminal_checksum is not None
     require(not terminal or (not before and re.fullmatch('[a-f0-9]{64}', terminal_checksum)))
     require((terminal_ms is not None) == terminal)
+    if restored_oid is not None:
+        require(terminal and re.fullmatch('[1-9][0-9]{0,9}', restored_oid) and int(restored_oid) <= 4294967295)
     if terminal:
         require(type(terminal_ms) is int and 0 < terminal_ms - time.time_ns() // 1_000_000 <= 900000)
     path = BASE / 'sms-source.sock'
@@ -146,7 +148,11 @@ def _serve_source(*, lock, deadline, custody_source, installation, reference, st
                 message.update(catalog=evidence, reference=original, installation=encoded)
                 if terminal:
                     require(checkpoint['checksum'] == terminal_checksum)
-                    message['completed'] = expected
+                    if restored_oid is None:
+                        message['completed'] = expected
+                    else:
+                        require(identity['databaseOid'] != restored_oid)
+                        message['restoredOid'] = restored_oid
             raw = (json.dumps(message, sort_keys=True, ensure_ascii=True, allow_nan=False,
                               separators=(',', ':')) + '\n').encode('ascii')
             require(len(raw) <= 96 * 1024**2)
@@ -176,7 +182,7 @@ def _serve_source(*, lock, deadline, custody_source, installation, reference, st
                 original = reference.copy()
                 encoded = base64.b64encode(installation).decode('ascii')
                 expected = hashlib.sha256(installation).hexdigest()
-                if terminal:
+                if terminal and restored_oid is None:
                     row = json.loads(installation)
                     latest = dict(database=row['database'], databaseOid=row['databaseOid'],
                         systemIdentifier=row['systemIdentifier'], latest_deployment_id=original['deploymentId'],
@@ -202,7 +208,9 @@ def _serve_source(*, lock, deadline, custody_source, installation, reference, st
                 guard()
                 listener.listen(1)
                 guard()
-                if terminal:
+                if restored_oid is not None:
+                    notify(f'RESTORED {terminal_ms} {restored_oid}\n'.encode('ascii'))
+                elif terminal:
                     notify(b'TERMINAL ' + str(terminal_ms).encode('ascii') + b'\n')
                 else:
                     notify(b'BEFORE\n' if before else b'AFTER\n')

@@ -18,6 +18,9 @@ _STAGES = (b'BEFORE\n', b'AFTER\n', b'TERMINAL\n', b'DONE\n')
 def _matches_stage(frame, expected):
     if expected != b'TERMINAL\n':
         return frame == expected
+    restored = re.fullmatch(rb'RESTORED ([1-9][0-9]{12}) ([1-9][0-9]{0,9})\n', frame)
+    if restored:
+        return int(restored[2]) <= 4294967295 and 0 < int(restored[1]) - time.time_ns() // 1_000_000 <= 900000
     return (re.fullmatch(rb'TERMINAL [1-9][0-9]{12}\n', frame) is not None
             and 0 < int(frame[9:-1]) - time.time_ns() // 1_000_000 <= 900000)
 
@@ -89,12 +92,16 @@ def _watch(operation, target, unit):
                 pidfd = os.pidfd_open(pid)
                 try:
                     poll.register(pidfd, select.POLLIN)
+                    restored = False
                     for stage in (scope, *_STAGES):
                         wait(stream)
                         frame = stream.recv(256)
-                        _require(_matches_stage(frame, stage) and _credentials(stream) == pid
+                        expected = b'HELD\n' if restored and stage == _STAGES[-1] else stage
+                        _require(_matches_stage(frame, expected) and _credentials(stream) == pid
                                  and _systemd_owner(pid) == owner)
                         check()
+                        if stage == _STAGES[2]:
+                            restored = frame.startswith(b'RESTORED ')
                         if stage != scope:
                             if stage != _STAGES[-1]:
                                 _socket_pin()
@@ -125,6 +132,7 @@ def _stage_channel(lock, operation, target):
         idle = select.poll()
         idle.register(stream, select.POLLIN)
         index = 0
+        restored = False
 
         def guard():
             _require(os.getpid() == pid and lock.check() == held and _systemd_owner(pid) == owner)
@@ -137,8 +145,12 @@ def _stage_channel(lock, operation, target):
             _require(stream.send(frame) == len(frame) and stream.recv(256) == frame)
 
         def notify(stage):
-            nonlocal index
-            _require(index < len(_STAGES) and _matches_stage(stage, _STAGES[index]))
+            nonlocal index, restored
+            _require(index < len(_STAGES))
+            expected = b'HELD\n' if restored and index == 3 else _STAGES[index]
+            _require(_matches_stage(stage, expected))
+            if index == 2:
+                restored = stage.startswith(b'RESTORED ')
             exchange(stage)
             index += 1
             guard()

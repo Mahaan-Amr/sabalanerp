@@ -68,10 +68,10 @@ def _after_finalize(*, host, operation, promoted, rollback_child, installed, bou
                      (host.POSTGRES_PIN, host.SCRIPTS / 'native-recovery.json'))
         return directory(_DIRECTORY), directory(safety_root), pins, journal(), pg.verify()
 
-    def observe(predicate):
-        # sample checks the original holder, token, active lease, quiet SQL,
+    def observe(predicate, actors=None):
+        # sample checks the original holder, token, lease, expected clients,
         # full checkpoint and all three receipt hashes under the promoted OID.
-        result, sampled = sample(changed, f'({catalog}) AND ({predicate})', changed)
+        result, sampled = sample(changed, f'({catalog}) AND ({predicate})', changed, actors=actors)
         _require(result == prior)
         return sampled
 
@@ -138,7 +138,7 @@ def _after_finalize(*, host, operation, promoted, rollback_child, installed, bou
             _require(type(finalize_child) is subprocess.Popen and finalize_child.returncode == 0
                      and finalize_child.args == expected)
             files = cleanup()
-            sampled = observe(f"""NOT EXISTS (SELECT FROM pg_database
+            predicate = f"""NOT EXISTS (SELECT FROM pg_database
                 WHERE oid={old}::oid OR datname IN ('{staged}','{safety}'))
               AND EXISTS (SELECT FROM pg_database db JOIN pg_roles r ON r.oid=db.datdba
                 WHERE db.datname=current_database() AND db.datallowconn AND NOT db.datistemplate
@@ -156,9 +156,32 @@ def _after_finalize(*, host, operation, promoted, rollback_child, installed, bou
                       'packageType','COMPLETE','globalSessionRevocation',true,'authorizationMode','BREAK_GLASS',
                       'approvalExpiresAt',NULL,'breakGlassReason',x."breakGlassReason")) IS TRUE)
                     FROM public.recovery_audit_events e WHERE e."operationId"=x.id
-                      AND e."eventType"='RECOVERY_RESTORE_COMPLETED'))""")
+                      AND e."eventType"='RECOVERY_RESTORE_COMPLETED'))"""
+            sampled = observe(predicate)
             _require(cleanup() == files and boundary() == (initial, changed)
                      and time.clock_gettime(time.CLOCK_BOOTTIME) - sampled < 30)
+
+            def verify_runtime(observe_claims=None):
+                # Before the first start require full quiet. Thereafter accept
+                # only the observed restored Worker or its exact Worker/API pair.
+                # Startup may atomically republish NORMAL. Pin that generation
+                # across both live observations and SQL. The installed restore
+                # certificate must still be the original file in either mode.
+                live_files = cleanup()
+                actors = None
+                if observe_claims is None:
+                    _require(live_files == files)
+                else:
+                    _require(live_files[0] == files[0])
+                    actors = observe_claims()
+                    _require(type(actors) is tuple and len(actors) in (1, 2))
+                stamp = observe(predicate, actors)
+                if observe_claims is not None:
+                    _require(observe_claims() == actors)
+                _require(cleanup() == live_files and boundary() == (initial, changed)
+                         and time.clock_gettime(time.CLOCK_BOOTTIME) - stamp < 30)
+
+            return verify_runtime
         except Exception:
             raise RuntimeError(error) from None
 

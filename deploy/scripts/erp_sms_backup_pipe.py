@@ -48,7 +48,15 @@ def _terminal_pipe(operation, target, checkpoint_sha256, terminal_ms):
     _exchange(_scope(operation, target, checkpoint_sha256), terminal_ms=terminal_ms)
 
 
-def _exchange(expected_scope, *, pre=False, terminal_ms=None):
+def _restored_pipe(operation, target, checkpoint_sha256, terminal_ms, stored, restored_oid):
+    if not (re.fullmatch('[a-f0-9]{64}', stored) and re.fullmatch('[1-9][0-9]{0,9}', restored_oid)
+            and type(terminal_ms) is int):
+        raise RuntimeError('ERP_SMS_RESTORED_CUSTODY_HOLD')
+    _exchange(_scope(operation, target, checkpoint_sha256), terminal_ms=terminal_ms,
+              restored=(stored, restored_oid))
+
+
+def _exchange(expected_scope, *, pre=False, terminal_ms=None, restored=None):
     terminal = terminal_ms is not None
     deadline = time.monotonic() + (180 if pre else 720)
     if terminal_ms is not None:
@@ -150,7 +158,12 @@ def _exchange(expected_scope, *, pre=False, terminal_ms=None):
         seen = set()
         live()
         # The context performs fresh comparisons on both entry and exit.
-        if pre:
+        if restored is not None:
+            from erp_sms_restored_custody import _observe_restored_source
+            check(terminal and not pre and expected_scope is not None and _writers.get() is None)
+            retained = _observe_restored_source(expected_scope, *restored, read, live)
+            check(retained == restored[0] and _writers.get() is None)
+        elif pre:
             from erp_sms_initial_admission import _hold_before_sms
             with _hold_before_sms(operation=expected_scope[0], target=expected_scope[1],
                                   checkpoint_sha256=expected_scope[2], read=read,

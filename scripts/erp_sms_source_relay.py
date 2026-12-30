@@ -17,7 +17,7 @@ _ROOT = Path(__file__).resolve().parents[1]
 _PRIMARY = ('erp_sms_admin_channel', 'erp_sms_source_peer', 'erp_sms_primary_pipe')
 _BACKUP = ('erp_sms_admin_channel', 'independent_drill_bootstrap', 'independent_drill_restore', 'independent_drill_seed',
            'erp_sms_custody', 'erp_sms_custody_preflight', 'erp_sms_return', 'erp_sms_install_compare',
-           'erp_sms_initial_archive', 'erp_sms_initial_source', 'erp_sms_terminal_archive', 'erp_sms_initial_admission', 'erp_sms_checkpoint_scope', 'erp_sms_backup_pipe')
+           'erp_sms_initial_archive', 'erp_sms_initial_source', 'erp_sms_terminal_archive', 'erp_sms_restored_custody', 'erp_sms_initial_admission', 'erp_sms_checkpoint_scope', 'erp_sms_backup_pipe')
 _BOOT = """
 import hashlib, json, os, stat, sys
 from pathlib import Path
@@ -93,7 +93,7 @@ def _operator_modules(commit):
     return names
 
 
-def _command(commit, backup, scope, *, interruption=False, before=False, armed=False, checkpoint=False, watch=False, terminal_ms=None):
+def _command(commit, backup, scope, *, interruption=False, before=False, armed=False, checkpoint=False, watch=False, terminal_ms=None, restored=None):
     terminal = terminal_ms is not None
     if terminal:
         _require(type(terminal_ms) is int and scope is not None and not (before or watch or armed or interruption or checkpoint))
@@ -113,6 +113,10 @@ def _command(commit, backup, scope, *, interruption=False, before=False, armed=F
         method, args = ('_before_pipe' if before else '_terminal_pipe' if terminal else '_retain_pipe'), scope
     if terminal:
         args = (*args, terminal_ms)
+    if restored is not None:
+        _require(terminal and type(restored) is tuple and len(restored) == 2)
+        if backup:
+            method, args = '_restored_pipe', (*args, *restored)
     module = names[-1]
     if watch:
         method, args = '_watch', scope
@@ -371,7 +375,7 @@ def _reviewed(operator_commit):
     _require(reviewed == Path(__file__).read_bytes())
 
 
-def _relay(operator_commit, scope, *, admitted=None, deadline=None, sender=None, terminal_pin=None, terminal_ms=None):
+def _relay(operator_commit, scope, *, admitted=None, deadline=None, sender=None, terminal_pin=None, terminal_ms=None, restored_oid=None):
     """Call only from the reviewed checkout during serve_custody. Never retry."""
     try:
         _reviewed(operator_commit)
@@ -383,7 +387,12 @@ def _relay(operator_commit, scope, *, admitted=None, deadline=None, sender=None,
         _require((not before or scope is not None) and (sender is None or before and callable(sender)))
         observation = None
         verb = b'DRAIN ' if before else b'STORED '
-        commands = [_command(operator_commit, backup, scope, before=before, terminal_ms=terminal_ms) for backup in (False, True)]
+        restored = None
+        if restored_oid is not None:
+            _require(terminal and re.fullmatch('[1-9][0-9]{0,9}', restored_oid) and int(restored_oid) <= 4294967295)
+            restored = (terminal_pin, restored_oid)
+        commands = [_command(operator_commit, backup, scope, before=before, terminal_ms=terminal_ms,
+                             restored=restored) for backup in (False, True)]
         with ExitStack() as stack:
             if before:
                 _require(0 < deadline - time.monotonic() <= 180)
@@ -457,12 +466,15 @@ def _relay(operator_commit, scope, *, admitted=None, deadline=None, sender=None,
                     raw = base64.b64decode(source['installation'], validate=True)
                     _require(0 < len(raw) <= 16384)
                     digest = hashlib.sha256(raw).hexdigest()
-                    if terminal:
-                        _require(digest == terminal_pin)
+                    if restored is not None:
+                        _require(digest == terminal_pin and 'completed' not in source
+                                 and source['restoredOid'] == restored_oid != source['identity']['databaseOid'])
+                    elif terminal:
+                        _require('restoredOid' not in source and digest == terminal_pin)
                         digest = source['completed']
                         _require(re.fullmatch('[a-f0-9]{64}', digest))
                     else:
-                        _require('completed' not in source)
+                        _require('completed' not in source and 'restoredOid' not in source)
                     _require(installation is None or installation == digest)
                     installation = digest
                     del source, raw, catalog

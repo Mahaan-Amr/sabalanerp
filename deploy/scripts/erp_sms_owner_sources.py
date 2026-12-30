@@ -39,6 +39,8 @@ _SOURCES = (
     'erp_sms_pre_stage_history.py',
     'erp_sms_pre_stage_files.py',
     'erp_sms_after_finalize.py',
+    'erp_sms_restored_surroundings.py',
+    'erp_sms_restored_worker.py',
     'erp_sms_promoted_archive.py',
     'erp_sms_restore_child.py',
     'erp_sms_restore_catalog.py',

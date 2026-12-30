@@ -24,12 +24,17 @@ def _check(ok):
         raise ValueError('ERP_SMS_INITIAL_SOURCE_UNPROVEN')
 
 
-def _compare(raw, nonce, *, terminal=False):
+def _compare(raw, nonce, *, terminal=False, restored_oid=None):
     _check(type(raw) is bytes and 0 < len(raw) <= 96 * MIB and raw.endswith(b'\n'))
     record = parse(raw.decode('ascii'))
+    restored = restored_oid is not None
+    if restored:
+        _check(not terminal and type(restored_oid) is str and restored_oid.isascii()
+               and restored_oid.isdecimal() and 0 < int(restored_oid) <= 4294967295
+               and restored_oid == str(int(restored_oid)) == record['restoredOid'])
     _check(type(record) is dict and set(record) == {
         'nonce', 'identity', 'checkpoint', 'catalog', 'reference', 'installation'
-    } | ({'completed'} if terminal else set()) and record['nonce'] == nonce)
+    } | ({'completed'} if terminal else {'restoredOid'} if restored else set()) and record['nonce'] == nonce)
     canonical = json.dumps(record, sort_keys=True, separators=(',', ':'), allow_nan=False)
     _check(raw == (canonical + '\n').encode('ascii'))
     identity, checkpoint = record['identity'], record['checkpoint']

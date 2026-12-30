@@ -1,0 +1,202 @@
+"""Observe only the original Worker lifetime change under closed ingress."""
+
+from copy import deepcopy
+from ipaddress import IPv4Interface
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import time
+
+from erp_native_release import RELEASE, ROOT, observer
+from erp_release_operator import BASE, require
+from erp_sms_checkpoint import _same_json
+from erp_sms_checkpoint_marker import _DIRECTORY
+from erp_sms_drain import _FORMAT, _nanos, _retired_postgres
+from erp_sms_lease import _private, _unique
+from erp_sms_release_edge import _READ
+from native_advisory import InheritedHost
+from native_source import _docker
+
+
+def _restored_surroundings(*, lock, session, pin, baseline, closed, guard, deadline):
+    """Bind immediately before the original Worker start, after finalize.
+
+    baseline is before_signal() and closed is the original rollback census.
+    guard must remain live with the Worker running, including source pins and
+    public maintenance. The returned reader reports (pid, startedAt, health).
+    Claim, SQL and acceptance are separate owner checks.
+    """
+    error = 'ERP_SMS_RESTORED_SURROUNDINGS_HOLD'
+    app, ingress = 'sabalanerp_app_network', 'sabalanerp_erp_edge_ingress'
+    gateways = ('nginx', 'erp-release-edge')
+    fixed = (*gateways, 'backend', 'frontend', 'frontend-green')
+    projection = (_FORMAT[:-1] + ',{{if .State.Health}}{{json .State.Health.Status}}{{else}}null{{end}},'
+                  '{{json (index .Config.Labels "io.sabalan.browser.build-id")}},'
+                  '{{json (index .Config.Labels "io.sabalan.performance.source-commit")}},'
+                  '{{json .NetworkSettings.Networks}}]')
+
+    def check():
+        require(os.getpid() == parent and lock.check() == held and time.monotonic() < deadline
+                and _same_json(session, original) and _same_json(pin, armed))
+
+    def files():
+        check()
+        current, session_pin = _private(host, ROOT / 'reports/deploy/active-deployment-session.json', 0o600, 1024**2)
+        marker, marker_pin = _private(host, _DIRECTORY / 'deployment-maintenance.json', 0o600, 8192)
+        hold, receipt_pin = _private(host, BASE / ('transport-hold-' + operation + '.json'), 0o400, 65536)
+        require(_same_json(current, original) and marker['deploymentId'] == operation
+                and marker['releaseId'] == original['releaseId'])
+        terminal, raw = host.owner.assert_closed(_DIRECTORY / 'erp-api' / fleet[api]['slot'])
+        require(terminal and terminal['activeClaimSha256'] == api_hash and terminal['role'] == 'erp-api'
+                and terminal['initialDatabase']['oid'] == armed['release']['oid']
+                and raw == host.owner.encode(terminal) and worker_hash == armed['activeSha256'])
+        return session_pin, marker_pin, receipt_pin, hold, raw
+
+    def inspect(*args):
+        check()
+        raw = _docker(*args)
+        require(0 < len(raw) <= 65536)
+        return json.loads(raw.decode('utf-8'), object_pairs_hook=_unique)
+
+    def sample(running):
+        require(files() == pinned)
+        ids = _docker('ps', '--all', '--quiet', '--no-trunc', '--filter',
+                      'label=com.docker.compose.project=sabalanerp').decode('ascii').splitlines()
+        require(sorted(ids) == expected and _retired_postgres(postgres) == retired)
+        attached = set(gateways)
+        if running:
+            attached.add('backend')
+        links = {}
+        for name, members in ((app, attached), (ingress, gateways)):
+            net, internal, endpoints = inspect('network', 'inspect', '--format',
+                '[{{json .Id}},{{json .Internal}},{{json .Containers}}]', name)
+            prior_net, prior_internal, prior_endpoints = networks[name]
+            require(net == prior_net and internal is prior_internal
+                    and set(endpoints) == {fleet[role]['container'] for role in members})
+            for role in gateways:
+                cid = fleet[role]['container']
+                require(_same_json(endpoints[cid], prior_endpoints[cid]))
+            links[name] = endpoints
+
+        others = {}
+        for role, carrier in zip(roles, hold['transport']['carriers'], strict=True):
+            item = fleet[role]
+            row = inspect('inspect', '--type=container', '--format', projection, item['container'])
+            prior = initial[role]
+            require(len(row) == len(prior) == 22 and _same_json(row[:6], prior[:6])
+                    and row[:2] == [item['container'], item['image']] and row[4] == role
+                    and _same_json(row[19:21], prior[19:21]))
+            if role != 'backend' or not running:
+                require(_same_json(row[:2] + row[15:18], carrier))
+                if role in gateways:
+                    require(_same_json(row, prior))
+                    if role == 'erp-release-edge':
+                        root = Path('/proc') / str(row[7])
+                        require(os.readlink(root / 'ns/net') == hold['transport']['net'] != os.readlink('/proc/self/ns/net'))
+                        states = {line.split()[3] for table in ('tcp', 'tcp6')
+                                  for line in (root / 'net' / table).read_bytes().splitlines()[1:] if line.strip()}
+                        require(b'0A' in states and states <= {b'0A', b'06'})
+                else:
+                    require(_same_json(row[6:15], ['exited', 0, 0, False, False, False, False, False, '']))
+            if role != 'backend':
+                others[role] = row
+                continue
+            worker = row
+            if running:
+                require(type(row[7]) is int and row[7] > 1 and row[6] == 'running'
+                        and _same_json(row[8:15], [0, False, True, False, False, False, ''])
+                        and type(row[17]) is int and row[17] == 0 and row[18] in ('starting', 'healthy')
+                        and _nanos(carrier[3]) < lower <= _nanos(row[15]) <= time.time_ns()
+                        and row[16] in (carrier[3], '0001-01-01T00:00:00Z') and set(row[21]) == {app})
+                link = row[21][app]
+                endpoint = links[app][row[0]]
+                require(link['NetworkID'] == networks[app][0] and re.fullmatch('[a-f0-9]{64}', link['EndpointID'])
+                        and link['EndpointID'] == endpoint['EndpointID'] and endpoint['Name'] == row[2][1:]
+                        and link['IPAddress'] == str(IPv4Interface(endpoint['IPv4Address']).ip))
+        require(files() == pinned)
+        return others, worker
+
+    def mapping():
+        check()
+        require(guard() is None)
+        check()
+        result = subprocess.run(['/usr/bin/node', '--input-type=module', '-e', _READ],
+            cwd=Path(__file__).parent, env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'},
+            input=json.dumps(facts, allow_nan=False).encode(), pass_fds=(9,),
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=min(90, deadline - time.monotonic()))
+        require(result.returncode == 0)
+        host.probe_ingress(True)
+        check()
+        require(guard() is None)
+        check()
+
+    try:
+        require(type(lock) is InheritedHost and lock.fd == 9 and Path.cwd() == ROOT
+                and os.geteuid() == os.getegid() == 0 and type(deadline) is float
+                and 0 < deadline - time.monotonic() <= 900)
+        parent, held, host = os.getpid(), lock.check(), observer()
+        original, armed = deepcopy((session, pin))
+        initial, networks, (worker_hash, api_hash) = deepcopy(baseline)
+        operation = original['deploymentId']
+        fleet = armed['fleet']
+        api, = set(fleet) - set(fixed)
+        roles = (*fixed, api)
+        require(original['phase'] == 'ROLLBACK_STARTED' and original['bootstrap'] is False
+                and re.fullmatch(RELEASE, operation) and operation == 'deploy-' + original['releaseId']
+                and original['previousApplicationTopology'] == original['targetApplicationTopology'] == 'erp-only'
+                and set(roles) == set(fleet) == set(initial) and re.fullmatch('[a-f0-9]{64}', fleet[api]['slot'])
+                and api == 'backend-api-' + fleet[api]['slot'][:48]
+                and fleet['backend']['image'] == original['rollbackReleaseSet']['backend'])
+        require(closed() is None)
+        postgres = original['rollbackReleaseSet']['postgres']
+        retired = _retired_postgres(postgres)
+        expected = sorted([retired[0], *(item['container'] for item in fleet.values())])
+        require(len(set(expected)) == 7 and all(re.fullmatch('[a-f0-9]{64}', cid) for cid in expected))
+        pinned = files()
+        hold = pinned[3]
+        head = armed['release']['erpEdge']['head']
+        require(hold['format'] == 'sabalan-incident-transport-hold/v1' and hold['operation'] == operation
+                and hold['head'] == head and hold['originalEdge'] == fleet['erp-release-edge']['container']
+                and hold['businessOutcome'] == 'UNKNOWN' and hold['retirementAllowed'] is False
+                and hold['transport']['worker'] == fleet['backend']['container']
+                and hold['transport']['quiet'] is True and type(hold['holds']) is list and len(hold['holds']) == 5
+                and hold['transport']['pid'] == initial['erp-release-edge'][7]
+                and hold['transport']['finished'] == hold['transport']['carriers'][2][3])
+        others, stopped = sample(False)
+        facts = dict(target=original['targetCommit'], head=head, service=api, holds=hold['holds'],
+                     blue=dict(image=others['frontend'][1], build=others['frontend'][19]),
+                     green=dict(image=others['frontend-green'][1], build=others['frontend-green'][19]),
+                     worker=stopped[1], api=others[api][1], edge=others['erp-release-edge'][1])
+        mapping()
+        require(_same_json(list(sample(False)), [others, stopped]) and closed() is None)
+        check()
+        lower = time.time_ns()
+        lifetime, healthy, failed = None, False, False
+    except Exception:
+        raise RuntimeError(error) from None
+
+    def observe():
+        nonlocal lifetime, healthy, failed
+        try:
+            require(not failed)
+            check()
+            require(guard() is None)
+            for second in (False, True):
+                if second:
+                    mapping()
+                surrounding, worker = sample(True)
+                current = worker[:18] + worker[19:]
+                require(_same_json(surrounding, others) and (lifetime is None or _same_json(current, lifetime))
+                        and (not healthy or worker[18] == 'healthy'))
+                lifetime, healthy = current, worker[18] == 'healthy'
+            check()
+            require(guard() is None and files() == pinned)
+            check()
+            return worker[7], worker[15], worker[18]
+        except Exception:
+            failed = True
+            raise RuntimeError(error) from None
+
+    return observe

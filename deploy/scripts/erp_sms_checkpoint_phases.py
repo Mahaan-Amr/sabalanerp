@@ -1095,7 +1095,7 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                                         deadline=deadline, check=during_child, host=host)
                                 finally:
                                     env.clear()
-                                finalize_check(finalize_child=final)
+                                verify_runtime = finalize_check(finalize_child=final)
 
                                 def finalized():
                                     retained()
@@ -1107,7 +1107,22 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                                 require(transport_digest() == original_transport)
                                 finish_archive(finalize_child=final, closed=finalized)
                                 finalized()
-                                return observed
+
+                                # Bind while fully stopped. Starting the old Worker
+                                # invalidates closed(), but never the maintenance,
+                                # source, lease or original owner requirements.
+                                def runtime_guard():
+                                    retained()
+                                    check_sources()
+                                    verify_closed(rollback)
+                                    configuration(rollback)
+
+                                from erp_sms_restored_worker import _restored_worker
+                                observe_worker = _restored_worker(lock=lock, session=rollback,
+                                    pin=pin, observed=observed, facts=tuple(facts), holder=holder,
+                                    proof=proof, guard=runtime_guard, deadline=deadline,
+                                    baseline=baseline, closed=finalized, verify_runtime=verify_runtime)
+                                return observed, observe_worker
 
                             return install
 

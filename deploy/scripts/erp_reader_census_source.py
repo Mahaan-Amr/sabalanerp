@@ -307,7 +307,8 @@ def _observe(check_peer, pin, inventory, inventory_sha256):
             require(not unchanged and listing() == (names, project))
             missing = sorted(readers.keys() - found.keys())
             require((len(missing) == 1 and readers[missing[0]]['id'] not in names)
-                    or (not missing and sorted(row[3] for row in found.values()) == ['created', 'exited']))
+                    or (not missing and sorted(row[3] for row in found.values()) in
+                        (['created', 'exited'], ['created', 'created'])))
             return names, project, states, tuple(sorted(found.values())), tuple(missing)
 
         guard()

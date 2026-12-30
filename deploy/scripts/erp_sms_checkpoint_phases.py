@@ -352,6 +352,10 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                         quiet()
                         within_window()
 
+                    # Inspection replays the original stage decision only
+                    # against a later heartbeat under the very same owner.
+                    verify()
+                    require(enrollment_attempted and renew() is True)
                     verify()
                     cut = unchanged()
 

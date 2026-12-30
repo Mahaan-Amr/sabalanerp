@@ -202,7 +202,7 @@ def _configuration_cut(*, lock, session, plan_raw, maintenance, mode, action, ap
             os.close(read_fd)
         check()
         require(child.returncode == 1 and not child.stdout and re.fullmatch(
-            rb'BIOMETRIC_ENROLLMENT_(WORKER|API)_(CENSUS_GAP|CREATED_PEER_EXITED)_HOLD\n'
+            rb'BIOMETRIC_ENROLLMENT_(?:(WORKER|API)_(CENSUS_GAP|CREATED_PEER_EXITED)|PAIR_CREATED)_HOLD\n'
             rb'Protected configuration requires the original verified operations files and deployment lock\.\n',
             child.stderr))
         require(frame[:65] == reader_cut.encode('ascii') + b' ' and re.fullmatch(rb'[a-f0-9]{64}\n', frame[65:]))

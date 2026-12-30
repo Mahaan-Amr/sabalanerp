@@ -44,11 +44,11 @@ export function verifyLegacyReplay({plan, inventory, prior, createdIds, census, 
 
     const targets = carriers.filter(old => facts.get(old.service)?.created !== false);
     check(same(targets.map(old => old.service), readers.map(item => item.service)) &&
-      (facts.size === 1 || targets.length === 1));
+      (facts.size === 1 || targets.length === 1 || targets.length === 2));
     const missing = carriers.find(old => !facts.has(old.service));
     const role = (missing ?? targets[0]).service === 'backend' ? 'WORKER' : 'API';
-    check(prior.reason === 'BIOMETRIC_ENROLLMENT_' + role +
-      (missing ? '_CENSUS_GAP_HOLD' : '_CREATED_PEER_EXITED_HOLD'));
+    check(prior.reason === (!missing && targets.length === 2 ? 'BIOMETRIC_ENROLLMENT_PAIR_CREATED_HOLD' :
+      'BIOMETRIC_ENROLLMENT_' + role + (missing ? '_CENSUS_GAP_HOLD' : '_CREATED_PEER_EXITED_HOLD')));
 
     const current = new Map(census.map(row => [row.Id, row]));
     check(current.size === census.length);

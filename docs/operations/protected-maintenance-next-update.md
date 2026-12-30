@@ -325,8 +325,12 @@ after this observation the early inspection owner compares the signed
 stage inventory and the measured readers under the same lease. The
 private pipe carries only two digests and the inspection must still
 report an interruption hold. The peer checks the same reader facts.
-A missing reader or one replaced reader grants no restart, recovery
-or promotion authority. Partial replacement inspection compares the original
+The private interruption path also handles both readers created before
+the independent staging receipt. It requires the exact sequence of private
+reader-stage files, signed stage decision ID, recovery reference and the two
+Engine IDs in API then Worker order. Each recheck pins file identities.
+A lost creation response or absent ID record keeps the deployment closed.
+No interruption observation grants restart, recovery or promotion authority. Partial replacement inspection compares the original
 Worker and API renders from protected storage. It checks the original names
 and IDs across the entire Engine twice. A renamed predecessor or a foreign
 occupant stops reconciliation. This observation reserves no Docker name.

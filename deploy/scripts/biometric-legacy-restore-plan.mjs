@@ -39,12 +39,12 @@ function classify(inventory, prior) {
   }
   const [missing] = remaining.keys();
   const changed = [...result].filter(([, item]) => item.state === 'created');
-  check(missing || changed.length === 1);
+  check(missing || changed.length === 1 || changed.length === 2);
   if (missing) result.set(missing, Object.freeze({state: 'census-gap', observedId: null}));
   const focus = missing ?? changed[0][0];
   const role = focus === 'backend' ? 'WORKER' : 'API';
-  check(prior.reason === 'BIOMETRIC_ENROLLMENT_' + role +
-    (missing ? '_CENSUS_GAP_HOLD' : '_CREATED_PEER_EXITED_HOLD'));
+  check(prior.reason === (changed.length === 2 ? 'BIOMETRIC_ENROLLMENT_PAIR_CREATED_HOLD' :
+    'BIOMETRIC_ENROLLMENT_' + role + (missing ? '_CENSUS_GAP_HOLD' : '_CREATED_PEER_EXITED_HOLD')));
   return result;
 }
 

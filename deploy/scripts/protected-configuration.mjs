@@ -2147,7 +2147,7 @@ async function main() {
 
 try { await main(); } catch (error) {
   console.error(command === 'inspect-early-installation' &&
-    /^(?:BIOMETRIC_ENROLLMENT_(WORKER|API)_(CENSUS_GAP|CREATED_PEER_EXITED)|ERP_LEGACY_RECREATED_(PARTIAL|STOPPED))_HOLD$/.test(error?.message)
+    /^(?:BIOMETRIC_ENROLLMENT_(?:(WORKER|API)_(CENSUS_GAP|CREATED_PEER_EXITED)|PAIR_CREATED)|ERP_LEGACY_RECREATED_(PARTIAL|STOPPED))_HOLD$/.test(error?.message)
     ? error.message : error?.message === 'BIOMETRIC_HOST_AUTHORITY_UNAVAILABLE'
     ? 'BIOMETRIC_HOST_AUTHORITY_UNAVAILABLE'
     : 'Protected configuration ownership or independent verification failed.');

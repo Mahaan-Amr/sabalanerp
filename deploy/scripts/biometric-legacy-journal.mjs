@@ -92,7 +92,7 @@ export function legacyIntent(plan, prior) {
   const {decision, reference, inventorySha256, definitionSha256, facts, reason} = prior;
   check(plan.decision === decision && plan.reference === reference &&
     plan.inventorySha256 === inventorySha256 && [decision,reference,inventorySha256,definitionSha256].every(digest) &&
-    /^BIOMETRIC_ENROLLMENT_(WORKER|API)_(CENSUS_GAP|CREATED_PEER_EXITED)_HOLD$/.test(reason) &&
+    /^BIOMETRIC_ENROLLMENT_(?:(WORKER|API)_(CENSUS_GAP|CREATED_PEER_EXITED)|PAIR_CREATED)_HOLD$/.test(reason) &&
     Array.isArray(facts) && [1,2].includes(facts.length) &&
     facts.every(f => Array.isArray(f) && f.length === 4 && /^(backend|backend-api-[a-f0-9]{48})$/.test(f[0]) &&
       digest(f[1]) && typeof f[2] === 'boolean' && typeof f[3] === 'string' &&

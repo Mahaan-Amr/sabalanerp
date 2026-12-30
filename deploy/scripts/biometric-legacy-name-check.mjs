@@ -39,7 +39,7 @@ function targets(plan, inventory) {
     return {service: old.service, name: 'sabalanerp-' + old.service + '-1',
       previousId: old.id, observedId: item.observedId};
   });
-  check(result.length === 1 || seen.size === 1);
+  check(result.length === 1 || (result.length === 2 && [1, 2].includes(seen.size)));
   return result;
 }
 

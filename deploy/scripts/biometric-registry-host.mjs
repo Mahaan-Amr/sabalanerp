@@ -2597,8 +2597,14 @@ async function inspectPartialReplacement({session, sessionPath, rows, pin, remot
   if (history) required(history.before.at(-1)?.event === 'lease-heartbeat' &&
     history.before.at(-1).phase === session.phase);
   const first = readerCensus();
-  if (!history && first.length !== 1 && !(first.length === 2 &&
+  // A sealed pair is also the successful staging state. Only the private
+  // interruption channel may ask for a hold on this otherwise valid shape.
+  const pairedHold = process.env.SABALAN_EXPECT_READER_INVENTORY_SHA256 !== undefined &&
+    first.length === 2 && first.every(row => row.State.Status === 'created');
+  if (!history && !pairedHold && first.length !== 1 && !(first.length === 2 &&
       first.some(row => row.State.Status === 'created') && first.some(row => row.State.Status === 'exited'))) return;
+  const {bindInstallationRecoveryPrefix} = await import('./erp-installation-recovery-prefix.mjs');
+  const observePrefix = bindInstallationRecoveryPrefix({settings, session});
   const {deploymentId, releaseId, targetCommit, phase} = session;
   const cuts = rows.filter(row => row.event === 'biometric-installation-prepared');
   required(phase === 'MUTATION_STARTED' && cuts.length === 1 && cuts[0].phase === 'REMOTE_CHECKPOINT_VERIFIED' &&
@@ -2656,6 +2662,7 @@ async function inspectPartialReplacement({session, sessionPath, rows, pin, remot
         // Reconstruct only from the original authenticated cut. The journal's
         // facts are evidence for comparison, never independent admission.
         const {facts, reason} = history.prior;
+        observePrefix({decision, inventory, facts});
         const prior = {decision:sha(signed), facts, reference:binding.workerReference,
           inventorySha256:p.inventorySha256, definitionSha256:evidence.workerDefinitionSha256, reason};
         required(isDeepStrictEqual(prior, history.prior));
@@ -2698,11 +2705,15 @@ async function inspectPartialReplacement({session, sessionPath, rows, pin, remot
       });
       const missing = [...remaining.keys()];
       const changed = facts.filter(item => item[2]);
-      required(missing.length === 1 || (!missing.length && changed.length === 1));
+      const prefix = observePrefix({decision, inventory, facts});
+      const pair = pairedHold && !missing.length && changed.length === 2 && prefix.prefix === 4;
+      required(prefix.vacant === (missing[0] ?? null) && prefix.createdIds.length === changed.length &&
+        (pair || missing.length === 1 || (!missing.length && changed.length === 1)));
       const role = (missing[0] ?? changed[0][0]) === 'backend' ? 'WORKER' : 'API';
       const status = missing.length ? 'CENSUS_GAP' : 'CREATED_PEER_EXITED';
       matches.push({decision:sha(signed), facts, reference:binding.workerReference,
-        inventorySha256:p.inventorySha256, definitionSha256:evidence.workerDefinitionSha256, reason:'BIOMETRIC_ENROLLMENT_' + role + '_' + status + '_HOLD'});
+        inventorySha256:p.inventorySha256, definitionSha256:evidence.workerDefinitionSha256,
+        reason:pair ? 'BIOMETRIC_ENROLLMENT_PAIR_CREATED_HOLD' : 'BIOMETRIC_ENROLLMENT_' + role + '_' + status + '_HOLD'});
     }
     trust.current();
     required(matches.length === 1);
@@ -3033,7 +3044,7 @@ async function withHost(request, work, mode) {
     await guard();
     return result;
   } catch (error) {
-    if (mode === inspectEarly && /^(?:BIOMETRIC_ENROLLMENT_(WORKER|API)_(CENSUS_GAP|CREATED_PEER_EXITED)|ERP_LEGACY_RECREATED_(PARTIAL|STOPPED))_HOLD$/.test(error?.message))
+    if (mode === inspectEarly && /^(?:BIOMETRIC_ENROLLMENT_(?:(WORKER|API)_(CENSUS_GAP|CREATED_PEER_EXITED)|PAIR_CREATED)|ERP_LEGACY_RECREATED_(PARTIAL|STOPPED))_HOLD$/.test(error?.message))
       throw error;
     if (lifecycle.linked) throw new Error(lifecycle.sealed ?
       'BIOMETRIC_POINTER_HANDOFF_HOLD' : 'BIOMETRIC_POINTER_EVIDENCE_HOLD');

@@ -1,7 +1,10 @@
 """Observe original or independently recreated, never-started rollback readers."""
 
 from copy import deepcopy
+import hashlib
 import json
+from pathlib import Path
+import stat
 import os
 import re
 import time
@@ -49,8 +52,12 @@ def _rollback_census(*, lock, guard, session, identity, pin, baseline, started, 
             prior = initial[role]
             if returned is not None and role in ('backend', api):
                 from erp_sms_restored_surroundings import _returned_row
-                require(_same_json(row, _returned_row(item, prior)))
-                continue
+                created = _returned_row(item, prior)
+                if created is not None:
+                    require(_same_json(row, created))
+                    continue
+                require(role == 'backend' and row[16] == item['exitedAt']
+                        and _same_json(row[6:15], ['exited',0,0,False,False,False,False,False,'']))
             require(len(row) == 18 and row[0] == item['container'] and row[1] == item['image']
                     and row[4] == role and _same_json(row[:6], prior[:6])
                     and row[15] == prior[15] and row[17] == prior[17])
@@ -85,8 +92,14 @@ def _rollback_census(*, lock, guard, session, identity, pin, baseline, started, 
             raw = _docker('inspect', '--type=container', '--format', projection, item['container'])
             require(0 < len(raw) <= 65536)
             row = json.loads(raw)
-            require(_same_json(row[:18], item['returnedRow']) and row[20] == item['image']
-                    and _same_json(row[19], {'Name': 'no', 'MaximumRetryCount': 0}))
+            created = 'returnedRow' in item
+            allowed = ('no',) if created else ('no', 'unless-stopped')
+            require(len(row) == 21 and (created or role == 'backend') and row[20] == item['image']
+                    and any(_same_json(row[19], {'Name':name, 'MaximumRetryCount':0}) for name in allowed))
+            if created:
+                require(_same_json(row[:18], item['returnedRow']))
+            else:
+                require(row[0] == item['container'] and row[16] == item['exitedAt'] and row[6] == 'exited')
             main, = [mount for mount in row[18] if mount['Destination'] == _TARGET or mount.get('Name') == _VOLUME]
             require(main['Type'] == 'volume' and main['Destination'] == _TARGET and main['Name'] == _VOLUME
                     and main['Source'] == str(_DIRECTORY) and main['RW'] is (role == 'backend')
@@ -274,3 +287,187 @@ def _return_enrolled(*, session, pin, history, pair, seal, initialized, dispatch
     runtime = _returned_carriers(session, pin, result, suffix, staged, inventory, reference)
     check(phase)
     return runtime, verify, check
+
+
+def _early_files(host, session):
+    """Pin only an uninitialized installation. No file removal or retry."""
+    from erp_release_operator import ENV_FILE
+    import native_checkpoint as archive
+    reports = ROOT / 'reports/deploy'
+    host.trusted(reports, True)
+    names = os.listdir(reports)
+    require(not any(name.startswith(('protected-configuration.current.json','biometric-registry.prepared.json'))
+                    for name in names) and not os.path.lexists(ROOT / '.deploy-state/biometric-configuration.json'))
+    parent = Path('/var/lib/sabalanerp')
+    host.trusted(parent, True)
+    host.trusted(ENV_FILE)
+    env = host.file_digest(ENV_FILE)
+    settings = ENV_FILE.read_text().splitlines()
+    backup, = [line.partition('=')[2] for line in settings if line.startswith('DEPLOYMENT_BACKUP_HOST=')]
+    require(re.fullmatch('[a-zA-Z0-9][a-zA-Z0-9.-]*', backup) and host.file_digest(ENV_FILE) == env
+            and [line for line in settings if line.startswith('DEPLOYMENT_REMOTE_MOUNT_HOST=')]
+            == ['DEPLOYMENT_REMOTE_MOUNT_HOST=' + str(archive._REMOTE)])
+    del settings
+    mount = archive._mount(backup, archive._REMOTE)
+    remote = archive._REMOTE.lstat()
+    require(stat.S_ISDIR(remote.st_mode) and stat.S_IMODE(remote.st_mode) == 0o700 and remote.st_uid == 997
+            and archive._REMOTE.resolve(strict=True) == archive._REMOTE)
+
+    def empty(path, independent=False):
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            return None
+        require(stat.S_ISDIR(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o700 and
+                info.st_uid == (997 if independent else 0) and (info.st_dev == remote.st_dev) == independent
+                and path.resolve(strict=True) == path and not os.listdir(path)
+                and archive._identity(path.lstat()) == archive._identity(info))
+        if independent:
+            require(archive._mount(backup, path) == mount)
+        return archive._identity(info)
+
+    roots = (empty(reports/'biometric-registry'), empty(parent/'biometric-checkpoints'),
+             empty(archive._REMOTE/'biometric-registry',True))
+    registry = empty(parent/'biometric-registry')
+    stem = 'reader-stage-'+session['deploymentId']+'-'
+    steps = (0,1,'created-0',2,3,'created-1')
+    stages = sorted(name for name in names if name.startswith(stem))
+    require(2 <= len(stages) <= len(steps) and stages == sorted(stem+str(step)+'.json' for step in steps[:len(stages)]))
+    records = []
+    for step in steps[:len(stages)]:
+        row, stamp = _private(host,reports/(stem+str(step)+'.json'),0o400,4096)
+        require(stamp[1] == hashlib.sha256(json.dumps(row,separators=(',',':')).encode()+b'\n').digest())
+        records.append((row,stamp))
+    require(archive._mount(backup,archive._REMOTE) == mount and host.file_digest(ENV_FILE) == env)
+    return registry, (records,roots,env,mount,remote.st_dev,remote.st_ino)
+
+
+def _early_facts(session, pin, baseline, inventory, files):
+    """Read the exact API-first prefix, including any gap or original exited peer."""
+    from erp_sms_pre_stage_history import _hash
+    records = files[0]
+    worker, api = inventory['carriers']
+    fleet = pin['fleet']
+    previous = {item['container'] for item in fleet.values()}
+    require(len(previous) == len(fleet) == 6 and worker['service'] == 'backend'
+            and api['service'] == 'backend-api-'+fleet[api['service']]['slot'][:48])
+    expected = previous - {worker['id'],api['id']}
+    retired = _retired_postgres(session['rollbackReleaseSet']['postgres'])[0]
+    expected.add(retired)
+    require(len(expected) == 5)
+    reference, decision = records[0][0]['workerReference'], records[0][0]['decision']
+    require(all(re.fullmatch('[a-f0-9]{64}',x) for x in (reference,decision)))
+    facts = []
+    for i, old in enumerate((api,worker)):
+        service, image, original = old['service'],old['image'],old['id']
+        require(fleet[service]['container'] == original and fleet[service]['image'] == image)
+        first = baseline[0][service]
+        require(first[:2] == [original,image] and first[4] == service
+                and old['lifetimeSha256'] == _hash([first[15],first[17]]))
+        observed = original
+        part = records[3*i:3*i+3]
+        for offset, (record, _) in enumerate(part):
+            step = 2*i+offset if offset<2 else 'created-'+str(i)
+            if offset == 2:
+                observed = record['id']
+                require(re.fullmatch('[a-f0-9]{64}',observed) and observed not in previous)
+            require(_same_json(record,dict(deploymentId=session['deploymentId'],inventory=_hash(inventory),
+                workerReference=reference,decision=decision,step=step,service=service,id=observed)))
+        if len(part) == 2:
+            continue
+        require(observed not in expected)
+        expected.add(observed)
+        raw = _docker('inspect','--type=container','--format',_FORMAT,observed)
+        require(0 < len(raw) <= 4096)
+        row = json.loads(raw)
+        created = len(part) == 3
+        require(len(row) == 18)
+        if created:
+            zero = '0001-01-01T00:00:00Z'
+            require(_same_json(row,[observed,*first[1:6],'created',0,0,False,False,False,False,False,'',zero,zero,0]))
+        else:
+            require(service == 'backend' and _nanos(first[15]) < _nanos(row[16]) <= time.time_ns()
+                    and _same_json(row,[*first[:6],'exited',0,0,False,False,False,False,False,'',first[15],row[16],first[17]]))
+        facts.append([service,observed,created,row[16]])
+    actual = _docker('ps','--all','--quiet','--no-trunc','--filter',
+                     'label=com.docker.compose.project=sabalanerp').decode('ascii').splitlines()
+    require(sorted(actual) == sorted(expected))
+    return sorted(facts), reference
+
+
+def _early_carriers(session,pin,reply,suffix,inventory,facts,reference):
+    from erp_sms_pre_stage_history import _hash
+    prior = suffix[0]['details']['prior']
+    carriers = reply['carriers']
+    require(session['phase'] == 'MUTATION_STARTED' and prior['reference'] == reference
+            and _same_json(sorted(prior['facts']),facts) and type(carriers) is list
+            and 1 <= len(carriers) == len(suffix)-1 <= 2
+            and _same_json(reply,dict(format='sabalan-early-rollback-carriers/v1',
+                deploymentId=session['deploymentId'],releaseId=session['releaseId'],targetCommit=session['targetCommit'],
+                phase=session['phase'],inventorySha256=_hash(inventory),workerReference=reference,
+                journalAnchor=suffix[-1]['hash'],carriers=carriers)))
+    runtime = deepcopy(pin)
+    fleet = runtime['fleet']
+    worker, api = inventory['carriers']
+    require(worker['service'] == 'backend' and worker['image'] == session['rollbackReleaseSet']['backend']
+            != session['controlImage'] and api['service'] == 'backend-api-'+fleet[api['service']]['slot'][:48])
+    used = {info['container'] for info in fleet.values()} | {item[1] for item in facts}
+    for old in (worker,api):
+        service = old['service']
+        require(fleet[service]['container'] == old['id'] and fleet[service]['image'] == old['image'])
+    if len(carriers) == 1:
+        require(facts[0][:3] == ['backend',worker['id'],False])
+        fleet['backend']['exitedAt'] = facts[0][3]
+    zero = '0001-01-01T00:00:00Z'
+    for old,entry,event in zip(inventory['carriers'][-len(carriers):],carriers,suffix[1:],strict=True):
+        role, cid, image = old['service'],entry['id'],old['image']
+        row = [cid,image,'/sabalanerp-'+role+'-1','sabalanerp',role,'False','created',
+               0,0,False,False,False,False,False,'',zero,zero,0]
+        details = event['details']
+        require(re.fullmatch('[a-f0-9]{64}',cid) and cid not in used
+                and (details['service'],details['previousId'],details['id']) == (role,old['id'],cid)
+                and _same_json(entry,dict(service=role,id=cid,originalId=old['id'],image=image,row=row)))
+        fleet[role].update(container=cid,returnedRow=row,originalId=old['id'])
+        used.add(cid)
+    return runtime
+
+
+def _return_early(*, session,pin,host,history,renew,dispatch,quiet,guard,witness,baseline):
+    require(session['phase'] == 'MUTATION_STARTED')
+    guard()
+    witness()
+    quiet()
+    registry, files = _early_files(host,session)
+
+    def before():
+        guard()
+        witness()
+        quiet()
+        require(_early_files(host,session) == (registry,files))
+
+    def refresh():
+        before()
+        require(renew() is True)
+        before()
+        return True
+
+    inventory, accept = history.early(refresh)
+    before()
+    facts, reference = _early_facts(session,pin,baseline,inventory,files)
+    before()
+    require(_early_facts(session,pin,baseline,inventory,files) == (facts,reference))
+    guard()
+    quiet()
+    reply = dispatch()
+
+    def absent():
+        require(_early_files(host,session) == (None,files))
+
+    guard()
+    quiet()
+    absent()
+    suffix, check = accept()
+    runtime = _early_carriers(session,pin,reply,suffix,inventory,facts,reference)
+    check(session['phase'])
+    absent()
+    return runtime, absent, check

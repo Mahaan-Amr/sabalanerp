@@ -184,3 +184,126 @@ class CarrierReturn(unittest.TestCase):
                 self.assertRaises((RuntimeError, ValueError), _return_enrolled, **options)
                 dispatch.assert_called_once_with()
                 accept.assert_not_called()
+
+class EarlyReturn(unittest.TestCase):
+    def setUp(self):
+        self.api = 'backend-api-'+'e'*48
+        old = 'sha256:'+'1'*64
+        self.session = dict(deploymentId='deploy-release',releaseId='release',targetCommit='f'*40,
+                            rollbackReleaseSet=dict(backend=old),phase='MUTATION_STARTED',controlImage='sha256:'+'2'*64)
+        self.pin = dict(fleet={'backend':dict(container='1'*64,image=old),
+                               self.api:dict(container='2'*64,image='sha256:'+'3'*64,slot='e'*64)})
+        self.inventory = dict(carriers=[dict(service=s,id=i['container'],image=i['image']) for s,i in self.pin['fleet'].items()])
+        from erp_sms_pre_stage_history import _hash
+        for old in self.inventory['carriers']:
+            old['lifetimeSha256'] = _hash(['2026-01-01T09:00:00.010Z',0])
+        self.prior = dict(reference='a'*64,inventorySha256=_hash(self.inventory),
+            facts=[['backend','1'*64,False,'2026-01-01T10:00:00.010Z'],[self.api,'3'*64,True,'0001-01-01T00:00:00Z']])
+        self.suffix = [dict(details=dict(prior=self.prior)),
+                       dict(details=dict(service=self.api,previousId='2'*64,id='4'*64),hash='c'*64)]
+        item = self.pin['fleet'][self.api]
+        zero = '0001-01-01T00:00:00Z'
+        row = ['4'*64,item['image'],'/sabalanerp-'+self.api+'-1','sabalanerp',self.api,'False','created',
+               0,0,False,False,False,False,False,'',zero,zero,0]
+        self.reply = dict(format='sabalan-early-rollback-carriers/v1',deploymentId='deploy-release',releaseId='release',
+            targetCommit='f'*40,phase='MUTATION_STARTED',inventorySha256=self.prior['inventorySha256'],
+            workerReference='a'*64,journalAnchor='c'*64,carriers=[
+               dict(service=self.api,originalId='2'*64,id='4'*64,image=item['image'],row=row)])
+
+    def test_created_api_preserves_exited_worker_and_rejects_role_image_or_id_drift(self):
+        from erp_sms_rollback_census import _early_carriers
+        def read():
+            return _early_carriers(self.session,self.pin,self.reply,self.suffix,self.inventory,
+                                   self.prior['facts'],'a'*64)
+        runtime = read()
+        self.assertEqual(runtime['fleet']['backend'], dict(self.pin['fleet']['backend'], exitedAt=self.prior['facts'][0][3]))
+        self.assertEqual(runtime['fleet'][self.api]['container'],'4'*64)
+        self.assertEqual(self.pin['fleet'][self.api]['container'],'2'*64)
+        item = self.reply['carriers'][0]
+        for key, value in (('image',self.session['controlImage']),('service','backend'),('id','3'*64)):
+            old = item[key]
+            item[key] = value
+            self.assertRaises(ValueError,read)
+            item[key] = old
+        item['row'][6] = 'running'
+        self.assertRaises(ValueError,read)
+
+    def test_early_return_requires_owner_removal_of_empty_directory_and_unchanged_files(self):
+        from unittest.mock import Mock, patch
+        import erp_sms_rollback_census as owner
+        for after in ((1, 'pins'),(None, 'other'),(None,'pins')):
+            dispatch, accept = Mock(return_value=self.reply),Mock(return_value=(self.suffix,Mock()))
+            history = Mock()
+            history.early.return_value = (self.inventory,accept)
+            with patch.object(owner,'_early_files',side_effect=lambda *_: after if dispatch.called else (1,'pins')), \
+                 patch.object(owner,'_early_facts',return_value=(self.prior['facts'],'a'*64)):
+                def run():
+                    return owner._return_early(session=self.session,pin=self.pin,host=Mock(),history=history,
+                        renew=Mock(),dispatch=dispatch,quiet=Mock(),guard=Mock(),witness=Mock(),baseline=Mock())
+                if after == (None,'pins'):
+                    runtime,verify,_ = run()
+                    verify()
+                    self.assertEqual(runtime['fleet'][self.api]['container'],'4'*64)
+                else:
+                    self.assertRaises(ValueError,run)
+                    accept.assert_not_called()
+                dispatch.assert_called_once_with()
+    def test_partial_census_requires_stage_receipts_and_never_started_pair_or_original(self):
+        import json
+        from unittest.mock import patch
+        import erp_sms_rollback_census as owner
+        self.session['rollbackReleaseSet']['postgres'] = 'sha256:'+'5'*64
+        others = [x*64 for x in '6789']
+        for cid in others:
+            self.pin['fleet'][cid] = dict(container=cid)
+        initial = {}
+        for role, item in list(self.pin['fleet'].items())[:2]:
+            initial[role] = [item['container'],item['image'],'/sabalanerp-'+role+'-1','sabalanerp',role,
+                             'False','running',10,0,False,True,False,False,False,'','2026-01-01T09:00:00.010Z','',0]
+        zero = '0001-01-01T00:00:00Z'
+        exited = [*initial['backend'][:6],'exited',0,0,False,False,False,False,False,'',
+                  initial['backend'][15],self.prior['facts'][0][3],0]
+        rows = {'1'*64:exited}
+        records = []
+        for i, old in enumerate(reversed(self.inventory['carriers'])):
+            created = str(i+3)*64
+            rows[created] = [created,*initial[old['service']][1:6],'created',0,0,
+                             False,False,False,False,False,'',zero,zero,0]
+            for step in (2*i,2*i+1,'created-'+str(i)):
+                records.append((dict(deploymentId=self.session['deploymentId'],inventory=self.prior['inventorySha256'],
+                    workerReference='a'*64,decision='b'*64,step=step,service=old['service'],
+                    id=created if type(step) is str else old['id']),None))
+        def docker(command,*args):
+            if command == 'inspect':
+                return json.dumps(rows[args[-1]]).encode()
+            self.assertEqual(command,'ps')
+            return '\n'.join(others+['5'*64]+visible).encode()
+        with patch.object(owner,'_docker',side_effect=docker), patch.object(owner,'_retired_postgres',return_value=('5'*64,)):
+            for count, live in ((2,'1'),(3,'13'),(4,'13'),(5,'3'),(6,'34')):
+                visible = [x*64 for x in live]
+                def run():
+                    return owner._early_facts(self.session,self.pin,(initial,),self.inventory,(records[:count],))
+                facts, reference = run()
+                self.assertEqual(reference,'a'*64)
+                self.assertEqual(sorted(row[1] for row in facts),visible)
+                if count in (3,4):
+                    self.assertEqual(facts,self.prior['facts'])
+                visible.append('f'*64)
+                self.assertRaises(ValueError,run)
+                visible.pop()
+                row = rows[visible[-1]]
+                before = row[15]
+                row[15] = '2026-01-01T09:00:00.099Z'
+                self.assertRaises(ValueError,run)
+                row[15] = before
+                records[1][0]['step'] = 0
+                self.assertRaises(ValueError,run)
+                records[1][0]['step'] = 1
+
+    def test_pointer_or_prepared_temporary_file_blocks_before_backup_or_dispatch(self):
+        from unittest.mock import Mock, patch
+        import erp_sms_rollback_census as owner
+        for name in ('protected-configuration.current.json','biometric-registry.prepared.json',
+                     'biometric-registry.prepared.json.tmp','protected-configuration.current.json.pending'):
+            with patch.object(owner.os,'listdir',return_value=[name]):
+                self.assertRaises(ValueError, owner._early_files, Mock(), self.session)

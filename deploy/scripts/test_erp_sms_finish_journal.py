@@ -43,13 +43,15 @@ class RollbackJournal(unittest.TestCase):
         operation = 'deploy-' + release
         image = 'sha256:' + 'b'*64
         roles = dict.fromkeys(('backend', 'frontend', 'nginx', 'postgres'), image)
-        content = dict(applicationCommit='a'*40, images=dict(backend=dict(image=image)),
+        self.api = 'backend-api-'+'e'*48
+        candidate = 'sha256:'+'f'*64
+        content = dict(applicationCommit='a'*40, images=dict(backend=dict(image=candidate)),
                        target=dict(composeFile='docker-compose.prod.yml', qaPlanSha256=None))
         images = dict(format='sabalan-maintenance-image-binding/v2', planSha256='c'*64, content=content)
         self.session = dict(deploymentId=operation, releaseId=release, phase='MUTATION_STARTED', bootstrap=False,
                             leaseToken='d'*64, targetCommit='a'*40, previousApplicationTopology='erp-only',
                             targetApplicationTopology='erp-only', maintenanceImages=images,
-                            customerChequeQualification={}, rollbackReleaseSet=roles, controlImage=image)
+                            customerChequeQualification={}, rollbackReleaseSet=roles, controlImage=candidate)
         self.append('PREFLIGHT', 'deployment-prepared', dict(maintenanceImages=images, customerChequeQualification={}))
         self.append('LEASE_ACQUIRED', 'database-lease-acquired')
         self.append('MAINTENANCE_REQUESTED')
@@ -59,13 +61,15 @@ class RollbackJournal(unittest.TestCase):
         self.beat('TRAFFIC_BLOCKED')
         inventory = dict(format='sabalan-biometric-reader-inventory/v1', deploymentId=operation, releaseId=release,
                          targetCommit='a'*40, heartbeat=self.previous, maintenanceSha256='c'*64,
-                         rollbackReleaseSetSha256=digest(list(roles.items())), candidateBackend=image,
-                         previousBackend=image, carriers=[dict(id='worker')])
+                         rollbackReleaseSetSha256=digest(list(roles.items())), candidateBackend=candidate,
+                         previousBackend=image, carriers=[dict(id='1'*64, service='backend', image=image,
+                            mountsSha256='7'*64), dict(id='2'*64, service=self.api,
+                            image='sha256:'+'c'*64, mountsSha256='8'*64)])
         self.append('TRAFFIC_BLOCKED', 'biometric-reader-inventory', dict(inventory=inventory,
                     inventorySha256=digest(inventory), rollbackInventory='e'*64, independentReadback='1'*64))
         self.beat('TRAFFIC_BLOCKED')
         self.append('TRAFFIC_BLOCKED', 'biometric-readers-drained', dict(heartbeat=self.previous,
-                    inventorySha256=digest(inventory), rollbackInventory='e'*64, terminalClaims=['2'*64],
+                    inventorySha256=digest(inventory), rollbackInventory='e'*64, terminalClaims=['2'*64,'3'*64],
                     descendantClosureSha256='3'*64, sqlQuietSha256='4'*64, independentReadback='5'*64))
         self.append('SERVICES_DRAINED')
         self.append('LOCAL_CHECKPOINT_VERIFIED')
@@ -127,6 +131,86 @@ class RollbackJournal(unittest.TestCase):
         cut = check('ROLLBACK_STARTED')
         return journal._rollback_finish_journal(lock=self.lock, rollback_cut=cut,
                                                 guard=lambda: None, deadline=time.monotonic()+300)
+
+    def append_legacy(self, inventory, states, corrupt=False):
+        phase = 'MUTATION_STARTED'
+        facts, readers, events = [], [], []
+        common = dict(decision='a'*64, reference='b'*64, inventorySha256=digest(inventory))
+        for index, state in enumerate(states):
+            old = inventory['carriers'][index]
+            cid = str(3+index)*64 if state == 'created' else None
+            if state == 'exited':
+                facts.append([old['service'],old['id'],False,self.at])
+                continue
+            if cid:
+                facts.append([old['service'],cid,True,'0001-01-01T00:00:00Z'])
+            readers.append(dict(service=old['service'],previousId=old['id'],image=old['image'],
+                            mountsSha256=old['mountsSha256'],state=state,observedId=cid,configHash='d'*64))
+            events.append(dict(common, service=old['service'], previousId=old['id'],id=str(5+index)*64,configHash='d'*64))
+        reason = ('API_CENSUS_GAP' if states[1]=='census-gap' else 'WORKER_CENSUS_GAP' if states[0]=='census-gap'
+                  else 'API_CREATED_PEER_EXITED' if states[0]=='exited' else 'PAIR_CREATED')
+        prior = dict(common,definitionSha256='c'*64,facts=facts,reason='BIOMETRIC_ENROLLMENT_'+reason+'_HOLD')
+        plan = dict(inventorySha256=digest(inventory),decision=common['decision'],reference=common['reference'],readers=readers)
+        self.append(phase,'biometric-legacy-restore-prepared',dict(prior=prior,planSha256=digest(plan)))
+        for event in events:
+            if corrupt:
+                event['id'] = '4'*64
+            self.append(phase,'biometric-legacy-reader-created',event)
+
+    def test_early_return_checks_the_same_prefix_through_terminal_rollback(self):
+        guard = history._pre_stage_history(lock=self.lock, session=self.session)
+        inventory, accept = guard.early(lambda: self.beat('MUTATION_STARTED') or True)
+        self.append_legacy(inventory, ('created','created'))
+        suffix, check = accept()
+        self.assertEqual(len(suffix), 3)
+        check('MUTATION_STARTED')
+        self.assertRaises(ValueError,accept)
+        self.current = dict(self.session, phase='ROLLBACK_STARTED')
+        self.stamp = ((1, 3), b'rollback')
+        self.append('ROLLBACK_STARTED')
+        cut = check('ROLLBACK_STARTED')
+        with journal._rollback_finish_journal(lock=self.lock, rollback_cut=cut, guard=lambda: None,
+                deadline=time.monotonic()+300) as (off, before, after, expiry):
+            self.assertEqual(expiry(), self.expiry)
+            self.at = self.iso(datetime.now(timezone.utc))
+            self.append('ROLLBACK_STARTED','maintenance-deactivation-requested')
+            off()
+            before('ROLLED_BACK')
+            self.at = self.iso(datetime.now(timezone.utc))
+            self.append('ROLLED_BACK','deployment-finished')
+            self.finished = True
+            self.assertEqual(after(self.fail)[0],'ROLLED_BACK')
+
+    def test_early_return_requires_fresh_heartbeat(self):
+        guard = history._pre_stage_history(lock=self.lock, session=self.session)
+        with self.assertRaises((ValueError,RuntimeError)):
+            guard.early(lambda: True)
+
+    def test_early_return_refuses_completion_before_renewing(self):
+        guard = history._pre_stage_history(lock=self.lock, session=self.session)
+        self.append('MUTATION_STARTED','biometric-installation-completed',dict(generation=1))
+        self.beat('MUTATION_STARTED')
+        renew = Mock()
+        self.assertRaises(ValueError,guard.early,renew)
+        renew.assert_not_called()
+
+    def test_early_return_rejects_reuse_of_staged_id(self):
+        guard = history._pre_stage_history(lock=self.lock, session=self.session)
+        inventory, accept = guard.early(lambda: self.beat('MUTATION_STARTED') or True)
+        self.append_legacy(inventory, ('exited','created'), corrupt=True)
+        self.assertRaises(ValueError,accept)
+
+    def test_legacy_journal_covers_api_first_gaps(self):
+        for states in [('exited','census-gap'),('exited','created'),('census-gap','created')]:
+            with self.subTest(states=states):
+                baseline = self.raw,self.sequence,self.previous
+                guard = history._pre_stage_history(lock=self.lock, session=self.session)
+                inventory, accept = guard.early(lambda: self.beat('MUTATION_STARTED') or True)
+                self.append_legacy(inventory,states)
+                suffix, check = accept()
+                self.assertEqual(len(suffix),3-states.count('exited'))
+                check('MUTATION_STARTED')
+                self.raw,self.sequence,self.previous = baseline
 
     def test_prior_publication_is_not_erased_by_another_mutation_heartbeat(self):
         guard = history._pre_stage_history(lock=self.lock, session=self.session)

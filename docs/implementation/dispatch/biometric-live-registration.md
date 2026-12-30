@@ -35,6 +35,16 @@ checkpoint the prior bytes, apply the candidate to both readers, verify
 all existing entries and support recovery before admitting this change.
 Never edit the live environment directly.
 
+The native workstation owner takes one mutable PC03 installer document of at
+most 4096 bytes. Only the authenticated primary SSH observer can request it
+after checking the scope, original systemd owner and deployment lock. The
+private response is length-prefixed and padded. The observer transfers only
+the document to that owner. The controller checks the acquired session on
+both sides of the comparison, before requesting maintenance. FD 3 belongs
+only to the comparison child. Neither the observer nor the backup host
+receives a combined workstation document. This check discards its candidate.
+It cannot prove application or enable registration.
+
 Distinguish recognition in both effective server configurations from a
 signed HEALTH response on the workstation. The workstation owner verifies
 the scanner and driver approval on the first authorized operation.
@@ -696,8 +706,30 @@ The [forced SSH command](../../../deploy/scripts/backup-preflight-client.sh)
 permits only forecast, preflight, compatibility and retention. Its transport
 identity gives no authority to approve requests. Recovery decryption custody,
 a periodic drill, and the historical Windows online qualification issuer have
-different purposes. No reviewed biometric signing authority was identified
-in these repository contracts. No change to those roles is part of this work.
+different purposes. The owner separately authorized automatic independent installation review
+on the existing backup host. The forced SSH command and the decryption
+identity retain their original roles.
+
+The production backup pack includes `biometric-installation-issuer.mjs`.
+Its only entry point, `issueBiometricInstallationGate(operationId, command)`,
+requires the existing exclusive FD 9. It accepts preflight, inventory,
+drain-check, drain and stage under their respective validators. Keep
+`issuer.pem` (Ed25519 PKCS8) and `issuer.der` (SPKI) under
+`/etc/sabalan/biometric-admission` on the backup host. Both are root-owned
+0400 under a root-only 0700 directory. The history verifier uses the same
+public pin as the primary. Keep the 0700 root-only replay ledger at
+`/srv/sabalanerp-recovery/biometric-issuer` outside the transfer tree on
+the checkpoint filesystem. Preserve a reservation even after failure.
+
+The independent owner must supply `installation-gate.decision.json` in the
+private operation directory alongside the policy and separately measured
+evidence. The decision binds the operation, command, policy, source, request,
+admission, maintenance selection, recovery handoff and validity window.
+Do not derive approval from the request. The issuer validates twice, checks
+the signed response and publishes by atomic no-replace rename. An uncertain
+publication requires reconciliation. No service is started by installation
+of a public pin or packaging of this module. This scope cannot authorize
+completion, interruption recovery or publication of traffic.
 
 ### Validation only on the independent host
 

@@ -138,7 +138,13 @@ database OID separately. HELD confirms retention only. Neither message
 authorizes publication, receipt reuse or a second attempt. The launch
 sequence observes the original Worker, its new ACTIVE digest, the API grant
 for the original container and both retained browsers under closed ingress.
-It does not finish the deployment journal or reopen ingress. Do not invoke
+The private readiness check compares the embedded Worker commit, retained
+release identity and the two original rollback reports. The one-use terminal
+observer follows the exact deactivation append and terminal rename, checks
+the promoted 558 database under the same advisory holder and preserves
+notification failures for reconciliation. It issues no deactivation,
+notification or finish command. The launcher still cannot reopen ingress
+on this path. Do not invoke
 the continuation from the shell or use it after a staging attempt. A later
 failure requires recovery for the actual replacement inventory. After public
 writes, an older checkpoint cannot substitute for a current-data return.

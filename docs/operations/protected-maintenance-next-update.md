@@ -335,6 +335,14 @@ Worker and API renders from protected storage. It checks the original names
 and IDs across the entire Engine twice. A renamed predecessor or a foreign
 occupant stops reconciliation. This observation reserves no Docker name.
 
+The private recovery code requires the original render comparison and a
+durable recovery intent before releasing staged names. Each removal is
+limited to the next recorded never-started container ID. It uses neither
+force nor volume removal. The owner checks the socket, lock, lease, journal
+and full reader inventory across each acknowledgement. An unexpected gap,
+a changed predecessor or a lost reply stops the attempt. This code has no
+public entry point and cannot be invoked by the interruption inspection.
+
 The generation-one controller accepts completion only after comparing the
 one appended journal entry, original rollback checkpoint and committed
 registry pointer inside the same live ownership scope. A later inspection

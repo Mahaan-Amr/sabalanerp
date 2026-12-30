@@ -380,7 +380,33 @@ function legacyCreationRecorder({before, plan, prior, checkLiveHost}) {
     assert.ok(!attempted && !busy && head !== initial && index === 0 && transition.plan === plan);
     attempted = true;
     current();
-    await transition.captureBefore();
+    const identity = socketIdentity();
+    const staged = plan.readers.filter(item => item.state === 'created');
+    let position = 0, accepting = true;
+    function guardRemoval() {
+      assert.ok(accepting && !busy && index === 0);
+      assertProtectedLock(repository);
+      current();
+      verifyPrefix();
+      assert.deepEqual(socketIdentity(), identity);
+    }
+    try {
+      await transition.captureBefore(item => {
+        guardRemoval();
+        assert.ok(item === staged[position] && digest(item.observedId) && item.state === 'created');
+        const reply = execFileSync('/usr/bin/docker', ['--host=unix://' + socket, 'container', 'rm', item.observedId],
+          {cwd:'/', encoding:'ascii', env:{PATH:'/usr/bin:/bin', LC_ALL:'C'},
+            stdio:['ignore','pipe','ignore'], timeout:12000, maxBuffer:128});
+        guardRemoval();
+        assert.equal(reply, item.observedId + '\n');
+        position++;
+        return item.observedId;
+      });
+      guardRemoval();
+      assert.equal(position, staged.length);
+    } finally {
+      accepting = false;
+    }
     current();
     await withLegacySubmit({transition, recorder, before:initial, inventory, prior, checkLiveHost});
     current();

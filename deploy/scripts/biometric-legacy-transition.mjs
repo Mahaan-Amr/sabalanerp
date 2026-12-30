@@ -4,6 +4,7 @@ import { verifyLegacyCreated } from './biometric-legacy-created.mjs';
 import { withLegacyEngineObservations } from './biometric-legacy-engine-observations.mjs';
 import { legacyEngineResponse } from './biometric-legacy-engine-response.mjs';
 import { inspectLegacyEngineRequests, withLegacyEngineRequests } from './biometric-legacy-engine.mjs';
+import { verifyInstallationRecoveryCensus } from './erp-installation-recovery-census.mjs';
 import { digest } from './biometric-registry-state.mjs';
 import { legacyRestorePlan, withLegacyRestoreInputs } from './biometric-legacy-restore-plan.mjs';
 
@@ -21,6 +22,7 @@ export async function bindLegacyTransition(options, first, readerCensus) {
   const original = hash([session, pin, prior, first]);
   const definition = {inventorySha256: prior.inventorySha256, definitionSha256: prior.definitionSha256};
   let state = 'original', busy = false;
+  let previewed = false;
   let plan, before, after, expected, ids, results, version;
 
   function fixed() {
@@ -103,6 +105,7 @@ export async function bindLegacyTransition(options, first, readerCensus) {
   function inspectInputs(target, worker, api, metadata) {
     check(state === 'original' && !plan);
     observe(target, metadata, inputs => inspectLegacyEngineRequests(inputs, worker, api));
+    previewed = true;
   }
 
   const bound = Object.freeze({...options, recheck, inspectInputs});
@@ -114,16 +117,33 @@ export async function bindLegacyTransition(options, first, readerCensus) {
     await recheck();
   });
 
-  // Only after the owner has separately resolved any occupied staged
-  // names. Never interpret a vanished exited predecessor as a free slot.
-  async function captureBefore() {
+  // A diagnostic has no removal capability. An authorized owner must
+  // acknowledge each staged ID before any absence can be accepted.
+  async function captureBefore(removeStaged) {
     await exclusive(async () => {
       check(state === 'original');
       const staged = new Set(plan.readers.filter(item => item.state === 'created').map(item => item.observedId));
       const preserved = first.filter(row => !staged.has(row.Id));
       check(first.length === preserved.length + staged.size &&
         preserved.length + plan.readers.length === inventory.carriers.length);
+      check(previewed && typeof removeStaged === 'function' && !types.isAsyncFunction(removeStaged) &&
+        !types.isGeneratorFunction(removeStaged) && !types.isProxy(removeStaged));
+      await recheck();
+      const removed = [];
+      const verify = current => verifyInstallationRecoveryCensus({plan, inventory, first, current, removed});
+      state = 'vacating';
+      verify(await census());
+      for (const item of plan.readers) {
+        if (item.state !== 'created') continue;
+        live();
+        verify(readerCensus());
+        check(removeStaged(item) === item.observedId);
+        removed.push(item.observedId);
+        live();
+        verify(await census());
+      }
       before = await census();
+      verify(before);
       fixed();
       check(same(before, preserved) && before.every(row => row.State.Status === 'exited' &&
         inventory.carriers.some(old => old.id === row.Id && old.image === row.Image &&

@@ -27,6 +27,7 @@ class FinancialEvidenceHold(RuntimeError):
     def __init__(self, report, referral):
         super().__init__('ERP_SMS_FINANCIAL_REFERRAL_AFTER_ROLLBACK')
         self.report, self.referral = report, referral
+        self.read_after_rollback = None
 
 
 def _bind_cheque_admission(*, lock, acquired, remote, identity, pin, operator_commit, advisory_pid, guard):
@@ -126,7 +127,16 @@ def _bind_cheque_admission(*, lock, acquired, remote, identity, pin, operator_co
                     _owned_preparation(timed, env, renew, host=False, discard=True)
                 except Exception:
                     if referral:
-                        raise FinancialEvidenceHold(report, referral) from None
+                        failure = FinancialEvidenceHold(report, referral)
+                        try:
+                            from erp_sms_referral import _bind_referral_source
+                            check()
+                            failure.read_after_rollback = _bind_referral_source(
+                                lock=lock, session=session, checkpoint=checkpoint, failure=failure, guard=guard)
+                        except Exception:
+                            # Rollback takes priority. No referral by pathname on a failed pin.
+                            failure.read_after_rollback = None
+                        raise failure from None
                     raise
             finally:
                 env.clear()

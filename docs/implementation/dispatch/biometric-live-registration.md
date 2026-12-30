@@ -661,6 +661,13 @@ read. The owner must retain the lock, decide independently and check freshness
 and replay before issuing anything. This interface cannot sign or publish a
 decision and does not apply to a drain, migration or switch.
 
+For installation-stage, withIndependentWorkerStage reads the validated
+readerRecovery evidence twice under the same independent lock. It confers no
+signing authority. Before creating a replacement, the host compares the signed
+recovery digest and Worker definition with both encrypted copies, the recorded
+inventory and the candidate render under the live lease. Reading both copies
+with the local key cannot establish independent recovery by the backup host.
+
 Transfer-owned input is untrusted. The validator reads the bounded request
 from the biometric-registry subdirectory of the independent checkpoints tree,
 replays both pinned journals and checks the exact lease, phase, generation,

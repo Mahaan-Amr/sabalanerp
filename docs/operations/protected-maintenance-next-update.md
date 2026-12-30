@@ -152,8 +152,18 @@ Each transition must replace the active session, append its journal entry
 and renew the same lease. The owner compares both results with the live
 database and the original checkpoint metadata. It then runs independent
 and local AFTER_CHECKPOINT retention, verifies both archives and checks
-configuration again. Its return value is the REMOTE_CHECKPOINT_VERIFIED
-session. It does not issue a migration grant or start a switch.
+configuration again. The checkpoint owner returns the REMOTE_CHECKPOINT_VERIFIED
+session and a one-use preparation function. The drain owner binds the original
+mutation deadline and returns the session, window and begin_installation
+function. Only the original owner may invoke it after the installation gates
+pass. Neither function issues a migration grant or starts a switch.
+
+On a failed financial dry run the owner tries to pin the report while the
+original lease and checkpoint are still live. Roll back even if pinning fails.
+Only after verified rollback may the owner use read_after_rollback to compare
+the original report and rollback gates. A missing reader or failed comparison
+holds the referral. Check the returned identities against the restored database
+before recording a referral. Never retry by filename.
 
 ### SMS transaction ownership
 

@@ -1320,12 +1320,23 @@ function inspectInstallationGate(operationId, kind, root, uid, held) {
   const source = json(pinned('sourceSha256', 'source.json'));
   let listing;
   let verifier;
+  let stage;
   if (!early) gateRequest(r, policy, source);
   if (r.command !== 'installation-preflight') {
     const rows = journal(pinned('deploymentJournalSha256', 'deployment.jsonl', 16 * 1024 ** 2));
     const capturing = beforeDrain(r) && !early;
     const restore = capturing ? null : json(pinned('restoreSha256', 'restore.json', 16384));
     gateCut(early ? {...r, reviewExpiresAt: expires} : r, rows, policy, source, restore);
+    if (kind === 'installation-gate' && r.command === 'installation-stage') {
+      // Only a new staging decision needs the original Worker member.
+      // gateCut authenticated the complete recovery object against policy.
+      const evidence = restore.readerRecovery;
+      check(digest(policy.workerDefinitionSha256) &&
+        evidence.workerDefinitionSha256 === policy.workerDefinitionSha256 &&
+        sha(JSON.stringify(evidence)) === policy.recoveryReadySha256);
+      stage = {readerRecovery: structuredClone(evidence), recoveryReadySha256:policy.recoveryReadySha256,
+        inventorySha256:policy.inventorySha256, closureSha256:r.closureSha256, ...restore.legacy};
+    }
     if (capturing) {
       // Qualify the current operation without imposing a new execution
       // prerequisite on read-only replay of an archived drain decision.
@@ -1363,7 +1374,7 @@ function inspectInstallationGate(operationId, kind, root, uid, held) {
   // No independently qualified installation recovery executor or rebind
   // writer is installed. A policy digest cannot confer either capability.
   if (recovering(r)) throw new Error('BIOMETRIC_READER_RECOVERY_EXECUTOR_UNAVAILABLE');
-  if (kind === 'installation-gate' && r.command === 'installation-preflight') {
+  if (kind === 'installation-gate' && (r.command === 'installation-preflight' || stage)) {
     // Keep these facts inside the lock owner. No decision or authorization
     // is inferred from the request or the existence of a policy file.
     const binding = {...r};
@@ -1372,7 +1383,7 @@ function inspectInstallationGate(operationId, kind, root, uid, held) {
       policySha256:sha(policyBytes), sourceSha256:policy.sourceSha256,
       binding:Object.freeze(binding), manifest:Object.freeze(policy.manifest),
       recoveryHandoff:policy.recoveryHandoff, rollbackReleaseSetSha256:policy.rollbackReleaseSetSha256,
-      validFrom:policy.validFrom, expiresAt:policy.validUntil});
+      validFrom:policy.validFrom, expiresAt:policy.validUntil, ...stage});
   }
 }
 
@@ -1505,12 +1516,20 @@ export function validateIndependentBiometricRequest(operationId, kind) {
 // proposal in memory. It must not publish, sign or release the storage lock.
 // Re-read the same custody files before allowing the owner to proceed.
 export function withIndependentBiometricPreflight(operationId, consume) {
+  return withInstallationFacts(operationId, 'installation-preflight', consume);
+}
+
+export function withIndependentWorkerStage(operationId, consume) {
+  return withInstallationFacts(operationId, 'installation-stage', consume);
+}
+
+function withInstallationFacts(operationId, command, consume) {
   try {
     check(typeof consume === 'function');
     const held = storageLock();
     const readFresh = () => {
       const facts = inspect(operationId, 'installation-gate');
-      check(facts?.binding.command === 'installation-preflight' && facts.expiresAt > Date.now() + 30000 &&
+      check(facts?.binding.command === command && facts.expiresAt > Date.now() + 30000 &&
         same(storageLock(), held));
       return facts;
     };

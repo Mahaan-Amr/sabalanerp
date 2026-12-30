@@ -417,6 +417,13 @@ export function independentRegistryReview({trust, store, local, remote, guard, c
     if (challenge.closureSha256 !== undefined) required(digest(challenge.closureSha256) &&
       proof.closureSha256 === challenge.closureSha256 && digest(proof.recoveryReadySha256) &&
       [...decisions.values()].every(item => item.recoveryReadySha256 === proof.recoveryReadySha256));
+    if (kind === 'installation-gate' && challenge.command === 'installation-stage') {
+      const evidence = proof.readerRecovery;
+      required(evidence?.format === 'sabalan-biometric-reader-recovery/v1' &&
+        digest(evidence.workerDefinitionSha256) && sha(JSON.stringify(evidence)) === proof.recoveryReadySha256 &&
+        evidence.inventorySha256 === proof.inventorySha256 && evidence.rollbackInventory === proof.rollbackInventory &&
+        evidence.rollbackReleaseSetSha256 === challenge.rollbackReleaseSetSha256);
+    }
     if (gate(kind)) {
       required(proof.format === 'sabalan-biometric-installation-gate/v1' &&
         isDeepStrictEqual(proof.binding, challenge) && digest(proof.recoveryHandoff) &&

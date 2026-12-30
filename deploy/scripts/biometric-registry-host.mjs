@@ -833,7 +833,7 @@ async function createInstallationReaders(context, plan, privateApis, comparisons
   throw new Error('BIOMETRIC_INSTALLATION_STAGER_UNAVAILABLE');
 }
 
-async function stageInstallationFleet(context) {
+async function stageInstallationFleet(context, verifyWorker) {
   await context.assertOwnership();
   const privateApis = new Map();
   const before = await prepareInstallationReaders(context, privateApis);
@@ -841,7 +841,11 @@ async function stageInstallationFleet(context) {
   required(isDeepStrictEqual(await prepareInstallationReaders(context), before));
   await context.assertOwnership();
   const gate = installationGate.getStore();
-  required(gate?.live && gate.ready && gate.started && gate.assertOwnership === context.assertOwnership);
+  required(gate?.live && gate.ready && !gate.started && gate.assertOwnership === context.assertOwnership);
+  await verifyWorker(before);
+  await context.assertOwnership();
+  required(gate.live && gate.ready && !gate.started && digest(gate.workerReference));
+  gate.started = true;
   const comparisons = new Map();
   try { await createInstallationReaders(context, before, privateApis, comparisons); }
   finally { privateApis.clear(); }
@@ -1440,8 +1444,9 @@ async function withInstallationOwner(input, work, observationOnly, recoverySteps
         action: 'initialize', command: 'initialize'};
       gate.readerRecovery = {closureSha256: binding.closureSha256, recoveryReadySha256: approval.recoveryReadySha256};
     }
+    let inspectingWorker = false;
     const workerMemberContext = (inventory, guard) => {
-      required((executing || recovering) && installationGate.getStore() === gate && gate.ready &&
+      required((executing || recovering || (staging && inspectingWorker)) && installationGate.getStore() === gate && gate.ready &&
         gate.live && !gate.started && typeof recovery.workerRecoveryStorage === 'function');
       const storage = recovery.workerRecoveryStorage({
         localRoot: '/var/lib/sabalanerp/erp-worker-recovery',
@@ -1451,6 +1456,50 @@ async function withInstallationOwner(input, work, observationOnly, recoverySteps
       }, guard);
       return Object.freeze({inventory, storage, guard, readVerifiedDefinitionPin: owner.readVerifiedDefinitionPin});
     };
+    async function inspectWorkerForStage(plan) {
+      required(staging && !inspectingWorker && !gate.started && !gate.workerReference &&
+        binding.closureSha256 === readerClosure(rows, session) &&
+        approval.closureSha256 === binding.closureSha256 && request.installation === cut[0].hash);
+      inspectingWorker = true;
+      const inventory = recordedReaders(rows, request, session, approval);
+      const guard = async () => {
+        required(installationGate.getStore() === gate && gate.ready && gate.live &&
+          inspectingWorker && !gate.started && !gate.workerReference && !admitted);
+        await gate.assertOwnership();
+        await assertProtectedErpRemoteMount(remote, backupHost, false);
+        return true;
+      };
+      try {
+        await guard();
+        const {readWorkerRecoveryIndex} = await import('./erp-worker-recovery-index.mjs');
+        const {verifyWorkerRollbackMember} = await import('./erp-worker-rollback-compose.mjs');
+        const member = workerMemberContext(inventory, guard);
+        const context = {...member, storage:Object.freeze({open:member.storage.open.bind(member.storage)})};
+        const reference = await readWorkerRecoveryIndex(context, async (bytes, previous) => {
+          const prior = await verifyWorkerRollbackMember(context, bytes, {reports, session, pin}, verifyRollbackInput);
+          required(isDeepStrictEqual(prior, previous) && prior.backendImage === plan.previousBackend &&
+            prior.containerId === plan.worker.predecessor.id);
+          if (plan.previousBackend === plan.candidateBackend) return;
+          const {withCandidateWorkerRender} = await import('./biometric-worker-candidate-render.mjs');
+          await guard();
+          const images = JSON.parse(execute('/usr/bin/docker', ['--host=unix:///var/run/docker.sock',
+            'image','inspect',plan.candidateBackend]));
+          required(images.length === 1);
+          const original = JSON.parse(bytes.toString('utf8'));
+          await withCandidateWorkerRender({session, rows, reports, request, pin, settings, assertOwnership:guard},
+            plan.worker, images[0], previous, service => {
+              required(service.image === session.controlImage &&
+                isDeepStrictEqual(service.group_add, original.hostConfig.GroupAdd) &&
+                service.environment.SABALAN_DATABASE_TRANSPORT === 'native-postgres-v1' &&
+                original.config.Env.includes('DATABASE_URL=' + service.environment.DATABASE_URL));
+            });
+        });
+        required(digest(reference) && await guard());
+        gate.workerReference = reference;
+      } finally {
+        inspectingWorker = false;
+      }
+    }
     async function capturePreviousWorker() {
       // Only the executing owner can create a member. Observation,
       // online operations and replay must never write checkpoint state.
@@ -1552,7 +1601,7 @@ async function withInstallationOwner(input, work, observationOnly, recoverySteps
       assertOwnership: gate.assertOwnership,
       readVerifiedRecoveryHandoff,
       async readVerifiedDefinitionPin() {
-        required((checking || executing || recovering) && installationGate.getStore() === gate && gate.live &&
+        required((checking || executing || recovering || (staging && inspectingWorker)) && installationGate.getStore() === gate && gate.live &&
           gate.ready && !gate.started && !admitted);
         // The signed read brackets verification with live lease checks.
         const current = await readActiveApproval();
@@ -1676,13 +1725,14 @@ async function withInstallationOwner(input, work, observationOnly, recoverySteps
       },
       async stageApprovedCarriers(stagingPlan) {
         required(staging && installationGate.getStore() === gate && gate.live && gate.ready && !gate.started);
-        gate.started = true;
+        required(!gate.stageRequested);
+        gate.stageRequested = true;
         await gate.assertOwnership();
         required(stagingPlan && Object.isFrozen(stagingPlan) && Array.isArray(stagingPlan.readers) &&
           Object.isFrozen(stagingPlan.readers) && stagingPlan.readers.every(item => item && Object.isFrozen(item) &&
             Object.isFrozen(item.prior) && Object.isFrozen(item.staged)));
         gate.staged = await stageInstallationFleet({session, rows, reports, request, pin, settings, approval, review,
-          stagingPlan: structuredClone(stagingPlan), assertOwnership: gate.assertOwnership});
+          stagingPlan: structuredClone(stagingPlan), assertOwnership: gate.assertOwnership}, inspectWorkerForStage);
         return gate.assertOwnership();
       },
       async withVerifiedStagedFleet(callback) {

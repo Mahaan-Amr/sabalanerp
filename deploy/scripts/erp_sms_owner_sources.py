@@ -23,6 +23,7 @@ _SOURCES = (
     'erp_sms_acquired_readback.py',
     'erp_sms_admission_owner.py',
     'erp_sms_admission_readback.py',
+    'erp_sms_referral.py',
     'erp_sms_attempt.py',
     'erp_sms_before_mutation.py',
     'erp_sms_boundary.py',

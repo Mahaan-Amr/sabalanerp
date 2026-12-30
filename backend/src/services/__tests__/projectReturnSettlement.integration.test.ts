@@ -70,6 +70,20 @@ test('return posting keeps 100 free and 50 debt outstanding without cash backing
       { status:409 });
     await recordCustomerWorkspaceTreasury(db,customer,{ ...f.common,actor:manager,kind:'REVERSE_ALLOCATION',
       allocationId:allocation.allocationIds[0],amountRials:0n,allocations:[],idempotencyKey:randomUUID() });
+    const beforeAdvance = await read();
+    const designate = { ...f.common, kind:'ALLOCATION' as const, allocations:[], amountRials:0n, sourceAllocations:[],
+      idempotencyKey:randomUUID(), designations:[{ creditItemId:credit.id, contractId:contract.id,
+        amountRials:40n, version:beforeAdvance.contracts[0].advance!.version }] };
+    await prepareCustomerAllocationIntent(db,customer,designate);
+    await recordCustomerWorkspaceTreasury(db,customer,designate);
+    const held = await read();
+    assert.equal(held.openItems.find(row=>row.id === credit.id)!.freeRials,60n);
+    await assert.rejects(db.$transaction(tx=>reverseProjectReturnWithin(tx,effects,{...context,actor:manager},f.common.reason)),{status:409});
+    const release = {...designate,idempotencyKey:randomUUID(),allocationVersion:held.allocationVersion,
+      designations:[{...designate.designations[0],release:true,originId:held.advanceMovements[0].id,version:held.allocationVersion!}]};
+    await prepareCustomerAllocationIntent(db,customer,release);
+    await recordCustomerWorkspaceTreasury(db,customer,release);
+    assert.equal((await read()).openItems.find(row=>row.id === credit.id)!.freeRials,100n);
     // The correction owner performs GL cancellation and replacement after undo. Simulate a later failure.
     await assert.rejects(db.$transaction(async tx=>{
       await reverseProjectReturnWithin(tx,effects,{...context,actor:{...f.actor,profile:'ACCOUNTING_MANAGER'}},f.common.reason);

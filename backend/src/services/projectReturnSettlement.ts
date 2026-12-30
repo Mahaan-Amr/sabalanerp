@@ -10,6 +10,16 @@ import type { ProjectReturnReview } from './projectReturnAllocations';
 import { parseExactQuantityAtoms as atoms, formatExactQuantityAtoms as format } from './exactQuantity';
 import { deliverReturnWithin, undoDeliveryWithin } from './projectReturnDelivery';
 import { requireCustomerReversalManager } from './accountingCustomerTreasury';
+import { advanceShares } from './customerAdvanceRelease';
+
+export function returnAdvancesClear(rows: {
+  id:string; originId:string|null; kind:string; deltaRials:Prisma.Decimal; reservedDeltaRials:Prisma.Decimal;
+}[], command:{id:string;movementIds:string[]}) {
+  if (!command.id.startsWith('project-return-credit:')) return rows.length === command.movementIds.length;
+  return command.movementIds.length === 0 && advanceShares(rows.map(row => ({
+    ...row, deltaRials:BigInt(row.deltaRials.toFixed()), reservedDeltaRials:BigInt(row.reservedDeltaRials.toFixed()),
+  }))).every(share => share.remaining === 0n && share.reserved === 0n);
+}
 
 export function splitReturnCredit(final: bigint, redelivery: bigint, debt = 0n) {
   if (final < 0n || redelivery < 0n || debt < 0n) throw new RangeError();
@@ -172,10 +182,10 @@ export async function reverseProjectReturnWithin(tx: Tx, effects: Awaited<Return
     if (credit.sourceKind !== 'PROJECT_RETURN' || credit.allocationLines.length ||
         (!legacy && (command.id !== 'project-return-credit:' + draftId + ':' + creditItemId ||
           command.allocationIds.length || command.movementIds.length)) ||
-        credit.sourceSettlements.length !== command.allocationIds.length || credit.advanceMovements.length !== command.movementIds.length ||
+        credit.sourceSettlements.length !== command.allocationIds.length || !returnAdvancesClear(credit.advanceMovements,command) ||
         credit.sourceSettlements.some(row => !command.allocationIds.includes(row.id) || row.reversedById) ||
-        credit.advanceMovements.some(row => !command.movementIds.includes(row.id) || row.commandKey !== command.id)) return conflict();
-    for (const row of credit.advanceMovements) {
+        (legacy && credit.advanceMovements.some(row => !command.movementIds.includes(row.id) || row.commandKey !== command.id))) return conflict();
+    for (const row of legacy ? credit.advanceMovements : []) {
       await tx.accountingCustomerAdvanceMovement.create({ data: {
         kind: 'RELEASE', commandKey: 'reverse:' + command.id, profileId: credit.profileId, contractId: row.contractId,
         creditItemId, originId: row.id, actorId: context.actor.id, reason, occurredAt: context.documentDate,

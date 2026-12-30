@@ -377,7 +377,17 @@ transition and its first heartbeat in order. Both still require the maintenance
 marker, public 503 responses, the original advisory holder, report, independent
 retention receipt and six container lifetimes. Neither reader issues a
 transition or removes the marker. Never infer public availability from the
-phase name or replay an ambiguous transition.
+phase name or replay an ambiguous transition. The private finish scope consumes
+both commands once under the original holder. The transition and heartbeat leave
+the maintenance marker in place. The private publisher then requires the
+same control image, source pins, original roles, retention and current
+lease before deactivation. It verifies the journal append, absence of the
+marker, public HTTPS and both native ingress paths before notification.
+If deactivation is proven and finish has not been attempted, a failed
+publication attempts one guarded reclosure and requires recovery. Never
+retry an ambiguous command or roll back over possible public writes.
+A lost finish response needs terminal reconciliation. There is no public
+entry point for this continuation.
 
 After the traffic heartbeat, retain the original advisory process through
 finish. The private finish observer holds the active journal descriptor

@@ -60,6 +60,18 @@ def _read_sms_lease(lock, session, identity, advisory_pid, *, phase, admitted=Fa
     return _checkpoint_lease(lock, session, identity, advisory_pid, phase=phase, admitted=admitted)
 
 
+def _cheque_predicate(session):
+    qualification = session['customerChequeQualification']
+    manifest = qualification['manifestSha256']
+    _require(set(qualification) == {'receipt', 'lifecycle', 'manifestSha256'}
+             and qualification['receipt'] is True and qualification['lifecycle'] is True
+             and re.fullmatch('[a-f0-9]{64}', manifest))
+    return f'''AND d."customerChequeAdmission" = jsonb_build_object(
+        'format','sabalan-customer-cheque-admission/v1','deploymentId',d.id,'releaseId',d."releaseId",
+        'buildCommit',d."targetCommit",'checkpointSha256',c->>'checksum',
+        'receipt',true,'lifecycle',true,'manifestSha256','{manifest}'::text)'''
+
+
 def _checkpoint_lease(lock, session, identity, advisory_pid, *, phase, admitted=False, worker=None, pair=None):
     """Only the live release owner can replace full quiet with a bound Worker."""
     try:
@@ -140,15 +152,7 @@ def _checkpoint_lease(lock, session, identity, advisory_pid, *, phase, admitted=
         _require(type(admitted) is bool and (not admitted or phase == 'MIGRATIONS_APPLIED'))
         admission = ''
         if admitted or phase == 'RELEASE_STARTED':
-            qualification = session['customerChequeQualification']
-            manifest = qualification['manifestSha256']
-            _require(set(qualification) == {'receipt', 'lifecycle', 'manifestSha256'}
-                     and qualification['receipt'] is True and qualification['lifecycle'] is True
-                     and re.fullmatch('[a-f0-9]{64}', manifest))
-            admission = f'''AND d."customerChequeAdmission" = jsonb_build_object(
-                'format','sabalan-customer-cheque-admission/v1','deploymentId',d.id,'releaseId',d."releaseId",
-                'buildCommit',d."targetCommit",'checkpointSha256',c->>'checksum',
-                'receipt',true,'lifecycle',true,'manifestSha256','{manifest}'::text)'''
+            admission = _cheque_predicate(session)
         # All interpolated values are checked identifiers, integers or digests.
         # Read only one bounded chunk per query. Bind all chunks to the
         # exact PostgreSQL JSONB bytes and the same lease and advisory holder.

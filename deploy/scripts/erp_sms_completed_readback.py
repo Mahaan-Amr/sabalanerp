@@ -12,7 +12,7 @@ from erp_native_release import ROOT, STATE, observer
 from erp_sms_checkpoint import _same_json
 from erp_sms_checkpoint_marker import _DIRECTORY
 from erp_sms_gate_owner import _NAMES
-from erp_sms_lease import _private, _require, _unique
+from erp_sms_lease import _cheque_predicate, _private, _require, _unique
 from erp_sms_return import _compare_record, sms_return_catalog_sql, sms_return_observation
 
 
@@ -109,7 +109,7 @@ def _completed_readback(*, lock, guard, advisory_pid, identity, passed, report_p
             CROSS JOIN LATERAL ({fragment}) AS s
             CROSS JOIN LATERAL (SELECT d."checkpointJson" AS c,
               convert_to((d."reportJson" - 'sepidarPartyEffectiveDates')::text,'UTF8') AS payload) meta
-            WHERE ({initial[0]}) AND current_setting('listen_addresses')=''
+            WHERE ({initial[0]}) {_cheque_predicate(passed)} AND current_setting('listen_addresses')=''
               AND EXISTS (SELECT FROM pg_stat_activity WHERE pid={initial[3]} AND client_addr IS NULL)
               AND NOT EXISTS (SELECT FROM pg_prepared_xacts)
               AND d.id='{operation}' AND d."releaseId"='{operation[7:]}' AND d."targetCommit"='{target}'

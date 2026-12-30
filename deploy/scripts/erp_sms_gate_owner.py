@@ -130,8 +130,7 @@ def _run_release_gates(*, lock, session, identity, pin, candidate, deadline, bou
         require(latest == pins and _same_json(document, report) and remaining() > 0)
         from erp_sms_gates_journal import _gates_journal, _traffic_journal
         transition, renewal = _gates_journal(lock=lock, session=session, guard=guard, deadline=deadline)
-        current = session
-        for action, observe in (('finish-gates', transition), ('heartbeat', renewal)):
+        def advance(current, action, observe):
             require(_sms_checkpoint_retention(lock=lock, session=current, stage='AFTER_CHECKPOINT') == receipt)
             args, command_env = _drained_command(session=current, identity=identity, graph=graph,
                 image_inspect=control, action=action, after_retention=True,
@@ -152,8 +151,11 @@ def _run_release_gates(*, lock, session, identity, pin, candidate, deadline, bou
             finally:
                 command_env.clear()
             cut = observe()
-            current = cut[0]
             require(live_pair(phase_cut=cut) is None and read()[0] == pins)
+            return cut
+
+        current = advance(session, 'finish-gates', transition)[0]
+        current = advance(current, 'heartbeat', renewal)[0]
         require(admission() is None)
         boundary(current)
         require(read()[0] == pins and remaining() > 0)
@@ -174,35 +176,31 @@ def _run_release_gates(*, lock, session, identity, pin, candidate, deadline, bou
             lock=lock, session=current, guard=guard, deadline=deadline)
         boundary(current)
         require(remaining() > 0)
-        position = 0
+        consumed = False
 
-        def observe(index, snapshot):
-            nonlocal position
+        def advance_traffic():
+            # A separate, one-use continuation. Keep the public maintenance
+            # responses and marker through both commands and every readback.
+            nonlocal consumed
             try:
-                require(index == position)
-                position = -1
-                cut = snapshot()
-                opened = cut[0]
-                require(live_pair(phase_cut=cut) is None)
+                require(not consumed)
+                consumed = True
+                boundary(current)
+                require(ingress() == original and read()[0] == pins)
+                opened = advance(current, 'begin-traffic', transition_read)[0]
                 boundary(opened)
+                cut = advance(opened, 'heartbeat', heartbeat_read)
+                boundary(cut[0])
                 latest, document = read()
                 require(latest == pins and _same_json(document, report) and ingress() == original
-                        and _sms_checkpoint_retention(lock=lock, session=opened, stage='AFTER_CHECKPOINT') == receipt)
-                boundary(opened)
+                        and _sms_checkpoint_retention(lock=lock, session=cut[0], stage='AFTER_CHECKPOINT') == receipt)
+                boundary(cut[0])
                 require(remaining() > 0)
-                position = index + 1
                 return cut
             except Exception:
-                position = -1
                 raise RuntimeError('ERP_SMS_TRAFFIC_OBSERVATION_HOLD') from None
 
-        def after_transition():
-            return observe(0, transition_read)
-
-        def after_heartbeat():
-            return observe(1, heartbeat_read)
-
-        return current, pins, frozen, after_transition, after_heartbeat
+        return current, pins, frozen, receipt.copy(), advance_traffic
     except Exception:
         raise RuntimeError('ERP_SMS_RELEASE_GATES_HOLD') from None
     finally:

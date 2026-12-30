@@ -256,7 +256,7 @@ def _acquire_watched(*, lock, operation, maintenance, comparison, operator_commi
                                         candidate=candidate, api=api, live_pair=live_pair,
                                         performance=performance, deadline=window[0])
                                     guard()
-                                passed, report, frozen, transitioned, renewed = _run_release_gates(
+                                passed, report, frozen, retained, advance_traffic = _run_release_gates(
                                     lock=lock, session=started, identity=identity,
                                     pin=pin, candidate=candidate, deadline=window[0], boundary=boundary,
                                     checkpoint_hash=checkpoint_hash, live_pair=live_pair, guard=guard, admission=gates,
@@ -270,33 +270,21 @@ def _acquire_watched(*, lock, operation, maintenance, comparison, operator_commi
                                 committed = deepcopy(passed)
                                 attempted = False
 
-                                @contextmanager
-                                def finish_observation():
+                                def publish():
                                     nonlocal attempted
                                     require(not attempted)
                                     attempted = True
                                     guard()
-                                    cut = renewed()
+                                    cut = advance_traffic()
                                     boundary(cut[0])
                                     with _finish_journal(lock=lock, traffic_cut=cut, guard=guard,
                                                          deadline=window[0]) as (removed, before, after):
-                                        ready = False
-
-                                        def after_off():
-                                            nonlocal ready
-                                            ready = False
-                                            require(live_pair(removal=removed()) is None)
-                                            guard()
-                                            ready = True
-
-                                        def before_finish(result):
-                                            nonlocal ready
-                                            require(ready)
-                                            ready = False
-                                            live_pair()
-                                            before(result)
-
-                                        yield after_off, before_finish
+                                        from erp_sms_publication import _publish_enrolled
+                                        _publish_enrolled(lock=lock, cut=cut, identity=identity, advisory_pid=holder.pid,
+                                            pin=pin, candidate=candidate, operator_commit=operator_commit,
+                                            guard=guard, deadline=window[0], plan_raw=raw, frozen=frozen,
+                                            checkpoint_hash=checkpoint_hash, retained=retained, boundary=boundary,
+                                            live_pair=live_pair, removed=removed, before=before)
                                         outcome, _, _ = after()
                                         require(outcome == 'COMPLETED')
                                         _completed_readback(lock=lock, guard=guard, advisory_pid=holder.pid,
@@ -307,7 +295,7 @@ def _acquire_watched(*, lock, operation, maintenance, comparison, operator_commi
                                         _open_ingress(lock, held)
                                     guard()
 
-                                return passed, candidate, api, live_pair, performance, report, transitioned, finish_observation
+                                return deepcopy(passed), candidate, api, publish
 
                             return installation, reference, observe_interruption, advance_release
 

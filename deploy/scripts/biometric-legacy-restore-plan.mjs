@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual as same, types } from 'node:util';
+import { verifyLegacyCreationCensus } from './biometric-legacy-created.mjs';
 import { digest } from './biometric-registry-state.mjs';
 import { enrollmentWorker } from './erp-enrolled-cut.mjs';
 import { withRecoveredApis } from './erp-retained-api-recovery.mjs';
@@ -65,6 +66,16 @@ export async function withLegacyRestoreInputs(options, plan, consume) {
     !types.isAsyncFunction(consume) && !types.isGeneratorFunction(consume) && !types.isProxy(consume));
   const result = await renderPair(options, {plan, pins, consume});
   check(same(result.plan, plan));
+}
+
+// No creation authority. The restoring owner supplies the exact Engine
+// results under its own phase guard, after removing any staged names.
+// Reuse the sealed inputs while both buffers are live and zero them on exit.
+export async function checkLegacyCreation(options, plan, {before, after, createdIds}) {
+  await withLegacyRestoreInputs(options, plan, (worker, api) => {
+    verifyLegacyCreationCensus({plan, inventory: options.context.inventory,
+      before, after, createdIds}, worker, api);
+  });
 }
 
 async function renderPair({context, prior, session, reports, pin, recheck,

@@ -17,7 +17,7 @@ from erp_sms_return import sms_installation_bytes
 from native_advisory import InheritedHost
 
 
-def _serve_source(*, lock, deadline, custody_source, installation, reference, before=False):
+def _serve_source(*, lock, deadline, custody_source, installation, reference, before=False, accept_grant=None):
     """Serve one local peer synchronously. CLOSE is transport EOF, never a receipt."""
     path = BASE / 'sms-source.sock'
     owner = os.getpid()
@@ -45,14 +45,16 @@ def _serve_source(*, lock, deadline, custody_source, installation, reference, be
         require(pid > 1 and uid == gid == 0)
         admin = _admin_session(pid)
         stored = None
+        issued = False
         seen = set()
         pending = bytearray()
         while True:
+            limit = 8192 if before and stored and not issued else 72
             while b'\n' not in pending:
-                require(len(pending) < 72)
+                require(len(pending) < limit)
                 peer.settimeout(guard())
                 try:
-                    chunk = peer.recv(72 - len(pending))
+                    chunk = peer.recv(limit - len(pending))
                 except socket.timeout:
                     continue
                 require(chunk)
@@ -73,8 +75,22 @@ def _serve_source(*, lock, deadline, custody_source, installation, reference, be
                         continue
                 guard()
                 return stored
-            require(stored is None)
             admin()
+            if before and stored and line.startswith(b'ISSUE '):
+                require(not issued and not pending and callable(accept_grant))
+                issued = True
+                match = re.fullmatch(rb'ISSUE ([a-f0-9]{64}) ([A-Za-z0-9+/]+={0,2})', line)
+                require(match)
+                digest = match[1].decode('ascii')
+                raw = base64.b64decode(match[2], validate=True)
+                require(base64.b64encode(raw) == match[2] and hashlib.sha256(raw).hexdigest() == digest)
+                guard()
+                accept_grant(raw, digest, stored, admin)
+                admin()
+                peer.settimeout(guard())
+                peer.sendall(b'BOUND\n')
+                continue
+            require(stored is None)
             if before and line.startswith(b'DRAIN '):
                 require(seen and not pending)
                 _, _, (drain, _, _) = custody_source()
@@ -141,9 +157,9 @@ def _serve_source(*, lock, deadline, custody_source, installation, reference, be
                     and type(deadline) in (float, int) and callable(custody_source)
                     and type(before) is bool)
             if before:
-                require(installation is None and reference is None)
+                require(installation is None and reference is None and callable(accept_grant))
             else:
-                require(type(installation) is bytes and 0 < len(installation) <= 16384 and type(reference) is dict)
+                require(accept_grant is None and type(installation) is bytes and 0 < len(installation) <= 16384 and type(reference) is dict)
                 original = reference.copy()
                 encoded = base64.b64encode(installation).decode('ascii')
             held = lock.check()

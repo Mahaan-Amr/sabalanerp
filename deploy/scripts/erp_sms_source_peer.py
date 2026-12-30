@@ -137,7 +137,8 @@ def _connect_source():
             try:
                 def bind_result(frame):
                     nonlocal ready
-                    _require(ready and re.fullmatch(rb'(?:STORED|DRAIN) [a-f0-9]{64}\n', frame))
+                    _require(ready and len(frame) <= 8192 and re.fullmatch(
+                        rb'(?:(?:STORED|DRAIN) [a-f0-9]{64}|ISSUE [a-f0-9]{64} [A-Za-z0-9+/]+={0,2})\n', frame))
                     ready = False
                     guard()
                     stream.sendall(frame)

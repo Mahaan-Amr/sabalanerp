@@ -176,11 +176,12 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
             drain, comparison, execute_sms = _open_sms_owner(**common, session=target, deadline=deadline)
             boundary()
             attempted = comparing = compared = False
+            issued_pins = None
 
             def compare_before():
                 # No authority or expected grant is sent to the archive host.
                 # Keep the original timestamps and both file descriptors.
-                nonlocal comparing, compared
+                nonlocal comparing, compared, issued_pins
                 require(not attempted and not comparing and not compared)
                 comparing = True
                 from contextlib import ExitStack
@@ -225,18 +226,44 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                                      tokenSha256=hashlib.sha256(target['leaseToken'].encode('ascii')).hexdigest())
                         return database, deepcopy(metadata), (drain, raw, lease)
 
+                    def accept(raw, digest, delivery, admin):
+                        nonlocal issued_pins
+                        from erp_sms_grant_store import _store_issued_grant
+                        require(issued_pins is None and raw == comparison
+                                and delivery == hashlib.sha256(drain).hexdigest())
+
+                        # Bracket publication with the full traffic and fleet census.
+                        # Each individual file read retains the original owner,
+                        # lock, pinned directory, SQL lease and both deadlines.
+                        def current():
+                            admin()
+                            base_guard()
+                            within_window()
+                            recheck()
+                            require(time.monotonic() < end)
+                            admin()
+
+                        source()
+                        _store_issued_grant(lock=lock, guard=current, operation=operation,
+                                            issued=raw, grant_digest=digest, drain_digest=delivery,
+                                            hold_digest=hold_pin)
+                        source()
+                        issued_pins = digest, delivery, hold_pin
+
                     require(_serve_source(lock=lock, deadline=end, custody_source=source,
-                                          installation=None, reference=None, before=True) == hashlib.sha256(drain).hexdigest())
+                                          installation=None, reference=None, before=True,
+                                          accept_grant=accept) == hashlib.sha256(drain).hexdigest())
                     source()
                 compared = True
                 comparing = False
 
-            def run(*, grant_digest, drain_digest, hold_digest):
+            def run():
                 # The protected owner supplies independent pins. Nothing
                 # computed from the comparison here can admit the transaction.
                 nonlocal attempted
-                require(not attempted and compared and not comparing)
+                require(not attempted and compared and not comparing and issued_pins is not None)
                 attempted = True
+                grant_digest, drain_digest, hold_digest = issued_pins
                 boundary()
                 # No lease or quiet queries until the supervised child exits.
                 installation, reference, current_catalog = execute_sms(

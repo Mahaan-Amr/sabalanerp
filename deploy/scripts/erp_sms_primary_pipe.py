@@ -60,7 +60,7 @@ def _read_pipe():
                 while True:
                     guard()
                     line = bytearray()
-                    while len(line) < 72:
+                    while len(line) < (8192 if bound == b'DRAIN' else 72):
                         byte = os.read(0, 1)
                         require(byte)
                         line.extend(byte)
@@ -70,13 +70,20 @@ def _read_pipe():
                         require(seen and os.read(0, 1) == b'')
                         guard()
                         break
-                    require(not bound)
                     admin()
+                    if bound == b'DRAIN' and line.startswith(b'ISSUE '):
+                        require(re.fullmatch(rb'ISSUE [a-f0-9]{64} [A-Za-z0-9+/]+={0,2}\n', line))
+                        bind_result(bytes(line))
+                        admin()
+                        bound = b'ISSUED'
+                        send(b'BOUND\n')
+                        continue
+                    require(not bound)
                     if line.startswith((b'STORED ', b'DRAIN ')):
                         require(seen and re.fullmatch(rb'(STORED|DRAIN) [0-9a-f]{64}\n', line))
                         bind_result(bytes(line))
                         admin()
-                        bound = True
+                        bound = bytes(line.split(b' ', 1)[0])
                         send(b'BOUND\n')
                         continue
                     match = re.fullmatch(rb'READ ([0-9a-f]{64})\n', line)

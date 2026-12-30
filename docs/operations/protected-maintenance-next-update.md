@@ -182,10 +182,15 @@ operation and authenticated manifest, registry and review digests. A separate
 administrative SSH process acquires FD9 without waiting and rereads the
 qualified manifest, live armed fleet, database identity and protected hold
 copy around verification of the original images. It returns only the static
-comparison fields. Use its one-shot closure with the independently verified
-checkpoint digest while the original owner serves compare_before. No receipt
-bytes, lease token or message contents enter the pre-drain response.
-The workstation reads all 560
+comparison fields. The workstation checks the published main commit before
+the drain. Its compare and issue_for_maintenance closures share one attempt.
+Use only one while the original owner serves compare_before. Neither takes
+a caller-selected checkpoint. Under both storage locks, the independent
+host reads the exact operation's sidecar twice and checks the target,
+canonical metadata, archive identity and size. Its checksum selects the
+subsequent full encrypted archive comparison. Both reads share the original
+deadline. No hold bytes, lease token or message contents enter the pre-drain
+response. The workstation reads all 560
 migration blobs directly from the selected application commit and compares
 the 558 baseline and both additions with the pinned controller. Only the
 original FD9 owner rechecks the live lease. The workstation removes the
@@ -194,9 +199,18 @@ Neither the lease token nor the expected grant leaves the owner. Under
 both storage locks the backup host compares the encrypted archive, stopped
 Worker observation and predecessor hold for exactly three messages. Only
 after successful backup exit can the workstation return the original drain
-digest. This consumes the original 180-second window, creates no grant and
-writes no receipt. Failure requires a new protected operation. Supply only
-independently authenticated pins to that runner. It checks the closed fleet,
+digest. Comparison alone creates no grant and leaves the runner closed.
+Only the independent workstation performing the authorized combined
+Maintenance release may call issue_for_maintenance. This path requires the
+reviewed application and artifact manifest, unchanged application trees,
+published controller and a clean checkout. It sends its own grant and digest
+on the same authenticated channel after successful backup exit. The primary
+checks the exact bytes under FD9, stores them exclusively with mode 0400,
+syncs the file and directory and rereads all three inputs. Keep any partial
+file for reconciliation. The zero-argument runner consumes only those
+received pins after clean channel closure within the original 180 seconds.
+No CLI, schema change or automatic retry is authorized by opening a channel.
+The runner checks the closed fleet,
 maintenance and lease on both sides of the supervised command and keeps the
 child result separate from the installation record. Its third result,
 serve_custody, serves one root-only local socket under the original lock,

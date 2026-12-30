@@ -17,7 +17,7 @@ _ROOT = Path(__file__).resolve().parents[1]
 _PRIMARY = ('erp_sms_admin_channel', 'erp_sms_source_peer', 'erp_sms_primary_pipe')
 _BACKUP = ('erp_sms_admin_channel', 'independent_drill_bootstrap', 'independent_drill_restore', 'independent_drill_seed',
            'erp_sms_custody', 'erp_sms_custody_preflight', 'erp_sms_return', 'erp_sms_install_compare',
-           'erp_sms_initial_archive', 'erp_sms_initial_source', 'erp_sms_initial_admission', 'erp_sms_backup_pipe')
+           'erp_sms_initial_archive', 'erp_sms_initial_source', 'erp_sms_initial_admission', 'erp_sms_checkpoint_scope', 'erp_sms_backup_pipe')
 _BOOT = """
 import hashlib, json, os, stat, sys
 from pathlib import Path
@@ -51,7 +51,7 @@ verify()
 null = os.lstat('/dev/null')
 check(sys.pycache_prefix == '/dev/null' and stat.S_ISCHR(null.st_mode)
       and null.st_uid == 0 and null.st_rdev == os.makedev(1, 3))
-if module == 'erp_sms_backup_pipe':
+if module in ('erp_sms_backup_pipe', 'erp_sms_checkpoint_scope'):
     check(not os.path.lexists(base / '__pycache__'))
 sys.path.append(str(base))
 import importlib
@@ -59,7 +59,7 @@ entry = importlib.import_module(module)
 verify()
 result = getattr(entry, method)(*args)
 verify()
-if method in ('_reader_census', '_read_armed_scope'):
+if method in ('_reader_census', '_read_armed_scope', '_read_checkpoint_scope'):
     if method == '_reader_census':
         check(result['hold'] is True)
     frame = (json.dumps(result, sort_keys=True, separators=(',', ':')) + chr(10)).encode('ascii')
@@ -80,7 +80,7 @@ def _pins(commit, names):
     return {name: hashlib.sha256(source(name)).hexdigest() for name in names}
 
 
-def _command(commit, backup, scope, *, interruption=False, before=False, armed=False):
+def _command(commit, backup, scope, *, interruption=False, before=False, armed=False, checkpoint=False):
     names = _BACKUP if backup else _PRIMARY
     if interruption or armed:
         _require(not backup and scope is not None and not before and not (interruption and armed))
@@ -100,6 +100,9 @@ def _command(commit, backup, scope, *, interruption=False, before=False, armed=F
     if backup and scope is not None:
         method, args = ('_before_pipe' if before else '_retain_pipe'), scope
     module = names[-1]
+    if checkpoint:
+        _require(backup and not (before or armed or interruption) and len(scope) == 2)
+        module, method, args = 'erp_sms_checkpoint_scope', '_read_checkpoint_scope', scope
     if armed:
         module, method, args = 'erp_sms_admission_scope', '_read_armed_scope', (commit, *scope)
     if interruption:
@@ -124,6 +127,10 @@ def _pre_drain_scope(*, operator_commit, operation, target, manifest_digest, reg
              and re.fullmatch('[a-f0-9]{40}', target)
              and all(re.fullmatch('[a-f0-9]{64}', value)
                      for value in (manifest_digest, registry_digest, maintenance, comparison)))
+    published = subprocess.check_output(
+        ['git', 'ls-remote', '--exit-code', 'origin', 'refs/heads/main'], cwd=_ROOT,
+        stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20)
+    _require(published.splitlines() == [(operator_commit + '\trefs/heads/main').encode('ascii')])
     args = operation, manifest_digest, registry_digest, maintenance, comparison
     command = _command(operator_commit, False, args, armed=True)
     with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -146,15 +153,80 @@ def _pre_drain_scope(*, operator_commit, operation, target, manifest_digest, reg
              and all(re.fullmatch('sha256:[a-f0-9]{64}', result[k]) for k in ('control_image', 'previous'))
              and all(re.fullmatch('[a-f0-9]{64}', result[k]) for k in ('worker', 'hold_sha256')))
     _reviewed(operator_commit)
+    # Prepare the pinned backup command before service drain.
+    backup = _command(operator_commit, True, (operation, target), checkpoint=True)
     # Borrow this exact observation once. An interrupted read cannot be
     # retried using a different operation, worker or checkpoint.
-    def compare(*, checkpoint_sha256):
+    def consume(issuer):
         nonlocal result
         current, result = result, None
         _require(current is not None)
-        return _compare_before_sms(**current, checkpoint_sha256=checkpoint_sha256)
+        deadline = time.monotonic() + 180
+        _reviewed(operator_commit)
+        with subprocess.Popen(backup, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, close_fds=True,
+                              creationflags=subprocess.CREATE_NO_WINDOW) as child:
+            try:
+                _require(child.wait(timeout=deadline - time.monotonic()) == 0)
+                data = child.stdout.read(68)
+            finally:
+                if child.poll() is None:
+                    child.kill()
+        _require(re.fullmatch(rb'"[a-f0-9]{64}"\n', data) and time.monotonic() < deadline)
+        checksum = json.loads(data)
+        observation = _compare_before_sms(**current, checkpoint_sha256=checksum,
+                                          deadline=deadline, issuer=issuer)
+        _require(time.monotonic() < deadline)
+        return observation, checksum
 
-    return compare
+    def compare():
+        return consume(None)
+
+    def issue_for_maintenance():
+        # This is a separate protected workstation action for the reviewed
+        # combined migration. Never select a release from the SSH response.
+        _require(target == 'd9eac8a0a5333587c8693afd4536f417079442a9'
+                 and manifest_digest == 'b50ee080b8cf810987ab8792a77f91b02e5ccf131d3caa85564a4014991016b5')
+        _reviewed(operator_commit)
+        def git(*args):
+            return subprocess.check_output(['git', '--no-replace-objects', *args], cwd=_ROOT,
+                                           stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=12)
+        _require(git('rev-parse', 'origin/main').strip() == operator_commit.encode('ascii')
+                 and not git('status', '--porcelain', '--untracked-files=all')
+                 and git('merge-base', target, operator_commit).strip() == target.encode('ascii')
+                 and all(git('rev-parse', target + ':' + name) == git('rev-parse', operator_commit + ':' + name)
+                         for name in ('backend', 'frontend')))
+        _require(result is not None)
+        fixed = result.copy()
+        used = False
+
+        def issue(checksum, sources, live):
+            nonlocal used
+            _require(not used)
+            used = True
+            _reviewed(operator_commit)
+            lease, database = live['lease'], live['database']
+            _require(lease['planSha256'] == maintenance and lease['image'] == fixed['control_image']
+                     and database['auth'] == 'scram' and database['database'] == 'sabalanerp'
+                     and database['operator'] == database['peerRole'] != 'sabalan_application_runtime'
+                     and 0 <= time.time_ns() - _utc_ns(live['observedAt']) < 180_000_000_000)
+            # Derive the decision from the protected pre-drain selection,
+            # independent Git history, locked archive and live transaction.
+            # No grant template or proposed digest is accepted from primary.
+            grant = dict(format='sabalan-native-sms-tracking-grant/v1', operation=operation,
+                         release=operation[7:], target=target, worker=fixed['worker'],
+                         previous=fixed['previous'], hold=fixed['hold_sha256'], image=fixed['control_image'],
+                         delivery=live['delivery'], checkpoint=checksum, tokenSha256=lease['tokenSha256'],
+                         rows=lease['rows'], pid=lease['pid'], birth=lease['birth'],
+                         system=database['systemIdentifier'], oid=database['databaseOid'],
+                         operator=database['operator'], **sources)
+            return (json.dumps(grant, sort_keys=True, separators=(',', ':'), allow_nan=False) + '\n').encode('ascii')
+
+        _, checkpoint = consume(issue)
+        _require(used)
+        return checkpoint
+
+    return compare, issue_for_maintenance
 
 
 def _observe_interrupted_readers(*, operator_commit, operation, target):
@@ -221,7 +293,7 @@ def _workstation_observation(source, raw, admitted):
 
 
 def _compare_before_sms(*, operator_commit, operation, target, checkpoint_sha256,
-                        plan_sha256, control_image, worker, previous, hold_sha256):
+                        plan_sha256, control_image, worker, previous, hold_sha256, deadline, issuer):
     # Fixed out of band from the admitted image selection and pre-drain fleet.
     # Return observations only after both authenticated sessions have succeeded.
     admitted = (plan_sha256, control_image, worker, previous, hold_sha256)
@@ -240,7 +312,9 @@ def _compare_before_sms(*, operator_commit, operation, target, checkpoint_sha256
     review = dict(__file__=str(path), __name__='erp_sms_reviewed_sources')
     exec(compile(raw, str(path), 'exec'), review)
     sources = review['_reviewed_sms_sources'](operator_commit, target)
-    live = _relay(operator_commit, (operation, target, checkpoint_sha256), admitted=admitted)
+    sender = None if issuer is None else lambda live: issuer(checkpoint_sha256, sources, live)
+    live = _relay(operator_commit, (operation, target, checkpoint_sha256), admitted=admitted,
+                  deadline=deadline, sender=sender)
     return dict(live=live, sources=sources)
 
 
@@ -262,17 +336,21 @@ def _reviewed(operator_commit):
     _require(reviewed == Path(__file__).read_bytes())
 
 
-def _relay(operator_commit, scope, *, admitted=None):
+def _relay(operator_commit, scope, *, admitted=None, deadline=None, sender=None):
     """Call only from the reviewed checkout during serve_custody. Never retry."""
     try:
         _reviewed(operator_commit)
         before = admitted is not None
-        _require(not before or scope is not None)
+        _require((not before or scope is not None) and (sender is None or before and callable(sender)))
         observation = None
         verb = b'DRAIN ' if before else b'STORED '
         commands = [_command(operator_commit, backup, scope, before=before) for backup in (False, True)]
         with ExitStack() as stack:
-            deadline = time.monotonic() + (180 if before else 720)
+            if before:
+                _require(0 < deadline - time.monotonic() <= 180)
+            else:
+                _require(deadline is None)
+                deadline = time.monotonic() + 720
             def start(command):
                 proc = stack.enter_context(subprocess.Popen(
                     command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
@@ -356,6 +434,17 @@ def _relay(operator_commit, scope, *, admitted=None):
                 _require(primary.poll() is None and time.monotonic() < deadline)
                 primary.stdin.write(verb + stored.encode('ascii') + b'\n')
                 primary.stdin.flush()
+                _require(primary.stdout.readline(7) == b'BOUND\n'
+                         and primary.poll() is None and time.monotonic() < deadline)
+
+            if sender is not None:
+                _require(observation['delivery'] == stored and independent.returncode == 0)
+                issued = sender(observation)
+                frame = b'ISSUE ' + hashlib.sha256(issued).hexdigest().encode('ascii') + b' ' + base64.b64encode(issued) + b'\n'
+                _require(len(frame) <= 8192 and primary.poll() is None and time.monotonic() < deadline)
+                primary.stdin.write(frame)
+                primary.stdin.flush()
+                del issued, frame
                 _require(primary.stdout.readline(7) == b'BOUND\n'
                          and primary.poll() is None and time.monotonic() < deadline)
 

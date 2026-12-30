@@ -1,9 +1,33 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {bindReaderRecovery,archivedReaderRecovery} from '../deploy/scripts/biometric-reader-recovery-pin.mjs';
+import {bindReaderRecovery,archivedReaderRecovery,nativeReaderBytes,verifyApiReturn} from '../deploy/scripts/biometric-reader-recovery-pin.mjs';
 
 const hash = data => createHash('sha256').update(data).digest('hex');
+
+test('native receipt preserves Python key order, ASCII escaping and final LF',()=>{
+  assert.equal(nativeReaderBytes({b:2,a:{z:'ب',a:1}}),'{"a":{"a":1,"z":"\\u0628"},"b":2}\n');
+  assert.throws(()=>nativeReaderBytes({pid:1.1}));
+});
+
+test('API-only recovery ties the new active owner to the exact archived terminal and unchanged Worker',()=>{
+  const worker=hash('worker');
+  const oldId='1'.repeat(48), newId='2'.repeat(48);
+  const terminal={buildId:'build',clusterIdentifier:'123',commandSha256:hash('start'),commit:'a'.repeat(40),
+    connection:{port:5432},databaseQuiet:true,edgeAddress:'127.0.0.1',format:'sabalan-runtime-native/v1',
+    initialDatabase:{name:'sabalanerp',oid:42},instanceId:oldId,namespace:'sabalan-rt-'+oldId,
+    nativeReaped:true,nativeStatus:0,phase:'QUIESCENT',role:'erp-api',workerSha256:worker};
+  const pin=hash(JSON.stringify(terminal));
+  const {databaseQuiet,nativeStatus,nativeReaped,...fields}=terminal;
+  const active={...fields,instanceId:newId,namespace:'sabalan-rt-'+newId,phase:'ACTIVE',
+    previousSha256:hash(JSON.stringify(terminal)+'\n')};
+  verifyApiReturn(terminal,pin,active,worker);
+  for(const change of [{previousSha256:pin},{workerSha256:hash('other')},{instanceId:oldId,namespace:terminal.namespace},
+    {edgeAddress:'127.0.0.2'},{buildId:'other'},{phase:'QUIESCENT'},{initialDatabase:{name:'sabalanerp',oid:43}}])
+    assert.throws(()=>verifyApiReturn(terminal,pin,{...active,...change},worker));
+  assert.throws(()=>verifyApiReturn(terminal,hash('other terminal'),active,worker));
+  assert.throws(()=>verifyApiReturn(terminal,pin,active,hash('other worker')));
+});
 const template = {format:'sabalan-biometric-reader-recovery/v1',deploymentId:'deploy-live',
   releaseId:'live',targetCommit:'a'.repeat(40),maintenanceSha256:hash('m'),rollbackReleaseSetSha256:hash('set'),
   executorSha256:hash('executor'),readbackSha256:hash('read'),restoreSha256:hash('restore'),

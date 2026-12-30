@@ -1,4 +1,4 @@
-import {archivedReaderRecovery} from './biometric-reader-recovery-pin.mjs';
+import {archivedReaderRecovery,nativeReaderBytes,verifyApiReturn} from './biometric-reader-recovery-pin.mjs';
 /**
  * Independent backup owner only. A successful comparison grants no authority.
  * No signing, response construction, private key access, CLI or caller-supplied policy.
@@ -697,16 +697,6 @@ function priorDrain(r, rows, policy, source, root, uid, capture, verifier) {
   return prior.independentReadback;
 }
 
-// Match the native owner's sorted, compact ASCII JSON and final LF.
-function nativeReaderBytes(claim) {
-  const text = JSON.stringify(claim, (_, value) => {
-    if (typeof value === 'number') check(Number.isSafeInteger(value));
-    if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
-    return Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]]));
-  });
-  return text.replace(/[\u007f-\uffff]/g, unit => '\\u' + unit.charCodeAt(0).toString(16).padStart(4, '0')) + '\n';
-}
-
 // Reconstruct the controller's inventory from two independent-custody captures.
 // Neither the request nor the transfer directory supplies a reader list.
 function readerObservations(r, rows, policy, source, second, step) {
@@ -911,6 +901,11 @@ function verifyRecoveryCensus(r, policy, source, second, inventory, terminals, s
     !Object.hasOwn(source, 'rebindGrantSha256'));
   if (after) {
     const current = inventory.carriers.find(c => c.id === container);
+    if (container !== worker.id && !changedWorker) {
+      const terminal = state.gateFleet.find(item => item.container === container).claim;
+      const active = source.fleet.find(item => item.container === container).claim;
+      verifyApiReturn(terminal,gate.terminalClaims[position],active,worker.activeClaimSha256);
+    }
     const started = Date.parse(source.fleet.find(item => item.container === container).startedAt);
     check(pending.delete(container) && (!changedWorker || state.grants.has(container)) &&
       started > state.last && started <= source.observedAt);

@@ -5,6 +5,33 @@ const digest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 function check(ok) { if (!ok) throw new Error('ERP_READER_RECOVERY_PIN_UNPROVEN'); }
 
+// The gate hashes parsed terminal JSON. The native owner hashes the sorted
+// ASCII file including its final LF. Neither digest authorizes a restart.
+export function verifyApiReturn(terminal,terminalPin,active,worker) {
+  check(digest(worker) && digest(terminalPin) && sha(JSON.stringify(terminal)) === terminalPin &&
+    terminal.phase === 'QUIESCENT' && terminal.nativeReaped === true && terminal.nativeStatus === 0 &&
+    terminal.databaseQuiet === true && terminal.role === 'erp-api' && terminal.workerSha256 === worker &&
+    terminal.format === 'sabalan-runtime-native/v1' && active.phase === 'ACTIVE');
+  for (const field of ['format','role','workerSha256','buildId','commit','commandSha256','edgeAddress',
+    'clusterIdentifier','connection','initialDatabase']) {
+    check(Object.hasOwn(terminal,field) && same(terminal[field],active[field]));
+  }
+  for (const claim of [terminal,active]) {
+    check(typeof claim.instanceId === 'string' && /^[a-f0-9]{48}$/.test(claim.instanceId) &&
+      claim.namespace === 'sabalan-rt-'+claim.instanceId);
+  }
+  check(active.namespace !== terminal.namespace && active.previousSha256 === sha(nativeReaderBytes(terminal)));
+}
+
+export function nativeReaderBytes(claim) {
+  const text = JSON.stringify(claim, (_,value) => {
+    if (typeof value === 'number') check(Number.isSafeInteger(value));
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+    return Object.fromEntries(Object.keys(value).sort().map(key=>[key,value[key]]));
+  });
+  return text.replace(/[\u007f-\uffff]/g,unit=>'\\u'+unit.charCodeAt(0).toString(16).padStart(4,'0'))+'\n';
+}
+
 // Only these two values depend on the inventory heartbeat. The template is
 // separately installed under root custody after verifying both readers.
 export function bindReaderRecovery(template, inventorySha256, workerDefinitionSha256) {

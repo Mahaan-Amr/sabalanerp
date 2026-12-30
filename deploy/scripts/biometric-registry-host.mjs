@@ -1878,7 +1878,7 @@ function drainIntentGuard({file, request, rows, approval, binding, remote, trust
 
 // Consume only signed observations. The controller owns the intent file and
 // the census. Neither the order nor a step selector is supplied by its caller.
-function readerRecoverySteps({reports, remote, trust, request, binding, approval, entry, admission, guard, erpWorkerSha256}) {
+function readerRecoverySteps({reports, remote, trust, request, binding, approval, entry, admission, guard, erpWorkerSha256, verifyApiReturn}) {
   const {deploymentId, releaseId, targetCommit, heartbeat, maintenanceSha256} = request;
   const {inventory, inventorySha256, rollbackInventory} = entry;
   const {stopped, terminalClaims, finished, drainIntentSha256, recoveryReadySha256,
@@ -1939,6 +1939,7 @@ function readerRecoverySteps({reports, remote, trust, request, binding, approval
   const grants = new Map();
   const pending = new Set(stopped);
   const restored = new Set();
+  const apiTerminals = new Map();
   let index = -1, stage = 'intent', previousReadback = independentReadback, workerSha256 = inventory.priorWorker;
   // Keep the entire signed cut, including siblings which never stopped.
   // Only an authenticated after decision can advance one runtime identity.
@@ -1981,7 +1982,11 @@ function readerRecoverySteps({reports, remote, trust, request, binding, approval
           claim.activeClaimSha256 === current.activeClaimSha256 && claim.nativeReaped === true &&
           claim.databaseQuiet === true && claim.nativeStatus === 0 &&
           sha(JSON.stringify(claim)) === terminalClaims[position]);
+        if (!standalone && !recoveringWorker) apiTerminals.set(row.Id,claim);
       } else {
+        if (!standalone && !recoveringWorker && restored.has(row.Id)) {
+          verifyApiReturn(apiTerminals.get(row.Id),terminalClaims[stopped.indexOf(row.Id)],claim,workerSha256);
+        }
         required(state.Status === 'running' && state.Running === true &&
           (state.Health?.Status === 'healthy' || (closedPredecessor(current) &&
             blockedApiHealth(row,deploymentId) === current.health)) &&
@@ -2840,10 +2845,11 @@ async function withInstallationOwner(input, work, observationOnly, recoverySteps
             required(digest(gate.workerReference) && await guard());
           }
           const {erpWorkerSha256} = await import('./erp-api-carrier.mjs');
+          const {verifyApiReturn} = await import('./biometric-reader-recovery-pin.mjs');
           await gate.assertOwnership();
           steps = readerRecoverySteps({reports, remote: inbox, trust, request, binding, approval,
             entry: rows.find(row => row.event === inventoryEvent).details, admission, guard: gate.assertOwnership,
-            erpWorkerSha256});
+            erpWorkerSha256, verifyApiReturn});
           await gate.assertOwnership();
         }
         return structuredClone({heartbeat, inventorySha256, rollbackInventory, recoveryHandoff, independentReadback,

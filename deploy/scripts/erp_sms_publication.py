@@ -224,7 +224,10 @@ def _publish_restored(*, lock, session, identity, pin, candidate, retained, dead
                             'label=io.sabalan.deployment.id=' + operation).strip())
         remaining()
 
+    finishing = attempted_off = False
+
     def command(action, boundary, outcome=None):
+        nonlocal finishing, attempted_off
         verify()
         graph = transport.render_graph(ENV_FILE, identity, ROOT)
         image, = json.loads(_docker('image', 'inspect', session['controlImage']))
@@ -242,9 +245,16 @@ def _publish_restored(*, lock, session, identity, pin, candidate, retained, dead
             verify()
             idle()
             output = subprocess.PIPE if action == 'notify-rollback' else subprocess.DEVNULL
+            # Recheck the promoted lease and both actors after the slow probes.
+            require(active_sql() is None)
             timeout = min(remaining(), 90)
-            with subprocess.Popen(argv, cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
-                                  stdout=output, stderr=output) as child:
+            process = subprocess.Popen(argv, cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
+                                       stdout=output, stderr=output)
+            if action.startswith('finish-'):
+                finishing = True
+            elif action == 'rollback-off':
+                attempted_off = True
+            with process as child:
                 try:
                     out, err = child.communicate(timeout=timeout)
                 except BaseException as error:
@@ -257,26 +267,66 @@ def _publish_restored(*, lock, session, identity, pin, candidate, retained, dead
         finally:
             env.clear()
 
-    verify()
-    with terminal() as (off, before, finish, active_sql):
-        reply = command('rollback-off', closed)
-        idle()
-        off()
-        if reply is None or reply.returncode != 0:
-            raise RuntimeError('ERP_SMS_ROLLBACK_DEACTIVATION_UNPROVEN')
-        reply = command('notify-rollback', live_pair)
-        idle()
-        if reply is None:
-            raise RuntimeError('ERP_SMS_ROLLBACK_NOTICE_UNPROVEN')
-        outcome = _notice_result(reply, 'ROLLED_BACK')
+    def reclose():
+        from erp_sms_checkpoint_marker import _DIRECTORY
+        from erp_sms_lease import _private
+        from erp_sms_reclose_journal import _rollback_reclose_journal
 
-        action = 'finish-rollback' if outcome == 'ROLLED_BACK' else 'finish-rollback-notice-failure'
-        reply = command(action, live_pair, outcome)
-        # Only a dispatched finish can be reconciled by the original
-        # journal and promoted database readers after a timeout.
-        require(reply is None or reply.returncode == 0)
+        verify()
         idle()
-        result = finish()
-        require(result[0] == outcome)
-        remaining()
+        require(active_sql() is None)
+        with _rollback_reclose_journal(lock=lock, off_cut=off_cut, guard=verify, deadline=deadline) as read:
+            command('rollback-reclose', verify)
+            idle()
+            reclosed = read()
+        # Advance the original descriptor only after the independent marker
+        # and append observation, even if Compose lost the response.
+        before('RECOVERY_REQUIRED', reclosed)
+        host = observer()
+
+        def sealed():
+            remaining()
+            host.probe_ingress(True)
+            _public_maintenance(lock, held)
+            require(_private(host, _DIRECTORY / 'deployment-maintenance.json', 0o600, 8192)[1] == reclosed[3])
+            remaining()
+
+        reply = command('finish-rollback-recovery', sealed)
+        idle()
+        require(reply is None or reply.returncode == 0)
+        require(finish()[0] == 'RECOVERY_REQUIRED')
+        sealed()
+
+    verify()
+    recovered = False
+    with terminal() as (off, before, finish, active_sql):
+        off_cut = None
+        try:
+            try:
+                reply = command('rollback-off', closed)
+            finally:
+                if attempted_off:
+                    idle()
+                    off_cut = off()
+            if reply is None or reply.returncode != 0:
+                raise RuntimeError('ERP_SMS_ROLLBACK_DEACTIVATION_UNPROVEN')
+            reply = command('notify-rollback', live_pair)
+            idle()
+            if reply is None:
+                raise RuntimeError('ERP_SMS_ROLLBACK_NOTICE_UNPROVEN')
+            outcome = _notice_result(reply, 'ROLLED_BACK')
+            action = 'finish-rollback' if outcome == 'ROLLED_BACK' else 'finish-rollback-notice-failure'
+            reply = command(action, live_pair, outcome)
+            require(reply is None or reply.returncode == 0)
+            idle()
+            result = finish()
+            require(result[0] == outcome)
+            remaining()
+        except Exception:
+            if off_cut is None or finishing:
+                raise
+            reclose()
+            recovered = True
+    if recovered:
+        raise RuntimeError('ERP_SMS_ROLLBACK_RECLOSED_RECOVERY_REQUIRED')
     return result

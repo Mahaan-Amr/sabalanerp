@@ -37,6 +37,27 @@ def _rollback_finish_journal(*, lock, rollback_cut, guard, deadline):
     return _observe_finish(lock, rollback_cut, guard, deadline, rollback=True)
 
 
+def _rollback_history(rows, original, require, fields, timestamp):
+    active_phase = 'ROLLBACK_STARTED'
+    from erp_sms_pre_stage_history import _prepared_history, _heartbeat
+    last = rows[-1]
+    require(set(last) == fields and last['event'] == 'phase-transition'
+            and last['phase'] == active_phase)
+    mutation, expiry = _prepared_history(rows[:-1], original)
+    last_at = timestamp(mutation['at'])
+    renewals = rows[mutation['sequence']:-1]
+    require(renewals)
+    for renewal in renewals:
+        renewed_expiry = _heartbeat(renewal, 'MUTATION_STARTED')
+        require(last_at <= renewed_expiry - timedelta(seconds=1200)
+                <= timestamp(renewal['at']) < expiry)
+        expiry, last_at = renewed_expiry, timestamp(renewal['at'])
+    heartbeat = renewals[-1]
+    require(last_at <= timestamp(last['at']) < expiry)
+    last_at = timestamp(last['at'])
+    return last, heartbeat, expiry, last_at
+
+
 @contextmanager
 def _observe_finish(lock, cut, guard, deadline, *, rollback):
     active_phase = 'ROLLBACK_STARTED' if rollback else 'TRAFFIC_OPENED'
@@ -70,6 +91,8 @@ def _observe_finish(lock, cut, guard, deadline, *, rollback):
                 and stat.S_IMODE(info.st_mode) == 0o600 and 0 < info.st_size <= 8 * 1024**2)
         return info.st_dev, info.st_ino, info.st_size, info.st_ctime_ns, info.st_mtime_ns
 
+    recovery_marker = None
+
     def snapshot(path):
         check()
         host.trusted(path)
@@ -80,6 +103,10 @@ def _observe_finish(lock, cut, guard, deadline, *, rollback):
         else:
             absent(active)
             absent(session_file)
+        if recovery_marker is not None:
+            from erp_sms_checkpoint_marker import _DIRECTORY
+            require(_private(host, _DIRECTORY / 'deployment-maintenance.json', 0o600, 8192)[1]
+                    == recovery_marker)
         before = pin(os.fstat(fd))
         require(before[:2] == journal_pin[:2] and before == pin(path.lstat()))
         raw = os.pread(fd, before[2] + 1, 0)
@@ -127,22 +154,7 @@ def _observe_finish(lock, cut, guard, deadline, *, rollback):
                 and _same_json(first['details']['maintenanceImages'], original['maintenanceImages'])
                 and _same_json(first['details']['customerChequeQualification'], original['customerChequeQualification']))
         if rollback:
-            from erp_sms_pre_stage_history import _prepared_history, _heartbeat
-            last = rows[-1]
-            require(set(last) == fields and last['event'] == 'phase-transition'
-                    and last['phase'] == active_phase)
-            mutation, expiry = _prepared_history(rows[:-1], original)
-            last_at = timestamp(mutation['at'])
-            renewals = rows[mutation['sequence']:-1]
-            require(renewals)
-            for renewal in renewals:
-                renewed_expiry = _heartbeat(renewal, 'MUTATION_STARTED')
-                require(last_at <= renewed_expiry - timedelta(seconds=1200)
-                        <= timestamp(renewal['at']) < expiry)
-                expiry, last_at = renewed_expiry, timestamp(renewal['at'])
-            heartbeat = renewals[-1]
-            require(last_at <= timestamp(last['at']) < expiry)
-            last_at = timestamp(last['at'])
+            last, heartbeat, expiry, last_at = _rollback_history(rows, original, require, fields, timestamp)
         else:
             gates, transition, heartbeat = rows[-3:]
             passed, = [row for row in rows if row['event'] == 'phase-transition' and row['phase'] == 'GATES_PASSED']
@@ -194,12 +206,27 @@ def _observe_finish(lock, cut, guard, deadline, *, rollback):
             stage = -2
             raise RuntimeError(error) from None
 
-    def before_finish(phase):
-        nonlocal stage, expected, lower
+    def before_finish(phase, reclosed=None):
+        nonlocal stage, expected, lower, requested, recorded, pending, recovery_marker
         try:
-            require(stage == 1)
-            stage = -1
-            require(phase in (result, 'COMPLETED_WITH_NOTIFICATION_FAILURE'))
+            if rollback and phase == 'RECOVERY_REQUIRED':
+                # A guard can fail after selecting success but before Popen.
+                # Only a proven reclosure may supersede that selection.
+                require(stage in (1, 2) and expected != phase)
+                stage = -1
+                event, stamp_now, raw_now = appended(active, pending, requested)
+                require(_same_json(reclosed[0], original) and len(reclosed) == 4
+                        and reclosed[1:3] == (session_pin, stamp_now)
+                        and set(event) == fields and event['phase'] == active_phase
+                        and event['event'] == 'maintenance-activated'
+                        and lower <= timestamp(event['at']) <= datetime.now(timezone.utc))
+                require(reclosed[3] is not None)
+                recovery_marker = reclosed[3]
+                requested, recorded, pending = event, stamp_now, raw_now
+            else:
+                require(stage == 1 and reclosed is None)
+                stage = -1
+                require(phase in (result, 'COMPLETED_WITH_NOTIFICATION_FAILURE'))
             require(guard() is None and snapshot(active) == (recorded, pending))
             now = datetime.now(timezone.utc)
             require(lower <= now and now + margin < expiry and stage == -1)
@@ -218,7 +245,7 @@ def _observe_finish(lock, cut, guard, deadline, *, rollback):
             event, named, raw = appended(final, pending, requested)
             require(event['phase'] == expected and event['event'] == 'deployment-finished'
                     and lower <= timestamp(event['at']) <= datetime.now(timezone.utc) < expiry)
-            if expected == result:
+            if expected == result or (rollback and expected == 'RECOVERY_REQUIRED'):
                 require(set(event) == fields)
             else:
                 require(set(event) == fields | {'details'} and event['details'] == {'originalResult': result})
@@ -236,6 +263,10 @@ def _observe_finish(lock, cut, guard, deadline, *, rollback):
     def active_expiry():
         # Bind every SQL observation to the exact journal on this descriptor.
         require(rollback and stage in (0, 1, 2) and guard() is None)
+        if stage != 0 and recovery_marker is None:
+            from erp_sms_checkpoint_marker import _DIRECTORY
+            host.trusted(_DIRECTORY, True)
+            absent(_DIRECTORY / 'deployment-maintenance.json')
         current = (stamp, prefix) if stage == 0 else (recorded, pending)
         require(snapshot(active) == current and datetime.now(timezone.utc) + margin < expiry)
         return heartbeat['details']['leaseExpiresAt']

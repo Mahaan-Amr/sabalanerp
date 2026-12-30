@@ -235,11 +235,21 @@ def _rollback_readback(*, lock, guard, holder, proof, observed, session, facts, 
                 check_file(os.fstat(stream.fileno()))
             check_file(journal.lstat())
             _require(len(raw) == stamp[2] and raw.endswith(b'\n') and hashlib.sha256(raw).hexdigest() == digest)
-            beat, transition, request, event = list(_journal_entries(operation, _require, raw))[-4:]
+            rows = list(_journal_entries(operation, _require, raw))
+            if result == 'RECOVERY_REQUIRED':
+                beat, transition, request, activation, event = rows[-5:]
+                _require(pending_notice is None and activation['phase'] == 'ROLLBACK_STARTED'
+                         and activation['event'] == 'maintenance-activated'
+                         and 'details' not in activation and 'details' not in event
+                         and _time(request['at']) <= _time(activation['at']))
+            else:
+                beat, transition, request, event = rows[-4:]
             _require(beat['event'] == 'lease-heartbeat' and beat['phase'] == 'MUTATION_STARTED'
                      and transition['event'] == 'phase-transition' and transition['phase'] == 'ROLLBACK_STARTED'
                      and request['event'] == 'maintenance-deactivation-requested' and request['phase'] == 'ROLLBACK_STARTED'
                      and event['event'] == 'deployment-finished' and event['phase'] == result)
+            if result == 'RECOVERY_REQUIRED':
+                return activation['at'], event['at'], beat['details']['leaseExpiresAt']
             if pending_notice is None:
                 _require(result == 'ROLLED_BACK' and 'details' not in event)
             else:
@@ -270,6 +280,8 @@ def _rollback_readback(*, lock, guard, holder, proof, observed, session, facts, 
                 AND d."errorCode"='DEPLOYMENT_NOTIFICATION_PENDING' AND d."errorMessage"='ROLLED_BACK'"""
             if pending_notice is None:
                 phase = """d.phase='ROLLED_BACK' AND d."errorCode" IS NULL AND d."errorMessage" IS NULL"""
+                if terminal[0] == 'RECOVERY_REQUIRED':
+                    phase = "d.phase='RECOVERY_REQUIRED'"
             phase += f""" AND d."activeKey" IS NULL AND d."completedAt"<d."leaseExpiresAt"
                 AND d."completedAt" BETWEEN timestamp '{requested}' AND timestamp '{finished}'"""
             completed = 'd."completedAt"'
@@ -382,7 +394,7 @@ def _restored_terminal(*, lock, guard, holder, proof, observed, session, facts, 
                 nonlocal confirmed
                 result = after(pending)
                 if timing is None:
-                    _require(result[0] == 'ROLLED_BACK' and compare(result) is None)
+                    _require(result[0] in ('ROLLED_BACK', 'RECOVERY_REQUIRED') and compare(result) is None)
                 else:
                     _require(result[0] == 'COMPLETED_WITH_NOTIFICATION_FAILURE'
                              and compare(result) == 'DEPLOYMENT_NOTIFICATION_PENDING')

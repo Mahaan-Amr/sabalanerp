@@ -94,10 +94,11 @@ def _drained_command(*, session, identity, graph, image_inspect, action, retenti
         rollback = action == 'begin-rollback-558'
         rollback_gates = action == 'rollback-gates'
         rollback_outcomes = {
+            'finish-rollback-recovery': 'RECOVERY_REQUIRED',
             'finish-rollback': 'ROLLED_BACK',
             'finish-rollback-notice-failure': 'COMPLETED_WITH_NOTIFICATION_FAILURE',
         }
-        returning = action in ('rollback-off', 'notify-rollback', *rollback_outcomes)
+        returning = action in ('rollback-off', 'rollback-reclose', 'notify-rollback', *rollback_outcomes)
         if restore or rollback or rollback_gates or returning:
             _require(phase == ('MUTATION_STARTED' if rollback else 'ROLLBACK_STARTED') and after_retention is True and retention_sha256 is not None
                      and re.fullmatch('[a-f0-9]{64}', session['leaseToken'])
@@ -141,7 +142,7 @@ def _drained_command(*, session, identity, graph, image_inspect, action, retenti
             if outcome:
                 phase, action = outcome, 'finish'
             elif not notice:
-                action = 'maintenance-off'
+                action = 'maintenance-on' if action == 'rollback-reclose' else 'maintenance-off'
         elif rollback:
             phase, action = 'ROLLBACK_STARTED', 'transition'
         elif opening:
@@ -266,7 +267,8 @@ def _drained_command(*, session, identity, graph, image_inspect, action, retenti
             env['DEPLOYMENT_REMOTE_RETENTION_RECEIPT_SHA256'] = retention_sha256
         if notice or outcome:
             _require(opened or returning)
-            result = 'ROLLED_BACK' if returning else 'RECOVERY_REQUIRED' if recovery else 'COMPLETED'
+            result = 'RECOVERY_REQUIRED' if recovery or outcome == 'RECOVERY_REQUIRED' else (
+                'ROLLED_BACK' if returning else 'COMPLETED')
             env['DEPLOYMENT_RESULT'] = result
             env['DEPLOYMENT_ORIGINAL_RESULT'] = result if outcome == 'COMPLETED_WITH_NOTIFICATION_FAILURE' else ''
         if admission:

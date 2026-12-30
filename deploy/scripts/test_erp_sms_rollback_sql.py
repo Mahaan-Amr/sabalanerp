@@ -71,8 +71,10 @@ class RollbackSQL(TestCase):
             self.assertNotIn(value, sql)
             self.assertIn(hashlib.sha256(value.encode()).hexdigest(), sql)
 
-    def terminal(self, pending=False):
+    def terminal(self, pending=False, recovery=False):
         phase = 'COMPLETED_WITH_NOTIFICATION_FAILURE' if pending else 'ROLLED_BACK'
+        if recovery:
+            phase = 'RECOVERY_REQUIRED'
         requested, finished, expiry = self.notice
         lines = []
         previous = None
@@ -80,6 +82,7 @@ class RollbackSQL(TestCase):
             ('MUTATION_STARTED', 'lease-heartbeat', '2026-12-30T01:09:00.001Z', dict(leaseExpiresAt=expiry)),
             ('ROLLBACK_STARTED', 'phase-transition', '2026-12-30T01:10:00.000Z', None),
             ('ROLLBACK_STARTED', 'maintenance-deactivation-requested', requested, None),
+            *([('ROLLBACK_STARTED', 'maintenance-activated', '2026-12-30T01:12:00.500Z', None)] if recovery else []),
             (phase, 'deployment-finished', finished, dict(originalResult='ROLLED_BACK') if pending else None),
         ]:
             row = dict(sequence=len(lines)+1, deploymentId=self.args['session']['deploymentId'], at=at,
@@ -98,6 +101,16 @@ class RollbackSQL(TestCase):
         self.enterContext(patch.object(reader.os, 'fdopen', mock_open(read_data=raw)))
         self.enterContext(patch.object(reader.os, 'fstat', return_value=info))
         return phase, (1, 2, len(raw), 3, 4), hashlib.sha256(raw).hexdigest()
+
+    def test_recovery_requires_reclosure_under_original_holder(self):
+        terminal = self.terminal(recovery=True)
+        self.assertIsNone(reader._rollback_readback(**self.args, terminal=terminal))
+        sql = self.query.call_args.args[0][-1]
+        for clause in ["d.phase='RECOVERY_REQUIRED'", '2026-12-30T01:12:00.500Z', 'a.pid = 302',
+                       'count(*) = 558', 'd."activeKey" IS NULL']:
+            self.assertIn(clause, sql)
+        with self.assertRaises(RuntimeError):
+            reader._rollback_readback(**self.args, terminal=('ROLLED_BACK', *terminal[1:]))
 
     def test_rolled_back_is_bound_to_the_final_rename_and_renewal(self):
         terminal = self.terminal()

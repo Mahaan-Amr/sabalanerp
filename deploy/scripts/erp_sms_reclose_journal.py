@@ -17,7 +17,6 @@ from erp_sms_lease import _private
 from native_advisory import InheritedHost
 
 
-@contextmanager
 def _reclose_journal(*, lock, off_cut, guard, deadline):
     """Bind the exact after_off() cut before the owner's single reclosure.
 
@@ -26,8 +25,17 @@ def _reclose_journal(*, lock, off_cut, guard, deadline):
     once. The result pins only local state, never command success or HTTP 503.
     No observation permits replay.
     """
+    return _observe_reclosure(lock, off_cut, guard, deadline, rollback=False)
+
+
+def _rollback_reclose_journal(*, lock, off_cut, guard, deadline):
+    return _observe_reclosure(lock, off_cut, guard, deadline, rollback=True)
+
+
+@contextmanager
+def _observe_reclosure(lock, off_cut, guard, deadline, *, rollback):
     error = 'ERP_SMS_RECLOSE_JOURNAL_HOLD'
-    phase = 'TRAFFIC_OPENED'
+    phase = 'ROLLBACK_STARTED' if rollback else 'TRAFFIC_OPENED'
     fields = {'sequence', 'at', 'deploymentId', 'phase', 'event', 'previousHash', 'hash'}
     margin = timedelta(seconds=30)
 
@@ -112,25 +120,37 @@ def _reclose_journal(*, lock, off_cut, guard, deadline):
             named, prefix, state = snapshot()
             require(named == journal_pin and state is None)
             rows = list(_journal_entries(operation, require, prefix))
-            first = rows[0]
-            transition, heartbeat, requested = rows[-3:]
-            require(first['event'] == 'deployment-prepared' and first['phase'] == 'PREFLIGHT'
-                    and _same_json(first['details']['maintenanceImages'], original['maintenanceImages'])
-                    and _same_json(first['details']['customerChequeQualification'], original['customerChequeQualification'])
-                    and not any(row['phase'] in ('ROLLBACK_STARTED', 'RECOVERY_REQUIRED')
-                                or row['event'] in ('deployment-finished', 'maintenance-deactivation-requested')
-                                for row in rows[:-1])
-                    and [row for row in rows if row['phase'] == phase] == rows[-3:]
-                    and set(transition) == fields and transition['event'] == 'phase-transition'
-                    and heartbeat['event'] == 'lease-heartbeat' and set(heartbeat) == fields | {'details'}
-                    and set(heartbeat['details']) == {'leaseExpiresAt'}
-                    and set(requested) == fields and requested['event'] == 'maintenance-deactivation-requested')
-            expiry = timestamp(heartbeat['details']['leaseExpiresAt'])
-            require(snapshot() == (named, prefix, None))
-            now = datetime.now(timezone.utc)
-            require(timestamp(transition['at']) <= expiry - timedelta(milliseconds=1200000)
-                    <= timestamp(heartbeat['at']) <= timestamp(requested['at']) <= now
-                    and now + margin < expiry)
+            if rollback:
+                from erp_sms_finish_journal import _rollback_history
+                requested = rows[-1]
+                require(set(requested) == fields and requested['phase'] == phase
+                        and requested['event'] == 'maintenance-deactivation-requested'
+                        and _same_json(rows[0]['details']['customerChequeQualification'],
+                                       original['customerChequeQualification']))
+                _, _, expiry, last_at = _rollback_history(rows[:-1], original, require, fields, timestamp)
+                require(snapshot() == (named, prefix, None))
+                now = datetime.now(timezone.utc)
+                require(last_at <= timestamp(requested['at']) <= now and now + margin < expiry)
+            else:
+                first = rows[0]
+                transition, heartbeat, requested = rows[-3:]
+                require(first['event'] == 'deployment-prepared' and first['phase'] == 'PREFLIGHT'
+                        and _same_json(first['details']['maintenanceImages'], original['maintenanceImages'])
+                        and _same_json(first['details']['customerChequeQualification'], original['customerChequeQualification'])
+                        and not any(row['phase'] in ('ROLLBACK_STARTED', 'RECOVERY_REQUIRED')
+                                    or row['event'] in ('deployment-finished', 'maintenance-deactivation-requested')
+                                    for row in rows[:-1])
+                        and [row for row in rows if row['phase'] == phase] == rows[-3:]
+                        and set(transition) == fields and transition['event'] == 'phase-transition'
+                        and heartbeat['event'] == 'lease-heartbeat' and set(heartbeat) == fields | {'details'}
+                        and set(heartbeat['details']) == {'leaseExpiresAt'}
+                        and set(requested) == fields and requested['event'] == 'maintenance-deactivation-requested')
+                expiry = timestamp(heartbeat['details']['leaseExpiresAt'])
+                require(snapshot() == (named, prefix, None))
+                now = datetime.now(timezone.utc)
+                require(timestamp(transition['at']) <= expiry - timedelta(milliseconds=1200000)
+                        <= timestamp(heartbeat['at']) <= timestamp(requested['at']) <= now
+                        and now + margin < expiry)
             lower = max(timestamp(requested['at']), now - timedelta(milliseconds=1))
             consumed = False
             observed = None

@@ -3,6 +3,7 @@
  * No signing, response construction, private key access, CLI or caller-supplied policy.
  */
 import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual as same } from 'node:util';
@@ -800,7 +801,7 @@ function readerObservations(r, rows, policy, source, second, step) {
     previousBackend, candidateBackend, readers, carriers};
   if (step) {
     checkReaderRecovery(r, prior, policy, source, source.readerRecovery);
-    return verifyRecoveryCensus(r, policy, source, inventory, terminals, step);
+    return verifyRecoveryCensus(r, policy, source, second, inventory, terminals, step);
   }
   check(sha(JSON.stringify(inventory)) === policy.inventorySha256);
   if (!prior) return;
@@ -859,7 +860,7 @@ function readerObservations(r, rows, policy, source, second, step) {
 
 // Reconstruct each transition from two pinned native observations. Only the
 // three runtime identities of the single newly active reader may change.
-function verifyRecoveryCensus(r, policy, source, inventory, terminals, state) {
+function verifyRecoveryCensus(r, policy, source, second, inventory, terminals, state) {
   const {gate, order, expected, pending, identities, worker} = state;
   const container = order[r.index];
   const position = gate.stopped.indexOf(container);
@@ -926,9 +927,31 @@ function verifyRecoveryCensus(r, policy, source, inventory, terminals, state) {
     check(terminals.get(item.service) === gate.terminalClaims[i] && Date.parse(item.finishedAt) === gate.finished[i]);
     return {service: item.service, container: id, namespace: item.claim.namespace, processes: []};
   });
-  check(same(source.descendants, descendants) && same(source.sqlQuiet, {databaseOid: r.databaseOid,
-    systemIdentifier: r.systemIdentifier, namespaces: descendants.map(row => row.namespace),
-    sessions: [], preparedTransactions: []}));
+  const quiet = {databaseOid: r.databaseOid, systemIdentifier: r.systemIdentifier,
+    namespaces: descendants.map(row => row.namespace), sessions: [], preparedTransactions: []};
+  if ((before || after) && container !== worker.id && changedWorker) {
+    // The retired Worker leaves pending on start. Keep its cluster-wide
+    // exclusion separate from the positive readiness sample of its successor.
+    check(state.predecessor && digest(state.predecessor.pin));
+    const retired = state.predecessor.namespace;
+    check(/^sabalan-rt-[a-f0-9]{48}$/.test(retired));
+    quiet.namespaces.push(retired);
+    for (const observation of [source, second]) {
+      const current = observation.fleet.find(item => item.container === worker.id);
+      check(current.claimSha256 === inventory.priorWorker && current.claim.previousSha256 === state.predecessor.pin &&
+        observation.fleet.every(item => item.claim.namespace !== retired));
+      // Require a native pg_stat_activity row in each pinned observation.
+      // No query text or credentials. The claim, not the PID, identifies the Worker.
+      const {workerSession, rolsuper, pgReadAllStatsUsage} = observation.sqlQuiet;
+      check(typeof rolsuper === 'boolean' && typeof pgReadAllStatsUsage === 'boolean' &&
+        (rolsuper || pgReadAllStatsUsage));
+      check(workerSession &&
+        same(observation.sqlQuiet, {...quiet, track_activities: 'on', rolsuper, pgReadAllStatsUsage,
+          workerSession: {datid: r.databaseOid, backend_type: 'client backend',
+            application_name: current.claim.namespace}}));
+    }
+  } else check(same(source.sqlQuiet, quiet));
+  check(same(source.descendants, descendants));
 }
 
 // Root custody pins the complete ordered predecessor chain. A request cannot
@@ -1560,13 +1583,28 @@ export function withIndependentBiometricPreflight(operationId, consume) {
   return withInstallationFacts(operationId, 'installation-preflight', consume);
 }
 
-// The backup owner supplies its private decryptor, never a request-selected
-// command, key, path or plaintext. Only the pinned ciphertext crosses into
-// that process. The result is a disposable buffer, never a signing grant.
-export async function withIndependentWorkerStage(operationId, decrypt, consume) {
+// The independent owner installs these modules together under a private
+// root-owned directory. Only the isolated recovery image opens the RSA
+// key for decryption. Keep the original open storage lock across exec.
+function decryptWorker(frame) {
+  const scripts = fileURLToPath(new URL('.', import.meta.url)).replace(/\/$/, '');
+  directory(scripts, 0);
+  const program = 'import sys; sys.path.insert(0,sys.argv[1]); from erp_worker_custody import _read_worker; _read_worker()';
+  try {
+    return execFileSync('/usr/bin/python3', ['-IB', '-c', program, scripts], {
+      cwd: '/', env: {PATH:'/usr/bin:/bin', LC_ALL:'C'}, input: frame, maxBuffer: 529096,
+      stdio: ['pipe','pipe','ignore','ignore','ignore','ignore','ignore','ignore','ignore',9],
+    });
+  } catch (error) {
+    if (Buffer.isBuffer(error.stdout)) error.stdout.fill(0);
+    throw new Error('BIOMETRIC_INDEPENDENT_EVIDENCE_UNPROVEN');
+  }
+}
+
+export async function withIndependentWorkerStage(operationId, consume) {
   let plaintext, input;
   try {
-    check(typeof decrypt === 'function' && typeof consume === 'function');
+    check(typeof consume === 'function');
     const held = storageLock();
     const readFresh = () => {
       const facts = inspect(operationId, 'installation-gate');
@@ -1576,8 +1614,10 @@ export async function withIndependentWorkerStage(operationId, decrypt, consume) 
     };
     const facts = readFresh();
     const {inventory, ciphertext, ...proposal} = facts;
-    input = Buffer.from(ciphertext);
-    plaintext = await decrypt(input, facts.binding.workerReference);
+    const {workerDefinitionSha256} = facts.readerRecovery;
+    check(digest(workerDefinitionSha256) && digest(facts.binding.workerReference));
+    input = Buffer.concat([Buffer.from(facts.binding.workerReference + workerDefinitionSha256, 'ascii'), ciphertext]);
+    plaintext = decryptWorker(input);
     check(same(storageLock(), held) && same(readFresh(), facts));
     verifyIndependentWorkerMember(plaintext, inventory, facts);
     plaintext.fill(0);

@@ -682,9 +682,16 @@ decision and does not apply to a drain, migration or switch.
 For installation-stage the primary host reads workerReference from the
 original root-only index and binds it to both review requests. The index is
 a locator only. Both reviews reopen the same ciphertext on the backup host.
-The backup owner must await withIndependentWorkerStage(operationId, decrypt,
-consume) under the storage lock. Its private decryptor receives the checked
-ciphertext Buffer and reference and returns a disposable plaintext Buffer.
+The backup owner must await withIndependentWorkerStage(operationId, consume)
+under its existing storage lock on descriptor 9. Install the reviewed issuer,
+erp_worker_custody.py and their dependencies together in a root-owned 0700
+directory on the backup host only, outside the transfer tree. The child
+checks host identity and the inherited lock. It uses the pinned independent
+restore image and read-only recovery key with networking and logs disabled.
+The ciphertext and two pins enter on a private pipe. Scratch files stay in
+private tmpfs. The child checks the container exit and removes that exact
+container before returning a disposable buffer over the private output pipe.
+The caller cannot supply a decryptor. This code does not install an issuer.
 The verifier rereads custody after decryption, checks the exact header and
 definition against the pinned journal and recovery evidence and clears the
 buffer even on failure. The synchronous consumer receives only proposal
@@ -693,6 +700,13 @@ signing authority. Before creating a replacement, the host compares the signed
 recovery digest and Worker definition with both encrypted copies, the recorded
 inventory and the candidate render under the live lease. Reading both copies
 with the local key cannot establish independent recovery by the backup host.
+
+For an API rebind following Worker recovery, both independent SQL samples
+must still exclude the retired Worker namespace cluster-wide. Each sample
+must also show activity tracking, full statistics visibility and a client
+backend for the active Worker namespace on the expected database. Record
+only datid, backend_type and application_name in sqlQuiet.workerSession.
+Pool connections may rotate between observations.
 
 The first SMS installation compares the publication digest and both original
 reader identities in the independent inventory with generation 2. Its legacy

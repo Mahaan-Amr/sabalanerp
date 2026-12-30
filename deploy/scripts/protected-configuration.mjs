@@ -4,6 +4,7 @@ import path from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { readPinnedContent } from './prebuilt-release-plan.mjs';
+import { legacyIntent, legacyJournalPrefix, prepared as legacyPrepared } from './biometric-legacy-journal.mjs';
 import { enrollmentWorker } from './erp-enrolled-cut.mjs';
 import { assertProtectedLock } from './erp-protected-routing-owner.mjs';
 
@@ -230,6 +231,8 @@ function installationCut(preparing, allowCompletion = false) {
   const first = rows[0].details;
   assert.ok(!Object.hasOwn(first, 'protectedConfigurationRequired') &&
     !Object.hasOwn(first, 'protectedConfiguration'));
+  if (rows.some(row => row.event.startsWith('biometric-legacy-')))
+    assert.ok(command === 'inspect-early-installation' && phase === 'MUTATION_STARTED');
   const transitions = rows.filter(row => row.event === 'phase-transition');
   const expected = ['TRAFFIC_BLOCKED', 'SERVICES_DRAINED', 'LOCAL_CHECKPOINT_VERIFIED', 'REMOTE_CHECKPOINT_VERIFIED'];
   const beforeMutation = phase === 'REMOTE_CHECKPOINT_VERIFIED';
@@ -260,6 +263,114 @@ function installationCut(preparing, allowCompletion = false) {
   assert.ok(completed.length <= 1);
   if (completed.length) assertInstallationAppend(rows, completed[0], transitions.at(-1));
   return { before, cut, expires, completion: completed[0], rollbackReleaseSetSha256: rollbackBinding(first) };
+}
+
+// Private to a single owner borrow. Never dispatch this from an inspection.
+// Keep the original heartbeat and advance only over our own durable rows.
+function legacyCreationRecorder({before, plan, prior, checkLiveHost}) {
+  const event = 'biometric-legacy-reader-created';
+  const owner = process.pid;
+  assert.equal(phase, 'MUTATION_STARTED');
+  assert.equal(checkLiveHost(), true);
+  const {before: initial, cut, expires, rollbackReleaseSetSha256} = installationCut(false);
+  assert.deepEqual(initial, before);
+  assert.ok(!initial.rows.some(row => row.event.startsWith('biometric-legacy-')));
+  const session = JSON.parse(readPinnedContent(sessionPath, undefined, {maximum: 1024 ** 2}));
+  const {inventory, inventorySha256, rollbackInventory} = recordedReaderInventory(initial,
+    {maintenanceSha256: session.maintenanceImages.planSha256}, rollbackReleaseSetSha256);
+  assert.ok(rollbackInventory === cut.details.rollbackInventory && inventory.carriers.length === 2 &&
+    Object.isFrozen(plan) && Array.isArray(plan.readers) && Object.isFrozen(plan.readers) &&
+    [1, 2].includes(plan.readers.length) && plan.inventorySha256 === inventorySha256 &&
+    prior.inventorySha256 === inventorySha256 && prior.decision === plan.decision &&
+    prior.reference === plan.reference && [plan.decision, plan.reference, inventorySha256].every(digest));
+  const {decision, reference} = plan;
+  const ids = new Set(inventory.carriers.map(old => old.id));
+  const services = new Set();
+  for (const item of plan.readers) {
+    const old = inventory.carriers.find(row => row.service === item.service);
+    assert.ok(Object.isFrozen(item) && !services.has(item.service) && old &&
+      old.id === item.previousId && old.image === item.image && old.mountsSha256 === item.mountsSha256 &&
+      digest(item.previousId) && digest(item.configHash));
+    services.add(item.service);
+    if (item.state === 'created') {
+      assert.ok(digest(item.observedId) && !ids.has(item.observedId));
+      ids.add(item.observedId);
+    } else assert.ok(item.state === 'census-gap' && item.observedId === null);
+  }
+
+  let head = initial, index = 0, busy = false, failed = false;
+  function current() {
+    assert.ok(!failed && owner === process.pid && checkLiveHost() === true);
+    assert.deepEqual(observeSession(), head);
+    assert.ok(!stat(path.join(reports, 'biometric-registry', 'biometric-registry.jsonl')) &&
+      !stat(pointer) && !stat(path.join(reports, 'biometric-registry.prepared.json')));
+    const now = Date.now();
+    assert.ok(now >= Date.parse(head.rows.at(-1).at) && expires > now + 30000);
+  }
+  const expected = new Map();
+  function verifyPrefix() {
+    assert.deepEqual(legacyJournalPrefix({plan, inventory, prior, before:initial.rows, rows:head.rows}), expected);
+  }
+  function prepare() {
+    try {
+      assert.ok(!busy && !failed && head === initial);
+      busy = true;
+      current();
+      append(head, legacyIntent(plan, prior), legacyPrepared, expires - 30000);
+      const next = observeSession();
+      assert.ok(next.dev === head.dev && next.ino === head.ino &&
+        next.size === head.size + Buffer.byteLength(JSON.stringify(next.rows.at(-1)) + '\n'));
+      head = next;
+      current();
+      verifyPrefix();
+      busy = false;
+      return true;
+    } catch {
+      failed = true;
+      throw new Error('ERP_LEGACY_PREPARATION_HOLD');
+    }
+  }
+  function record(service, id) {
+    try {
+      assert.ok(!busy && !failed && head !== initial && index < plan.readers.length);
+      busy = true;
+      const item = plan.readers[index];
+      assert.ok(service === item.service && digest(id) && !ids.has(id));
+      const {previousId, configHash} = item;
+      const details = {decision, reference, inventorySha256, service, previousId, id, configHash};
+      current();
+      append(head, details, event, expires - 30000);
+      const next = observeSession();
+      assert.ok(next.dev === head.dev && next.ino === head.ino && next.rows.length === head.rows.length + 1);
+      assert.deepEqual(next.rows.slice(0, -1), head.rows);
+      const at = next.rows.at(-1).at;
+      assert.ok(Date.parse(at) >= Date.parse(head.rows.at(-1).at) && Date.parse(at) < expires - 30000);
+      const row = {sequence: head.rows.length + 1, at, deploymentId, phase, event,
+        previousHash: head.previousHash, details};
+      const saved = {...row, hash: hash(row)};
+      assert.deepEqual(next.rows.at(-1), saved);
+      assert.equal(next.size, head.size + Buffer.byteLength(JSON.stringify(saved) + '\n'));
+      head = next;
+      current();
+      expected.set(service, id);
+      verifyPrefix();
+      ids.add(id);
+      index++;
+      busy = false;
+      return true;
+    } catch {
+      failed = true;
+      throw new Error('ERP_LEGACY_CREATION_RECORD_HOLD');
+    }
+  }
+  // For the owner's independent journal comparison. Never mutate the
+  // signed initial snapshot or accept a caller-selected replacement head.
+  function snapshot() {
+    assert.ok(!busy);
+    current();
+    return structuredClone(head);
+  }
+  return Object.freeze({prepare, record, snapshot});
 }
 
 // Never export the recovery reference, challenge or proof. The launcher
@@ -1906,7 +2017,7 @@ async function main() {
 
 try { await main(); } catch (error) {
   console.error(command === 'inspect-early-installation' &&
-    /^BIOMETRIC_ENROLLMENT_(WORKER|API)_(CENSUS_GAP|CREATED_PEER_EXITED)_HOLD$/.test(error?.message)
+    /^(?:BIOMETRIC_ENROLLMENT_(WORKER|API)_(CENSUS_GAP|CREATED_PEER_EXITED)|ERP_LEGACY_RECREATED_(PARTIAL|STOPPED))_HOLD$/.test(error?.message)
     ? error.message : error?.message === 'BIOMETRIC_HOST_AUTHORITY_UNAVAILABLE'
     ? 'BIOMETRIC_HOST_AUTHORITY_UNAVAILABLE'
     : 'Protected configuration ownership or independent verification failed.');

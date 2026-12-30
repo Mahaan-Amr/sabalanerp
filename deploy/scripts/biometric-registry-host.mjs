@@ -1,3 +1,4 @@
+import { legacyHistory, legacyJournalPrefix } from './biometric-legacy-journal.mjs';
 import { priorWorkerTuples } from './erp-worker-bind-identity.mjs';
 import {nativeApiSlotBind} from './erp-api-carrier.mjs';
 import fs from 'node:fs';
@@ -2393,8 +2394,12 @@ async function inspectPartialReplacement({session, sessionPath, rows, pin, remot
   // ordinary inspection of a valid single-reader deployment.
   const recorded = rows.find(row => row.event === inventoryEvent)?.details?.inventory;
   if (recorded?.carriers?.length !== 2 || recorded.previousBackend === recorded.candidateBackend) return;
+  const history = legacyHistory(rows);
+  const originalRows = history?.before ?? rows;
+  if (history) required(history.before.at(-1)?.event === 'lease-heartbeat' &&
+    history.before.at(-1).phase === session.phase);
   const first = readerCensus();
-  if (first.length !== 1 && !(first.length === 2 &&
+  if (!history && first.length !== 1 && !(first.length === 2 &&
       first.some(row => row.State.Status === 'created') && first.some(row => row.State.Status === 'exited'))) return;
   const {deploymentId, releaseId, targetCommit, phase} = session;
   const cuts = rows.filter(row => row.event === 'biometric-installation-prepared');
@@ -2422,9 +2427,9 @@ async function inspectPartialReplacement({session, sessionPath, rows, pin, remot
         Object.keys(expected).every(k => binding[k] === expected[k]));
       const request = {repository,sessionPath,phase,command:binding.command,approvalSha256:binding.approvalSha256,
         maintenanceSha256,deploymentId,releaseId,targetCommit,heartbeat:binding.heartbeat,installation:cut.hash};
-      const index = rows.findIndex(row => row.hash === binding.heartbeat);
-      required(index >= cut.sequence && index < rows.length - 1 &&
-        rows.slice(index).every(row => row.phase === phase && row.event === 'lease-heartbeat') &&
+      const index = originalRows.findIndex(row => row.hash === binding.heartbeat);
+      required(index >= cut.sequence && index < originalRows.length - 1 &&
+        originalRows.slice(index).every(row => row.phase === phase && row.event === 'lease-heartbeat') &&
         Date.parse(rows[index].details.leaseExpiresAt) === binding.reviewExpiresAt &&
         binding.installationRequestSha256 === sha(JSON.stringify(Object.keys(request).sort().map(k => [k,request[k]]))));
       const signed = read(operationId + '-installation-gate.signed');
@@ -2449,6 +2454,16 @@ async function inspectPartialReplacement({session, sessionPath, rows, pin, remot
         evidence.publicationSha256 === inventory.publicationSha256 && isDeepStrictEqual(evidence.readers,inventory.readers) &&
         ['deploymentId','releaseId','targetCommit','maintenanceSha256'].every(k => evidence[k] === request[k]));
       const worker = enrollmentWorker(inventory,p.validFrom);
+      if (history) {
+        // Reconstruct only from the original authenticated cut. The journal's
+        // facts are evidence for comparison, never independent admission.
+        const {facts, reason} = history.prior;
+        const prior = {decision:sha(signed), facts, reference:binding.workerReference,
+          inventorySha256:p.inventorySha256, definitionSha256:evidence.workerDefinitionSha256, reason};
+        required(isDeepStrictEqual(prior, history.prior));
+        matches.push(prior);
+        continue;
+      }
       const remaining = new Map(inventory.carriers.map(old => [old.service,old]));
       const seen = new Set();
       const facts = census.map(row => {
@@ -2533,6 +2548,28 @@ async function inspectPartialReplacement({session, sessionPath, rows, pin, remot
       await check();
       return {inventorySha256:prior.inventorySha256, definitionSha256:prior.definitionSha256};
     }});
+  if (history) {
+    const {legacyRestorePlan} = await import('./biometric-legacy-restore-plan.mjs');
+    const {verifyLegacyReplay} = await import('./biometric-legacy-replay.mjs');
+    const {checkLegacyReplayNames} = await import('./biometric-legacy-name-check.mjs');
+    let accepted;
+    const plan = await legacyRestorePlan({context, prior, session, reports:settings.reports, pin, recheck,
+      verifyRollbackInput, verifyStagingInput,
+      inspectInputs(preview, worker, api, metadata) {
+        required(!accepted && checkLiveHost() === true);
+        const createdIds = legacyJournalPrefix({plan:preview, inventory:recorded, prior,
+          before:history.before, rows:history.rows});
+        verifyLegacyReplay({plan:preview, inventory:recorded, prior, createdIds, census:first, metadata}, worker, api);
+        required(checkLiveHost() === true);
+        accepted = {preview, createdIds};
+      }});
+    required(accepted && isDeepStrictEqual(accepted.preview, plan));
+    await checkLegacyReplayNames(plan, recorded, accepted.createdIds, recheck);
+    await recheck();
+    // Do not emit a normal interrupted-staging frame or advance the phase.
+    throw new Error(accepted.createdIds.size === plan.readers.length ?
+      'ERP_LEGACY_RECREATED_STOPPED_HOLD' : 'ERP_LEGACY_RECREATED_PARTIAL_HOLD');
+  }
   const transition = await bindLegacyTransition({context, prior, session, reports:settings.reports, pin, recheck, execute, checkLiveHost,
     verifyRollbackInput, verifyStagingInput}, first, readerCensus);
   const {plan} = transition;
@@ -2617,6 +2654,8 @@ async function withHost(request, work, mode) {
     readPinnedContent(active, undefined, {maximum: 16 * 1024 ** 2});
     const rows = await validateDeploymentHostJournal(active);
     const heartbeat = rows.at(-1);
+    const replaying = rows.some(row => row.event.startsWith('biometric-legacy-'));
+    if (replaying) required(mode === inspectEarly && phase === 'MUTATION_STARTED' && current === null);
     const leaseExpiresAt = Date.parse(heartbeat?.details?.leaseExpiresAt);
     required(rows[0]?.event === 'deployment-prepared' && (installing ?
       !Object.hasOwn(rows[0].details, 'protectedConfigurationRequired') && !Object.hasOwn(rows[0].details, 'protectedConfiguration') :
@@ -2682,6 +2721,7 @@ async function withHost(request, work, mode) {
       await inspectPartialReplacement({session,sessionPath,rows,pin,remote,mount,trust,guard:guardPartial,checkLiveHost,
         recovery,settings,memoryRoot});
     }
+    required(!replaying, 'ERP_LEGACY_JOURNAL_HOLD');
     // Only the live first-install owner may consume never-started readers.
     // The two observation commands authenticate staging history separately.
     const observeReaders = (mode === inspectInstall || mode === inspectEarly) && phase === 'MUTATION_STARTED'
@@ -2795,7 +2835,7 @@ async function withHost(request, work, mode) {
     await guard();
     return result;
   } catch (error) {
-    if (mode === inspectEarly && /^BIOMETRIC_ENROLLMENT_(WORKER|API)_(CENSUS_GAP|CREATED_PEER_EXITED)_HOLD$/.test(error?.message))
+    if (mode === inspectEarly && /^(?:BIOMETRIC_ENROLLMENT_(WORKER|API)_(CENSUS_GAP|CREATED_PEER_EXITED)|ERP_LEGACY_RECREATED_(PARTIAL|STOPPED))_HOLD$/.test(error?.message))
       throw error;
     if (lifecycle.linked) throw new Error(lifecycle.sealed ?
       'BIOMETRIC_POINTER_HANDOFF_HOLD' : 'BIOMETRIC_POINTER_EVIDENCE_HOLD');

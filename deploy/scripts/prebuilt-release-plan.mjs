@@ -60,6 +60,7 @@ const workerRecoveryFiles=scripts(['biometric-worker-candidate-input.mjs','biome
  'biometric-legacy-restore-plan.mjs','biometric-legacy-name-check.mjs','biometric-legacy-created.mjs','biometric-legacy-transition.mjs',
  'biometric-legacy-engine.mjs','biometric-legacy-engine-storage.mjs',
  'biometric-legacy-engine-observations.mjs','biometric-legacy-engine-response.mjs',
+ 'biometric-legacy-journal.mjs','biometric-legacy-replay.mjs',
  'erp-worker-rollback-compose.mjs','erp-retained-api-rollback.mjs','erp-retained-api-recovery.mjs',
  'erp-worker-bind-identity.mjs','erp-worker-created.mjs','erp-retained-api-created.mjs','erp-enrolled-cut.mjs',
  'erp-worker-staging-compose.mjs','erp-retained-api-staging.mjs',

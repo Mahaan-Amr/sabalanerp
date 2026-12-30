@@ -96,3 +96,30 @@ export async function observeLegacyNames(plan, inventory, guard) {
     throw new Error('ERP_LEGACY_NAME_OBSERVATION_HOLD');
   }
 }
+
+// A restored prefix must own precisely these names across all projects.
+// Never derive an ID from Engine names or accept a renamed predecessor.
+export async function checkLegacyReplayNames(plan, inventory, createdIds, recheck) {
+  try {
+    await recheck();
+    const expected = targets(plan, inventory);
+    const first = engineNames();
+    await recheck();
+    const second = engineNames();
+    check(same(first, second) && same(expected, targets(plan, inventory)));
+    const ids = new Set(second.values());
+    for (const old of inventory.carriers) {
+      const item = expected.find(row => row.service === old.service);
+      const name = 'sabalanerp-' + old.service + '-1';
+      if (!item) check(second.get(name) === old.id);
+      else {
+        check(!ids.has(old.id) && !ids.has(item.observedId));
+        if (createdIds.has(old.service)) check(second.get(name) === createdIds.get(old.service));
+        else check(!second.has(name));
+      }
+    }
+    await recheck();
+  } catch {
+    throw new Error('ERP_LEGACY_REPLAY_NAME_HOLD');
+  }
+}

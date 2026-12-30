@@ -162,10 +162,11 @@ def _migrated_census(*, lock, session, identity, pin, started):
             return True
         return others, stamp, claims
 
-    def created(candidate=None, *, pending=None, config_hash=None):
+    def created(candidate=None, *, pending=None, config_hash=None, vacant=False):
+        require(not vacant or (candidate is None and pending is None and config_hash is None))
         require(pending is None or (candidate is None and re.fullmatch('[a-f0-9]{64}', config_hash)))
         identities = []
-        for role in sorted(readers):
+        for role in ([api] if vacant else sorted(readers)):
             if candidate is not None and role == 'backend':
                 # The caller independently authenticates the new live Worker.
                 identities.append([candidate, role, original['controlImage'], None])
@@ -197,8 +198,12 @@ def _migrated_census(*, lock, session, identity, pin, started):
             identities.append([cid, role, image, build_id if role == api else None])
         ids = _docker('ps', '--all', '--quiet', '--no-trunc', '--filter', project).decode('ascii').splitlines()
         expected = [fleet[r]['container'] for r in fleet if r not in readers] + [row[0] for row in identities]
-        require(len(set(expected)) == 6 and retired[0] not in expected
+        require(len(set(expected)) == (5 if vacant else 6) and retired[0] not in expected
                 and sorted(ids) == sorted([*expected, retired[0]]))
+        if vacant:
+            require(not _docker('ps', '--all', '--quiet', '--no-trunc', '--filter',
+                                'name=^/sabalanerp-backend-1$').strip())
+            return identities[0][0]
         digest = hashlib.sha256(json.dumps(sorted(identities), separators=(',', ':')).encode('ascii')).hexdigest()
         worker, = [row[0] for row in identities if row[1] == 'backend']
         api_id, = [row[0] for row in identities if row[1] == api]
@@ -285,6 +290,15 @@ def _migrated_census(*, lock, session, identity, pin, started):
 
         pending_pin = None
 
+        def vacant():
+            nonlocal failed
+            require(not failed and pending_pin is None)
+            failed = True
+            require(guard(phase) == before and unchanged() == baseline
+                    and created(vacant=True) == staged_api and unchanged() == baseline
+                    and created(vacant=True) == staged_api and guard(phase) == before)
+            failed = False
+
         def prestart(container, config_hash):
             nonlocal failed, pending_pin
             require(not failed)
@@ -324,6 +338,6 @@ def _migrated_census(*, lock, session, identity, pin, started):
             failed = False
             return staged_api, baseline[2][1]
 
-        return baseline[2][0], surrounding, running_pair, prestart
+        return baseline[2][0], surrounding, running_pair, vacant, prestart
 
     return observe, partial_guard, bind_worker

@@ -130,14 +130,16 @@ def _retain_checkpoint(*, lock, session, identity, pin, heartbeat, verify):
 
 
 def _configuration_cut(*, lock, session, plan_raw, maintenance, mode, action, approval=None, enrolled_cut=None, reader_cut=None,
-                       release_input=None, release_deadline=None):
+                       release_input=None, release_deadline=None, replacement=None):
     """Run the exact configuration bootstrap pinned in the operator's deploy.sh."""
     installing = {'installation-preflight': 'PREFLIGHT', 'installation-inventory': 'TRAFFIC_BLOCKED',
                   'installation-drain-check': 'TRAFFIC_BLOCKED', 'installation-drain': 'TRAFFIC_BLOCKED',
                   'installation-drained': 'TRAFFIC_BLOCKED',
                   'installation-prepare': 'REMOTE_CHECKPOINT_VERIFIED',
                   'installation-stage': 'MUTATION_STARTED', 'installation-initialize': 'MUTATION_STARTED'}
-    rendering = action == 'release-worker-render'
+    replacing = action == 'release-worker-stage'
+    rendering = replacing or action == 'release-worker-render'
+    require(replacing == (replacement is not None))
     if rendering:
         import time
         require(type(release_input) is dict and type(release_deadline) is float
@@ -210,6 +212,8 @@ def _configuration_cut(*, lock, session, plan_raw, maintenance, mode, action, ap
             env['SABALAN_RELEASE_RENDER_FD'] = str(rfd)
             remaining = release_deadline - time.monotonic()
             require(0 < remaining <= 900)
+            if replacing:
+                return _worker_stage(argv, bootstrap, env, rfd, release_deadline, check, replacement)
             child = subprocess.run(argv, input=bootstrap, cwd=ROOT, pass_fds=(9, rfd),
                                    capture_output=True, env=env, timeout=remaining)
         finally:
@@ -244,6 +248,64 @@ def _configuration_cut(*, lock, session, plan_raw, maintenance, mode, action, ap
     check()
     expected = b'committed' if inspecting else mode.encode('ascii') if action == 'status' else b''
     require(child.returncode == 0 and not child.stderr and child.stdout == expected)
+
+
+def _worker_stage(argv, bootstrap, env, rfd, deadline, check, replacement):
+    # Private link to the original systemd owner. Both endpoints are
+    # anonymous. A disconnect at any step consumes the attempt.
+    import socket
+    import time
+    from erp_sms_source_peer import _systemd_owner
+    owner = _systemd_owner(os.getpid())
+    config_hash, stopped, acknowledge = replacement
+    require(re.fullmatch('[a-f0-9]{64}', config_hash) and callable(acknowledge))
+
+    def remaining():
+        check()
+        require(_systemd_owner(os.getpid()) == owner)
+        left = deadline - time.monotonic()
+        require(0 < left <= 900)
+        return left
+
+    stopped()
+    parent, channel = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+    with parent, channel:
+        fd = channel.fileno()
+        require(fd > 2 and fd not in (9, rfd))
+        env['SABALAN_WORKER_STAGE_FD'] = str(fd)
+        remaining()
+        child = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                 cwd=ROOT, env=env, pass_fds=(9, rfd, fd))
+        with child:
+            try:
+                channel.close()
+                with child.stdin:
+                    require(child.stdin.write(bootstrap) == len(bootstrap))
+                child.stdin = None
+                parent.settimeout(remaining())
+                require(parent.send(config_hash.encode('ascii')) == 64)
+                result = None
+                for step in ('intent', 'removed', 'created'):
+                    parent.settimeout(remaining())
+                    data = parent.recv(128)
+                    require(child.poll() is None and re.fullmatch(step.encode('ascii') + rb' [a-f0-9]{64}', data))
+                    cid = data[-64:].decode('ascii')
+                    remaining()
+                    result = acknowledge(step, cid)
+                    require(result is None if step != 'created' else
+                            type(result) is tuple and len(result) == 2 and all(callable(fn) for fn in result))
+                    parent.settimeout(remaining())
+                    require(child.poll() is None and parent.send(data) == len(data))
+                output, error = child.communicate(timeout=remaining())
+                require(child.returncode == 0 and not error and output == cid.encode('ascii')
+                        and parent.recv(128) == b'')
+                remaining()
+                result[0]()
+                return cid, result
+            finally:
+                if child.poll() is None:
+                    child.kill()
+                child.wait()
 
 
 def _checkpoint_configuration(session):

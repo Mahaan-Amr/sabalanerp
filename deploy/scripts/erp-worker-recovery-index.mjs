@@ -52,6 +52,17 @@ function readPrivate(file, directory, mode, limit) {
   } finally { fs.closeSync(fd); }
 }
 
+function ciphertextPins(directories, reference, localRoot) {
+  return [local, remote].map(root => {
+    const { bytes, pin } = readPrivate(path.join(root === local ? localRoot : remote, reference + '.sabrec'),
+      directories.get(root), 0o600n, 600000);
+    try {
+      requireIndex(sha(bytes) === reference);
+      return pin;
+    } finally { bytes.fill(0); }
+  });
+}
+
 // The stage request can name an object before its signed decision exists.
 // This locator grants no trust in the definition or decryptability. The
 // original owner must still open both copies with the independent pins.
@@ -68,7 +79,19 @@ export function workerStageLocator(inventorySha256) {
         inventorySha256, definitionSha256, reference}) + '\n')));
     const recheck = () => requireIndex(same(roots(), directories) && same(read(), original));
     recheck();
-    return Object.freeze({reference, recheck});
+    // The full index borrow proves decryption. Keep both of those same
+    // ciphertext objects pinned while the original container is absent.
+    function retainCopies() {
+      recheck();
+      const pins = ciphertextPins(directories, reference, local);
+      recheck();
+      return () => {
+        recheck();
+        requireIndex(same(ciphertextPins(directories, reference, local), pins));
+        recheck();
+      };
+    }
+    return Object.freeze({reference, recheck, retainCopies});
   } catch {
     throw failure();
   }
@@ -111,12 +134,7 @@ async function withIndex(owner, install, observation, inputs, consume) {
     const record = Buffer.from(JSON.stringify({ format: 'sabalan-erp-worker-recovery-index/v1',
       inventorySha256, definitionSha256, reference }) + '\n');
     if (original) requireIndex(original.bytes.equals(record));
-    const objects = () => [local, remote].map(root => {
-      const { bytes, pin } = readPrivate(path.join(root === local ? base : remote, reference + '.sabrec'),
-        directories.get(root), 0o600n, 600000);
-      requireIndex(sha(bytes) === reference);
-      return pin;
-    });
+    const objects = () => ciphertextPins(directories, reference, base);
     const pins = objects();
     if (!install) await readWorkerRecoveryMember({ guard, storage, inventory, readVerifiedDefinitionPin }, reference, async bytes => {
       requireIndex(sha(bytes) === definitionSha256);

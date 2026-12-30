@@ -4,6 +4,7 @@ import { registrySource, registryTarget } from './biometric-registry-binding.mjs
 import { withReleaseWorkerRender } from './biometric-worker-candidate-render.mjs';
 import { readWorkerRecoveryIndex, workerStageLocator } from './erp-worker-recovery-index.mjs';
 import { verifyWorkerRollbackMember } from './erp-worker-rollback-compose.mjs';
+import { withEnrolledWorkerRestore } from './erp-enrolled-worker-restore.mjs';
 import { compareCandidateStaging } from './erp-worker-staging-compose.mjs';
 
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -15,9 +16,9 @@ function check(ok) {
 // The release owner supplies the archived enrollment reference and the same
 // private Compose verifiers used for the previous worker. No Engine authority.
 export async function withReleaseWorkerStaging({
-  context, member, workerReference, image, verifyRollbackInput, verifyStagingInput, verifyReaderBase, verifyEnrolled,
+  context, member, workerReference, image, verifyRollbackInput, verifyStagingInput, verifyReaderBase, verifyEnrolled, rollbackImage, volumes, composeVersion,
 }, consume) {
-  let staged, rendered, configHash, archive, enrolledHash;
+  let staged, rendered, configHash, archive, enrolledHash, enrolledInput;
   try {
     const { session, rows, pin, assertOwnership } = context;
     check(session.phase === 'RELEASE_STARTED' && typeof consume === 'function' &&
@@ -46,6 +47,7 @@ export async function withReleaseWorkerStaging({
           check(verifyReaderBase(lines) === undefined);
           check(!enrolledHash);
           enrolledHash = verifyStagingInput(input, service, id, lines);
+          enrolledInput = Buffer.from(input);
           return enrolledHash;
         });
       check(same(prior, previous) && prior.backendImage === inventory.previousBackend);
@@ -60,7 +62,15 @@ export async function withReleaseWorkerStaging({
       // Compare the actual enrolled container before borrowing its name.
       // Keep only the non-environment fields for the candidate comparison.
       const {config, hostConfig, mounts, identity} = original;
-      check(verifyEnrolled({config, hostConfig, mounts, identity, registry}, enrolledHash) === undefined);
+      await guard();
+      const definition = await owner.readVerifiedDefinitionPin();
+      check(definition.inventorySha256 === inventorySha256 && Buffer.isBuffer(enrolledInput));
+      withEnrolledWorkerRestore({bytes, inventory, pin:definition, previous, staging:enrolledInput,
+        configHash:enrolledHash, image:rollbackImage, volumes, composeVersion}, (body, restored) => {
+        check(restored.image === inventory.previousBackend && restored.configHash === enrolledHash &&
+          verifyEnrolled({config, hostConfig, mounts, identity, registry}, enrolledHash, body) === undefined);
+      });
+      await guard();
       const {Env: _private, ...publicConfig} = config;
       archive = {config:publicConfig, hostConfig, mounts, identity, registry};
       await withReleaseWorkerRender({ ...context, assertOwnership: guard }, worker, image, prior, async service => {
@@ -92,6 +102,7 @@ export async function withReleaseWorkerStaging({
   } catch {
     throw failure();
   } finally {
+    enrolledInput?.fill(0);
     staged?.fill(0);
   }
 }

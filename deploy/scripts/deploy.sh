@@ -2102,7 +2102,7 @@ function checkLock(){
 async function run(){
   const enrolled=exists('/var/lib/sabalanerp/biometric-registry') ||
     exists(path.join(reports,'protected-configuration.current.json'));
-  const rendering=command==='release-worker-render';
+  const rendering=command==='release-worker-render' || command==='release-worker-stage';
   if(rendering){
     assert.ok(maintenance==='1' && !recoveryId && !recoveryHash && args.length===7 &&
       enrolled && exists(session) && args[6]==='RELEASE_STARTED');

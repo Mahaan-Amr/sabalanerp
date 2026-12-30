@@ -2019,9 +2019,9 @@ async function verifySmsCheckpointBoundary() {
   assertProtectedLock(repository);
 }
 
-// The pinned bootstrap can request a private render only. A digest is
-// compared to the future Engine label, never accepted as a launch grant.
-async function releaseWorkerRender() {
+// The render is read-only. Staging also requires the live systemd parent,
+// a checked recovery handoff and a separate response for every durable step.
+async function releaseWorkerCut() {
   assert.deepEqual(process.execArgv, ['--input-type=module']);
   assert.ok(process.argv.length === 9 && repository === '/opt/sabalanerp' &&
     sessionPath === path.join(repository, 'reports/deploy/active-deployment-session.json') &&
@@ -2045,8 +2045,9 @@ async function releaseWorkerRender() {
     length = fs.readSync(fd, frame);
     assert.ok(length > 0 && length <= 1024 && fs.readSync(fd, frame, length, 1, null) === 0);
   } finally { fs.closeSync(fd); }
-  const {renderEnrolledRelease} = await import('./biometric-registry-host.mjs');
-  const result = await renderEnrolledRelease({command, action:'verify', repository, sessionPath,
+  const {renderEnrolledRelease, stageEnrolledRelease} = await import('./biometric-registry-host.mjs');
+  const run = command === 'release-worker-stage' ? stageEnrolledRelease : renderEnrolledRelease;
+  const result = await run({command, action:'verify', repository, sessionPath,
     deploymentId, releaseId, targetCommit, phase}, frame.subarray(0,length));
   assert.ok(digest(result));
   check();
@@ -2055,7 +2056,7 @@ async function releaseWorkerRender() {
 }
 
 async function main() {
-  if (command === 'release-worker-render') return releaseWorkerRender();
+  if (['release-worker-render','release-worker-stage'].includes(command)) return releaseWorkerCut();
   if (command === 'sms-checkpoint-boundary') return verifySmsCheckpointBoundary();
   if (command === 'installation-drain-recovery-check') return interruptedDrainCommand();
   if (command === 'installation-drain-recover') return interruptedDrainCommand(recoveryExecution);

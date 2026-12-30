@@ -78,9 +78,9 @@ def _checkpoint_marker(*, lock, session, pin, phase='SERVICES_DRAINED', enrolled
             require(lock.check() == held)
             return active_pin, directory.st_dev, directory.st_ino, marker_pin
 
-        def carriers(candidate=None):
+        def carriers(candidate=None, *, vacant=False):
             observed = []
-            for role in roles:
+            for role in (('nginx',) if vacant else roles):
                 item = fleet[role]
                 staged = enrolled and role == 'backend'
                 replacing = staged and candidate is not None
@@ -139,6 +139,16 @@ def _checkpoint_marker(*, lock, session, pin, phase='SERVICES_DRAINED', enrolled
 
         bound = None
 
+        def vacant_marker():
+            nonlocal failed
+            require(not failed and bound is None)
+            failed = True
+            require(files() == baseline and carriers(vacant=True) == original_carriers[:1])
+            host.probe_ingress(True)
+            require(files() == baseline and carriers(vacant=True) == original_carriers[:1]
+                    and files() == baseline)
+            failed = False
+
         def candidate_marker(container):
             nonlocal failed, bound
             require(not failed)
@@ -157,6 +167,6 @@ def _checkpoint_marker(*, lock, session, pin, phase='SERVICES_DRAINED', enrolled
             bound = observed
             failed = False
 
-        return recheck, candidate_marker
+        return recheck, vacant_marker, candidate_marker
     except Exception:
         raise ValueError('ERP_SMS_CHECKPOINT_MARKER_UNPROVEN') from None

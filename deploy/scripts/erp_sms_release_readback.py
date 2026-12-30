@@ -162,18 +162,18 @@ def _release_readback(*, lock, session, guard):
                 active_now, current_pin, journal_now, history = snapshot()
                 require(_same_json(active_now, final) and current_pin == pin
                         and os.path.samestat(named, journal_now) and history.startswith(retained))
-                last_at, until, heartbeat = at, expires, beat['hash']
+                last_at, until, heartbeat_hash = at, expires, beat['hash']
                 if len(history) > len(raw):
                     for row in entries(history[len(raw):], beat['sequence'], beat['hash']):
                         next_at, new_expiry = heartbeat(row, target)
                         require(last_at <= new_expiry - duration < until)
-                        last_at, until, heartbeat = next_at, new_expiry, row['hash']
+                        last_at, until, heartbeat_hash = next_at, new_expiry, row['hash']
                 clock = datetime.now(timezone.utc)
                 require(last_at <= clock and until > clock + timedelta(seconds=30))
                 live()
                 require(_private(host, index_path, 0o400, 1024) == (index, index_pin))
                 retained = history
-                return dict(deploymentId=operation, heartbeat=heartbeat, inventorySha256=inventory_hash,
+                return dict(deploymentId=operation, heartbeat=heartbeat_hash, inventorySha256=inventory_hash,
                             workerReference=index['reference'], stagedFleetSha256=staged, enrolledCutSha256=enrolled_cut)
 
             return final, release_journal

@@ -1,5 +1,6 @@
 """Private live comparison between a supervised primary and the independent issuer."""
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
+import array
 import hashlib
 import json
 import os
@@ -71,12 +72,17 @@ def _preflight(maintenance, handoff, exists=os.path.lexists):
                 deployment=None, readback=None)
 
 
-def _line(fd, deadline):
+def _line(fd, deadline, *, selector=False, guard=None):
     buf = bytearray()
     while len(buf) < 1024:
         left = deadline - time.monotonic()
-        _require(left > 0 and select.select([fd], [], [], left)[0])
-        part = os.read(fd, 1024 - len(buf))
+        _require(left > 0)
+        if guard:
+            guard()
+        if not select.select([fd], [], [], min(left, 0.25) if guard else left)[0]:
+            continue
+        # The next byte may carry SCM_RIGHTS. Never consume it with read().
+        part = os.read(fd, 1 if selector else 1024 - len(buf))
         _require(part)
         buf.extend(part)
         if b'\n' in part:
@@ -85,10 +91,15 @@ def _line(fd, deadline):
     raise ValueError('ERP_REVIEW_FRAME_HOLD')
 
 
-def _write(frame):
+def _write(frame, check):
     view = memoryview(frame)
     while view:
-        count = os.write(1, view)
+        # stdout is the original administrative SSH pipe. Avoid holding
+        # the borrowed lock across an unbounded write if its reader stalls.
+        if not select.select([], [1], [], 0.25)[1]:
+            check()
+            continue
+        count = os.write(1, view[:select.PIPE_BUF])
         _require(count > 0)
         view = view[count:]
 
@@ -102,7 +113,78 @@ def _pinned(path, limit, digest=None):
     return data
 
 
-def _measure(scope, selector, check):
+def _preview(command, kind):
+    return kind == 'installation-gate' and command in ('installation-drain-check', 'installation-drain')
+
+
+@contextmanager
+def _received_lock(stream):
+    fds = array.array('i')
+    try:
+        marker, records, flags, _ = stream.recvmsg(1, socket.CMSG_SPACE(fds.itemsize), socket.MSG_CMSG_CLOEXEC)
+        for level, kind, data in records:
+            if (level, kind) == (socket.SOL_SOCKET, socket.SCM_RIGHTS):
+                fds.frombytes(data[:len(data) - len(data) % fds.itemsize])
+        _require(marker == b'F' and not flags & ~socket.MSG_CMSG_CLOEXEC and len(records) == len(fds) == 1
+                 and fds[0] > 2 and not os.get_inheritable(fds[0]))
+        yield fds[0]
+    finally:
+        for fd in fds:
+            os.close(fd)
+
+
+def _assert_borrowed(fd, owner):
+    # A separately opened path has the same inode but not the original flock.
+    pid, _, _, dev, ino = owner
+    info = os.fstat(fd)
+    _require(stat.S_ISREG(info.st_mode) and (info.st_dev, info.st_ino) == (dev, ino)
+             and not os.get_inheritable(fd) and os.path.samestat(info, Path(f'/proc/{pid}/fd/9').stat()))
+    locks = [line for line in Path(f'/proc/self/fdinfo/{fd}').read_text('ascii').splitlines() if line.startswith('lock:')]
+    _require(len(locks) == 1)
+    match = re.fullmatch(rf'lock:\s+\d+:\s+FLOCK\s+ADVISORY\s+WRITE\s+{pid}\s+'
+                         rf'([0-9a-f]+):([0-9a-f]+):{ino}\s+0\s+EOF', locks[0])
+    _require(match and int(match[1],16) == os.major(dev) and int(match[2],16) == os.minor(dev))
+
+
+def _observe(program, root, request, check, fd):
+    argv = ['/usr/bin/node','--input-type=module','-e',program]
+    if fd is not None:
+        # Set FD9 only in the short-lived observer, without clobbering a
+        # supervisor socket. The observer must die if this SSH owner exits.
+        shim = """import ctypes,os,signal,sys
+if ctypes.CDLL(None).prctl(1, signal.SIGKILL, 0, 0, 0) != 0 or os.getppid() != int(sys.argv[1]):
+    raise SystemExit(1)
+fd = int(sys.argv[2])
+if fd != 9:
+    os.dup2(fd,9)
+    os.close(fd)
+os.execv('/usr/bin/node',sys.argv[3:])"""
+        argv = ['/usr/bin/python3','-ISB','-c',shim,str(os.getpid()),str(fd),*argv]
+    deadline = time.monotonic() + 10
+    check()
+    with subprocess.Popen(argv, cwd=root, env={'PATH':'/usr/bin:/bin','LC_ALL':'C'},
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          pass_fds=() if fd is None else (fd,)) as child:
+        try:
+            data = _encode(request)
+            while True:
+                left = deadline - time.monotonic()
+                _require(left > 0)
+                try:
+                    output, err = child.communicate(input=data, timeout=min(left, 0.25))
+                    break
+                except subprocess.TimeoutExpired:
+                    data = None
+                    check()
+            check()
+            _require(child.returncode == 0 and not err and len(output) <= 34*1024**2)
+            return output
+        finally:
+            if child.poll() is None:
+                child.kill()
+
+
+def _measure(scope, selector, check, fd=None):
     commit, deploy, target, manifest, registry, maintenance, comparison, approval = scope
     operation, command, kind = selector
     check()
@@ -135,15 +217,48 @@ def _measure(scope, selector, check):
         request = dict(deploymentId=deploy, releaseId=deploy[7:], targetCommit=target, operationId=operation,
                        command=command, kind=kind, maintenanceSha256=maintenance, recoveryHandoff=handoff,
                        sessionPath=str(_SESSION))
+        _require((fd is not None) == _preview(command, kind))
         program = """import fs from 'node:fs';
 import {observeReaders} from './deploy/scripts/biometric-primary-observation.mjs';
-const result=await observeReaders(JSON.parse(fs.readFileSync(0,'utf8')));
-process.stdout.write(JSON.stringify(result));"""
-        check()
-        output = subprocess.run(['/usr/bin/node','--input-type=module','-e',program], input=_encode(request),
-            cwd=root, env={'PATH':'/usr/bin:/bin','LC_ALL':'C'}, timeout=10, capture_output=True, check=True)
-        _require(not output.stderr and len(output.stdout) <= 34*1024**2)
-        result = json.loads(output.stdout, object_pairs_hook=_unique)
+const request = JSON.parse(fs.readFileSync(0,'utf8'));
+"""
+        preview_files = ('deploy/scripts/erp-worker-recovery-preview.mjs',
+                         'deploy/scripts/erp-worker-independent-observation.mjs',
+                         'deploy/scripts/erp-worker-previous-release.mjs',
+                         'deploy/scripts/erp-worker-definition.mjs',
+                         'deploy/scripts/canonical-previous-release-configuration.mjs',
+                         'deploy/scripts/erp-retained-api-recovery.mjs',
+                         'deploy/scripts/erp-retained-api-staging.mjs',
+                         'deploy/scripts/erp-api-carrier.mjs',
+                         'deploy/scripts/native_postgres_transport.py',
+                         'deploy/scripts/maintenance-image-selection.mjs',
+                         'deploy/scripts/prebuilt-release-plan.mjs',
+                         'deploy/scripts/preserved-clamav.mjs',
+                         'backend/scripts/maintenance-image-binding.mjs')
+        def pins():
+            if fd is not None:
+                for name in preview_files:
+                    _require(re.fullmatch('[a-f0-9]{64}', files[name]))
+                    _pinned(root / name, 16*1024**2, files[name])
+        if fd is not None:
+            program += """import {previewWorkerRecovery} from './deploy/scripts/erp-worker-recovery-preview.mjs';
+let measured;
+const result = await observeReaders(request, async input => {
+  const preview = await previewWorkerRecovery(input);
+  if (measured && measured !== preview.workerDefinitionSha256) throw Error();
+  measured = preview.workerDefinitionSha256;
+  return preview;
+});
+if (!measured || ![result.source,result.readback].every(item =>
+  item.readerRecovery.workerDefinitionSha256 === measured)) throw Error();
+"""
+        else:
+            program += 'const result = await observeReaders(request);'
+        program += 'process.stdout.write(JSON.stringify(result));'
+        pins()
+        output = _observe(program, root, request, check, fd)
+        pins()
+        result = json.loads(output, object_pairs_hook=_unique)
         _require(set(result) == {'source','readback','deployment'})
     check()
     return result
@@ -205,7 +320,7 @@ def _reviews(scope, unit, admin):
                     pid, uid, gid = _CRED.unpack(stream.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, _CRED.size))
                     _require(uid == gid == 0 and pid > 1)
                     process = Path('/proc') / str(pid)
-                    line = _line(stream.fileno(), deadline)
+                    line = _line(stream.fileno(), deadline, selector=True)
                     operation, command, kind = line[:-1].decode('ascii').split(' ')
                     selector = (operation, command, kind)
                     root = _BASE / ('operator-' + commit)
@@ -234,23 +349,31 @@ def _reviews(scope, unit, admin):
                     start = pinned()
                     accept_selector(*selector, (pid, start))
 
-                    def check():
-                        _require(pinned() == start and not select.select([stream], [], [], 0)[0])
+                    preview = _preview(command, kind)
+                    if preview:
+                        left = deadline - time.monotonic()
+                        _require(left > 0 and select.select([stream], [], [], min(3, left))[0])
+                    with _received_lock(stream) if preview else nullcontext() as fd:
+                        def check():
+                            _require(pinned() == start and not select.select([stream], [], [], 0)[0])
+                            if fd is not None:
+                                _assert_borrowed(fd, owner)
 
-                    def send(frame):
-                        check()
-                        encoded = _encode(frame) + b'\n'
-                        _require(len(encoded) <= 34*1024**2)
-                        _write(len(encoded).to_bytes(4, 'big'))
-                        _write(encoded)
-                        check()
+                        def send(frame):
+                            check()
+                            encoded = _encode(frame) + b'\n'
+                            _require(len(encoded) <= 34*1024**2)
+                            _write(len(encoded).to_bytes(4, 'big'), check)
+                            _write(encoded, check)
+                            check()
 
-                    check()
-                    _write(b'REVIEW ' + line)
-                    _exchange(lambda: _challenge(_line(0,deadline), selector),
-                              lambda: _measure(scope, selector, check), send)
+                        check()
+                        _write(b'REVIEW ' + line, check)
+                        _exchange(lambda: _challenge(_line(0,deadline,guard=check), selector),
+                                  lambda: _measure(scope, selector, check, fd), send)
+                        check()
                     _require(_line(0,deadline) == b'REVIEWED\n')
-                    check()
+                    _require(pinned() == start and not select.select([stream], [], [], 0)[0])
                     stream.sendall(b'REVIEWED\n')
 
             yield listener, accept

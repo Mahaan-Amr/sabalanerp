@@ -119,11 +119,13 @@ def _migrated_census(*, lock, session, identity, pin, started):
         require(_same_json(current, dict(original, phase=phase)))
         return stamp
 
-    def unchanged(candidate=None):
+    def unchanged(candidate=None, active_api=None):
         live = _docker('ps', '--quiet', '--no-trunc', '--filter', project).decode('ascii').splitlines()
         expected = [fleet[r]['container'] for r in ('nginx', 'erp-release-edge')]
         if candidate is not None:
             expected.append(candidate)
+        if active_api is not None:
+            expected.append(active_api)
         require(sorted(live) == sorted(expected))
         others = []
         for role in sorted(set(fleet) - readers):
@@ -132,6 +134,20 @@ def _migrated_census(*, lock, session, identity, pin, started):
             others.append(row)
         marker, stamp = _private(host, _DIRECTORY / 'deployment-maintenance.json', 0o600, 8192)
         require(marker['deploymentId'] == original['deploymentId'] and marker['releaseId'] == original['releaseId'])
+        if active_api is not None:
+            root = _DIRECTORY / 'erp-api'
+            host.trusted(root, True)
+            for directory in root.iterdir():
+                require(re.fullmatch('[a-f0-9]{64}', directory.name)
+                        and directory.resolve(strict=True) == directory)
+                if directory.name != slot:
+                    host.owner.assert_closed(directory)
+            require((others, stamp) == baseline[:2]
+                    and _retired_postgres(original['rollbackReleaseSet']['postgres']) == retired)
+            ids = _docker('ps', '--all', '--quiet', '--no-trunc', '--filter', project).decode('ascii').splitlines()
+            inventory = [fleet[r]['container'] for r in fleet if r not in readers]
+            require(sorted(ids) == sorted([*inventory, candidate, active_api, retired[0]]) and len(set(ids)) == 7)
+            return True
         host.owner.assert_api_fleet_closed(_DIRECTORY)
         claims = []
         for directory in ([_DIRECTORY] if candidate is None else []) + [_DIRECTORY / 'erp-api' / slot]:
@@ -270,6 +286,17 @@ def _migrated_census(*, lock, session, identity, pin, started):
             failed = False
             return staged_api
 
-        return baseline[2][0], surrounding
+        def running_pair(candidate):
+            nonlocal failed
+            require(not failed)
+            failed = True
+            require(re.fullmatch('[a-f0-9]{64}', candidate)
+                    and candidate not in previous | {enrolled[1], staged_api, retired[0]}
+                    and guard(phase) == before and unchanged(candidate, staged_api)
+                    and guard(phase) == before)
+            failed = False
+            return staged_api, baseline[2][1]
+
+        return baseline[2][0], surrounding, running_pair
 
     return observe, partial_guard, bind_worker

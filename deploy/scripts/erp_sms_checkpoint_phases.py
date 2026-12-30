@@ -524,7 +524,7 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                                 from erp_sms_checkpoint_marker import _DIRECTORY
                                 from erp_sms_lease import _checkpoint_lease
                                 require(_release_edge(lock=lock, session=started, pin=pin, guard=stopped))
-                                terminal, surrounding = bind_worker()
+                                terminal, surrounding, running_pair = bind_worker()
                                 stopped()
                                 consumed = False
 
@@ -538,9 +538,8 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                                         require(configuration() == sealed)
                                         performance()
 
-                                    def worker_identity():
+                                    def candidate_identity():
                                         guard()
-                                        surrounding(container)
                                         digest = _observe_candidate_worker(lock=lock, session=started,
                                             identity=identity, prior_terminal=terminal, container=container,
                                             guard=guard, performance=performance())
@@ -548,6 +547,10 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                                         require(hashlib.sha256(raw).hexdigest() == digest)
                                         guard()
                                         return claim['namespace'], digest
+
+                                    def worker_identity():
+                                        surrounding(container)
+                                        return candidate_identity()
 
                                     scope(started)
                                     _public_maintenance(lock, held)
@@ -568,7 +571,43 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                                     expected = _rebind_bytes(lock=lock, session=started, pin=pin,
                                         container=container, surrounding=surrounding,
                                         worker_identity=worker_identity, guard=live)
-                                    return live, expected
+                                    pinned_worker = worker_identity()
+                                    api_id = surrounding(container)
+                                    live()
+                                    entered_api = False
+
+                                    def observe_api():
+                                        nonlocal entered_api
+                                        require(not entered_api)
+                                        entered_api = True
+                                        from erp_sms_api_observation import _observe_active_api
+
+                                        def pair():
+                                            observed_id, previous = running_pair(container)
+                                            require(observed_id == api_id and candidate_identity() == pinned_worker)
+                                            api_claim = _observe_active_api(lock=lock, session=started,
+                                                identity=identity, pin=pin, container=api_id, worker_sha256=pinned_worker[1],
+                                                grant=expected, prior_terminal=previous, guard=guard)
+                                            require(running_pair(container) == (api_id, previous))
+                                            return pinned_worker, api_claim
+
+                                        scope(started)
+                                        _public_maintenance(lock, held)
+                                        both, saved, *recorded = _checkpoint_lease(
+                                            lock, started, identity, advisory_pid, phase='RELEASE_STARTED', pair=pair)
+                                        require(_same_json(saved, metadata) and recorded == facts)
+
+                                        def live_pair():
+                                            scope(started)
+                                            both()
+                                            _public_maintenance(lock, held)
+                                            both()
+                                            guard()
+
+                                        live_pair()
+                                        return live_pair
+
+                                    return live, expected, observe_api
 
                                 return started, stopped, gates_readback, observe_worker, performance
 

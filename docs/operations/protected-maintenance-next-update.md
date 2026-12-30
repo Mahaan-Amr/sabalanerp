@@ -294,6 +294,13 @@ earlier phases still require full quiet. This observer cannot renew the
 lease, authorize API rebind or recover an interrupted replacement.
 The returned live guard and expected rebind bytes bind the actual staged
 API ID to the new Worker claim. Calculating them publishes no grant.
+The third result is a single-use observer for the same API after startup.
+It checks the actual mounted grant, terminal archive, guardian and complete
+project membership. Both distinct reader namespaces must have local runtime
+sessions and other application connections still fail the lease check.
+This observation requires restart disabled and cannot authorize traffic.
+The private staging callback verifies the previous recovery member before
+exposing a temporary candidate buffer. Neither callback starts a service.
 This phase change does not launch a candidate, grant permission to route
 traffic or replace the later financial check. Never retry an ambiguous exit.
 

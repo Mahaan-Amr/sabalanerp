@@ -813,6 +813,27 @@ function inspectCreatedReaders(context, plan, comparisons) {
 
 // Render only. Compose interpolation must preserve the entire effective
 // environment. Never return the private document or Docker diagnostics.
+// Private release callback. Use host-owned validators for both the rollback
+// member and candidate, and never export the decrypted member or environment.
+async function withReleaseStaging(context, member, workerReference, consume) {
+  const {session, settings, assertOwnership} = context;
+  required(session.phase === 'RELEASE_STARTED' && await assertOwnership() === true);
+  const {withReleaseWorkerStaging} = await import('./erp-worker-release-staging.mjs');
+  const registry = bundle('biometricWorkstationRegistry');
+  const base = registry.parseRegistryBase(settings.composeBase());
+  const verifyReaderBase = lines => {
+    const prefix = 'BIOMETRIC_WORKSTATIONS_JSON=';
+    const entries = lines.filter(value => value.startsWith(prefix));
+    required(entries.length === 1 && isDeepStrictEqual(registry.parseRegistryBase(entries[0].slice(prefix.length)), base));
+  };
+  const images = JSON.parse(execute('/usr/bin/docker', ['--host=unix:///var/run/docker.sock',
+    'image','inspect',session.controlImage]));
+  required(images.length === 1 && images[0].Id === session.controlImage && await assertOwnership() === true);
+  await withReleaseWorkerStaging({context, member, workerReference, image:images[0],
+    verifyRollbackInput, verifyStagingInput, verifyReaderBase}, consume);
+  required(await assertOwnership() === true);
+}
+
 function verifyStagingInput(bytes, service, image, lines) {
   return verifyReaderRender(bytes, service, image, lines, null);
 }

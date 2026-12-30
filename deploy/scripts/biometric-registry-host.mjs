@@ -853,7 +853,7 @@ async function prepareInstallationReaders({session, rows, reports, request, pin,
   }
   const {BrowserRoutingStore} = await import('./browser-routing-store.mjs');
   const {compileBrowserApiBindings, erpApiService} = await import('./browser-release-routing.mjs');
-  const {createdErpApiCarrierPlan} = await import('./erp-api-carrier.mjs');
+  const {createdErpApiCarrierPlan,verifyApiSlotInventory} = await import('./erp-api-carrier.mjs');
   settings.check();
   const registry = bundle('biometricWorkstationRegistry');
   registry.parseRegistryBase(settings.composeBase());
@@ -931,7 +931,7 @@ async function prepareInstallationReaders({session, rows, reports, request, pin,
   // An unaccounted slot may be an unpromoted candidate or a retained reader.
   // Never infer that a missing publication authorizes retiring it.
   if (fs.lstatSync(slots, {throwIfNoEntry: false})) {
-    required(fs.realpathSync(slots) === slots && isDeepStrictEqual(fs.readdirSync(slots).sort(), expectedSlots.sort()));
+    verifyApiSlotInventory(slots,expectedSlots);
   } else required(!expectedSlots.length);
   required(isDeepStrictEqual(await routing.readPublication(), head));
   await routing.readErpFrontendHistory();

@@ -950,7 +950,7 @@ def _supervise_sms(operator_commit, operation, target, manifest_digest, registry
     from native_advisory import InheritedHost
 
     require(sys.flags.isolated and sys.flags.no_site and sys.dont_write_bytecode
-            and sys.pycache_prefix == '/dev/null' and sys.argv == ['-c']
+            and sys.pycache_prefix == '/dev/null' and sys.argv == ['-c','check']
             and Path.cwd() == ROOT and os.getppid() == 1 and os.geteuid() == os.getegid() == 0
             and re.fullmatch('[a-f0-9]{40}', operator_commit) and CHECKOUT == BASE / ('operator-' + operator_commit)
             and re.fullmatch(RELEASE, operation) and re.fullmatch('[a-f0-9]{40}', target)

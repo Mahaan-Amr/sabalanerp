@@ -811,7 +811,7 @@ async function readerInventory(request, rollbackReleaseSetSha256, guard, recorde
   const { verifyRetiredApi } = await import('./erp-frontend-slots.mjs');
   const { BrowserRoutingStore } = await import('./browser-routing-store.mjs');
   const { compileBrowserApiBindings, erpApiService } = await import('./browser-release-routing.mjs');
-  const { erpWorkerSha256, verifyErpApiCarrier } = await import('./erp-api-carrier.mjs');
+  const { erpWorkerSha256, verifyErpApiCarrier, verifyApiSlotInventory } = await import('./erp-api-carrier.mjs');
   const routing = new BrowserRoutingStore({ directory: path.join(repository, '.deploy-state/erp-blue-green/publications') });
   const docker = args => execFileSync('/usr/bin/docker', ['--host=unix:///var/run/docker.sock', ...args], {
     encoding: 'utf8', env: { PATH: '/usr/bin:/bin' }, timeout: 10000, maxBuffer: 16 * 1024 ** 2,
@@ -928,7 +928,7 @@ async function readerInventory(request, rollbackReleaseSetSha256, guard, recorde
   const expectedSlots = readers.filter(reader => reader.service !== 'backend').map(reader => bytesDigest(reader.buildId)).sort();
   if (stat(slots)) {
     assert.equal(fs.realpathSync(slots), slots);
-    assert.deepEqual(fs.readdirSync(slots).sort(), expectedSlots);
+    verifyApiSlotInventory(slots,expectedSlots);
   } else assert.equal(expectedSlots.length, 0);
   const carriers = [...expected].sort().map(service => {
     const row = rows.get(service);

@@ -6,7 +6,7 @@ import stat
 import sys
 
 
-def _admin_session(peer_pid=None):
+def _admin_session(peer_pid=None, *, observer_check=False):
     """Only the dedicated root SSH command, with the original sshd pipes."""
     def require(ok):
         if not ok:
@@ -23,7 +23,7 @@ def _admin_session(peer_pid=None):
     parent = Path('/proc') / str(pid)
     binary = Path('/usr/sbin/sshd')
     require(pid > 1 and (not local or (sys.flags.isolated and sys.flags.no_site and sys.dont_write_bytecode
-            and sys.argv == ['-c'])) and os.getresuid() == os.getresgid() == (0, 0, 0))
+            and sys.argv == (['-c','check'] if observer_check else ['-c']))) and os.getresuid() == os.getresgid() == (0, 0, 0))
     executable = binary.lstat()
     require(stat.S_ISREG(executable.st_mode) and executable.st_uid == 0 and not executable.st_mode & 0o022)
     birth = (parent / 'stat').read_bytes().rsplit(b') ', 1)[1].split()[19]

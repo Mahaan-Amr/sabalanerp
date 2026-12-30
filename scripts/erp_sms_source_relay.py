@@ -53,7 +53,12 @@ check(sys.pycache_prefix == '/dev/null' and stat.S_ISCHR(null.st_mode)
       and null.st_uid == 0 and null.st_rdev == os.makedev(1, 3))
 if module in ('erp_sms_backup_pipe', 'erp_sms_checkpoint_scope'):
     check(not os.path.lexists(base / '__pycache__'))
-sys.path.append(str(base))
+if (module,method) in (('erp_release_operator','_supervise_sms'),('erp_pc03_admin','serve_pc03')):
+    check(base.parent.name=='deploy' and base.name=='scripts' and
+          base.parent.parent.parent==Path('/var/lib/sabalan-blue-green'))
+    sys.path.insert(0,str(base))
+else:
+    sys.path.append(str(base))
 import importlib
 entry = importlib.import_module(module)
 verify()
@@ -135,6 +140,12 @@ def _ssh_bootstrap(root, pins, module, method, args, backup, *, unit=None):
     encoded = base64.b64encode(script.encode('ascii')).decode('ascii')
     remote = ("exec /usr/bin/env -i HOME=/root PATH=/usr/bin:/bin /usr/bin/python3 -ISB -X pycache_prefix=/dev/null -c "
               "'import base64;exec(base64.b64decode(\"" + encoded + "\"))'")
+    # The installed edge observer requires the explicit read-only check
+    # action. Preserve the SSH bootstrap's exact argv for other purposes.
+    if not backup and (module,method) in {
+        ('erp_biometric_preparation','primary'), ('erp_sms_admission_scope','_read_armed_scope'),
+        ('erp_release_operator','_supervise_sms')}:
+        remote += ' check'
     if unit is not None:
         _require(not backup and module == 'erp_release_operator' and method == '_supervise_sms'
                  and re.fullmatch('[a-f0-9]{64}', unit))

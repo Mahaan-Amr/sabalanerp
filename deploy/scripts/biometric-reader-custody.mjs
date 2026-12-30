@@ -40,9 +40,16 @@ function authorize(m,i) {
     [m.validFrom,m.validUntil].every(Number.isSafeInteger) && m.validFrom<=now && m.validUntil>now+30000 &&
     observedAt<=now && now-observedAt<120000);
   const allowed=['installation-preflight','installation-inventory','installation-drain-check','installation-drain',
-    'installation-drained','installation-prepare','installation-stage','installation-initialize','early-rollback-carriers','enrolled-rollback-carriers'];
+    'installation-drained','installation-prepare','installation-stage','installation-initialize','early-rollback-carriers','enrolled-rollback-carriers','verify-enrollment'];
   check(Array.isArray(m.commands) && m.commands.includes('installation-preflight') &&
     new Set(m.commands).size===m.commands.length && m.commands.every(c=>allowed.includes(c)));
+  if (m.commands.includes('verify-enrollment')) {
+    const {approved,admissions} = m.enrollmentAuthorization;
+    check(approved === true && m.commands.includes('installation-initialize') &&
+      [admissions.carrier,admissions.deployment].every(digest) &&
+      new Set([admissions.carrier,admissions.deployment,m.approvalSha256,
+        m.earlyAuthorization.independentAdmission,m.returnAuthorization.independentAdmission]).size === 5);
+  }
   if (m.commands.includes('early-rollback-carriers')) {
     const a=m.earlyAuthorization;
     check(a.approved===true && digest(a.independentAdmission) && a.independentAdmission!==m.approvalSha256 &&

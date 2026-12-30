@@ -13,7 +13,7 @@ import {fileURLToPath} from 'node:url';
 import {isDeepStrictEqual as same} from 'node:util';
 import {BrowserRoutingStore} from './browser-routing-store.mjs';
 import {compileBrowserApiBindings,erpApiService} from './browser-release-routing.mjs';
-import {erpWorkerSha256,verifyErpApiCarrier,assertServingContext} from './erp-api-carrier.mjs';
+import {erpWorkerSha256,verifyErpApiCarrier,assertServingContext,verifyApiSlotInventory} from './erp-api-carrier.mjs';
 import {readPinnedContent} from './prebuilt-release-plan.mjs';
 import * as host from './biometric-registry-host.mjs';
 
@@ -243,9 +243,9 @@ export function census(head,session,prior,closed) {
     return {service,buildId:binding.buildId,image:binding.image};
   });
   const slots = coordination+'/erp-api';
-  check(same([...rows.keys()].sort(),[...expected].sort()) && backend.Image === session.rollbackReleaseSet.backend &&
-    (absent(slots) ? rows.size === 1 : fs.realpathSync(slots) === slots &&
-      same(fs.readdirSync(slots).sort(),readers.filter(r=>r.service!=='backend').map(r=>sha(r.buildId)).sort())));
+  check(same([...rows.keys()].sort(),[...expected].sort()) && backend.Image === session.rollbackReleaseSet.backend);
+  if (absent(slots)) check(rows.size === 1);
+  else verifyApiSlotInventory(slots,readers.filter(r=>r.service!=='backend').map(r=>sha(r.buildId)));
   const fleet = [...expected].sort().map(service=>{
     const row = rows.get(service), s = row.State;
     const {claim,claimSha256} = readClaim(service === 'backend' ? null : readers.find(r=>r.service===service).buildId,closed);

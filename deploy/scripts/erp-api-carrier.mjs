@@ -1,3 +1,4 @@
+import {execFileSync} from 'node:child_process';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {isIPv4} from 'node:net';
@@ -410,4 +411,58 @@ export async function launchErpApiCarrier({plan,backend,docker,environment,asser
   verifyErpApiCarrier({row,binding:{...plan.binding,buildId:plan.buildId},workerSha256:erpWorkerSha256(backend),
     edgeAddress:plan.edgeAddress,qaPlanSha256:qaPlanSha256??undefined});
   return row;
+}
+
+// This host retains an immutable terminal claim from the pre-exchange
+// database. Account for it separately without treating it as a reader.
+// Any other unpublished slot, changed bytes, live owner or mount is a hold.
+export function verifyApiSlotInventory(slots,expected) {
+  assert.equal(fs.realpathSync(slots),slots);
+  const names=fs.readdirSync(slots).sort();
+  const published=[...expected].sort();
+  if (names.length===published.length) return assert.deepEqual(names,published);
+  const id='b5b2dbc887b7ec407c363b94fe3df608cd7babc7b2a51bdc794ec1e55ab27d7f';
+  assert.equal(slots,'/var/lib/docker/volumes/sabalanerp_recovery_coordination/_data/erp-api');
+  assert.ok(!published.includes(id));
+  assert.deepEqual(names,[...published,id].sort());
+  const dir=slots+'/'+id, file=dir+'/deployment-runtime-native.json', lock=dir+'/deployment-runtime-control.lock';
+  const inspect=()=>{
+    assert.equal(fs.realpathSync(dir),dir);
+    const d=fs.lstatSync(dir);
+    assert.ok(d.isDirectory() && d.uid===0 && (d.mode&0o7777)===0o700);
+    assert.deepEqual(fs.readdirSync(dir).sort(),['deployment-runtime-control.lock','deployment-runtime-native.json']);
+    const [f,l]=[file,lock].map(p=>fs.lstatSync(p));
+    assert.ok([f,l].every(item=>item.uid===0 && item.isFile() && item.nlink===1 && (item.mode&0o7777)===0o600));
+    assert.equal(l.size,0);
+    assert.equal(f.size,1061);
+    const raw=fs.readFileSync(file);
+    assert.equal(sha(raw),'723a5c7b182364a957296b7f034149722012d07b461e3a1945835a1025b069c4');
+    const claim=JSON.parse(raw);
+    assert.ok(claim.role==='erp-api' && claim.phase==='QUIESCENT' && claim.nativeReaped===true &&
+      claim.databaseQuiet===true && claim.nativeStatus===0 && sha(claim.buildId)===id &&
+      claim.lock.device===String(l.dev) && claim.lock.inode===String(l.ino));
+    const worker=JSON.parse(fs.readFileSync(path.dirname(slots)+'/deployment-runtime-native.json'));
+    assert.ok(worker.role==='standalone' && worker.clusterIdentifier===claim.clusterIdentifier &&
+      worker.initialDatabase.name==='sabalanerp' && /^[1-9][0-9]*$/.test(worker.initialDatabase.oid) &&
+      worker.initialDatabase.oid!==claim.initialDatabase.oid);
+    return claim;
+  };
+  const old=inspect();
+  const run=(command,args)=>execFileSync(command,args,{cwd:'/',timeout:5000,encoding:'utf8',
+    env:{PATH:'/usr/bin:/bin',LC_ALL:'C'},stdio:['ignore','pipe','ignore'],maxBuffer:4*1024*1024});
+  const docker=args=>run('/usr/bin/docker',['--host=unix:///var/run/docker.sock',...args]);
+  const ids=()=>docker(['ps','-aq','--no-trunc']).trim().split(/\s+/).sort();
+  const before=ids();
+  assert.ok(before.length && before.every(v=>digest.test(v)));
+  const bindings=docker(['inspect','--type=container','--format',
+    '{{json .Mounts}} {{json (index .Config.Labels "com.docker.compose.service")}}',...before]);
+  assert.ok(!bindings.includes(id) && !bindings.includes('backend-api-'+id.slice(0,48)));
+  assert.deepEqual(ids(),before);
+  run('/usr/bin/flock',['--exclusive','--nonblock',lock,'/usr/bin/true']);
+  for (const pid of fs.readdirSync('/proc').filter(v=>/^\d+$/.test(v))) {
+    try { assert.notEqual(fs.readlinkSync('/proc/'+pid+'/ns/pid'),old.guardian.pidNamespace); }
+    catch (error) { if (error.code!=='ENOENT') throw error; }
+  }
+  assert.deepEqual(inspect(),old);
+  assert.deepEqual(fs.readdirSync(slots).sort(),names);
 }

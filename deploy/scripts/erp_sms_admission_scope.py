@@ -125,7 +125,7 @@ def _read_armed_scope(operator_commit, operation, manifest_digest, registry_dige
     from native_advisory import InheritedHost
     import native_postgres as pg
 
-    admin = _admin_session()
+    admin = _admin_session(observer_check=True)
     require(re.fullmatch('deploy-[0-9]{8}T[0-9]{6}Z-[a-f0-9]{16}-release', operation)
             and re.fullmatch('[a-f0-9]{40}', operator_commit)
             and all(re.fullmatch('[a-f0-9]{64}', value)

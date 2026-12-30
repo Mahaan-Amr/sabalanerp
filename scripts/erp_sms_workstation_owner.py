@@ -450,10 +450,14 @@ def _register_after_release(*,operator_commit,operation,target,maintenance,bindi
     def wire(value):
         return json.dumps(value,ensure_ascii=False,separators=(',',':'),allow_nan=False).encode()
     def one(command,data=b''):
-        result=subprocess.run(command,input=data,capture_output=True,timeout=40,creationflags=subprocess.CREATE_NO_WINDOW)
-        check(result.returncode==0 and not result.stderr and len(result.stdout)<=1024)
-        parsed=json.loads(result.stdout)
-        check(wire(parsed)+b'\n'==result.stdout)
+        with channel(command,40) as child:
+            if data:
+                check(child.stdin.write(data)==len(data))
+                child.stdin.flush()
+            raw=child.stdout.readline(1025)
+            check(len(raw)<=1024)
+        parsed=json.loads(raw)
+        check(wire(parsed)+b'\n'==raw)
         return parsed
     @contextmanager
     def channel(command,limit):

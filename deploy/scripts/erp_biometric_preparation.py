@@ -70,7 +70,7 @@ def write(path,obj):
     finally: os.close(fd)
 
 def primary(commit,operation,maintenance,comparison,registry,target,approval):
-    admin = _admin_session()
+    admin = _admin_session(observer_check=True)
     from erp_sms_biometric_channel import _ROLES
     from erp_sms_prepare import ROOT,BASE,InheritedHost,observer,_reviewed_inputs,armed_hold,_previous,pg,_check_sms_owner_sources
     check(re.fullmatch('deploy-[0-9]{8}T[0-9]{6}Z-[a-f0-9]{16}-release',operation) and

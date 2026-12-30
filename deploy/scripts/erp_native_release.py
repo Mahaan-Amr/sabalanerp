@@ -34,7 +34,7 @@ def paired_direct(recovery):
     require(all(installed[k] == v for k, v in DIRECT_PAIR.items()))
     require(recovery.file_digest(HERE / 'native_postgres.py') == DIRECT_PAIR['native_postgres.py'])
     require(hashlib.sha256(recovery.SQL.encode()).hexdigest() ==
-            'b76a7cc428ac473b2ef2794bf18af963ee5cacd57a5066a4144e528c6878b303')
+            '7f54cb04d6d5c96ad0242a9a1315c0cf7f57e6cfdf5ac2f1ddb52482b585c8dc')
     return True
 
 
@@ -166,6 +166,21 @@ def enrollment(mode, bootstrap):
         pg.owned(successor, stat.S_ISREG, 0o400)
         receipt = json.loads(successor.read_bytes())
         require(receipt['edge'] == sha and re.fullmatch('[a-f0-9]{40}', receipt['operations']))
+        if rotating and HERE.parents[1] != BASE / receipt['operations']:
+            # This one reader-only successor keeps the existing edge and original approval.
+            enrolled = recovery.edge_policy()
+            require(recovery.file_digest(successor) == 'a0c9994ce62c5a53c34a756123b64fd39011a589011b98a9034d3df5c5324572')
+            require(enrolled['mounted'] == receipt['operations']
+                    and enrolled['mountedSha256'] == receipt['observerTreeSha256']
+                    and recovery.private_observer_tree(BASE / receipt['operations']) == receipt['observerTreeSha256'])
+            updated = approvals / 'approved-reader-ea704bd48011229b.json'
+            recovery.trusted(updated)
+            pg.owned(updated, stat.S_ISREG, 0o400)
+            receipt = json.loads(updated.read_bytes())
+            require(receipt == dict(edge=sha, operations=enrolled['observer'],
+                                    observerTreeSha256=enrolled['observerSha256']))
+            require(all(recovery.installed()[name] == recovery.file_digest(HERE / name)
+                        for name in ('same-release-host.py', 'native_postgres.py')))
         require(HERE.parents[1] == BASE / receipt['operations'])
         require(recovery.private_observer_tree(HERE.parents[1]) == receipt['observerTreeSha256'])
         require(paired_direct(recovery) or

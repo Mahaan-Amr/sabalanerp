@@ -12,9 +12,23 @@ import time
 import erp_sms_source_relay as relay
 
 
+def _send_pc03(pipe, pc03):
+    packet = bytearray(4098)
+    try:
+        relay._require(type(pc03) is bytearray and 0 < len(pc03) <= 4096)
+        packet[:2] = len(pc03).to_bytes(2, 'big')
+        packet[2:2+len(pc03)] = pc03
+        relay._require(pipe.write(packet) == len(packet))
+        pipe.flush()
+    finally:
+        packet[:] = bytes(len(packet))
+        if type(pc03) is bytearray:
+            pc03[:] = bytes(len(pc03))
+
+
 @contextmanager
 def _workstation_owner(*, operator_commit, operation, target, manifest_digest, registry_digest,
-                       maintenance, comparison, unit_digest):
+                       maintenance, comparison, unit_digest, pc03):
     """Yield one synchronous continuation only after the private SSH listener is ready."""
     def require(ok):
         if not ok:
@@ -92,6 +106,9 @@ def _workstation_owner(*, operator_commit, operation, target, manifest_digest, r
 
                     watcher = threading.Thread(target=watch_launch, daemon=True)
                     watcher.start()
+                frame(b'PC03\n')
+                live()
+                _send_pc03(child.stdin, pc03)
                 frame(b'BEFORE\n')
                 reviewed()
                 live()
@@ -161,7 +178,19 @@ def _workstation_owner(*, operator_commit, operation, target, manifest_digest, r
 
 
 def _run_reviewed_release(*, operator_commit, operation, target, manifest_digest, registry_digest,
-                          maintenance, comparison, installation_approval):
+                          maintenance, comparison, installation_approval, pc03):
+    relay._require(type(pc03) is bytearray)
+    try:
+        relay._require(0 < len(pc03) <= 4096)
+        return _launch_reviewed(operator_commit=operator_commit, operation=operation, target=target,
+            manifest_digest=manifest_digest, registry_digest=registry_digest, maintenance=maintenance,
+            comparison=comparison, installation_approval=installation_approval, pc03=pc03)
+    finally:
+        pc03[:] = bytes(len(pc03))
+
+
+def _launch_reviewed(*, operator_commit, operation, target, manifest_digest, registry_digest,
+                     maintenance, comparison, installation_approval, pc03):
     """Single protected attempt for the published 558 to 560 selection. No CLI."""
     relay._reviewed(operator_commit)
     relay._require(re.fullmatch('[a-f0-9]{64}', installation_approval))
@@ -170,7 +199,7 @@ def _run_reviewed_release(*, operator_commit, operation, target, manifest_digest
     unit = hashlib.sha256(json.dumps(scope, separators=(',', ':')).encode('ascii')).hexdigest()
     with _workstation_owner(operator_commit=operator_commit, operation=operation, target=target,
             manifest_digest=manifest_digest, registry_digest=registry_digest, maintenance=maintenance,
-            comparison=comparison, unit_digest=unit) as coordinate:
+            comparison=comparison, unit_digest=unit, pc03=pc03) as coordinate:
         # The authenticated observer has released its pre-drain FD9 and
         # confirmed LISTEN. Pass only public IDs and reviewed content pins.
         modules = relay._operator_modules(operator_commit)

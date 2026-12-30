@@ -1,0 +1,49 @@
+from io import BytesIO
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import Mock, patch
+
+import erp_sms_stage_channel as primary
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'scripts'))
+try:
+    import erp_sms_workstation_owner as workstation
+finally:
+    sys.path.pop(0)
+
+
+class Transfer(unittest.TestCase):
+    def test_fragmented_input_and_exact_length(self):
+        for size in (1, 200, 4096):
+            with self.subTest(size=size):
+                data = bytearray(b'x' * size)
+                pipe = BytesIO()
+                workstation._send_pc03(pipe, data)
+                self.assertEqual(data, bytes(size))
+                self.assertEqual(len(pipe.getvalue()), 4098)
+                self.assertEqual(self.receive(pipe.getvalue()), b'x' * size)
+
+    def test_malformed_lengths_padding_and_extra_input(self):
+        for msg in (bytes(4098), b'\x10\x01' + bytes(4096), b'\x00\x01xY' + bytes(4094),
+                    b'\x00\x01x' + bytes(4094), b'\x00\x01x' + bytes(4096)):
+            with self.assertRaises(ValueError):
+                self.receive(msg)
+
+    def receive(self, msg):
+        pipe = BytesIO(msg)
+        poll = Mock()
+        poll.poll.side_effect = lambda _: [(0, 1)] if pipe.tell() < len(msg) else []
+        sent = []
+        def send(frame):
+            sent.append(bytes(frame))
+            return len(frame)
+        stream = Mock()
+        stream.send.side_effect = send
+        def read(fd, views):
+            return pipe.readinto(views[0][:333])
+        with patch.object(primary, 'select', Mock(POLLIN=1, poll=Mock(return_value=poll))), patch.object(
+                primary, 'os', Mock(readv=read, write=Mock(return_value=5))) as system:
+            primary._send_private_frame(stream, Mock())
+            system.write.assert_called_once_with(1, b'PC03\n')
+        self.assertEqual(len(sent), 1)
+        return sent[0]

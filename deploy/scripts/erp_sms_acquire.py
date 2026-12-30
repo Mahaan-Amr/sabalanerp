@@ -49,17 +49,17 @@ def _acquire_sms_release(*, lock, operation, maintenance, comparison, operator_c
     from erp_sms_installation import _reviewed_inputs
     plan, _ = _reviewed_inputs(observer(), maintenance, comparison)
     target = plan['applicationCommit']
-    with _stage_channel(lock, operation, target) as stage:
+    with _stage_channel(lock, operation, target) as (stage, pc03):
         with _acquire_watched(lock=lock, operation=operation, maintenance=maintenance,
                               comparison=comparison, operator_commit=operator_commit,
                               registry_digest=registry_digest, manifest_digest=manifest_digest,
-                              installation_approval=installation_approval, stage=stage, target=target) as release:
+                              installation_approval=installation_approval, stage=stage, target=target, pc03=pc03) as release:
             yield release
 
 
 @contextmanager
 def _acquire_watched(*, lock, operation, maintenance, comparison, operator_commit, registry_digest,
-                     manifest_digest, installation_approval, stage, target):
+                     manifest_digest, installation_approval, stage, target, pc03):
     check_stage, _ = stage
     check_stage()
     owner, held = os.getpid(), lock.check()
@@ -137,7 +137,14 @@ def _acquire_watched(*, lock, operation, maintenance, comparison, operator_commi
             env.clear()
         guard()
         acquired = _acquired_readback(lock=lock, prepared=prepared, identity=identity, advisory_pid=holder.pid)
-        _sms_saved_plan(lock=lock, session=acquired, operator_commit=operator_commit, phase='LEASE_ACQUIRED')
+        from erp_sms_checkpoint_owner import _configuration_cut
+        raw = _sms_saved_plan(lock=lock, session=acquired, operator_commit=operator_commit, phase='LEASE_ACQUIRED')
+        guard()
+        _configuration_cut(lock=lock, session=acquired, plan_raw=raw, maintenance=maintenance,
+                           mode='legacy', action='pc03-preflight', release_input=pc03,
+                           release_deadline=time.monotonic() + 90)
+        guard()
+        require(_acquired_readback(lock=lock, prepared=prepared, identity=identity, advisory_pid=holder.pid) == acquired)
         guard()
         entered = False
 

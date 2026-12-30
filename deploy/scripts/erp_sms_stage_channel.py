@@ -43,6 +43,31 @@ def _credentials(stream):
     return pid
 
 
+def _send_private_frame(stream, check):
+    """One bounded workstation response on the original authenticated SSH pipe."""
+    buf = bytearray(4098)
+    try:
+        until = time.monotonic() + 8
+        ready = select.poll()
+        ready.register(0, select.POLLIN)
+        check()
+        _require(os.write(1, b'PC03\n') == 5)
+        offset = 0
+        while offset < len(buf):
+            check()
+            _require(ready.poll(max(0, int((until-time.monotonic())*1000))) == [(0, select.POLLIN)])
+            n = os.readv(0, [memoryview(buf)[offset:]])
+            _require(n > 0 and time.monotonic() < until)
+            offset += n
+        length = int.from_bytes(buf[:2], 'big')
+        _require(0 < length <= 4096 and not any(memoryview(buf)[2+length:]) and not ready.poll(0))
+        check()
+        _require(stream.send(memoryview(buf)[2:2+length]) == length)
+        check()
+    finally:
+        buf[:] = bytes(len(buf))
+
+
 def _watch(operation, target, unit):
     """Run on a dedicated primary SSH connection before the systemd launch."""
     scope = _scope(operation, target, unit)
@@ -102,7 +127,12 @@ def _watch(operation, target, unit):
                         check()
                         if stage == _STAGES[2]:
                             restored = frame.startswith(b'RESTORED ')
-                        if stage != scope:
+                        if stage == scope:
+                            def peer_check():
+                                check()
+                                _require(_credentials(stream) == pid and _systemd_owner(pid) == owner)
+                            _send_private_frame(stream, peer_check)
+                        else:
                             if stage != _STAGES[-1]:
                                 _socket_pin()
                             _require(os.write(1, frame) == len(frame))
@@ -155,8 +185,16 @@ def _stage_channel(lock, operation, target):
             index += 1
             guard()
 
-        exchange(scope)
         guard()
-        yield guard, notify
+        _require(stream.send(scope) == len(scope))
+        buf = bytearray(4097)
+        try:
+            n = stream.recv_into(buf)
+            _require(0 < n <= 4096 and stream.recv(256) == scope)
+            del buf[n:]
+            guard()
+            yield (guard, notify), buf
+        finally:
+            buf[:] = bytes(len(buf))
         _require(index == len(_STAGES))
         guard()

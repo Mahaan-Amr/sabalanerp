@@ -1,4 +1,5 @@
 """Original checkpoint and one-shot preparation. No DDL or publication authority."""
+from copy import deepcopy
 import json
 import subprocess
 import time
@@ -171,7 +172,7 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                 within_window()
 
             boundary()
-            drain, comparison, execute = _open_sms_owner(**common, session=target, deadline=deadline)
+            drain, comparison, execute_sms = _open_sms_owner(**common, session=target, deadline=deadline)
             boundary()
             attempted = False
 
@@ -183,21 +184,43 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                 attempted = True
                 boundary()
                 # No lease or quiet queries until the supervised child exits.
-                installation, reference = execute(grant_digest=grant_digest,
-                                                  drain_digest=drain_digest, hold_digest=hold_digest)
+                installation, reference, current_catalog = execute_sms(
+                    grant_digest=grant_digest, drain_digest=drain_digest, hold_digest=hold_digest)
                 boundary()
                 from erp_sms_drain_readback import _migrated_census
                 census = _migrated_census(lock=lock, session=target, identity=identity, pin=pin, started=facts[0])
                 boundary()
                 bound_finish = False
+                custody_failed = False
+                source_read = False
+
+                def custody_source():
+                    # Live primary-side facts only. Never return the lease,
+                    # advisory proof, grant, or any transport credentials.
+                    nonlocal custody_failed, source_read
+                    require(not custody_failed and not bound_finish)
+                    custody_failed = True
+                    boundary()
+                    observed = current_catalog()
+                    require(_same_json(observed, reference))
+                    source = {key: identity[key] for key in
+                              ('database', 'databaseOid', 'systemIdentifier', 'operator', 'peerRole', 'auth')}
+                    checkpoint = deepcopy(metadata)
+                    require(checkpoint['deploymentId'] == operation
+                            and checkpoint['targetCommit'] == observed['targetCommit'])
+                    boundary()
+                    custody_failed = False
+                    source_read = True
+                    return source, checkpoint, observed
 
                 def bind_finish():
                     # Observation only, after independent retention and
                     # enrollment. No transition or SMS custody is inferred.
                     nonlocal bound_finish
-                    require(not bound_finish)
+                    require(not bound_finish and source_read and not custody_failed)
                     bound_finish = True
                     from erp_sms_finish import _finish_migrations_readback
+                    require(_same_json(current_catalog(), reference))
                     within_window()
                     unchanged()
                     graph = transport.render_graph(ENV_FILE, identity, ROOT)
@@ -228,7 +251,7 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
 
                     return after_transition
 
-                return installation, reference, bind_finish
+                return installation, reference.copy(), custody_source, bind_finish
 
             return drain, comparison, run
 

@@ -127,12 +127,13 @@ def _supervised_sms_boundary(*, lock, session, identity, pin, advisory_pid, dead
 
             result, reference = execute(**pins, supervise=launch)
             remaining()
-            _verify_sms_postcommit(lock=lock, session=session, identity=identity, advisory_pid=advisory_pid,
-                                   deadline=deadline, installation_bytes=result, reference=reference, **pins)
+            read_catalog = _verify_sms_postcommit(
+                lock=lock, session=session, identity=identity, advisory_pid=advisory_pid,
+                deadline=deadline, installation_bytes=result, reference=reference, **pins)
             remaining()
             # Preserve the child's original result independently of the
             # installation bytes. Neither is approval to open traffic.
-            return result, reference
+            return result, reference, read_catalog
         except Exception:
             raise RuntimeError('ERP_SMS_SUPERVISION_HOLD') from None
 

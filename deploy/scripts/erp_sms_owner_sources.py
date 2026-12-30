@@ -193,8 +193,16 @@ def _open_sms_owner(*, operator_commit, lock, session, identity, pin, advisory_p
 
     def run(*, grant_digest, drain_digest, hold_digest):
         sources()
-        record, reference = execute(grant_digest=grant_digest, drain_digest=drain_digest, hold_digest=hold_digest)
+        record, reference, read_catalog = execute(grant_digest=grant_digest, drain_digest=drain_digest,
+                                                   hold_digest=hold_digest)
         sources()
-        return record, reference
+
+        def current_catalog():
+            sources()
+            observed = read_catalog()
+            sources()
+            return observed
+
+        return record, reference, current_catalog
 
     return drain, grant, run

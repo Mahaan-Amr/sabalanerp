@@ -176,7 +176,14 @@ expected grant bytes for comparison and a one-use runner. Supply only
 independently authenticated pins to that runner. It checks the closed fleet,
 maintenance and lease on both sides of the supervised command and keeps the
 child result separate from the installation record. Its third result,
-bind_finish, retains the original gateway identities, stopped frontends,
+custody_source, reads the committed catalog under the original lock, active
+session, advisory holder, attempt file and deadlines. Use this private
+reader while the original readers are still stopped. It returns the source
+database identity, original checkpoint and fresh catalog result. A failed
+read closes the handoff. The fourth result, bind_finish, requires a live
+source read and compares the catalog again before binding the transition.
+A successful local read cannot prove independent receipt storage.
+The observer retains the original gateway identities, stopped frontends,
 maintenance marker and terminal claims through replacement. Invoke it only
 after independent retention and enrollment. The returned readback observes
 the actual transition and heartbeat before handing the financial owner the

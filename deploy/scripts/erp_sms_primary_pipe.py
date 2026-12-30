@@ -1,0 +1,87 @@
+"""Primary-side private SSH pipe. ACK means transport closure only."""
+import os
+import re
+import signal
+import stat
+import sys
+import time
+
+from erp_sms_source_peer import _connect_source
+
+
+def _read_pipe():
+    """Run once in the dedicated isolated interpreter owned by the SSH session."""
+    deadline = time.monotonic() + 720
+
+    def stop(*_):
+        raise SystemExit(1)
+
+    def require(ok):
+        if not ok:
+            stop()
+
+    try:
+        require(sys.flags.isolated and sys.dont_write_bytecode and sys.argv[0] == '-c'
+                and os.getresuid() == os.getresgid() == (0, 0, 0))
+        ends = tuple(os.fstat(fd) for fd in (0, 1))
+        require(all((stat.S_ISFIFO(end.st_mode) or stat.S_ISSOCK(end.st_mode))
+                    and not os.isatty(fd) for fd, end in enumerate(ends))
+                and not os.path.samestat(ends[1], os.fstat(2)))
+        owner = os.getpid()
+
+        def guard():
+            require(time.monotonic() < deadline and os.getpid() == owner
+                    and os.getresuid() == os.getresgid() == (0, 0, 0)
+                    and all(os.path.samestat(end, os.fstat(fd)) for fd, end in enumerate(ends)))
+
+        def send(raw):
+            with memoryview(raw) as data:
+                pos = 0
+                while pos < len(data):
+                    guard()
+                    count = os.write(1, data[pos:pos + 262144])
+                    require(count > 0)
+                    pos += count
+
+        # Cover blocked stdin, stdout and the peer's own socket deadlines with
+        # one non-renewable timer. Never consume a byte from the next command.
+        require(signal.getitimer(signal.ITIMER_REAL) == (0, 0))
+        previous = signal.signal(signal.SIGALRM, stop)
+        try:
+            require(signal.SIGALRM not in signal.pthread_sigmask(signal.SIG_BLOCK, set()))
+            remaining = deadline - time.monotonic()
+            require(remaining > 0)
+            signal.setitimer(signal.ITIMER_REAL, remaining)
+            seen = set()
+            with _connect_source() as read:
+                while True:
+                    guard()
+                    line = bytearray()
+                    while len(line) < 70:
+                        byte = os.read(0, 1)
+                        require(byte)
+                        line.extend(byte)
+                        if byte == b'\n':
+                            break
+                    if line == b'CLOSE\n':
+                        require(seen and os.read(0, 1) == b'')
+                        guard()
+                        break
+                    match = re.fullmatch(rb'READ ([0-9a-f]{64})\n', line)
+                    require(match is not None)
+                    nonce = match[1].decode('ascii')
+                    require(nonce not in seen)
+                    seen.add(nonce)
+                    guard()
+                    raw = read(nonce)
+                    require(type(raw) is bytes and 0 < len(raw) <= 96 * 1024**2
+                            and raw.endswith(b'\n') and raw.count(b'\n') == 1)
+                    send(raw)
+                    del raw
+            # The source peer has now verified owner EOF under the original FD9.
+            send(b'ACK\n')
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, previous)
+    except BaseException:
+        raise SystemExit(1) from None

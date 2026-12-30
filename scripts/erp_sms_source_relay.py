@@ -1,0 +1,132 @@
+"""Private workstation relay. A clean close proves comparison only, never retention."""
+from contextlib import ExitStack
+import base64
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import threading
+import time
+
+_ROOT = Path(__file__).resolve().parents[1]
+_PRIMARY = ('erp_sms_source_peer', 'erp_sms_primary_pipe')
+_BACKUP = ('independent_drill_bootstrap', 'independent_drill_restore', 'independent_drill_seed',
+           'erp_sms_custody', 'erp_sms_custody_preflight', 'erp_sms_return', 'erp_sms_install_compare',
+           'erp_sms_initial_archive', 'erp_sms_initial_source', 'erp_sms_backup_pipe')
+_BOOT = """
+import hashlib, json, os, stat, sys
+from pathlib import Path
+def check(ok):
+    if not ok:
+        raise SystemExit(1)
+check(sys.flags.isolated and sys.flags.no_site and sys.dont_write_bytecode
+      and os.getresuid() == os.getresgid() == (0,0,0))
+base = Path(root)
+check(base.resolve(strict=True) == base)
+for folder in (base, *base.parents):
+    info = folder.lstat()
+    check(stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o022)
+def verify():
+    for name,pin in pins.items():
+        path = base / (name + '.py')
+        info = path.lstat()
+        check(stat.S_ISREG(info.st_mode) and info.st_uid == 0 and info.st_nlink == 1
+              and not info.st_mode & 0o022 and hashlib.sha256(path.read_bytes()).hexdigest() == pin)
+        if name in sys.modules:
+            check(Path(sys.modules[name].__file__) == path)
+verify()
+check(not os.path.lexists(base / '__pycache__'))
+sys.path.append(str(base))
+import importlib
+entry = importlib.import_module(module)
+verify()
+getattr(entry, method)()
+verify()
+"""
+
+
+def _require(ok):
+    if not ok:
+        raise RuntimeError('SMS_SOURCE_CHANNEL_HOLD')
+
+
+def _pins(commit, names):
+    def source(name):
+        return subprocess.check_output(
+            ['git', '--no-replace-objects', 'show', commit + ':deploy/scripts/' + name + '.py'],
+            cwd=_ROOT, stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+    return {name: hashlib.sha256(source(name)).hexdigest() for name in names}
+
+
+def _command(commit, backup):
+    names = _BACKUP if backup else _PRIMARY
+    pins = _pins(commit, names)
+    root = ('/root/sabalan-recovery-private/sms-owner-' + commit if backup else
+            '/var/lib/sabalan-blue-green/operator-' + commit + '/deploy/scripts')
+    method = '_compare_pipe' if backup else '_read_pipe'
+    script = 'root,pins,module,method=' + repr((root, pins, names[-1], method)) + '\n' + _BOOT
+    encoded = base64.b64encode(script.encode('ascii')).decode('ascii')
+    remote = ("exec /usr/bin/env -i HOME=/root PATH=/usr/bin:/bin /usr/bin/python3 -ISB -c "
+              "'import base64;exec(base64.b64decode(\"" + encoded + "\"))'")
+    return [r'C:\Windows\System32\OpenSSH\ssh.exe', '-T', '-a', '-x', '-l', 'root',
+            '-oBatchMode=yes', '-oIdentitiesOnly=yes', '-oStrictHostKeyChecking=yes',
+            '-oUpdateHostKeys=no', '-oClearAllForwardings=yes', '-oControlPath=none',
+            '-oConnectTimeout=10', '-oServerAliveInterval=10', '-oServerAliveCountMax=2',
+            'sabalan-backup' if backup else 'sabalan-prod', remote]
+
+
+def _compare_live_sms_source(operator_commit):
+    """Call only from the reviewed checkout during serve_custody. Never retry."""
+    try:
+        _require(os.name == 'nt' and re.fullmatch('[a-f0-9]{40}', operator_commit))
+        head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=_ROOT, timeout=10)
+        _require(head.strip() == operator_commit.encode('ascii'))
+        commands = [_command(operator_commit, backup) for backup in (False, True)]
+        with ExitStack() as stack:
+            deadline = time.monotonic() + 720
+            def start(command):
+                proc = stack.enter_context(subprocess.Popen(
+                    command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                    close_fds=True, creationflags=subprocess.CREATE_NO_WINDOW))
+                def terminate():
+                    if proc.poll() is None:
+                        proc.kill()
+                stack.callback(terminate)
+                timer = threading.Timer(max(0, deadline - time.monotonic()), terminate)
+                timer.daemon = True
+                timer.start()
+                stack.callback(timer.cancel)
+                return proc
+
+            primary, independent = map(start, commands)
+            seen = set()
+            while True:
+                request = independent.stdout.readline(71)
+                _require(primary.poll() is None and independent.poll() is None and time.monotonic() < deadline)
+                if request == b'CLOSE\n':
+                    _require(seen)
+                    break
+                _require(re.fullmatch(rb'READ [0-9a-f]{64}\n', request) and request not in seen)
+                seen.add(request)
+                primary.stdin.write(request)
+                primary.stdin.flush()
+                limit = 96 * 1024**2
+                response = primary.stdout.readline(limit + 1)
+                _require(0 < len(response) <= limit and response.isascii() and response.endswith(b'\n')
+                         and json.loads(response)['nonce'] == request[5:-1].decode('ascii')
+                         and primary.poll() is None and independent.poll() is None)
+                independent.stdin.write(response)
+                independent.stdin.flush()
+                del response
+            primary.stdin.write(request)
+            primary.stdin.close()
+            _require(primary.stdout.readline(5) == b'ACK\n' and primary.stdout.read(1) == b''
+                     and primary.wait(timeout=10) == 0 and independent.poll() is None)
+            independent.stdin.write(b'ACK\n')
+            independent.stdin.close()
+            _require(independent.stdout.read(1) == b'' and independent.wait(timeout=10) == 0
+                     and time.monotonic() < deadline)
+    except Exception:
+        raise RuntimeError('SMS_SOURCE_CHANNEL_HOLD') from None

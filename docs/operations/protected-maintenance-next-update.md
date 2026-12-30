@@ -185,10 +185,17 @@ A failed read closes the handoff. CLOSE and EOF are transport events only.
 On the independent host, _hold_initial_source holds both storage locks,
 checks the empty initial store, compares the full encrypted archive and
 sidecar and repeats the live source comparison across the borrowed scope.
-The caller must authenticate both SSH endpoints and keep them connected.
-No source response, challenge or socket close authorizes a receipt write.
-The fourth result, bind_finish, requires a live source read
-and a closed channel and compares the catalog again before binding the transition.
+The private workstation relay in scripts/erp_sms_source_relay.py requires
+the reviewed checkout at the exact operator commit. It uses separate
+host-key-checked SSH sessions to sabalan-prod and sabalan-backup. The
+primary peer lives in the pinned operator checkout. The backup reader
+requires the reviewed Python dependencies under the independent root's
+/root/sabalan-recovery-private/sms-owner-<operator-commit> directory.
+Run the relay only while serve_custody holds the original source. Both
+ends must exit successfully. No source response, challenge or socket
+close authorizes a receipt write. A missing reply requires reconciliation.
+The fourth result, bind_finish, requires a live source read and a closed
+channel. It compares the catalog again before binding the transition.
 A successful local read cannot prove independent receipt storage.
 The observer retains the original gateway identities, stopped frontends,
 maintenance marker and terminal claims through replacement. Invoke it only

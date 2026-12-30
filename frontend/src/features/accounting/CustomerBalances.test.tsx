@@ -27,15 +27,15 @@ test('a historical report gathers every customer page and fails closed on a late
 
 test('invoice view shows exact rials, evidence and only authorized current actions', () => {
   const report = { canExport: true, issues: [], rows: [
-    { ...invoice, details: [{ label: 'وصول بانکی', amount: '1' }] },
+    { ...invoice, corrected: '45', returned: '35', details: [{ label: 'وصول بانکی', amount: '1' }] },
     { ...invoice, id: 'two', remaining: '2' },
-    { ...invoice, kind: 'advance' as const, label: 'پیش‌دریافت اول' },
+    { ...invoice, kind: 'contract' as const, label: 'پیش‌دریافت اول' },
   ] };
   const props = { report, customerId: 'p', onNavigate: () => {}, asOf: '', kind: 'invoice' as const };
   const viewer = renderToStaticMarkup(<BalanceResults {...props} canExport={false} />);
   assert.match(viewer, /۹٬۰۰۷٬۱۹۹٬۲۵۴٬۷۴۰٬۹۹۵ ریال/);
   assert.match(viewer, /وصول بانکی/);
-  assert.doesNotMatch(viewer, /پیش‌دریافت اول|ثبت دریافت|ثبت تخفیف|پی‌دی‌اف/);
+  assert.doesNotMatch(viewer, /برگشت|اثر اصلاحات|پیش‌دریافت اول|ثبت دریافت|ثبت تخفیف|پی‌دی‌اف/);
   const editor = renderToStaticMarkup(<BalanceResults {...props} canEdit canManage />);
   assert.match(editor, /ثبت دریافت/);
   assert.match(editor, /ثبت تخفیف/);
@@ -46,9 +46,10 @@ test('invoice view shows exact rials, evidence and only authorized current actio
 
 test('global report has a customer filter, Tehran cutoff, refresh and balance group', () => {
   const html = renderToStaticMarkup(<CustomerBalances />);
-  for (const label of ['جستجوی مشتری', 'پایان روز تهران', 'به‌روزرسانی', 'دریافت‌های آزاد', 'پیش‌دریافت‌های اختصاصی']) {
+  for (const label of ['جستجوی مشتری', 'پایان روز تهران', 'به‌روزرسانی', 'فاکتورهای تسویه‌نشده', 'قراردادهای تسویه‌نشده', 'مبالغ باز تخصیص‌نیافته']) {
     assert.ok(html.includes(label), label);
   }
+  assert.doesNotMatch(html, /پیش‌دریافت‌های اختصاصی|سایر بدهی‌های باز/);
   assert.doesNotMatch(renderToStaticMarkup(<CustomerBalances customerId="p" />), /جستجوی مشتری/);
 });
 
@@ -61,13 +62,13 @@ test('a shared invoice offers one action per open posting and authorized voucher
   ] }] };
   const html = renderToStaticMarkup(<BalanceResults report={report} kind="invoice" asOf="" customerId="p"
     canEdit onNavigate={() => {}} onEvidence={() => {}} />);
-  assert.equal(html.match(/تخصیص دریافت/g)?.length, 1);
+  assert.equal(html.match(/تخصیص به فاکتور/g)?.length, 1);
   assert.match(html, /مشاهده سند/);
   assert.doesNotMatch(html, /ثبت تخفیف|پی‌دی‌اف/);
 });
 
 test('free receipts preserve their category link and gate refunds on permission and refundable amount', () => {
-  const receipt = { ...invoice, kind: 'receipt' as const, customerId: 'customer:one', refundable: '0' };
+  const receipt = { ...invoice, kind: 'receipt' as const, sourceKind: 'RECEIPT' as const, customerId: 'customer:one', refundable: '0' };
   const props = { report: { canExport: false, issues: [], rows: [receipt] }, kind: 'receipt' as const, asOf: '' };
   assert.match(renderToStaticMarkup(<BalanceResults {...props} />), /customer%3Aone\?view=balances&amp;kind=receipt/);
   const local = { ...props, customerId: receipt.customerId, onNavigate: () => {} };
@@ -75,4 +76,41 @@ test('free receipts preserve their category link and gate refunds on permission 
   receipt.refundable = '5';
   assert.doesNotMatch(renderToStaticMarkup(<BalanceResults {...local} />), />استرداد</);
   assert.match(renderToStaticMarkup(<BalanceResults {...local} canRefund />), />استرداد</);
+});
+
+test('contract drilldown separates invoiced and uninvoiced settlement without adding invoice debt twice', () => {
+  const contract: BalanceRow = {
+    ...invoice, kind: 'contract', original: '1000', remaining: '400', invoicedPaid: '200', invoicedOpen: '300',
+    uninvoicedPaid: '100', uninvoicedOpen: '400',
+  };
+  const html = renderToStaticMarkup(<BalanceResults report={{ canExport: false, issues: [], rows: [contract] }}
+    kind="contract" asOf="" />);
+  for (const label of ['فاکتورشده و تسویه‌شده', 'فاکتورشده و تسویه‌نشده', 'فاکتورنشده و تسویه‌شده', 'فاکتورنشده و تسویه‌نشده',
+    '۲۰۰ ریال', '۳۰۰ ریال', '۱۰۰ ریال', '۴۰۰ ریال']) assert.ok(html.includes(label), label);
+  assert.doesNotMatch(html, /۷۰۰ ریال|مانده صورتحساب‌ها/);
+});
+
+test('a zero ledger with open invoices and free credit prompts manual allocation for the same customer', () => {
+  const credit: BalanceRow = { ...invoice, kind: 'receipt', sourceKind: 'PROJECT_RETURN', id: 'credit', remaining: '50' };
+  const display = (rows: BalanceRow[], netBalanceRials = '0', canEdit = true, asOf = '') =>
+    renderToStaticMarkup(<BalanceResults report={{ canExport: false, issues: [], rows }} customerId="p"
+      kind="invoice" asOf={asOf} netBalanceRials={netBalanceRials} canEdit={canEdit} onReviewAllocation={() => {}} />);
+  const rows = [invoice, credit];
+  assert.match(display(rows), /ماندهٔ گردش حساب صفر است/);
+  assert.match(display(rows), /بررسی تخصیص/);
+  assert.doesNotMatch(display(rows, '0', false), /بررسی تخصیص/);
+  for (const html of [display([invoice]), display([credit]), display(rows, '1'), display(rows, '0', true, '2026-10-19'),
+    display([invoice, { ...credit, customerId: 'other' }])]) assert.doesNotMatch(html, /ماندهٔ گردش حساب صفر است/);
+});
+
+test('free amounts show source descriptions and count only receipts as receipts', () => {
+  const receipt: BalanceRow = { ...invoice, kind: 'receipt', sourceKind: 'RECEIPT', remaining: '150', refundable: '5' };
+  const discount: BalanceRow = { ...receipt, sourceKind: 'DISCOUNT', id: 'grant', label: 'تخفیف مشتری',
+    description: 'تخفیف خرید پاییز', remaining: '30' };
+  const html = renderToStaticMarkup(<BalanceResults report={{ canExport: false, issues: [], rows: [receipt, discount] }}
+    kind="receipt" asOf="" customerId="p" canEdit canRefund onNavigate={() => {}} />);
+  for (const label of ['تخفیف مشتری', 'تخفیف خرید پاییز', 'جمع دریافت‌های آزاد', '۱۵۰ ریال', '۱۸۰ ریال',
+    'تخصیص اعتبار', 'فقط برای فاکتور فروش همین مشتری']) assert.ok(html.includes(label), label);
+  assert.equal(html.match(/>استرداد</g)?.length, 1);
+  assert.equal(html.match(/قابل استرداد/g)?.length, 1);
 });

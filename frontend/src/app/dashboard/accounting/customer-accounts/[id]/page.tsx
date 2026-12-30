@@ -322,6 +322,7 @@ export default function CustomerAccountDetailPage() {
       {(tab === 'overview' || tab === 'records' || (tab === 'statement' && !data.profile)) &&
         <CommercialReconciliation rows={data.reconciliation?.commercial} />}
       {tab === 'balances' && <CustomerBalances key={accountId} statementVersion={statementVersion}
+        netBalanceRials={data.netBalanceRials} onReviewAllocation={() => setTab('allocation')}
         customerId={data.profile?.id ?? accountId} initialKind={searchParams.get('kind')} onEvidence={data.capabilities.canViewEvidence ? openEvidence : undefined} canEdit={data.capabilities.canManageTreasury} canManage={!!data.capabilities.canReviewDispatch}
         canRefund={data.capabilities.canRefund} canExport={data.capabilities.canExport}
         onNavigate={(row,action)=>{
@@ -345,7 +346,7 @@ export default function CustomerAccountDetailPage() {
           if(targets && !targets.length){setError('ماندهٔ باز در پرونده پیدا نشد. پرونده را به‌روز کنید.');return;}
           if(action==='receive') setOperation({kind:'RECEIPT',targets});
           if(action==='allocate'){
-            setAllocationSource(prev=>({keys:row.kind==='receipt'?['receipt:'+row.id]:[],targets,exclusive:true,revision:(prev?.revision??0)+1}));
+            setAllocationSource(prev=>({keys:row.kind==='receipt'?[(row.sourceKind==='RECEIPT'?'receipt:':'credit:')+row.id]:[],targets,exclusive:true,revision:(prev?.revision??0)+1}));
             setTab('allocation');
           }
         }}/>}

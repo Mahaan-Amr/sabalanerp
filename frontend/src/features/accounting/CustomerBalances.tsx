@@ -7,11 +7,14 @@ import { accountMoney } from './customerAccountModel';
 import { accountingFailureMessage, dateFa } from './accountingUi';
 
 export type BalanceRow = {
-  kind: 'invoice' | 'contract' | 'receipt' | 'other' | 'advance';
+  kind: 'invoice' | 'contract' | 'receipt';
+  sourceKind?: 'RECEIPT' | 'PROJECT_RETURN' | 'DISCOUNT' | 'DISPATCH_CORRECTION' | 'TRANSFER' | 'CREDIT';
+  description?: string;
   id: string; customerId: string; customerName: string; label: string;
   at?: string; contractId?: string; contractNumber?: string; invoiceId?: string;
   original: string; remaining: string; allocated?: string; discount?: string;
-  returned?: string; corrected?: string; credit?: string; goods?: string; invoices?: string;
+  credit?: string;
+  invoicedPaid?: string; invoicedOpen?: string; uninvoicedPaid?: string; uninvoicedOpen?: string;
   designated?: string; reserved?: string; refundable?: string; status?: string;
   details: { label: string; amount?: string; at?: string; contractId?: string;
     contractNumber?: string; voucherId?: string; invoiceId?: string; openShare?: boolean }[];
@@ -41,13 +44,13 @@ type Kind = BalanceRow['kind'];
 const categories: Record<Kind, string> = {
   invoice: 'فاکتورهای تسویه‌نشده',
   contract: 'قراردادهای تسویه‌نشده',
-  receipt: 'دریافت‌های آزاد',
-  advance: 'پیش‌دریافت‌های اختصاصی',
-  other: 'سایر بدهی‌های باز',
+  receipt: 'مبالغ باز تخصیص‌نیافته',
 };
 type Props = {
   customerId?: string;
   statementVersion?: number;
+  netBalanceRials?: string;
+  onReviewAllocation?: () => void;
   initialKind?: string | null;
   onEvidence?: (voucherId: string) => void;
   canEdit?: boolean;
@@ -58,17 +61,16 @@ type Props = {
 };
 
 function amounts(row: BalanceRow) {
-  const values: [string, string | undefined][] = [
-    [row.kind === 'receipt' ? 'مبلغ مؤثر' : 'مبلغ اولیه', row.original],
+  const values: [string, string | undefined][] = row.kind === 'contract' ? [
+    ['فاکتورشده و تسویه‌شده', row.invoicedPaid], ['فاکتورشده و تسویه‌نشده', row.invoicedOpen],
+    ['فاکتورنشده و تسویه‌شده', row.uninvoicedPaid], ['فاکتورنشده و تسویه‌نشده', row.uninvoicedOpen],
+  ] : [
+    [row.sourceKind === 'RECEIPT' ? 'مبلغ مؤثر' : 'مبلغ اولیه', row.original],
     ['تخصیص از دریافت', row.allocated], ['سایر اعتبارها', row.credit],
-    ['تخفیف', row.discount], ['برگشت', row.returned], ['اثر اصلاحات', row.corrected],
-    ['کالای در انتظار خروج', row.goods], ['مانده صورتحساب‌ها', row.invoices],
+    ['تخفیف', row.discount],
     ['اختصاص‌یافته مصرف‌نشده', row.designated], ['رزروشده', row.reserved],
-    ['قابل استرداد', row.refundable],
+    ['قابل استرداد', row.sourceKind === 'RECEIPT' ? row.refundable : undefined],
   ];
-  if (row.kind === 'advance') {
-    values.push(['قابل آزادسازی', (BigInt(row.remaining) - BigInt(row.reserved ?? '0')).toString()]);
-  }
   return values.flatMap(([label, amount]) => amount == null ? [] : [{ label, value: accountMoney(amount) }]);
 }
 
@@ -76,20 +78,21 @@ function BalanceItem({ row, customerId, onNavigate, onEvidence, canEdit, canMana
   row: BalanceRow; asOf: string;
 }) {
   const navigate = asOf || !customerId || row.customerId !== customerId ? undefined : onNavigate;
-  const debt = row.kind === 'invoice' || row.kind === 'other';
+  const debt = row.kind === 'invoice';
   const shared = row.kind === 'invoice' && new Set(row.details.map(detail => detail.invoiceId).filter(Boolean)).size > 1;
-  // Corrections can add more than one open line for the same posting.
   const openShares = new Map(row.details.filter(detail => detail.openShare && detail.invoiceId)
     .map(detail => [detail.invoiceId, detail] as const));
   const debtActions = (target: BalanceRow) => navigate && debt && <>
     {canEdit && <ErpButton label="ثبت دریافت" onClick={() => navigate(target, 'receive')} />}
-    {canEdit && <ErpButton label="تخصیص دریافت" onClick={() => navigate(target, 'allocate')} />}
+    {canEdit && <ErpButton label="تخصیص به فاکتور" onClick={() => navigate(target, 'allocate')} />}
     {canManage && row.kind === 'invoice' && target.invoiceId && <ErpButton label="ثبت تخفیف" onClick={() => navigate(target, 'discount')} />}
   </>;
   return <ErpDisclosure density="compact" title={
     <span className="flex flex-wrap items-center gap-x-4 gap-y-2">
       {!customerId && <strong>{row.customerName}</strong>}
-      <span>{row.label}</span>
+      <span className="min-w-0 break-words">{row.label}
+        {row.description && <span className="block text-xs sds-text-secondary">{row.description}</span>}
+      </span>
       {!shared && row.kind !== 'contract' && row.contractNumber && <span>قرارداد {row.contractNumber}</span>}
       {row.at && <span className="text-xs sds-text-secondary">{dateFa(row.at)}</span>}
       {row.status && <ErpBadge tone="info">{row.status}</ErpBadge>}
@@ -97,7 +100,8 @@ function BalanceItem({ row, customerId, onNavigate, onEvidence, canEdit, canMana
     </span>
   }>
     <div className="space-y-3">
-      <ErpSummaryGrid items={amounts(row)} columns={3} />
+      {row.sourceKind === 'DISCOUNT' && <p>فقط برای فاکتور فروش همین مشتری</p>}
+      <ErpSummaryGrid items={amounts(row)} columns={row.kind === 'contract' ? 2 : 3} />
       {row.details.map((detail, index) => <div key={index} className="flex flex-wrap items-center gap-3 text-sm">
         <span>{detail.label}</span>
         {detail.at && <span>{dateFa(detail.at)}</span>}
@@ -114,10 +118,10 @@ function BalanceItem({ row, customerId, onNavigate, onEvidence, canEdit, canMana
         {navigate && <>
           {canEdit && row.kind === 'contract' && <ErpButton label="ثبت دریافت" onClick={() => navigate(row, 'receive')} />}
           {!shared && debtActions(row)}
-          {canEdit && row.kind === 'receipt' && <ErpButton label="تخصیص وجه" onClick={() => navigate(row, 'allocate')} />}
+          {canEdit && row.kind === 'receipt' && <ErpButton label={row.sourceKind === 'RECEIPT' ? 'تخصیص وجه' : 'تخصیص اعتبار'} onClick={() => navigate(row, 'allocate')} />}
           {!shared && row.contractId &&
             <ErpButton label="مشاهده قرارداد" onClick={() => navigate(row, 'contract')} />}
-          {canRefund && row.kind === 'receipt' && BigInt(row.refundable ?? '0') > BigInt(0) &&
+          {canRefund && row.kind === 'receipt' && row.sourceKind === 'RECEIPT' && BigInt(row.refundable ?? '0') > BigInt(0) &&
             <ErpButton label="استرداد" onClick={() => navigate(row, 'refund')} />}
         </>}
       </div>
@@ -136,10 +140,15 @@ export function BalanceResults({ report, kind, asOf, ...props }: Props & {
   const normalize=(text:string)=>text.replace(/[۰-۹٠-٩]/g,n=>String(n.charCodeAt(0)%16)).replace(/ي/g,'ی').replace(/ك/g,'ک').trim();
   const term=normalize(query);
   const rows = report.rows.filter(row => row.kind === kind && (!term || normalize([
-    row.label,row.contractNumber,row.status,...row.details.flatMap(d=>[d.label,d.contractNumber]),
+    row.label,row.description,row.contractNumber,row.status,...row.details.flatMap(d=>[d.label,d.contractNumber]),
   ].join(' ')).includes(term)));
   const total = rows.reduce((sum, row) => sum + BigInt(row.remaining), BigInt(0));
+  const receipts = rows.reduce((sum, row) => row.sourceKind === 'RECEIPT' ? sum + BigInt(row.remaining) : sum, BigInt(0));
   const title = categories[kind];
+  const hasOpen = (group: Kind) => report.rows.some(row =>
+    row.customerId === props.customerId && row.kind === group && BigInt(row.remaining) > BigInt(0));
+  const needsAllocation = !asOf && props.customerId && props.netBalanceRials === '0' &&
+    hasOpen('invoice') && hasOpen('receipt');
   async function download(format: 'xlsx' | 'pdf') {
     setBusy(true);
     setFailed(false);
@@ -151,6 +160,10 @@ export function BalanceResults({ report, kind, asOf, ...props }: Props & {
     } finally { setBusy(false); }
   }
   return <div className="space-y-3">
+    {needsAllocation && <ErpInlineState kind="stale"
+      title="ماندهٔ گردش حساب صفر است، اما فاکتور باز و مبلغ تخصیص‌نیافته دارید."
+      guidance="برای تسویهٔ فاکتور، مبلغ آزاد را دستی تخصیص دهید."
+      action={props.canEdit && props.onReviewAllocation ? { label: 'بررسی تخصیص', onClick: props.onReviewAllocation } : undefined} />}
     <ErpField label="جستجو در شرح، شماره یا وضعیت">
       <ErpInput type="search" value={query} onChange={event=>{setQuery(event.target.value); setOffset(0);}} />
     </ErpField>
@@ -163,6 +176,7 @@ export function BalanceResults({ report, kind, asOf, ...props }: Props & {
     {rows.length ? <>
       <ErpMetricGrid label={title} items={[
         { label: 'جمع مانده', value: accountMoney(total.toString()), tone: 'primary' },
+        ...(kind === 'receipt' ? [{ label: 'جمع دریافت‌های آزاد', value: accountMoney(receipts.toString()) }] : []),
         { label: 'تعداد اقلام', value: rows.length.toLocaleString('fa-IR') },
         ...(!props.customerId ? [{ label: 'تعداد مشتریان', value: new Set(rows.map(row => row.customerId)).size.toLocaleString('fa-IR') }] : []),
       ]} />

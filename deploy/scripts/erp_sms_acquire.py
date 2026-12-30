@@ -239,8 +239,13 @@ def _acquire_watched(*, lock, operation, maintenance, comparison, operator_commi
                                     lock=lock, session=started, stage_worker=stage_worker, guard=guard,
                                     performance=performance, deadline=window[0])
                                 guard()
-                                live()
-                                return started, candidate, gates, live, publish_rebind, performance
+                                from erp_sms_api_launch import _launch_api
+                                api, live_pair = _launch_api(lock=lock, session=started, pin=pin,
+                                    worker=(candidate, live, publish_rebind), guard=guard,
+                                    performance=performance, deadline=window[0])
+                                guard()
+                                live_pair()
+                                return started, candidate, api, gates, live_pair, performance
 
                             return installation, reference, observe_interruption, advance_release
 

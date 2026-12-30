@@ -34,6 +34,27 @@ _API = _FORMAT[:-1] + """,{{if .State.Health}}{{json .State.Health.Status}}{{els
 (eq $k "DEPLOYMENT_ACCOUNTING_GRANT_SHA256") (eq $k "DEPLOYMENT_LEASE_TOKEN")}},null{{end}}{{end}}]""".replace('\n', ' ')
 
 
+def _check_api_mounts(host, slot, grant_directory, mounts):
+    directory = _DIRECTORY / 'erp-api' / slot
+    registry = '/run/sabalan-biometric-registry'
+    required = {_TARGET: ('volume', str(_DIRECTORY), False),
+                _TARGET + '/erp-api/' + slot: ('bind', str(directory), True),
+                '/run/sabalan-api-grants': ('bind', str(grant_directory), False),
+                host.PG_SOCKET: ('bind', host.PG_SOCKET, False),
+                registry: ('bind', '/var/lib/sabalanerp/biometric-registry', False)}
+    seen = set()
+    for mount in mounts:
+        target = mount['Destination']
+        if target in required:
+            kind, source, writable = required[target]
+            require(target not in seen and mount['Type'] == kind and mount['Source'] == source
+                    and mount['RW'] is writable and (target != _TARGET or mount['Name'] == _VOLUME))
+            seen.add(target)
+        else:
+            require(not any(target.startswith(path + '/') for path in required))
+    require(seen == set(required))
+
+
 def _observe_active_api(*, lock, session, identity, pin, container, worker_sha256, grant, prior_terminal, guard):
     """Use the staged Engine ID and live Worker's digest, never an ID inferred from a name."""
     def live():
@@ -74,22 +95,7 @@ def _observe_active_api(*, lock, session, identity, pin, container, worker_sha25
                 and env['ERP_API_BUILD_ID'] == build and env['ERP_API_WORKER_SHA256'] == armed['activeSha256']
                 and env['SABALAN_DATABASE_TRANSPORT'] == 'native-postgres-v1'
                 and env['BIOMETRIC_WORKSTATION_REGISTRY_DIR'] == registry)
-        required = {_TARGET: ('volume', str(_DIRECTORY), False),
-                    _TARGET + '/erp-api/' + slot: ('bind', str(directory), True),
-                    '/run/sabalan-api-grants': ('bind', str(file.parent), False),
-                    host.PG_SOCKET: ('bind', host.PG_SOCKET, False),
-                    registry: ('bind', '/var/lib/sabalanerp/biometric-registry', False)}
-        seen = set()
-        for mount in mounts:
-            target = mount['Destination']
-            if target in required:
-                kind, source, writable = required[target]
-                require(target not in seen and mount['Type'] == kind and mount['Source'] == source
-                        and mount['RW'] is writable and (target != _TARGET or mount['Name'] == _VOLUME))
-                seen.add(target)
-            else:
-                require(not any(target.startswith(path + '/') for path in required))
-        require(seen == set(required))
+        _check_api_mounts(host, slot, file.parent, mounts)
         host.owner.verify_api_rebind(decision, worker_sha256, slot, image, hostname)
         return row, pid, build, commit, env['ERP_API_EDGE_IPV4']
 

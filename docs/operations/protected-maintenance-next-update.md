@@ -329,6 +329,12 @@ and active claim before handing back the private API grant publisher.
 An ambiguous start, restart or expired window requires a hold. Never
 repeat the start or open traffic on the strength of Worker health alone.
 
+The same owner publishes the retained API grant once, verifies the
+stopped API identity and mounts, then starts only the recorded ID.
+It requires a single healthy process lifetime and rechecks both claims
+under the lease with maintenance still in effect. The stopped API
+observer cannot be reused after startup. Do not retry an uncertain start.
+
 Under the original heartbeat the owner records intent,
 acknowledged removal of the never-started enrolled Worker and the actual
 Engine creation ID in three exclusive files. A partial record or lost reply

@@ -33,11 +33,15 @@ def _rollback_census(*, lock, guard, session, identity, pin, baseline, started, 
 
     def inventory():
         check()
+        compare_inventory(expected)
+        check()
+
+    def compare_inventory(allowed):
         # _stopped_fleet pins all six observations, but its ps filter only
         # covers running containers. Reject extra created or exited readers too.
         ids = _docker('ps', '--all', '--quiet', '--no-trunc', '--filter',
                       'label=com.docker.compose.project=sabalanerp').decode('ascii').splitlines()
-        require(sorted(ids) == expected and _retired_postgres(postgres) == retired)
+        require(sorted(ids) == allowed and _retired_postgres(postgres) == retired)
         for role, item in fleet.items():
             raw = _docker('inspect', '--type=container', '--format', _FORMAT, item['container'])
             require(0 < len(raw) <= 4096)
@@ -55,7 +59,6 @@ def _rollback_census(*, lock, guard, session, identity, pin, baseline, started, 
         for directory, digest in ((_DIRECTORY, worker_hash), (_DIRECTORY / 'erp-api' / slot, api_hash)):
             claim, raw = host.owner.assert_closed(directory)
             require(claim and claim['activeClaimSha256'] == digest and host.owner.encode(claim) == raw)
-        check()
 
     try:
         require(type(lock) is InheritedHost and lock.fd == 9 and callable(guard)
@@ -119,7 +122,22 @@ def _rollback_census(*, lock, guard, session, identity, pin, baseline, started, 
                 require(_private(host, active, 0o600, 1024**2)[1] == stamp
                         and lock.check() == held and time.monotonic() < deadline)
 
-            return closed
+            marker_path = _DIRECTORY / 'deployment-maintenance.json'
+            marker_stamp = _private(host, marker_path, 0o600, 8192)[1]
+
+            def during_exchange(cid):
+                # The caller independently authenticates the live control child
+                # before and after this census. Never use the changing DB here.
+                require(re.fullmatch('[a-f0-9]{64}', cid) and cid not in expected)
+                require(os.getpid() == parent and lock.check() == held and time.monotonic() < deadline)
+                compare_inventory(sorted([*expected, cid]))
+                host.probe_ingress(True)
+                require(_private(host, marker_path, 0o600, 8192)[1] == marker_stamp
+                        and _private(host, active, 0o600, 1024**2)[1] == stamp
+                        and lock.check() == held and time.monotonic() < deadline)
+
+            closed()
+            return closed, during_exchange
         except Exception:
             raise RuntimeError(error) from None
 

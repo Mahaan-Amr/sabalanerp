@@ -67,7 +67,7 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
         require(transport.verify_original_roles(identity, graph, pin['release']['operation']) == roles)
         image, = json.loads(_docker('image', 'inspect', current['controlImage']))
         args, env = _drained_command(session=current, identity=identity, graph=graph, image_inspect=image,
-                                     action=action, after_retention=action in ('begin-installation', 'begin-release', 'performance-identity'),
+                                     action=action, after_retention=action in ('begin-installation', 'begin-release', 'performance-identity', 'begin-rollback-558'),
                                      retention_sha256=receipt['DEPLOYMENT_REMOTE_RETENTION_RECEIPT_SHA256'])
         try:
             require(all(env[key] == value for key, value in receipt.items()))
@@ -102,7 +102,7 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                 _owned_preparation(args, env, heartbeat, host=False, discard=True)
             else:
                 # The control output contains the lease token.
-                require(action in ('transition', 'heartbeat', 'begin-installation', 'begin-release'))
+                require(action in ('transition', 'heartbeat', 'begin-installation', 'begin-release', 'begin-rollback-558'))
                 result = subprocess.run(args, cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
                 require(result.returncode == 0)
@@ -174,7 +174,13 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
         require(renew() is True and _same_json(target, readback()))
         recheck()
         within_window()
+        from erp_sms_pre_stage_history import _pre_stage_history
+        from erp_sms_pre_stage_files import _pre_stage_files
+        history = _pre_stage_history(lock=lock, session=target)
+        files = _pre_stage_files(lock=lock, session=target)
         opened = False
+        stage_started = False
+        uncertain = False
 
         def prepare_sms():
             # Keep the actual stopped identities through the transaction.
@@ -289,12 +295,13 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
             def run():
                 # The protected owner supplies independent pins. Nothing
                 # computed from the comparison here can admit the transaction.
-                nonlocal attempted
+                nonlocal attempted, uncertain
                 require(not attempted and compared and not comparing and issued_pins is not None)
                 attempted = True
                 grant_digest, drain_digest, hold_digest = issued_pins
                 boundary()
                 # No lease or quiet queries until the supervised child exits.
+                uncertain = True
                 installation, reference, current_catalog = execute_sms(
                     grant_digest=grant_digest, drain_digest=drain_digest, hold_digest=hold_digest)
                 boundary()
@@ -377,7 +384,7 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                 def serve_custody():
                     # Only the original owner may service the private SSH
                     # reader. Closing this channel is not a storage receipt.
-                    nonlocal serving, served, custody_failed, stored
+                    nonlocal serving, served, custody_failed, stored, uncertain
                     require(not serving and not served and not custody_failed and not bound_finish)
                     serving = True
                     try:
@@ -388,6 +395,7 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                         boundary()
                         require(source_read and not custody_failed and stored == hashlib.sha256(installation).hexdigest())
                         served = True
+                        uncertain = False
                         return observe_interruption
                     finally:
                         serving = False
@@ -398,13 +406,14 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                     # Only this original owner may enter first installation after
                     # the migration and independent readback. A failed stage can
                     # still be observed, but can never be retried by this owner.
-                    nonlocal bound_finish, enrollment_attempted
+                    nonlocal bound_finish, enrollment_attempted, stage_started
                     require(not enrollment_attempted and not bound_finish and not serving and served
                             and source_read and not custody_failed and stored == hashlib.sha256(installation).hexdigest())
                     enrollment_attempted = True
                     boundary()
                     require(_same_json(current_catalog(), reference) and renew() is True)
                     boundary()
+                    stage_started = True
                     _configuration_cut(**dict(config, session=target), action='installation-stage', approval=approval)
                     # Stage replaced the exited readers. Do not query their old
                     # container IDs again. Seal the exact created pair instead.
@@ -856,6 +865,17 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                 owner_guard()
                 within_window()
 
+            def configuration(current):
+                within_window()
+                check_stage()
+                require(config['mode'] == 'legacy' and not stage_started and not uncertain
+                        and 'protectedConfiguration' not in metadata
+                        and current['phase'] in ('MUTATION_STARTED', 'ROLLBACK_STARTED'))
+                history(current['phase'])
+                files(current['phase'])
+                history(current['phase'])
+                within_window()
+
             verify_closed(session)
             census = None
             if session['phase'] == 'MUTATION_STARTED':
@@ -870,9 +890,12 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                 rollback = dict(session, phase='ROLLBACK_STARTED')
                 verify_closed(rollback)
                 if census is not None:
-                    closed = census()
-                    # Resolve both commands without launching a container. A future
-                    # execution must bind fresh inputs after configuration record.
+                    closed, during_exchange = census()
+                    # The ordinary legacy CLI rejects any installation attempt.
+                    # Only this owner's sealed, unchanged pre-stage cut can
+                    # establish the absence of an enrolled configuration here.
+                    configuration(rollback)
+                    from erp_sms_restore_child import _restore_child, _acknowledge_pair
                     from erp_sms_restore_commands import _restore_commands
                     graph = transport.render_graph(ENV_FILE, identity, ROOT)
                     roles = transport.verify_control_graph(operation, graph)
@@ -918,7 +941,12 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                         file_pin=file_pin, deadline=deadline)
                     consumed = False
 
-                    def files_promoted():
+                    def during_child():
+                        within_window()
+                        check_stage()
+                        require(holder.pid == advisory_pid and holder.poll() is None)
+
+                    def files_promoted(pending_stamp, running, cid):
                         nonlocal consumed
                         require(not consumed)
                         consumed = True
@@ -932,6 +960,7 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                                 facts=facts, file_pin=file_pin, deadline=deadline)
 
                         original = read()
+                        require(original[3] == pending_stamp and running())
                         derive = _restore_enrollment(host=host, session=rollback, identity=identity, pin=pin,
                             metadata=metadata, journal=original, original_pin=saved[0][1],
                             original_enrollment=saved[1][1], ingress=ingress)
@@ -942,9 +971,26 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                         require(read() == original and originals() == saved)
 
                         from erp_sms_exchange_archive import _archive_exchange
-                        retained = _archive_exchange(lock=lock, guard=check_stage, holder=holder,
+                        archive = _archive_exchange(lock=lock, guard=check_stage, holder=holder,
                             proof=proof, session=rollback, identity=identity, pin=pin, saved=saved,
                             originals=originals, journal=original, read=read, deadline=deadline)
+
+                        def before_ack():
+                            during_child()
+                            require(running())
+                            during_exchange(cid)
+                            history(rollback['phase'])
+                            archive()
+                            require(read() == original and originals() == saved)
+                            require(running())
+
+                        ready = _acknowledge_pair(host=host, operation=operation, journal=original,
+                            proof=proof, running=running, guard=before_ack)
+
+                        def retained():
+                            archive()
+                            ready()
+
                         retained()
 
                         def database_promoted(rollback_child):
@@ -964,7 +1010,7 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                             check_stage()
                             pin_bytes, enrollment_bytes, compare = result
                             retained()
-                            transferred, installed_catalog = catalog_readback(
+                            transferred, installed_catalog, finalize_observer = catalog_readback(
                                 rollback_child=rollback_child, compare=compare, promoted=(record, stamp))
                             accepted = False
 
@@ -1010,18 +1056,79 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                                     retained()
                                     within_window()
 
-                                return _install_exchange(lock=lock, session=rollback, identity=identity, saved=saved,
+                                observed = _install_exchange(lock=lock, session=rollback, identity=identity, saved=saved,
                                     originals=originals, retained=retained, record=record, stamp=stamp,
                                     pin_bytes=pin_bytes, enrollment_bytes=enrollment_bytes, installed=installed,
                                     guard=fence, deadline=deadline)
+                                from erp_sms_promoted_archive import _archive_promoted
+                                finish_archive = _archive_promoted(lock=lock, session=rollback, proof=proof,
+                                    retained=retained, originals=originals, saved=saved, record=record, stamp=stamp,
+                                    observed=observed, rollback_child=rollback_child, guard=fence, deadline=deadline)
+                                finalize_check = finalize_observer()
+                                refreshed = transport.render_graph(ENV_FILE, observed, ROOT)
+                                require(transport.verify_control_graph(operation, refreshed) == roles
+                                        == transport.verify_original_roles(observed, refreshed, pin['release']['operation']))
+                                control, = json.loads(_docker('image', 'inspect', rollback['controlImage']))
+                                args, env = _drained_command(session=rollback, identity=observed, graph=refreshed,
+                                    image_inspect=control, action='finalize-558', after_retention=True,
+                                    retention_sha256=after['DEPLOYMENT_REMOTE_RETENTION_RECEIPT_SHA256'])
+                                try:
+                                    require(args == commands[1][0] and all(env[k] == v for k, v in after.items()))
+                                    _render_checkpoint(args, env, refreshed, observed)
+                                    configuration(rollback)
+                                    fence()
+                                    final, _ = _restore_child(lock=lock, session=rollback, command=(args, env),
+                                        deadline=deadline, check=during_child, host=host)
+                                finally:
+                                    env.clear()
+                                finalize_check(finalize_child=final)
+
+                                def finalized():
+                                    retained()
+                                    closed()
+                                    verify_closed(rollback)
+                                    configuration(rollback)
+
+                                finish_archive(finalize_child=final, closed=finalized)
+                                finalized()
+                                return observed
 
                             return install
 
                         return database_promoted
 
-                    return files_promoted
+                    # Keep both renderings private. Only the original child
+                    # may trigger the journal acknowledgement and the install.
+                    fresh = _restore_commands(session=rollback, identity=identity, pin=pin,
+                        checkpoint=checkpoint, metadata=metadata, facts=facts, graph=graph,
+                        image_inspect=image, after=after)
+                    try:
+                        require(tuple(fresh[0][0]) == expected_child)
+                        _render_checkpoint(*fresh[0], graph, identity)
+                        configuration(rollback)
+                        verify_closed(rollback)
+                        closed()
+                        child, promoted = _restore_child(lock=lock, session=rollback, command=fresh[0],
+                            deadline=deadline, check=during_child, host=host, on_exchange=files_promoted)
+                    finally:
+                        for _, env in fresh:
+                            env.clear()
+                    return promoted(child)()
 
-            return readback
+            used = False
+
+            def recover():
+                nonlocal used
+                require(not used and census is not None and not uncertain and not stage_started)
+                used = True
+                def before_transition():
+                    configuration(session)
+                    verify_closed(session)
+                    recheck()
+                execute(session, 'begin-rollback-558', after, before_transition)
+                return readback()
+
+            return recover
 
         return target, prepare_sms, rollback_observer
 

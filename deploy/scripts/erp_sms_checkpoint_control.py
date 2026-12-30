@@ -91,8 +91,9 @@ def _drained_command(*, session, identity, graph, image_inspect, action, retenti
         else:
             _require(mutation_deadline_ms is None)
         restore = {'rollback-558': 'deployment-rollback', 'finalize-558': 'deployment-finalize-recovery'}.get(action)
-        if restore:
-            _require(phase == 'ROLLBACK_STARTED' and after_retention is True and retention_sha256 is not None
+        rollback = action == 'begin-rollback-558'
+        if restore or rollback:
+            _require(phase == ('MUTATION_STARTED' if rollback else 'ROLLBACK_STARTED') and after_retention is True and retention_sha256 is not None
                      and re.fullmatch('[a-f0-9]{64}', session['leaseToken'])
                      and not {'purpose', 'firstRoleCutover', 'firstRoleRuntime', 'preservedClamav'}.intersection(session)
                      and not session['rollbackReleaseSet'].get('clamav')
@@ -128,7 +129,9 @@ def _drained_command(*, session, identity, graph, image_inspect, action, retenti
             stage = 'AFTER_CHECKPOINT'
         outcome = outcomes.get(action)
         recovery = action in ('finish-recovery', 'notify-recovery')
-        if opening:
+        if rollback:
+            phase, action = 'ROLLBACK_STARTED', 'transition'
+        elif opening:
             phase, action = 'TRAFFIC_OPENED', 'transition'
         elif opened and outcome:
             phase, action = outcome, 'finish'
@@ -278,6 +281,8 @@ def _drained_command(*, session, identity, graph, image_inspect, action, retenti
             argv[2:3] = ['--log-level=error', 'compose', '--progress', 'quiet']
         if action == 'checkpoint':
             argv.extend(['--name', 'sabalan-checkpoint-' + operation])
+        elif restore:
+            argv.extend(['--name', 'sabalan-restore-' + operation])
         argv.extend(['--no-deps', '--pull=never'])
         if action == 'checkpoint' or admission or restore:
             argv.extend(['--entrypoint', 'sh'])

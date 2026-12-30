@@ -209,7 +209,13 @@ def _restore_catalog(*, lock, guard, holder, proof, identity, pin, session, chec
 
             _require(boundary() == (initial, old))
             transferred()
-            return transferred, installed
+            def finalize_observer():
+                from erp_sms_after_finalize import _after_finalize
+                return _after_finalize(host=host, operation=operation, promoted=promoted,
+                    rollback_child=rollback_child, installed=installed, boundary=boundary,
+                    initial=initial, sample=sample, changed=changed, catalog=catalog, prior=prior)
+
+            return transferred, installed, finalize_observer
         except Exception:
             raise RuntimeError(error) from None
 

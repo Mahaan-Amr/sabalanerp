@@ -127,7 +127,9 @@ def _restore_identity(*, lock, guard, holder, proof, identity, session, facts, f
           SET LOCAL lock_timeout='1s';
           SET LOCAL statement_timeout='5s';
           SELECT json_build_object('before',src.oid::text,'after',dst.oid::text,
-                                   'pid',a.pid,'birth',extract(epoch FROM a.backend_start)::text)
+                                   'pid',a.pid,'birth',extract(epoch FROM a.backend_start)::text,
+                                   'quiet',NOT EXISTS (SELECT FROM pg_stat_activity WHERE datid IN (src.oid,dst.oid)
+                                     AND backend_type IN ('client backend','logical replication worker','parallel worker','walsender')))
           FROM pg_database src CROSS JOIN pg_database dst
           JOIN pg_roles r ON r.oid=dst.datdba
           CROSS JOIN pg_stat_activity a JOIN pg_locks l ON l.pid=a.pid
@@ -144,8 +146,6 @@ def _restore_identity(*, lock, guard, holder, proof, identity, session, facts, f
             AND src.datconnlimit={0 if promoted else -1} AND dst.datconnlimit={-1 if promoted else 0}
             AND NOT EXISTS (SELECT FROM pg_database WHERE datname='{missing}')
             AND NOT EXISTS (SELECT FROM pg_prepared_xacts)
-            AND NOT EXISTS (SELECT FROM pg_stat_activity WHERE datid IN (src.oid,dst.oid)
-                AND backend_type IN ('client backend','logical replication worker','parallel worker','walsender'))
             AND a.pid={pid} AND extract(epoch FROM a.backend_start)={birth}::numeric
             AND a.datname='postgres' AND a.usename=current_user AND a.client_addr IS NULL
             AND a.application_name='sabalan-lock-{operation}' AND l.database=a.datid
@@ -153,12 +153,22 @@ def _restore_identity(*, lock, guard, holder, proof, identity, session, facts, f
             AND l.classid=0 AND l.objid=741936425 AND l.objsubid=1;
           ROLLBACK;"""
         _require(binding() == initial and _private(host, journal, 0o600, 64 * 1024**2) == observation)
-        row = pg.bounded_query([pg.PSQL, '-XwqAt', '-v', 'ON_ERROR_STOP=1', '-h', pg.SOCKET,
-                                '-p', '5432', '-U', operator, '-d',
-                                f'dbname=postgres require_auth=scram-sha-256 passfile={pg.BASE}/pgpass',
-                                '-c', sql])
-        _require(row == dict(before=before['oid'], after=after['oid'], pid=pid, birth=birth)
-                 and _private(host, journal, 0o600, 64 * 1024**2) == observation and binding() == initial)
+        # FILES_PROMOTED precedes the backend's final boundary query and
+        # termination of its own clients. Wait only for that transient state.
+        until = min(deadline, time.monotonic() + 8)
+        while True:
+            live()
+            row = pg.bounded_query([pg.PSQL, '-XwqAt', '-v', 'ON_ERROR_STOP=1', '-h', pg.SOCKET,
+                                    '-p', '5432', '-U', operator, '-d',
+                                    f'dbname=postgres require_auth=scram-sha-256 passfile={pg.BASE}/pgpass',
+                                    '-c', sql])
+            quiet = row.pop('quiet')
+            _require(row == dict(before=before['oid'], after=after['oid'], pid=pid, birth=birth)
+                     and _private(host, journal, 0o600, 64 * 1024**2) == observation and binding() == initial)
+            if quiet is True:
+                break
+            _require(not promoted and quiet is False and time.monotonic() < until)
+            time.sleep(0.1)
 
     def files_promoted(journal_pin):
         nonlocal used

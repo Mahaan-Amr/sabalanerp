@@ -107,7 +107,16 @@ retained checkpoint, journal and saved selection. Exit 75 indicates an
 unproven rollback observation and exit 76 indicates a closed hold. Both
 require reconciliation. The reader can compare a subsequent single direct
 ROLLBACK_STARTED append under the same lease before restoration. The current
-launcher issues no restore or rollback transition. For MUTATION_STARTED
+launcher issues no restore or rollback transition. Its internal one-use
+recovery callback is disconnected pending restart and custody reconciliation.
+It accepts only a direct transition from the original MUTATION_STARTED
+session before any staging attempt and with no uncertain SQL command.
+It binds the entire pre-stage journal, registry absence and independent
+directories. At FILES_PROMOTED only the authenticated named restore child
+may join the original project. The holder must confirm the pair before the
+owner publishes the exclusive ready file. Finalization requires installed
+identity readback and a sealed archive. Its completion record does not grant
+a restart or admit traffic. For MUTATION_STARTED
 the owner also compares both stopped claims and the entire original fleet
 with the pre-drain snapshot, including the retired database container.
 This witness cannot cover replaced readers or authorize database changes.

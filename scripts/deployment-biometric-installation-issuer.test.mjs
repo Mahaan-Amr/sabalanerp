@@ -394,3 +394,47 @@ test('only a complete release acknowledgement chain may replace the original sta
   assert.throws(()=>validate({...observed,fleet:[{...created,state:{status:'running',pid:4}},api]}));
   assert.throws(()=>validate({...untouched,workerChange:observed.workerChange}));
 });
+
+for (const kind of ['installation-gate','installation','initial','installation-completion']) {
+  test('generation-one '+kind+' is restricted to its own challenge and receipt',()=>{
+    const {publicKey,privateKey} = generateKeyPairSync('ed25519');
+    const now = Date.now(), validFrom = now-10, expiresAt = now+50000;
+    const inner = kind === 'installation' || kind === 'initial';
+    const operationId = hash(inner?'inner':'outer');
+    const reference = hash('ciphertext'), installation = hash('cut'), closureSha256 = hash('closure');
+    const preparation = {generation:1,previous:null,reference,journalAnchor:hash('prepared'),operationId};
+    const completed = {installation,operationId:hash('inner'),generation:1,recoveryReference:reference,journalAnchor:hash('completed')};
+    const recoveryReadySha256 = hash('recovery'), initialMemberSha256 = hash('empty'), independentReadback = hash('readback');
+    const rollbackReleaseSetSha256 = hash('rollback'), independentAdmission = hash('authorization');
+    const binding = {installation,closureSha256,phase:'MUTATION_STARTED',...(inner ?
+      {command:'initialize',action:'initialize',releaseId:'live',images:['sha256:'+hash('image')],generation:0,
+        recoveryReference:null,journalAnchor:null,leaseExpiresAt:now+60000,...(kind==='initial'?{preparation}:{})} :
+      {command:'installation-initialize',approvalSha256:independentAdmission,maintenanceSha256:hash('plan'),
+        installationRequestSha256:hash('input'),reviewExpiresAt:now+60000,rollbackReleaseSetSha256})};
+    const request = file({format:'sabalan-biometric-review/v1',kind,operationId,...binding,
+      ...(kind==='installation-completion'?{completed}:{})});
+    const common = {operationId,target:'production',validFrom,expiresAt,recoveryReadySha256,initialMemberSha256,
+      closureSha256,independentReadback,independentAdmission};
+    const proof = inner ? {...common,format:'sabalan-biometric-carriers/v1',releaseId:'live',installation,
+      images:binding.images,recoveryReference:null,restore:hash('restore'),...(kind==='initial'?
+        {preparation,encryptedBackup:reference}:{encryptedBackup:hash('legacy')})} :
+      {...common,format:'sabalan-biometric-installation-gate/v1',binding,rollbackReleaseSetSha256,
+        manifest:{},recoveryHandoff:hash('handoff'),stagedOperationId:hash('staging'),stagedFleetSha256:hash('staged'),
+        inventorySha256:hash('inventory'),legacyCheckpoint:hash('legacy'),rollbackInventory:hash('rollbackInventory'),
+        ...(kind==='installation-completion'?{completed}:{})};
+    const proposal = Object.freeze({operationId,kind,binding,requestSha256:hash(request),sourceSha256:hash('source'),
+      policySha256:hash('policy'),...(inner?{proof}:proof)});
+    const verifyProof = change=>{
+      const format = 'sabalan-biometric-independent/v1';
+      const payload = file({format,kind,approved:true,requestSha256:hash(request),proof:{...proof,...change}});
+      const signature = sign(null,Buffer.concat([Buffer.from(format+'\n'),payload]),privateKey);
+      const response = file({payload:payload.toString('base64'),signature:signature.toString('base64')});
+      verifyIndependentResponse({proposal,request,response,publicKey,now});
+    };
+    verifyProof({});
+    assert.throws(()=>verifyProof({initialMemberSha256:hash('other')}),/RESPONSE_UNPROVEN/);
+    assert.throws(()=>verifyProof({expiresAt:now+30000}),/RESPONSE_UNPROVEN/);
+    if (inner) assert.throws(()=>verifyProof({encryptedBackup:hash('other')}),/RESPONSE_UNPROVEN/);
+    else assert.throws(()=>verifyProof({completed:{...completed,generation:2}}),/RESPONSE_UNPROVEN/);
+  });
+}

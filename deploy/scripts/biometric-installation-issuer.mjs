@@ -10,7 +10,7 @@ import {readPinnedContent} from './prebuilt-release-plan.mjs';
 import {verifyIndependentResponse} from './biometric-independent-response.mjs';
 import {
   withIndependentBiometricPreflight, withIndependentReaderInventory,
-  withIndependentDrainedReaders, withIndependentReturn, withIndependentPreparation, withIndependentStagedReaders,
+  withIndependentDrainedReaders, withIndependentReturn, withIndependentInitialization, withIndependentPreparation, withIndependentStagedReaders,
   withIndependentReaderDrainCheck, withIndependentReaderDrain, withIndependentWorkerStage, withIndependentPc03
 } from './biometric-registry-issuer-validation.mjs';
 
@@ -39,12 +39,16 @@ function directory(path,privateDir = false) {
   return stat;
 }
 
+const inner = kind => kind === 'installation' || kind === 'initial';
 const pc03 = kind => kind === 'registration' || kind === 'registration-prepared';
 
 function decisionBytes(proposal) {
   const {operationId,kind,binding,requestSha256,policySha256,sourceSha256,
     recoveryHandoff,validFrom,expiresAt} = proposal;
   const {command,approvalSha256,maintenanceSha256} = binding;
+  if (inner(kind)) return file({format:'sabalan-biometric-initial-decision/v1',target:'production',
+    kind,operationId,command,approved:true,requestSha256,policySha256,sourceSha256,
+    independentAdmission:proposal.proof.independentAdmission,validFrom:proposal.proof.validFrom,expiresAt});
   if (kind === 'enrolled-return') return file({format:'sabalan-biometric-return-decision/v1',target:'production',
     kind,operationId,command,approved:true,requestSha256,policySha256,sourceSha256,
     independentAdmission:proposal.proof.independentAdmission,validFrom:proposal.proof.validFrom,expiresAt});
@@ -66,7 +70,7 @@ function authorize(proposal,automatic) {
   for (const path of ['/etc','/etc/sabalan','/srv',recovery]) directory(path);
   directory(keys,true);
   const remote = fs.lstatSync(storage);
-  if (pc03(kind)) {
+  if (pc03(kind) || inner(kind)) {
     const dir = fs.lstatSync(storage+'/biometric-registry');
     check(dir.isDirectory() && fs.realpathSync(storage+'/biometric-registry') === storage+'/biometric-registry'
       && (dir.mode & 0o7777) === 0o700);
@@ -91,7 +95,7 @@ function issuerKey(publicKey) {
 function responseFor(proposal,publicKey) {
   const key = issuerKey(publicKey);
   const {kind,requestSha256,...claims} = proposal;
-  const proof = pc03(kind) || kind === 'enrolled-return' ? proposal.proof : {...claims,format:'sabalan-biometric-installation-gate/v1',target:'production',
+  const proof = inner(kind) || pc03(kind) || kind === 'enrolled-return' ? proposal.proof : {...claims,format:'sabalan-biometric-installation-gate/v1',target:'production',
     independentAdmission:proposal.binding.approvalSha256};
   const payload = file({format,kind,approved:true,requestSha256,proof});
   const signature = sign(null,Buffer.concat([Buffer.from(format+'\n'),payload]),key);
@@ -114,12 +118,16 @@ export async function issuePc03Registration(operationId,kind) {
 
 export async function issueAutomaticInstallation(operationId,command,kind) {
   const returning = kind === 'enrolled-return' && command === 'enrolled-rollback-carriers';
-  check(returning || (validators.has(command) && (kind === 'installation-gate' ||
+  const initializing = command === 'installation-initialize' &&
+    (inner(kind) || kind === 'installation-gate' || kind === 'installation-completion');
+  check(returning || initializing || (validators.has(command) && (kind === 'installation-gate' ||
     (kind === 'installation-staged' && command === 'installation-stage'))));
   for (const path of ['/etc','/etc/sabalan','/srv',recovery,'/run']) directory(path);
 
   const automatic = await collectInstallationReview(operationId,command,kind);
-  return issue(operationId,kind,returning ? withIndependentReturn : kind === 'installation-staged' ? withIndependentStagedReaders : validators.get(command),automatic);
+  const validate = initializing ? (id,consume)=>withIndependentInitialization(id,kind,consume)
+    : returning ? withIndependentReturn : kind === 'installation-staged' ? withIndependentStagedReaders : validators.get(command);
+  return issue(operationId,kind,validate,automatic);
 }
 
 async function issue(operationId,kind,validate,automatic) {
@@ -141,11 +149,12 @@ async function issue(operationId,kind,validate,automatic) {
     }
     const {publicKey,uid,gid} = authorize(proposal,automatic);
     const request = file({format:'sabalan-biometric-review/v1',kind:proposal.kind,operationId,...proposal.binding,
+      ...(kind === 'installation-completion' ? {completed:proposal.completed} : {}),
       ...(kind === 'installation-staged' ? {stagedFleetSha256:proposal.stagedFleetSha256} : {})});
     // A crash, failed final check or deletion in the transfer tree can never
     // authorize a retry. The private reservation survives reboot.
-    const destination = pc03(kind) ? storage+'/biometric-registry' : storage;
-    const reservation = ledger+'/'+operationId+(pc03(kind) || kind === 'installation-staged' ? '-'+kind : '');
+    const destination = inner(kind) || pc03(kind) ? storage+'/biometric-registry' : storage;
+    const reservation = ledger+'/'+operationId+(kind === 'installation-gate' || kind === 'enrolled-return' ? '' : '-'+kind);
     fs.mkdirSync(reservation,{mode:0o700});
     syncDirectory(ledger);
     if (kind === 'enrolled-return') {
@@ -173,6 +182,13 @@ async function issue(operationId,kind,validate,automatic) {
     issuerKey(publicKey);
     check(fs.readFileSync(staged).equals(response));
     verify();
+    if (kind === 'installation-gate' && proposal.binding.command === 'installation-initialize') {
+      const fd = fs.openSync('/run/sabalan-biometric-review/initialize-'+proposal.inventorySha256+'.json','wx',0o400);
+      try {
+        fs.writeFileSync(fd,file({operationId,decisionSha256:createHash('sha256').update(response).digest('hex')}));
+        fs.fsyncSync(fd);
+      } finally { fs.closeSync(fd); }
+    }
     if (kind === 'installation-staged') {
       // The next review must identify this exact publication independently
       // of the request. This locator grants no return authority.

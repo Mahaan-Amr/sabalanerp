@@ -60,7 +60,9 @@ function snapshot(input) {
   }
   const stages = ['MAINTENANCE_REQUESTED','TRAFFIC_BLOCKED'];
   const returning = input.kind === 'enrolled-return';
-  const staging = returning || input.command === 'installation-stage';
+  const initializing = input.command === 'installation-initialize';
+  const completing = input.kind === 'installation-completion';
+  const staging = initializing || returning || input.command === 'installation-stage';
   const after = staging || input.command === 'installation-prepare';
   if (after) stages.push('SERVICES_DRAINED','LOCAL_CHECKPOINT_VERIFIED','REMOTE_CHECKPOINT_VERIFIED');
   if (staging) stages.push('MUTATION_STARTED');
@@ -70,14 +72,15 @@ function snapshot(input) {
     if (session.phase !== 'MUTATION_STARTED') stages.push('MIGRATIONS_APPLIED');
     if (session.phase === 'RELEASE_STARTED') stages.push('RELEASE_STARTED');
   }
-  if (returning || input.kind === 'installation-staged') {
+  if (initializing || returning || input.kind === 'installation-staged') {
     const stat = fs.lstatSync(registrySource);
     check(stat.uid === 0 && stat.isDirectory() && (stat.mode & 0o7777) === 0o700 &&
       fs.realpathSync(registrySource) === registrySource &&
-      same(fs.readdirSync(registrySource),returning ? ['workstations.json'] : []));
+      same(fs.readdirSync(registrySource),returning || completing ? ['workstations.json'] : []));
   } else check(absent(registrySource));
-  if (!returning) check(!fs.readdirSync(reports).some(name=>name.startsWith('protected-configuration.current.json') ||
-      name === 'biometric-registry.prepared.json') && absent(reports+'/biometric-registry/biometric-registry.jsonl'));
+  if (!returning && !completing) check(!fs.readdirSync(reports).some(name=>name.startsWith('protected-configuration.current.json') ||
+      name.startsWith('biometric-registry.prepared.json')) &&
+      (input.kind === 'initial' || absent(reports+'/biometric-registry/biometric-registry.jsonl')));
   const scope = doc('/etc/sabalan-runtime/biometric-reader-observation.json',0o400);
   const advisory = doc(state+'/edge-advisory-'+deploymentId+'.json',0o400,4096);
   check(scope.format === 'sabalan-biometric-reader-observation/v1' && digest(scope.rollbackInventory) &&
@@ -120,25 +123,46 @@ function snapshot(input) {
   if (staging) check(prepared[0].details.legacyCheckpoint === scope.legacyCheckpoint &&
     prepared[0].details.rollbackInventory === scope.rollbackInventory);
   let sealed;
-  if (returning) {
+  const local = '/var/lib/sabalanerp/biometric-checkpoints';
+  if (initializing && !completing) {
+    const operationId = input.operationId;
+    const names = input.kind === 'installation-gate' ? [] : [operationId+'-installation.json'];
+    sealed = {installation:{cut:prepared[0].hash,maintenance:'closed',registry:'empty',
+      priorEnrollment:'absent',rollbackInventory:scope.rollbackInventory}};
+    if (input.kind === 'initial') {
+      const registryJournal = read(reports+'/biometric-registry/biometric-registry.jsonl',0o600).toString('utf8');
+      const entries = registryJournal.trimEnd().split('\n').map(line=>JSON.parse(line));
+      const reference = entries[2].details.reference;
+      check(digest(reference) && entries.length === 3 && entries[2].event === 'prepared' &&
+        entries[2].details.operationId === operationId);
+      const preparation = {generation:1,previous:null,reference,journalAnchor:entries[2].hash,operationId};
+      Object.assign(sealed,{registryJournal,preparation});
+      names.push(operationId+'-initial.json',reference+'.sabrec');
+    }
+    check(same(fs.readdirSync(local).sort(),names.sort()));
+    sealed.localFiles = Object.fromEntries(names.map(name=>[name,sha(read(local+'/'+name,0o600,600000))]));
+  }
+  if (returning || completing) {
     const receipt = rows.filter(row=>row.event === 'biometric-installation-completed');
     const config = configurationState(reports);
     const pointer = config.inspectGenerationOne();
     const preparation = doc(reports+'/biometric-registry.prepared.json',0o400,1024);
     const registryJournal = read(reports+'/biometric-registry/biometric-registry.jsonl',0o600).toString('utf8');
-    check(receipt.length === 1 && receipt[0].sequence < beat.sequence && pointer.pending === null &&
-      same(config.current(),pointer.value) && preparation.operationId === receipt[0].details.operationId &&
-      pointer.value.recoveryReference === receipt[0].details.recoveryReference &&
+    check((completing ? !receipt.length : receipt.length === 1 && receipt[0].sequence < beat.sequence &&
+      preparation.operationId === receipt[0].details.operationId &&
+      pointer.value.recoveryReference === receipt[0].details.recoveryReference) &&
+      pointer.pending === null && same(config.current(),pointer.value) &&
       preparation.reference === pointer.value.recoveryReference &&
       !fs.readdirSync(reports).some(name=>name.startsWith('biometric-registry.prepared.json.')));
     const identity = [pointer.dev,pointer.ino,pointer.ctime].map(String);
-    const local = '/var/lib/sabalanerp/biometric-checkpoints';
     const {operationId,reference} = preparation;
     check(digest(operationId) && digest(reference));
     const names = [reference+'.sabrec',...['-installation.json','-initial.json','-evidence.json'].map(s=>operationId+s)].sort();
     check(same(fs.readdirSync(local).sort(),names));
     const localFiles = Object.fromEntries(names.map(name=>[name,sha(read(local+'/'+name,0o600,600000))]));
     sealed = {current:pointer.value,preparation,registryJournal,identity,localFiles};
+    if (completing) sealed.completed = {installation:prepared[0].hash,operationId,...pointer.value,
+      journalAnchor:JSON.parse(registryJournal.trimEnd().split('\n').at(-1)).hash};
   }
   return {session,scope,advisory,deployment,beat,marker,prior:records[0]?.details,closure:drained[0]?.details,sealed};
 }
@@ -379,7 +403,7 @@ function stagedFleet(session,inventory,returning) {
 function recoveryFacts(input,cut,head) {
   const {session,scope,prior,closure,beat} = cut;
   const {inventory,inventorySha256} = prior;
-  const initialMemberSha256 = measuredBase(Boolean(cut.sealed));
+  const initialMemberSha256 = measuredBase(Boolean(cut.sealed?.current));
   const {legacyCheckpoint,readerRecovery} = scope;
   check(digest(legacyCheckpoint) && scope.initialMemberSha256 === initialMemberSha256 &&
     inventorySha256 === hash(inventory) && readerRecovery.inventorySha256 === inventorySha256 &&
@@ -393,9 +417,9 @@ function recoveryFacts(input,cut,head) {
     result.workerReference = locator.reference;
   }
   if (cut.sealed || input.kind === 'installation-staged') {
-    const {fleet,workerChange} = stagedFleet(session,inventory,Boolean(cut.sealed));
+    const {fleet,workerChange} = stagedFleet(session,inventory,input.kind === 'enrolled-return');
     if (cut.sealed) check(fleet.length === 2 && fleet[0].service === 'backend' && fleet[1].role === 'erp-api');
-    return {...result,...cut.sealed,fleet,...(cut.sealed?{workerChange}:{})};
+    return {...result,...cut.sealed,fleet,...(input.kind==='enrolled-return'?{workerChange}:{})};
   }
   const observed = census(head,session,prior,true);
   check(inventoryHash(session,prior,beat,observed,input.maintenanceSha256,true) === inventorySha256);
@@ -425,9 +449,9 @@ async function sample(input,cut,routing) {
   check(same(await routing.readPublication(),head) && same(snapshot(input),cut));
   const {controlImage,rollbackReleaseSet,previousApplicationTopology,targetApplicationTopology,phase} = session;
   return {format:'sabalan-biometric-source-observation/v1',target:'production',repository,sessionPath,operationId,
-    maintenanceSha256,recoveryHandoff,registry:cut.sealed?'published-empty':input.kind === 'installation-staged'?'empty':'absent',
-    generation:cut.sealed?1:0,priorEnrollment:'absent',recoveryReference:cut.sealed?.current.recoveryReference??null,
-    journalAnchor:cut.sealed?JSON.parse(cut.sealed.registryJournal.trimEnd().split('\n').at(-1)).hash:null,cut:{deploymentId,releaseId,targetCommit,phase,databaseOid,systemIdentifier,leaseExpiresAt:expires},
+    maintenanceSha256,recoveryHandoff,registry:cut.sealed?.current?'published-empty':cut.sealed || input.kind === 'installation-staged'?'empty':'absent',
+    generation:cut.sealed?.current?1:0,priorEnrollment:'absent',recoveryReference:cut.sealed?.current?.recoveryReference??null,
+    journalAnchor:cut.sealed?.current?JSON.parse(cut.sealed.registryJournal.trimEnd().split('\n').at(-1)).hash:null,cut:{deploymentId,releaseId,targetCommit,phase,databaseOid,systemIdentifier,leaseExpiresAt:expires},
     maintenance:'closed',holder:'sabalan-lock-'+deploymentId,advisoryId:741936425,pid,birth,heartbeat:beat.hash,
     controlImage,rollbackReleaseSet,previousApplicationTopology,targetApplicationTopology,
     rollbackInventory:scope.rollbackInventory,...facts};
@@ -436,7 +460,9 @@ async function sample(input,cut,routing) {
 export async function observeReaders(input) {
   try {
     check(process.platform === 'linux' && process.geteuid() === 0 &&
-      ((input.kind === 'enrolled-return' && input.command === 'enrolled-rollback-carriers') ||
+      ((input.command === 'installation-initialize' &&
+        ['installation-gate','installation','initial','installation-completion'].includes(input.kind)) ||
+      (input.kind === 'enrolled-return' && input.command === 'enrolled-rollback-carriers') ||
       (input.kind === 'installation-gate' || (input.kind === 'installation-staged' && input.command === 'installation-stage')) &&
       ['installation-prepare','installation-stage','installation-inventory','installation-drain-check',
         'installation-drain','installation-drained'].includes(input.command)) &&

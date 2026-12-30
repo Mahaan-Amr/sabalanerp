@@ -1450,7 +1450,11 @@ function inspectInstallationGate(operationId, kind, root, uid, held, readerComma
     else {
       if (r.command === 'installation-initialize') {
         verifier = admissionHistoryVerifier();
-        priorStagedFleet(r, rows, policy, source, uid, capture, verifier);
+        const ref = priorStagedFleet(r, rows, policy, source, uid, capture, verifier);
+        check(ref === source.workerReference && digest(ref));
+        preparation = {...restore.legacy,initialMemberSha256:restore.initialMemberSha256,
+          inventorySha256:policy.inventorySha256,closureSha256:r.closureSha256,recoveryReadySha256:policy.recoveryReadySha256,
+          stagedOperationId:policy.stagedOperationId,stagedFleetSha256:policy.stagedFleetSha256};
       }
       if (kind === 'installation-completion' || kind === 'installation-staged') {
         verifier ??= admissionHistoryVerifier();
@@ -1458,6 +1462,8 @@ function inspectInstallationGate(operationId, kind, root, uid, held, readerComma
       }
       if (kind === 'installation-completion') {
         gateCompletion(r, journal(pinned('registryJournalSha256', 'registry.jsonl', 65536)), source, restore, uid, capture);
+        preparation.completed = r.completed;
+        preparation.independentReadback = restore.independentReadback;
       } else check(same(restore.members, {}));
     }
   }
@@ -1470,12 +1476,13 @@ function inspectInstallationGate(operationId, kind, root, uid, held, readerComma
   // writer is installed. A policy digest cannot confer either capability.
   if (recovering(r)) throw new Error('BIOMETRIC_READER_RECOVERY_EXECUTOR_UNAVAILABLE');
   if (readerCommand) check(r.command === readerCommand && second);
-  if (kind === 'installation-staged' || (kind === 'installation-gate' && (r.command === 'installation-preflight' || stage || preparation || readerCommand))) {
+  if (kind === 'installation-completion' || kind === 'installation-staged' || (kind === 'installation-gate' && (r.command === 'installation-preflight' || stage || preparation || readerCommand))) {
     // Keep these facts inside the lock owner. No decision or authorization
     // is inferred from the request or the existence of a policy file.
     const binding = {...r};
     for (const key of ['format', 'kind', 'operationId']) delete binding[key];
     if (kind === 'installation-staged') delete binding.stagedFleetSha256;
+    if (kind === 'installation-completion') delete binding.completed;
     const base = Object.freeze({operationId, kind, requestSha256:sha(request),
       policySha256:sha(policyBytes), sourceSha256:policy.sourceSha256,
       binding:Object.freeze(binding), manifest:Object.freeze(policy.manifest),
@@ -1813,6 +1820,35 @@ function inspect(operationId, kind, readerCommand) {
   check(read(policyFile, 0, 0o400, 16384).equals(original) && read(name, uid, 0o600, 65536).equals(raw));
   check(same(storageLock(), held));
   fresh();
+  if (readerCommand === 'initialize') {
+    const {format,operationId:id,kind:selector,...binding} = r;
+    const initial = kind === 'initial';
+    check((kind === 'installation' || initial) && r.command === readerCommand && policy.command === 'installation-initialize' &&
+      policy.gateOperationId !== operationId && digest(policy.gateOperationId) &&
+      digest(policy.workerDefinitionSha256) && source.operationId === operationId &&
+      same(r.containers,source.fleet.map(item=>item.container).sort()) &&
+      same(r.images,[...new Set(source.fleet.map(item=>item.image))].sort()));
+    const inputs = installationReviewInputs(operationId,policy.command,kind);
+    const verifier = admissionHistoryVerifier();
+    const history = {...r,approvalSha256:policy.approvalSha256,maintenanceSha256:policy.maintenanceSha256,
+      rollbackReleaseSetSha256:policy.rollbackReleaseSetSha256};
+    check(inputs.initialization.gateOperationId === policy.gateOperationId &&
+      policy.gateDecisionSha256 === inputs.gateDecisionSha256 && policy.validUntil <= inputs.gateUntil &&
+      inputs.initialization.stagedOperationId === policy.stagedOperationId &&
+      inputs.initialization.stagedFleetSha256 === policy.stagedFleetSha256 &&
+      priorStagedFleet(history,rows,policy,source,uid,read,verifier) === source.workerReference);
+    verifier.current();
+    inputs.current();
+    const proof = {format:'sabalan-biometric-carriers/v1',operationId,target:'production',releaseId:r.releaseId,
+      recoveryReference:null,images:r.images,installation:r.installation,closureSha256:r.closureSha256,
+      recoveryReadySha256:policy.recoveryReadySha256,initialMemberSha256:restore.initialMemberSha256,
+      encryptedBackup:initial?r.preparation.reference:restore.legacy.legacyCheckpoint,
+      independentReadback:initial?policy.sourceSha256:restore.legacy.independentReadback,
+      restore:policy.restoreSha256,independentAdmission:policy.approvalSha256,
+      validFrom:policy.validFrom,expiresAt:policy.validUntil,...(initial?{preparation:r.preparation}:{})};
+    return Object.freeze({operationId,kind,requestSha256:policy.requestSha256,sourceSha256:policy.sourceSha256,
+      policySha256:sha(original),expiresAt:policy.validUntil,binding,proof});
+  }
   return worker;
 }
 
@@ -1852,10 +1888,11 @@ export function withIndependentBiometricPreflight(operationId, consume) {
 // The independent owner installs these modules together under a private
 // root-owned directory. Only the isolated recovery image opens the RSA
 // key for decryption. Keep the original open storage lock across exec.
-function decryptWorker(frame) {
+function decryptWorker(frame,registry=false) {
   const scripts = fileURLToPath(new URL('.', import.meta.url)).replace(/\/$/, '');
   directory(scripts, 0);
-  const program = 'import sys; sys.path.insert(0,sys.argv[1]); from erp_worker_custody import _read_worker; _read_worker()';
+  const program = 'import sys; sys.path.insert(0,sys.argv[1]); from erp_worker_custody import ' +
+    (registry ? '_measure_registry; _measure_registry()' : '_read_worker; _read_worker()');
   try {
     return execFileSync('/usr/bin/python3', ['-IB', '-c', program, scripts], {
       cwd: '/', env: {PATH:'/usr/bin:/bin', LC_ALL:'C'}, input: frame, maxBuffer: 529096,
@@ -1955,7 +1992,10 @@ function withInstallationFacts(operationId, command, consume) {
 // correlation and a deadline ceiling. It never selects authority or scope.
 export function installationReviewInputs(operationId, command, kind) {
   const returning = kind === 'enrolled-return' && command === 'enrolled-rollback-carriers';
+  const initializing = command === 'installation-initialize';
+  const inner = kind === 'installation' || kind === 'initial';
   check(digest(operationId) && (returning || kind === 'installation-gate' ||
+    (initializing && (inner || kind === 'installation-completion')) ||
     (kind === 'installation-staged' && command === 'installation-stage')));
   const held = storageLock();
   const keys = '/etc/sabalan/biometric-admission';
@@ -1973,9 +2013,10 @@ export function installationReviewInputs(operationId, command, kind) {
     return bytes;
   }
   const mandate = json(capture(keys+'/installation.json',0,0o400,16384));
-  const raw = capture(storage+'/'+operationId+'-'+kind+'.json',uid,0o600,65536);
+  if (initializing) check(directory(incoming,uid).dev === directory(storage,uid).dev);
+  const raw = capture((inner ? incoming : storage)+'/'+operationId+'-'+kind+'.json',uid,0o600,65536);
   const request = json(raw);
-  check(request.command === command && request.operationId === operationId && request.kind === kind);
+  check(request.command === (inner?'initialize':command) && request.operationId === operationId && request.kind === kind);
   const root = custody+'/'+operationId;
   let gateDecisionSha256, gateUntil;
   if (kind === 'installation-staged') {
@@ -1983,14 +2024,41 @@ export function installationReviewInputs(operationId, command, kind) {
     gateUntil = json(capture(root+'/installation-gate.policy.json',0,0o400,16384)).validUntil;
     gateDecisionSha256 = sha(capture(storage+'/'+operationId+'-installation-gate.signed',uid,0o600,65536));
   }
-  let recovery, drain, drainDecisionSha256, stage;
+  let recovery, drain, drainDecisionSha256, stage, initialization;
   if (!['installation-preflight','installation-inventory'].includes(command)) {
     recovery = json(capture(keys+'/recovery.json',0,0o400,16384));
-    if (returning) {
+    if (returning || initializing) {
       const inventory = recovery.readerRecovery.inventorySha256;
       check(digest(inventory));
       stage = json(capture(custody+'/stage-'+inventory+'.json',0,0o400,4096));
       check(digest(stage.stageOperationId) && digest(stage.stageDecisionSha256));
+      if (initializing) {
+        const signed = capture(storage+'/'+stage.stageOperationId+'-installation-staged.signed',uid,0o600,65536);
+        check(sha(signed) === stage.stageDecisionSha256);
+        const p = admissionHistoryVerifier().verify(json(signed)).proof;
+        check(p.operationId === stage.stageOperationId && p.inventorySha256 === inventory && digest(p.stagedFleetSha256) &&
+          same(p.readerRecovery,recovery.readerRecovery) && p.independentAdmission === mandate.approvalSha256 &&
+          p.initialMemberSha256 === recovery.initialMemberSha256 && same(p.manifest,mandate.manifest));
+        initialization = {stagedOperationId:p.operationId,stagedFleetSha256:p.stagedFleetSha256};
+        if (kind !== 'installation-gate') {
+          const anchor = json(capture(custody+'/initialize-'+inventory+'.json',0,0o400,4096));
+          const id = anchor.operationId;
+          check(digest(id) && (inner ? id !== operationId : id === operationId));
+          const bytes = capture(storage+'/'+id+'-installation-gate.signed',uid,0o600,65536);
+          const gate = admissionHistoryVerifier().verify(json(bytes)).proof;
+          gateDecisionSha256 = sha(bytes);
+          check(gateDecisionSha256 === anchor.decisionSha256 && gate.operationId === id &&
+            gate.binding.command === command && gate.stagedOperationId === p.operationId &&
+            gate.stagedFleetSha256 === p.stagedFleetSha256 && gate.independentAdmission === mandate.approvalSha256 &&
+            gate.inventorySha256 === inventory && gate.recoveryReadySha256 === p.recoveryReadySha256 &&
+            gate.binding.heartbeat === request.heartbeat && gate.binding.installation === request.installation &&
+            gate.binding.closureSha256 === request.closureSha256 &&
+            ['deploymentId','releaseId','targetCommit','databaseOid','systemIdentifier','phase'].every(k=>gate.binding[k] === request[k]));
+          gateUntil = gate.expiresAt;
+          initialization.gateOperationId = id;
+          if (kind === 'initial' || kind === 'installation-completion') directory(root,0);
+        }
+      }
     }
     if (command === 'installation-drained') {
       const {inventorySha256} = recovery.readerRecovery;
@@ -2011,9 +2079,76 @@ export function installationReviewInputs(operationId, command, kind) {
     directory(keys,0);
     directory(custody,0);
     directory(storage,uid);
+    if (initializing) check(directory(incoming,uid).dev === directory(storage,uid).dev);
     for (const {args,bytes} of captured) check(read(...args).equals(bytes));
   }
-  return {mandate, recovery, stage, root, requestSha256:sha(raw), deadline:returning?request.leaseExpiresAt:request.reviewExpiresAt,
+  function measure(source) {
+    check(initializing && same(storageLock(),held) && source.operationId === operationId);
+    const completing = kind === 'installation-completion';
+    const writer = completing ? source.preparation.operationId : operationId;
+    const sealed = completing || kind === 'initial';
+    check(digest(writer) && (completing ? writer !== operationId : true));
+    const names = kind === 'installation-gate' ? [] : [writer+'-installation.json'];
+    if (sealed) {
+      check(digest(source.preparation.reference));
+      names.push(writer+'-initial.json',source.preparation.reference+'.sabrec');
+    }
+    if (completing) names.push(writer+'-evidence.json');
+    check(same(Object.keys(source.localFiles).sort(),names.sort()));
+    const expected = [...names];
+    if (sealed) expected.push(writer+'-installation.signed');
+    if (completing) expected.push(writer+'-initial.signed');
+    check(same(fs.readdirSync(incoming).sort(),expected.sort()));
+    const files = new Map();
+    for (const name of names) {
+      const bytes = capture(incoming+'/'+name,uid,0o600,name.endsWith('.sabrec')?600000:65536);
+      check(sha(bytes) === source.localFiles[name]);
+      files.set(name,bytes);
+    }
+    if (!sealed) return {};
+    const reference = source.preparation.reference;
+    const ciphertext = files.get(reference+'.sabrec');
+    const registryMemberSha256 = recovery.initialMemberSha256;
+    check(sha(ciphertext) === reference && digest(registryMemberSha256));
+    checkEnvelope(ciphertext);
+    const registry = journal(Buffer.from(source.registryJournal));
+    const {reference:stored,...details} = registry[1].details;
+    const bindingSha256 = sha(JSON.stringify({deploymentId:mandate.deploymentId,...details}));
+    check(stored === reference && details.operationId === writer && details.action === 'initialize' &&
+      details.releaseId === mandate.releaseId && details.phase === 'initial' && details.previous === null &&
+      registry.length === (completing?4:3) && source.preparation.journalAnchor === registry[2].hash);
+    const installation = json(files.get(writer+'-installation.json'));
+    const initial = json(files.get(writer+'-initial.json'));
+    check(same(initial,{...installation,kind:'initial',preparation:source.preparation}) &&
+      initial.heartbeat === request.heartbeat && initial.installation === request.installation &&
+      initial.closureSha256 === request.closureSha256 && initial.operationId === writer);
+    const verifier = admissionHistoryVerifier();
+    for (const review of completing ? ['installation','initial'] : ['installation']) {
+      const envelope = capture(incoming+'/'+writer+'-'+review+'.signed',uid,0o600,65536);
+      const signed = verifier.verify(json(envelope));
+      const proof = signed.proof;
+      check(signed.kind === review && signed.approved === true && proof.operationId === writer &&
+        signed.requestSha256 === source.localFiles[writer+'-'+review+'.json'] &&
+        proof.initialMemberSha256 === registryMemberSha256 && proof.installation === request.installation &&
+        proof.independentAdmission === mandate.approvalSha256 && proof.recoveryReadySha256 === source.recoveryReadySha256 &&
+        proof.closureSha256 === request.closureSha256 && proof.expiresAt > Date.now()+30000 &&
+        (review === 'installation' ? proof.encryptedBackup === recovery.legacy.legacyCheckpoint :
+          proof.encryptedBackup === reference && same(proof.preparation,source.preparation)));
+    }
+    if (completing) check(same(json(files.get(writer+'-evidence.json')),{...installation,kind:'evidence',
+      evidence:{installation:request.installation,generation:1,recoveryReference:reference,journalAnchor:source.journalAnchor}}));
+    const frame = Buffer.concat([Buffer.from(reference+registryMemberSha256,'ascii'),ciphertext]);
+    try {
+      current();
+      const measurement = decryptWorker(frame,true);
+      check(measurement.equals(Buffer.from(bindingSha256+registryMemberSha256,'ascii')));
+      current();
+      verifier.current();
+    } finally { frame.fill(0); }
+    return {[reference]:{registryMemberSha256,bindingSha256,size:ciphertext.length,recipient:'remote-recovery'}};
+  }
+  return {mandate, recovery, stage, initialization, measure, root, requestSha256:sha(raw),
+    deadline:returning||inner?request.leaseExpiresAt:request.reviewExpiresAt,
     gateDecisionSha256, gateUntil, drain, drainDecisionSha256, current};
 }
 
@@ -2251,5 +2386,21 @@ export function withIndependentReturn(operationId,consume) {
     check(consume(Object.freeze(structuredClone({kind,operationId,requestSha256,policySha256,sourceSha256,
       expiresAt,proof,binding:proof.rollback}))) === undefined);
     check(same(readFresh(),facts));
+  } catch { throw new Error('BIOMETRIC_INDEPENDENT_EVIDENCE_UNPROVEN'); }
+}
+
+export function withIndependentInitialization(operationId,kind,consume) {
+  try {
+    check(['installation-gate','installation','initial','installation-completion'].includes(kind));
+    const inner = kind === 'installation' || kind === 'initial';
+    const held = storageLock();
+    const fresh = ()=>{
+      const facts = inspect(operationId,kind,inner?'initialize':undefined);
+      check(facts.kind === kind && facts.binding.command === (inner?'initialize':'installation-initialize') &&
+        facts.expiresAt > Date.now()+30000 && same(held,storageLock()));
+      return facts;
+    };
+    const facts = fresh();
+    check(consume(Object.freeze(structuredClone(facts))) === undefined && same(facts,fresh()));
   } catch { throw new Error('BIOMETRIC_INDEPENDENT_EVIDENCE_UNPROVEN'); }
 }

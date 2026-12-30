@@ -23,8 +23,9 @@ const sha = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 const digest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 function check(ok) { if (!ok) throw new Error(); }
 
+const registry = process.argv.length === 2 && process.argv[1] === 'registry';
 function checkIsolation() {
-  check(process.platform === 'linux' && process.geteuid() === 0 && process.argv.length === 1);
+  check(process.platform === 'linux' && process.geteuid() === 0 && (registry || process.argv.length === 1));
   const tmp = fs.lstatSync('/tmp');
   const key = fs.lstatSync('/key.pem');
   check(tmp.isDirectory() && tmp.uid === 0 && (tmp.mode & 0o7777) === 0o700 &&
@@ -78,6 +79,23 @@ function checkMember(bytes, definitionSha256) {
     definition.equals(Buffer.from(JSON.stringify(saved) + '\n')));
 }
 
+// The registry plaintext and transport keys never leave the isolated image.
+function registryMeasurement(bytes, expected) {
+  const end = bytes.indexOf(10);
+  check(end > 0 && end < 4096);
+  const binding = bytes.subarray(0,end);
+  const member = bytes.subarray(end+1);
+  check(member.length > 1 && member.length <= 525000 && sha(member) === expected);
+  const {deploymentId,actor,operationId,releaseId} = JSON.parse(binding);
+  check(digest(operationId) && deploymentId === 'deploy-'+releaseId && typeof actor === 'string' &&
+    actor.length > 0 && binding.equals(Buffer.from(JSON.stringify({deploymentId,actor,operationId,releaseId,
+      action:'initialize',previous:null,phase:'initial'}))));
+  const {schema,base} = JSON.parse(member);
+  check(schema === 'sabalan-biometric-registry/v1' && base && typeof base === 'object' &&
+    !Array.isArray(base) && Object.keys(base).length && member.equals(Buffer.from(JSON.stringify({schema,base,entries:{}}))));
+  return Buffer.from(sha(binding)+sha(member),'ascii');
+}
+
 async function main() {
   process.umask(0o077);
   checkIsolation();
@@ -111,7 +129,11 @@ async function main() {
       check(stat.isFile() && stat.nlink === 1 && stat.uid === 0 && (stat.mode & 0o077) === 0 &&
         stat.size > 0 && stat.size <= 529096);
       plaintext = fs.readFileSync(output);
-      checkMember(plaintext, definitionSha256);
+      if (registry) {
+        const measurement = registryMeasurement(plaintext, definitionSha256);
+        plaintext.fill(0);
+        plaintext = measurement;
+      } else checkMember(plaintext, definitionSha256);
     } finally {
       fs.rmSync(dir, {recursive: true, force: true});
     }
@@ -168,6 +190,14 @@ def _dispose(cid):
 
 
 def _read_worker():
+    _read_member(False)
+
+
+def _measure_registry():
+    _read_member(True)
+
+
+def _read_member(registry):
     require(sys.flags.isolated and sys.dont_write_bytecode and sys.argv[0] == "-c")
     for fd in (0, 1):
         mode = os.fstat(fd).st_mode
@@ -186,7 +216,7 @@ def _read_worker():
                  "--cap-drop=ALL", "--user=0:0", "--workdir=/app", "--entrypoint=/usr/local/bin/node",
                  "--tmpfs=/tmp:rw,noexec,nosuid,nodev,size=4m,mode=0700", "--restart=no",
                  "--pids-limit=32", "--memory=256m", "--memory-swap=256m",
-                 "--mount", f"type=bind,src={KEY},dst=/key.pem,readonly", IMAGE, "-e", WORKER)
+                 "--mount", f"type=bind,src={KEY},dst=/key.pem,readonly", IMAGE, "-e", WORKER, *(["registry"] if registry else []))
     require(re.fullmatch("[a-f0-9]{64}", cid))
     try:
         info, = json.loads(docker("inspect", "--type=container", cid))
@@ -204,5 +234,7 @@ def _read_worker():
     finally:
         _dispose(cid)
     require(_storage_lock(9) == held and _key_pin() == key and 1 < len(result.stdout) <= 529096)
+    if registry:
+        require(re.fullmatch(b"[a-f0-9]{128}", result.stdout) and result.stdout[64:] == frame[64:128])
     require(sys.stdout.buffer.write(result.stdout) == len(result.stdout))
     sys.stdout.buffer.flush()

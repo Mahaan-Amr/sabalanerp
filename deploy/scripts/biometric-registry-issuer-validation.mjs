@@ -5,8 +5,9 @@
 import fs from 'node:fs';
 import { readerProposal } from './biometric-reader-proposal.mjs';
 import { verifyRebindEvidence } from './biometric-rebind-evidence.mjs';
-import {generationOneBoundary} from './erp-generation-one-boundary.mjs';
-import {verifyEnrollmentFleet} from './erp-enrollment-fleet.mjs';
+import {checkPc03Members, verifyPc03Journal, verifyPc03Decision} from './biometric-pc03.mjs';
+import {generationOneBoundary, completedEnrollmentCheckpoint} from './erp-generation-one-boundary.mjs';
+import {verifyEnrollmentFleet, verifyRegistrationFleet} from './erp-enrollment-fleet.mjs';
 import {enrollmentWorker} from './erp-enrolled-cut.mjs';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
@@ -1572,6 +1573,74 @@ function interruptedWorker(r, rows, policy, source, restore, uid, receipt) {
     closureSha256:r.closureSha256, initialMemberSha256:restore.initialMemberSha256, ...restore.legacy};
 }
 
+function registrationFacts({r, rows, registry, policy, source, restore, archive, uid, policySha256}) {
+  const {kind, operationId, format, preparation, currentBackup, ...registration} = r;
+  const {deploymentId, releaseId, targetCommit, generation, recoveryReference, journalAnchor} = r;
+  const current = {generation, recoveryReference};
+  const prior = archive.slice(0,-4), beat = prior.at(-1), original = 'deploy-' + releaseId;
+  const prefix = registry.slice(0,7);
+  const prepared = kind === 'registration-prepared';
+  check(r.command === 'register-pc03' && r.action === 'add' && id(r.actor) &&
+    r.workstationId === 'SABALAN-ACCOUNTING-PC03' && generation === 1 && deploymentId !== original &&
+    r.phase === 'LEASE_ACQUIRED' && policy.archiveSha256 === r.archiveSha256 &&
+    [r.bindingSha256,r.archiveSha256,r.maintenanceSha256,policy.independentAdmission].every(digest) &&
+    same(policy.registration, registration) && same(source.registration, registration) &&
+    source.completedDeploymentId === original && source.latestCompletedCommit === targetCommit &&
+    archive.every(row => row.deploymentId === original) &&
+    same(archive.slice(-4).map(row => [row.event,row.phase]), [
+      ['phase-transition','TRAFFIC_OPENED'], ['lease-heartbeat','TRAFFIC_OPENED'],
+      ['maintenance-deactivation-requested','TRAFFIC_OPENED'], ['deployment-finished','COMPLETED']]) &&
+    Date.parse(archive.at(-1).at) <= Date.parse(rows[0].at) &&
+    rows[0].event === 'deployment-prepared' && rows[0].phase === 'PREFLIGHT' &&
+    rows[0].details.protectedConfigurationRequired === true &&
+    same(rows[0].details.protectedConfiguration, current) &&
+    same(rows[0].details.maintenanceImages, archive[0].details.maintenanceImages) &&
+    rows[0].details.maintenanceImages.planSha256 === r.maintenanceSha256 &&
+    rows.every(row => row.deploymentId === deploymentId) && rows.length >= 3 &&
+    rows.slice(1).every((row,i) => row.phase === r.phase &&
+      row.event === (i ? 'lease-heartbeat' : 'database-lease-acquired')) &&
+    rows.at(-1).hash === r.heartbeat && Date.parse(rows.at(-1).details.leaseExpiresAt) === r.leaseExpiresAt);
+  const {inventory,receipt} = generationOneBoundary({rows:prior, registry:prefix.slice(0,4), current});
+  check(receipt.details.targetCommit === targetCommit && prefix[6].hash === journalAnchor);
+  const historical = {deploymentId:original, releaseId, targetCommit, phase:beat.phase};
+  verifyRegistrationFleet({inventory, historical, r, source});
+  const carriers = source.fleet.map(({container:id,image,service,restartCount,state}) =>
+    ({service,id,image,instanceSha256:sha(JSON.stringify([state.pid,state.startedAt,restartCount]))}));
+  check(same(r.inventory.readers, inventory.details.inventory.readers.filter(row=>row.service !== 'backend')) &&
+    same([...r.inventory.carriers].sort(byId),carriers.sort(byId)));
+  function byId(a,b) { return a.id.localeCompare(b.id); }
+  completedEnrollmentCheckpoint({registry:prefix, prefix:prefix.slice(0,4),
+    session:{...historical,owner:prefix[0].details.actor}, evidence:{...current,journalAnchor},
+    operation:prefix[4].details.operationId, binding:{...historical,...current,checkpointReference:prefix[5].details.reference},
+    beat, now:Date.parse(archive.at(-4).at)});
+  checkRegistry({...r, kind:'carrier'}, prefix);
+  checkPc03Members(r, restore.members);
+  const proof = {format:'sabalan-biometric-carriers/v1', target:'production', operationId, releaseId,
+    recoveryReference, images:r.images, registration, preparation:preparation ?? null,
+    encryptedBackup:prepared ? preparation.reference : recoveryReference,
+    registryMemberSha256:prepared ? r.proposedMemberSha256 : r.currentMemberSha256,
+    independentReadback:policy.sourceSha256, restore:policy.restoreSha256,
+    independentAdmission:policy.independentAdmission, validFrom:policy.validFrom, expiresAt:policy.validUntil};
+  if (prepared) {
+    check(verifyPc03Journal(r, registry.slice(7), preparation) === currentBackup);
+    const raw = read(incoming+'/'+operationId+'-registration.json', uid, 0o600, 65536);
+    check(same(json(raw), {format,operationId,kind:'registration',...registration}) &&
+      sha(raw) === policy.registrationRequestSha256);
+    const signed = admissionHistoryVerifier().verify(json(read(incoming+'/'+operationId+'-registration.signed',uid,0o600,65536)));
+    check(signed.format === 'sabalan-biometric-independent/v1' && signed.approved === true &&
+      signed.requestSha256 === sha(raw) && signed.kind === 'registration' &&
+      signed.proof.operationId === operationId && signed.proof.target === 'production' &&
+      signed.proof.independentAdmission !== proof.independentAdmission &&
+      signed.proof.independentReadback !== proof.independentReadback);
+    verifyPc03Decision(signed.proof,registration,null,Date.now());
+    Object.assign(proof,{currentBackup,currentMemberSha256:r.currentMemberSha256});
+  } else check(registry.length === 7);
+  verifyPc03Decision(proof,registration,preparation ?? null,Date.now());
+  const {format:unused,kind:ignored,operationId:key,...binding} = r;
+  return Object.freeze({operationId, kind, binding, requestSha256:policy.requestSha256, policySha256,
+    sourceSha256:policy.sourceSha256, proof, expiresAt:proof.expiresAt});
+}
+
 // No path, expected checksum, approval flag or decision object is accepted
 // from the caller. The two selectors locate a request and its separate custody.
 function inspect(operationId, kind, readerCommand) {
@@ -1579,7 +1648,8 @@ function inspect(operationId, kind, readerCommand) {
     'reader-recovery-step'].includes(kind);
   const inspecting = kind === 'interruption' || kind === 'pointer-recovery';
   const installing = kind === 'installation' || kind === 'initial' || inspecting;
-  check(digest(operationId) && (gate || installing || ['carrier','deployment','compose'].includes(kind)));
+  const registering = kind === 'registration' || kind === 'registration-prepared';
+  check(digest(operationId) && (registering || gate || installing || ['carrier','deployment','compose'].includes(kind)));
   const held = storageLock();
   const uid = Number(execFileSync('/usr/bin/id', ['-u', 'sabalan-backup'], {
     env: {PATH: '/usr/bin:/bin', LC_ALL: 'C'}, timeout: 2000, stdio: ['ignore','pipe','ignore'],
@@ -1597,6 +1667,9 @@ function inspect(operationId, kind, readerCommand) {
   const fields = ['format','kind','operationId','command','action','deploymentId','releaseId','targetCommit',
     'phase','generation','recoveryReference','leaseExpiresAt','heartbeat','journalAnchor','images','containers',
     'databaseOid','systemIdentifier'];
+  if (registering) fields.push('actor','workstationId','maintenanceSha256','archiveSha256','inventory',
+    'bindingSha256','currentMemberSha256','proposedMemberSha256');
+  if (kind === 'registration-prepared') fields.push('preparation','currentBackup');
   if (kind === 'deployment') fields.push('deployment');
   if (kind === 'compose') fields.push('composeAction','direction','checkpointReference','image');
   if (installing) fields.push('installation','closureSha256');
@@ -1637,7 +1710,15 @@ function inspect(operationId, kind, readerCommand) {
   const refs = new Set();
   let worker;
   let initial;
-  if (installing) {
+  if (registering) {
+    const archive = journal(pinned('archiveSha256','archive.jsonl',16 * 1024 ** 2));
+    worker = registrationFacts({r, rows, registry, policy, source, restore, archive, uid, policySha256:sha(original)});
+    refs.add(r.recoveryReference);
+    if (kind === 'registration-prepared') {
+      refs.add(r.currentBackup);
+      refs.add(r.preparation.reference);
+    }
+  } else if (installing) {
     installationBoundary(r, rows, policy, source, restore);
     if (inspecting) {
       interruptionBoundary(r, registry, rows, restore, policy, source, uid);
@@ -1734,6 +1815,18 @@ export function validateIndependentBiometricRequest(operationId, kind) {
 // Independent host only. The synchronous consumer may prepare an unsigned
 // proposal in memory. It must not publish, sign or release the storage lock.
 // Re-read the same custody files before allowing the owner to proceed.
+export function withIndependentPc03(operationId, kind, consume) {
+  check(kind === 'registration' || kind === 'registration-prepared');
+  const held = storageLock();
+  const readFresh = () => {
+    const proposal = inspect(operationId, kind);
+    check(same(held, storageLock()) && proposal.kind === kind && proposal.expiresAt > Date.now() + 30000);
+    return proposal;
+  };
+  const proposal = readFresh();
+  check(consume(proposal) === undefined && same(readFresh(), proposal));
+}
+
 export function withIndependentBiometricPreflight(operationId, consume) {
   return withInstallationFacts(operationId, 'installation-preflight', consume);
 }

@@ -20,6 +20,7 @@ const independentReaders=[
   'deploy/scripts/biometric-independent-response.mjs',
   'deploy/scripts/biometric-installation-issuer.mjs',
   'deploy/scripts/biometric-matched-review.mjs',
+  'deploy/scripts/biometric-pc03.mjs',
   'deploy/scripts/biometric-reader-proposal.mjs',
   'deploy/scripts/biometric-rebind-evidence.mjs',
   'deploy/scripts/biometric-registry-binding.mjs',

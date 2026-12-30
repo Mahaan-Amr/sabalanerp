@@ -45,11 +45,23 @@ function hostReader(row, prior) {
 // Issuer: {inventory, r, source} after checkSource, from independent custody.
 // Neither path infers a service from the position of a sorted ID or image.
 export function verifyEnrollmentFleet({inventory, session, initial, r, source}) {
+  return verifyFleet({inventory, session, initial, r, source});
+}
+
+export function verifyRegistrationFleet({inventory, historical, r, source}) {
+  check(r.command === 'register-pc03' && r.phase === 'LEASE_ACQUIRED' &&
+    historical.phase === 'GATES_PASSED' && historical.deploymentId === 'deploy-' + r.releaseId &&
+    historical.deploymentId !== r.deploymentId && historical.releaseId === r.releaseId &&
+    historical.targetCommit === r.targetCommit && source.completedDeploymentId === historical.deploymentId);
+  return verifyFleet({inventory, historical, r, source});
+}
+
+function verifyFleet({inventory, session, initial, historical, r, source}) {
   try {
     const host = session !== undefined;
     check(host ? initial && r === undefined && source === undefined :
       initial === undefined && r && source);
-    const binding = host ? session : r;
+    const binding = historical ?? (host ? session : r);
     const {inventory: prior, inventorySha256} = inventory.details;
     check(inventory.event === 'biometric-reader-inventory' && inventory.phase === 'TRAFFIC_BLOCKED' &&
       inventory.deploymentId === binding.deploymentId && binding.phase === 'GATES_PASSED' &&

@@ -35,7 +35,8 @@ export function verifyIndependentResponse({proposal, request, response, publicKe
     const drain = binding.command === 'installation-drain';
     const checking = binding.command === 'installation-drain-check';
     const reader = checking || drain || binding.command === 'installation-inventory';
-    check(kind === 'installation-gate' && (stage || reader || binding.command === 'installation-preflight') &&
+    const registration = kind === 'registration' || kind === 'registration-prepared';
+    if (!registration) check(kind === 'installation-gate' && (stage || reader || binding.command === 'installation-preflight') &&
       binding.phase === (stage ? 'MUTATION_STARTED' : reader ? 'TRAFFIC_BLOCKED' : 'PREFLIGHT') &&
       [operationId, proposal.policySha256, proposal.sourceSha256, binding.approvalSha256,
         binding.maintenanceSha256, binding.installationRequestSha256, recoveryHandoff].every(digest) &&
@@ -52,6 +53,27 @@ export function verifyIndependentResponse({proposal, request, response, publicKe
     check(signature.length === 64 && verify(null, Buffer.concat([domain, payload]), publicKey, signature));
     const signed = document(payload);
     const p = signed.proof;
+    if (registration) {
+      const {preparation,currentBackup,...challenge} = binding;
+      const prepared = kind === 'registration-prepared';
+      check(binding.command === 'register-pc03' && binding.phase === 'LEASE_ACQUIRED' &&
+        binding.action === 'add' && binding.workstationId === 'SABALAN-ACCOUNTING-PC03' &&
+        [operationId,proposal.policySha256,proposal.sourceSha256,binding.bindingSha256,p.independentAdmission,
+          p.registryMemberSha256,p.restore,p.encryptedBackup].every(digest) &&
+        same(signed,{format:'sabalan-biometric-independent/v1',kind,approved:true,
+          requestSha256:proposal.requestSha256,proof:proposal.proof}) &&
+        p.operationId === operationId && p.format === 'sabalan-biometric-carriers/v1' && p.target === 'production' &&
+        p.independentReadback === proposal.sourceSha256 && same(p.registration,challenge) &&
+        p.releaseId === binding.releaseId && p.recoveryReference === binding.recoveryReference &&
+        same(p.images,binding.images) && p.encryptedBackup === (prepared ? preparation.reference : binding.recoveryReference) &&
+        p.registryMemberSha256 === (prepared ? binding.proposedMemberSha256 : binding.currentMemberSha256) &&
+        (prepared ? digest(currentBackup) && p.currentBackup === currentBackup &&
+          p.currentMemberSha256 === binding.currentMemberSha256 && same(p.preparation,preparation)
+          : preparation === undefined && currentBackup === undefined && p.preparation === null) &&
+        [now,p.validFrom,p.expiresAt,binding.leaseExpiresAt].every(Number.isSafeInteger) &&
+        p.validFrom <= now && p.expiresAt > now + 30000 && p.expiresAt <= binding.leaseExpiresAt);
+      return;
+    }
     check(signed.format === 'sabalan-biometric-independent/v1' && signed.kind === kind &&
       signed.approved === true && signed.requestSha256 === proposal.requestSha256 &&
       p.format === 'sabalan-biometric-installation-gate/v1' && p.target === 'production' &&

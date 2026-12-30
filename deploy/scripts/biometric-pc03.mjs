@@ -227,3 +227,18 @@ export function verifyPc03Journal(scope, suffix, preparation, evidence) {
     return current;
   });
 }
+
+export function checkPc03Members(request, members) {
+  return privateComparison(() => {
+    const {kind, currentMemberSha256:current, proposedMemberSha256:next, recoveryReference:prior} = request;
+    if (![current, next, prior].every(value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)) ||
+        current === next || members[prior].registryMemberSha256 !== current) throw new Error();
+    if (kind === 'registration' && isDeepStrictEqual(Object.keys(members), [prior])) return;
+    const {currentBackup, preparation:{reference}} = request;
+    const refs = [prior, currentBackup, reference];
+    if (kind !== 'registration-prepared' || new Set(refs).size !== 3 ||
+        !isDeepStrictEqual(Object.keys(members).sort(), refs.sort()) ||
+        members[currentBackup].registryMemberSha256 !== current ||
+        members[reference].registryMemberSha256 !== next) throw new Error();
+  });
+}

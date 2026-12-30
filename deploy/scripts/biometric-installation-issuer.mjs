@@ -9,7 +9,7 @@ import {readPinnedContent} from './prebuilt-release-plan.mjs';
 import {verifyIndependentResponse} from './biometric-independent-response.mjs';
 import {
   withIndependentBiometricPreflight, withIndependentReaderInventory,
-  withIndependentReaderDrainCheck, withIndependentReaderDrain, withIndependentWorkerStage
+  withIndependentReaderDrainCheck, withIndependentReaderDrain, withIndependentWorkerStage, withIndependentPc03
 } from './biometric-registry-issuer-validation.mjs';
 
 const validators = new Map([
@@ -35,18 +35,29 @@ function directory(path,privateDir = false) {
   return stat;
 }
 
+const pc03 = kind => kind === 'registration' || kind === 'registration-prepared';
+
 function authorize(proposal) {
   const {operationId,kind,binding,requestSha256,policySha256,sourceSha256,
     recoveryHandoff,validFrom,expiresAt} = proposal;
   const {command,approvalSha256,maintenanceSha256} = binding;
-  const expected = file({format:'sabalan-biometric-issuer-decision/v1',target:'production',
+  const expected = pc03(kind) ? file({format:'sabalan-pc03-issuer-decision/v1', target:'production',
+    kind,operationId,approved:true,requestSha256,policySha256,sourceSha256,
+    independentAdmission:proposal.proof.independentAdmission,validFrom:proposal.proof.validFrom,expiresAt})
+    : file({format:'sabalan-biometric-issuer-decision/v1',target:'production',
     kind,operationId,command,approved:true,requestSha256,policySha256,sourceSha256,
     approvalSha256,maintenanceSha256,recoveryHandoff,validFrom,expiresAt});
-  const decision = '/run/sabalan-biometric-review/' + operationId + '/installation-gate.decision.json';
+  const decision = '/run/sabalan-biometric-review/' + operationId + '/' + kind + '.decision.json';
   check(read(decision,4096).equals(expected));
   for (const path of ['/etc','/etc/sabalan','/srv',recovery]) directory(path);
   directory(keys,true);
   const remote = fs.lstatSync(storage);
+  if (pc03(kind)) {
+    const dir = fs.lstatSync(storage+'/biometric-registry');
+    check(dir.isDirectory() && fs.realpathSync(storage+'/biometric-registry') === storage+'/biometric-registry'
+      && (dir.mode & 0o7777) === 0o700);
+    check(dir.uid === remote.uid && dir.gid === remote.gid && dir.dev === remote.dev);
+  }
   check(directory(ledger,true).dev === remote.dev && remote.isDirectory() && remote.uid > 0);
   const der = read(keys+'/issuer.der',128);
   const publicKey = createPublicKey({key:der,format:'der',type:'spki'});
@@ -66,7 +77,7 @@ function issuerKey(publicKey) {
 function responseFor(proposal,publicKey) {
   const key = issuerKey(publicKey);
   const {kind,requestSha256,...claims} = proposal;
-  const proof = {...claims,format:'sabalan-biometric-installation-gate/v1',target:'production',
+  const proof = pc03(kind) ? proposal.proof : {...claims,format:'sabalan-biometric-installation-gate/v1',target:'production',
     independentAdmission:proposal.binding.approvalSha256};
   const payload = file({format,kind,approved:true,requestSha256,proof});
   const signature = sign(null,Buffer.concat([Buffer.from(format+'\n'),payload]),key);
@@ -79,11 +90,20 @@ function syncDirectory(path) {
 }
 
 export async function issueBiometricInstallationGate(operationId,command) {
+  return issue(operationId,'installation-gate',validators.get(command));
+}
+
+export async function issuePc03Registration(operationId,kind) {
+  check(pc03(kind));
+  return issue(operationId,kind,(id,consume)=>withIndependentPc03(id,kind,consume));
+}
+
+async function issue(operationId,kind,validate) {
   try {
-    const validate = validators.get(command);
     check(validate && typeof operationId === 'string' && /^[a-f0-9]{64}$/.test(operationId));
     let proposal;
     await validate(operationId,facts=>{
+      check(facts.kind === kind);
       authorize(facts);
       proposal = facts;
     });
@@ -91,7 +111,8 @@ export async function issueBiometricInstallationGate(operationId,command) {
     const request = file({format:'sabalan-biometric-review/v1',kind:proposal.kind,operationId,...proposal.binding});
     // A crash, failed final check or deletion in the transfer tree can never
     // authorize a retry. The private reservation survives reboot.
-    const reservation = ledger+'/'+operationId;
+    const destination = pc03(kind) ? storage+'/biometric-registry' : storage;
+    const reservation = ledger+'/'+operationId+(pc03(kind) ? '-'+kind : '');
     fs.mkdirSync(reservation,{mode:0o700});
     syncDirectory(ledger);
     const response = responseFor(proposal,publicKey);
@@ -119,9 +140,9 @@ renameat2 = ctypes.CDLL(None).renameat2
 AT_FDCWD, RENAME_NOREPLACE = -100, 1
 sys.exit(renameat2(AT_FDCWD, os.fsencode(sys.argv[1]), AT_FDCWD, os.fsencode(sys.argv[2]), RENAME_NOREPLACE))
 `;
-    execFileSync('/usr/bin/python3',['-IB','-c',publish,staged,storage+'/'+operationId+'-installation-gate.signed'],
+    execFileSync('/usr/bin/python3',['-IB','-c',publish,staged,destination+'/'+operationId+'-'+kind+'.signed'],
       {env:{LC_ALL:'C'},cwd:'/',stdio:'ignore',timeout:5000});
-    syncDirectory(storage);
+    syncDirectory(destination);
     syncDirectory(reservation);
   } catch { throw new Error('BIOMETRIC_INSTALLATION_ISSUANCE_UNPROVEN'); }
 }

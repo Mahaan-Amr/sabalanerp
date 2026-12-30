@@ -299,3 +299,48 @@ test('generation two must journal the preserved current member before the propos
     assert.throws(() => verifyPc03Journal(scope, changed, preparation, evidence));
   }
 });
+
+test('independent PC03 review binds both actual recovery members and the proposed addition', async () => {
+  const {checkPc03Members} = await import('../deploy/scripts/biometric-pc03.mjs');
+  const current = 'a'.repeat(64), proposed = 'b'.repeat(64), prior = 'c'.repeat(64);
+  const old = 'd'.repeat(64), next = 'e'.repeat(64);
+  const request = {kind:'registration-prepared', recoveryReference:prior, currentBackup:current,
+    preparation:{reference:proposed}, currentMemberSha256:old, proposedMemberSha256:next};
+  const members = {[prior]:{registryMemberSha256:old}, [current]:{registryMemberSha256:old},
+    [proposed]:{registryMemberSha256:next}};
+  checkPc03Members(request, members);
+  for (const id of Object.keys(members)) {
+    assert.throws(() => checkPc03Members(request, {...members, [id]:{registryMemberSha256:'0'.repeat(64)}}));
+  }
+  assert.throws(() => checkPc03Members({...request, currentBackup:prior}, members));
+  assert.throws(() => checkPc03Members({...request, proposedMemberSha256:old}, members));
+});
+
+test('PC03 signed response cannot authorize another stage or an expired lease', async () => {
+  const {generateKeyPairSync, sign} = await import('node:crypto');
+  const {verifyIndependentResponse} = await import('../deploy/scripts/biometric-independent-response.mjs');
+  const {publicKey, privateKey} = generateKeyPairSync('ed25519');
+  const file = value => Buffer.from(JSON.stringify(value)+'\n');
+  const hash = value => createHash('sha256').update(value).digest('hex');
+  const now = Date.now(), operationId = hash('operation'), kind = 'registration';
+  const binding = {command:'register-pc03', action:'add', phase:'LEASE_ACQUIRED', workstationId:pc03,
+    leaseExpiresAt:now+120000, bindingSha256:hash('input'), releaseId:'release',
+    images:[hash('worker'),hash('api')], currentMemberSha256:hash('old'), recoveryReference:hash('original')};
+  const request = file({format:'sabalan-biometric-review/v1',kind,operationId,...binding});
+  const proof = {target:'production',format:'sabalan-biometric-carriers/v1',operationId,
+    recoveryReference:binding.recoveryReference,releaseId:binding.releaseId,images:binding.images,
+    registration:binding,preparation:null,encryptedBackup:binding.recoveryReference,
+    registryMemberSha256:binding.currentMemberSha256,independentReadback:hash('source'),
+    independentAdmission:hash('admit'),restore:hash('restore'),validFrom:now-1,expiresAt:now+60000};
+  const proposal = Object.freeze({operationId,kind,binding,proof,requestSha256:hash(request),
+    policySha256:hash('policy'),sourceSha256:hash('source')});
+  const format = 'sabalan-biometric-independent/v1';
+  const payload = file({format,kind,approved:true,requestSha256:hash(request),proof});
+  const signature = sign(null,Buffer.concat([Buffer.from(format+'\n'),payload]),privateKey);
+  const response = file({payload:payload.toString('base64'),signature:signature.toString('base64')});
+  const args = {proposal,request,response,publicKey,now};
+  verifyIndependentResponse(args);
+  assert.throws(()=>verifyIndependentResponse({...args,now:now+30000}));
+  assert.throws(()=>verifyIndependentResponse({...args,proposal:Object.freeze({...proposal,kind:'registration-prepared'})}));
+  assert.throws(()=>verifyIndependentResponse({...args,response:Buffer.from('{}')}));
+});

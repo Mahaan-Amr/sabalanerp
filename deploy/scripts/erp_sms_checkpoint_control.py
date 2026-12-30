@@ -90,7 +90,14 @@ def _drained_command(*, session, identity, graph, image_inspect, action, retenti
                      and re.fullmatch('[a-f0-9]{64}', qualification['manifestSha256']))
         else:
             _require(mutation_deadline_ms is None)
-        if begin or finish or mutating:
+        restore = {'rollback-558': 'deployment-rollback', 'finalize-558': 'deployment-finalize-recovery'}.get(action)
+        if restore:
+            _require(phase == 'ROLLBACK_STARTED' and after_retention is True and retention_sha256 is not None
+                     and re.fullmatch('[a-f0-9]{64}', session['leaseToken'])
+                     and not {'purpose', 'firstRoleCutover', 'firstRoleRuntime', 'preservedClamav'}.intersection(session)
+                     and not session['rollbackReleaseSet'].get('clamav')
+                     and session['maintenanceImages']['content']['uploadPolicy'] == 'no-malware-scan')
+        elif begin or finish or mutating:
             _require(after_retention is True and retention_sha256 is not None
                      and re.fullmatch('[a-f0-9]{64}', session['leaseToken'])
                      and ((begin and phase == remote) or (mutating and (finish or action == 'heartbeat'))))
@@ -116,7 +123,7 @@ def _drained_command(*, session, identity, graph, image_inspect, action, retenti
         stage = 'BEFORE_CHECKPOINT'
         _require(type(after_retention) is bool)
         if after_retention:
-            _require((begin or mutating or migrated or released or passed or opened or (action == 'heartbeat' and phase == remote))
+            _require((restore or begin or mutating or migrated or released or passed or opened or (action == 'heartbeat' and phase == remote))
                      and retention_sha256 is not None)
             stage = 'AFTER_CHECKPOINT'
         outcome = outcomes.get(action)
@@ -272,13 +279,15 @@ def _drained_command(*, session, identity, graph, image_inspect, action, retenti
         if action == 'checkpoint':
             argv.extend(['--name', 'sabalan-checkpoint-' + operation])
         argv.extend(['--no-deps', '--pull=never'])
-        if action == 'checkpoint' or admission:
+        if action == 'checkpoint' or admission or restore:
             argv.extend(['--entrypoint', 'sh'])
         argv.extend(['--label', 'io.sabalan.deployment.id=' + operation])
         for key in env:
             argv.extend(['-e', key])
         argv.append('deployment')
-        if action == 'checkpoint':
+        if restore:
+            argv.extend(['scripts/with-backend-control-ownership.sh', 'node', 'dist/scripts/' + restore + '.js'])
+        elif action == 'checkpoint':
             argv.extend(['scripts/with-backend-control-ownership.sh', 'node', 'dist/scripts/deployment-checkpoint.js'])
         elif notice:
             argv.extend(['node', 'dist/scripts/deployment-notify.js'])

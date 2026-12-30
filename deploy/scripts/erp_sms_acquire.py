@@ -215,7 +215,7 @@ def _acquire_watched(*, lock, operation, maintenance, comparison, operator_commi
                             recovery_bound = True
                             guard()
                             observed, _ = _private(host, active, 0o600, 1024**2)
-                            return rollback_observer(observed, guard)
+                            return rollback_observer(observed, guard, baseline)
                         guard()
                         def migrate_and_retain():
                             # Fresh admission and storage run on the independent workstation.

@@ -1,3 +1,4 @@
+import { matchedReview } from './biometric-matched-review.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, createPublicKey, randomBytes, verify } from 'node:crypto';
@@ -72,48 +73,12 @@ export function interruptedDrainObservation({remote, trust, challenge, guard, st
     (!step && challenge.command === 'installation-drain-recovery-check')) &&
     challenge.phase === 'TRAFFIC_BLOCKED' && challenge.installation === null && digest(challenge.heartbeat));
   const kind = step ? 'reader-recovery-step' : 'installation-gate';
-  const pattern = step ? /^([a-f0-9]{64})-reader-recovery-step\.json$/ : /^([a-f0-9]{64})-installation-gate\.json$/;
-  const mount = fs.lstatSync(remote, {bigint: true});
-  const identity = stat => [stat.dev, stat.ino, stat.uid, stat.mode, stat.nlink, stat.size, stat.ctimeNs, stat.mtimeNs];
-  const bytes = file => {
-    const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
-    try {
-      const st = fs.fstatSync(fd, {bigint: true});
-      required(st.isFile() && st.dev === mount.dev && st.uid === mount.uid && st.nlink === 1n &&
-        !(st.mode & 0o077n) && st.size > 0n && st.size <= 65536n && fs.realpathSync(file) === file);
-      const data = Buffer.alloc(65537);
-      const size = fs.readSync(fd, data);
-      const pin = identity(st);
-      required(BigInt(size) === st.size && isDeepStrictEqual(identity(fs.fstatSync(fd, {bigint: true})), pin) &&
-        isDeepStrictEqual(identity(fs.lstatSync(file, {bigint: true})), pin));
-      return {raw: data.subarray(0, size), pin};
-    } finally { fs.closeSync(fd); }
-  };
-  let retained;
-  return Object.freeze({async read(selector) {
-    required(selector === kind);
-    await guard();
-    let match;
-    for (const name of fs.readdirSync(remote)) {
-      const operationId = pattern.exec(name)?.[1];
-      if (!operationId) continue;
-      const expected = Buffer.from(JSON.stringify({format: 'sabalan-biometric-review/v1', kind, operationId,
-        ...challenge}) + '\n');
-      const file = path.join(remote, name);
-      if (fs.lstatSync(file).size !== expected.length) continue;
-      const request = bytes(file);
-      if (!request.raw.equals(expected)) continue;
-      required(!match);
-      match = {operationId, request};
-    }
-    required(match);
-    const {operationId, request} = match;
-    const prefix = path.join(remote, operationId + '-' + kind);
-    const decision = bytes(prefix + '.signed');
-    const signed = verifyDecisionEnvelope(JSON.parse(decision.raw.toString('utf8')), trust);
+  const reader = matchedReview({remote, kind, challenge, guard}, ({operationId, request, decision}) => {
+    trust.current();
+    const signed = verifyDecisionEnvelope(JSON.parse(decision.toString('utf8')), trust);
     const proof = signed.proof;
     required(signed.format === 'sabalan-biometric-independent/v1' && signed.kind === kind && signed.approved === true &&
-      signed.requestSha256 === sha(request.raw) && proof?.operationId === operationId &&
+      signed.requestSha256 === sha(request) && proof?.operationId === operationId &&
       proof.format === 'sabalan-biometric-' + kind + '/v1' && proof.target === 'production' &&
       isDeepStrictEqual(proof.binding, challenge) && digest(proof.independentAdmission) && digest(proof.recoveryHandoff) &&
       Number.isSafeInteger(proof.validFrom) && Number.isSafeInteger(proof.expiresAt) &&
@@ -125,11 +90,12 @@ export function interruptedDrainObservation({remote, trust, challenge, guard, st
         proof.workerSha256 === challenge.rebindWorkerSha256 && digest(proof.rebindGrantSha256) &&
         isDeepStrictEqual(proof.carrier, challenge.exited));
     } else required(!Object.hasOwn(proof, 'rebindGrantSha256'));
-    await guard();
-    const current = {operationId, request, decision};
-    retained ??= current;
-    required(isDeepStrictEqual(current, retained) && isDeepStrictEqual(bytes(prefix + '.json'), request) &&
-      isDeepStrictEqual(bytes(prefix + '.signed'), decision) && proof.expiresAt > Date.now() + 30000);
+    return proof;
+  });
+  return Object.freeze({async read(selector) {
+    const proof = await reader.read(selector);
+    trust.current();
+    required(proof.validFrom <= Date.now() && proof.expiresAt > Date.now() + 30000);
     return proof;
   }});
 }

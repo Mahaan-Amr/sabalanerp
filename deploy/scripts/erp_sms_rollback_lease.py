@@ -211,6 +211,7 @@ def _rollback_lease(*, lock, guard, advisory_pid, identity, pin, session, facts,
             _compare(rollback, checkpoint, metadata, database, armed, paper, phase=expected_phase)
             _require(snapshot() == observed and datetime.now(timezone.utc) + margin < expiry
                      and time.clock_gettime(time.CLOCK_BOOTTIME) - sampled < 30)
+            return checkpoint
         except Exception:
             raise RuntimeError(error) from None
 
@@ -229,7 +230,7 @@ def _rollback_lease(*, lock, guard, advisory_pid, identity, pin, session, facts,
             now = datetime.now(timezone.utc)
             _require(set(event) == fields and event['event'] == 'phase-transition' and event['phase'] == phase
                      and lower <= timestamp(event['at']) <= now and now + margin < expiry)
-            compare_database(rollback, observed)
+            return compare_database(rollback, observed)
         except Exception:
             raise RuntimeError(error) from None
 

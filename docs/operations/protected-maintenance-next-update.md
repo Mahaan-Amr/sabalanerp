@@ -107,8 +107,10 @@ retained checkpoint, journal and saved selection. Exit 75 indicates an
 unproven rollback observation and exit 76 indicates a closed hold. Both
 require reconciliation. The reader can compare a subsequent single direct
 ROLLBACK_STARTED append under the same lease before restoration. The current
-launcher issues no restore or rollback transition. A successful comparison
-alone cannot establish stopped carriers or authorize any database change.
+launcher issues no restore or rollback transition. For MUTATION_STARTED
+the owner also compares both stopped claims and the entire original fleet
+with the pre-drain snapshot, including the retired database container.
+This witness cannot cover replaced readers or authorize database changes.
 The native owner checks for unresolved recovery and notification failures
 before prepare and again under the original advisory holder. A pending
 notification requires the existing retry procedure before a fresh attempt.

@@ -839,7 +839,7 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
 
         # Keep the original coordination and advisory pins for a possible
         # closed-traffic rollback. Never rediscover these from a later session.
-        def rollback_observer(session, owner_guard):
+        def rollback_observer(session, owner_guard, baseline):
             from erp_sms_rollback_lease import _rollback_lease
             from erp_sms_dispatch_guard import _public_maintenance
             within_window()
@@ -857,12 +857,38 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                 within_window()
 
             verify_closed(session)
+            census = None
+            if session['phase'] == 'MUTATION_STARTED':
+                from erp_sms_rollback_census import _rollback_census
+                census = _rollback_census(lock=lock, guard=owner_guard, session=session,
+                    identity=identity, pin=pin, baseline=baseline, started=facts[0], deadline=deadline)
             observe = _rollback_lease(lock=lock, guard=owner_guard, advisory_pid=advisory_pid,
                 identity=identity, pin=pin, session=session, facts=tuple(facts), file_pin=file_pin, deadline=deadline)
 
             def readback():
-                observe()
-                verify_closed(dict(session, phase='ROLLBACK_STARTED'))
+                checkpoint = observe()
+                rollback = dict(session, phase='ROLLBACK_STARTED')
+                verify_closed(rollback)
+                if census is not None:
+                    census()
+                    # Resolve both commands without launching a container. A future
+                    # execution must bind fresh inputs after configuration record.
+                    from erp_sms_restore_commands import _restore_commands
+                    graph = transport.render_graph(ENV_FILE, identity, ROOT)
+                    roles = transport.verify_control_graph(operation, graph)
+                    require(transport.verify_original_roles(identity, graph, pin['release']['operation']) == roles)
+                    image, = json.loads(_docker('image', 'inspect', rollback['controlImage']))
+                    commands = _restore_commands(session=rollback, identity=identity, pin=pin,
+                        checkpoint=checkpoint, metadata=metadata, facts=facts, graph=graph,
+                        image_inspect=image, after=after)
+                    try:
+                        for args, env in commands:
+                            verify_closed(rollback)
+                            _render_checkpoint(args, env, graph, identity)
+                        verify_closed(rollback)
+                    finally:
+                        for _, env in commands:
+                            env.clear()
 
             return readback
 

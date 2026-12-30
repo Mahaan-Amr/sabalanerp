@@ -704,19 +704,21 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                                         container=api_id, expected=expected, guard=live)
                                     entered_api = False
 
-                                    def observe_api():
+                                    def observe_api(observe_browsers):
                                         nonlocal entered_api
                                         require(not entered_api)
                                         entered_api = True
                                         from erp_sms_api_observation import _observe_active_api
 
                                         def pair():
-                                            observed_id, previous = running_pair(container)
+                                            browsers = observe_browsers()
+                                            observed_id, previous = running_pair(container, browsers)
                                             require(observed_id == api_id and candidate_identity() == pinned_worker)
                                             api_claim = _observe_active_api(lock=lock, session=started,
                                                 identity=identity, pin=pin, container=api_id, worker_sha256=pinned_worker[1],
                                                 grant=expected, prior_terminal=previous, guard=guard)
-                                            require(running_pair(container) == (api_id, previous))
+                                            require(running_pair(container, browsers) == (api_id, previous)
+                                                    and observe_browsers() == browsers)
                                             return pinned_worker, api_claim
 
                                         scope(started)

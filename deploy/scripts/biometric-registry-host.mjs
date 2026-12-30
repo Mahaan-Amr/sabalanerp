@@ -2107,20 +2107,19 @@ async function withInstallationOwner(input, work, observationOnly, recoverySteps
     };
     // This verifies the actual drain owner only after full recovery
     // qualification. A check or closure can never authorize a stop.
+    async function drainExecutorIdentity() {
+      const {verifyDrainExecutorIdentity} = await import('./biometric-drain-executor.mjs');
+      return verifyDrainExecutorIdentity({installationGate, gate, request, session, reports, rows, approval,
+        readActiveApproval, readVerifiedRecoveryHandoff, verifiedInstallationFiles, recordedReaders});
+    }
     async function requireDrainExecutor() {
-      const entry = 'deploy/scripts/protected-configuration.mjs';
       required((checking || executing || closing) && !observationOnly && !admitted && !expected &&
         installationGate.getStore() === gate && gate.ready && gate.live && !gate.started &&
         session.phase === 'TRAFFIC_BLOCKED' && installation === null && drainRequested === !closing &&
         process.argv[1] === fileURLToPath(new URL('./protected-configuration.mjs', import.meta.url)),
         'BIOMETRIC_INSTALLATION_DRAIN_UNAVAILABLE');
-      const current = await readActiveApproval();
-      const verified = await readVerifiedRecoveryHandoff();
-      required(isDeepStrictEqual(current, approval) && verified.recoveryHandoff === current.recoveryHandoff &&
-        verified.recoveryReadySha256 === current.recoveryReadySha256 && digest(current.recoveryReadySha256) &&
-        current.heartbeat === heartbeat && current.executorSha256 ===
-          verifiedInstallationFiles(session, reports, rows, true).get(entry));
-      const inventory = recordedReaders(rows, request, session, current);
+      const inventory = await drainExecutorIdentity();
+      const current = approval;
       if (closing) {
         required(current.terminalClaims.length === inventory.carriers.length &&
           current.remainingDescendants === 0 && current.remainingSessions === 0 &&
@@ -2129,11 +2128,7 @@ async function withInstallationOwner(input, work, observationOnly, recoverySteps
         required(current.unknownCount === 0 && !fs.lstatSync(intentFile, {throwIfNoEntry:false}));
         if (executing) {
           const pin = await owner.readVerifiedDefinitionPin();
-          required(pin.inventorySha256 === current.inventorySha256 &&
-            current.readerRecovery.executorSha256 === verified.manifest.earlyRecovery &&
-            current.readerRecovery.rollbackReleaseSetSha256 === inventory.rollbackReleaseSetSha256 &&
-            current.readerRecovery.publicationSha256 === inventory.publicationSha256 &&
-            isDeepStrictEqual(current.readerRecovery.readers, inventory.readers));
+          required(pin.inventorySha256 === current.inventorySha256);
         }
       }
       await gate.assertOwnership();
@@ -2516,7 +2511,7 @@ async function withInstallationOwner(input, work, observationOnly, recoverySteps
         if (recovering) {
           // No publication or recapture after a stop. Resolve the original
           // object only under the verified interruption and its live lease.
-          const inventory = recordedReaders(rows, request, session, approval);
+          const inventory = await drainExecutorIdentity();
           if (stopped.includes(inventory.carriers.find(row => row.service === 'backend').id)) {
             const {readWorkerRecoveryIndex} = await import('./erp-worker-recovery-index.mjs');
             const guard = async () => {
@@ -3862,7 +3857,7 @@ function installationFilesFromPlan(plan, recoveringReaders) {
   const files = plan.operations.files;
   const installed = new Map();
   for (const name of [runner, 'deploy/scripts/deploy.sh', 'deploy/scripts/prebuilt-release-plan.mjs',
-    'deploy/scripts/erp-enrolled-cut.mjs',
+    'deploy/scripts/erp-enrolled-cut.mjs', 'deploy/scripts/biometric-drain-executor.mjs',
     ...(recoveringReaders ? ['deploy/scripts/erp-api-carrier.mjs', 'deploy/scripts/browser-release-routing.mjs'] : []),
     'backend/scripts/maintenance-image-binding.mjs', 'backend/scripts/preserved-clamav-policy.mjs',
     'deploy/scripts/native_postgres.py', 'deploy/scripts/protected-erp-target.mjs',

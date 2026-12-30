@@ -57,6 +57,7 @@ _SOURCES = (
     'erp_sms_maintenance_marker.py',
     'erp_sms_owner_sources.py',
     'erp_sms_phase_readback.py',
+    'erp_sms_browser_launch.py',
     'erp_sms_api_launch.py',
     'erp_sms_api_observation.py',
     'erp_sms_grant_readback.py',

@@ -335,6 +335,13 @@ It requires a single healthy process lifetime and rechecks both claims
 under the lease with maintenance still in effect. The stopped API
 observer cannot be reused after startup. Do not retry an uncertain start.
 
+The paired claim check initially requires both browser containers to
+remain stopped. The owner starts frontend and then frontend-green, using
+the IDs, images and prior lifetimes from the drain record and transport
+hold. Each healthy lifetime becomes part of the paired census before
+the next start. Preserve the incident hold, maintenance marker, original
+ingress and retired PostgreSQL throughout. No traffic change is implied.
+
 Under the original heartbeat the owner records intent,
 acknowledged removal of the never-started enrolled Worker and the actual
 Engine creation ID in three exclusive files. A partial record or lost reply

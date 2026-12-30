@@ -119,13 +119,19 @@ def _migrated_census(*, lock, session, identity, pin, started):
         require(_same_json(current, dict(original, phase=phase)))
         return stamp
 
-    def unchanged(candidate=None, active_api=None):
+    def unchanged(candidate=None, active_api=None, browsers=None):
+        require((active_api is None) == (browsers is None))
+        order = ('frontend', 'frontend-green')
+        if browsers is not None:
+            require(type(browsers) is dict and tuple(browsers) == order[:len(browsers)]
+                    and all(type(raw) is bytes and 0 < len(raw) <= 4096 for raw in browsers.values()))
         live = _docker('ps', '--quiet', '--no-trunc', '--filter', project).decode('ascii').splitlines()
         expected = [fleet[r]['container'] for r in ('nginx', 'erp-release-edge')]
         if candidate is not None:
             expected.append(candidate)
         if active_api is not None:
             expected.append(active_api)
+            expected.extend(fleet[role]["container"] for role in browsers)
         require(sorted(live) == sorted(expected))
         others = []
         for role in sorted(set(fleet) - readers):
@@ -142,7 +148,23 @@ def _migrated_census(*, lock, session, identity, pin, started):
                         and directory.resolve(strict=True) == directory)
                 if directory.name != slot:
                     host.owner.assert_closed(directory)
-            require((others, stamp) == baseline[:2]
+            # Keep ingress and every unstarted browser byte-identical.
+            # Only the owner's acknowledged healthy prefix may change.
+            expected_others = list(baseline[0])
+            for index, role in enumerate(sorted(set(fleet) - readers)):
+                if role not in browsers:
+                    continue
+                old = json.loads(baseline[0][index])
+                new = json.loads(browsers[role])
+                require(len(old) == len(new) == 18 and old[6] == 'exited' and old[10] is False
+                        and _same_json(new[:6], old[:6]) and new[0] == fleet[role]['container']
+                        and new[1] == fleet[role]['image'] and new[4] == role
+                        and new[6] == 'running' and type(new[7]) is int and new[7] > 1
+                        and _same_json(new[8:15], [0, False, True, False, False, False, ''])
+                        and _nanos(new[15]) > _nanos(old[16]) and new[16] in (old[16], '0001-01-01T00:00:00Z')
+                        and type(new[17]) is int and new[17] == 0)
+                expected_others[index] = browsers[role]
+            require(others == expected_others and stamp == baseline[1]
                     and _retired_postgres(original['rollbackReleaseSet']['postgres']) == retired)
             ids = _docker('ps', '--all', '--quiet', '--no-trunc', '--filter', project).decode('ascii').splitlines()
             inventory = [fleet[r]['container'] for r in fleet if r not in readers]
@@ -327,13 +349,13 @@ def _migrated_census(*, lock, session, identity, pin, started):
             failed = False
             return staged_api
 
-        def running_pair(candidate):
+        def running_pair(candidate, browsers):
             nonlocal failed
             require(not failed)
             failed = True
             require(re.fullmatch('[a-f0-9]{64}', candidate)
                     and candidate not in previous | {enrolled[1], staged_api, retired[0]}
-                    and guard(phase) == before and unchanged(candidate, staged_api)
+                    and guard(phase) == before and unchanged(candidate, staged_api, browsers)
                     and guard(phase) == before)
             failed = False
             return staged_api, baseline[2][1]

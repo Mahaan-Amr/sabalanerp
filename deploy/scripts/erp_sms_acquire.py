@@ -240,9 +240,12 @@ def _acquire_watched(*, lock, operation, maintenance, comparison, operator_commi
                                     performance=performance, deadline=window[0])
                                 guard()
                                 from erp_sms_api_launch import _launch_api
-                                api, live_pair = _launch_api(lock=lock, session=started, pin=pin,
+                                api, live_pair, start_browsers = _launch_api(lock=lock, session=started, pin=pin,
                                     worker=(candidate, live, publish_rebind), guard=guard,
                                     performance=performance, deadline=window[0])
+                                guard()
+                                live_pair()
+                                start_browsers(live_pair)
                                 guard()
                                 live_pair()
                                 return started, candidate, api, gates, live_pair, performance

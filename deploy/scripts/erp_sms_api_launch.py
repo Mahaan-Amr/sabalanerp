@@ -18,7 +18,7 @@ from native_source import _docker
 
 
 def _launch_api(*, lock, session, pin, worker, guard, performance, deadline):
-    """Consume _launch_worker's tuple once and return the retained ID and live_pair."""
+    """Consume _launch_worker's tuple once and bind both the pair and browser starter."""
     try:
         candidate, live, publish_rebind = worker
         require(type(lock) is InheritedHost and lock.fd == 9 and callable(guard)
@@ -119,9 +119,13 @@ def _launch_api(*, lock, session, pin, worker, guard, performance, deadline):
             observed, health = inspect(False)
             require(observed == lifetime)
         current()
-        live_pair = observe_api()
+        from erp_sms_browser_launch import _browser_starter
+        observe_browsers, start_browsers = _browser_starter(
+            lock=lock, session=session, pin=pin, guard=guard, performance=performance, deadline=deadline)
+        require(observe_browsers() == {})
+        live_pair = observe_api(observe_browsers)
         require(callable(live_pair))
         current()
-        return api, live_pair
+        return api, live_pair, start_browsers
     except Exception:
         raise RuntimeError('ERP_SMS_API_LAUNCH_HOLD') from None

@@ -20,7 +20,8 @@ def _review_kind(command, kind):
         'installation-drained','installation-prepare','installation-stage','installation-initialize'}) or
         (kind == 'installation-staged' and command == 'installation-stage') or
         (command == 'installation-initialize' and kind in {'installation','initial','installation-completion'}) or
-        (kind == 'enrolled-return' and command == 'enrolled-rollback-carriers'))
+        ((kind == 'enrolled-return' and command == 'enrolled-rollback-carriers') or
+        (kind == 'early-return' and command == 'early-rollback-carriers')))
 
 
 def _launch_review(commit, pins, operation, command, kind):

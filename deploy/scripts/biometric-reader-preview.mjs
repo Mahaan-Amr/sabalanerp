@@ -85,7 +85,7 @@ export async function captureReaderPreview({scope,guard}) {
     const owner=process.pid, original=hash(scope), observedAt=Date.now();
     const settings=deploymentSettings();
     const routing=new BrowserRoutingStore({directory:root+'/.deploy-state/erp-blue-green/publications'});
-    const {parseRegistryBase}=createRequire(import.meta.url)(root+'/backend/dist/services/biometricWorkstationRegistry.js');
+    const {parseRegistryBase}=createRequire(import.meta.url)('../../backend/dist/services/biometricWorkstationRegistry.js');
     async function current() {
       assertLock(root);
       check(await guard()===true && owner===process.pid && hash(scope)===original &&

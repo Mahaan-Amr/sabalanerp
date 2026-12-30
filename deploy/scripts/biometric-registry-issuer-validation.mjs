@@ -1992,7 +1992,8 @@ function withInstallationFacts(operationId, command, consume) {
 // Capture only the fixed backup-side inputs. The transfer request supplies
 // correlation and a deadline ceiling. It never selects authority or scope.
 export function installationReviewInputs(operationId, command, kind) {
-  const returning = kind === 'enrolled-return' && command === 'enrolled-rollback-carriers';
+  const early = kind === 'early-return' && command === 'early-rollback-carriers';
+  const returning = early || kind === 'enrolled-return' && command === 'enrolled-rollback-carriers';
   const initializing = command === 'installation-initialize';
   const inner = kind === 'installation' || kind === 'initial';
   check(digest(operationId) && (returning || kind === 'installation-gate' ||
@@ -2026,8 +2027,28 @@ export function installationReviewInputs(operationId, command, kind) {
     gateDecisionSha256 = sha(capture(storage+'/'+operationId+'-installation-gate.signed',uid,0o600,65536));
   }
   let recovery, drain, drainDecisionSha256, stage, initialization;
-  if (!['installation-preflight','installation-inventory'].includes(command)) {
+  let readerCustodySha256;
+  if (mandate.commands?.includes('early-rollback-carriers')) {
     recovery = json(capture(keys+'/recovery.json',0,0o400,16384));
+    const e = recovery.readerRecovery;
+    check(recovery.format === 'sabalan-biometric-installation-recovery/v1' && recovery.legacy === null &&
+      recovery.approvalSha256 === mandate.approvalSha256 && recovery.maintenanceSha256 === mandate.maintenanceSha256 &&
+      e.format === 'sabalan-biometric-reader-recovery/v1' && e.inventorySha256 === null && e.workerDefinitionSha256 === null &&
+      ['deploymentId','releaseId','targetCommit','maintenanceSha256','rollbackInventory','rollbackReleaseSetSha256']
+        .every(k=>e[k] === mandate[k]) && e.executorSha256 === mandate.manifest.earlyRecovery &&
+      [e.readbackSha256,e.restoreSha256,e.rollbackInventory,recovery.initialMemberSha256].every(digest) &&
+      e.readbackSha256 !== e.restoreSha256 && e.carriers.length === 2 &&
+      e.carriers.every(c=>c.status === 'running' && c.health === 'healthy' && c.registry === 'absent') &&
+      mandate.earlyAuthorization.approved === true && mandate.returnAuthorization.approved === true &&
+      ['installation-preflight','installation-inventory','installation-drain-check','installation-drain',
+        'installation-drained','installation-prepare','installation-stage','installation-initialize',
+        'enrolled-rollback-carriers'].every(item=>mandate.commands.includes(item)));
+    const preview = capture(custody+'/preview-'+mandate.deploymentId+'.sabrec',0,0o400,600000);
+    checkEnvelope(preview);
+    readerCustodySha256 = sha(JSON.stringify(recovery));
+  }
+  if (!['installation-preflight','installation-inventory'].includes(command)) {
+    recovery ??= json(capture(keys+'/recovery.json',0,0o400,16384));
     if (command !== 'installation-drain-check' && recovery.readerRecovery.inventorySha256 === null) {
       const readerRecovery = archivedReaderRecovery(recovery.readerRecovery,fs.readdirSync(storage),
         name=>capture(storage+'/'+name,uid,0o600,65536),admissionHistoryVerifier());
@@ -2060,7 +2081,7 @@ export function installationReviewInputs(operationId, command, kind) {
     if (returning || initializing) {
       const inventory = recovery.readerRecovery.inventorySha256;
       check(digest(inventory));
-      stage = json(capture(custody+'/stage-'+inventory+'.json',0,0o400,4096));
+      stage = json(capture(custody+(early?'/before-':'/stage-')+inventory+'.json',0,0o400,4096));
       check(digest(stage.stageOperationId) && digest(stage.stageDecisionSha256));
       if (initializing) {
         const signed = capture(storage+'/'+stage.stageOperationId+'-installation-staged.signed',uid,0o600,65536);
@@ -2177,7 +2198,7 @@ export function installationReviewInputs(operationId, command, kind) {
     } finally { frame.fill(0); }
     return {[reference]:{registryMemberSha256,bindingSha256,size:ciphertext.length,recipient:'remote-recovery'}};
   }
-  return {mandate, recovery, stage, initialization, measure, root, requestSha256:sha(raw),
+  return {mandate, recovery, readerCustodySha256, stage, initialization, measure, root, requestSha256:sha(raw),
     deadline:returning||inner?request.leaseExpiresAt:request.reviewExpiresAt,
     gateDecisionSha256, gateUntil, drain, drainDecisionSha256, current};
 }
@@ -2323,9 +2344,75 @@ function returnHistory(r,rows,registry,source,policy,restore,uid,capture,verifie
   return {inventory,completionHash:receipt.hash};
 }
 
-function inspectReturn(operationId,held) {
-  const kind = 'enrolled-return';
-  const command = 'enrolled-rollback-carriers';
+function earlyHistory(r,rows,source,policy,restore,uid,capture,verifier) {
+  const {stageOperationId:id,stageDecisionSha256,leaseExpiresAt,heartbeat} = r;
+  const {inventory} = rows.find(row=>row.event==='biometric-reader-inventory').details;
+  const prefix = storage+'/'+id+'-installation-gate';
+  const raw = capture(prefix+'.json',uid,0o600,65536);
+  const bytes = capture(prefix+'.signed',uid,0o600,65536);
+  const decision = verifier.verify(json(bytes));
+  const p = decision.proof;
+  const {format,operationId,kind,...binding} = json(raw);
+  const prepared = rows.filter(row=>row.event === 'biometric-installation-prepared');
+  const i = rows.findIndex(row=>row.hash === binding.heartbeat);
+  const now = rows.at(-1);
+  check(digest(id) && digest(stageDecisionSha256) && sha(bytes) === stageDecisionSha256 &&
+    decision.format === 'sabalan-biometric-independent/v1' && decision.kind === 'installation-gate' &&
+    decision.approved === true && decision.requestSha256 === sha(raw) &&
+    p.operationId === id && p.target === 'production' && p.format === 'sabalan-biometric-installation-gate/v1' &&
+    format === 'sabalan-biometric-review/v1' && operationId === id && kind === decision.kind &&
+    same(p.binding,binding) && binding.command === 'installation-stage' &&
+    p.independentAdmission === policy.approvalSha256 && same(p.manifest,policy.manifest) &&
+    p.recoveryHandoff === policy.recoveryHandoff && same(p.readerRecovery,restore.readerRecovery) &&
+    p.inventorySha256 === r.inventorySha256 && p.initialMemberSha256 === source.initialMemberSha256 &&
+    ['deploymentId','releaseId','targetCommit','databaseOid','systemIdentifier','maintenanceSha256',
+      'phase','workerReference'].every(key=>binding[key] === r[key]) &&
+    binding.closureSha256 === policy.closureSha256 && binding.rollbackReleaseSetSha256 === policy.rollbackReleaseSetSha256 &&
+    prepared.length === 1 && prepared[0].hash === binding.installation && prepared[0].phase === 'REMOTE_CHECKPOINT_VERIFIED' &&
+    ['legacyCheckpoint','independentReadback','rollbackInventory'].every(key=>
+      p[key] === restore.legacy[key] && p[key] === prepared[0].details[key]) &&
+    i >= prepared[0].sequence && i < rows.length-1 &&
+    rows.slice(i).every(row=>row.event === 'lease-heartbeat' && row.phase === 'MUTATION_STARTED') &&
+    rows.every(row=>row.deploymentId === r.deploymentId &&
+      !['biometric-installation-completed','protected-configuration-verified'].includes(row.event) &&
+      !/^biometric-(legacy-|enrolled-)/.test(row.event)) &&
+    same(rows.filter(row=>row.event==='phase-transition').slice(-5).map(row=>row.phase),
+      ['TRAFFIC_BLOCKED','SERVICES_DRAINED','LOCAL_CHECKPOINT_VERIFIED','REMOTE_CHECKPOINT_VERIFIED','MUTATION_STARTED']) &&
+    now.hash === heartbeat && Date.parse(now.details.leaseExpiresAt) === leaseExpiresAt &&
+    source.heartbeat === heartbeat && source.registry === 'empty' && source.priorEnrollment === 'absent' &&
+    source.generation === 0 && source.journalAnchor === null && source.recoveryReference === null &&
+    source.holder === 'sabalan-lock-'+r.deploymentId && source.advisoryId === 741936425 &&
+    Number.isSafeInteger(source.pid) && source.pid > 0 && /^\d+\.\d{6}$/.test(source.birth));
+  checkClosedReaders({...r,closureSha256:policy.closureSha256},rows,policy,source,restore);
+  checkEarlyFacts(r,inventory);
+  return {inventory};
+}
+
+export function checkEarlyFacts(r,inventory) {
+  const slots = new Map(inventory.carriers.map(old=>[old.service,old]));
+  const ids = new Set(inventory.carriers.map(old=>old.id));
+  check(slots.size === 2 && ids.size === 2 && inventory.carriers.length === 2 &&
+    same(r.images,[...new Set(inventory.carriers.map(old=>old.image))].sort()) &&
+    [1,2].includes(r.facts.length));
+  let last = '', created = 0;
+  for (const fact of r.facts) {
+    const [service,id,changed,finished] = fact;
+    const old = slots.get(service);
+    check(fact.length === 4 && slots.delete(service) && digest(id) && id > last &&
+      changed === (id !== old.id) && typeof finished === 'string');
+    if (changed) {
+      check(!ids.has(id) && finished === '0001-01-01T00:00:00Z');
+      created++;
+    } else check(Date.parse(finished)>0);
+    last = id;
+  }
+  check(slots.size || created);
+}
+
+function inspectReturn(operationId,held,kind) {
+  check(['early-return','enrolled-return'].includes(kind));
+  const early = kind === 'early-return';
+  const command = early ? 'early-rollback-carriers' : 'enrolled-rollback-carriers';
   const inputs = installationReviewInputs(operationId,command,kind);
   const {root,mandate:m,stage} = inputs;
   const uid = fs.lstatSync(storage).uid;
@@ -2350,9 +2437,9 @@ function inspectReturn(operationId,held) {
   };
   const source = json(pin('source.json','sourceSha256'));
   const rows = journal(pin('deployment.jsonl','deploymentJournalSha256',16*1024**2));
-  const registry = pin('registry.jsonl','registryJournalSha256');
+  const registry = early ? null : pin('registry.jsonl','registryJournalSha256');
   const restore = json(pin('restore.json','restoreSha256',16384));
-  const auth = m.returnAuthorization;
+  const auth = early ? m.earlyAuthorization : m.returnAuthorization;
   const {validFrom,validUntil:expiresAt,sourceSha256,requestSha256} = policy;
   check(selector === kind && id === operationId && format === 'sabalan-biometric-review/v1' &&
     sha(request) === inputs.requestSha256 && requestSha256 === inputs.requestSha256 &&
@@ -2366,15 +2453,26 @@ function inspectReturn(operationId,held) {
     policy.phase === r.phase && policy.maintenanceSha256 === m.maintenanceSha256 &&
     source.maintenanceSha256 === m.maintenanceSha256 && source.operationId === operationId &&
     source.maintenance === 'closed' && source.recoveryHandoff === policy.recoveryHandoff &&
-    source.registryJournal === registry.toString('utf8') && source.rollbackInventory === m.rollbackInventory &&
+    (early ? !Object.hasOwn(source,'registryJournal') && policy.registryJournalSha256 === null :
+      source.registryJournal === registry.toString('utf8')) && source.rollbackInventory === m.rollbackInventory &&
     source.initialMemberSha256 === restore.initialMemberSha256 && digest(source.initialMemberSha256) &&
     same(restore.readerRecovery,inputs.recovery.readerRecovery) && same(restore.legacy,inputs.recovery.legacy) &&
     restore.initialMemberSha256 === inputs.recovery.initialMemberSha256 &&
     ['deploymentId','releaseId','targetCommit','databaseOid','systemIdentifier'].every(k=>r[k] === m[k]) &&
     [validFrom,expiresAt,r.leaseExpiresAt].every(Number.isSafeInteger) && m.validFrom <= validFrom &&
     validFrom <= Date.now() && expiresAt <= Math.min(r.leaseExpiresAt,m.validUntil) && expiresAt > Date.now()+30000);
+  const verifier = admissionHistoryVerifier();
+  let historical;
+  const images = early ? binding.images : [...new Set(source.fleet.map(item=>item.image))].sort();
+  if (early) {
+    check(r.phase === 'MUTATION_STARTED' && auth.independentAdmission !== m.returnAuthorization.independentAdmission &&
+      !fs.readdirSync(incoming).length && same(binding,{command,action:'return',...source.cut,heartbeat:source.heartbeat,
+        maintenanceSha256:m.maintenanceSha256,inventorySha256:source.inventorySha256,workerReference:source.workerReference,
+        definitionSha256:inputs.recovery.readerRecovery.workerDefinitionSha256,recoveryReference:null,
+        generation:0,journalAnchor:null,facts:source.facts,images,...stage}));
+    historical = earlyHistory(r,rows,source,policy,restore,uid,capture,verifier);
+  } else {
   const stagedIds = source.fleet.map(item=>item.container);
-  const images = [...new Set(source.fleet.map(item=>item.image))].sort();
   check(stagedIds.length === 2 && source.fleet[0].service === 'backend' && source.fleet[1].role === 'erp-api' &&
     same(binding,{command,action:'return',...source.cut,heartbeat:source.heartbeat,maintenanceSha256:m.maintenanceSha256,
       inventorySha256:source.inventorySha256,workerReference:source.workerReference,
@@ -2383,8 +2481,8 @@ function inspectReturn(operationId,held) {
     [r.workerReference,r.recoveryReference,r.inventorySha256,r.definitionSha256,r.journalAnchor].every(digest) &&
     r.workerReference !== r.recoveryReference);
   checkSource({...r,containers:[...stagedIds].sort()},source);
-  const verifier = admissionHistoryVerifier();
-  const historical = returnHistory(r,rows,journal(registry),source,policy,restore,uid,capture,verifier);
+  historical = returnHistory(r,rows,journal(registry),source,policy,restore,uid,capture,verifier);
+  }
   const dir = storage+'/erp-worker-recovery';
   check(directory(dir,uid).dev === directory(storage,uid).dev);
   const ciphertext = capture(dir+'/'+r.workerReference+'.sabrec',uid,0o600,600000);
@@ -2406,10 +2504,10 @@ function inspectReturn(operationId,held) {
     initialMemberSha256:restore.initialMemberSha256,rollbackInventory:policy.rollbackInventory};
 }
 
-export function withIndependentReturn(operationId,consume) {
+export function withIndependentReturn(operationId,consume,requestedKind='enrolled-return') {
   try {
     const held = storageLock();
-    const readFresh = ()=>inspectReturn(operationId,held);
+    const readFresh = ()=>inspectReturn(operationId,held,requestedKind);
     const facts = readFresh();
     compareWorkerBytes(facts,held,readFresh);
     const {kind,requestSha256,policySha256,sourceSha256,expiresAt,proof} = facts;

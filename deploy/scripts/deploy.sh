@@ -2103,10 +2103,13 @@ async function run(){
   const enrolled=exists('/var/lib/sabalanerp/biometric-registry') ||
     exists(path.join(reports,'protected-configuration.current.json'));
   const rendering=command==='release-worker-render' || command==='release-worker-stage';
-  const returning=command==='enrolled-rollback-carriers';
+  const earlyReturn=command==='early-rollback-carriers';
+  const returning=earlyReturn || command==='enrolled-rollback-carriers';
   if(returning){
     assert.ok(maintenance==='1' && !recoveryId && !recoveryHash && args.length===8 && args[7]===planHash &&
-      enrolled && exists(session) && ['MUTATION_STARTED','MIGRATIONS_APPLIED','RELEASE_STARTED'].includes(args[6]));
+      exists(session) && (earlyReturn ? args[6]==='MUTATION_STARTED' &&
+      !exists(path.join(reports,'protected-configuration.current.json')) :
+      enrolled && ['MUTATION_STARTED','MIGRATIONS_APPLIED','RELEASE_STARTED'].includes(args[6])));
     checkLock();
   }
   const comparingPc03=command==='pc03-preflight';
@@ -2157,7 +2160,7 @@ async function run(){
       }
     }
   }
-  if(!enrolled && !installing && !recovering && !comparingPc03){
+  if(!enrolled && !returning && !installing && !recovering && !comparingPc03){
     assert.ok(command==='legacy' || command==='status');
     if(command==='legacy')checkLock();
     if(exists(session)){

@@ -38,7 +38,12 @@ export function verifyIndependentWorkerMember(plaintext, inventory, facts) {
       [facts.completionHash, binding.workerReference, binding.recoveryReference, binding.journalAnchor]
         .every(value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)) &&
       binding.workerReference !== binding.recoveryReference;
-    check((returning || ((stage || recorded) && binding.phase === 'MUTATION_STARTED')) &&
+    const early = facts.kind === 'early-return' && binding.command === 'early-rollback-carriers' &&
+      binding.action === 'return' && binding.generation === 0 && binding.recoveryReference === null &&
+      binding.journalAnchor === null && binding.definitionSha256 === readerRecovery.workerDefinitionSha256 &&
+      binding.inventorySha256 === inventorySha256 &&
+      [binding.stageDecisionSha256,binding.stageOperationId,binding.workerReference].every(v=>typeof v==='string' && /^[a-f0-9]{64}$/.test(v));
+    check((returning || ((early || stage || recorded) && binding.phase === 'MUTATION_STARTED')) &&
       binding.closureSha256 === facts.closureSha256 &&
       readerRecovery.format === 'sabalan-biometric-reader-recovery/v1' &&
       sha(JSON.stringify(readerRecovery)) === recoveryReadySha256 &&

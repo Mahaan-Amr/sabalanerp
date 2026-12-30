@@ -40,9 +40,14 @@ function authorize(m,i) {
     [m.validFrom,m.validUntil].every(Number.isSafeInteger) && m.validFrom<=now && m.validUntil>now+30000 &&
     observedAt<=now && now-observedAt<120000);
   const allowed=['installation-preflight','installation-inventory','installation-drain-check','installation-drain',
-    'installation-drained','installation-prepare','installation-stage','installation-initialize','enrolled-rollback-carriers'];
+    'installation-drained','installation-prepare','installation-stage','installation-initialize','early-rollback-carriers','enrolled-rollback-carriers'];
   check(Array.isArray(m.commands) && m.commands.includes('installation-preflight') &&
     new Set(m.commands).size===m.commands.length && m.commands.every(c=>allowed.includes(c)));
+  if (m.commands.includes('early-rollback-carriers')) {
+    const a=m.earlyAuthorization;
+    check(a.approved===true && digest(a.independentAdmission) && a.independentAdmission!==m.approvalSha256 &&
+      a.independentAdmission!==m.returnAuthorization.independentAdmission && same(a.phases,['MUTATION_STARTED']));
+  }
   if (m.commands.includes('enrolled-rollback-carriers')) {
     const a=m.returnAuthorization;
     check(a.approved===true && digest(a.independentAdmission) && a.independentAdmission!==m.approvalSha256 &&

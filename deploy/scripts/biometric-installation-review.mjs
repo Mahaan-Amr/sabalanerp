@@ -123,6 +123,11 @@ function evidence(inputs, challenge, reply, started) {
         sourceSha256:policy.sourceSha256})} : {})});
     records.set('restore.json',restore);
     Object.assign(policy,{legacy,closureSha256,restoreSha256:sha(restore)});
+    if (kind === 'early-return') {
+      const {independentAdmission,phases} = m.earlyAuthorization;
+      check(same(phases,['MUTATION_STARTED']) && source.cut.phase === phases[0]);
+      Object.assign(policy,{...inputs.stage,independentAdmission,phase:source.cut.phase});
+    }
     if (kind === 'enrolled-return') {
       const {independentAdmission,phases} = m.returnAuthorization;
       check(Array.isArray(phases) && phases.includes(source.cut.phase) && typeof source.registryJournal === 'string');
@@ -145,8 +150,9 @@ export async function collectInstallationReview(operationId,command,kind) {
     (inputs.gateUntil ?? inputs.deadline)-30000);
   function current() {
     inputs.current();
-    if (kind === 'enrolled-return') {
-      const grant = m.returnAuthorization;
+    if (kind === 'enrolled-return' || kind === 'early-return') {
+      const grant = kind === 'early-return' ? m.earlyAuthorization : m.returnAuthorization;
+      if (kind === 'early-return') check(grant.independentAdmission !== m.returnAuthorization.independentAdmission);
       check(grant?.approved === true && typeof grant.independentAdmission === 'string' &&
         /^[a-f0-9]{64}$/.test(grant.independentAdmission) && grant.independentAdmission !== m.approvalSha256);
     }
@@ -183,7 +189,7 @@ export async function collectInstallationReview(operationId,command,kind) {
   for (const [name,bytes] of records) write(prefix+name,bytes);
   current();
   const intent = command === 'installation-drain' ? independentDrainIntent(reply.source,reply.deployment,policy) : null;
-  return {current,intent,policySha256:sha(file(policy)),requestSha256:inputs.requestSha256,async recheck() {
+  return {current,intent,readerCustodySha256:inputs.readerCustodySha256,policySha256:sha(file(policy)),requestSha256:inputs.requestSha256,async recheck() {
     current();
     const latest = await observe({...challenge,nonce:randomBytes(32).toString('hex')},until);
     check(file(latest).equals(file(reply)));

@@ -130,21 +130,26 @@ def _retain_checkpoint(*, lock, session, identity, pin, heartbeat, verify):
     return retained
 
 
-def _returned_carriers(raw, session):
+def _returned_carriers(raw, session, *, early=False):
     """Transport check only. The caller must observe the journal and both IDs again."""
     require(type(raw) is bytes and 0 < len(raw) <= 8192)
     result = json.loads(raw.decode('ascii'))
     require(type(result) is dict and json.dumps(result, separators=(',', ':'), allow_nan=False).encode() == raw)
     fields = ('deploymentId', 'releaseId', 'targetCommit', 'phase')
-    hashes = ('inventorySha256', 'recoveryReference', 'journalAnchor')
+    hashes = ('inventorySha256', 'workerReference' if early else 'recoveryReference', 'journalAnchor')
     require(set(result) == {*fields, *hashes, 'carriers', 'format'} and
-            result['format'] == 'sabalan-enrolled-rollback-carriers/v1' and
+            result['format'] == ('sabalan-early-rollback-carriers/v1' if early else 'sabalan-enrolled-rollback-carriers/v1') and
             all(result[k] == session[k] for k in fields) and
             all(re.fullmatch('[a-f0-9]{64}', result[k]) for k in hashes))
     carriers = result['carriers']
-    require(type(carriers) is list and len(carriers) == 2)
+    require(type(carriers) is list and len(carriers) in ((1, 2) if early else (2,)))
+    services = ('backend', 'backend-api-[a-f0-9]{48}')
+    if early:
+        require(session['phase'] == 'MUTATION_STARTED')
+        if len(carriers) == 1:
+            services = ('(?:backend|backend-api-[a-f0-9]{48})',)
     ids = set()
-    for entry, service in zip(carriers, ('backend', 'backend-api-[a-f0-9]{48}'), strict=True):
+    for entry, service in zip(carriers, services, strict=True):
         require(set(entry) == {'service', 'id', 'originalId', 'image', 'row'} and
                 re.fullmatch(service, entry['service']) and re.fullmatch('sha256:[a-f0-9]{64}', entry['image']))
         for key in ('id', 'originalId'):
@@ -181,11 +186,13 @@ def _run_configuration_cut(*, lock, session, plan_raw, maintenance, mode, action
     require(replacing == (replacement is not None))
     verifying = action == 'verify-enrollment'
     comparing = action == 'pc03-preflight'
-    returning = action == 'enrolled-rollback-carriers'
+    early = action == 'early-rollback-carriers'
+    returning = early or action == 'enrolled-rollback-carriers'
     if returning:
         import time
         require(session['phase'] in ('MUTATION_STARTED', 'MIGRATIONS_APPLIED', 'RELEASE_STARTED')
-                and session['bootstrap'] is False and mode == 'protected' and approval is None
+                and session['bootstrap'] is False and mode == ('legacy' if early else 'protected') and approval is None
+                and (not early or session['phase'] == 'MUTATION_STARTED')
                 and release_input is None and type(release_deadline) is float
                 and session['maintenanceImages']['planSha256'] == maintenance)
     elif comparing:
@@ -263,7 +270,7 @@ def _run_configuration_cut(*, lock, session, plan_raw, maintenance, mode, action
                                capture_output=True, env=env, timeout=remaining)
         check()
         require(time.monotonic() < release_deadline and child.returncode == 0 and not child.stderr)
-        return _returned_carriers(child.stdout, session)
+        return _returned_carriers(child.stdout, session, early=early)
     if comparing:
         return _pc03_compare(argv, bootstrap, env, release_input, release_deadline, check)
     if rendering:

@@ -280,6 +280,11 @@ def _review_sequence():
         nonlocal failed
         _require(not failed)
         failed = True
+        if (command, kind) == ('early-rollback-carriers', 'early-return'):
+            _require(('installation-stage', False) in operations and pending and
+                     ('early-rollback-carriers', False) not in operations and
+                     ('installation-initialize', True) not in operations)
+            pending[:] = [(command,kind)]
         _require(re.fullmatch('[a-f0-9]{64}', operation) and pending and pending.pop(0) == (command, kind))
         _require(children.setdefault(command, child) == child)
         # Registry preparation belongs to the nested installation request.
@@ -330,10 +335,11 @@ def _reviews(scope, unit, admin):
                     phase = {'installation-preflight':'PREFLIGHT','installation-prepare':'REMOTE_CHECKPOINT_VERIFIED',
                              'installation-stage':'MUTATION_STARTED',
                              'installation-initialize':'MUTATION_STARTED'}.get(command,'TRAFFIC_BLOCKED')
-                    returning = kind == 'enrolled-return'
+                    returning = kind in ('early-return','enrolled-return')
                     if returning:
                         session = json.loads(_pinned(_SESSION,1024**2), object_pairs_hook=_unique)
                         phase = session['phase']
+                        _require(kind != 'early-return' or phase == 'MUTATION_STARTED')
                         _require(session['deploymentId'] == deploy and session['targetCommit'] == target and
                                  phase in ('MUTATION_STARTED','MIGRATIONS_APPLIED','RELEASE_STARTED'))
                     expected = ['/usr/bin/node','--input-type=module','-',str(root),str(plan),maintenance,'','','1',

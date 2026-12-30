@@ -59,10 +59,11 @@ function snapshot(input) {
     check(stat.uid === 0 && stat.isDirectory() && !(stat.mode & 0o022) && fs.realpathSync(directory) === directory);
   }
   const stages = ['MAINTENANCE_REQUESTED','TRAFFIC_BLOCKED'];
+  const early = input.kind === 'early-return';
   const returning = input.kind === 'enrolled-return';
   const initializing = input.command === 'installation-initialize';
   const completing = input.kind === 'installation-completion';
-  const staging = initializing || returning || input.command === 'installation-stage';
+  const staging = early || initializing || returning || input.command === 'installation-stage';
   const after = staging || input.command === 'installation-prepare';
   if (after) stages.push('SERVICES_DRAINED','LOCAL_CHECKPOINT_VERIFIED','REMOTE_CHECKPOINT_VERIFIED');
   if (staging) stages.push('MUTATION_STARTED');
@@ -72,7 +73,7 @@ function snapshot(input) {
     if (session.phase !== 'MUTATION_STARTED') stages.push('MIGRATIONS_APPLIED');
     if (session.phase === 'RELEASE_STARTED') stages.push('RELEASE_STARTED');
   }
-  if (initializing || returning || input.kind === 'installation-staged') {
+  if (early || initializing || returning || input.kind === 'installation-staged') {
     const stat = fs.lstatSync(registrySource);
     check(stat.uid === 0 && stat.isDirectory() && (stat.mode & 0o7777) === 0o700 &&
       fs.realpathSync(registrySource) === registrySource &&
@@ -167,7 +168,7 @@ function snapshot(input) {
   return {session,scope,advisory,deployment,beat,marker,prior:records[0]?.details,closure:drained[0]?.details,sealed};
 }
 
-function engine(session,created=false) {
+function engine(session,created=false,partial=false) {
   const docker = args => run('/usr/bin/docker',['--host=unix:///var/run/docker.sock',...args]);
   const ids = docker(['ps','-aq','--no-trunc','--filter','label=com.docker.compose.project=sabalanerp']).split(/\s+/).sort();
   check(ids.length && ids.every(digest) && new Set(ids).size === ids.length);
@@ -181,7 +182,7 @@ function engine(session,created=false) {
       !rows.has(service));
     const reader = service === 'backend' || service.startsWith('backend-api-');
     const setting = 'BIOMETRIC_WORKSTATION_REGISTRY_DIR=';
-    check(same(row.Config.Env.filter(line=>line.startsWith(setting)),created && reader ? [setting+registryTarget] : []));
+    check(same(row.Config.Env.filter(line=>line.startsWith(setting)),reader && (created || partial && row.State.Status === 'created') ? [setting+registryTarget] : []));
     if (!reader && service !== 'nginx') {
       check(!row.Config.Env.some(line=>/^BACKEND_RUNTIME_ROLE=(standalone|erp-api)$/.test(line)));
       continue;
@@ -192,7 +193,7 @@ function engine(session,created=false) {
       mount[0].RW === (service === 'backend') && row.Name === '/sabalanerp-'+service+'-1' &&
       row.State.Dead === false && row.State.Error === '' && !row.State.Restarting && !row.State.Paused &&
       !row.State.OOMKilled && !row.HostConfig.Privileged);
-    if (reader && !created) assertServingContext(row);
+    if (reader && !created && !(partial && row.State.Status === 'created')) assertServingContext(row);
     rows.set(service,row);
   }
   const nginx = rows.get('nginx');
@@ -221,7 +222,7 @@ function readClaim(buildId,closed) {
   return {claim,claimSha256:sha(bytes)};
 }
 
-function census(head,session,prior,closed) {
+export function census(head,session,prior,closed) {
   const {builds,apiBindings,current,legacy} = head.registry;
   const owners = compileBrowserApiBindings(Object.fromEntries(builds.map(build=>[build.id,build])),apiBindings);
   const rows = engine(session);
@@ -411,6 +412,32 @@ function recoveryFacts(input,cut,head) {
     inventorySha256 === closure.inventorySha256 && closure.rollbackInventory === scope.rollbackInventory);
   const result = {inventorySha256,initialMemberSha256,legacyCheckpoint,closureSha256:hash(closure),
     recoveryReadySha256:hash(readerRecovery)};
+  if (input.kind === 'early-return') {
+    const locator = workerStageLocator(inventorySha256);
+    const rows = [...engine(session,false,true).values()].sort((a,b)=>a.Id.localeCompare(b.Id));
+    const remaining = new Map(inventory.carriers.map(old=>[old.service,old]));
+    check(remaining.size === 2 && [1,2].includes(rows.length));
+    const facts = rows.map(row=>{
+      const service = row.Config.Labels['com.docker.compose.service'];
+      const old = remaining.get(service);
+      const state = row.State;
+      check(old && remaining.delete(service) && row.Image === old.image && !state.Running &&
+        state.Pid === 0 && state.ExitCode === 0 && !row.HostConfig.AutoRemove);
+      const created = row.Id !== old.id;
+      const bind = row.Mounts.filter(m=>m.Destination === registryTarget);
+      if (created) {
+        const zero = '0001-01-01T00:00:00Z';
+        check(inventory.carriers.every(c=>c.id !== row.Id) && state.Status === 'created' &&
+          state.StartedAt === zero && state.FinishedAt === zero && row.RestartCount === 0 &&
+          row.HostConfig.RestartPolicy.Name === 'no' && bind.length === 1 && bind[0].Source === registrySource &&
+          bind[0].RW === false && bind[0].Type === 'bind' && bind[0].Propagation === 'rprivate');
+      } else check(!bind.length && state.Status === 'exited' && hash([state.StartedAt,row.RestartCount]) === old.lifetimeSha256);
+      return [service,row.Id,created,state.FinishedAt];
+    });
+    check(remaining.size === 1 || facts.some(f=>f[2]));
+    locator.recheck();
+    return {...result,workerReference:locator.reference,facts};
+  }
   if (cut.sealed || input.command === 'installation-stage') {
     const locator = workerStageLocator(inventorySha256);
     locator.retainCopies()();
@@ -485,7 +512,7 @@ async function sample(input,cut,routing,scope) {
   check(same(await routing.readPublication(),head) && same(snapshot(input),cut));
   const {controlImage,rollbackReleaseSet,previousApplicationTopology,targetApplicationTopology,phase} = session;
   return {format:'sabalan-biometric-source-observation/v1',target:'production',repository,sessionPath,operationId,
-    maintenanceSha256,recoveryHandoff,registry:cut.sealed?.current?'published-empty':cut.sealed || input.kind === 'installation-staged'?'empty':'absent',
+    maintenanceSha256,recoveryHandoff,registry:cut.sealed?.current?'published-empty':cut.sealed || input.kind === 'early-return' || input.kind === 'installation-staged'?'empty':'absent',
     generation:cut.sealed?.current?1:0,priorEnrollment:'absent',recoveryReference:cut.sealed?.current?.recoveryReference??null,
     journalAnchor:cut.sealed?.current?JSON.parse(cut.sealed.registryJournal.trimEnd().split('\n').at(-1)).hash:null,cut:{deploymentId,releaseId,targetCommit,phase,databaseOid,systemIdentifier,leaseExpiresAt:expires},
     maintenance:'closed',holder:'sabalan-lock-'+deploymentId,advisoryId:741936425,pid,birth,heartbeat:beat.hash,
@@ -498,6 +525,7 @@ export async function observeReaders(input,preview) {
     check(process.platform === 'linux' && process.geteuid() === 0 &&
       ((input.command === 'installation-initialize' &&
         ['installation-gate','installation','initial','installation-completion'].includes(input.kind)) ||
+      (input.kind === 'early-return' && input.command === 'early-rollback-carriers') ||
       (input.kind === 'enrolled-return' && input.command === 'enrolled-rollback-carriers') ||
       (input.kind === 'installation-gate' || (input.kind === 'installation-staged' && input.command === 'installation-stage')) &&
       ['installation-prepare','installation-stage','installation-inventory','installation-drain-check',

@@ -49,7 +49,7 @@ function decisionBytes(proposal) {
   if (inner(kind)) return file({format:'sabalan-biometric-initial-decision/v1',target:'production',
     kind,operationId,command,approved:true,requestSha256,policySha256,sourceSha256,
     independentAdmission:proposal.proof.independentAdmission,validFrom:proposal.proof.validFrom,expiresAt});
-  if (kind === 'enrolled-return') return file({format:'sabalan-biometric-return-decision/v1',target:'production',
+  if (kind === 'early-return' || kind === 'enrolled-return') return file({format:'sabalan-biometric-return-decision/v1',target:'production',
     kind,operationId,command,approved:true,requestSha256,policySha256,sourceSha256,
     independentAdmission:proposal.proof.independentAdmission,validFrom:proposal.proof.validFrom,expiresAt});
   return pc03(kind) ? file({format:'sabalan-pc03-issuer-decision/v1', target:'production',
@@ -95,7 +95,7 @@ function issuerKey(publicKey) {
 function responseFor(proposal,publicKey) {
   const key = issuerKey(publicKey);
   const {kind,requestSha256,...claims} = proposal;
-  const proof = inner(kind) || pc03(kind) || kind === 'enrolled-return' ? proposal.proof : {...claims,format:'sabalan-biometric-installation-gate/v1',target:'production',
+  const proof = inner(kind) || pc03(kind) || kind === 'early-return' || kind === 'enrolled-return' ? proposal.proof : {...claims,format:'sabalan-biometric-installation-gate/v1',target:'production',
     independentAdmission:proposal.binding.approvalSha256};
   const payload = file({format,kind,approved:true,requestSha256,proof});
   const signature = sign(null,Buffer.concat([Buffer.from(format+'\n'),payload]),key);
@@ -117,7 +117,8 @@ export async function issuePc03Registration(operationId,kind) {
 }
 
 export async function issueAutomaticInstallation(operationId,command,kind) {
-  const returning = kind === 'enrolled-return' && command === 'enrolled-rollback-carriers';
+  const returning = (kind === 'early-return' && command === 'early-rollback-carriers') ||
+    (kind === 'enrolled-return' && command === 'enrolled-rollback-carriers');
   const initializing = command === 'installation-initialize' &&
     (inner(kind) || kind === 'installation-gate' || kind === 'installation-completion');
   check(returning || initializing || (validators.has(command) && (kind === 'installation-gate' ||
@@ -126,7 +127,7 @@ export async function issueAutomaticInstallation(operationId,command,kind) {
 
   const automatic = await collectInstallationReview(operationId,command,kind);
   const validate = initializing ? (id,consume)=>withIndependentInitialization(id,kind,consume)
-    : returning ? withIndependentReturn : kind === 'installation-staged' ? withIndependentStagedReaders : validators.get(command);
+    : returning ? (id,consume)=>withIndependentReturn(id,consume,kind) : kind === 'installation-staged' ? withIndependentStagedReaders : validators.get(command);
   return issue(operationId,kind,validate,automatic);
 }
 
@@ -137,7 +138,8 @@ async function issue(operationId,kind,validate,automatic) {
     await validate(operationId,facts=>{
       check(facts.kind === kind);
       if (!automatic) authorize(facts);
-      proposal = facts;
+      proposal = automatic?.readerCustodySha256 && kind === 'installation-gate'
+        ? Object.freeze({...facts,readerCustodySha256:automatic.readerCustodySha256}) : facts;
     });
     if (automatic) {
       automatic.current();
@@ -154,10 +156,10 @@ async function issue(operationId,kind,validate,automatic) {
     // A crash, failed final check or deletion in the transfer tree can never
     // authorize a retry. The private reservation survives reboot.
     const destination = inner(kind) || pc03(kind) ? storage+'/biometric-registry' : storage;
-    const reservation = ledger+'/'+operationId+(kind === 'installation-gate' || kind === 'enrolled-return' ? '' : '-'+kind);
+    const reservation = ledger+'/'+operationId+(kind === 'installation-gate' || kind === 'early-return' || kind === 'enrolled-return' ? '' : '-'+kind);
     fs.mkdirSync(reservation,{mode:0o700});
     syncDirectory(ledger);
-    if (kind === 'enrolled-return') {
+    if (kind === 'early-return' || kind === 'enrolled-return') {
       // One attempt per authenticated stage even if the client changes its
       // challenge ID or loses the response during an uncertain publication.
       fs.mkdirSync(ledger+'/return-'+proposal.binding.stageOperationId,{mode:0o700});
@@ -189,6 +191,15 @@ async function issue(operationId,kind,validate,automatic) {
       const fd = fs.openSync('/run/sabalan-biometric-review/'+step+'-'+proposal.inventorySha256+'.json','wx',0o400);
       try {
         fs.writeFileSync(fd,file({operationId,decisionSha256:createHash('sha256').update(response).digest('hex')}));
+        fs.fsyncSync(fd);
+      } finally { fs.closeSync(fd); }
+    }
+    if (kind === 'installation-gate' && proposal.binding.command === 'installation-stage') {
+      check(/^[a-f0-9]{64}$/.test(proposal.inventorySha256));
+      const fd = fs.openSync('/run/sabalan-biometric-review/before-'+proposal.inventorySha256+'.json','wx',0o400);
+      try {
+        fs.writeFileSync(fd,file({stageOperationId:operationId,
+          stageDecisionSha256:createHash('sha256').update(response).digest('hex')}));
         fs.fsyncSync(fd);
       } finally { fs.closeSync(fd); }
     }

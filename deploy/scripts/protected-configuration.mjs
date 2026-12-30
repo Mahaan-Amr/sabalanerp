@@ -2140,7 +2140,10 @@ async function restoreEnrolled() {
     }
   }));
   assert.equal(rows.length,2);
-  const ids = writer.prefix();
+  returnedFrame = returnedBytes(frame,rows,writer.prefix(),writer);
+}
+
+function returnedBytes(frame,rows,ids,writer) {
   frame.carriers = frame.carriers.map(({service,id:originalId,image}) => {
     const id = ids.get(service);
     const item = rows.find(candidate=>candidate.Id === id);
@@ -2156,11 +2159,44 @@ async function restoreEnrolled() {
     return {service,originalId,id,image,row};
   });
   assert.equal(writer.snapshot().previousHash,frame.journalAnchor);
-  returnedFrame = Buffer.from(JSON.stringify(frame));
+  return Buffer.from(JSON.stringify(frame));
+}
+
+async function restoreEarly() {
+  const maintenanceSha256 = process.argv[9];
+  assert.ok(process.argv.length === 10 && digest(maintenanceSha256) && fs.fstatSync(1).isFIFO() &&
+    phase === 'MUTATION_STARTED' && !stat(pointer) && !stat(path.join(reports,'biometric-registry.prepared.json')));
+  const {restoreEarlyCarriers} = await import('./biometric-registry-host.mjs');
+  const before = observeSession();
+  let writer, frame, ids;
+  const rows = await restoreEarlyCarriers({command,repository,sessionPath,deploymentId,releaseId,
+    targetCommit,phase,maintenanceSha256,action:'return'}, Object.freeze({
+    snapshot() {
+      if (writer) return writer.snapshot();
+      assert.deepEqual(observeSession(),before);
+      return structuredClone(before);
+    },
+    async restore({transition,prior,inventory,checkLiveHost}) {
+      assert.ok(!writer && checkLiveHost() === true);
+      const {plan} = transition;
+      writer = legacyCreationRecorder({before,plan,prior,checkLiveHost});
+      assert.ok(writer.prepare());
+      await writer.restoreVacant(transition);
+      await transition.recheck();
+      const saved = writer.snapshot();
+      ids = legacyJournalPrefix({plan,inventory,prior,before:before.rows,rows:saved.rows});
+      assert.equal(ids.size,plan.readers.length);
+      frame = {format:'sabalan-early-rollback-carriers/v1',deploymentId,releaseId,targetCommit,phase,
+        inventorySha256:prior.inventorySha256,workerReference:prior.reference,journalAnchor:saved.previousHash,
+        carriers:inventory.carriers.filter(item=>ids.has(item.service))};
+    }
+  }));
+  assert.ok(rows.length === 2 && !stat(pointer) && !stat(registryRoot));
+  returnedFrame = returnedBytes(frame,rows,ids,writer);
 }
 
 export function releaseEnrolledReturn() {
-  assert.ok(command === 'enrolled-rollback-carriers' && !process.exitCode && fs.fstatSync(1).isFIFO() &&
+  assert.ok(['early-rollback-carriers','enrolled-rollback-carriers'].includes(command) && !process.exitCode && fs.fstatSync(1).isFIFO() &&
     returnedFrame?.length <= 8192);
   const bytes = returnedFrame;
   returnedFrame = undefined;
@@ -2168,6 +2204,7 @@ export function releaseEnrolledReturn() {
 }
 
 async function main() {
+  if (command === 'early-rollback-carriers') return restoreEarly();
   if (command === 'enrolled-rollback-carriers') return restoreEnrolled();
   if (command === 'pc03-preflight') return comparePc03();
   if (['release-worker-render','release-worker-stage'].includes(command)) return releaseWorkerCut();
@@ -2183,12 +2220,11 @@ async function main() {
   // Dispatch this operation only from the module bootstrap. Invocation
   // shape confers no authority. install() independently authenticates the
   // installed plan, current lock, recovery owner and one-use stop decision.
-  if (command === 'installation-drain') {
+  if (['installation-drain','installation-stage','installation-initialize'].includes(command)) {
     assert.deepEqual(process.execArgv, ['--input-type=module']);
     return install();
   }
-  // Also reject direct invocations of the authenticated runner. Enabling
-  // staging alone cannot supply enrollment-aware publication and rollback.
+  // No unrecognized installation command may fall through to ordinary verification.
   if (command.startsWith('installation-')) throw new Error('BIOMETRIC_INSTALLATION_HANDOFF_UNAVAILABLE');
   const current = enrollment();
   if (command === 'legacy' || (command === 'status' && !current)) {

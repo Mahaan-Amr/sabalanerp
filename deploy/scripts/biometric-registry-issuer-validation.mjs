@@ -1183,7 +1183,7 @@ function priorGate(r, policy, source, root, uid, capture, verifier) {
 // Staging and initialization run under successive owners. Authenticate the
 // archived decision as history only. Today's lease, policy and observations
 // must independently qualify the same never-started fleet.
-function priorStagedFleet(r, rows, policy, source, uid, capture, verifier) {
+function priorStagedFleet(r, rows, policy, source, uid, capture, verifier, returning) {
   const operationId = policy.stagedOperationId;
   check(digest(operationId) && operationId !== r.operationId && digest(policy.stagedFleetSha256));
   const root = custody + '/' + operationId;
@@ -1225,10 +1225,12 @@ function priorStagedFleet(r, rows, policy, source, uid, capture, verifier) {
   priorGate(prior, archived, before, root, uid, capture, verifier);
   const byContainer = fleet => [...fleet].sort((a,b) => a.container < b.container ? -1 : a.container > b.container ? 1 : 0);
   check(['pid','birth','controlImage','initialMemberSha256','rollbackReleaseSet'].every(key =>
-    same(before[key], source[key])) && same(byContainer(before.fleet), byContainer(source.fleet)));
+    same(before[key], source[key])));
+  if (returning) checkReturnPair({...returning,source,original:before.fleet,stagedFleetSha256});
+  else check(same(byContainer(before.fleet),byContainer(source.fleet)));
   const inventory = rows.find(row => row.event === 'biometric-reader-inventory').details.inventory;
   check(enrollmentWorker(inventory, archived.validFrom).image === source.rollbackReleaseSet.backend);
-  stagedReaders({...r, stagedFleetSha256}, policy, source);
+  stagedReaders({...r, stagedFleetSha256}, policy, returning ? before : source);
   return prior.workerReference;
 }
 
@@ -2020,6 +2022,32 @@ export function independentDrainIntent(source, deployment, policy) {
   return drainIntent({...source.cut,heartbeat:source.heartbeat},inventory,policy);
 }
 
+// Rebuild the three records from the signed original pair and independently
+// observed candidate. No operation, image or container can come from an
+// acknowledgement alone. This comparison carries no issuance authority.
+export function checkReturnPair({source,r,original,initial,receiptHash,stagedFleetSha256}) {
+  const [worker,api] = original;
+  const [live,retained] = source.fleet;
+  check(original.length === 2 && source.fleet.length === 2 && worker.service === 'backend' &&
+    same(api,retained) && same(initial.containers,[worker.container,api.container].sort()) &&
+    same(initial.images,[...new Set([worker.image,api.image])].sort()));
+  if (worker.container === live.container) {
+    check(source.workerChange === null && same(worker,live));
+    return;
+  }
+  const {deploymentId,heartbeat,inventorySha256,workerReference,recoveryReference} = r;
+  const {configHash,records} = source.workerChange;
+  check(r.phase === 'RELEASE_STARTED' && source.controlImage !== worker.image &&
+    /^deploy-[0-9]{8}T[0-9]{6}Z-[a-f0-9]{16}-release$/.test(deploymentId) &&
+    live.container !== api.container && digest(live.container) && digest(configHash) &&
+    same(live,{...worker,container:live.container,image:source.controlImage}));
+  const enrolledId = worker.container;
+  const enrolledCutSha256 = sha(JSON.stringify([stagedFleetSha256,receiptHash,recoveryReference]));
+  check(same(records,['intent','removed','created'].map((step,i)=>({deploymentId,heartbeat,inventorySha256,
+    workerReference,enrolledId,stagedFleetSha256,enrolledCutSha256,image:source.controlImage,configHash,
+    step,id:i===2?live.container:enrolledId}))));
+}
+
 // A return is a fresh authority over one immutable enrolled cut. The
 // transfer account cannot select the original publication or any grant.
 function returnHistory(r,rows,registry,source,policy,restore,uid,capture,verifier) {
@@ -2088,12 +2116,13 @@ function returnHistory(r,rows,registry,source,policy,restore,uid,capture,verifie
   check(sha(registryCipher) === reference);
   checkEnvelope(registryCipher);
   const init = json(pair(operationId+'-installation.json'));
-  const {databaseOid,systemIdentifier,images} = r;
+  const {databaseOid,systemIdentifier} = r;
+  const {containers,images} = init;
   const closureSha256 = policy.closureSha256;
   check(same(init,{format:r.format,kind:'installation',operationId,command:'initialize',action:'initialize',
     deploymentId,releaseId,targetCommit,phase:receipt.phase,generation:0,recoveryReference:null,
     leaseExpiresAt:Date.parse(beat.details.leaseExpiresAt),heartbeat:beat.hash,journalAnchor:null,images,
-    containers:[...r.stagedIds].sort(),databaseOid,systemIdentifier,installation:cut.hash,closureSha256}));
+    containers,databaseOid,systemIdentifier,installation:cut.hash,closureSha256}));
   for (const kind of ['installation','initial']) {
     const prefix = operationId+'-'+kind;
     const raw = pair(prefix+'.json');
@@ -2120,8 +2149,10 @@ function returnHistory(r,rows,registry,source,policy,restore,uid,capture,verifie
   check(digest(staged.stagedFleetSha256) && staged.binding.workerReference === r.workerReference &&
     same(staged.readerRecovery,restore.readerRecovery) && staged.initialMemberSha256 === restore.initialMemberSha256);
   const historyPolicy = {...policy,stagedOperationId:policy.stageOperationId,stagedFleetSha256:staged.stagedFleetSha256};
-  const historyRequest = {...init,maintenanceSha256,rollbackReleaseSetSha256:inventory.rollbackReleaseSetSha256};
-  const worker = priorStagedFleet(historyRequest,original.slice(0,-1),historyPolicy,source,uid,capture,verifier);
+  const historyRequest = {...init,maintenanceSha256,approvalSha256:policy.approvalSha256,
+    rollbackReleaseSetSha256:inventory.rollbackReleaseSetSha256};
+  const worker = priorStagedFleet(historyRequest,original.slice(0,-1),historyPolicy,source,uid,capture,verifier,
+    {r,initial:init,receiptHash:receipt.hash});
   check(worker === r.workerReference && same(fs.readdirSync(incoming).sort(),names));
   checkClosedReaders(historyRequest,rows,policy,source,restore);
   return {inventory,completionHash:receipt.hash};

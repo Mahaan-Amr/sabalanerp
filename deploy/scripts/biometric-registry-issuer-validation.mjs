@@ -1980,14 +1980,21 @@ export function installationReviewInputs(operationId, command, kind) {
     gateUntil = json(capture(root+'/installation-gate.policy.json',0,0o400,16384)).validUntil;
     gateDecisionSha256 = sha(capture(storage+'/'+operationId+'-installation-gate.signed',uid,0o600,65536));
   }
-  let recovery, drainDecisionSha256;
+  let recovery, drain, drainDecisionSha256;
   if (!['installation-preflight','installation-inventory'].includes(command)) {
     recovery = json(capture(keys+'/recovery.json',0,0o400,16384));
     if (command === 'installation-drained') {
-      const prior = recovery.drainOperationId;
+      const {inventorySha256} = recovery.readerRecovery;
+      check(digest(inventorySha256));
+      drain = json(capture(custody+'/drain-'+inventorySha256+'.json',0,0o400,65536));
+      const prior = drain.drainOperationId;
       check(digest(prior));
       const envelope = json(capture(storage+'/'+prior+'-installation-gate.signed',uid,0o600,65536));
-      drainDecisionSha256 = sha(JSON.stringify(admissionHistoryVerifier().verify(envelope)));
+      const decision = admissionHistoryVerifier().verify(envelope);
+      check(decision.approved === true && decision.proof.operationId === prior &&
+        decision.proof.inventorySha256 === inventorySha256 &&
+        decision.proof.drainIntentSha256 === sha(JSON.stringify(drain.intent)+'\n'));
+      drainDecisionSha256 = sha(JSON.stringify(decision));
     }
   }
   function current() {
@@ -1998,7 +2005,7 @@ export function installationReviewInputs(operationId, command, kind) {
     for (const {args,bytes} of captured) check(read(...args).equals(bytes));
   }
   return {mandate, recovery, root, requestSha256:sha(raw), deadline:request.reviewExpiresAt,
-    gateDecisionSha256, gateUntil, drainDecisionSha256, current};
+    gateDecisionSha256, gateUntil, drain, drainDecisionSha256, current};
 }
 
 export function independentDrainIntent(source, deployment, policy) {

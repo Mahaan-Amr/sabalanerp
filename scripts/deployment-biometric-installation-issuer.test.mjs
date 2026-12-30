@@ -1,3 +1,4 @@
+import {installationReviewInputs} from '../deploy/scripts/biometric-registry-issuer-validation.mjs';
 import {verifyIndependentResponse} from '../deploy/scripts/biometric-independent-response.mjs';
 import {reviewInstallation} from '../deploy/scripts/biometric-installation-review.mjs';
 import {test} from 'node:test';
@@ -276,4 +277,30 @@ test('staged publication covers the fleet in the request and proof, preserving t
   check();
   assert.throws(()=>check({binding:{...binding,stagedFleetSha256}}),/RESPONSE_UNPROVEN/);
   assert.throws(()=>check({stagedFleetSha256:hash('other')}),/RESPONSE_UNPROVEN/);
+});
+
+test('closure locates the original drain through the locked private anchor and rejects later drift',t=>{
+  const {files,dirs} = host(t);
+  const command = 'installation-drained', drainOperationId = hash('drain'), inventorySha256 = hash('inventory');
+  const intent = {format:'sabalan-biometric-reader-drain/v1',inventorySha256};
+  const anchor = '/run/sabalan-biometric-review/drain-'+inventorySha256+'.json';
+  files.set(prefix+'.json',file({operationId,command,kind}));
+  files.set(keys+'/installation.json',file({approved:true}));
+  files.set(keys+'/recovery.json',file({readerRecovery:{inventorySha256}}));
+  dirs.add('/etc/sabalan-runtime');
+  files.set('/etc/sabalan-runtime/biometric-admission.der',files.get(keys+'/issuer.der'));
+  const decision = {approved:true,proof:{operationId:drainOperationId,inventorySha256,drainIntentSha256:hash(file(intent))}};
+  const payload = file(decision);
+  const signature = sign(null,Buffer.concat([Buffer.from('sabalan-biometric-independent/v1\n'),payload]),
+    files.get(keys+'/issuer.pem'));
+  files.set(storage+'/'+drainOperationId+'-installation-gate.signed',file({payload:payload.toString('base64'),
+    signature:signature.toString('base64')}));
+  assert.throws(()=>installationReviewInputs(operationId,command,kind));
+  files.set(anchor,file({drainOperationId,intent}));
+  const inputs = installationReviewInputs(operationId,command,kind);
+  assert.deepEqual(inputs.drain,{drainOperationId,intent});
+  inputs.current();
+  files.set(anchor,file({drainOperationId,intent:{}}));
+  assert.throws(inputs.current);
+  assert.throws(()=>installationReviewInputs(operationId,command,kind));
 });

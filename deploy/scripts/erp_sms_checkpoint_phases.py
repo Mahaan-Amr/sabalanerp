@@ -710,16 +710,16 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                                         entered_api = True
                                         from erp_sms_api_observation import _observe_active_api
 
-                                        runtime, passed_pin = started, None
+                                        runtime, passed_pin, opened = started, None, False
 
                                         def pair():
                                             browsers = observe_browsers()
-                                            observed_id, previous = running_pair(container, browsers, passed_pin)
+                                            observed_id, previous = running_pair(container, browsers, passed_pin, released=opened)
                                             require(observed_id == api_id and candidate_identity(runtime) == pinned_worker)
                                             api_claim = _observe_active_api(lock=lock, session=runtime,
                                                 identity=identity, pin=pin, container=api_id, worker_sha256=pinned_worker[1],
                                                 grant=expected, prior_terminal=previous, guard=guard)
-                                            require(running_pair(container, browsers, passed_pin) == (api_id, previous)
+                                            require(running_pair(container, browsers, passed_pin, released=opened) == (api_id, previous)
                                                     and observe_browsers() == browsers)
                                             return pinned_worker, api_claim
 
@@ -729,9 +729,19 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                                             lock, started, identity, advisory_pid, phase='RELEASE_STARTED', pair=pair)
                                         require(_same_json(saved, metadata) and recorded == facts)
 
-                                        def live_pair(report=None, *, phase_cut=None):
-                                            nonlocal runtime, passed_pin
+                                        def live_pair(report=None, *, phase_cut=None, removal=None):
+                                            nonlocal runtime, passed_pin, opened
+                                            if removal is not None:
+                                                # No SQL phase change. The finish journal has just
+                                                # authenticated exactly one deactivation request.
+                                                require(not opened and phase_cut is None and report is None
+                                                        and runtime['phase'] == 'TRAFFIC_OPENED'
+                                                        and _same_json(removal[0], runtime)
+                                                        and passed_pin == ('TRAFFIC_OPENED', removal[1]))
+                                                observe_browsers(removal)
+                                                opened = True
                                             if phase_cut is not None:
+                                                require(not opened)
                                                 current, stamp, _ = phase_cut
                                                 phase = current['phase']
                                                 require(phase in ('GATES_PASSED', 'TRAFFIC_OPENED')
@@ -739,10 +749,15 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                                                 observe_browsers(phase_cut)
                                                 runtime, passed_pin = current.copy(), (phase, stamp)
                                             scope(runtime)
-                                            both(report, phase_cut)
-                                            _public_maintenance(lock, held)
+                                            frozen = both(report, phase_cut)
+                                            if opened:
+                                                from erp_sms_open_ingress import _open_ingress
+                                                _open_ingress(lock, held)
+                                            else:
+                                                _public_maintenance(lock, held)
                                             both()
                                             guard()
+                                            return frozen
 
                                         live_pair()
                                         return live_pair
@@ -769,7 +784,7 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                                             enrolledCutSha256=enrolled_cut, performance=performance()),
                                         replacement=(config_hash, stopped, acknowledge))
 
-                                return started, stopped, gates_readback, stage_worker, performance, metadata['checksum']
+                                return started, stopped, gates_readback, stage_worker, performance, metadata['checksum'], stored
 
                             return begin_release
 

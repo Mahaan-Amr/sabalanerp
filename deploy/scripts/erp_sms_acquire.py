@@ -230,7 +230,7 @@ def _acquire_watched(*, lock, operation, maintenance, comparison, operator_commi
                                 guard()
                                 enter = financial_admission()
                                 guard()
-                                started, stopped, gates, stage_worker, performance, checkpoint_hash = enter()
+                                started, stopped, gates, stage_worker, performance, checkpoint_hash, stored = enter()
                                 require(started == dict(current, phase='RELEASE_STARTED'))
                                 stopped()
                                 guard()
@@ -256,13 +256,58 @@ def _acquire_watched(*, lock, operation, maintenance, comparison, operator_commi
                                         candidate=candidate, api=api, live_pair=live_pair,
                                         performance=performance, deadline=window[0])
                                     guard()
-                                passed, report, transitioned, renewed = _run_release_gates(
+                                passed, report, frozen, transitioned, renewed = _run_release_gates(
                                     lock=lock, session=started, identity=identity,
                                     pin=pin, candidate=candidate, deadline=window[0], boundary=boundary,
                                     checkpoint_hash=checkpoint_hash, live_pair=live_pair, guard=guard, admission=gates,
                                     maintenance=maintenance, plan_raw=raw)
                                 guard()
-                                return passed, candidate, api, live_pair, performance, report, transitioned, renewed
+                                # Only the original heartbeat observer can supply the
+                                # journal identity. Never reopen a finished session.
+                                from copy import deepcopy
+                                from erp_sms_finish_journal import _finish_journal
+                                from erp_sms_completed_readback import _completed_readback
+                                committed = deepcopy(passed)
+                                attempted = False
+
+                                @contextmanager
+                                def finish_observation():
+                                    nonlocal attempted
+                                    require(not attempted)
+                                    attempted = True
+                                    guard()
+                                    cut = renewed()
+                                    boundary(cut[0])
+                                    with _finish_journal(lock=lock, traffic_cut=cut, guard=guard,
+                                                         deadline=window[0]) as (removed, before, after):
+                                        ready = False
+
+                                        def after_off():
+                                            nonlocal ready
+                                            ready = False
+                                            require(live_pair(removal=removed()) is None)
+                                            guard()
+                                            ready = True
+
+                                        def before_finish(result):
+                                            nonlocal ready
+                                            require(ready)
+                                            ready = False
+                                            live_pair()
+                                            before(result)
+
+                                        yield after_off, before_finish
+                                        outcome, _, _ = after()
+                                        require(outcome == 'COMPLETED')
+                                        _completed_readback(lock=lock, guard=guard, advisory_pid=holder.pid,
+                                            identity=identity, passed=committed, report_pins=report,
+                                            installation=installation, stored=stored,
+                                            checkpoint_hash=checkpoint_hash, frozen=frozen)
+                                        from erp_sms_open_ingress import _open_ingress
+                                        _open_ingress(lock, held)
+                                    guard()
+
+                                return passed, candidate, api, live_pair, performance, report, transitioned, finish_observation
 
                             return installation, reference, observe_interruption, advance_release
 

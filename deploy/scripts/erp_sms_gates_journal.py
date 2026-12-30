@@ -16,6 +16,19 @@ from erp_sms_lease import _private, _unique
 from native_advisory import InheritedHost
 
 
+def _journal_entries(operation, require, raw, sequence=0, previous=None):
+    for line in raw[:-1].split(b'\n'):
+        row = json.loads(line.decode('utf-8'), object_pairs_hook=_unique)
+        sequence += 1
+        unsigned, separator, tail = line.rpartition(b',"hash":')
+        require(type(row['sequence']) is int and row['sequence'] == sequence
+                and row['deploymentId'] == operation and row['previousHash'] == previous
+                and separator and re.fullmatch(rb'"[a-f0-9]{64}"}', tail)
+                and hashlib.sha256(unsigned + b'}').hexdigest() == row['hash'])
+        previous = row['hash']
+        yield row
+
+
 def _gates_journal(*, lock, session, guard, deadline):
     return _phase_journal(lock, session, guard, deadline, traffic=False)
 
@@ -65,18 +78,6 @@ def _phase_journal(lock, session, guard, deadline, *, traffic):
         live()
         return current, pin, journal_pin(before), raw
 
-    def entries(raw, sequence=0, previous=None):
-        for line in raw[:-1].split(b'\n'):
-            row = json.loads(line.decode('utf-8'), object_pairs_hook=_unique)
-            sequence += 1
-            unsigned, separator, tail = line.rpartition(b',"hash":')
-            require(type(row['sequence']) is int and row['sequence'] == sequence
-                    and row['deploymentId'] == operation and row['previousHash'] == previous
-                    and separator and re.fullmatch(rb'"[a-f0-9]{64}"}', tail)
-                    and hashlib.sha256(unsigned + b'}').hexdigest() == row['hash'])
-            previous = row['hash']
-            yield row
-
     def heartbeat(row, phase):
         require(set(row) == fields | {'details'} and row['event'] == 'lease-heartbeat'
                 and row['phase'] == phase and set(row['details']) == {'leaseExpiresAt'})
@@ -109,7 +110,7 @@ def _phase_journal(lock, session, guard, deadline, *, traffic):
         journal = reports / 'active-deployment.jsonl'
         initial, initial_pin, inode, prefix = snapshot()
         require(_same_json(initial, original))
-        rows = list(entries(prefix))
+        rows = list(_journal_entries(operation, require, prefix))
         first, last = rows[0], rows[-1]
         require(first['event'] == 'deployment-prepared' and first['phase'] == 'PREFLIGHT'
                 and _same_json(first['details']['maintenanceImages'], original['maintenanceImages'])
@@ -162,7 +163,7 @@ def _phase_journal(lock, session, guard, deadline, *, traffic):
             current, pin, named, raw = snapshot()
             require(_same_json(current, expected) and named[:2] == inode[:2]
                     and raw.startswith(prefix) and named[2] > inode[2])
-            event, = entries(raw[len(prefix):], last['sequence'], last['hash'])
+            event, = _journal_entries(operation, require, raw[len(prefix):], last['sequence'], last['hash'])
             require(event['phase'] == target)
             if index == 0:
                 require(pin[0][0] == initial_pin[0][0] and pin[0][1] != initial_pin[0][1]

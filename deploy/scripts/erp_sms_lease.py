@@ -272,6 +272,8 @@ def _checkpoint_lease(lock, session, identity, advisory_pid, *, phase, admitted=
                 if committed is not None:
                     _require(read(0, 0, True) == (committed, b''))
                 failed = False
+                if report is not None:
+                    return committed.copy()
             except Exception:
                 raise ValueError('ERP_SMS_LEASE_UNPROVEN') from None
 

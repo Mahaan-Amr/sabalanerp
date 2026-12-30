@@ -379,6 +379,16 @@ retention receipt and six container lifetimes. Neither reader issues a
 transition or removes the marker. Never infer public availability from the
 phase name or replay an ambiguous transition.
 
+After the traffic heartbeat, retain the original advisory process through
+finish. The private finish observer holds the active journal descriptor
+across deactivation, notification and rename. Pass the notification outcome
+before finish. A notification failure is a distinct terminal result and
+cannot produce a successful SMS return observation. For COMPLETED, compare
+the installation bytes to the independent STORED digest and recheck the
+560 ledger, activation, original checkpoint, Sepidar receipt and committed
+report against the same operation. This observation issues no receipt and
+provides no authority to open ingress, restart a Worker or switch routes.
+
 Under the original heartbeat the owner records intent,
 acknowledged removal of the never-started enrolled Worker and the actual
 Engine creation ID in three exclusive files. A partial record or lost reply

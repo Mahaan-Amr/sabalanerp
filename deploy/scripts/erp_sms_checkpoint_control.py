@@ -51,7 +51,25 @@ def _drained_command(*, session, identity, graph, image_inspect, action, retenti
             _require(released)
         passing = action == 'finish-gates'
         passed = phase == 'GATES_PASSED'
-        if passing or passed:
+        opening = action == 'begin-traffic'
+        opened = phase == 'TRAFFIC_OPENED'
+        # These private selectors render only the exact terminal branches of
+        # deploy.sh. Neither result strings nor shell commands come from a file.
+        outcomes = {
+            'finish-success': 'COMPLETED',
+            'finish-notice-failure': 'COMPLETED_WITH_NOTIFICATION_FAILURE',
+            'finish-recovery': 'RECOVERY_REQUIRED',
+        }
+        notice = action in ('notify-success', 'notify-recovery')
+        if opening or opened:
+            _require(after_retention is True and retention_sha256 is not None
+                     and re.fullmatch('[a-f0-9]{64}', session['leaseToken'])
+                     and session['maintenanceImages']['content']['uploadPolicy'] == 'no-malware-scan'
+                     and not session['rollbackReleaseSet'].get('clamav') and 'preservedClamav' not in session
+                     and not {'purpose', 'firstRoleCutover', 'firstRoleRuntime'}.intersection(session)
+                     and ((passed and opening) or (opened and
+                          (action in ('heartbeat', 'maintenance-off', 'reclose-traffic') or notice or action in outcomes))))
+        elif passing or passed:
             _require(after_retention is True and retention_sha256 is not None
                      and re.fullmatch('[a-f0-9]{64}', session['leaseToken'])
                      and ((released and passing) or (passed and action == 'heartbeat')))
@@ -76,8 +94,8 @@ def _drained_command(*, session, identity, graph, image_inspect, action, retenti
             _require(after_retention is True and retention_sha256 is not None
                      and re.fullmatch('[a-f0-9]{64}', session['leaseToken'])
                      and ((begin and phase == remote) or (mutating and (finish or action == 'heartbeat'))))
-        elif released or passed:
-            _require(measuring or gates or passing or action == 'heartbeat')
+        elif released or passed or opened:
+            _require(measuring or gates or passing or opening or opened or action == 'heartbeat')
         elif migrated:
             _require((admission or data or starting or action == 'heartbeat') and after_retention is True
                      and re.fullmatch('[a-f0-9]{64}', session['leaseToken']))
@@ -98,10 +116,20 @@ def _drained_command(*, session, identity, graph, image_inspect, action, retenti
         stage = 'BEFORE_CHECKPOINT'
         _require(type(after_retention) is bool)
         if after_retention:
-            _require((begin or mutating or migrated or released or passed or (action == 'heartbeat' and phase == remote))
+            _require((begin or mutating or migrated or released or passed or opened or (action == 'heartbeat' and phase == remote))
                      and retention_sha256 is not None)
             stage = 'AFTER_CHECKPOINT'
-        if passing:
+        outcome = outcomes.get(action)
+        recovery = action in ('finish-recovery', 'notify-recovery')
+        if opening:
+            phase, action = 'TRAFFIC_OPENED', 'transition'
+        elif opened and outcome:
+            phase, action = outcome, 'finish'
+        elif opened and action == 'reclose-traffic':
+            action = 'maintenance-on'
+        elif opened and recovery:
+            phase = 'RECOVERY_REQUIRED'
+        elif passing:
             phase, action = 'GATES_PASSED', 'transition'
         elif starting:
             phase, action = 'RELEASE_STARTED', 'transition'
@@ -213,6 +241,10 @@ def _drained_command(*, session, identity, graph, image_inspect, action, retenti
             env['DEPLOYMENT_REMOTE_RETENTION_RECEIPT'] = (
                 f'/app/deployment-reports/remote-retention-{operation}-{stage}.json')
             env['DEPLOYMENT_REMOTE_RETENTION_RECEIPT_SHA256'] = retention_sha256
+        if notice or outcome:
+            _require(opened)
+            env['DEPLOYMENT_RESULT'] = 'RECOVERY_REQUIRED' if recovery else 'COMPLETED'
+            env['DEPLOYMENT_ORIGINAL_RESULT'] = 'COMPLETED' if outcome == 'COMPLETED_WITH_NOTIFICATION_FAILURE' else ''
         if admission:
             env['DEPLOYMENT_CUSTOMER_CHEQUE_MUTATION_DEADLINE_MS'] = str(mutation_deadline_ms)
         if gates:
@@ -248,6 +280,8 @@ def _drained_command(*, session, identity, graph, image_inspect, action, retenti
         argv.append('deployment')
         if action == 'checkpoint':
             argv.extend(['scripts/with-backend-control-ownership.sh', 'node', 'dist/scripts/deployment-checkpoint.js'])
+        elif notice:
+            argv.extend(['node', 'dist/scripts/deployment-notify.js'])
         elif gates:
             argv.extend(['node', 'dist/scripts/deployment-gates.js'])
         elif measuring:
@@ -257,7 +291,8 @@ def _drained_command(*, session, identity, graph, image_inspect, action, retenti
             argv.extend(steps[data_step][0])
         elif admission:
             argv.extend(['scripts/with-backend-control-ownership.sh', 'node', 'dist/scripts/deployment-control.js', action])
-        elif action in ('prepare', 'acquire', 'transition', 'heartbeat', 'maintenance-on'):
+        elif action in ('prepare', 'acquire', 'transition', 'heartbeat', 'maintenance-on') or (
+                opened and action in ('maintenance-off', 'finish')):
             argv.extend(['node', 'dist/scripts/deployment-control.js', action])
         else:
             argv.extend(['node', 'dist/scripts/deployment-retention-local.js', action, stage])

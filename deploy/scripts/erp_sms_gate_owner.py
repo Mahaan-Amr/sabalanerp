@@ -122,7 +122,8 @@ def _run_release_gates(*, lock, session, identity, pin, candidate, deadline, bou
             return (stamp, second), report
 
         pins, report = read()
-        require(live_pair(report) is None)
+        frozen = live_pair(report)
+        require(type(frozen) is dict and set(frozen) == {'checkpoint', 'started', 'paper', 'receipt', 'digest', 'size'})
         require(_sms_checkpoint_retention(lock=lock, session=session, stage='AFTER_CHECKPOINT') == receipt)
         boundary()
         latest, document = read()
@@ -190,7 +191,7 @@ def _run_release_gates(*, lock, session, identity, pin, candidate, deadline, bou
                 boundary(opened)
                 require(remaining() > 0)
                 position = index + 1
-                return opened
+                return cut
             except Exception:
                 position = -1
                 raise RuntimeError('ERP_SMS_TRAFFIC_OBSERVATION_HOLD') from None
@@ -201,7 +202,7 @@ def _run_release_gates(*, lock, session, identity, pin, candidate, deadline, bou
         def after_heartbeat():
             return observe(1, heartbeat_read)
 
-        return current, pins, after_transition, after_heartbeat
+        return current, pins, frozen, after_transition, after_heartbeat
     except Exception:
         raise RuntimeError('ERP_SMS_RELEASE_GATES_HOLD') from None
     finally:

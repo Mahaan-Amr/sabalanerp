@@ -119,7 +119,7 @@ def _migrated_census(*, lock, session, identity, pin, started):
         require(_same_json(current, dict(original, phase=phase)))
         return stamp
 
-    def unchanged(candidate=None, active_api=None, browsers=None):
+    def unchanged(candidate=None, active_api=None, browsers=None, *, released=False):
         require((active_api is None) == (browsers is None))
         order = ('frontend', 'frontend-green')
         if browsers is not None:
@@ -138,8 +138,19 @@ def _migrated_census(*, lock, session, identity, pin, started):
             row = _docker('inspect', '--type=container', '--format', _FORMAT, fleet[role]['container'])
             require(0 < len(row) <= 4096)
             others.append(row)
-        marker, stamp = _private(host, _DIRECTORY / 'deployment-maintenance.json', 0o600, 8192)
-        require(marker['deploymentId'] == original['deploymentId'] and marker['releaseId'] == original['releaseId'])
+        marker_path = _DIRECTORY / 'deployment-maintenance.json'
+        if released:
+            require(active_api is not None and tuple(browsers) == order)
+            host.trusted(_DIRECTORY, True)
+            try:
+                marker_path.lstat()
+            except FileNotFoundError:
+                pass
+            else:
+                raise RuntimeError('ERP_SMS_MAINTENANCE_STILL_PRESENT')
+        else:
+            marker, stamp = _private(host, marker_path, 0o600, 8192)
+            require(marker['deploymentId'] == original['deploymentId'] and marker['releaseId'] == original['releaseId'])
         if active_api is not None:
             root = _DIRECTORY / 'erp-api'
             host.trusted(root, True)
@@ -164,7 +175,7 @@ def _migrated_census(*, lock, session, identity, pin, started):
                         and _nanos(new[15]) > _nanos(old[16]) and new[16] in (old[16], '0001-01-01T00:00:00Z')
                         and type(new[17]) is int and new[17] == 0)
                 expected_others[index] = browsers[role]
-            require(others == expected_others and stamp == baseline[1]
+            require(others == expected_others and (released or stamp == baseline[1])
                     and _retired_postgres(original['rollbackReleaseSet']['postgres']) == retired)
             ids = _docker('ps', '--all', '--quiet', '--no-trunc', '--filter', project).decode('ascii').splitlines()
             inventory = [fleet[r]['container'] for r in fleet if r not in readers]
@@ -349,7 +360,7 @@ def _migrated_census(*, lock, session, identity, pin, started):
             failed = False
             return staged_api
 
-        def running_pair(candidate, browsers, passed_pin=None):
+        def running_pair(candidate, browsers, passed_pin=None, *, released=False):
             nonlocal failed
             require(not failed)
             failed = True
@@ -358,7 +369,8 @@ def _migrated_census(*, lock, session, identity, pin, started):
                     and re.fullmatch('[a-f0-9]{64}', candidate)
                     and candidate not in previous | {enrolled[1], staged_api, retired[0]}
                     and (passed_pin is None or tuple(browsers) == ('frontend', 'frontend-green'))
-                    and guard(current) == stamp and unchanged(candidate, staged_api, browsers)
+                    and (not released or current == 'TRAFFIC_OPENED')
+                    and guard(current) == stamp and unchanged(candidate, staged_api, browsers, released=released)
                     and guard(current) == stamp)
             failed = False
             return staged_api, baseline[2][1]

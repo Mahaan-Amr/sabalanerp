@@ -16,7 +16,7 @@ import { registrySource, registryTarget, verifyBiometricFleet, withStagedReaderV
 import { readBack, snapshot } from './biometric-registry-checkpoint.mjs';
 import { runProtectedBiometricOperation } from './biometric-registry-operations.mjs';
 
-import { verifyCreatedRestoredWorker } from './erp-worker-created.mjs';
+import { verifyCreatedRestoredWorker, verifyCreatedCandidateWorker } from './erp-worker-created.mjs';
 import { verifyRetainedApiCreated } from './erp-retained-api-created.mjs';
 
 const liveOwners = new WeakSet();
@@ -613,7 +613,7 @@ function inspectCreatedReaders(context, plan, comparisons) {
       config.Labels['com.docker.compose.oneoff'] === 'False');
     priorIds.add(row.Id);
     preservedReaderMounts(row, predecessor, true);
-    if (plan.previousBackend === plan.candidateBackend) {
+    {
       const expected = comparisons.get(service);
       required(expected && expected.id === predecessor.id && comparisons.size === plan.predecessors.length);
       const metadata = Object.fromEntries(Object.entries(config.Labels).filter(([k]) => k.startsWith('com.docker.compose.')));
@@ -753,21 +753,22 @@ async function prepareStoppedWorker(context, plan, row) {
     row:created, staged, expectedIdentity, expectedComposeLabels:labels})};
 }
 
-async function createInstallationReaders(context, plan, privateApis, comparisons) {
+async function compareStoppedReaders(context, plan, privateApis, comparisons, previousWorker) {
   const gate = installationGate.getStore();
-  required(gate?.live && gate.ready && gate.started && !gate.inspectingCreated &&
+  required(gate?.live && gate.ready && !gate.started && digest(gate.workerReference) && !gate.inspectingCreated &&
     gate.assertOwnership === context.assertOwnership && context.request.command === 'installation-stage' &&
     context.request.phase === 'MUTATION_STARTED');
   await context.assertOwnership();
   const prior = recordedReaders(context.rows, context.request, context.session, context.approval);
   required(isDeepStrictEqual(plan.predecessors, prior.carriers) &&
     plan.apiPlans.length + 1 === prior.carriers.length &&
-    plan.readers.every(reader => reader.service !== 'backend' || reader.image === plan.candidateBackend) &&
-    (plan.candidateBackend === plan.previousBackend || plan.apiPlans.some(api => api.image === plan.previousBackend)));
+    Object.isFrozen(previousWorker) && previousWorker.backendImage === plan.previousBackend &&
+    previousWorker.containerId === plan.worker.predecessor.id);
   const targets = new Set(['/sabalanerp-backend-1', ...plan.apiPlans.map(api => api.name)]);
   const remaining = new Map(prior.carriers.map(item => [item.id, item]));
   const rows = readerRows();
-  required(targets.size === remaining.size && rows.length === remaining.size);
+  const stoppedWorker = rows.find(row => row.Id === previousWorker.containerId);
+  required(stoppedWorker && targets.size === remaining.size && rows.length === remaining.size);
   for (const row of rows) {
     const old = remaining.get(row.Id);
     const {State: state, HostConfig: host, Config: config} = row;
@@ -796,10 +797,10 @@ async function createInstallationReaders(context, plan, privateApis, comparisons
       await context.assertOwnership();
       comparisons.set(old.service, await prepareStoppedWorker(context, plan, row));
       await context.assertOwnership();
-    } else if (old.service !== 'backend' && plan.candidateBackend === plan.previousBackend) {
+    } else if (old.service !== 'backend') {
       const {withRetainedApiStaging} = await import('./erp-retained-api-staging.mjs');
       const assertOwnership = async () => {
-        required(installationGate.getStore() === gate && gate.live && gate.ready && gate.started);
+        required(installationGate.getStore() === gate && gate.live && gate.ready && !gate.started);
         await context.assertOwnership();
         return true;
       };
@@ -808,7 +809,8 @@ async function createInstallationReaders(context, plan, privateApis, comparisons
         'image','inspect',old.image]));
       required(images.length === 1 && images[0].Id === old.image && privateApis.has(old.service));
       let hash;
-      const input = {...privateApis.get(old.service), plan, row, immutableImageInspect:images[0], assertOwnership};
+      const input = {...privateApis.get(old.service), plan, row, previousWorker, stoppedWorker,
+        immutableImageInspect:images[0], assertOwnership};
       const {withRetainedApiRollback} = await import('./erp-retained-api-rollback.mjs');
       await withRetainedApiRollback(input, bytes => {
         verifyRollbackInput(bytes, old.service, old.image, config.Env, row.Mounts);
@@ -823,8 +825,22 @@ async function createInstallationReaders(context, plan, privateApis, comparisons
         compare:created => verifyRetainedApiCreated({api, previous:row, created})});
     }
   }
-  required(!remaining.size);
+  required(!remaining.size && isDeepStrictEqual(readerRows(), rows));
   await context.assertOwnership();
+}
+
+async function createInstallationReaders(context, plan, comparisons) {
+  const gate = installationGate.getStore();
+  required(gate?.live && gate.ready && gate.started && !gate.inspectingCreated &&
+    gate.assertOwnership === context.assertOwnership && context.request.command === 'installation-stage' &&
+    context.request.phase === 'MUTATION_STARTED' && comparisons.size === plan.predecessors.length &&
+    plan.readers.every(reader => reader.service !== 'backend' || reader.image === plan.candidateBackend) &&
+    (plan.candidateBackend === plan.previousBackend || plan.apiPlans.some(api => api.image === plan.previousBackend)));
+  await context.assertOwnership();
+  const targets = new Set(['/sabalanerp-backend-1', ...plan.apiPlans.map(api => api.name)]);
+  const rows = readerRows();
+  required(targets.size === rows.length && rows.length === plan.predecessors.length &&
+    rows.every(row => plan.predecessors.some(old => old.id === row.Id && old.image === row.Image)));
   // Exited containers still own their Compose names. Never rename or remove
   // them, and never treat missing predecessors as permission to create.
   required(rows.every(row => !targets.has(row.Name)), 'BIOMETRIC_INSTALLATION_STAGER_UNAVAILABLE');
@@ -842,7 +858,28 @@ async function stageInstallationFleet(context, verifyWorker) {
   await context.assertOwnership();
   const gate = installationGate.getStore();
   required(gate?.live && gate.ready && !gate.started && gate.assertOwnership === context.assertOwnership);
-  await verifyWorker(before);
+  const comparisons = new Map();
+  const inventory = recordedReaders(context.rows, context.request, context.session, context.approval);
+  const observeEdge = async () => {
+    if (before.candidateBackend === before.previousBackend) return;
+    const {_observeSmsStageStops} = await import('./erp-edge-fallback.mjs');
+    await context.assertOwnership();
+    const cut = await _observeSmsStageStops({session:context.session, inventory});
+    required(cut.publicationSha256 === before.publicationSha256 && cut.rollbackBuildId === before.rollbackBuildId &&
+      before.apiPlans.length === 1 && before.apiPlans[0].buildId === cut.activeBuildId &&
+      before.readers.some(item => item.service === 'backend' && item.buildId === cut.rollbackBuildId &&
+        item.image === before.previousBackend) && Date.parse(cut.supportUntil) <= Date.now() &&
+      digest(cut.archiveSha256) && cut.unknownCount === 5);
+    await context.assertOwnership();
+    return cut;
+  };
+  try {
+    const edge = await observeEdge();
+    const previousWorker = await verifyWorker(before, comparisons);
+    await context.assertOwnership();
+    await compareStoppedReaders(context, before, privateApis, comparisons, previousWorker);
+    required(isDeepStrictEqual(await observeEdge(), edge));
+  } finally { privateApis.clear(); }
   await context.assertOwnership();
   required(gate.live && gate.ready && !gate.started && digest(gate.workerReference));
   // A verified archive is not a serving reader. Preserve every published
@@ -852,9 +889,7 @@ async function stageInstallationFleet(context, verifyWorker) {
       reader.service === item.service && reader.image === item.staged.image)),
     'BIOMETRIC_STAGED_READER_COVERAGE_UNPROVEN');
   gate.started = true;
-  const comparisons = new Map();
-  try { await createInstallationReaders(context, before, privateApis, comparisons); }
-  finally { privateApis.clear(); }
+  await createInstallationReaders(context, before, comparisons);
   gate.inspectingCreated = true;
   await context.assertOwnership();
   const inspected = inspectCreatedReaders(context, before, comparisons);
@@ -1462,7 +1497,7 @@ async function withInstallationOwner(input, work, observationOnly, recoverySteps
       }, guard);
       return Object.freeze({inventory, storage, guard, readVerifiedDefinitionPin: owner.readVerifiedDefinitionPin});
     };
-    async function inspectWorkerForStage(plan) {
+    async function inspectWorkerForStage(plan, comparisons) {
       required(staging && !inspectingWorker && !gate.started && !gate.workerReference &&
         binding.closureSha256 === readerClosure(rows, session) &&
         approval.closureSha256 === binding.closureSha256 && request.installation === cut[0].hash);
@@ -1481,10 +1516,12 @@ async function withInstallationOwner(input, work, observationOnly, recoverySteps
         const {verifyWorkerRollbackMember} = await import('./erp-worker-rollback-compose.mjs');
         const member = workerMemberContext(inventory, guard);
         const context = {...member, storage:Object.freeze({open:member.storage.open.bind(member.storage)})};
+        let previousWorker;
         const reference = await readWorkerRecoveryIndex(context, async (bytes, previous) => {
           const prior = await verifyWorkerRollbackMember(context, bytes, {reports, session, pin}, verifyRollbackInput);
           required(isDeepStrictEqual(prior, previous) && prior.backendImage === plan.previousBackend &&
             prior.containerId === plan.worker.predecessor.id);
+          previousWorker = prior;
           if (plan.previousBackend === plan.candidateBackend) return;
           const {withCandidateWorkerRender} = await import('./biometric-worker-candidate-render.mjs');
           await guard();
@@ -1500,11 +1537,25 @@ async function withInstallationOwner(input, work, observationOnly, recoverySteps
                 original.config.Env.includes('DATABASE_URL=' + service.environment.DATABASE_URL));
               const {compareCandidateStaging} = await import('./erp-worker-staging-compose.mjs');
               const definition = plan.definitions.find(item => item.service === 'backend');
-              await compareCandidateStaging(service, images[0], original, definition.staged.registry, verifyStagingInput);
+              const registry = definition.staged.registry;
+              await compareCandidateStaging(service, images[0], original, registry, (input, name, image, lines) => {
+                const hash = verifyStagingInput(input, name, image, lines);
+                const labels = stagingLabels(name, image, hash, {Config:original.config});
+                const id = prior.containerId;
+                const staged = {image, registry, mounts:original.mounts, hostConfig:original.hostConfig,
+                  config:original.config};
+                const candidate = {config:images[0].Config, lines, priorImage:prior.backendImage};
+                required(name === 'backend' && image === plan.candidateBackend && !comparisons.has(name));
+                comparisons.set(name, {id, labels, compare:row => verifyCreatedCandidateWorker({
+                  row, staged, expectedIdentity:{containerId:id, imageId:image}, expectedComposeLabels:labels, candidate,
+                })});
+                return hash;
+              });
             });
         });
         required(digest(reference) && await guard());
         gate.workerReference = reference;
+        return previousWorker;
       } finally {
         inspectingWorker = false;
       }

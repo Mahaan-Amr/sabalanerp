@@ -135,6 +135,29 @@ function compareHost(row, staged) {
 // Private comparison only. The caller owns the fresh full inspect, prior
 // identity, independently rendered Compose labels and fleet/lease checks.
 // No public result, launch authority or private error payload.
+export function verifyCreatedCandidateWorker(input) {
+  try {
+    const {staged, candidate, expectedComposeLabels: labels} = input;
+    const before = staged.config;
+    const prefix = 'com.docker.compose.';
+    const image = candidate.config;
+    check(before.Image === candidate.priorImage && before.Image !== staged.image &&
+      before.Labels[prefix + 'image'] === before.Image && labels[prefix + 'image'] === staged.image &&
+      same(image.Cmd, before.Cmd) && same(image.Entrypoint, before.Entrypoint) &&
+      !Object.keys(image.Labels).some(key => key.startsWith(prefix)) &&
+      image.Labels['io.sabalan.performance.source-commit'] === environment(candidate.lines).APP_COMMIT);
+    // Compare the entire created configuration. Only image-owned labels,
+    // the rendered environment and image identity change between releases.
+    const compose = Object.fromEntries(Object.entries(before.Labels).filter(([key]) => key.startsWith(prefix)));
+    const config = {...before, Image:staged.image, Env:candidate.lines,
+      Labels:{...image.Labels, ...compose, [prefix + 'image']:staged.image}};
+    const hostConfig = {...staged.hostConfig, RestartPolicy:{Name:'no', MaximumRetryCount:0}};
+    verifyCreatedRestoredWorker({...input, staged:{...staged, config, hostConfig}});
+  } catch {
+    throw failure();
+  }
+}
+
 export function verifyCreatedRestoredWorker(input) {
   try {
     const { row, staged, expectedIdentity, expectedComposeLabels } = input;

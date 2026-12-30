@@ -509,6 +509,142 @@ export async function _captureSmsEdge({nginxId, target, head}) {
   await recheck();
 }
 
+// Read only, under the installation owner's live guard, before replacing
+// either original reader. Never infer permission to stage from this result.
+export async function _observeSmsStageStops({session,inventory}) {
+  try {
+    const repository='/opt/sabalanerp';
+    const directory='/var/lib/docker/volumes/sabalanerp_recovery_coordination/_data';
+    const supplied={session,inventory};
+    ({session,inventory}=structuredClone(supplied));
+    const {deploymentId,releaseId,targetCommit:target,rollbackReleaseSet:rollback}=session;
+    const head=inventory.publicationSha256;
+    const sha=value=>createHash('sha256').update(value).digest('hex');
+    assertProtectedLock(repository);
+    assert.match(releaseId,/^[0-9]{8}T[0-9]{6}Z-[a-f0-9]{16}-release$/);
+    assert.equal(deploymentId,'deploy-'+releaseId);
+    assert.ok(session.phase==='MUTATION_STARTED' && session.bootstrap===false &&
+      session.previousApplicationTopology==='erp-only' && session.targetApplicationTopology==='erp-only');
+    assert.match(session.leaseToken,/^[a-f0-9]{64}$/);
+    const binding=session.maintenanceImages;
+    assert.ok(binding.format==='sabalan-maintenance-image-binding/v2' &&
+      binding.content.applicationCommit===target && binding.content.images.backend.image===session.controlImage &&
+      binding.content.target.qaPlanSha256===null && inventory.maintenanceSha256===binding.planSha256);
+    assert.ok(inventory.format==='sabalan-biometric-reader-inventory/v1' &&
+      inventory.deploymentId===deploymentId && inventory.releaseId===releaseId && inventory.targetCommit===target &&
+      inventory.previousBackend===rollback.backend && inventory.candidateBackend===session.controlImage &&
+      inventory.candidateBackend!==inventory.previousBackend);
+    assert.equal(inventory.rollbackReleaseSetSha256,
+      sha(JSON.stringify(Object.keys(rollback).sort().map(key=>[key,rollback[key]]))));
+    const relative='erp-edge-'+deploymentId;
+    const parent=path.join(directory,relative);
+    const pin=st=>[st.dev,st.ino,st.size,st.mtimeNs,st.ctimeNs,st.mode,st.uid,st.nlink];
+    const read=(file,limit,mode)=>{
+      const st=fs.lstatSync(file,{bigint:true});
+      assert.equal(Number(st.mode&0o7777n),mode);
+      const bytes=readPinnedContent(file,undefined,{maximum:limit});
+      assert.deepEqual(pin(fs.lstatSync(file,{bigint:true})),pin(st));
+      return {value:JSON.parse(bytes),stamp:[...pin(st),sha(bytes)]};
+    };
+    const evidence=()=>{
+      assertProtectedLock(repository);
+      const active=read(path.join(repository,'reports/deploy/active-deployment-session.json'),1024**2,0o600);
+      assert.deepEqual(active.value,session);
+      const receipt=read('/var/lib/sabalan-blue-green/transport-hold-'+deploymentId+'.json',65536,0o400);
+      const hold=receipt.value;
+      assert.ok(hold.format==='sabalan-incident-transport-hold/v1' && hold.operation===deploymentId &&
+        hold.head===head && hold.businessOutcome==='UNKNOWN' && hold.retirementAllowed===false &&
+        hold.holds.length===5 && hold.transport.quiet===true && hold.transport.carriers.length===6);
+      // observeStoppedTransport records nginx first and the edge second.
+      const [[nginxId,nginxImage],[edgeId],[workerId]]=hold.transport.carriers;
+      assert.match(nginxId,/^[a-f0-9]{64}$/);
+      assert.match(workerId,/^[a-f0-9]{64}$/);
+      assert.ok(nginxImage===rollback.nginx && edgeId===hold.originalEdge && workerId===hold.transport.worker);
+      const mounts=execFileSync('/usr/bin/docker',['--host=unix:///var/run/docker.sock','inspect','--type=container',
+        '--format','{{.Id}} {{json .Mounts}}',nginxId,workerId],
+        {encoding:'utf8',timeout:12000,stdio:['ignore','pipe','pipe']}).trim().split('\n');
+      assert.equal(mounts.length,2);
+      for(const [index,line] of mounts.entries()){
+        assert.equal(line.slice(0,65),[nginxId,workerId][index]+' ');
+        const shared=JSON.parse(line.slice(65)).filter(m=>m.Destination==='/app/recovery-coordination');
+        assert.equal(shared.length,1);
+        const [mount]=shared;
+        assert.ok(mount.Type==='volume' && mount.Name==='sabalanerp_recovery_coordination' &&
+          mount.Source===directory && mount.RW===Boolean(index));
+      }
+      const dirs=[directory,parent].map(dir=>{
+        const st=fs.lstatSync(dir,{bigint:true});
+        assert.ok(st.isDirectory() && st.uid===0n && !(st.mode&0o022n) && fs.realpathSync(dir)===dir);
+        return [st.dev,st.ino];
+      });
+      const marker=read(path.join(directory,'deployment-maintenance.json'),8192,0o600);
+      assert.ok(marker.value.deploymentId===deploymentId && marker.value.releaseId===releaseId);
+      const metadata=read(path.join(directory,'deployment-checkpoint.json'),64*1024**2,0o600);
+      const cp=metadata.value.canonicalMetadata;
+      for(const key of ['id','deploymentId','releaseId','targetCommit','checksum','localVerified','remoteVerified','restoreVerified','manifestReadable'])
+        assert.equal(metadata.value[key],cp[key]);
+      assert.ok(cp.id===deploymentId && cp.deploymentId===deploymentId && cp.releaseId===releaseId &&
+        cp.targetCommit===target && cp.localVerified===true && cp.remoteVerified===true &&
+        cp.restoreVerified===true && cp.manifestReadable===true && cp.manifest.packageType==='COMPLETE');
+      assert.deepEqual(cp.rollbackReleaseSet,rollback);
+      assert.deepEqual(metadata.value.manifest,cp.manifest);
+      assert.match(cp.checksum,/^[a-f0-9]{64}$/);
+      const prefix='recovery-coordination/'+relative+'/';
+      const entries=cp.manifest.components.filter(item=>item.path.startsWith(prefix));
+      assert.equal(entries.length,1);
+      const [entry]=entries;
+      assert.match(entry.sha256,/^[a-f0-9]{64}$/);
+      const name='state-'+entry.sha256+'.tar';
+      assert.equal(entry.path,prefix+name);
+      assert.deepEqual(fs.readdirSync(parent),[name]);
+      const file=path.join(parent,name);
+      const st=fs.lstatSync(file,{bigint:true});
+      assert.ok(fs.realpathSync(file)===file && st.isFile() && st.uid===0n && st.nlink===1n &&
+        (st.mode&0o7777n)===0o400n && st.size>0n && st.size%10240n===0n && entry.size===Number(st.size));
+      return {nginxId,hold,file,archive:entry.sha256,stamp:pin(st),dirs,
+        pins:[active.stamp,receipt.stamp,marker.stamp,metadata.stamp]};
+    };
+    const saved=evidence();
+    const {state,old,service,active,current,previous}=await _smsFallbackPair({target,head});
+    assert.ok(inventory.rollbackBuildId===old.buildId && rollback.backend===old.image && rollback.frontend===previous.image);
+    assert.deepEqual(inventory.readers,state.publication.registry.apiBindings.map(row=>({
+      service:erpApiService(row),buildId:row.buildId,image:row.image})));
+    assert.equal(inventory.carriers.length,2);
+    for(const [role,index] of [['backend',2],[service,5]]){
+      const [id,image,birth,,restarts]=saved.hold.transport.carriers[index];
+      const carrier=inventory.carriers.find(row=>row.service===role);
+      assert.ok(carrier.id===id && carrier.image===image &&
+        carrier.lifetimeSha256===sha(JSON.stringify([birth,restarts])));
+    }
+    const fd=fs.openSync(saved.file,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK);
+    try {
+      assert.deepEqual(pin(fs.fstatSync(fd,{bigint:true})),saved.stamp);
+      const hash=createHash('sha256'),buffer=Buffer.alloc(1024**2);
+      try {
+        for(;;){
+          const n=fs.readSync(fd,buffer,0,buffer.length,null);
+          if(!n)break;
+          hash.update(buffer.subarray(0,n));
+        }
+        assert.equal(hash.digest('hex'),saved.archive);
+      } finally { buffer.fill(0); }
+      assert.deepEqual(pin(fs.fstatSync(fd,{bigint:true})),saved.stamp);
+    } finally { fs.closeSync(fd); }
+    const {before,holds,physical}=await observeStoppedTransport(state,saved.nginxId,session,
+      {target,old,service,active,current});
+    assert.deepEqual(before,saved.hold.transport);
+    assert.deepEqual(holds,saved.hold.holds);
+    assert.deepEqual(await _smsFallbackPair({target,head}),{state,old,service,active,current,previous});
+    assert.deepEqual(evidence(),saved);
+    assert.deepEqual(physical(),before);
+    assertTerminalAcksIdle(path.join(state.root,'journals'));
+    assert.deepEqual(supplied,{session,inventory});
+    assertProtectedLock(repository);
+    return Object.freeze({publicationSha256:head,rollbackBuildId:old.buildId,activeBuildId:active.buildId,
+      supportUntil:previous.supportUntil,archiveSha256:saved.archive,unknownCount:holds.length});
+  } catch { throw Error('ERP_SMS_STAGE_STOPS_UNPROVEN'); }
+}
+
 async function main() {
   const [mode,repository,nginxId,sessionFile] = process.argv.slice(2);
   if(mode==='verify-checkpoint'){

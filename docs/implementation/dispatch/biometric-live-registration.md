@@ -247,6 +247,15 @@ against their prior images. After checking recovery and before replacement,
 the host requires staged coverage for every publication and the rollback
 image. An archived Worker alone cannot satisfy that requirement.
 
+For the first SMS migration, the host reopens the exact edge archive and
+transport hold before and after the stopped-reader comparisons. It checks
+the original nginx and edge identities, both stopped readers, the expired
+legacy binding, five unresolved socket intents and an idle acknowledgment
+queue. The retained API is rendered with its actual original Worker claim
+and verified downgrade input. The new Worker needs its own runtime binding
+before that API can serve. Expiration never authorizes deleting a binding,
+releasing an incident hold or retiring the rollback image.
+
 The host still refuses installation readiness and carrier staging.
 No approved executable currently recovers every interrupted installation
 under maintenance, preserves the legacy checkpoint and generation one, and

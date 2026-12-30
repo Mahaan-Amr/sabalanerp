@@ -73,7 +73,49 @@ function mountsFor(row, api, definition, volumes) {
   return [...mounts,registry];
 }
 
-function compose({plan, binding, claim, row, immutableImageInspect: image}) {
+// Before replacement only. The owner supplies the same frozen identity returned
+// by readPreviousWorkerIdentity and verified against verifyWorkerRollbackMember,
+// plus the original backend row from the stopped census. Never rebind the API.
+function checkWorkerChange(plan, previousWorker, stoppedWorker, api) {
+  const {worker, candidateInputs: inputs, previousBackend, candidateBackend, priorWorker} = plan;
+  const prior = worker.predecessor;
+  const {Config: config, State: state} = stoppedWorker;
+  const labels = config.Labels;
+  const digest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+  check(previousWorker && Object.isFrozen(previousWorker) && inputs && Object.isFrozen(inputs) &&
+    prior.service === 'backend' && same(plan.predecessors.filter(item => item.service === 'backend'), [prior]) &&
+    digest(prior.id) && previousWorker.containerId === prior.id && stoppedWorker.Id === prior.id &&
+    previousWorker.sourceCommit === workerCommit && previousWorker.backendImage === previousBackend &&
+    stoppedWorker.Image === previousBackend && config.Image === previousBackend &&
+    stoppedWorker.Name === '/sabalanerp-backend-1' && labels['com.docker.compose.service'] === 'backend' &&
+    labels['com.docker.compose.project'] === 'sabalanerp' && labels['com.docker.compose.oneoff'] === 'False' &&
+    labels['com.docker.compose.image'] === previousBackend &&
+    labels['io.sabalan.performance.source-commit'] === workerCommit &&
+    digest(previousWorker.configHash) && labels['com.docker.compose.config-hash'] === previousWorker.configHash &&
+    previousWorker.startedAt === state.StartedAt && hash([state.StartedAt, stoppedWorker.RestartCount]) === prior.lifetimeSha256 &&
+    state.Status === 'exited' && state.ExitCode === 0 && state.Pid === 0 && state.Error === '' &&
+    [state.Running,state.Restarting,state.Paused,state.Dead,state.OOMKilled].every(flag => flag === false) &&
+    digest(priorWorker) && prior.activeClaimSha256 === priorWorker && api.requiredEnvironment.ERP_API_WORKER_SHA256 === priorWorker);
+  for (const [key, value] of Object.entries({APP_COMMIT:workerCommit, DEPLOYMENT_RELEASE_ID:previousWorker.releaseId,
+    DEPLOYMENT_BACKEND_IMAGE:previousBackend})) {
+    check(same(config.Env.filter(line => line.startsWith(key + '=')), [key + '=' + value]));
+  }
+  const definitions = plan.definitions.filter(item => item.service === 'backend');
+  const [definition] = definitions;
+  check(definitions.length === 1 && definition.prior.id === prior.id && definition.prior.image === previousBackend &&
+    definition.prior.activeClaimSha256 === priorWorker && definition.prior.lifetimeSha256 === prior.lifetimeSha256 &&
+    definition.prior.mountsSha256 === prior.mountsSha256 && definition.staged.image === candidateBackend &&
+    definition.staged.status === 'created' && definition.staged.restart === 'no' &&
+    worker.role === 'standalone' && worker.buildId === null && worker.image === candidateBackend &&
+    typeof candidateBackend === 'string' && /^sha256:[a-f0-9]{64}$/.test(candidateBackend) &&
+    candidateBackend !== previousBackend && candidateBackend !== api.image &&
+    inputs.DEPLOYMENT_BACKEND_IMAGE === candidateBackend && inputs.PERFORMANCE_RELEASE_BACKEND_IMAGE === candidateBackend &&
+    inputs.DEPLOYMENT_APPLICATION_TOPOLOGY === 'erp-only' && digest(inputs.PERFORMANCE_RELEASE_SOURCE_HASH) &&
+    typeof worker.commit === 'string' && /^[a-f0-9]{40}$/.test(worker.commit) &&
+    inputs.APP_COMMIT === worker.commit && inputs.PERFORMANCE_RELEASE_COMMIT === worker.commit);
+}
+
+function compose({plan, binding, claim, row, immutableImageInspect: image, previousWorker, stoppedWorker}) {
   const {Config:config, HostConfig:host, State:state} = row;
   const carrier = plan.predecessors.find(item => item.id === row.Id);
   const api = createdErpApiCarrierPlan({binding,claim,carrier,priorWorker:plan.priorWorker});
@@ -81,8 +123,12 @@ function compose({plan, binding, claim, row, immutableImageInspect: image}) {
   const {service,buildId} = api;
   check(typeof binding.browserManifestSha256 === 'string' && typeof plan.previousBackend === 'string' &&
     /^sha256:[a-f0-9]{64}$/.test(plan.previousBackend) && plan.worker.predecessor.image === plan.previousBackend);
-  check(plan.worker.commit === workerCommit && plan.worker.image === plan.previousBackend &&
-    plan.candidateBackend === plan.previousBackend && plan.worker.predecessor.activeClaimSha256 === plan.priorWorker &&
+  if (plan.candidateBackend === plan.previousBackend) {
+    check(plan.worker.commit === workerCommit && plan.worker.image === plan.previousBackend);
+  } else {
+    checkWorkerChange(plan, previousWorker, stoppedWorker, api);
+  }
+  check(plan.worker.predecessor.activeClaimSha256 === plan.priorWorker &&
     claim.commit === apiCommit && api.image !== plan.previousBackend && /^[a-f0-9]{64}$/.test(binding.browserManifestSha256) &&
     same(plan.apiPlans.filter(item => item.service === service),[api]) &&
     same(plan.readers.filter(item => item.service === service),[{service,buildId,image:api.image}]) &&

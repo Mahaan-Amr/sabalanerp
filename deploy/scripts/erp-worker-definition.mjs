@@ -106,3 +106,60 @@ export function buildWorkerRecoveryDefinition(observation, trusted) {
     throw new Error('ERP_WORKER_DEFINITION_UNPROVEN');
   }
 }
+
+// Inside readWorkerRecoveryIndex's private consumer only. The caller owns the
+// borrowed bytes and supplies the original census and readVerifiedDefinitionPin()
+// result. Never derive either pin from the index or the decrypted definition.
+export function readPreviousWorkerIdentity(bytes, inventory, pin) {
+  try {
+    requireMatch(Buffer.isBuffer(bytes) && bytes.length > 0 && bytes.length <= 525000 &&
+      digest(pin.definitionSha256) && sha(bytes) === pin.definitionSha256 &&
+      digest(pin.inventorySha256) && sha(JSON.stringify(inventory)) === pin.inventorySha256 &&
+      inventory.format === 'sabalan-biometric-reader-inventory/v1');
+    const saved = JSON.parse(bytes.toString('utf8'));
+    requireMatch(saved.format === 'sabalan-erp-worker-definition/v1' && canonicalConfigurationSha256(saved) === pin.definitionSha256 &&
+      saved.inventorySha256 === pin.inventorySha256 && saved.deploymentId === inventory.deploymentId &&
+      typeof saved.deploymentId === 'string' && /^deploy-[a-zA-Z0-9_-]{1,153}$/.test(saved.deploymentId));
+
+    const workers = inventory.carriers.filter(item => item.service === 'backend');
+    const [worker] = workers;
+    const { identity, config, hostConfig, mounts, releaseId, sourceCommit, environmentBindSha256 } = saved;
+    const { containerId, imageId, startedAt } = identity;
+    requireMatch(workers.length === 1 && worker.status === 'running' && worker.health === 'healthy' &&
+      digest(containerId) && containerId === worker.id && typeof imageId === 'string' &&
+      /^sha256:[a-f0-9]{64}$/.test(imageId) && imageId === worker.image && imageId === inventory.previousBackend &&
+      typeof startedAt === 'string' && Number.isFinite(Date.parse(startedAt)) &&
+      digest(inventory.priorWorker) && saved.activeClaimSha256 === inventory.priorWorker &&
+      worker.activeClaimSha256 === inventory.priorWorker && digest(environmentBindSha256) &&
+      typeof sourceCommit === 'string' && /^[a-f0-9]{40}$/.test(sourceCommit) &&
+      typeof releaseId === 'string' && /^[0-9]{8}T[0-9]{6}Z-[a-f0-9]{12,16}-release$/.test(releaseId));
+
+    // observeWorkerInputs captured Config and HostConfig exactly, including
+    // Binds order. The census uses a different, order-independent mount hash.
+    requireMatch(canonicalConfigurationSha256({sourceCommit, releaseId, expectedIdentity: identity,
+      configSha256: canonicalConfigurationSha256(config), hostConfigSha256: canonicalConfigurationSha256(hostConfig), environmentBindSha256
+    }) === saved.snapshotSha256);
+    requireMatch(Array.isArray(mounts) && mounts.every((tuple, index) =>
+      Array.isArray(tuple) && tuple.length === 7 && typeof tuple[3] === 'string' &&
+      (!index || mounts[index - 1][3] < tuple[3])) &&
+      sha(JSON.stringify(mounts.map(tuple => sha(JSON.stringify(tuple))).sort())) === worker.mountsSha256);
+
+    const label = key => config.Labels['com.docker.compose.' + key];
+    const configHash = label('config-hash');
+    requireMatch(config.Image === imageId && label('image') === imageId && label('project') === 'sabalanerp' &&
+      label('service') === 'backend' && label('container-number') === '1' && label('oneoff') === 'False' &&
+      digest(configHash) && config.Labels['io.sabalan.performance.source-commit'] === sourceCommit &&
+      Array.isArray(config.Env));
+    for (const [key, value] of Object.entries({APP_COMMIT: sourceCommit, DEPLOYMENT_RELEASE_ID: releaseId,
+      DEPLOYMENT_BACKEND_IMAGE: imageId, SABALAN_DATABASE_TRANSPORT: 'native-postgres-v1'})) {
+      const entries = config.Env.filter(line => line.startsWith(key + '='));
+      requireMatch(entries.length === 1 && entries[0] === key + '=' + value);
+    }
+    // Only the previous release's render pins leave this function. The caller
+    // must compare the rendered configHash and retain its own lease checks.
+    return Object.freeze({containerId, startedAt, backendImage: imageId, releaseId, sourceCommit,
+      environmentBindSha256, configHash});
+  } catch {
+    throw new Error('ERP_WORKER_DEFINITION_UNPROVEN');
+  }
+}

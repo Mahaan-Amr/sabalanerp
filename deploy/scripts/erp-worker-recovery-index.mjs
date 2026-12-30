@@ -1,3 +1,4 @@
+import { readPreviousWorkerIdentity } from './erp-worker-definition.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
@@ -97,10 +98,11 @@ async function withIndex(owner, install, observation, inputs, consume) {
     const pins = objects();
     if (!install) await readWorkerRecoveryMember({ guard, storage, inventory, readVerifiedDefinitionPin }, reference, async bytes => {
       requireIndex(sha(bytes) === definitionSha256);
+      const previous = readPreviousWorkerIdentity(bytes, inventory, {inventorySha256, definitionSha256});
       if (consume !== undefined) {
         requireIndex(typeof consume === 'function' && same(objects(), pins) && same(read(), original));
         await check();
-        requireIndex(await consume(bytes) === undefined && sha(bytes) === definitionSha256);
+        requireIndex(await consume(bytes, previous) === undefined && sha(bytes) === definitionSha256);
       }
     });
     await check();

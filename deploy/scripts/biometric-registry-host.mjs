@@ -1577,7 +1577,7 @@ async function withInstallationOwner(input, work, observationOnly, recoverySteps
             await guard();
             const context = workerMemberContext(inventory, guard);
             const old = inventory.carriers.find(item => item.service === 'backend');
-            gate.workerReference = await readWorkerRecoveryIndex(context, async bytes => {
+            gate.workerReference = await readWorkerRecoveryIndex(context, async (bytes, previous) => {
               // This interruption resumes the original container. Compare
               // its effective state without requiring a replacement render.
               const saved = JSON.parse(bytes.toString('utf8'));
@@ -1587,14 +1587,12 @@ async function withInstallationOwner(input, work, observationOnly, recoverySteps
                 row.Image === old.image && row.State.Status === 'exited' && row.State.Pid === 0 &&
                 row.State.Running === false && row.State.Error === '' && row.State.ExitCode === 0 &&
                 !row.State.Restarting && !row.State.Paused && !row.State.OOMKilled && !row.State.Dead &&
-                saved.format === 'sabalan-erp-worker-definition/v1' && saved.deploymentId === inventory.deploymentId &&
-                saved.inventorySha256 === approval.inventorySha256 && saved.activeClaimSha256 === inventory.priorWorker &&
-                saved.identity.containerId === old.id && saved.identity.imageId === old.image &&
-                saved.identity.startedAt === row.State.StartedAt &&
+                previous.containerId === old.id && previous.backendImage === session.rollbackReleaseSet.backend &&
+                previous.startedAt === row.State.StartedAt &&
+                previous.configHash === row.Config.Labels['com.docker.compose.config-hash'] &&
                 sha(JSON.stringify([row.State.StartedAt, row.RestartCount])) === old.lifetimeSha256 &&
                 isDeepStrictEqual(row.Config, saved.config) && isDeepStrictEqual(row.HostConfig, saved.hostConfig));
               preservedReaderMounts(row, old, false);
-              required(sha(JSON.stringify(saved.mounts.map(tuple => sha(JSON.stringify(tuple))).sort())) === old.mountsSha256);
             });
             required(digest(gate.workerReference) && await guard());
           }

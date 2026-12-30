@@ -224,7 +224,7 @@ def _publish_restored(*, lock, session, identity, pin, candidate, retained, dead
                             'label=io.sabalan.deployment.id=' + operation).strip())
         remaining()
 
-    def command(action, boundary):
+    def command(action, boundary, outcome=None):
         verify()
         graph = transport.render_graph(ENV_FILE, identity, ROOT)
         image, = json.loads(_docker('image', 'inspect', session['controlImage']))
@@ -236,7 +236,9 @@ def _publish_restored(*, lock, session, identity, pin, candidate, retained, dead
             _render_checkpoint(argv, env, graph, identity)
             require(transport.verify_control_graph(operation, graph, candidate)
                     == transport.verify_original_roles(identity, graph, pin['release']['operation']))
-            require(boundary() is None)
+            require(boundary() is None and active_sql() is None and boundary() is None)
+            if outcome is not None:
+                before(outcome)
             verify()
             idle()
             output = subprocess.PIPE if action == 'notify-rollback' else subprocess.DEVNULL
@@ -256,7 +258,7 @@ def _publish_restored(*, lock, session, identity, pin, candidate, retained, dead
             env.clear()
 
     verify()
-    with terminal() as (off, before, finish):
+    with terminal() as (off, before, finish, active_sql):
         reply = command('rollback-off', closed)
         idle()
         off()
@@ -268,12 +270,8 @@ def _publish_restored(*, lock, session, identity, pin, candidate, retained, dead
             raise RuntimeError('ERP_SMS_ROLLBACK_NOTICE_UNPROVEN')
         outcome = _notice_result(reply, 'ROLLED_BACK')
 
-        def ready():
-            require(live_pair() is None)
-            before(outcome)
-
         action = 'finish-rollback' if outcome == 'ROLLED_BACK' else 'finish-rollback-notice-failure'
-        reply = command(action, ready)
+        reply = command(action, live_pair, outcome)
         # Only a dispatched finish can be reconciled by the original
         # journal and promoted database readers after a timeout.
         require(reply is None or reply.returncode == 0)

@@ -126,10 +126,12 @@ class RollbackJournal(unittest.TestCase):
                                                 guard=lambda: None, deadline=time.monotonic()+300)
 
     def test_original_owner_observes_single_deactivation_and_renamed_rollback(self):
-        with self.observe() as (off, before, after):
+        with self.observe() as (off, before, after, lease):
+            self.assertEqual(lease(), self.expiry)
             self.at = self.iso(datetime.now(timezone.utc))
             self.append('ROLLBACK_STARTED', 'maintenance-deactivation-requested')
             self.assertEqual(off()[:2], (self.current, self.stamp))
+            self.assertEqual(lease(), self.expiry)
             before('ROLLED_BACK')
             self.at = self.iso(datetime.now(timezone.utc))
             self.append('ROLLED_BACK', 'deployment-finished')
@@ -140,7 +142,8 @@ class RollbackJournal(unittest.TestCase):
             self.assertEqual(checksum, hashlib.sha256(self.raw).hexdigest())
 
     def test_pending_notice_binds_rollback_and_original_lease(self):
-        with self.observe() as (off, before, after):
+        with self.observe() as (off, before, after, lease):
+            self.assertEqual(lease(), self.expiry)
             requested = self.at = self.iso(datetime.now(timezone.utc))
             self.append('ROLLBACK_STARTED', 'maintenance-deactivation-requested')
             off()
@@ -154,7 +157,7 @@ class RollbackJournal(unittest.TestCase):
             notice.assert_called_once_with(requested, self.at, self.expiry)
 
     def test_rollback_rejects_missing_pending_notice_confirmation(self):
-        with self.assertRaisesRegex(RuntimeError, 'FINISH_JOURNAL_HOLD'), self.observe() as (off, before, after):
+        with self.assertRaisesRegex(RuntimeError, 'FINISH_JOURNAL_HOLD'), self.observe() as (off, before, after, _):
             self.at = self.iso(datetime.now(timezone.utc))
             self.append('ROLLBACK_STARTED', 'maintenance-deactivation-requested')
             off()
@@ -167,13 +170,35 @@ class RollbackJournal(unittest.TestCase):
             self.fail('accepted an unconfirmed pending notice')
 
     def test_same_bytes_rewritten_during_notification_invalidate_the_off_observation(self):
-        with self.assertRaisesRegex(RuntimeError, 'FINISH_JOURNAL_HOLD'), self.observe() as (off, before, _):
+        with self.assertRaisesRegex(RuntimeError, 'FINISH_JOURNAL_HOLD'), self.observe() as (off, before, _, _):
             self.at = self.iso(datetime.now(timezone.utc))
             self.append('ROLLBACK_STARTED', 'maintenance-deactivation-requested')
             off()
             self.sequence += 1  # advance simulated ctime/mtime without changing bytes
             before('ROLLED_BACK')
             self.fail('accepted a rewritten journal')
+
+    def test_rollback_without_final_mutation_heartbeat_cannot_enter_observer(self):
+        rows = self.raw.splitlines(keepends=True)
+        self.raw = b''.join(rows[:-1])
+        self.previous = json.loads(rows[-2])['hash']
+        self.sequence -= 1
+        self.current = dict(self.session, phase='ROLLBACK_STARTED')
+        self.append('ROLLBACK_STARTED')
+        info = self.info()
+        cut = self.current, self.stamp, (1, 21, info.st_size, self.sequence, self.sequence)
+        with self.assertRaisesRegex(RuntimeError, 'FINISH_JOURNAL_HOLD'), journal._rollback_finish_journal(
+                lock=self.lock, rollback_cut=cut, guard=lambda: None, deadline=time.monotonic()+300):
+            self.fail('accepted rollback without mutation heartbeat')
+
+    def test_lease_observer_rejects_rewritten_journal_before_notification(self):
+        with self.assertRaisesRegex(RuntimeError, 'FINISH_JOURNAL_HOLD'), self.observe() as (off, _, _, lease):
+            self.at = self.iso(datetime.now(timezone.utc))
+            self.append('ROLLBACK_STARTED', 'maintenance-deactivation-requested')
+            off()
+            self.sequence += 1
+            lease()
+            self.fail('accepted a changed journal after deactivation')
 
     def test_intervening_renewal_invalidates_original_cut(self):
         scope = self.observe()
@@ -182,7 +207,7 @@ class RollbackJournal(unittest.TestCase):
             self.fail('accepted a different lease cut')
 
     def test_rollback_cannot_record_forward_completion(self):
-        with self.assertRaisesRegex(RuntimeError, 'FINISH_JOURNAL_HOLD'), self.observe() as (off, before, _):
+        with self.assertRaisesRegex(RuntimeError, 'FINISH_JOURNAL_HOLD'), self.observe() as (off, before, _, _):
             self.at = self.iso(datetime.now(timezone.utc))
             self.append('ROLLBACK_STARTED', 'maintenance-deactivation-requested')
             off()
@@ -191,7 +216,7 @@ class RollbackJournal(unittest.TestCase):
 
     def test_pending_forward_result_does_not_trigger_rollback_notice(self):
         notice = Mock()
-        with self.assertRaisesRegex(RuntimeError, 'FINISH_JOURNAL_HOLD'), self.observe() as (off, before, after):
+        with self.assertRaisesRegex(RuntimeError, 'FINISH_JOURNAL_HOLD'), self.observe() as (off, before, after, _):
             self.at = self.iso(datetime.now(timezone.utc))
             self.append('ROLLBACK_STARTED', 'maintenance-deactivation-requested')
             off()
@@ -232,7 +257,7 @@ class RollbackJournal(unittest.TestCase):
                 self.fail('accepted less than 30 seconds remaining on the original lease')
 
     def test_extra_append_during_deactivation_cannot_be_ignored(self):
-        with self.assertRaisesRegex(RuntimeError, 'FINISH_JOURNAL_HOLD'), self.observe() as (off, _, _):
+        with self.assertRaisesRegex(RuntimeError, 'FINISH_JOURNAL_HOLD'), self.observe() as (off, _, _, _):
             self.at = self.iso(datetime.now(timezone.utc))
             self.beat('ROLLBACK_STARTED')
             self.append('ROLLBACK_STARTED', 'maintenance-deactivation-requested')

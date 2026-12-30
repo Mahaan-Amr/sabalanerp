@@ -15,6 +15,7 @@ class RestoredPublication(unittest.TestCase):
     def setUp(self):
         self.events = []
         self.active = lambda: None
+        self.active_sql = lambda: None
         self.session = dict(fixture.session, phase='ROLLBACK_STARTED')
         self.retained = dict(DEPLOYMENT_REMOTE_RETENTION_RECEIPT_SHA256=fixture.sha,
             DEPLOYMENT_REMOTE_RETENTION_RECEIPT='/app/deployment-reports/remote-retention-'
@@ -54,7 +55,7 @@ class RestoredPublication(unittest.TestCase):
     @contextmanager
     def terminal(self):
         self.events.append('watch')
-        yield (lambda: self.events.append('removed'), self.events.append, self.finish)
+        yield (lambda: self.events.append('removed'), self.events.append, self.finish, self.active_sql)
         self.events.append('confirmed')
         if self.terminal_result[0] == 'COMPLETED_WITH_NOTIFICATION_FAILURE':
             raise RuntimeError('DEPLOYMENT_NOTIFICATION_PENDING')
@@ -71,9 +72,9 @@ class RestoredPublication(unittest.TestCase):
 
     def test_return_requires_observed_removal_and_terminal_readback(self):
         self.assertEqual(self.publish(), self.terminal_result)
-        self.assertEqual(self.events, ['watch', 'closed', ('maintenance-off', 'ROLLBACK_STARTED', None),
-            'removed', 'open', ('dist/scripts/deployment-notify.js', 'ROLLBACK_STARTED', ''),
-            'open', 'ROLLED_BACK', ('finish', 'ROLLED_BACK', ''), 'readback', 'confirmed'])
+        self.assertEqual(self.events, ['watch', 'closed', 'closed', ('maintenance-off', 'ROLLBACK_STARTED', None),
+            'removed', 'open', 'open', ('dist/scripts/deployment-notify.js', 'ROLLBACK_STARTED', ''),
+            'open', 'open', 'ROLLED_BACK', ('finish', 'ROLLED_BACK', ''), 'readback', 'confirmed'])
 
     def test_definitive_notice_failure_preserves_rollback_for_reconciliation(self):
         self.notice = (1, b'', b'{"ok":false,"code":"NOT_SENT","message":"offline"}')
@@ -92,7 +93,7 @@ class RestoredPublication(unittest.TestCase):
         self.timeout = 'maintenance-off'
         with self.assertRaises((RuntimeError, subprocess.TimeoutExpired)):
             self.publish()
-        self.assertEqual(self.events, ['watch', 'closed', ('maintenance-off', 'ROLLBACK_STARTED', None), 'removed'])
+        self.assertEqual(self.events, ['watch', 'closed', 'closed', ('maintenance-off', 'ROLLBACK_STARTED', None), 'removed'])
 
     def test_notice_timeout_never_selects_a_finish_or_retries(self):
         self.timeout = 'dist/scripts/deployment-notify.js'
@@ -119,3 +120,15 @@ class RestoredPublication(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.publish()
         self.assertEqual(self.events, [])
+
+    def test_sql_loss_blocks_each_dispatch(self):
+        for stop in (0, 1, 2):
+            with self.subTest(stop=stop):
+                self.events.clear()
+                def active_sql():
+                    if sum(isinstance(row, tuple) for row in self.events) == stop:
+                        raise RuntimeError('lease lost')
+                self.active_sql = active_sql
+                with self.assertRaisesRegex(RuntimeError, 'lease lost'):
+                    self.publish()
+                self.assertEqual(sum(isinstance(row, tuple) for row in self.events), stop)

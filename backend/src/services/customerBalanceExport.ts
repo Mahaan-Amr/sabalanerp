@@ -4,8 +4,8 @@ import { AccountingCustomerTreasuryError } from './accountingCustomerTreasury';
 
 type Selection={customerId:string;kind:string;id:string;remaining:string};
 const key=(r:Selection)=>JSON.stringify([r.customerId,r.kind,r.id]);
-const headings={invoice:'فاکتورهای تسویه‌نشده',contract:'قراردادهای تسویه‌نشده',receipt:'دریافت‌های آزاد',other:'سایر بدهی‌های باز',advance:'پیش‌دریافت قراردادها'};
-const labels={original:'مبلغ کل',allocated:'تخصیص از دریافت',credit:'اعتبار',discount:'تخفیف',returned:'برگشت',corrected:'اصلاح',goods:'در انتظار خروج',invoices:'فاکتورهای باز',designated:'پیش‌دریافت مصرف‌نشده',reserved:'رزرو',refundable:'قابل استرداد',remaining:'مانده'};
+const headings={invoice:'فاکتورهای تسویه‌نشده',contract:'قراردادهای تسویه‌نشده',receipt:'مبالغ باز تخصیص‌نیافته'};
+const labels={original:'مبلغ کل',allocated:'تخصیص از دریافت',credit:'اعتبار',discount:'تخفیف',invoicedPaid:'فاکتورشده تسویه‌شده',invoicedOpen:'فاکتورشده باز',uninvoicedPaid:'فاکتورنشده تسویه‌شده',designated:'پیش‌دریافت مصرف‌نشده',reserved:'رزرو',refundable:'قابل استرداد',remaining:'مانده'};
 const date=(at?:string|Date)=>at ? new Date(at).toLocaleDateString('fa-IR',{timeZone:'Asia/Tehran'}):'';
 const money=(value?:string)=>value==null?'':value.replace('-','').length>15?value:Number(value);
 
@@ -22,10 +22,16 @@ export function selectBalanceRows(selected:Selection[],available:BalanceRow[]){
 
 function table(rows:BalanceRow[],at:Date){
   const title=headings[rows[0].kind]+' · '+date(at)+' · ریال';
-  const columns=(Object.keys(labels) as (keyof typeof labels)[]).filter(field=>rows.some(row=>row[field]!=null));
-  const header=['مشتری','شرح','تاریخ','وضعیت',...columns.map(k=>labels[k])];
-  const body=rows.map(row=>[row.customerName,row.label,date(row.at),row.status??'',...columns.map(k=>money(row[k]))]);
-  const footer=['جمع مانده',...Array(header.length-2).fill(''),money(String(rows.reduce((sum,row)=>sum+BigInt(row.remaining),0n)))];
+  const pool=rows[0].kind==='receipt';
+  const columns=(Object.keys(labels) as (keyof typeof labels)[]).filter(field=>
+    !(rows[0].kind==='contract' && field==='designated') && rows.some(row=>row[field]!=null));
+  const header=['مشتری','شرح',...(pool?['توضیح منشأ']:[]),'تاریخ','وضعیت',
+    ...columns.map(k=>k==='remaining' && rows[0].kind==='contract'?'فاکتورنشده باز':labels[k])];
+  const body=rows.map(row=>[row.customerName,row.label,...(pool?[row.description??'']:[]),date(row.at),row.status??'',...columns.map(k=>money(row[k]))]);
+  const total=(label:string,selected:BalanceRow[])=>[label,...Array(header.length-2).fill(''),
+    money(String(selected.reduce((sum,row)=>sum+BigInt(row.remaining),0n)))];
+  const footer=[total('جمع مانده',rows)];
+  if(pool) footer.unshift(total('جمع دریافت‌های باز',rows.filter(row=>row.sourceKind==='RECEIPT')));
   return {title,header,body,footer};
 }
 
@@ -34,7 +40,7 @@ export function balanceWorkbook(rows:BalanceRow[],at:Date){
   const book=XLSX.utils.book_new();
   book.Workbook={Views:[{RTL:true}]};
   const sheets=[
-    {name:'مانده‌ها',values:[[title],header,...body,footer]},
+    {name:'مانده‌ها',values:[[title],header,...body,...footer]},
     {name:'جزئیات',values:[['مشتری','مرجع','شرح','قرارداد','تاریخ','مبلغ (ریال)'],...rows.flatMap(row=>row.details.map(d=>
       [row.customerName,row.label,d.label,d.contractNumber??'',date(d.at),money(d.amount)]))]},
   ];
@@ -57,5 +63,5 @@ export function balanceHtml(rows:BalanceRow[],at:Date){
     tbody,tr{break-inside:avoid}thead,.total{background:#e8eef3;font-weight:bold}.detail{font-size:10px;line-height:1.9}
     </style><table><thead><tr><td colspan="${header.length}">بازار بزرگ سنگ سبلان · ${safe(title)}</td></tr><tr>${cells(header)}</tr></thead>
     ${body.map((values,i)=>`<tbody><tr>${cells(values)}</tr>${rows[i].details.map(d=>`<tr><td class="detail" colspan="${header.length}">${[d.label,d.contractNumber,date(d.at),money(d.amount)].filter(v=>v!=null&&v!=='').map(v=>safe(v!)).join(' · ')}</td></tr>`).join('')}</tbody>`).join('')}
-    <tbody><tr class="total">${cells(footer)}</tr></tbody></table></html>`;
+    <tbody>${footer.map(values=>`<tr class="total">${cells(values)}</tr>`).join('')}</tbody></table></html>`;
 }

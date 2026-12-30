@@ -1,3 +1,4 @@
+import { priorWorkerTuples } from './erp-worker-bind-identity.mjs';
 import { isDeepStrictEqual as same } from 'node:util';
 import { registrySource, registryTarget } from './biometric-registry-binding.mjs';
 
@@ -84,7 +85,8 @@ function compareMounts(row, staged) {
     }
   }
   check(registryCount === 1 && new Set(preserved.map(m => m[3])).size === preserved.length &&
-    same(preserved.sort(byDestination), staged.mounts));
+    (same(preserved.sort(byDestination), staged.mounts) ||
+      same(priorWorkerTuples(row.HostConfig, preserved), staged.mounts)));
 }
 
 // A short bind may become a structured bind when auto-creation is disabled.

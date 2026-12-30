@@ -57,7 +57,9 @@ export function captureRetainedApis(inventory, worker, readers = []) {
       labels['io.sabalan.performance.source-commit'] === env.APP_COMMIT);
     const mounts = Mounts.map(m => [m.Type,m.Name ?? null,m.Source,m.Destination,m.RW,m.Mode,m.Propagation ?? null])
       .sort((a,b) => a[3] < b[3] ? -1 : a[3] > b[3] ? 1 : 0);
-    return {id:old.id, service:old.service, image:Image, changes, mounts,
+    const composeVersion = labels['com.docker.compose.version'];
+    check(typeof composeVersion === 'string' && /^[0-9][0-9A-Za-z.+_-]*$/.test(composeVersion));
+    return {id:old.id, service:old.service, image:Image, changes, mounts, composeVersion,
       health:config.Healthcheck, groups:host.GroupAdd ?? [], environmentSha256:canonical(env)};
   });
 }

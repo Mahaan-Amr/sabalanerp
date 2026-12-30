@@ -58,8 +58,9 @@ const readinessFiles=[readiness,...scripts(['erp-fleet-review.mjs','erp-schema-c
 const smsPolicy='deploy/scripts/erp-sms-worker-compatibility.mjs';
 const workerRecoveryFiles=scripts(['biometric-worker-candidate-input.mjs','biometric-worker-candidate-render.mjs',
  'biometric-legacy-restore-plan.mjs','biometric-legacy-name-check.mjs','biometric-legacy-created.mjs','biometric-legacy-transition.mjs',
+ 'biometric-legacy-engine.mjs','biometric-legacy-engine-storage.mjs',
  'erp-worker-rollback-compose.mjs','erp-retained-api-rollback.mjs','erp-retained-api-recovery.mjs',
- 'erp-worker-created.mjs','erp-retained-api-created.mjs','erp-enrolled-cut.mjs',
+ 'erp-worker-bind-identity.mjs','erp-worker-created.mjs','erp-retained-api-created.mjs','erp-enrolled-cut.mjs',
  'erp-worker-staging-compose.mjs','erp-retained-api-staging.mjs',
  'erp-worker-restoration.mjs','erp-worker-recovery-index.mjs','erp-worker-previous-release.mjs',
  'erp-worker-recovery-member.mjs','erp-worker-definition.mjs',

@@ -1,3 +1,4 @@
+import { priorWorkerTuples } from './erp-worker-bind-identity.mjs';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual as same } from 'node:util';
 import { digest } from './biometric-registry-state.mjs';
@@ -82,7 +83,7 @@ function storage(row, item, graph, spec) {
   check(expected.size === spec.volumes.length && expected.size === row.Mounts.length);
   const binds = new Map();
   const volumes = new Map();
-  const pins = [];
+  const tuples = [];
   for (const m of row.Mounts) {
     const mount = expected.get(m.Destination);
     check(expected.delete(m.Destination) && mount.type === m.Type && typeof m.RW === 'boolean' &&
@@ -96,9 +97,11 @@ function storage(row, item, graph, spec) {
         (m.Propagation === 'rprivate' || nativeApiSlotBind(m, item.service)));
       binds.set(m.Destination, m);
     }
-    pins.push(hash([m.Type, m.Name ?? null, m.Source ?? null, m.Destination, m.RW, m.Mode, m.Propagation ?? null]));
+    tuples.push([m.Type, m.Name ?? null, m.Source ?? null, m.Destination, m.RW, m.Mode, m.Propagation ?? null]);
   }
-  check(!expected.size && hash(pins.sort()) === item.mountsSha256);
+  const matches = rows => hash(rows.map(t => hash(t)).sort()) === item.mountsSha256;
+  check(!expected.size && (matches(tuples) || (item.service === 'backend' &&
+    matches(priorWorkerTuples(row.HostConfig, tuples)))));
   // Effective mounts alone cannot show whether a missing bind source
   // would be created. Require each bind in the structured Docker request.
   for (const m of row.HostConfig.Mounts ?? []) {

@@ -1,3 +1,4 @@
+import { priorWorkerTuples } from './erp-worker-bind-identity.mjs';
 import {nativeApiSlotBind} from './erp-api-carrier.mjs';
 import fs from 'node:fs';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -687,11 +688,13 @@ function preservedReaderMounts(row, predecessor, staged) {
   const mounts = row.Mounts.filter(m => m.Destination !== registryTarget);
   required(mounts.length === row.Mounts.length - Number(staged) &&
     new Set(row.Mounts.map(m => m.Destination)).size === row.Mounts.length);
-  const pins = mounts.map(m => sha(JSON.stringify([m.Type, m.Name ?? null, m.Source ?? null,
-    m.Destination, m.RW, m.Mode ?? null, m.Propagation ?? null])));
+  const tuples = mounts.map(m => [m.Type, m.Name ?? null, m.Source ?? null,
+    m.Destination, m.RW, m.Mode ?? null, m.Propagation ?? null]);
+  const matches = rows => sha(JSON.stringify(rows.map(t => sha(JSON.stringify(t))).sort())) === predecessor.mountsSha256;
   // The checkpoint commits to absolute sources. It cannot authorize a
   // different release directory just because the destination is unchanged.
-  required(sha(JSON.stringify(pins.sort())) === predecessor.mountsSha256);
+  required(matches(tuples) || (staged && predecessor.service === 'backend' &&
+    matches(priorWorkerTuples(row.HostConfig, tuples))));
 }
 
 function inspectCreatedWorker(row, worker) {

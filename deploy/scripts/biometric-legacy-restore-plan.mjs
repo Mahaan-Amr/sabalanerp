@@ -58,24 +58,28 @@ export async function legacyRestorePlan(options) {
   return plan;
 }
 
-// Borrow both legacy buffers synchronously, once, in the original host
-// inspection. The host retains its name checks and unconditional hold.
+// Claim both comparisons together. Never put the pins back on the plan,
+// even if the owner fails after obtaining only part of the Engine results.
 export async function withLegacyRestoreInputs(options, plan, consume) {
   const pins = comparisons.get(plan);
   check(pins && comparisons.delete(plan) && typeof consume === 'function' &&
     !types.isAsyncFunction(consume) && !types.isGeneratorFunction(consume) && !types.isProxy(consume));
   const result = await renderPair(options, {plan, pins, consume});
   check(same(result.plan, plan));
-}
 
-// No creation authority. The restoring owner supplies the exact Engine
-// results under its own phase guard, after removing any staged names.
-// Reuse the sealed inputs while both buffers are live and zero them on exit.
-export async function checkLegacyCreation(options, plan, {before, after, createdIds}) {
-  await withLegacyRestoreInputs(options, plan, (worker, api) => {
-    verifyLegacyCreationCensus({plan, inventory: options.context.inventory,
-      before, after, createdIds}, worker, api);
-  });
+  // Only the transition retains this one-shot verifier. Reopen the member
+  // against the original pins; no buffers survive the first borrow.
+  let pending = true;
+  return async function checkLegacyCreation(observation) {
+    check(pending);
+    pending = false;
+    const {before, after, createdIds} = observation;
+    const verified = await renderPair(options, {plan, pins, consume(worker, api) {
+      verifyLegacyCreationCensus({plan, inventory: options.context.inventory,
+        before, after, createdIds}, worker, api);
+    }});
+    check(same(verified.plan, plan));
+  };
 }
 
 async function renderPair({context, prior, session, reports, pin, recheck,
@@ -147,7 +151,13 @@ async function renderPair({context, prior, session, reports, pin, recheck,
             sha(JSON.stringify(inventory)) === cut.inventorySha256);
           consumed = true;
           const {consume} = borrow;
-          check(consume(workerInput, input) === undefined &&
+          // Versions and original mount tuples are supplied only by the sealed
+          // member. Older members remain readable for inspection.
+          const metadata = new Map([
+            [worker.service, {mounts:saved.mounts, previousVersion:saved.config.Labels['com.docker.compose.version']}],
+            [api.service, {mounts:entry.mounts, previousVersion:entry.composeVersion}],
+          ]);
+          check(consume(workerInput, input, metadata) === undefined &&
             sha(workerInput) === renders.get(worker.service).inputSha256 &&
             sha(input) === renders.get(api.service).inputSha256);
         }

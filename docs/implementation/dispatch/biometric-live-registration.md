@@ -530,6 +530,14 @@ replacing the public pin invalidates in-flight checks. No application key,
 rollback credential, workstation export or unsigned local approval can replace
 this pin. Absence of the key, issuer or a valid fresh response closes the gate.
 
+For first installation only, an independent administrator can call
+`installBiometricAdmissionPublicKey` in `scripts/biometric-admission-public-install.mjs`
+under the deployment lock on FD 9, before any session or registry exists.
+Supply the public DER and an independently authenticated fingerprint. The
+helper reads the file back before and after publishing it as 0400. An existing
+name, including an incomplete file, requires separate reconciliation. This
+helper cannot issue admission decisions or rotate an existing key.
+
 The host resolves reports, secrets and the production backup host from the
 pinned production environment. Use the existing local-rollback-key and
 remote-recovery-public.pem files. Provision the following isolated directories.

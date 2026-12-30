@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
-import { isDeepStrictEqual as same } from 'node:util';
+import { isDeepStrictEqual as same, types } from 'node:util';
+import { withLegacyEngineRequests } from './biometric-legacy-engine.mjs';
 import { digest } from './biometric-registry-state.mjs';
-import { legacyRestorePlan, checkLegacyCreation } from './biometric-legacy-restore-plan.mjs';
+import { legacyRestorePlan, withLegacyRestoreInputs } from './biometric-legacy-restore-plan.mjs';
 
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const failure = () => new Error('ERP_LEGACY_TRANSITION_HOLD');
@@ -17,7 +18,7 @@ export async function bindLegacyTransition(options, first, readerCensus) {
   const original = hash([session, pin, prior, first]);
   const definition = {inventorySha256: prior.inventorySha256, definitionSha256: prior.definitionSha256};
   let state = 'original', busy = false;
-  let plan, before, expected, ids, results;
+  let plan, before, after, expected, ids, results, version;
 
   function fixed() {
     check(state !== 'failed' && process.pid === owner && session.bootstrap === false &&
@@ -54,6 +55,10 @@ export async function bindLegacyTransition(options, first, readerCensus) {
       const result = await originalCheck();
       check(result === undefined || result === true);
       await ownership();
+    } else if (state === 'returned') {
+      // The first guard after the synchronous borrow must account for the
+      // exact IDs before switching to a stable post-creation census.
+      await checkCreated();
     } else {
       check(['vacant', 'comparing', 'compared'].includes(state));
       check(hash(await census()) === expected);
@@ -69,7 +74,7 @@ export async function bindLegacyTransition(options, first, readerCensus) {
       busy = false;
     } catch {
       state = 'failed';
-      before = undefined;
+      before = after = undefined;
       throw failure();
     }
   }
@@ -93,6 +98,7 @@ export async function bindLegacyTransition(options, first, readerCensus) {
       check(first.length === preserved.length + staged.size &&
         preserved.length + plan.readers.length === inventory.carriers.length);
       before = await census();
+      fixed();
       check(same(before, preserved) && before.every(row => row.State.Status === 'exited' &&
         inventory.carriers.some(old => old.id === row.Id && old.image === row.Image &&
           old.service === row.Config.Labels['com.docker.compose.service'])));
@@ -102,37 +108,67 @@ export async function bindLegacyTransition(options, first, readerCensus) {
     });
   }
 
-  // Only the creating owner can supply these actual results. Do not select
-  // an ID from a name, a label, an inventory entry or a census difference.
-  async function checkCreated(createdIds) {
+  async function checkCreated() {
+    check(state === 'returned' && hash(before) === expected);
+    after = await census();
+    fixed();
+    const remaining = new Map(after.map(row => [row.Id, row]));
+    for (const old of before) {
+      check(same(remaining.get(old.Id), old) && remaining.delete(old.Id));
+    }
+    for (const [service, id] of ids) {
+      const row = remaining.get(id);
+      check(row && remaining.delete(id) && row.State.Status === 'created' &&
+        row.Config.Labels['com.docker.compose.version'] === version &&
+        row.Config.Labels['com.docker.compose.service'] === service);
+    }
+    check(!remaining.size);
+    expected = hash(after);
+    state = 'comparing';
+    await recheck();
+  }
+
+  // Only the owner can supply Engine results, synchronously while both
+  // inputs are live. Never infer IDs from names or a census difference.
+  async function withCreationInputs({composeVersion, observations}, consume) {
     await exclusive(async () => {
-      check(state === 'vacant' && createdIds instanceof Map &&
-        createdIds.size === plan.readers.length && hash(before) === expected);
-      results = createdIds;
-      ids = new Map(createdIds);
-      const previous = new Set([...inventory.carriers.map(old => old.id), ...first.map(row => row.Id)]);
-      check(new Set(ids.values()).size === ids.size && plan.readers.every(({service}) =>
-        digest(ids.get(service)) && !previous.has(ids.get(service))));
-      const after = await census();
-      const remaining = new Map(after.map(row => [row.Id, row]));
-      for (const old of before) {
-        check(same(remaining.get(old.Id), old) && remaining.delete(old.Id));
-      }
-      for (const [service, id] of ids) {
-        const row = remaining.get(id);
-        check(row && remaining.delete(id) && row.State.Status === 'created' &&
-          row.Config.Labels['com.docker.compose.service'] === service);
-      }
-      check(!remaining.size);
-      expected = hash(after);
-      state = 'comparing';
+      check(state === 'vacant' && typeof consume === 'function' &&
+        !types.isAsyncFunction(consume) && !types.isGeneratorFunction(consume) && !types.isProxy(consume));
       await recheck();
-      await checkLegacyCreation(bound, plan, {before, after, createdIds: ids});
+      const checkLegacyCreation = await withLegacyRestoreInputs(bound, plan, (worker, api, metadata) => {
+        fixed();
+        check(state === 'vacant' && hash(before) === expected);
+        version = composeVersion;
+        const evidence = new Map();
+        check(types.isMap(observations) && observations.size === plan.readers.length);
+        for (const {service} of plan.readers) {
+          const {image, volumes} = observations.get(service);
+          evidence.set(service, {...metadata.get(service), image, volumes});
+        }
+        const createdIds = withLegacyEngineRequests({plan, inventory, composeVersion, evidence},
+          worker, api, requests => {
+            fixed();
+            return consume(requests);
+          });
+        fixed();
+        check(types.isMap(createdIds) && Object.getPrototypeOf(createdIds) === Map.prototype &&
+          Reflect.ownKeys(createdIds).length === 0 && createdIds.size === plan.readers.length);
+        results = createdIds;
+        ids = new Map(createdIds);
+        const previous = new Set([...inventory.carriers.map(old => old.id), ...first.map(row => row.Id)]);
+        check(new Set(ids.values()).size === ids.size && plan.readers.every(({service}) =>
+          digest(ids.get(service)) && !previous.has(ids.get(service))));
+        state = 'returned';
+      });
+      check(state === 'comparing' && hash(after) === expected);
       await recheck();
-      before = undefined;
+      await checkLegacyCreation({before, after, createdIds: ids});
+      await recheck();
+      fixed();
+      before = after = undefined;
       state = 'compared';
     });
   }
 
-  return Object.freeze({plan, recheck: () => exclusive(recheck), captureBefore, checkCreated});
+  return Object.freeze({plan, recheck: () => exclusive(recheck), captureBefore, withCreationInputs});
 }

@@ -124,8 +124,11 @@ export async function observeBiometricLease(session, retiredNamespace) {
 
 async function requestIndependentReview(review, command, kind) {
   const {createConnection} = await import('node:net');
-  required(digest(review.operationId) && (kind === 'enrolled-return' ? command === 'enrolled-rollback-carriers' : /^installation-[a-z-]+$/.test(command) &&
-    ['installation-gate','installation-staged'].includes(kind)));
+  required(digest(review.operationId) && (
+    kind === 'enrolled-return' ? command === 'enrolled-rollback-carriers' :
+    kind === 'installation-gate' ? /^installation-[a-z-]+$/.test(command) :
+    kind === 'installation-staged' ? command === 'installation-stage' :
+    command === 'installation-initialize' && ['installation','initial','installation-completion'].includes(kind)));
   const socket = createConnection('/var/lib/sabalan-blue-green/sms-review.sock');
   try {
     await new Promise((resolve,reject) => {
@@ -2214,7 +2217,7 @@ async function withInstallationOwner(input, work, observationOnly, recoverySteps
         store: new FilesystemRemoteCheckpointStore(inbox, {maxTransientUploadRetries: 0})});
       requestedAt = Date.now();
       await review.request('installation-gate', {});
-      if (preflight || capturing || checking || executing || closing || preparing || staging) {
+      if (preflight || capturing || checking || executing || closing || preparing || staging || initializing) {
         await guard();
         await requestIndependentReview(review, command, 'installation-gate');
         await guard();
@@ -2802,6 +2805,7 @@ async function withInstallationOwner(input, work, observationOnly, recoverySteps
           recoveryReference !== approval.legacyCheckpoint && isDeepStrictEqual(value, completed));
         await gate.checkStagedFleet();
         await review.request('installation-completion', {completed});
+        await requestIndependentReview(review, 'installation-initialize', 'installation-completion');
         completion = await review.read('installation-completion');
         required(completion.stagedOperationId === approval.stagedOperationId &&
           completion.stagedFleetSha256 === approval.stagedFleetSha256 &&
@@ -3957,6 +3961,7 @@ async function installationScope({observeReaders, inspecting, repairing, inspect
   const review = independentRegistryReview({trust, store: reviewStore, local: localRoot, remote: remoteRoot,
     guard: guardCut, challenge});
   await review.request('installation', {});
+  await requestIndependentReview(review, 'installation-initialize', 'installation');
   const approval = await review.read('installation');
   const baseline = sha(snapshot(base, {}));
   required(isDeepStrictEqual(installationGate.getStore()?.readerRecovery,
@@ -4006,6 +4011,7 @@ async function installationScope({observeReaders, inspecting, repairing, inspect
       empty();
       await checkJournal(record, false);
       await review.request('initial', {preparation: record});
+      await requestIndependentReview(review, 'installation-initialize', 'initial');
       const decision = await review.read('initial');
       required(decision.installation === cut.hash && isDeepStrictEqual(decision.preparation, record) &&
         decision.initialMemberSha256 === baseline && decision.encryptedBackup === record.reference);

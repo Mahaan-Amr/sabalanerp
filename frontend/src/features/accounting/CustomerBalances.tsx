@@ -60,6 +60,15 @@ type Props = {
   onNavigate?: (row: BalanceRow, action: 'allocate' | 'receive' | 'discount' | 'contract' | 'refund') => void;
 };
 
+export function balanceSourceKey(row: BalanceRow) {
+  if (row.kind !== 'receipt' || !row.sourceKind) return undefined;
+  return (row.sourceKind === 'RECEIPT' ? 'receipt:' : 'credit:') + row.id;
+}
+
+function refundable(row: BalanceRow) {
+  return row.sourceKind === 'RECEIPT' || row.sourceKind === 'PROJECT_RETURN' ? row.refundable : undefined;
+}
+
 function amounts(row: BalanceRow) {
   const values: [string, string | undefined][] = row.kind === 'contract' ? [
     ['فاکتورشده و تسویه‌شده', row.invoicedPaid], ['فاکتورشده و تسویه‌نشده', row.invoicedOpen],
@@ -69,7 +78,7 @@ function amounts(row: BalanceRow) {
     ['تخصیص از دریافت', row.allocated], ['سایر اعتبارها', row.credit],
     ['تخفیف', row.discount],
     ['اختصاص‌یافته مصرف‌نشده', row.designated], ['رزروشده', row.reserved],
-    ['قابل استرداد', row.sourceKind === 'RECEIPT' ? row.refundable : undefined],
+    ['قابل استرداد', refundable(row)],
   ];
   return values.flatMap(([label, amount]) => amount == null ? [] : [{ label, value: accountMoney(amount) }]);
 }
@@ -121,7 +130,7 @@ function BalanceItem({ row, customerId, onNavigate, onEvidence, canEdit, canMana
           {canEdit && row.kind === 'receipt' && <ErpButton label={row.sourceKind === 'RECEIPT' ? 'تخصیص وجه' : 'تخصیص اعتبار'} onClick={() => navigate(row, 'allocate')} />}
           {!shared && row.contractId &&
             <ErpButton label="مشاهده قرارداد" onClick={() => navigate(row, 'contract')} />}
-          {canRefund && row.kind === 'receipt' && row.sourceKind === 'RECEIPT' && BigInt(row.refundable ?? '0') > BigInt(0) &&
+          {canRefund && row.kind === 'receipt' && BigInt(refundable(row) ?? '0') > BigInt(0) &&
             <ErpButton label="استرداد" onClick={() => navigate(row, 'refund')} />}
         </>}
       </div>
@@ -144,6 +153,9 @@ export function BalanceResults({ report, kind, asOf, ...props }: Props & {
   ].join(' ')).includes(term)));
   const total = rows.reduce((sum, row) => sum + BigInt(row.remaining), BigInt(0));
   const receipts = rows.reduce((sum, row) => row.sourceKind === 'RECEIPT' ? sum + BigInt(row.remaining) : sum, BigInt(0));
+  const combined = props.customerId && !term && !report.issues.length ? report.rows.reduce((sum, row) =>
+    row.customerId === props.customerId && (row.kind === 'invoice' || row.kind === 'contract')
+      ? sum + BigInt(row.remaining) : sum, BigInt(0)) : undefined;
   const title = categories[kind];
   const hasOpen = (group: Kind) => report.rows.some(row =>
     row.customerId === props.customerId && row.kind === group && BigInt(row.remaining) > BigInt(0));
@@ -173,13 +185,14 @@ export function BalanceResults({ report, kind, asOf, ...props }: Props & {
       title={report.issues.length.toLocaleString('fa-IR')+' مورد نیازمند بررسی · مبالغ نامشخص در جمع نیامده‌اند'}>
       {report.issues.map(issue => <p key={issue}>{issue}</p>)}
     </ErpDisclosure>}
-    {rows.length ? <>
-      <ErpMetricGrid label={title} items={[
+    {(rows.length > 0 || combined !== undefined) && <ErpMetricGrid label={title} items={[
         { label: 'جمع مانده', value: accountMoney(total.toString()), tone: 'primary' },
+        ...(combined !== undefined ? [{ label: 'جمع ماندهٔ فاکتورها و قراردادها', value: accountMoney(combined.toString()) }] : []),
         ...(kind === 'receipt' ? [{ label: 'جمع دریافت‌های آزاد', value: accountMoney(receipts.toString()) }] : []),
         { label: 'تعداد اقلام', value: rows.length.toLocaleString('fa-IR') },
         ...(!props.customerId ? [{ label: 'تعداد مشتریان', value: new Set(rows.map(row => row.customerId)).size.toLocaleString('fa-IR') }] : []),
-      ]} />
+      ]} />}
+    {rows.length ? <>
       {report.canExport && props.canExport !== false && <div className="flex flex-wrap gap-2">
         <ErpButton label="خروجی پی‌دی‌اف" disabled={busy} onClick={() => void download('pdf')} />
         <ErpButton label="خروجی اکسل" disabled={busy} onClick={() => void download('xlsx')} />

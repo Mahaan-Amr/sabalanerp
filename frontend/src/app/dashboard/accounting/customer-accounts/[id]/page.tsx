@@ -11,7 +11,7 @@ import scope from '@/features/accounting/customerFinanceScope.module.css';
 import { customerAccountHistory } from '@/features/accounting/customerAccountHistory';
 import { customerOverview, rialText, type OverviewCard } from '@/features/accounting/customerOverview';
 import { contractBalances, type ContractBalanceRow } from '@/features/accounting/customerAssigned';
-import { CustomerBalances } from '@/features/accounting/CustomerBalances';
+import { balanceSourceKey, CustomerBalances } from '@/features/accounting/CustomerBalances';
 import { Discounts, PendingDepartures, SaleActions, SaleDocuments } from '@/features/accounting/CustomerStatementTrips';
 import type { InvoiceRelease } from '@/features/accounting/customerAssigned';
 import { ErpCheckbox, ErpIconButton, ErpSelect, ErpPressable, ErpBadge, ErpButton, ErpCard, ErpDisclosure, ErpEmptyState, ErpField, ErpInlineState, ErpInput, ErpPersianDateField, ErpSection, ErpSegmentedControl, ErpSheet, ErpSummaryGrid, ErpPage, type ErpAction } from '@/components/erp';
@@ -124,7 +124,7 @@ export default function CustomerAccountDetailPage() {
   }, [detailKey]);
   useEffect(() => { setDetailKey(undefined); }, [accountId]);
   const [search, setSearch] = useState('');
-  const [operation, setOperation] = useState<{ kind: Exclude<AccountOperationKind, 'ALLOCATION'>; allocationId?: string; initialReceiptId?: string; targets?:string[]; invoiceRelease?:InvoiceRelease }>();
+  const [operation, setOperation] = useState<{ kind: Exclude<AccountOperationKind, 'ALLOCATION'>; allocationId?: string; initialReceiptId?: string; initialRefundSource?: string; targets?:string[]; invoiceRelease?:InvoiceRelease }>();
   const [statementVersion,bumpStatement] = useState(0);
   const [allocationSource, setAllocationSource] = useState<{ keys: string[]; targets?:string[]; exclusive?: boolean; revision: number }>();
   const [exporting, setExporting] = useState(false);
@@ -331,8 +331,9 @@ export default function CustomerAccountDetailPage() {
             setSearch(data.contracts.find(c=>c.id===row.contractId)?.contractNumber || '');
             setTab('contracts'); return;
           }
-          if(action==='refund' && data.capabilities.canRefund){
-            setOperation({kind:'REFUND',initialReceiptId:row.id}); return;
+          const sourceKey = balanceSourceKey(row);
+          if(action==='refund' && data.capabilities.canRefund && sourceKey){
+            setOperation({kind:'REFUND',initialRefundSource:sourceKey}); return;
           }
           if(action==='discount' && data.capabilities.canReviewDispatch){
             if(row.invoiceId && data.dispatchTrips?.some(t=>t.postings.some(p=>p.id===row.invoiceId))) setSettlementId(row.invoiceId);
@@ -346,7 +347,7 @@ export default function CustomerAccountDetailPage() {
           if(targets && !targets.length){setError('ماندهٔ باز در پرونده پیدا نشد. پرونده را به‌روز کنید.');return;}
           if(action==='receive') setOperation({kind:'RECEIPT',targets});
           if(action==='allocate'){
-            setAllocationSource(prev=>({keys:row.kind==='receipt'?[(row.sourceKind==='RECEIPT'?'receipt:':'credit:')+row.id]:[],targets,exclusive:true,revision:(prev?.revision??0)+1}));
+            setAllocationSource(prev=>({keys:sourceKey ? [sourceKey] : [],targets,exclusive:true,revision:(prev?.revision??0)+1}));
             setTab('allocation');
           }
         }}/>}
@@ -458,7 +459,7 @@ export default function CustomerAccountDetailPage() {
     </ErpSheet>
     {data && discountOpen && <CustomerDiscountFlow accountId={accountId} account={data} onClose={()=>setDiscountOpen(false)}
       onSaved={()=>{setDiscountOpen(false);setSuccess('سند تخفیف مشتری ثبت شد.');void load(true);}} />}
-    {data && operation && <CustomerAccountOperationFlow key={`${operation.kind}:${operation.allocationId || ''}`} accountId={accountId} account={data} kind={operation.kind} allocationId={operation.allocationId} initialReceiptId={operation.initialReceiptId} invoiceRelease={operation.invoiceRelease}
+    {data && operation && <CustomerAccountOperationFlow key={`${operation.kind}:${operation.allocationId || ''}`} accountId={accountId} account={data} kind={operation.kind} allocationId={operation.allocationId} initialReceiptId={operation.initialReceiptId} initialRefundSource={operation.initialRefundSource} invoiceRelease={operation.invoiceRelease}
       onClose={() => setOperation(undefined)} onSaved={async ids => {
         setSuccess(`${accountOperationLabels[operation.kind]} با موفقیت ثبت شد.`);
         const refreshed = await load(true);

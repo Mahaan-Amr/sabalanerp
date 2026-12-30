@@ -24,8 +24,8 @@ function updateShare(current: ShareDraft, part: string, id: string, value: strin
 
 import type { InvoiceRelease } from './customerAssigned';
 
-export default function CustomerAccountOperationFlow({ accountId, account, kind, allocationId, invoiceRelease, initialReceiptId, onClose, onSaved }: {
-  accountId: string; account: CustomerAccount; kind: Exclude<AccountOperationKind, 'ALLOCATION'>; allocationId?: string; invoiceRelease?: InvoiceRelease; initialReceiptId?: string; onClose: () => void; onSaved: (receiptIds?: string[]) => Promise<void>;
+export default function CustomerAccountOperationFlow({ accountId, account, kind, allocationId, invoiceRelease, initialReceiptId, initialRefundSource, onClose, onSaved }: {
+  accountId: string; account: CustomerAccount; kind: Exclude<AccountOperationKind, 'ALLOCATION'>; allocationId?: string; invoiceRelease?: InvoiceRelease; initialReceiptId?: string; initialRefundSource?: string; onClose: () => void; onSaved: (receiptIds?: string[]) => Promise<void>;
 }) {
   const [context, setContext] = useState<CustomerFinanceContext>();
   const [contextError, setContextError] = useState<string>();
@@ -41,7 +41,7 @@ export default function CustomerAccountOperationFlow({ accountId, account, kind,
   const [selectedMethod, setReceiptMethod] = useState<'BANK' | 'CHEQUE' | 'MIXED'>();
   const [chequeDraft, setChequeDraft] = useState(emptyChequeReceipt);
   const [financialId, setFinancialId] = useState('');
-  const [source, setSource] = useState(initialReceiptId ? 'receipt:' + initialReceiptId : '');
+  const [source, setSource] = useState(initialRefundSource ?? (initialReceiptId ? 'receipt:' + initialReceiptId : ''));
   const [debtAmounts, setDebtAmounts] = useState<Record<string, string>>({});
   const [reason, setReason] = useState('');
   const [replacementId, setReplacementId] = useState('');

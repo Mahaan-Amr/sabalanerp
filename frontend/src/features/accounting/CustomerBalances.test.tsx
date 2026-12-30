@@ -2,7 +2,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { BalanceResults, CustomerBalances, readBalances, type BalanceRow } from './CustomerBalances';
+import { BalanceResults, CustomerBalances, balanceSourceKey, readBalances, type BalanceRow } from './CustomerBalances';
 
 const invoice: BalanceRow = {
   customerId: 'p', customerName: 'مشتری', kind: 'invoice', invoiceId: 'inv', id: 'one', label: 'صورتحساب یک',
@@ -113,4 +113,25 @@ test('free amounts show source descriptions and count only receipts as receipts'
     'تخصیص اعتبار', 'فقط برای فاکتور فروش همین مشتری']) assert.ok(html.includes(label), label);
   assert.equal(html.match(/>استرداد</g)?.length, 1);
   assert.equal(html.match(/قابل استرداد/g)?.length, 1);
+});
+
+test('a refundable project return uses its credit identity for refund and allocation', () => {
+  const credit: BalanceRow = { ...invoice, kind: 'receipt', sourceKind: 'PROJECT_RETURN', id: 'return', refundable: '5' };
+  const display = (row: BalanceRow) => renderToStaticMarkup(<BalanceResults report={{ canExport: false, issues: [], rows: [row] }}
+    kind="receipt" asOf="" customerId="p" canEdit canRefund onNavigate={() => {}} />);
+  assert.match(display(credit), />استرداد</);
+  assert.doesNotMatch(display({ ...credit, refundable: '0' }), />استرداد</);
+  assert.equal(balanceSourceKey(credit), 'credit:return');
+  assert.equal(balanceSourceKey({ ...credit, sourceKind: 'RECEIPT' }), 'receipt:return');
+  assert.equal(balanceSourceKey(invoice), undefined);
+});
+
+test('combined open balance includes only invoice and contract, separate from free amounts', () => {
+  const rows: BalanceRow[] = [{ ...invoice, remaining: '300' }, { ...invoice, kind: 'contract', remaining: '400' },
+    { ...invoice, kind: 'receipt', remaining: '150', sourceKind: 'RECEIPT' }];
+  const html = renderToStaticMarkup(<BalanceResults report={{ canExport: false, issues: [], rows }}
+    kind="invoice" asOf="" customerId="p" />);
+  assert.match(html, /جمع ماندهٔ فاکتورها و قراردادها/);
+  assert.match(html, /۷۰۰ ریال/);
+  assert.doesNotMatch(html, /۸۵۰ ریال/);
 });

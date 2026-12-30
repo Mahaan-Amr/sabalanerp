@@ -17,7 +17,6 @@ from erp_sms_gates_journal import _journal_entries
 from native_advisory import InheritedHost
 
 
-@contextmanager
 def _finish_journal(*, lock, traffic_cut, guard, deadline):
     """Enter with the original traffic heartbeat cut before maintenance-off.
 
@@ -26,6 +25,22 @@ def _finish_journal(*, lock, traffic_cut, guard, deadline):
     The live lease guard applies only before finish. The caller must separately
     verify terminal database state and public ingress.
     """
+    return _observe_finish(lock, traffic_cut, guard, deadline, rollback=False)
+
+
+def _rollback_finish_journal(*, lock, rollback_cut, guard, deadline):
+    """Use only the original _pre_stage_history rollback cut under the same holder.
+
+    The caller separately verifies the restored SQL lease, ingress and terminal
+    result. No renewal or other append may intervene before maintenance-off.
+    """
+    return _observe_finish(lock, rollback_cut, guard, deadline, rollback=True)
+
+
+@contextmanager
+def _observe_finish(lock, cut, guard, deadline, *, rollback):
+    active_phase = 'ROLLBACK_STARTED' if rollback else 'TRAFFIC_OPENED'
+    result = 'ROLLED_BACK' if rollback else 'COMPLETED'
     error = 'ERP_SMS_FINISH_JOURNAL_HOLD'
     fields = {'sequence', 'at', 'deploymentId', 'phase', 'event', 'previousHash', 'hash'}
     margin = timedelta(seconds=30)
@@ -40,8 +55,8 @@ def _finish_journal(*, lock, traffic_cut, guard, deadline):
 
     def check():
         require(os.getpid() == owner and lock.fd == 9 and lock.check() == held
-                and time.monotonic() < deadline and _same_json(traffic_cut[0], original)
-                and traffic_cut[1:] == (session_pin, journal_pin))
+                and time.monotonic() < deadline and _same_json(cut[0], original)
+                and cut[1:] == (session_pin, journal_pin))
 
     def absent(path):
         try:
@@ -85,11 +100,11 @@ def _finish_journal(*, lock, traffic_cut, guard, deadline):
         require(type(lock) is InheritedHost and lock.fd == 9 and callable(guard)
                 and type(deadline) is float and 0 < deadline - time.monotonic() <= 900
                 and Path.cwd() == ROOT and os.geteuid() == os.getegid() == 0
-                and type(traffic_cut) is tuple and len(traffic_cut) == 3)
-        original, session_pin, journal_pin = deepcopy(traffic_cut)
+                and type(cut) is tuple and len(cut) == 3)
+        original, session_pin, journal_pin = deepcopy(cut)
         operation = original['deploymentId']
         require(re.fullmatch(RELEASE, operation) and operation == 'deploy-' + original['releaseId']
-                and original['phase'] == 'TRAFFIC_OPENED' and original['bootstrap'] is False
+                and original['phase'] == active_phase and original['bootstrap'] is False
                 and not {'purpose', 'firstRoleCutover', 'firstRoleRuntime'}.intersection(original)
                 and re.fullmatch('[a-f0-9]{64}', original['leaseToken'])
                 and re.fullmatch('[a-f0-9]{40}', original['targetCommit'])
@@ -108,49 +123,65 @@ def _finish_journal(*, lock, traffic_cut, guard, deadline):
         require(stamp == journal_pin)
         rows = list(_journal_entries(operation, require, prefix))
         first = rows[0]
-        gates, transition, heartbeat = rows[-3:]
-        passed, = [row for row in rows if row['event'] == 'phase-transition' and row['phase'] == 'GATES_PASSED']
         require(first['event'] == 'deployment-prepared' and first['phase'] == 'PREFLIGHT'
                 and _same_json(first['details']['maintenanceImages'], original['maintenanceImages'])
-                and _same_json(first['details']['customerChequeQualification'], original['customerChequeQualification'])
-                and not any(row['phase'] in ('ROLLBACK_STARTED', 'RECOVERY_REQUIRED')
+                and _same_json(first['details']['customerChequeQualification'], original['customerChequeQualification']))
+        if rollback:
+            from erp_sms_pre_stage_history import _prepared_history, _heartbeat
+            last = rows[-1]
+            require(set(last) == fields and last['event'] == 'phase-transition'
+                    and last['phase'] == active_phase)
+            mutation, expiry = _prepared_history(rows[:-1], original)
+            last_at = timestamp(mutation['at'])
+            for heartbeat in rows[mutation['sequence']:-1]:
+                renewed_expiry = _heartbeat(heartbeat, 'MUTATION_STARTED')
+                require(last_at <= renewed_expiry - timedelta(seconds=1200)
+                        <= timestamp(heartbeat['at']) < expiry)
+                expiry, last_at = renewed_expiry, timestamp(heartbeat['at'])
+            require(last_at <= timestamp(last['at']) < expiry)
+            last_at = timestamp(last['at'])
+        else:
+            gates, transition, heartbeat = rows[-3:]
+            passed, = [row for row in rows if row['event'] == 'phase-transition' and row['phase'] == 'GATES_PASSED']
+            require(not any(row['phase'] in ('ROLLBACK_STARTED', 'RECOVERY_REQUIRED')
                             or row['event'] in ('maintenance-deactivation-requested', 'deployment-finished')
                             for row in rows)
-                and [row for row in rows if row['phase'] == 'TRAFFIC_OPENED'] == [transition, heartbeat]
-                and set(transition) == fields and transition['event'] == 'phase-transition'
-                and set(passed) == fields and passed['sequence'] < gates['sequence'])
-        for row, phase in ((gates, 'GATES_PASSED'), (heartbeat, 'TRAFFIC_OPENED')):
-            require(set(row) == fields | {'details'} and row['event'] == 'lease-heartbeat'
-                    and row['phase'] == phase and set(row['details']) == {'leaseExpiresAt'})
-        expiry = timestamp(heartbeat['details']['leaseExpiresAt'])
-        duration = timedelta(milliseconds=1200000)
-        renewed = expiry - duration
-        gate_expiry = timestamp(gates['details']['leaseExpiresAt'])
-        last_at = timestamp(heartbeat['at'])
-        require(timestamp(passed['at']) <= gate_expiry - duration <= timestamp(gates['at'])
-                <= timestamp(transition['at']) <= renewed < gate_expiry and renewed <= last_at < expiry)
+                    and [row for row in rows if row['phase'] == 'TRAFFIC_OPENED'] == [transition, heartbeat]
+                    and set(transition) == fields and transition['event'] == 'phase-transition'
+                    and set(passed) == fields and passed['sequence'] < gates['sequence'])
+            for row, phase in ((gates, 'GATES_PASSED'), (heartbeat, 'TRAFFIC_OPENED')):
+                require(set(row) == fields | {'details'} and row['event'] == 'lease-heartbeat'
+                        and row['phase'] == phase and set(row['details']) == {'leaseExpiresAt'})
+            expiry = timestamp(heartbeat['details']['leaseExpiresAt'])
+            duration = timedelta(milliseconds=1200000)
+            renewed = expiry - duration
+            gate_expiry = timestamp(gates['details']['leaseExpiresAt'])
+            last_at = timestamp(heartbeat['at'])
+            require(timestamp(passed['at']) <= gate_expiry - duration <= timestamp(gates['at'])
+                    <= timestamp(transition['at']) <= renewed < gate_expiry and renewed <= last_at < expiry)
+            last = heartbeat
         require(snapshot(active) == (stamp, prefix))
         now = datetime.now(timezone.utc)
         require(last_at <= now and now + margin < expiry)
         lower = max(last_at, now - timedelta(milliseconds=1))
         stage = 0
-        named = raw = requested = pending = expected = None
+        named = raw = requested = recorded = pending = expected = None
     except Exception:
         if fd is not None:
             os.close(fd)
         raise RuntimeError(error) from None
 
     def after_off():
-        nonlocal stage, requested, pending, lower
+        nonlocal stage, requested, recorded, pending, lower
         try:
             require(stage == 0)
             stage = -1
             check()
             require(guard() is None)
-            requested, recorded, pending = appended(active, prefix, heartbeat)
+            requested, recorded, pending = appended(active, prefix, last)
             now = datetime.now(timezone.utc)
             at = timestamp(requested['at'])
-            require(set(requested) == fields and requested['phase'] == 'TRAFFIC_OPENED'
+            require(set(requested) == fields and requested['phase'] == active_phase
                     and requested['event'] == 'maintenance-deactivation-requested'
                     and lower <= at <= now and now + margin < expiry and stage == -1)
             lower = max(at, now - timedelta(milliseconds=1))
@@ -165,8 +196,8 @@ def _finish_journal(*, lock, traffic_cut, guard, deadline):
         try:
             require(stage == 1)
             stage = -1
-            require(phase in ('COMPLETED', 'COMPLETED_WITH_NOTIFICATION_FAILURE'))
-            require(guard() is None and snapshot(active)[1] == pending)
+            require(phase in (result, 'COMPLETED_WITH_NOTIFICATION_FAILURE'))
+            require(guard() is None and snapshot(active) == (recorded, pending))
             now = datetime.now(timezone.utc)
             require(lower <= now and now + margin < expiry and stage == -1)
             expected = phase
@@ -184,10 +215,10 @@ def _finish_journal(*, lock, traffic_cut, guard, deadline):
             event, named, raw = appended(final, pending, requested)
             require(event['phase'] == expected and event['event'] == 'deployment-finished'
                     and lower <= timestamp(event['at']) <= datetime.now(timezone.utc) < expiry)
-            if expected == 'COMPLETED':
+            if expected == result:
                 require(set(event) == fields)
             else:
-                require(set(event) == fields | {'details'} and event['details'] == {'originalResult': 'COMPLETED'})
+                require(set(event) == fields | {'details'} and event['details'] == {'originalResult': result})
                 pending_notice(requested['at'], event['at'], heartbeat['details']['leaseExpiresAt'])
             require(stage == -1)
             require(guard() is None and snapshot(final) == (named, raw))

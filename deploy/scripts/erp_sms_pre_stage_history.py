@@ -174,6 +174,10 @@ def _pre_stage_history(*, lock, session):
             _require(last['phase'] == phase and _time(last['at']) <= now and expiry > now + timedelta(seconds=30))
             guard()
             prefix, stamp, inode = raw, pin, named
+            if phase == _ROLLBACK:
+                # Carry this exact session and unchanged journal through restore.
+                return (dict(deepcopy(original), phase=phase), stamp,
+                        (named.st_dev, named.st_ino, named.st_size, named.st_ctime_ns, named.st_mtime_ns))
         except Exception:
             failed = True
             raise RuntimeError(_HOLD) from None

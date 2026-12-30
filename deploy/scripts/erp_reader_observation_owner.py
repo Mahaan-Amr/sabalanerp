@@ -1,5 +1,7 @@
 """Single local observation under the original mutation owner. No recovery authority."""
+import json
 import math
+import re
 import os
 import select
 import socket
@@ -9,10 +11,39 @@ import threading
 import time
 
 from erp_release_operator import BASE, require
+from erp_sms_admin_channel import _admin_session
 from native_advisory import InheritedHost
 
 
-def _serve_observation(*, lock, deadline, verify):
+def _projection(pin, cut, facts_sha256):
+    # No release environment, credentials, command arguments or raw claims.
+    digest = '[a-f0-9]{64}'
+    require(type(cut) is dict and set(cut) == {
+        'deploymentId', 'prefixBytes', 'prefixSha256', 'inventorySha256', 'closure'}
+        and re.fullmatch('deploy-[a-zA-Z0-9_-]{1,43}', cut['deploymentId'])
+        and type(cut['prefixBytes']) is int and 0 < cut['prefixBytes'] <= 8 * 1024**2
+        and all(re.fullmatch(digest, cut[k]) for k in ('prefixSha256', 'inventorySha256', 'closure')))
+    fixed = {'nginx', 'erp-release-edge', 'backend', 'frontend', 'frontend-green'}
+    fleet = pin['fleet']
+    api, = set(fleet) - fixed
+    slot = fleet[api]['slot']
+    require(set(fleet) == fixed | {api} and re.fullmatch(digest, slot) and api == 'backend-api-' + slot[:48]
+            and re.fullmatch(digest, pin['activeSha256'])
+            and re.fullmatch('[a-f0-9]{40}', pin['release']['commit']))
+    selected = {}
+    for service, item in fleet.items():
+        require(re.fullmatch(digest, item['container']) and re.fullmatch('sha256:' + digest, item['image']))
+        selected[service] = dict(container=item['container'], image=item['image'])
+    selected[api]['slot'] = slot
+    require(re.fullmatch(digest, facts_sha256))
+    record = dict(cut=cut, factsSha256=facts_sha256, activeSha256=pin['activeSha256'], release=dict(commit=pin['release']['commit']),
+                  fleet=selected)
+    data = json.dumps(record, sort_keys=True, separators=(',', ':'), allow_nan=False).encode('ascii')
+    require(0 < len(data) <= 4096)
+    return data
+
+
+def _serve_observation(*, lock, deadline, verify, pin, cut, facts_sha256):
     """The owner checks MUTATION_STARTED and the live lease on every verify call."""
     started = time.monotonic()
     path = BASE / 'reader-observation.sock'
@@ -48,7 +79,8 @@ def _serve_observation(*, lock, deadline, verify):
     def serve(peer):
         credentials = struct.Struct('3i')
         pid, uid, gid = credentials.unpack(peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, credentials.size))
-        require(pid > 0 and uid == gid == 0)
+        require(pid > 1 and uid == gid == 0)
+        admin = _admin_session(pid)
 
         def expect(frame):
             while frame:
@@ -65,9 +97,13 @@ def _serve_observation(*, lock, deadline, verify):
         peer.settimeout(refresh(force=True))
         # Reject a pipelined DONE, trailing input or premature disconnect.
         require(not select.select([peer], [], [], 0)[0])
-        peer.sendall(b'READY\n')
+        admin()
+        projection = _projection(pin, cut, facts_sha256)
+        peer.sendall(b'READY\n' + len(projection).to_bytes(2, 'big') + projection)
         expect(b'DONE\n')
         refresh(force=True)
+        admin()
+        require(_projection(pin, cut, facts_sha256) == projection)
         require(not select.select([peer], [], [], 0)[0])
         peer.shutdown(socket.SHUT_WR)
         while True:

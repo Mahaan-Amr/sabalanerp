@@ -1,5 +1,6 @@
 """Private SSH relay. Storage requires a separate scoped invocation and independent readback."""
 from contextlib import ExitStack
+import ast
 import base64
 import hashlib
 import json
@@ -42,8 +43,12 @@ sys.path.append(str(base))
 import importlib
 entry = importlib.import_module(module)
 verify()
-getattr(entry, method)(*args)
+result = getattr(entry, method)(*args)
 verify()
+if method == '_reader_census':
+    check(result['hold'] is True)
+    frame = (json.dumps(result, sort_keys=True, separators=(',', ':')) + chr(10)).encode('ascii')
+    check(len(frame) <= 1024 and os.write(1, frame) == len(frame))
 """
 
 
@@ -60,8 +65,18 @@ def _pins(commit, names):
     return {name: hashlib.sha256(source(name)).hexdigest() for name in names}
 
 
-def _command(commit, backup, scope):
+def _command(commit, backup, scope, *, interruption=False):
     names = _BACKUP if backup else _PRIMARY
+    if interruption:
+        _require(not backup and scope is not None)
+        raw = subprocess.check_output(['git', '--no-replace-objects', 'show',
+            commit + ':deploy/scripts/erp_sms_owner_sources.py'], cwd=_ROOT, timeout=10)
+        catalog, = [ast.literal_eval(node.value) for node in ast.parse(raw).body
+                    if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)
+                    and node.targets[0].id == '_SOURCES']
+        _require(all(re.fullmatch(r'[a-z0-9_-]+\.py', name) for name in catalog)
+                 and 'erp_reader_census_source.py' in catalog)
+        names = tuple(name[:-3] for name in catalog)
     pins = _pins(commit, names)
     root = ('/root/sabalan-recovery-private/sms-owner-' + commit if backup else
             '/var/lib/sabalan-blue-green/operator-' + commit + '/deploy/scripts')
@@ -69,7 +84,10 @@ def _command(commit, backup, scope):
     args = ()
     if backup and scope is not None:
         method, args = '_retain_pipe', scope
-    script = 'root,pins,module,method,args=' + repr((root, pins, names[-1], method, args)) + '\n' + _BOOT
+    module = names[-1]
+    if interruption:
+        module, method, args = 'erp_reader_census_source', '_reader_census', scope
+    script = 'root,pins,module,method,args=' + repr((root, pins, module, method, args)) + '\n' + _BOOT
     encoded = base64.b64encode(script.encode('ascii')).decode('ascii')
     remote = ("exec /usr/bin/env -i HOME=/root PATH=/usr/bin:/bin /usr/bin/python3 -ISB -c "
               "'import base64;exec(base64.b64decode(\"" + encoded + "\"))'")
@@ -78,6 +96,41 @@ def _command(commit, backup, scope):
             '-oUpdateHostKeys=no', '-oClearAllForwardings=yes', '-oControlPath=none',
             '-oConnectTimeout=10', '-oServerAliveInterval=10', '-oServerAliveCountMax=2',
             'sabalan-backup' if backup else 'sabalan-prod', remote]
+
+
+def _observe_interrupted_readers(*, operator_commit, operation, target):
+    # Precompute the pinned command before starting the owner's 90s window.
+    _require(re.fullmatch('deploy-[0-9]{8}T[0-9]{6}Z-[a-f0-9]{16}-release', operation)
+             and re.fullmatch('[a-f0-9]{40}', target))
+    _reviewed(operator_commit)
+    command = _command(operator_commit, False, (operation, target), interruption=True)
+    used = False
+
+    def observe():
+        nonlocal used
+        _require(not used)
+        used = True
+        _reviewed(operator_commit)
+        with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, close_fds=True,
+                              creationflags=subprocess.CREATE_NO_WINDOW) as child:
+            try:
+                # stdin stays open so both administrative pipes remain live.
+                _require(child.wait(timeout=100) == 0)
+                data = child.stdout.read(1025)
+            finally:
+                if child.poll() is None:
+                    child.kill()
+        _require(len(data) <= 1024 and data.endswith(b'\n') and data.count(b'\n') == 1)
+        result = json.loads(data)
+        _require(set(result) == {'deploymentId', 'targetCommit', 'inventorySha256', 'factsSha256', 'missing', 'hold'}
+                 and result['deploymentId'] == operation and result['targetCommit'] == target
+                 and result['hold'] is True and type(result['missing']) is list and len(result['missing']) <= 1
+                 and all(re.fullmatch('backend(?:-api-[a-f0-9]{48})?', role) for role in result['missing'])
+                 and all(re.fullmatch('[a-f0-9]{64}', result[k]) for k in ('inventorySha256', 'factsSha256')))
+        return result
+
+    return observe
 
 
 def _compare_live_sms_source(operator_commit):
@@ -92,16 +145,20 @@ def _retain_live_sms_source(*, operator_commit, operation, target, checkpoint_sh
     return _relay(operator_commit, (operation, target, checkpoint_sha256))
 
 
+def _reviewed(operator_commit):
+    _require(os.name == 'nt' and re.fullmatch('[a-f0-9]{40}', operator_commit))
+    head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=_ROOT, timeout=10)
+    _require(head.strip() == operator_commit.encode('ascii'))
+    reviewed = subprocess.check_output(
+        ['git', '--no-replace-objects', 'show', operator_commit + ':scripts/erp_sms_source_relay.py'],
+        cwd=_ROOT, timeout=10)
+    _require(reviewed == Path(__file__).read_bytes())
+
+
 def _relay(operator_commit, scope):
     """Call only from the reviewed checkout during serve_custody. Never retry."""
     try:
-        _require(os.name == 'nt' and re.fullmatch('[a-f0-9]{40}', operator_commit))
-        head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=_ROOT, timeout=10)
-        _require(head.strip() == operator_commit.encode('ascii'))
-        reviewed = subprocess.check_output(
-            ['git', '--no-replace-objects', 'show', operator_commit + ':scripts/erp_sms_source_relay.py'],
-            cwd=_ROOT, timeout=10)
-        _require(reviewed == Path(__file__).read_bytes())
+        _reviewed(operator_commit)
         commands = [_command(operator_commit, backup, scope) for backup in (False, True)]
         with ExitStack() as stack:
             deadline = time.monotonic() + 720

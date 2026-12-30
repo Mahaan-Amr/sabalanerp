@@ -218,10 +218,16 @@ def _close_installation_readers(*, lock, blocked, identity, pin, advisory_pid, b
     saved, stable = _private(host, stop_file, 0o400, 16384)
     require(_same_json(saved, record) and stable[1] == hashlib.sha256(encoded).digest())
 
+    # Share only the immutable cut already checked by the drain owner.
+    # The peer must read its own journal and compare stage authority separately.
+    prefix_digest = hashlib.sha256(closed).hexdigest()
+
     def retained():
         unchanged()
         sources()
         require(_private(host, stop_file, 0o400, 16384) == (saved, stable))
+        return dict(deploymentId=operation, prefixBytes=len(closed), prefixSha256=prefix_digest,
+                    inventorySha256=event['details']['inventorySha256'], closure=event['hash'])
 
     attempted = False
 

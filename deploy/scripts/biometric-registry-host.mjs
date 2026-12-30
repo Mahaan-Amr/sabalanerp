@@ -2569,6 +2569,18 @@ async function inspectPartialReplacement({session, sessionPath, rows, pin, remot
   });
   required(reference === prior.reference);
   await recheck();
+  // This private comparison is specific to the pre-seal interruption
+  // inspection. No ordinary command is allowed to consume it as admission.
+  const expected = process.env.SABALAN_EXPECT_READER_INVENTORY_SHA256;
+  if (expected !== undefined) {
+    required(digest(expected) && expected === prior.inventorySha256);
+    const fd = Number(process.env.SABALAN_READER_HOLD_FD);
+    required(Number.isSafeInteger(fd) && fd > 2 && fd !== 9 && fs.fstatSync(fd).isFIFO());
+    const facts = [...prior.facts].sort(([a],[b]) => a < b ? -1 : a > b ? 1 : 0);
+    const frame = Buffer.from(expected + ' ' + sha(JSON.stringify(facts)) + '\n', 'ascii');
+    await recheck();
+    required(fs.writeSync(fd, frame) === frame.length);
+  }
   throw new Error(prior.reason);
 }
 

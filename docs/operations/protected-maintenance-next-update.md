@@ -210,15 +210,14 @@ installation bytes and live catalog again before binding the result.
 A comparison-only session cannot bind the migration transition. No source response, challenge, digest or socket close alone proves
 retention. A missing reply requires reconciliation. Never repeat the DDL
 or reset an occupied custody directory.
-The fourth result, bind_finish, requires a live source read and a closed
-channel. It compares the catalog again before binding the transition.
-A successful local read cannot prove independent receipt storage.
-The observer retains the original gateway identities, stopped frontends,
-maintenance marker and terminal claims through replacement. Invoke it only
-after independent retention and enrollment. The returned readback observes
-the actual transition and heartbeat before handing the financial owner the
-same verified Worker and API census. No preparation or readback issues a
-grant, establishes custody or starts a switch.
+
+Invoke the fourth result, bind_finish, only after independent retention
+and enrollment. Its one-use function renews the lease, verifies the
+generation-one cut and runs the exact transition command compared with
+the source heartbeat. It checks the resulting session and heartbeat
+before handing the financial owner the same Worker and API census.
+The original gateways, stopped frontends, marker and terminal claims
+must remain unchanged. No reader starts during this handoff.
 
 On the native host the retained Compose PostgreSQL container is stopped.
 The complete project inventory therefore contains the six ERP services
@@ -230,9 +229,16 @@ If replacement stops partway through, the returned observe_interruption
 function consumes the normal finish path. During MUTATION_STARTED it
 checks the same lease, closed claims and unchanged non-readers while a
 separate privileged peer enumerates all container names and project IDs
-twice. The peer must use the original armed pin and authenticated stage
-inventory. The observation can identify a missing reader or one replaced
-reader. It grants no restart, recovery or promotion authority.
+twice. Prepare the SSH peer with _observe_interrupted_readers before
+the observation window. The owner sends only the original service IDs,
+images, API slot, previous commit, Worker claim digest and comparison
+pins. The peer reads the exact closed journal prefix itself. Before and
+after this observation the early inspection owner compares the signed
+stage inventory and the measured readers under the same lease. The
+private pipe carries only two digests and the inspection must still
+report an interruption hold. The peer checks the same reader facts.
+A missing reader or one replaced reader grants no restart, recovery
+or promotion authority.
 
 The generation-one controller accepts completion only after comparing the
 one appended journal entry, original rollback checkpoint and committed

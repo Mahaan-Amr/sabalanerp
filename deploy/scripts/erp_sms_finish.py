@@ -14,7 +14,8 @@ from native_advisory import InheritedHost
 
 
 def _finish_migrations_readback(*, lock, session, identity, graph, image_inspect,
-                                operator_commit, deadline, mutation_deadline_ms, census):
+                                operator_commit, deadline, mutation_deadline_ms, census,
+                                owner_args, owner_env):
     """Borrow the original owner's window and verified Compose inputs.
 
     Bind immediately before the owner's transition, after independent custody.
@@ -52,7 +53,9 @@ def _finish_migrations_readback(*, lock, session, identity, graph, image_inspect
         try:
             base, prior = _drained_command(**common, action='heartbeat')
             args, env = _drained_command(**common, action='finish-migrations')
-            require(base[-4:] == ['deployment', 'node', 'dist/scripts/deployment-control.js', 'heartbeat']
+            require(type(owner_args) is list and type(owner_env) is dict
+                    and owner_args == args and owner_env == env
+                    and base[-4:] == ['deployment', 'node', 'dist/scripts/deployment-control.js', 'heartbeat']
                     and args == base[:-1] + ['transition'] and '--pull=never' in args and '--no-deps' in args
                     and prior['DEPLOYMENT_PHASE'] == original['phase']
                     and env == dict(prior, DEPLOYMENT_PHASE=target)

@@ -8,12 +8,14 @@ import re
 import select
 import signal
 import socket
+import stat
 import time
 
 from erp_native_release import ROOT, observer
 from erp_release_operator import require
 from erp_sms_drain import _FORMAT, _nanos, _retired_postgres
-from erp_sms_lease import _private
+from erp_sms_lease import _private, _unique
+from erp_sms_admin_channel import _admin_session
 from erp_sms_source_peer import _peer, _socket_pin
 from native_source import _docker
 
@@ -109,8 +111,22 @@ def _reader_connection():
                     require(chunk)
                     reply += chunk
                     require(b'READY\n'.startswith(reply))
+                def receive(size):
+                    data = bytearray()
+                    while len(data) < size:
+                        guard()
+                        piece = stream.recv(size - len(data))
+                        require(piece)
+                        data.extend(piece)
+                    return bytes(data)
+
+                size = int.from_bytes(receive(2), 'big')
+                require(0 < size <= 4096)
+                frame = json.loads(receive(size).decode('ascii'), object_pairs_hook=_unique)
+                require(set(frame) == {'cut', 'factsSha256', 'activeSha256', 'release', 'fleet'}
+                        and re.fullmatch(_HEX, frame['factsSha256']))
                 quiet()
-                yield quiet
+                yield quiet, frame
                 quiet()
                 stream.sendall(b'DONE\n')
                 guard()
@@ -126,10 +142,57 @@ def _reader_connection():
         signal.signal(signal.SIGALRM, previous)
 
 
-def _reader_census(*, pin, inventory, inventory_sha256):
-    """The caller authenticates the stage inventory digest and armed pin
-    and retains the deployment lease during the dedicated observation.
-    """
+def _inventory(cut):
+    # Compare against the exact closed prefix retained in memory by the
+    # original owner, not a reconstruction from the surviving readers.
+    journal = ROOT / 'reports/deploy/active-deployment.jsonl'
+    observer().trusted(journal)
+    info = journal.lstat()
+    size = cut['prefixBytes']
+    require(type(size) is int and 0 < size <= info.st_size <= 8 * 1024**2
+            and stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_uid == 0
+            and stat.S_IMODE(info.st_mode) == 0o600)
+    with os.fdopen(os.open(journal, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as stream:
+        raw = stream.read(size)
+        for current in (os.fstat(stream.fileno()), journal.lstat()):
+            require(os.path.samestat(info, current) and current.st_size == info.st_size
+                    and current.st_ctime_ns == info.st_ctime_ns and current.st_mtime_ns == info.st_mtime_ns)
+    require(len(raw) == size and raw.endswith(b'\n') and hashlib.sha256(raw).hexdigest() == cut['prefixSha256'])
+    rows = [json.loads(line.decode('utf-8'), object_pairs_hook=_unique) for line in raw[:-1].split(b'\n')]
+    entry, = [row for row in rows if row['event'] == 'biometric-reader-inventory']
+    last = rows[-1]
+    require(last['event'] == 'biometric-readers-drained' and last['hash'] == cut['closure']
+            and entry['deploymentId'] == last['deploymentId'] == cut['deploymentId']
+            and entry['phase'] == last['phase'] == 'TRAFFIC_BLOCKED'
+            and entry['details']['inventorySha256'] == last['details']['inventorySha256'] == cut['inventorySha256']
+            and entry['details']['rollbackInventory'] == last['details']['rollbackInventory'])
+    return entry['details']['inventory']
+
+
+def _reader_census(operation, target):
+    """Private comparison only. No externally supplied pin or reader IDs."""
+    try:
+        admin = _admin_session()
+        with _reader_connection() as (check_peer, frame):
+            admin()
+            cut = frame.pop('cut')
+            facts = frame.pop('factsSha256')
+            inventory = _inventory(cut)
+            require(inventory['deploymentId'] == operation and inventory['targetCommit'] == target)
+            result = _observe(check_peer, frame, inventory, cut['inventorySha256'])
+            measured = [[role, cid, status == 'created', finished]
+                        for role, cid, _, status, _, finished, _ in result['readers']]
+            require(_digest(measured) == facts and _digest(_inventory(cut)) == cut['inventorySha256'])
+            check_peer()
+            admin()
+        admin()
+        return dict(deploymentId=operation, targetCommit=target, inventorySha256=cut['inventorySha256'],
+                    factsSha256=facts, missing=list(result['missing']), hold=True)
+    except Exception:
+        raise RuntimeError('ERP_READER_CENSUS_HOLD') from None
+
+
+def _observe(check_peer, pin, inventory, inventory_sha256):
     try:
         armed, recorded = deepcopy((pin, inventory))
         host = observer()
@@ -247,13 +310,12 @@ def _reader_census(*, pin, inventory, inventory_sha256):
                     or (not missing and sorted(row[3] for row in found.values()) == ['created', 'exited']))
             return names, project, states, tuple(sorted(found.values())), tuple(missing)
 
-        with _reader_connection() as check_peer:
-            guard()
-            retired = _retired_postgres(session['rollbackReleaseSet']['postgres'])
-            guard()
-            first = observe()
-            require(observe() == first)
-            guard()
+        guard()
+        retired = _retired_postgres(session['rollbackReleaseSet']['postgres'])
+        guard()
+        first = observe()
+        require(observe() == first)
+        guard()
         return dict(deploymentId=session['deploymentId'], inventorySha256=inventory_sha256,
                     readers=first[3], missing=first[4])
     except Exception:

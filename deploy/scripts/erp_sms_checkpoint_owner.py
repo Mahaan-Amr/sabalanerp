@@ -129,15 +129,20 @@ def _retain_checkpoint(*, lock, session, identity, pin, heartbeat, verify):
     return retained
 
 
-def _configuration_cut(*, lock, session, plan_raw, maintenance, mode, action, approval=None, enrolled_cut=None):
+def _configuration_cut(*, lock, session, plan_raw, maintenance, mode, action, approval=None, enrolled_cut=None, reader_cut=None):
     """Run the exact configuration bootstrap pinned in the operator's deploy.sh."""
     installing = {'installation-preflight': 'PREFLIGHT', 'installation-inventory': 'TRAFFIC_BLOCKED',
                   'installation-drain-check': 'TRAFFIC_BLOCKED', 'installation-drain': 'TRAFFIC_BLOCKED',
                   'installation-drained': 'TRAFFIC_BLOCKED',
                   'installation-prepare': 'REMOTE_CHECKPOINT_VERIFIED'}
-    inspecting = action == 'inspect-installation'
+    partial = action == 'inspect-early-installation'
+    inspecting = partial or action == 'inspect-installation'
     env = {'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'}
-    if inspecting:
+    require(partial == (reader_cut is not None))
+    if partial:
+        require(enrolled_cut is None and re.fullmatch('[a-f0-9]{64}', reader_cut))
+        env['SABALAN_EXPECT_READER_INVENTORY_SHA256'] = reader_cut
+    elif inspecting:
         require(type(enrolled_cut) is str and re.fullmatch('[a-f0-9]{64}', enrolled_cut))
         env['SABALAN_EXPECT_ENROLLED_CUT_SHA256'] = enrolled_cut
     else:
@@ -174,12 +179,34 @@ def _configuration_cut(*, lock, session, plan_raw, maintenance, mode, action, ap
 
     check()
     command = 'legacy' if mode == 'legacy' and action in ('record', 'verify') else action
-    child = subprocess.run(['/usr/bin/node', '--input-type=module', '-', shell.parents[2], plan, maintenance,
+    argv = ['/usr/bin/node', '--input-type=module', '-', shell.parents[2], plan, maintenance,
                             session['deploymentId'] if inspecting else '', maintenance if inspecting else '',
                             '1', command, ROOT, ROOT / 'reports/deploy/active-deployment-session.json',
                             session['deploymentId'], session['releaseId'], session['targetCommit'], session['phase'],
-                            *([approval] if action in installing else [])],
-                           input=bootstrap, cwd=ROOT, pass_fds=(9,), capture_output=True, env=env)
+                            *([approval] if action in installing else [])]
+    if partial:
+        # Keep the diagnostic on an inherited pipe. Only the exact classified
+        # hold may supply a comparison. Never translate this into a commit.
+        read_fd, write_fd = os.pipe2(os.O_CLOEXEC | os.O_NONBLOCK)
+        try:
+            try:
+                env['SABALAN_READER_HOLD_FD'] = str(write_fd)
+                child = subprocess.run(argv, input=bootstrap, cwd=ROOT, pass_fds=(9, write_fd),
+                                       capture_output=True, env=env, timeout=90)
+            finally:
+                os.close(write_fd)
+            frame = os.read(read_fd, 131)
+            require(len(frame) == 130 and not os.read(read_fd, 1))
+        finally:
+            os.close(read_fd)
+        check()
+        require(child.returncode == 1 and not child.stdout and re.fullmatch(
+            rb'BIOMETRIC_ENROLLMENT_(WORKER|API)_(CENSUS_GAP|CREATED_PEER_EXITED)_HOLD\n'
+            rb'Protected configuration requires the original verified operations files and deployment lock\.\n',
+            child.stderr))
+        require(frame[:65] == reader_cut.encode('ascii') + b' ' and re.fullmatch(rb'[a-f0-9]{64}\n', frame[65:]))
+        return frame[65:-1].decode('ascii')
+    child = subprocess.run(argv, input=bootstrap, cwd=ROOT, pass_fds=(9,), capture_output=True, env=env)
     check()
     expected = b'committed' if inspecting else mode.encode('ascii') if action == 'status' else b''
     require(child.returncode == 0 and not child.stderr and child.stdout == expected)
@@ -282,9 +309,9 @@ await _captureSmsEdge({nginxId,target,head});"""
     def unchanged():
         require(os.getpid() == owner and lock.check() == held and (session, identity, pin) == original)
         sources()
-        if reader_cut is not None:
-            reader_cut()
+        cut = reader_cut() if reader_cut is not None else None
         require(previous == [host.file_digest(p) for p in files] and _edge_archive(session, name) == archive)
+        return cut
 
     remote, begin = _finish_checkpoint(config=config, identity=identity, pin=pin, advisory_pid=advisory_pid,
                               operator_commit=operator_commit, retained=retained, unchanged=unchanged)

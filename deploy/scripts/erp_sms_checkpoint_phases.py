@@ -243,7 +243,21 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                         within_window()
 
                     verify()
-                    _serve_observation(lock=lock, deadline=deadline, verify=verify)
+                    cut = unchanged()
+
+                    def classified_hold():
+                        verify()
+                        digest = _configuration_cut(lock=lock, session=target, plan_raw=config['plan_raw'],
+                            maintenance=config['maintenance'], mode='protected', action='inspect-early-installation',
+                            reader_cut=cut['inventorySha256'])
+                        verify()
+                        require(unchanged() == cut)
+                        return digest
+
+                    snapshot = classified_hold()
+                    _serve_observation(lock=lock, deadline=deadline, verify=verify,
+                                       pin=pin, cut=cut, facts_sha256=snapshot)
+                    require(classified_hold() == snapshot)
                     verify()
 
                 def serve_custody():
@@ -267,43 +281,104 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                             custody_failed = True
 
                 def bind_finish():
-                    # Comparison-only sessions cannot bind the transition.
-                    # Enrollment still requires independent inspection.
                     nonlocal bound_finish
-                    require(not bound_finish and served and source_read and not custody_failed
+                    require(not bound_finish and not serving and served and source_read and not custody_failed
                             and stored == hashlib.sha256(installation).hexdigest())
                     bound_finish = True
                     from erp_sms_finish import _finish_migrations_readback
-                    require(_same_json(current_catalog(), reference))
-                    within_window()
-                    unchanged()
-                    graph = transport.render_graph(ENV_FILE, identity, ROOT)
-                    require(transport.verify_control_graph(operation, graph)
-                            == transport.verify_original_roles(identity, graph, pin['release']['operation']))
-                    image, = json.loads(_docker('image', 'inspect', target['controlImage']))
-                    observe = _finish_migrations_readback(lock=lock, session=target, identity=identity,
-                        graph=graph, image_inspect=image, operator_commit=operator_commit,
-                        deadline=deadline, mutation_deadline_ms=deadline_ms, census=census)
-                    unchanged()
-                    within_window()
 
-                    def after_transition():
+                    def owned():
                         within_window()
                         unchanged()
+                        require(bound_finish and served and not serving and source_read and not custody_failed
+                                and stored == hashlib.sha256(installation).hexdigest()
+                                and _private(host, coordination, 0o600, 64 * 1024**2)[1] == file_pin)
+                        within_window()
+
+                    def lease(current_session):
+                        owned()
+                        quiet, checkpoint, *observed = _read_sms_lease(
+                            lock, current_session, identity, advisory_pid, phase=current_session['phase'])
+                        require(_same_json(checkpoint, metadata) and observed == facts)
+                        return quiet
+
+                    def check(current_session, quiet):
+                        owned()
+                        phase = current_session['phase']
+                        require(_same_json(current_session, dict(target, phase=phase))
+                                and _sms_saved_plan(lock=lock, session=current_session,
+                                    operator_commit=operator_commit, phase=phase) == config['plan_raw']
+                                and _sms_checkpoint_retention(lock=lock, session=current_session,
+                                    stage='AFTER_CHECKPOINT') == after)
+                        # The enrolled census pins the original terminal claims,
+                        # maintenance marker and stopped non-readers across both phases.
+                        census(phase)
+                        _public_maintenance(lock, held)
+                        quiet()
+                        owned()
+
+                    owned()
+                    require(_same_json(current_catalog(), reference))
+                    used = False
+
+                    def after_transition(observe, quiet):
+                        owned()
                         migrated, enrolled_worker = observe()
-                        unchanged()
-                        within_window()
-                        # Keep the original financial owner private until
-                        # the same transition and fleet have been witnessed.
+                        marker = _checkpoint_marker(lock=lock, session=migrated, pin=pin,
+                            phase='MIGRATIONS_APPLIED', enrolled_worker=enrolled_worker)
+                        check(migrated, quiet)
+
                         def financial_admission():
-                            within_window()
-                            unchanged()
-                            enrolled_worker()
+                            owned()
+                            marker()
+                            check(migrated, quiet)
                             return admit(migrated, enrolled_worker)
 
                         return migrated, financial_admission
 
-                    return after_transition
+                    def finish():
+                        nonlocal used
+                        require(not used)
+                        used = True
+                        quiet = lease(target)
+                        check(target, quiet)
+                        graph = transport.render_graph(ENV_FILE, identity, ROOT)
+                        require(transport.verify_control_graph(operation, graph)
+                                == transport.verify_original_roles(identity, graph, pin['release']['operation']))
+                        image, = json.loads(_docker('image', 'inspect', target['controlImage']))
+                        args, env = _drained_command(session=target, identity=identity, graph=graph,
+                            image_inspect=image, action='finish-migrations', after_retention=True,
+                            retention_sha256=after['DEPLOYMENT_REMOTE_RETENTION_RECEIPT_SHA256'])
+                        try:
+                            _render_checkpoint(args, env, graph, identity)
+                            require(_same_json(current_catalog(), reference))
+                            check(target, quiet)
+                            # Completion appends without a heartbeat. Renew only
+                            # the original lease before pinning the journal prefix.
+                            require(renew() is True)
+                            check(target, quiet)
+                            observe = _finish_migrations_readback(lock=lock, session=target, identity=identity,
+                                graph=graph, image_inspect=image, operator_commit=operator_commit,
+                                deadline=deadline, mutation_deadline_ms=deadline_ms, census=census,
+                                owner_args=args, owner_env=env)
+                            check(target, quiet)
+                            # No command reconstruction, retry or control output.
+                            result = subprocess.run(args, cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
+                            require(result.returncode == 0)
+                        finally:
+                            env.clear()
+                        owned()
+                        next_session = dict(target, phase='MIGRATIONS_APPLIED')
+                        quiet = lease(next_session)
+                        check(next_session, quiet)
+                        beat = _sms_heartbeat(**common, session=next_session, plan_raw=config['plan_raw'],
+                                              after_retention=True)
+                        within_window()
+                        require(beat() is True)
+                        return after_transition(observe, quiet)
+
+                    return finish
 
                 return installation, reference.copy(), serve_custody, bind_finish
 

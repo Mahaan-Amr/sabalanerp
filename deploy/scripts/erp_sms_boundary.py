@@ -29,7 +29,7 @@ def _sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def _read_archives(session, checkpoint, identity, pin, guard):
+def _read_archives(session, checkpoint, identity, pin, guard, *, enrolled_worker=None):
     """Use the verified DB row as the expected contents, never the sidecar."""
     host = observer()
     operation = session['deploymentId']
@@ -66,8 +66,16 @@ def _read_archives(session, checkpoint, identity, pin, guard):
     directory = coordination.parent.stat()
     container = pin['fleet']['backend']['container']
     require(re.fullmatch('[a-f0-9]{64}', container))
+    if enrolled_worker is not None:
+        require(session['phase'] == 'MIGRATIONS_APPLIED' and callable(enrolled_worker))
+        replacement = enrolled_worker()
+        require(re.fullmatch('[a-f0-9]{64}', replacement)
+                and all(replacement != row['container'] for row in pin['fleet'].values()))
+        container = replacement
 
     def verify_volume():
+        if enrolled_worker is not None:
+            require(enrolled_worker() == container)
         mount, = [item for item in json.loads(_docker('inspect', '--type=container', '--format',
                                                        '{{json .Mounts}}', container))
                   if item['Destination'] == '/app/recovery-coordination']

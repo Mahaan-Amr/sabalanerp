@@ -169,14 +169,19 @@ function. Only the original owner may invoke it after the installation gates
 pass. It returns the MUTATION_STARTED session and a one-use prepare_sms
 function bound to the same checkpoint and both original mutation deadlines.
 Keep the stopped readers and their original IDs for SMS readback. The
-financial owner also needs a verified handoff to the created fleet before
-it can continue after enrollment. No replacement can borrow the original
-container IDs. Preparation returns the drain observation,
+financial owner receives the verified created fleet only after the
+generation-one inspection and migration transition. No replacement can
+borrow the original container IDs. Preparation returns the drain observation,
 expected grant bytes for comparison and a one-use runner. Supply only
 independently authenticated pins to that runner. It checks the closed fleet,
 maintenance and lease on both sides of the supervised command and keeps the
-child result separate from the installation record. No preparation or
-readback issues a grant, establishes custody or starts a switch.
+child result separate from the installation record. Its third result,
+bind_finish, retains the original gateway identities, stopped frontends,
+maintenance marker and terminal claims through replacement. Invoke it only
+after independent retention and enrollment. The returned readback observes
+the actual transition and heartbeat before handing the financial owner the
+same verified Worker and API census. No preparation or readback issues a
+grant, establishes custody or starts a switch.
 
 The generation-one controller accepts completion only after comparing the
 one appended journal entry, original rollback checkpoint and committed

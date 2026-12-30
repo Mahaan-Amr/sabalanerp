@@ -107,10 +107,11 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
     verify()
     entered = False
 
-    def begin(approval, deadline, deadline_ms):
+    def begin(approval, window):
         nonlocal entered
         require(not entered and config['mode'] == 'legacy')
         entered = True
+        deadline, deadline_ms, admit = window
         from erp_sms_dispatch_guard import _public_maintenance
         held = lock.check()
 
@@ -185,7 +186,49 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                 installation, reference = execute(grant_digest=grant_digest,
                                                   drain_digest=drain_digest, hold_digest=hold_digest)
                 boundary()
-                return installation, reference
+                from erp_sms_drain_readback import _migrated_census
+                census = _migrated_census(lock=lock, session=target, identity=identity, pin=pin, started=facts[0])
+                boundary()
+                bound_finish = False
+
+                def bind_finish():
+                    # Observation only, after independent retention and
+                    # enrollment. No transition or SMS custody is inferred.
+                    nonlocal bound_finish
+                    require(not bound_finish)
+                    bound_finish = True
+                    from erp_sms_finish import _finish_migrations_readback
+                    within_window()
+                    unchanged()
+                    graph = transport.render_graph(ENV_FILE, identity, ROOT)
+                    require(transport.verify_control_graph(operation, graph)
+                            == transport.verify_original_roles(identity, graph, pin['release']['operation']))
+                    image, = json.loads(_docker('image', 'inspect', target['controlImage']))
+                    observe = _finish_migrations_readback(lock=lock, session=target, identity=identity,
+                        graph=graph, image_inspect=image, operator_commit=operator_commit,
+                        deadline=deadline, mutation_deadline_ms=deadline_ms, census=census)
+                    unchanged()
+                    within_window()
+
+                    def after_transition():
+                        within_window()
+                        unchanged()
+                        migrated, enrolled_worker = observe()
+                        unchanged()
+                        within_window()
+                        # Keep the original financial owner private until
+                        # the same transition and fleet have been witnessed.
+                        def financial_admission():
+                            within_window()
+                            unchanged()
+                            enrolled_worker()
+                            return admit(migrated, enrolled_worker)
+
+                        return migrated, financial_admission
+
+                    return after_transition
+
+                return installation, reference, bind_finish
 
             return drain, comparison, run
 

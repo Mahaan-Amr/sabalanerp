@@ -13,7 +13,7 @@ from erp_sms_lease import _private, _unique
 from native_advisory import InheritedHost
 
 
-def _sms_phase_readback(*, lock, session, prepare_installation=None, enrollment_plan=None):
+def _sms_phase_readback(*, lock, session, prepare_installation=None, enrollment_plan=None, census=None):
     """Bind before transition. Call the returned reader once after both commands
     succeed. Return the reread session privately, never a lease or admission verdict.
     """
@@ -75,7 +75,8 @@ def _sms_phase_readback(*, lock, session, prepare_installation=None, enrollment_
                   'LOCAL_CHECKPOINT_VERIFIED': 'REMOTE_CHECKPOINT_VERIFIED',
                   'REMOTE_CHECKPOINT_VERIFIED': 'MUTATION_STARTED',
                   'MUTATION_STARTED': 'MIGRATIONS_APPLIED'}[prior]
-        require(type(enrollment_plan) is bytes if prior == 'MUTATION_STARTED' else enrollment_plan is None)
+        require((type(enrollment_plan) is bytes and callable(census)) if prior == 'MUTATION_STARTED'
+                else enrollment_plan is None and census is None)
         require((callable(prepare_installation) if prior == 'REMOTE_CHECKPOINT_VERIFIED'
                  else prepare_installation is None))
         require(re.fullmatch(RELEASE, operation) and operation == 'deploy-' + session['releaseId']
@@ -130,42 +131,18 @@ def _sms_phase_readback(*, lock, session, prepare_installation=None, enrollment_
                     and last['event'] == 'lease-heartbeat' and details['installation'] == cut['hash']
                     and details['generation'] == 1 and details['recoveryReference'] != cut['details']['legacyCheckpoint'])
 
-            from native_source import _docker
-            entry, = [r for r in rows if r['event'] == 'biometric-reader-inventory']
-            inventory = entry['details']['inventory']
-            fmt = ('[{{json .Id}},{{json (index .Config.Labels "com.docker.compose.service")}},'
-                   '{{json .Image}},{{json (index .Config.Labels "io.sabalan.browser.build-id")}},'
-                   '{{json .State.Status}},{{json .State.StartedAt}},{{json .RestartCount}}]')
-
-            def generation_one():
+            def generation_one(phase):
                 guard()
-                fleet = []
-                for item in inventory['carriers']:
-                    name = item['service']
-                    require(name == 'backend' or re.fullmatch('backend-api-[a-f0-9]{48}', name))
-                    raw = _docker('inspect', '--type=container', '--format', fmt, 'sabalanerp-' + name + '-1')
-                    cid, service, image, build, status, started, restarts = json.loads(raw)
-                    require(re.fullmatch('[a-f0-9]{64}', cid) and service == name and image == item['image']
-                            and cid != item['id'] and status == 'created' and restarts == 0
-                            and started == '0001-01-01T00:00:00Z')
-                    if name == 'backend':
-                        require(build in (None, ''))
-                        build = None
-                    else:
-                        require(any(reader['service'] == name and reader['buildId'] == build
-                                    for reader in inventory['readers']))
-                    fleet.append([cid, name, image, build])
-                require(fleet and len(set(row[0] for row in fleet)) == len(fleet))
-                staged = hashlib.sha256(encoded(sorted(fleet))).hexdigest()
+                staged, worker = census(phase)
                 value, identity = _private(host, reports / 'protected-configuration.current.json', 0o400, 1024)
                 prepared, seal = _private(host, reports / 'biometric-registry.prepared.json', 0o400, 1024)
                 require(value == dict(generation=1, recoveryReference=details['recoveryReference'])
                         and prepared['operationId'] == details['operationId']
                         and prepared['reference'] == value['recoveryReference'])
                 guard()
-                return identity, seal, hashlib.sha256(encoded([staged, completed['hash'], value['recoveryReference']])).hexdigest()
+                return identity, seal, hashlib.sha256(encoded([staged, completed['hash'], value['recoveryReference']])).hexdigest(), worker
 
-            pins = generation_one()
+            pins = generation_one(prior)
             _public_maintenance(lock, held)
             _configuration_cut(lock=lock, session=session, mode='protected', action='inspect-installation',
                                maintenance=initial['maintenanceImages']['planSha256'], plan_raw=enrollment_plan,
@@ -173,7 +150,7 @@ def _sms_phase_readback(*, lock, session, prepare_installation=None, enrollment_
             current, file_pin, named, raw = snapshot()
             require(encoded(current) == original and file_pin == initial_pin and raw == prefix
                     and os.path.samestat(named, inode) and named.st_ctime_ns == inode.st_ctime_ns
-                    and generation_one() == pins)
+                    and generation_one(prior) == pins)
         lower = datetime.now(timezone.utc) - timedelta(milliseconds=1)
         used = False
     except Exception:
@@ -202,9 +179,24 @@ def _sms_phase_readback(*, lock, session, prepare_installation=None, enrollment_
             require(lower <= timestamp(transition['at']) <= renewed <= timestamp(beat['at']) <= now
                     and expires > now + timedelta(seconds=30))
             if prior == 'MUTATION_STARTED':
-                require(generation_one() == pins)
+                require(generation_one(target) == pins)
             _, final_pin, final_inode, final_raw = snapshot()
             require(final_pin == pin and os.path.samestat(named, final_inode) and final_raw == raw)
+            if prior == 'MUTATION_STARTED':
+                def enrolled_worker():
+                    active_session, active_pin, journal_inode, history = snapshot()
+                    require(active_pin == pin and encoded(active_session) == encoded(current)
+                            and os.path.samestat(named, journal_inode) and history.startswith(raw)
+                            and generation_one(target) == pins)
+                    suffix = history[len(raw):]
+                    if suffix:
+                        require(suffix.endswith(b'\n'))
+                        for renewal in entries(suffix, beat['sequence'], beat['hash']):
+                            require(renewal['phase'] == target and renewal['event'] == 'lease-heartbeat'
+                                    and set(renewal['details']) == {'leaseExpiresAt'})
+                    guard()
+                    return pins[3]
+                return current, enrolled_worker
             return current
         except Exception:
             raise RuntimeError('ERP_SMS_PHASE_READBACK_HOLD') from None

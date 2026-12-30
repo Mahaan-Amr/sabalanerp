@@ -14,7 +14,7 @@ from native_advisory import InheritedHost
 
 
 def _finish_migrations_readback(*, lock, session, identity, graph, image_inspect,
-                                operator_commit, deadline, mutation_deadline_ms):
+                                operator_commit, deadline, mutation_deadline_ms, census):
     """Borrow the original owner's window and verified Compose inputs.
 
     Bind immediately before the owner's transition, after independent custody.
@@ -69,7 +69,7 @@ def _finish_migrations_readback(*, lock, session, identity, graph, image_inspect
             if env is not None:
                 env.clear()
         require(inputs(original) == (raw, retained))
-        observe = _sms_phase_readback(lock=lock, session=original, enrollment_plan=raw)
+        observe = _sms_phase_readback(lock=lock, session=original, enrollment_plan=raw, census=census)
         guard()
         used = False
     except Exception:
@@ -82,11 +82,11 @@ def _finish_migrations_readback(*, lock, session, identity, graph, image_inspect
             require(not used)
             used = True
             guard()
-            current = observe()
+            current, enrolled_worker = observe()
             require(_same_json(current, dict(original, phase=target))
                     and inputs(current) == (raw, retained))
             guard()
-            return current
+            return current, enrolled_worker
         except Exception:
             raise RuntimeError('ERP_SMS_FINISH_READBACK_HOLD') from None
 

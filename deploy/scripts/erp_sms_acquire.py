@@ -184,11 +184,11 @@ def _acquire_sms_release(*, lock, operation, maintenance, comparison, operator_c
 
                     def begin_installation():
                         guard()
-                        current, prepare_sms = prepare_mutation(installation_approval, window[0], window[1])
+                        current, prepare_sms = prepare_mutation(installation_approval, window)
                         guard()
                         return current, prepare_sms
 
-                    return result, window, begin_installation
+                    return result, window[:2], begin_installation
 
                 return stop_and_checkpoint
 

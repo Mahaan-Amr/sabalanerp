@@ -14,7 +14,6 @@ from erp_sms_checkpoint_owner import _owned_preparation, _render_checkpoint
 from erp_sms_checkpoint_retention import _sms_checkpoint_retention
 from erp_sms_dispatch_guard import _public_maintenance
 from erp_sms_data_steps import _data_steps, _ordinary_data_scope
-from erp_sms_drain_readback import _stopped_fleet
 from erp_sms_heartbeat import _sms_heartbeat
 from erp_sms_lease import _read_sms_lease
 from erp_sms_saved_plan import _sms_saved_plan
@@ -52,7 +51,7 @@ def _bind_cheque_admission(*, lock, acquired, remote, identity, pin, operator_co
     deadline = start + (deadline_ms * 1_000_000 - now) / 1_000_000_000
     used = False
 
-    def admit(session):
+    def admit(session, enrolled_worker):
         nonlocal used
         require(not used)
         used = True
@@ -77,15 +76,18 @@ def _bind_cheque_admission(*, lock, acquired, remote, identity, pin, operator_co
 
         renew()
         quiet, checkpoint, started, paper, _, _ = _read_sms_lease(**common, phase=phase)
-        marker = _checkpoint_marker(lock=lock, session=session, pin=pin, phase=phase)
-        stopped = _stopped_fleet(lock=lock, blocked=session, identity=identity, pin=pin, started=started, phase=phase)
+        # The transition owner checked these exact never-started readers
+        # against the signed fleet and retained both original terminal claims.
+        marker = _checkpoint_marker(lock=lock, session=session, pin=pin, phase=phase,
+                                    enrolled_worker=enrolled_worker)
 
         def check():
             live()
             quiet()
             live()
 
-        archive, metadata = _read_archives(session, checkpoint, identity, pin, check)
+        archive, metadata = _read_archives(session, checkpoint, identity, pin, check,
+                                           enrolled_worker=enrolled_worker)
         _check_migrated_checkpoint(session=session, checkpoint=checkpoint, metadata=metadata,
                                    identity=identity, pin=pin, paper_receipt=paper)
 
@@ -96,7 +98,7 @@ def _bind_cheque_admission(*, lock, acquired, remote, identity, pin, operator_co
             marker()
             _ordinary_data_scope()
             _public_maintenance(lock, held)
-            stopped()
+            enrolled_worker()
             archive()
 
         def command(step=None):

@@ -105,3 +105,121 @@ def _stopped_fleet(*, lock, blocked, identity, pin, started, phase):
             raise RuntimeError('ERP_SMS_DRAIN_READBACK_HOLD') from None
 
     return recheck
+
+
+def _migrated_census(*, lock, session, identity, pin, started):
+    """Measure only. Bind before replacement, after the migration child exits.
+    The installation owner must compare the first observation directly with
+    authenticated completion inside its live gate. Never use as admission.
+    """
+    def guard(phase):
+        require(os.getpid() == owner and lock.check() == held and _same_json(identity, database)
+                and _same_json(pin, armed))
+        current, stamp = _private(host, active, 0o600, 1024**2)
+        require(_same_json(current, dict(original, phase=phase)))
+        return stamp
+
+    def unchanged():
+        live = _docker('ps', '--quiet', '--no-trunc', '--filter', project).decode('ascii').splitlines()
+        require(sorted(live) == sorted(fleet[r]['container'] for r in ('nginx', 'erp-release-edge')))
+        others = []
+        for role in sorted(set(fleet) - readers):
+            row = _docker('inspect', '--type=container', '--format', _FORMAT, fleet[role]['container'])
+            require(0 < len(row) <= 4096)
+            others.append(row)
+        marker, stamp = _private(host, _DIRECTORY / 'deployment-maintenance.json', 0o600, 8192)
+        require(marker['deploymentId'] == original['deploymentId'] and marker['releaseId'] == original['releaseId'])
+        host.owner.assert_api_fleet_closed(_DIRECTORY)
+        claims = []
+        for directory in (_DIRECTORY, _DIRECTORY / 'erp-api' / slot):
+            closed, raw = host.owner.assert_closed(directory)
+            require(closed and host.owner.encode(closed) == raw)
+            claims.append(raw)
+        return others, stamp, claims
+
+    def created():
+        identities = []
+        for role in sorted(readers):
+            # Project only the build identity from Env, never other entries.
+            raw = _docker('inspect', '--type=container', '--format',
+                          projection if role == api else common + ']', 'sabalanerp-' + role + '-1')
+            require(0 < len(raw) <= 4096)
+            (cid, image, name, project_name, service, oneoff, status, pid, code, oom, running,
+             restarting, paused, dead, error, birth, finish, restarts, policy, retries, auto,
+             publish, network, bindings, ports, *build) = json.loads(raw)
+            require(re.fullmatch('[a-f0-9]{64}', cid) and cid not in previous
+                    and (image, name, project_name, service, oneoff) ==
+                    (fleet[role]['image'], '/sabalanerp-' + role + '-1', 'sabalanerp', role, 'False')
+                    and status == 'created' and birth == finish == '0001-01-01T00:00:00Z' and error == ''
+                    and all(type(n) is int and n == 0 for n in (pid, code, restarts, retries))
+                    and all(b is False for b in (oom, running, restarting, paused, dead, auto, publish))
+                    and policy == 'no' and network in ('none', 'sabalanerp_app_network')
+                    and bindings in (None, {}) and ports in (None, {}))
+            require(build == ([build_id, 'ERP_API_BUILD_ID=' + build_id] if role == api else []))
+            identities.append([cid, role, image, build_id if role == api else None])
+        ids = _docker('ps', '--all', '--quiet', '--no-trunc', '--filter', project).decode('ascii').splitlines()
+        expected = [fleet[r]['container'] for r in fleet if r not in readers] + [row[0] for row in identities]
+        require(len(set(expected)) == 6 and sorted(ids) == sorted(expected))
+        digest = hashlib.sha256(json.dumps(sorted(identities), separators=(',', ':')).encode('ascii')).hexdigest()
+        worker, = [row[0] for row in identities if row[1] == 'backend']
+        return digest, worker
+
+    try:
+        stopped = _stopped_fleet(lock=lock, blocked=session, identity=identity, pin=pin,
+                                 started=started, phase='MUTATION_STARTED')
+        owner, held = os.getpid(), lock.check()
+        original, database, armed = deepcopy((session, identity, pin))
+        host = observer()
+        active = ROOT / 'reports/deploy/active-deployment-session.json'
+        fleet = armed['fleet']
+        api, = set(fleet) - {'backend', 'frontend', 'frontend-green', 'nginx', 'erp-release-edge'}
+        readers = {'backend', api}
+        slot = fleet[api]['slot']
+        previous = {item['container'] for item in fleet.values()}
+        require(len(previous) == 6)
+        project = 'label=com.docker.compose.project=sabalanerp'
+        common = (_FORMAT[:-1] + ',{{json .HostConfig.RestartPolicy.Name}},'
+                  '{{json .HostConfig.RestartPolicy.MaximumRetryCount}},{{json .HostConfig.AutoRemove}},'
+                  '{{json .HostConfig.PublishAllPorts}},{{json .HostConfig.NetworkMode}},'
+                  '{{json .HostConfig.PortBindings}},{{json .NetworkSettings.Ports}}')
+        projection = (common + ',{{json (index .Config.Labels "io.sabalan.browser.build-id")}}'
+                      '{{range .Config.Env}}{{if ge (len .) 17}}{{if eq (slice . 0 17) "ERP_API_BUILD_ID="}}'
+                      ',{{json .}}{{end}}{{end}}{{end}}]')
+        stamp = guard('MUTATION_STARTED')
+        baseline = unchanged()
+        build_id = json.loads(baseline[2][1])['buildId']
+        require(re.fullmatch('[a-z][a-z0-9_-]{7,95}', build_id)
+                and hashlib.sha256(build_id.encode('ascii')).hexdigest() == slot)
+        stopped()
+        require(unchanged() == baseline and guard('MUTATION_STARTED') == stamp)
+    except Exception:
+        raise RuntimeError('ERP_SMS_MIGRATED_CENSUS_HOLD') from None
+
+    measured = None
+    failed = False
+
+    migrated = False
+
+    def observe(phase):
+        nonlocal measured, failed, migrated
+        try:
+            require(not failed)
+            failed = True
+            require(phase == 'MIGRATIONS_APPLIED' if migrated else phase in ('MUTATION_STARTED','MIGRATIONS_APPLIED'))
+            if phase == 'MIGRATIONS_APPLIED':
+                require(measured is not None)
+                migrated = True
+            before = guard(phase)
+            if not migrated:
+                require(before == stamp)
+            require(unchanged() == baseline)
+            actual = created()
+            require((measured is None or measured == actual) and unchanged() == baseline
+                    and created() == actual and guard(phase) == before)
+            measured = actual
+            failed = False
+            return actual
+        except Exception:
+            raise RuntimeError('ERP_SMS_MIGRATED_CENSUS_HOLD') from None
+
+    return observe

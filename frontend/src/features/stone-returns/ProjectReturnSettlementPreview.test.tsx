@@ -21,3 +21,11 @@ test('shows only the net entitlement beside the settlement deduction', () => {
   }] }} />);
   for (const text of ['سهم تخفیف تسویه','۱۲٫۱ تومان','بستانکاری خالص','۸۷٫۹ تومان']) assert.ok(html.includes(text), text);
 });
+
+test('a new return leaves its whole credit for manual allocation', () => {
+  const html = renderToStaticMarkup(<ProjectReturnSettlementPreview preview={{ groups: [{
+    contractNumber: 'فروش', freeRials: '1234', offsetRials: '0', designatedRials: '0', rows: [],
+  }] }} />);
+  assert.match(html, /تخصیص دستی/);
+  assert.doesNotMatch(html, /تهاتر بدهی|اختصاص به قرارداد/);
+});

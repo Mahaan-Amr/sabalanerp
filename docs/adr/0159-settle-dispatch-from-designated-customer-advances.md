@@ -4,7 +4,7 @@ status: accepted
 
 # Settle dispatched sales from explicitly designated customer advances
 
-This decision describes the agreed target workflow. It preserves ADR-0138's non-posting invoice issuance. Exceptions to ADR-0076's manual allocation rule are limited to designated contract advances and the return offsets described below.
+This decision describes the agreed target workflow. It preserves ADR-0138's non-posting invoice issuance. Exceptions to ADR-0076's manual allocation rule are limited to designated contract advances.
 
 Apply these rules to ordinary and Partner sales. Under ADR-0105 the Partner is Sabalan's financial counterparty. Use Sabalan's internal sale to the Partner for amounts, including net return rates. Do not post against the Partner's retail customer.
 
@@ -64,9 +64,9 @@ Only accepted healthy quantities generate automatic credit. Record damaged quant
 
 An equal-value exchange during the same visit records both warehouse movements without a new financial transaction. When the replacement is delayed, complete the full return process and issue a new sales invoice. A return may leave the contract fulfilled or reopen a delivery obligation. The financial credit alone does not determine which outcome applies.
 
-After consulting the salesperson, Accounting may split a returned quantity between final return and redelivery. Only the redelivery quantity reopens the original contract's delivery balance. Use the original contract rate for redelivery unless a new agreement is recorded. After applying the return to the corresponding debt, automatically designate the residual redelivery credit as an advance for that contract. Only the residual final-return share becomes free credit.
+After consulting the salesperson, Accounting may split a returned quantity between final return and redelivery. Only the redelivery quantity reopens the original contract's delivery balance. Use the original contract rate for redelivery unless a new agreement is recorded. Leave the entire posted return credit available for manual allocation to invoices or contract advances. Physical redelivery never assigns credit.
 
-For each corresponding debt, consume final-return credit before redelivery credit. For example, against 50 of debt, 60 of final return and 40 of redelivery leave 10 free and 40 designated. Correct a confirmed return only with accounting manager approval, reversing its previous financial effects and recording the corrected version with linked history.
+Against 50 of debt, 60 of final return and 40 of redelivery leave 100 free and 50 outstanding until manual allocation. Preserve legacy offsets for historical documents. Correct a confirmed return only with accounting manager approval, reversing its previous financial effects and recording the corrected version with linked history.
 
 ## Historical reconciliation
 
@@ -84,7 +84,7 @@ On partial dishonour reduce free credit first, then unreserved designated value,
 
 Return credit from settlement by an uncleared cheque remains allocatable. Refund cash only up to proven collection or confirmed cash replacement, without reusing backing.
 
-If all 10 healthy metres are for redelivery but only 8 have evidenced exits, credit all 10 and reopen 8. Hold the remaining 2 for reconciliation. Keep residual redelivery credit designated to the contract.
+If all 10 healthy metres are for redelivery but only 8 have evidenced exits, credit all 10 and reopen 8. Hold the remaining 2 for reconciliation. Leave the financial credit free until manual allocation.
 
 ## Operational acceptance for the eleven measures and mixed allocation
 

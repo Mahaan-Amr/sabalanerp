@@ -48,7 +48,7 @@ def _check_enrolled_observer():
         require(lock.check() == held)
 
     bound()
-    result = subprocess.run(['/usr/bin/python3', '-IB', stage / 'deploy/scripts/erp_native_release.py', 'check'],
+    result = subprocess.run(['/usr/bin/python3', '-ISB', '-X', 'pycache_prefix=/dev/null', stage / 'deploy/scripts/erp_native_release.py', 'check'],
                             cwd=ROOT, pass_fds=(9,), capture_output=True, timeout=60, env=ENV)
     require(result.returncode == 0 and not result.stdout
             and result.stderr == b'RUNTIME_BUYER_SMS_HELD_FOR_RECONCILIATION 3\n')

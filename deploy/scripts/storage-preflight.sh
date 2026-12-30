@@ -53,7 +53,7 @@ if [ "$native" = 1 ]; then
   for transport in "${SABALAN_DATABASE_TRANSPORT:-}" "$(env_value SABALAN_DATABASE_TRANSPORT)"; do
     case "$transport" in ''|native-postgres-v1) ;; *) exit 1 ;; esac
   done
-  observation="$(python3 -IB "$operations_root/deploy/scripts/storage-native.py" check "$repo_root" "$env_file")" || exit 1
+  observation="$(/usr/bin/python3 -ISB -X pycache_prefix=/dev/null "$operations_root/deploy/scripts/storage-native.py" check "$repo_root" "$env_file")" || exit 1
   set -f
   set -- $observation
   set +f

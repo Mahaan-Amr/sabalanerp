@@ -53,7 +53,7 @@ def _run_release_gates(*, lock, session, identity, pin, candidate, deadline, bou
             return left
 
         def ingress():
-            result = subprocess.run(['/usr/bin/python3', '-IB', str(Path(__file__).with_name('erp_ingress_gate.py')),
+            result = subprocess.run(['/usr/bin/python3', '-ISB', '-X', 'pycache_prefix=/dev/null', str(Path(__file__).with_name('erp_ingress_gate.py')),
                                      'check', operation, 'RELEASE', nginx, image], pass_fds=(9,), cwd=ROOT,
                                     env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'}, stdin=subprocess.DEVNULL,
                                     capture_output=True, check=True, timeout=min(remaining(), 30))

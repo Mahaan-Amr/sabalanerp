@@ -40,7 +40,7 @@ def _sms_checkpoint_retention(*, lock, session, stage='BEFORE_CHECKPOINT'):
                 and session['releaseId'] == operation[7:] and session['bootstrap'] is False
                 and session['phase'] in {
                     'BEFORE_CHECKPOINT': ('SERVICES_DRAINED', 'LOCAL_CHECKPOINT_VERIFIED', 'REMOTE_CHECKPOINT_VERIFIED'),
-                    'AFTER_CHECKPOINT': ('REMOTE_CHECKPOINT_VERIFIED', 'MUTATION_STARTED', 'MIGRATIONS_APPLIED', 'RELEASE_STARTED', 'GATES_PASSED', 'TRAFFIC_OPENED')
+                    'AFTER_CHECKPOINT': ('REMOTE_CHECKPOINT_VERIFIED', 'MUTATION_STARTED', 'MIGRATIONS_APPLIED', 'RELEASE_STARTED', 'GATES_PASSED', 'TRAFFIC_OPENED', 'ROLLBACK_STARTED')
                 }[stage])
         suffix = operation + '-' + stage + '.json'
         name = 'remote-retention-' + suffix

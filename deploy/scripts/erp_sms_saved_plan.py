@@ -35,7 +35,7 @@ def _sms_saved_plan(*, lock, session, operator_commit, phase):
         require(re.fullmatch(RELEASE, operation) and session['releaseId'] == operation[7:]
                 and phase in ('PREFLIGHT', 'LEASE_ACQUIRED', 'MAINTENANCE_REQUESTED', 'TRAFFIC_BLOCKED',
                               'SERVICES_DRAINED', 'LOCAL_CHECKPOINT_VERIFIED', 'REMOTE_CHECKPOINT_VERIFIED',
-                              'MUTATION_STARTED', 'MIGRATIONS_APPLIED', 'RELEASE_STARTED', 'GATES_PASSED', 'TRAFFIC_OPENED')
+                              'MUTATION_STARTED', 'MIGRATIONS_APPLIED', 'RELEASE_STARTED', 'GATES_PASSED', 'TRAFFIC_OPENED', 'ROLLBACK_STARTED')
                 and session['phase'] == phase and session['bootstrap'] is False)
         active = reports / 'active-deployment-session.json'
         saved = reports / ('maintenance-images-' + operation + '.json')

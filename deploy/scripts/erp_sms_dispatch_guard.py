@@ -63,7 +63,7 @@ def _attest_dispatch(*, lock, session, pin, advisory_pid):
             require(inputs() == original)
             release_lock('check-edge-drain', operation, advisory_pid, session_file=active)
             marker()
-            result = subprocess.run(['/usr/bin/python3', '-IB', scripts / 'legacy-backend-signal.py',
+            result = subprocess.run(['/usr/bin/python3', '-ISB', '-X', 'pycache_prefix=/dev/null', scripts / 'legacy-backend-signal.py',
                                      '--assert-current-stopped', compose, ENV_FILE, image, drain, active],
                                     cwd=ROOT, env=env, pass_fds=(9,), stdin=subprocess.DEVNULL,
                                     capture_output=True, check=True)
@@ -72,7 +72,7 @@ def _attest_dispatch(*, lock, session, pin, advisory_pid):
         _public_maintenance(lock, held)
 
         stopped()
-        result = subprocess.run(['/usr/bin/python3', '-IB', scripts / 'dispatch-volume-transition.py',
+        result = subprocess.run(['/usr/bin/python3', '-ISB', '-X', 'pycache_prefix=/dev/null', scripts / 'dispatch-volume-transition.py',
                                  'attest', compose, ENV_FILE, backend, image],
                                 cwd=ROOT, env=env, pass_fds=(9,), stdin=subprocess.DEVNULL,
                                 capture_output=True, check=True)

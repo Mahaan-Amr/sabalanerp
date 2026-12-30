@@ -101,6 +101,14 @@ partial files for reconciliation. Never invoke this function as a standalone
 preflight. It creates durable state and does not authorize service drain.
 
 Keep `_acquire_sms_release` open under FD9 through terminal handling.
+On failure after mutation begins and before the publication attempt, the
+original owner checks closed ingress, advisory identity, SQL quiet, the
+retained checkpoint, journal and saved selection. Exit 75 indicates an
+unproven rollback observation and exit 76 indicates a closed hold. Both
+require reconciliation. The reader can compare a subsequent single direct
+ROLLBACK_STARTED append under the same lease before restoration. The current
+launcher issues no restore or rollback transition. A successful comparison
+alone cannot establish stopped carriers or authorize any database change.
 The native owner checks for unresolved recovery and notification failures
 before prepare and again under the original advisory holder. A pending
 notification requires the existing retry procedure before a fresh attempt.

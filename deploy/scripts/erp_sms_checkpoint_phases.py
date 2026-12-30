@@ -837,6 +837,35 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
 
             return drain, comparison, compare_before, run
 
-        return target, prepare_sms
+        # Keep the original coordination and advisory pins for a possible
+        # closed-traffic rollback. Never rediscover these from a later session.
+        def rollback_observer(session, owner_guard):
+            from erp_sms_rollback_lease import _rollback_lease
+            from erp_sms_dispatch_guard import _public_maintenance
+            within_window()
+            require(_same_json(session, dict(target, phase=session['phase'])) and
+                    session['phase'] in ('MUTATION_STARTED', 'MIGRATIONS_APPLIED', 'RELEASE_STARTED', 'GATES_PASSED'))
+
+            def verify_closed(current):
+                within_window()
+                owner_guard()
+                require(_sms_saved_plan(lock=lock, session=current, operator_commit=operator_commit,
+                                        phase=current['phase']) == config['plan_raw'])
+                require(_sms_checkpoint_retention(lock=lock, session=current, stage='AFTER_CHECKPOINT') == after)
+                _public_maintenance(lock, held)
+                owner_guard()
+                within_window()
+
+            verify_closed(session)
+            observe = _rollback_lease(lock=lock, guard=owner_guard, advisory_pid=advisory_pid,
+                identity=identity, pin=pin, session=session, facts=tuple(facts), file_pin=file_pin, deadline=deadline)
+
+            def readback():
+                observe()
+                verify_closed(dict(session, phase='ROLLBACK_STARTED'))
+
+            return readback
+
+        return target, prepare_sms, rollback_observer
 
     return current, begin

@@ -64,7 +64,7 @@ def _promotion_guard(*, lock, identity, pin, deployment, plan):
         marker = b'read_promotion_state ' + query.encode('ascii') + b' '
         require(program.count(marker) == 1)
         payload = program.split(marker)[1].split(b"<<'SQL'\n", 1)[1].split(b'\nSQL\n', 1)[0] + b'\n'
-        result = subprocess.run(['/usr/bin/python3', '-IB', here / 'erp_native_release.py', 'read', query, *args],
+        result = subprocess.run(['/usr/bin/python3', '-ISB', '-X', 'pycache_prefix=/dev/null', here / 'erp_native_release.py', 'read', query, *args],
                                 input=payload, cwd=ROOT, pass_fds=(9,), capture_output=True, timeout=30,
                                 env={'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LC_ALL': 'C', 'HOME': '/root'})
         require(result.returncode == 0 and not result.stderr and pg.verify() == database)

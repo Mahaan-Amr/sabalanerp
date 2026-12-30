@@ -1015,11 +1015,22 @@ def _supervise_sms(operator_commit, operation, target, manifest_digest, registry
             stop_and_checkpoint = drain_readers()
             remote, window, begin_installation = stop_and_checkpoint()
             require(remote['phase'] == 'REMOTE_CHECKPOINT_VERIFIED' and time.monotonic() < window[0])
-            current, migrate_and_retain = begin_installation()
+            current, migrate_and_retain, bind_rollback = begin_installation()
             require(current['phase'] == 'MUTATION_STARTED')
-            _, _, _, advance_release = migrate_and_retain()
-            passed, _, _, publish = advance_release()
-            require(passed['phase'] == 'GATES_PASSED' and time.monotonic() < window[0])
+            try:
+                _, _, _, advance_release = migrate_and_retain()
+                passed, _, _, publish = advance_release()
+                require(passed['phase'] == 'GATES_PASSED' and time.monotonic() < window[0])
+            except Exception:
+                # Read only. SQL quiet and closed ingress do not certify
+                # stopped carriers or confer permission to restore a DB.
+                # Export a failure code only. Neither result permits a retry.
+                try:
+                    bind_rollback()
+                except Exception:
+                    raise SystemExit(75) from None
+                raise SystemExit(76) from None
+            # Never enter the rollback branch after a publication attempt.
             publish()
             guard()
         require(_systemd_owner(os.getpid()) == owner)

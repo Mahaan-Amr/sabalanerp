@@ -89,7 +89,7 @@ def _admission_readback(*, lock, identity, session, acquired, advisory_pid, oper
             require(payload and pg.verify() == database)
             require(verified() == file_pin)
             result = subprocess.run(
-                ['/usr/bin/python3', '-IB', here / 'erp_native_release.py', 'read', 'admission',
+                ['/usr/bin/python3', '-ISB', '-X', 'pycache_prefix=/dev/null', here / 'erp_native_release.py', 'read', 'admission',
                  operation, release, commit, qualification],
                 input=payload + b'\n', cwd=ROOT, pass_fds=(9,), capture_output=True, timeout=30,
                 env={'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LC_ALL': 'C', 'HOME': '/root'})

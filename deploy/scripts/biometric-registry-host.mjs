@@ -3427,7 +3427,7 @@ async function withHost(request, work, mode) {
     await guard();
     return result;
   } catch (error) {
-    if (mode === inspectEarly && /^(?:BIOMETRIC_ENROLLMENT_(?:(WORKER|API)_(CENSUS_GAP|CREATED_PEER_EXITED)|PAIR_CREATED)|ERP_LEGACY_RECREATED_(PARTIAL|STOPPED))_HOLD$/.test(error?.message))
+    if (mode === inspectEarly && /^(?:BIOMETRIC_ENROLLMENT_(?:(WORKER|API)_(CENSUS_GAP|CREATED_PEER_EXITED)|PAIR_CREATED)|ERP_LEGACY_(?:INTENT_ONLY|RECREATED_(PARTIAL|STOPPED)))_HOLD$/.test(error?.message))
       throw error;
     if (lifecycle.linked) throw new Error(lifecycle.sealed ?
       'BIOMETRIC_POINTER_HANDOFF_HOLD' : 'BIOMETRIC_POINTER_EVIDENCE_HOLD');

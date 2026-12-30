@@ -82,7 +82,7 @@ def _acquire_watched(*, lock, operation, maintenance, comparison, operator_commi
     require(session == prepared)
     require(not os.path.lexists(receipt))
     program = Path(__file__).with_name('erp_native_release.py')
-    holder = subprocess.Popen(['/usr/bin/python3', '-IB', program, 'hold-edge', operation, str(owner)],
+    holder = subprocess.Popen(['/usr/bin/python3', '-ISB', '-X', 'pycache_prefix=/dev/null', program, 'hold-edge', operation, str(owner)],
                               cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                               env=dict(PATH='/usr/sbin:/usr/bin:/sbin:/bin', LC_ALL='C', HOME='/root'), pass_fds=(9,))
     try:
@@ -206,7 +206,16 @@ def _acquire_watched(*, lock, operation, maintenance, comparison, operator_commi
 
                     def begin_installation():
                         guard()
-                        current, prepare_sms = prepare_mutation(installation_approval, window)
+                        current, prepare_sms, rollback_observer = prepare_mutation(installation_approval, window)
+                        recovery_bound = False
+
+                        def bind_rollback():
+                            nonlocal recovery_bound
+                            require(not recovery_bound)
+                            recovery_bound = True
+                            guard()
+                            observed, _ = _private(host, active, 0o600, 1024**2)
+                            return rollback_observer(observed, guard)
                         guard()
                         def migrate_and_retain():
                             # Fresh admission and storage run on the independent workstation.
@@ -326,7 +335,7 @@ def _acquire_watched(*, lock, operation, maintenance, comparison, operator_commi
 
                             return installation, reference, observe_interruption, advance_release
 
-                        return current, migrate_and_retain
+                        return current, migrate_and_retain, bind_rollback
 
                     return result, window[:2], begin_installation
 

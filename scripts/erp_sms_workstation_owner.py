@@ -174,6 +174,14 @@ def _run_reviewed_release(*, operator_commit, operation, target, manifest_digest
             try:
                 coordinate(service)
                 relay._require(service.wait(timeout=60) == 0)
+            except Exception:
+                # These are failure hints only. A lost SSH result is never
+                # sufficient evidence to resume a unit or repeat a command.
+                status = service.poll()
+                if status in (75, 76):
+                    raise RuntimeError('ERP_SMS_ROLLBACK_OWNERSHIP_UNPROVEN' if status == 75
+                                       else 'ERP_SMS_CLOSED_ROLLBACK_HOLD') from None
+                raise
             finally:
                 # The remote service is independent. Never signal it or
                 # issue a second launch after an ambiguous terminal result.

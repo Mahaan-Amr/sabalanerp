@@ -137,3 +137,50 @@ class CarrierReturn(unittest.TestCase):
         with self.assertRaises(ValueError):
             recover(lambda: self.staged, lambda: None)
         dispatch.assert_called_once_with()
+
+    def test_completion_renews_before_handoff_and_rechecks_the_exact_pair(self):
+        from erp_sms_checkpoint_phases import _renew_enrollment
+        calls = []
+        def read(name, value):
+            def observe():
+                calls.append(name)
+                return value
+            return observe
+        saved = (({'generation': 1}, (1,)), ({'operationId': 'c'*64}, (2,)))
+        result = _renew_enrollment(check=read('check', None), seal=read('seal', saved),
+                                   pair=read('pair', self.staged), renew=read('renew', True))
+        self.assertEqual(result, (saved, self.staged))
+        self.assertEqual(calls, ['check', 'seal', 'pair', 'renew', 'check', 'seal', 'pair'])
+
+    def test_failed_heartbeat_or_changed_evidence_never_arms_return(self):
+        from erp_sms_checkpoint_phases import _renew_enrollment
+        from unittest.mock import Mock
+        for changes in (dict(renew=lambda: False), dict(renew=lambda: 1),
+                        dict(pair=Mock(side_effect=[self.staged, self.staged[::-1]])),
+                        dict(seal=Mock(side_effect=[(1, 2), (1, 3)])),
+                        dict(check=Mock(side_effect=[None, ValueError()]))):
+            options = dict(check=lambda: None, seal=lambda: (1, 2), pair=lambda: self.staged, renew=lambda: True)
+            self.assertRaises(ValueError, _renew_enrollment, **dict(options, **changes))
+
+    def test_return_never_accepts_uncertain_dispatch_or_lost_ownership(self):
+        from erp_sms_rollback_census import _return_enrolled
+        from unittest.mock import Mock
+        saved = ((dict(generation=1, recoveryReference='b'*64), (1,)),
+                 (dict(reference='b'*64, operationId='c'*64), (2,)))
+        for failure in ('dispatch', 'seal', 'quiet', 'guard'):
+            with self.subTest(failure=failure):
+                history, accept = Mock(), Mock()
+                history.enrolled.return_value = ('a'*64, 'b'*64, 'c'*64, accept)
+                dispatch = Mock(return_value=self.result)
+                options = dict(session=self.session, pin=self.pin, history=history,
+                               pair=lambda: self.staged, seal=lambda: saved, initialized=saved,
+                               dispatch=dispatch, quiet=lambda: None, guard=lambda: None)
+                if failure == 'dispatch':
+                    dispatch.side_effect = RuntimeError()
+                elif failure == 'seal':
+                    options['seal'] = Mock(side_effect=[saved, saved, (saved[0], (saved[1][0], (3,)))])
+                else:
+                    options[failure] = Mock(side_effect=[None, None, RuntimeError()])
+                self.assertRaises((RuntimeError, ValueError), _return_enrolled, **options)
+                dispatch.assert_called_once_with()
+                accept.assert_not_called()

@@ -891,6 +891,20 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                 verify_closed(rollback)
                 if census is not None:
                     closed, during_exchange = census()
+                    from erp_sms_drain_readback import _stopped_transport
+                    from erp_sms_owner_sources import _source_guard
+                    check_sources = _source_guard(plan_raw=config['plan_raw'], operator_commit=operator_commit,
+                                                  lock=lock, session=rollback)
+
+                    def transport_digest():
+                        closed()
+                        check_sources()
+                        digest = _stopped_transport(rollback, pin)
+                        check_sources()
+                        closed()
+                        return digest
+
+                    original_transport = transport_digest()
                     # The ordinary legacy CLI rejects any installation attempt.
                     # Only this owner's sealed, unchanged pre-stage cut can
                     # establish the absence of an enrolled configuration here.
@@ -1089,6 +1103,8 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                                     verify_closed(rollback)
                                     configuration(rollback)
 
+                                finalized()
+                                require(transport_digest() == original_transport)
                                 finish_archive(finalize_child=final, closed=finalized)
                                 finalized()
                                 return observed

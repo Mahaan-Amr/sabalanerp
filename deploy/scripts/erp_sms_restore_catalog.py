@@ -16,6 +16,7 @@ from erp_native_checkpoint import DAY, LEDGER_SHA256, PAPER, READER, serving_cat
 from erp_native_release import RELEASE, ROOT, STATE, observer
 from erp_sms_checkpoint import _compare, _same_json
 from erp_sms_checkpoint_marker import _DIRECTORY
+from erp_sms_drain import _held
 from erp_sms_lease import _private, _require, _unique
 
 
@@ -45,6 +46,8 @@ def _restore_catalog(*, lock, guard, holder, proof, identity, pin, session, chec
         return (server, stamp, marker_pin), config
 
     def sample(config, catalog, disk):
+        # Bind the original hold file even after the active DB OID changes.
+        _require(_held(host, release, operation, worker_image, saved['sourceDatabase']) == hold_digest)
         condition = holder_sql(operation, config, original_proof[0]['session'])
         payload = bytearray()
         baseline = None
@@ -62,6 +65,37 @@ def _restore_catalog(*, lock, guard, holder, proof, identity, pin, session, chec
                 'receipts',(SELECT json_agg(json_build_array(migration_name,encode(sha256(convert_to(logs,'UTF8')),'hex'))
                             ORDER BY migration_name COLLATE "C") FROM public._prisma_migrations
                             WHERE rolled_back_at IS NULL AND migration_name IN ('{READER}','{DAY}','{PAPER}')),
+                'delivery',(SELECT json_build_object(
+                   'heldBuyerSms', (SELECT CASE
+                       WHEN count(*)=0 THEN NULL
+                       WHEN bool_and((i."physicalExitId" IS NOT NULL AND i."manualOutageExitId" IS NULL
+                         AND i."sessionId" IS NOT NULL AND i."attemptCount">0
+                         AND i."sentAt" IS NULL AND i."providerMessageId" IS NULL
+                         AND i."unknownAt"<current_deployment."startedAt"
+                         AND a."createdAt"<current_deployment."startedAt"
+                         AND NOT EXISTS (SELECT FROM public.sales_invoice_buyer_confirmations c
+                                         WHERE c."initialSmsIntentId"=i.id)) IS TRUE)
+                       THEN jsonb_build_object('count',count(*),'sha256',
+                         encode(sha256(convert_to(jsonb_agg(jsonb_build_array(to_jsonb(i),to_jsonb(a))
+                           ORDER BY i.id COLLATE "C")::text,'UTF8')),'hex'))
+                       ELSE 'false'::jsonb END
+                     FROM public.dispatch_buyer_sms_intents i
+                     LEFT JOIN public.dispatch_confirmation_alerts a ON a.id=(
+                       SELECT alert.id FROM public.dispatch_confirmation_alerts alert
+                       WHERE alert."sessionId"=i."sessionId" AND alert."alertType"='BUYER_EXIT_SMS_UNKNOWN'
+                         AND alert.payload->>'smsIntentId'=i.id)
+                     WHERE i.status='UNKNOWN'),
+                   'deliveriesClear',
+                     NOT EXISTS (SELECT FROM public.notification_outbox WHERE status IN ('PROCESSING','UNKNOWN'))
+                     AND NOT EXISTS (SELECT FROM public.dispatch_delivery_code_deliveries WHERE status IN ('SENDING','UNKNOWN'))
+                     AND NOT EXISTS (SELECT FROM public.dispatch_buyer_sms_intents WHERE status='SENDING')
+                     AND NOT EXISTS (SELECT FROM public.contract_cancellation_notices WHERE status IN ('SENDING','UNKNOWN'))
+                     AND NOT EXISTS (SELECT FROM public.accounting_tax_outbox_messages WHERE status IN ('PROCESSING','UNKNOWN'))
+                     AND NOT EXISTS (SELECT FROM public.hr_candidate_sms_attempts
+                         WHERE "providerDeliveryState"='UNKNOWN' OR ("providerDeliveryState"='PENDING' AND "dispatchStartedAt" IS NOT NULL))
+                  ) FROM public.deployment_operations current_deployment
+                  WHERE current_deployment.id='{previous}' AND current_deployment.phase='COMPLETED'
+                    AND current_deployment."completedAt" IS NOT NULL AND current_deployment."activeKey" IS NULL),
                 'origin',m.logs::jsonb->'catalogDatabase')
               FROM public.deployment_operations d
               CROSS JOIN LATERAL (SELECT convert_to(d."checkpointJson"::text,'UTF8') AS data) meta
@@ -95,6 +129,8 @@ def _restore_catalog(*, lock, guard, holder, proof, identity, pin, session, chec
             payload.extend(chunk)
         _require(hashlib.sha256(payload).hexdigest() == baseline['digest']
                  and _same_json(json.loads(payload.decode('utf-8'), object_pairs_hook=_unique), saved)
+                 and _same_json(baseline['delivery'], dict(heldBuyerSms=release['heldBuyerSms'], deliveriesClear=True))
+                 and _held(host, release, operation, worker_image, saved['sourceDatabase']) == hold_digest
                  and boundary() == (initial, disk))
         return baseline, sampled
 
@@ -121,6 +157,12 @@ def _restore_catalog(*, lock, guard, holder, proof, identity, pin, session, chec
         initial, old = boundary()
         pg.check_identity(old, database)
         _require(pg.verify() == database)
+        release = deepcopy(pin['release'])
+        previous = release['operation']
+        worker_image = pin['fleet']['backend']['image']
+        _require(re.fullmatch(r'deploy-[a-zA-Z0-9_-]{1,43}', previous) and previous != operation
+                 and worker_image == rollback['rollbackReleaseSet']['backend'])
+        hold_digest = _held(host, release, operation, worker_image, saved['sourceDatabase'])
         prior, sampled = sample(old, 'TRUE', old)
         # Paper's original log bytes are pinned by the independent checkpoint.
         # Their catalog OID can predate even the source database. Preserve all

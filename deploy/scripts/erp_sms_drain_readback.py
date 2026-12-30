@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 
 from erp_native_release import RELEASE, ROOT, observer
 from erp_release_operator import require
@@ -14,6 +15,23 @@ from erp_sms_drain import _FORMAT, _nanos, _retired_postgres, _stopped
 from erp_sms_lease import _private
 from native_advisory import InheritedHost
 from native_source import _docker
+
+
+def _stopped_transport(session, pin):
+    """Observe only the original six lifetimes. Rollback must also match the sealed hold."""
+    phase = session['phase']
+    require(phase in ('TRAFFIC_BLOCKED', 'ROLLBACK_STARTED'))
+    script = """import { _observeSmsStops, _observeRollbackEdge } from './erp-edge-fallback.mjs';
+const [phase,deploymentId,nginxId,target,head]=process.argv.slice(1);
+const observe=phase==='ROLLBACK_STARTED'?_observeRollbackEdge:_observeSmsStops;
+process.stdout.write(await observe({deploymentId,nginxId,target,head}));"""
+    proc = subprocess.run(['/usr/bin/node', '--input-type=module', '-e', script, phase,
+                           session['deploymentId'], pin['fleet']['nginx']['container'],
+                           session['targetCommit'], pin['release']['erpEdge']['head']],
+                          cwd=Path(__file__).parent, stdin=subprocess.DEVNULL, capture_output=True,
+                          env=dict(PATH='/usr/bin:/bin', LC_ALL='C'), timeout=45, pass_fds=(9,))
+    require(proc.returncode == 0 and not proc.stderr and re.fullmatch(rb'[a-f0-9]{64}', proc.stdout))
+    return proc.stdout
 
 
 def _drain_readback(*, lock, blocked, identity, pin, started):

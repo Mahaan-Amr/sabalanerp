@@ -116,7 +116,11 @@ directories. At FILES_PROMOTED only the authenticated named restore child
 may join the original project. The holder must confirm the pair before the
 owner publishes the exclusive ready file. Finalization requires installed
 identity readback and a sealed archive. Its completion record does not grant
-a restart or admit traffic. For MUTATION_STARTED
+a restart or admit traffic. Compare the three held buyer messages and their
+alerts against the prior release before exchange and through finalization.
+Recheck the original six container lifetimes, publication and transport
+receipt on both sides of restore. Keep the five unresolved socket intents
+unchanged and ineligible for retirement. For MUTATION_STARTED
 the owner also compares both stopped claims and the entire original fleet
 with the pre-drain snapshot, including the retired database container.
 This witness cannot cover replaced readers or authorize database changes.

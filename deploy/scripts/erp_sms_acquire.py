@@ -457,20 +457,14 @@ def _finish_sms_drain(*, lock, blocked, identity, pin, operator_commit, advisory
         sources()
         marker()
         quiet()
-        script = """import { _observeSmsStops } from './erp-edge-fallback.mjs';
-const [deploymentId,nginxId,target,head]=process.argv.slice(1);
-process.stdout.write(await _observeSmsStops({deploymentId,nginxId,target,head}));"""
-        proc = subprocess.run(['/usr/bin/node', '--input-type=module', '-e', script, operation,
-                               pin['fleet']['nginx']['container'], blocked['targetCommit'], pin['release']['erpEdge']['head']],
-                              cwd=Path(__file__).parent, stdin=subprocess.DEVNULL, capture_output=True,
-                              env=dict(PATH='/usr/bin:/bin', LC_ALL='C'), timeout=45, pass_fds=(9,))
-        require(proc.returncode == 0 and not proc.stderr and re.fullmatch(rb'[a-f0-9]{64}', proc.stdout))
+        from erp_sms_drain_readback import _stopped_transport
+        digest = _stopped_transport(blocked, pin)
         sources()
         marker()
         carriers()
         quiet()
         guard()
-        return proc.stdout
+        return digest
 
     baseline = stopped()
     graph = transport.render_graph(ENV_FILE, identity, ROOT)

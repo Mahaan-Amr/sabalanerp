@@ -433,7 +433,15 @@ async function observeStoppedTransport(state,nginxId,operation,mixed,created=nul
 
 // A read-only census before recording SERVICES_DRAINED. Only the original
 // checkpoint fence above can persist the incident under the drained session.
-export async function _observeSmsStops({deploymentId,nginxId,target,head}) {
+export async function _observeSmsStops(input) {
+  return observeOriginalStops(input,'TRAFFIC_BLOCKED');
+}
+
+export async function _observeRollbackEdge(input) {
+  return observeOriginalStops(input,'ROLLBACK_STARTED');
+}
+
+async function observeOriginalStops({deploymentId,nginxId,target,head},phase) {
   const repository='/opt/sabalanerp';
   const file=path.join(repository,'reports/deploy/active-deployment-session.json');
   assert.match(nginxId,/^[a-f0-9]{64}$/);
@@ -442,16 +450,26 @@ export async function _observeSmsStops({deploymentId,nginxId,target,head}) {
   const bytes=readPinnedContent(file,undefined,{maximum:1024**2});
   const session=JSON.parse(bytes);
   assert.equal(session.deploymentId,deploymentId);
-  assert.equal(session.phase,'TRAFFIC_BLOCKED');
+  assert.equal(session.phase,phase);
   assert.equal(session.targetCommit,target);
   const {state,old,service,active,current,previous}=await _smsFallbackPair({target,head});
   assert.equal(session.rollbackReleaseSet.backend,old.image);
   assert.equal(session.rollbackReleaseSet.frontend,previous.image);
-  const {physical,before}=await observeStoppedTransport(state,nginxId,session,
+  const receipt=()=>readPinnedContent('/var/lib/sabalan-blue-green/transport-hold-'+deploymentId+'.json',
+    undefined,{privatePlan:true,maximum:65536});
+  const saved=phase==='ROLLBACK_STARTED'?receipt():null;
+  const {physical,before,holds}=await observeStoppedTransport(state,nginxId,session,
     {target,old,service,active,current});
+  if(saved){
+    assert.equal(holds.length,5);
+    assert.deepEqual(JSON.parse(saved),{format:'sabalan-incident-transport-hold/v1',
+      operation:deploymentId,head,originalEdge:before.carriers[1][0],transport:before,
+      businessOutcome:'UNKNOWN',retirementAllowed:false,holds});
+  }
   assert.deepEqual(await inspectProtectedErpFallback(repository),state);
   assert.ok(readPinnedContent(file,undefined,{maximum:1024**2}).equals(bytes));
   assert.deepEqual(physical(),before);
+  if(saved)assert.ok(receipt().equals(saved));
   assertProtectedLock(repository);
   return createHash('sha256').update(JSON.stringify(before)).digest('hex');
 }

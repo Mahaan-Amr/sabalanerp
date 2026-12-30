@@ -1163,14 +1163,19 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                                 # terminal decision before any public traffic.
                                 from erp_sms_restored_health import _restored_health
                                 pair = launch()
-                                health = _restored_health(lock=lock, session=rollback,
+                                health, retained_reports = _restored_health(lock=lock, session=rollback,
                                     observed=observed, pin=pin, pair=pair, deadline=deadline,
                                     checkpoint_hash=metadata['checksum'])
                                 report = health()
                                 host.verify_rollback_report(dict(id=operation, release=rollback['releaseId'],
                                     checksum=metadata['checksum']), report, rollback['targetCommit'])
                                 runtime_guard()
-                                return observed, health
+                                from erp_sms_completed_readback import _restored_terminal
+                                terminal = _restored_terminal(lock=lock, guard=owner_guard,
+                                    holder=holder, proof=proof, observed=observed, session=rollback,
+                                    facts=tuple(facts), checkpoint=checkpoint, reports=retained_reports,
+                                    health=health, history=history, deadline=deadline)
+                                return observed, health, terminal
 
                             return install
 

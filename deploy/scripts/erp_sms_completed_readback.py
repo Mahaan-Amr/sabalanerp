@@ -311,3 +311,63 @@ def _rollback_readback(*, lock, guard, holder, proof, observed, session, facts, 
             return 'DEPLOYMENT_NOTIFICATION_PENDING'
     except Exception:
         raise RuntimeError('ERP_SMS_ROLLBACK_READBACK_UNPROVEN') from None
+
+
+def _restored_terminal(*, lock, guard, holder, proof, observed, session, facts, checkpoint,
+                       reports, health, history, deadline):
+    """Observe exactly one deactivation and finish. Never issue either command."""
+    from contextlib import contextmanager
+    used = False
+
+    def protected():
+        _require(guard() is None and reports() is None and guard() is None)
+
+    @contextmanager
+    def observe():
+        nonlocal used
+        from erp_sms_finish_journal import _rollback_finish_journal
+        _require(not used)
+        used = True
+        health()
+        cut = history('ROLLBACK_STARTED')
+        _require(_same_json(session, cut[0]))
+        protected()
+        with _rollback_finish_journal(lock=lock, rollback_cut=cut, guard=protected,
+                                      deadline=deadline) as (off, before, after):
+            timing = None
+            confirmed = False
+
+            def compare(result=None):
+                protected()
+                verdict = _rollback_readback(lock=lock, guard=protected, holder=holder,
+                    proof=proof, observed=observed, session=session, facts=facts,
+                    checkpoint=checkpoint, terminal=result, pending_notice=timing)
+                protected()
+                return verdict
+
+            def pending(*times):
+                nonlocal timing
+                _require(timing is None)
+                timing = times
+                verdict = compare()
+                _require(verdict == 'DEPLOYMENT_NOTIFICATION_PENDING')
+                return verdict
+
+            def finish():
+                nonlocal confirmed
+                result = after(pending)
+                if timing is None:
+                    _require(result[0] == 'ROLLED_BACK' and compare(result) is None)
+                else:
+                    _require(result[0] == 'COMPLETED_WITH_NOTIFICATION_FAILURE'
+                             and compare(result) == 'DEPLOYMENT_NOTIFICATION_PENDING')
+                confirmed = True
+                return result
+
+            yield off, before, finish
+            _require(confirmed)
+            protected()
+        if timing is not None:
+            raise RuntimeError('DEPLOYMENT_NOTIFICATION_PENDING')
+
+    return observe

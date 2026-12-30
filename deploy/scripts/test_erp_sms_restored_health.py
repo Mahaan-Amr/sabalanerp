@@ -65,18 +65,20 @@ class RestoredHealth(unittest.TestCase):
             _render_checkpoint=Mock(return_value=dict(services=dict(deployment=dict(networks={})))),
             _sms_checkpoint_retention=Mock(return_value=receipt)))
         self.enterContext(patch.object(gates.subprocess, 'run', execute))
+        self.runtime_original = gates._verify_started
+        self.runtime = self.enterContext(patch.object(gates, '_verify_started'))
         self.enterContext(patch.object(gates.pg, 'owned'))
         self.enterContext(patch.object(Path, 'lstat', return_value=SimpleNamespace(
             st_nlink=1, st_dev=1, st_ino=2, st_ctime_ns=3, st_size=4)))
         self.enterContext(patch.object(gates.os.path, 'lexists', return_value=False))
 
     def test_owner_can_recheck_both_private_reports_without_rerunning_rollback_gates(self):
-        recheck = _restored_health(**self.inputs)
+        recheck, terminal = _restored_health(**self.inputs)
         self.assertEqual(recheck(), self.report)
         self.assertEqual(self.commands, ['dist/scripts/deployment-gates.js'])
 
     def test_loss_of_reader_identity_consumes_recheck_even_if_it_returns(self):
-        recheck = _restored_health(**self.inputs)
+        recheck, terminal = _restored_health(**self.inputs)
         original = self.actors
         self.actors = original[::-1]
         with self.assertRaises(RuntimeError):
@@ -102,3 +104,24 @@ class RestoredHealth(unittest.TestCase):
             change(self.report)
             with self.subTest(change=change), self.assertRaises(RuntimeError):
                 _restored_health(**self.inputs)
+
+    def test_terminal_reader_keeps_original_reports_after_maintenance(self):
+        _, terminal = _restored_health(**self.inputs)
+        self.runtime.assert_called_once()
+        self.inputs['pair'] = None
+        self.assertIsNone(terminal())
+        self.ready += 1
+        with self.assertRaises(Exception):
+            terminal()
+
+    def test_retained_build_uses_embedded_commit_and_journal(self):
+        session = self.inputs['session']
+        session['rollbackPerformanceEnvironment'] = dict(PERFORMANCE_RELEASE_COMMIT='b'*40)
+        candidate = '2'*64
+        raw = json.dumps([candidate, 'image', True, 'sabalanerp', 'backend', 'APP_COMMIT=x',
+                          'DEPLOYMENT_RELEASE_ID=y']).encode()
+        with patch.object(gates, '_docker', side_effect=[raw, b'a'*40]), patch.object(
+                gates.subprocess, 'run', return_value=SimpleNamespace(stdout=b'',stderr=b'')) as child:
+            with self.assertRaises(Exception):
+                self.runtime_original(candidate, session, lambda: 5)
+            self.assertIn('verify-retained', child.call_args.args[0])

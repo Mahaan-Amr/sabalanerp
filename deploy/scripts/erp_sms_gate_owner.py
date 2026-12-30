@@ -141,7 +141,17 @@ def _run_native_gates(*, lock, session, identity, pin, candidate, deadline, boun
 
         if rollback:
             # Never retain the rendered environment or expose a transition to the rollback reader.
-            return lambda: verify(session)
+            _verify_started(candidate, session, remaining)
+            boundary()
+
+            def retained_reports():
+                # No active marker or session after finish. Keep the two original
+                # inode and content pins under the same process, lock and clock.
+                remaining()
+                latest, document = read()
+                require(latest == pins and _same_json(document, report) and remaining() > 0)
+
+            return (lambda: verify(session)), retained_reports
         return pins, report, receipt, read, verify, remaining, graph, control
     finally:
         env.clear()
@@ -247,8 +257,18 @@ def _verify_started(candidate, session, remaining):
     labels = {'com.docker.compose.project': project, 'com.docker.compose.service': role}
     row = dict(Image=image, State=dict(Running=running), Config=dict(Labels=labels, Env=entries))
     script = Path(__file__).with_name('customer-cheque-release.mjs')
-    result = subprocess.run(['/usr/bin/node', script, 'verify-started', session['controlImage'],
-                             session['targetCommit'], session['releaseId']], cwd=ROOT,
+    rollback = session['phase'] == 'ROLLBACK_STARTED'
+    if rollback:
+        args = ['verify-retained', ROOT / 'reports/deploy/active-deployment-session.json', session['deploymentId']]
+    else:
+        args = ['verify-started', session['controlImage'], session['targetCommit'], session['releaseId']]
+    result = subprocess.run(['/usr/bin/node', script, *args], cwd=ROOT,
                             env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'}, timeout=min(remaining(), 30),
                             input=json.dumps([row]).encode(), capture_output=True, check=True)
     require(not result.stdout and not result.stderr)
+
+    if rollback:
+        commit = session['rollbackPerformanceEnvironment']['PERFORMANCE_RELEASE_COMMIT']
+        require(re.fullmatch('[a-f0-9]{40}', commit))
+        embedded = _docker('exec', candidate, 'cat', '/app/.allocation-build-commit')
+        require(embedded in (commit.encode('ascii'), commit.encode('ascii') + b'\n') and remaining() > 0)

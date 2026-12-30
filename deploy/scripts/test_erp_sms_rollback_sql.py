@@ -130,3 +130,40 @@ class RollbackSQL(TestCase):
         self.query.side_effect = lose_holder
         with self.assertRaises(RuntimeError):
             reader._rollback_readback(**self.args, pending_notice=self.notice)
+
+
+class TerminalScope(TestCase):
+    def exercise(self, pending=False, replaced=False):
+        from contextlib import contextmanager
+        import erp_sms_finish_journal as journal
+        args = dict.fromkeys(('lock', 'holder', 'proof', 'observed', 'facts', 'checkpoint', 'deadline'))
+        session = dict(phase='ROLLBACK_STARTED')
+        reports = Mock(return_value=None)
+        callback = reader._restored_terminal(**args, guard=lambda: None, session=session,
+            reports=reports, health=Mock(), history=lambda phase: (session, 1, 2))
+
+        @contextmanager
+        def scope(**kwargs):
+            def after(check):
+                if replaced:
+                    reports.side_effect = RuntimeError('report replaced')
+                if pending:
+                    self.assertEqual(check(1, 2, 3), 'DEPLOYMENT_NOTIFICATION_PENDING')
+                return ('COMPLETED_WITH_NOTIFICATION_FAILURE' if pending else 'ROLLED_BACK', 1, 2)
+            yield None, None, after
+
+        verdict = 'DEPLOYMENT_NOTIFICATION_PENDING' if pending else None
+        with patch.object(journal, '_rollback_finish_journal', scope), patch.object(
+                reader, '_rollback_readback', return_value=verdict) as compare:
+            with callback() as (_, _, finish):
+                finish()
+                self.assertEqual(compare.call_count, 2 if pending else 1)
+            with self.assertRaises(Exception), callback():
+                self.fail('replayed')
+
+    def test_terminal_scope(self):
+        self.exercise()
+        with self.assertRaisesRegex(RuntimeError, 'NOTIFICATION_PENDING'):
+            self.exercise(pending=True)
+        with self.assertRaisesRegex(RuntimeError, 'report replaced'):
+            self.exercise(replaced=True)

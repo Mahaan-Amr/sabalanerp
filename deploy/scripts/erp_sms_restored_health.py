@@ -23,7 +23,7 @@ def _restored_health(*, lock, session, observed, pin, pair, deadline, checkpoint
         def boundary():
             require(time.monotonic() < deadline and pair() == actors and time.monotonic() < deadline)
 
-        verify = _run_native_gates(
+        verify, retained_reports = _run_native_gates(
             lock=lock, session=session, identity=observed, pin=pin, candidate=pin['fleet']['backend']['container'],
             deadline=deadline, boundary=boundary, checkpoint_hash=checkpoint_hash, mode='ROLLBACK')
 
@@ -44,6 +44,6 @@ def _restored_health(*, lock, session, observed, pin, pair, deadline, checkpoint
 
         verify()
         boundary()
-        return recheck
+        return recheck, retained_reports
     except Exception:
         raise RuntimeError('ERP_SMS_RESTORED_HEALTH_HOLD') from None

@@ -87,7 +87,7 @@ function evidence(inputs, challenge, reply, started) {
     check(same(e,source.readerRecovery));
     Object.assign(policy,{heartbeat:source.heartbeat,executorSha256:m.executorSha256});
     if (command === 'installation-drained') {
-      const {intent,drainOperationId} = recovery;
+      const {intent,drainOperationId} = inputs.drain;
       records.set('intent.json',file(intent));
       Object.assign(policy,{drainOperationId,drainDecisionSha256,drainIntentSha256:sha(file(intent)),
         terminalClaims:source.descendants.map(({service})=>hash(source.fleet.find(item=>item.service===service).claim)),
@@ -136,7 +136,8 @@ export async function collectInstallationReview(operationId,command,kind) {
   write(prefix+'decision.json.automatic',file(challenge));
   for (const [name,bytes] of records) write(prefix+name,bytes);
   current();
-  return {current,policySha256:sha(file(policy)),requestSha256:inputs.requestSha256,async recheck() {
+  const intent = command === 'installation-drain' ? independentDrainIntent(reply.source,reply.deployment,policy) : null;
+  return {current,intent,policySha256:sha(file(policy)),requestSha256:inputs.requestSha256,async recheck() {
     current();
     const latest = await observe({...challenge,nonce:randomBytes(32).toString('hex')},until);
     check(file(latest).equals(file(reply)));

@@ -4,7 +4,7 @@ import {collectInstallationReview} from './biometric-installation-review.mjs';
 // No CLI, client-selected paths, caller-provided proofs or signing callbacks.
 import fs from 'node:fs';
 import {execFileSync} from 'node:child_process';
-import {createPrivateKey, createPublicKey, sign} from 'node:crypto';
+import {createHash, createPrivateKey, createPublicKey, sign} from 'node:crypto';
 import {isDeepStrictEqual as same} from 'node:util';
 import {readPinnedContent} from './prebuilt-release-plan.mjs';
 import {verifyIndependentResponse} from './biometric-independent-response.mjs';
@@ -163,6 +163,19 @@ async function issue(operationId,kind,validate,automatic) {
     issuerKey(publicKey);
     check(fs.readFileSync(staged).equals(response));
     verify();
+    if (automatic?.intent) {
+      // Preserve the locked execution intent before publication. Closure can
+      // use it only after reopening and authenticating the published decision.
+      const {inventorySha256,drainIntentSha256} = proposal;
+      check(proposal.binding.command === 'installation-drain' && /^[a-f0-9]{64}$/.test(inventorySha256) &&
+        createHash('sha256').update(automatic.intent).digest('hex') === drainIntentSha256);
+      const anchor = '/run/sabalan-biometric-review/drain-'+inventorySha256+'.json';
+      const fd = fs.openSync(anchor,'wx',0o400);
+      try {
+        fs.writeFileSync(fd,file({drainOperationId:operationId,intent:JSON.parse(automatic.intent)}));
+        fs.fsyncSync(fd);
+      } finally { fs.closeSync(fd); }
+    }
     automatic?.current();
     // A hard link would expose two names until unlink, violating the
     // reader's single-link check. Fail closed if RENAME_NOREPLACE is unavailable.

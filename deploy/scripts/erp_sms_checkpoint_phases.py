@@ -107,14 +107,20 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
     verify()
     entered = False
 
-    def begin(approval, deadline):
+    def begin(approval, deadline, deadline_ms):
         nonlocal entered
         require(not entered and config['mode'] == 'legacy')
         entered = True
         from erp_sms_dispatch_guard import _public_maintenance
         held = lock.check()
 
+        def within_window():
+            require(type(deadline_ms) is int and deadline_ms % 1000 == 0 and
+                    0 < deadline_ms - time.time_ns() // 1_000_000 <= 900_000 and
+                    0 < deadline - time.monotonic() <= 900 and lock.check() == held)
+
         def guarded():
+            within_window()
             verify()
             require(time.monotonic() < deadline and lock.check() == held and
                     after == _sms_checkpoint_retention(lock=lock, session=current, stage='AFTER_CHECKPOINT'))
@@ -136,7 +142,53 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
         renew = _sms_heartbeat(**common, session=target, plan_raw=config['plan_raw'], after_retention=True)
         require(renew() is True and _same_json(target, readback()))
         recheck()
-        require(time.monotonic() < deadline)
-        return target
+        within_window()
+        opened = False
+
+        def prepare_sms():
+            # Keep the actual stopped identities through the transaction.
+            # An ambiguous preparation consumes the attempt, including if
+            # publication of the drain observation was interrupted.
+            nonlocal opened
+            require(not opened)
+            opened = True
+            from erp_sms_drain_readback import _stopped_fleet
+            from erp_sms_owner_sources import _open_sms_owner
+
+            within_window()
+            recheck()
+            stopped = _stopped_fleet(lock=lock, blocked=target, identity=identity, pin=pin,
+                                     started=facts[0], phase='MUTATION_STARTED')
+
+            def boundary():
+                within_window()
+                recheck()
+                stopped()
+                _public_maintenance(lock, held)
+                stopped()
+                recheck()
+                within_window()
+
+            boundary()
+            drain, comparison, execute = _open_sms_owner(**common, session=target, deadline=deadline)
+            boundary()
+            attempted = False
+
+            def run(*, grant_digest, drain_digest, hold_digest):
+                # The protected owner supplies independent pins. Nothing
+                # computed from the comparison here can admit the transaction.
+                nonlocal attempted
+                require(not attempted)
+                attempted = True
+                boundary()
+                # No lease or quiet queries until the supervised child exits.
+                installation, reference = execute(grant_digest=grant_digest,
+                                                  drain_digest=drain_digest, hold_digest=hold_digest)
+                boundary()
+                return installation, reference
+
+            return drain, comparison, run
+
+        return target, prepare_sms
 
     return current, begin

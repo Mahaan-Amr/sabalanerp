@@ -364,9 +364,13 @@ async function installationUnderHold() {
       if (result.linkedTemporary) assert.notEqual(result.evidenceOperationId, operationId);
       assert.deepEqual(initialPointer.value, { generation, recoveryReference });
     }
+    assert.equal(Object.hasOwn(result, 'completionHash'), Boolean(completion));
+    assert.equal(Object.hasOwn(result, 'legacyCheckpoint'), Boolean(completion));
     if (completion) {
       assert.ok(committed && completion.phase === phase && completion.sequence > cut.sequence &&
-        digest(completion.details.independentReadback));
+        digest(completion.details.independentReadback) && initialPointer?.pending === null);
+      assert.equal(result.completionHash, completion.hash);
+      assert.equal(result.legacyCheckpoint, cut.details.legacyCheckpoint);
       assert.deepEqual(completion.details, { format: 'sabalan-biometric-installation-completed/v1',
         releaseId, targetCommit, installation, operationId, generation, recoveryReference, journalAnchor,
         independentReadback: completion.details.independentReadback });
@@ -378,7 +382,10 @@ async function installationUnderHold() {
     assert.equal(rollbackBinding(before.rows[0].details), rollbackReleaseSetSha256);
     if (early) checkEarlyObservation(result, cut);
     else if (evidencePending) assert.deepEqual(readGenerationOne(), initialPointer);
-    else if (committed) assert.deepEqual(enrollment(), { generation, recoveryReference });
+    else if (committed) {
+      if (completion) assert.deepEqual(readGenerationOne(), initialPointer);
+      assert.deepEqual(enrollment(), { generation, recoveryReference });
+    }
     else assert.ok(!stat(pointer));
     assert.ok(expires > Date.now() + 30000 && expiresAt > Date.now() + (early || repairing ? 30000 : 0));
     return status;
@@ -1569,11 +1576,38 @@ async function install() {
       assert.equal(proof.closureSha256, handoff.closureSha256);
       assert.equal(proof.recoveryReadySha256, handoff.recoveryReadySha256);
       assert.ok(digest(proof.independentReadback) && Number.isSafeInteger(proof.expiresAt));
+      const { configurationState } = await import('./biometric-registry-state.mjs');
+      const readPointer = configurationState(reports).inspectGenerationOne;
       await guard();
-      assert.deepEqual(enrollment(), { generation, recoveryReference });
-      append(before, { format: 'sabalan-biometric-installation-completed/v1', releaseId, targetCommit,
-        ...completed, independentReadback: proof.independentReadback }, 'biometric-installation-completed',
-        Math.min(proof.expiresAt, expires, handoff.expiresAt));
+      const sealed = readPointer();
+      assert.equal(sealed?.pending, null);
+      assert.deepEqual(sealed.value, { generation, recoveryReference });
+      assert.deepEqual(enrollment(), sealed.value);
+      assert.ok(digest(proof.operationId) && proof.operationId !== operationId);
+      const details = { format: 'sabalan-biometric-installation-completed/v1', releaseId, targetCommit,
+        ...completed, independentReadback: proof.independentReadback };
+      const deadline = Math.min(proof.expiresAt, expires, handoff.expiresAt);
+      append(before, details, 'biometric-installation-completed', deadline);
+      // The former guard pins the pre-append tail. Compare exactly one new
+      // row instead, without a new heartbeat, request or second append.
+      return readback => {
+        assert.ok(!done && Object.isFrozen(readback));
+        const after = observeSession();
+        assert.ok(after.dev === before.dev && after.ino === before.ino && after.size > before.size &&
+          after.rows.length === before.rows.length + 1);
+        assert.deepEqual(after.rows.slice(0, -1), before.rows);
+        const row = after.rows.at(-1);
+        assertInstallationAppend(after.rows, row, before.rows.filter(r => r.event === 'phase-transition').at(-1));
+        assert.equal(row.event, 'biometric-installation-completed');
+        assert.deepEqual(row.details, details);
+        assert.deepEqual(readback, { legacyCheckpoint: cut.details.legacyCheckpoint, generation, recoveryReference,
+          completionHash: row.hash, completionOperationId: proof.operationId });
+        assert.equal(rollbackBinding(after.rows[0].details), rollbackReleaseSetSha256);
+        assert.deepEqual(readPointer(), sealed);
+        assert.deepEqual(enrollment(), sealed.value);
+        assert.ok(deadline > Date.now() + 30000);
+        done = true;
+      };
     }
     done = true;
   });

@@ -2321,6 +2321,16 @@ async function withInstallationOwner(input, work, observationOnly, recoverySteps
           required(enrolled.legacyCheckpoint === approval.legacyCheckpoint &&
             enrolled.recoveryReference === completion.completed.recoveryReference);
           await compareEnrolledWorker(pointer, record, journalAnchor);
+          // Finish the local comparison synchronously inside this live owner.
+          // Only the two pins and the identity of this verified append cross it.
+          await gate.assertOwnership();
+          required(typeof value === 'function' && completion.operationId === review.operationId &&
+            isDeepStrictEqual(state.inspectGenerationOne(), pointer));
+          required(value(Object.freeze({ ...enrolled, completionHash: appended.hash,
+            completionOperationId: review.operationId })) === undefined);
+          await gate.assertOwnership();
+          required(isDeepStrictEqual(state.inspectGenerationOne(), pointer));
+          return;
         }
       }
       await gate.assertOwnership();
@@ -3450,7 +3460,9 @@ async function inspectInterruption({challenge, cut, rows, guardCut, inspectFleet
       operationId, reviewOperationId: review.operationId, ...evidence, preparedReference: reference,
       expiresAt: proof.expiresAt});
   }
+  const completedEntry = rows.find(row => row.event === 'biometric-installation-completed');
   return Object.freeze({status: interruption.status, installation: cut.hash, heartbeat: challenge.heartbeat,
+    ...(completedEntry ? {completionHash: completedEntry.hash, legacyCheckpoint: cut.details.legacyCheckpoint} : {}),
     operationId, reviewOperationId: review.operationId, journalAnchor, generation: binding.generation,
     ...(interruption.status === 'pointer-evidence-pending' ? {
       evidenceOperationId: interruption.evidence.writer, linkedTemporary: interruption.evidence.linkedTemporary,

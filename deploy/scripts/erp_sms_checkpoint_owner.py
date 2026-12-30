@@ -280,10 +280,10 @@ await _captureSmsEdge({nginxId,target,head});"""
                               operator_commit=operator_commit, retained=retained, unchanged=unchanged)
     promotion_recheck(remote)
     unchanged()
-    def prepare_mutation(approval, deadline):
+    def prepare_mutation(approval, deadline, deadline_ms):
         require(reader_cut is not None and configuration_mode == 'legacy')
         unchanged()
-        return begin(approval, deadline)
+        return begin(approval, deadline, deadline_ms)
 
     return remote, prepare_mutation
 

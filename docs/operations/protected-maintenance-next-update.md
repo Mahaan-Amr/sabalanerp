@@ -166,7 +166,22 @@ configuration again. The checkpoint owner returns the REMOTE_CHECKPOINT_VERIFIED
 session and a one-use preparation function. The drain owner binds the original
 mutation deadline and returns the session, window and begin_installation
 function. Only the original owner may invoke it after the installation gates
-pass. Neither function issues a migration grant or starts a switch.
+pass. It returns the MUTATION_STARTED session and a one-use prepare_sms
+function bound to the same checkpoint and both original mutation deadlines.
+Keep the stopped readers and their original IDs for SMS and financial
+readback. The supervisor needs those exact identities. No replacement can
+borrow them after creation. Preparation returns the drain observation,
+expected grant bytes for comparison and a one-use runner. Supply only
+independently authenticated pins to that runner. It checks the closed fleet,
+maintenance and lease on both sides of the supervised command and keeps the
+child result separate from the installation record. No preparation or
+readback issues a grant, establishes custody or starts a switch.
+
+The generation-one controller accepts completion only after comparing the
+one appended journal entry, original rollback checkpoint and committed
+registry pointer inside the same live ownership scope. A later inspection
+must find the same completion hash and registry reference. This comparison
+does not authorize replacement or publication.
 
 On a failed financial dry run the owner tries to pin the report while the
 original lease and checkpoint are still live. Roll back even if pinning fails.

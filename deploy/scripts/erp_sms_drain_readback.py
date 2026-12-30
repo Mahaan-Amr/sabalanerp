@@ -81,7 +81,7 @@ def _stopped_fleet(*, lock, blocked, identity, pin, started, phase):
         original, database, armed = deepcopy((blocked, identity, pin))
         operation, fleet = original['deploymentId'], armed['fleet']
         require(re.fullmatch(RELEASE, operation) and operation == 'deploy-' + original['releaseId']
-                and phase in ('TRAFFIC_BLOCKED', 'MIGRATIONS_APPLIED')
+                and phase in ('TRAFFIC_BLOCKED', 'MUTATION_STARTED', 'MIGRATIONS_APPLIED')
                 and original['phase'] == phase and original['bootstrap'] is False
                 and original['previousApplicationTopology'] == original['targetApplicationTopology'] == 'erp-only')
         api, = set(fleet) - {'backend', 'frontend', 'frontend-green', 'nginx', 'erp-release-edge'}

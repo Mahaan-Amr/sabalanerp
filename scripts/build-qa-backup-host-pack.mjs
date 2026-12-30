@@ -13,11 +13,12 @@ const target=args[0]==='--production'?'production':'qa';
 if(target==='production')args.shift();
 const wrapperPrefix=target==='qa'?'qa-':'';
 const pack=target+'-backup-host-pack';
-// The independent issuer's readers never enter the primary controller pack.
+// The independent issuer and its readers never enter the primary controller pack.
 // Preserve module URLs for custody paths. Resolve the graph without running it.
 const independentReaders=[
   'backend/scripts/preserved-clamav-policy.mjs',
   'deploy/scripts/biometric-independent-response.mjs',
+  'deploy/scripts/biometric-installation-issuer.mjs',
   'deploy/scripts/biometric-matched-review.mjs',
   'deploy/scripts/biometric-reader-proposal.mjs',
   'deploy/scripts/biometric-rebind-evidence.mjs',
@@ -109,7 +110,7 @@ if(args.length===1&&args[0]==='--inspect'){
   const esbuild=require('esbuild');
   if(target==='production'){
     const readerGraph=await esbuild.build({absWorkingDir:root,entryPoints:[
-      'deploy/scripts/biometric-registry-issuer-validation.mjs','deploy/scripts/biometric-independent-response.mjs',
+      'deploy/scripts/biometric-installation-issuer.mjs',
     ],bundle:true,platform:'node',format:'esm',write:false,metafile:true,outdir:'unused',logLevel:'silent',
     plugins:[{name:'independent-readers',setup(builder){
       builder.onLoad({filter:/.*/,namespace:'file'},({path:file})=>{

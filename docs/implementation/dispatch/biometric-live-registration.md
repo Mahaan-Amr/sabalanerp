@@ -229,7 +229,12 @@ Before a session exists, installation preflight reopens the launcher's
 original private plan against its pinned digest and verifies installed files.
 The dispatcher accepts the preflight command but requests no independent
 decision while any local recovery role is missing.
-Later phases use the persisted Maintenance record. A single handoff check
+Later phases use the persisted Maintenance record. Carrier staging and
+generation-one handoff pin the host and configuration runner respectively.
+The publication entry is deploy/scripts/erp_sms_gate_owner.py in the full
+reviewed operations checkout. Its deployment-gates command runs inside
+the pinned control image. The registry pack alone cannot establish
+publication readiness. A single handoff check
 runs between live ownership checks and rechecks expiry before returning.
 A drain observation cannot grant execution authority.
 

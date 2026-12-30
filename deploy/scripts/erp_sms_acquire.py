@@ -248,10 +248,14 @@ def _acquire_watched(*, lock, operation, maintenance, comparison, operator_commi
                                 start_browsers(live_pair)
                                 guard()
                                 live_pair()
+                                from erp_sms_owner_sources import _source_guard
+                                release_sources = _source_guard(plan_raw=raw, operator_commit=operator_commit,
+                                                                lock=lock, session=started)
                                 from erp_sms_release_gates import _release_gates
                                 from erp_sms_gate_owner import _run_release_gates
                                 def boundary(current=started):
                                     guard()
+                                    release_sources()
                                     _release_gates(lock=lock, session=current, identity=identity, pin=pin,
                                         candidate=candidate, api=api, live_pair=live_pair,
                                         performance=performance, deadline=window[0])
@@ -275,6 +279,7 @@ def _acquire_watched(*, lock, operation, maintenance, comparison, operator_commi
                                     require(not attempted)
                                     attempted = True
                                     guard()
+                                    release_sources()
                                     cut = advance_traffic()
                                     boundary(cut[0])
                                     with _finish_journal(lock=lock, traffic_cut=cut, guard=guard,

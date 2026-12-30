@@ -402,7 +402,7 @@ const installationExecutors = Object.freeze({
   carrierStaging: 'deploy/scripts/biometric-registry-host.mjs',
   generationOneHandoff: 'deploy/scripts/protected-configuration.mjs',
   enrolledRollback: null,
-  publicationGates: null,
+  publicationGates: 'deploy/scripts/erp_sms_gate_owner.py',
 });
 
 function authenticatedHandoff(proof, request, rollbackReleaseSetSha256) {
@@ -426,7 +426,7 @@ function initialInstallationFiles(request) {
     {privatePlan:true, maximum:8 * 1024 ** 2});
   const plan = JSON.parse(raw);
   required(isDeepStrictEqual(plan.target, {composeFile:'docker-compose.prod.yml', qaPlanSha256:null}));
-  return installationFilesFromPlan(plan, true);
+  return installationFilesFromPlan(plan, true, true);
 }
 
 function requireInstallationRecovery(handoff, {session, reports, rows, closureSha256, recoveryReadySha256}) {
@@ -446,7 +446,7 @@ function requireInstallationRecovery(handoff, {session, reports, rows, closureSh
     else required(digest(closureSha256) && closureSha256 === readerClosure(rows, session));
     const {command, installation} = handoff.request;
     const drainRecovery = command === 'installation-drain' || command === 'installation-drain-recover';
-    const installed = verifiedInstallationFiles(session, reports, rows, drainRecovery);
+    const installed = verifiedInstallationFiles(session, reports, rows, drainRecovery, true);
     if (drainRecovery) {
       // Bind the original admission and its recovery to the same installed
       // entry point. This cannot qualify later recovery after replacement.
@@ -3242,7 +3242,7 @@ async function withHost(request, work, mode) {
           await assertOwnership();
           // The historical digest binds the installed executors, never a
           // substitute for the live owner or its independent recovery gate.
-          const installed = verifiedInstallationFiles(session, reports, rows, true);
+          const installed = verifiedInstallationFiles(session, reports, rows, true, true);
           const manifest = {format:'sabalan-biometric-recovery-handoff/v1',
             maintenanceSha256:session.maintenanceImages.planSha256};
           for (const [role, file] of Object.entries(installationExecutors)) {
@@ -3309,7 +3309,7 @@ async function withHost(request, work, mode) {
       enrolledCut({...historical, pointer:inspected, current, record, journalAnchor});
       const stage = signedStageHistory({...historical, mode:inspectInstall, sessionPath, pin, remote, mount, trust});
       const staged = stage();
-      const installed = verifiedInstallationFiles(session, reports, rows, true);
+      const installed = verifiedInstallationFiles(session, reports, rows, true, true);
       const manifest = {format:'sabalan-biometric-recovery-handoff/v1',
         maintenanceSha256:session.maintenanceImages.planSha256};
       for (const [role, file] of Object.entries(installationExecutors)) {
@@ -3884,16 +3884,16 @@ function pointerExecutor(session, reports, rows, cut, approvalSha256) {
     session, rows[0].details), executorSha256};
 }
 
-function verifiedInstallationFiles(session, reports, rows, recoveringReaders = false) {
+function verifiedInstallationFiles(session, reports, rows, recoveringReaders = false, handoff = false) {
   const {deploymentId, maintenanceImages} = session;
   required(/^deploy-[a-zA-Z0-9_-]{1,153}$/.test(deploymentId) && digest(maintenanceImages.planSha256));
   const record = readMaintenanceRecord(path.join(reports, 'maintenance-images-' + deploymentId + '.json'), maintenanceImages);
   required(isDeepStrictEqual(validateMaintenanceResume(session, rows[0], record, maintenanceImages), maintenanceImages));
   const plan = JSON.parse(Buffer.from(record.planRawBase64, 'base64').toString('utf8'));
-  return installationFilesFromPlan(plan, recoveringReaders);
+  return installationFilesFromPlan(plan, recoveringReaders, handoff);
 }
 
-function installationFilesFromPlan(plan, recoveringReaders) {
+function installationFilesFromPlan(plan, recoveringReaders, handoff) {
   const root = fileURLToPath(new URL('../../', import.meta.url));
   const runner = 'deploy/scripts/protected-configuration.mjs';
   required(/^sabalan-maintenance-image-selection\/v[12]$/.test(plan.format));
@@ -3909,6 +3909,16 @@ function installationFilesFromPlan(plan, recoveringReaders) {
       'deploy/scripts/biometric-registry-' + role + '.mjs'),
     ...['biometricRegistryRecovery','biometricWorkstationRegistry','deploymentHostJournal','deploymentCheckpointStorage']
       .map(service => 'backend/dist/services/' + service + '.js')]);
+  // Publication runs from the reviewed operations checkout. Its Python
+  // owner is outside the JS pack. A pointer-only repair does not publish.
+  if (handoff) {
+    pending.add(installationExecutors.publicationGates);
+    for (const module of ['acquire', 'owner_sources', 'release_gates', 'gates_journal',
+      'checkpoint_control', 'checkpoint_owner', 'checkpoint_retention', 'publication',
+      'finish_journal', 'completed_readback', 'terminal_source', 'recovery_finish']) {
+      pending.add('deploy/scripts/erp_sms_' + module + '.py');
+    }
+  }
   // The host and configuration runner each implement more than one role.
   // Revisit their full reviewed import graph before accepting a handoff.
   for (const name of pending) {

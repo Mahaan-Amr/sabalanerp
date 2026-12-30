@@ -1,0 +1,158 @@
+"""Rollback evidence across the historical and restored database identities."""
+
+import hashlib
+import json
+import unittest
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+import erp_sms_restored_api as restored
+
+from erp_native_release import observer
+from erp_sms_restored_api import _restored_binding
+
+
+class RestoredApi(unittest.TestCase):
+    def setUp(self):
+        self.host = observer()
+        self.encode = self.host.owner.encode
+        self.slot = hashlib.sha256(b'api-build').hexdigest()
+        self.service = 'backend-api-' + self.slot[:48]
+        self.api = dict(container='c'*64, image='sha256:' + 'd'*64, slot=self.slot)
+        self.pin = dict(release=dict(oid='123', system='987'), activeSha256='a'*64,
+                        fleet={self.service: self.api})
+        self.database = dict(database='sabalanerp', databaseOid='456', systemIdentifier='987')
+        self.original = dict(format='sabalan-runtime-native/v1', phase='ACTIVE', role='erp-api',
+            instanceId='a'*48, namespace='sabalan-rt-' + 'a'*48, workerSha256='a'*64,
+            buildId='api-build', commit='c'*40, edgeAddress='172.31.0.2', previousSha256=None,
+            clusterIdentifier='987', initialDatabase=dict(name='sabalanerp', oid='123'),
+            connection=dict(host=self.host.PG_SOCKET, port=5432, user='sabalan_application_runtime'),
+            commandSha256=self.digest(['sh', 'scripts/start-backend.sh']), lock=dict(device='1', inode='2'),
+            guardian=dict(pid=1, bootId='aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee', pidNamespace='pid:[2]', startTicks='23'))
+        self.worker = dict(self.original, role='standalone', instanceId='b'*48, namespace='sabalan-rt-' + 'b'*48,
+                           initialDatabase=dict(name='sabalanerp', oid='456'),
+                           guardian=dict(self.original['guardian'], pidNamespace='pid:[3]'))
+        for key in ('workerSha256', 'buildId', 'commit', 'edgeAddress'):
+            del self.worker[key]
+        self.active = self.digest(self.worker)
+
+    def digest(self, claim):
+        return hashlib.sha256(self.encode(claim)).hexdigest()
+
+    def bind(self):
+        prior = self.digest(self.original)
+        self.closed = dict(self.original, phase='QUIESCENT', activeClaimSha256=prior,
+                           nativeReaped=True, databaseQuiet=True, nativeStatus=0, stoppedBySignal=True)
+        return _restored_binding(self.host, self.pin, self.database, self.service, prior,
+                                 self.closed, self.worker, self.active)
+
+    def test_grant_names_original_container_and_new_worker(self):
+        file, grant, _ = self.bind()
+        self.assertEqual(file.name, self.active + '.json')
+        self.assertEqual(grant, dict(format='sabalan-api-rebind/v1', service=self.service,
+            image=self.api['image'], container='c'*64, workerSha256=self.active))
+
+    def test_terminal_must_still_name_the_pre_restore_oid(self):
+        self.original['initialDatabase']['oid'] = '456'
+        with self.assertRaises(ValueError):
+            self.bind()
+
+    def test_only_a_fresh_api_on_the_restored_database_can_join_the_worker(self):
+        _, _, check = self.bind()
+        current = dict(self.original, initialDatabase=self.worker['initialDatabase'],
+                       workerSha256=self.active, previousSha256=self.digest(self.closed),
+                       instanceId='f'*48, namespace='sabalan-rt-' + 'f'*48,
+                       guardian=dict(self.original['guardian'], pidNamespace='pid:[4]'))
+        self.assertEqual(check(current), (current['namespace'], self.digest(current)))
+        for key in ('previousSha256', 'workerSha256', 'initialDatabase', 'guardian', 'namespace'):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                check(dict(current, **{key: self.original[key]}))
+
+    def test_owner_publishes_once_and_holds_on_changed_api_lifetime(self):
+        self.bind()
+        start = '2025-01-01T00:00:00.000000000Z'
+        stop = '2025-01-01T00:01:00.000000000Z'
+        api = self.api['container']
+        image = self.api['image']
+        host = self.host
+        worker = Mock(return_value=(self.worker['namespace'], self.active))
+        worker.observe_pair.return_value = worker.return_value
+        self.pin['fleet'].update({role: dict(container=str(i)*64, image=image)
+            for i, role in enumerate(('backend', 'frontend', 'frontend-green', 'nginx', 'erp-release-edge'))})
+        session = dict(phase='ROLLBACK_STARTED', bootstrap=False, releaseId='20250101T000000Z-aaaaaaaaaaaaaaaa-release',
+            leaseToken='e'*64, previousApplicationTopology='erp-only', targetApplicationTopology='erp-only',
+            rollbackReleaseSet=dict(backend=image))
+        session['deploymentId'] = 'deploy-' + session['releaseId']
+        file, _ = host.api_grants(dict(activeSha256=self.active, fleet=self.pin['fleet']))[0]
+        directory = restored._DIRECTORY / 'erp-api' / self.slot
+        row = [api, image, '/sabalanerp-' + self.service + '-1', 'sabalanerp', self.service, 'False',
+               'exited', 0, 0, False, False, False, False, False, '', start, stop, 0, 'unhealthy',
+               image, api[:12], ['sh', 'scripts/with-backend-control-ownership.sh', 'sh', 'scripts/start-backend.sh'],
+               self.original['commit'], 'api-build', 'unless-stopped', 0, False, '', False, False, False, {}, {}, {},
+               [dict(Destination=target, Source=source, Type=kind, RW=rw, Name=restored._VOLUME)
+                for target, source, kind, rw in (
+                    (restored._TARGET, str(restored._DIRECTORY), 'volume', False),
+                    (restored._TARGET + '/erp-api/' + self.slot, str(directory), 'bind', True),
+                    ('/run/sabalan-api-grants', str(file.parent), 'bind', False),
+                    (host.PG_SOCKET, host.PG_SOCKET, 'bind', False))],
+               'APP_COMMIT=' + self.original['commit'], 'BACKEND_RUNTIME_ROLE=erp-api', 'ERP_API_IMAGE=' + image,
+               'ERP_API_BUILD_ID=api-build', 'ERP_API_WORKER_SHA256=' + 'a'*64, 'ERP_API_EDGE_IPV4=172.31.0.2',
+               'SABALAN_DATABASE_TRANSPORT=native-postgres-v1']
+        baseline = ({self.service: row[:18]}, {}, ('a'*64, self.digest(self.original)))
+        lock = object.__new__(restored.InheritedHost)
+        lock.check = lambda: 10
+        host.trusted = host.verify_old_namespace = host.verify_guardian = host.verify_fd9 = Mock()
+        host.owner.assert_closed = Mock(return_value=(self.closed, self.encode(self.closed)))
+        host.owner.assert_api_fleet_closed = Mock()
+        current = dict(self.original, initialDatabase=self.worker['initialDatabase'],
+                       workerSha256=self.active, previousSha256=self.digest(self.closed),
+                       instanceId='f'*48, namespace='sabalan-rt-' + 'f'*48,
+                       guardian=dict(self.original['guardian'], pidNamespace='pid:[4]'))
+        def read(path):
+            claim = self.worker if path.parent == restored._DIRECTORY else current
+            return claim, self.encode(claim)
+        host.owner.read_state = read
+        host.publish = Mock()
+        def private(host, path, mode, limit):
+            grant = host.publish.call_args.args[1]
+            return grant, (1, hashlib.sha256(self.encode(grant)).digest())
+        def verify(claims):
+            self.assertEqual(claims(), claims())
+        with (patch.object(restored, 'observer', return_value=host),
+              patch.object(restored, 'ROOT', Path.cwd()),
+              patch.object(restored.os, 'geteuid', return_value=0, create=True),
+              patch.object(restored.os, 'getegid', return_value=0, create=True),
+              patch.object(restored, '_private', side_effect=private),
+              patch.object(restored, '_docker', side_effect=lambda *args: json.dumps(row).encode()),
+              patch.object(restored.os.path, 'lexists', return_value=False),
+              patch.object(Path, 'read_text', return_value=api),
+              patch.object(Path, 'lstat', return_value=Mock(st_mode=0o40700))):
+            kwargs = dict(lock=lock, session=session, pin=self.pin, observed=self.database, baseline=baseline,
+                          worker=worker, guard=lambda: None, deadline=time.monotonic() + 60., verify_runtime=verify)
+            with patch.object(restored.os.path, 'lexists', return_value=True):
+                with self.assertRaises(RuntimeError):
+                    restored._restored_api(**kwargs)
+                host.publish.assert_not_called()
+            container, pair = restored._restored_api(**kwargs)
+            self.assertEqual(container, api)
+            host.publish.assert_called_once()
+            self.assertEqual(host.publish.call_args.args[0], file)
+            row[6:8] = ['running', 77]
+            row[10] = True
+            time.sleep(0.002)
+            row[15] = datetime.now(timezone.utc).isoformat(timespec='microseconds').replace('+00:00', 'Z')
+            row[18] = 'healthy'
+            row[33] = {'sabalanerp_app_network': dict(Aliases=[self.service])}
+            self.assertEqual(pair(), (worker.return_value, (current['namespace'], self.digest(current))))
+            row[7] = 78
+            with self.assertRaises(RuntimeError):
+                pair()
+            row[7] = 77
+            with self.assertRaises(RuntimeError):
+                pair()
+
+
+if __name__ == '__main__':
+    unittest.main()

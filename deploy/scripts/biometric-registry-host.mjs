@@ -178,21 +178,11 @@ function installationHistoryReader(remote, mount) {
   };
 }
 
-// Only the two observation commands may replay staging history. The signed
-// archive identifies the readers, never authorizes repair or replaces today's
-// independent interruption decision. Keep the same history through every cut.
-function inspectionInventory({mode, session, sessionPath, rows, pin, remote, mount, trust}) {
+// Archived identities never stand in for live Docker observations.
+function signedStageHistory({mode, session, sessionPath, rows, pin, remote, mount, trust}, checkLive) {
   required(mode === inspectEarly || mode === inspectInstall);
-  const registryPresent = () => {
-    const st = fs.lstatSync(registrySource);
-    return st.isDirectory() && st.uid === 0 && (st.mode & 0o7777) === 0o700 &&
-      fs.realpathSync(registrySource) === registrySource;
-  };
-  const first = readerRows();
-  // A recorded installation in MUTATION_STARTED still owns the never-started
-  // fleet. Do not lose the signed stage binding through the ordinary census.
   const recorded = rows.some(row => row.event === 'biometric-installation-completed');
-  if (!recorded && !first.some(row => row.State.Status === 'created')) return inventory;
+  required(recorded || checkLive);
   required(session.phase === 'MUTATION_STARTED' && registryPresent() &&
     !rows.some(row => ['TRAFFIC_OPENED','ROLLBACK_STARTED','RELEASE_STARTED'].includes(row.phase) ||
       row.event === 'protected-configuration-verified'));
@@ -246,18 +236,8 @@ function inspectionInventory({mode, session, sessionPath, rows, pin, remote, mou
       if (recorded) {
         const original = recordedReaders(rows, input, session, p);
         const worker = enrollmentWorker(original, p.validFrom);
-        required(digest(p.recoveryReadySha256) && digest(p.recoveryHandoff) &&
-          first.length === original.carriers.length);
-        // checkCreatedIdentity below enforces unique services and pins IDs,
-        // images and API build IDs on every subsequent observation.
-        for (const row of first) {
-          const service = row.Config.Labels['com.docker.compose.service'];
-          const carrier = original.carriers.find(item => item.service === service);
-          required(carrier && carrier.image === row.Image &&
-            (service === 'backend' ? row.Image === worker.image :
-              original.readers.some(item => item.service === service && item.image === row.Image &&
-                item.buildId === row.Config.Labels['io.sabalan.browser.build-id'])));
-        }
+        required(digest(p.recoveryReadySha256) && digest(p.recoveryHandoff));
+        if (checkLive) checkLive(original, worker);
       }
       matches.push({operationId, stagedFleetSha256, decision:sha(signed),
         recoveryReadySha256:p.recoveryReadySha256, recoveryHandoff:p.recoveryHandoff});
@@ -266,6 +246,36 @@ function inspectionInventory({mode, session, sessionPath, rows, pin, remote, mou
     required(matches.length === 1);
     return matches[0];
   };
+  return history;
+}
+
+function registryPresent() {
+    const st = fs.lstatSync(registrySource);
+    return st.isDirectory() && st.uid === 0 && (st.mode & 0o7777) === 0o700 &&
+      fs.realpathSync(registrySource) === registrySource;
+}
+
+function inspectionInventory(options) {
+  const {mode, rows} = options;
+  required(mode === inspectEarly || mode === inspectInstall);
+  const first = readerRows();
+  // A recorded installation in MUTATION_STARTED still owns the never-started
+  // fleet. Do not lose the signed stage binding through the ordinary census.
+  const recorded = rows.some(row => row.event === 'biometric-installation-completed');
+  if (!recorded && !first.some(row => row.State.Status === 'created')) return inventory;
+  const history = signedStageHistory(options, (original, worker) => {
+    required(first.length === original.carriers.length);
+    // checkCreatedIdentity below enforces unique services and pins IDs,
+    // images and API build IDs on every subsequent observation.
+    for (const row of first) {
+      const service = row.Config.Labels['com.docker.compose.service'];
+      const carrier = original.carriers.find(item => item.service === service);
+      required(carrier && carrier.image === row.Image &&
+        (service === 'backend' ? row.Image === worker.image :
+          original.readers.some(item => item.service === service && item.image === row.Image &&
+            item.buildId === row.Config.Labels['io.sabalan.browser.build-id'])));
+    }
+  });
   const prior = history();
   checkCreatedIdentity(first, prior.stagedFleetSha256);
   return () => {
@@ -1163,7 +1173,8 @@ function submitStoppedReader(version, service, bytes) {
 // Private to a separately admitted release owner. The render command never
 // enters this path. Finish the entire archive read and its final checks before
 // removing anything. No launch, retry, volume removal or name-based deletion.
-async function stageReleaseWorker(context, enrollment, readEnrollment, expectedHash, assertReplacement, acknowledge) {
+async function stageReleaseWorker(context, enrollment, readEnrollment, expectedHash, assertReplacement, acknowledge, assertArchive) {
+  const {readReleaseWorkerHistory} = await import('./erp-release-worker-history.mjs');
   const {withReleaseWorkerRecord, readReleaseWorkerRecord} = await import('./erp-release-worker-record.mjs');
   const {returnedId} = await import('./erp-installation-prefix.mjs');
   const {enrolledId} = enrollment;
@@ -1198,16 +1209,24 @@ async function stageReleaseWorker(context, enrollment, readEnrollment, expectedH
         isDeepStrictEqual(endpoint(), socket) && isDeepStrictEqual(project(), ids));
       copies();
     }
+    async function confirm(step, createdId = null) {
+      const saved = await readReleaseWorkerHistory(options);
+      required(saved.step === step && saved.createdId === createdId &&
+        saved.heartbeat === context.rows.at(-1).hash);
+      await assertArchive();
+    }
     await withReleaseWorkerRecord(options, async record => {
       await check(original);
       before();
       await record.intent();
+      await confirm('intent');
       acknowledge('intent', enrolledId);
       await check(original);
       before();
       const removedId = docker(['container','rm',enrolledId]);
       required(removedId === enrolledId);
       await record.removed();
+      await confirm('removed');
       acknowledge('removed', enrolledId);
       await check(others);
       const vacant = readerCensus();
@@ -1222,6 +1241,7 @@ async function stageReleaseWorker(context, enrollment, readEnrollment, expectedH
       await check(expected);
       const current = readerCensus();
       required(compare(bytes, {removedId, vacant, current, response}) === createdId);
+      await confirm('created', createdId);
       acknowledge('created', createdId);
       await check(expected);
       required(isDeepStrictEqual(readerCensus(), current));
@@ -3178,13 +3198,25 @@ async function withHost(request, work, mode) {
         return true;
       };
       const context = {session, rows, reports, settings, pin, assertOwnership, readPerformance:() => performance};
-      const readHost = async historical => {
+      const observe = async (historical, archived) => {
         await assertOwnership();
-        const initial = inspectionInventory({mode:inspectInstall, ...historical,
-          sessionPath, pin, remote, mount, trust})();
-        const base = registry.parseRegistryBase(initial.baseJson);
-        required(isDeepStrictEqual(base, registry.parseRegistryBase(settings.composeBase())));
-        verifyBiometricFleet(registry, base, initial.expectedIds, initial.rows);
+        const options = {mode:inspectInstall, ...historical, sessionPath, pin, remote, mount, trust};
+        const base = registry.parseRegistryBase(settings.composeBase());
+        let initial;
+        if (archived) {
+          const {archivedEnrollmentReaders} = await import('./erp-enrollment-archived-readers.mjs');
+          const staged = signedStageHistory(options)();
+          const operation = historical.rows.at(-1).details.operationId;
+          required(digest(operation));
+          const read = installationHistoryReader(remoteRoot, mount);
+          const raw = read(operation + '-installation.json');
+          const decision = admissionHistoryVerifier().verify(JSON.parse(read(operation + '-installation.signed')));
+          initial = {staged, ...archivedEnrollmentReaders({rows:historical.rows, enrollment, staged, raw, decision})};
+        } else {
+          initial = inspectionInventory(options)();
+          required(isDeepStrictEqual(base, registry.parseRegistryBase(initial.baseJson)));
+          verifyBiometricFleet(registry, base, initial.expectedIds, initial.rows);
+        }
         return {initial, base, trust, localRoot, remoteRoot, sessionPath,
           pointer:state.inspectGenerationOne(), current:state.current(),
           record:privateDocument(path.join(reports, 'biometric-registry.prepared.json'), 0o400, 1024),
@@ -3193,10 +3225,18 @@ async function withHost(request, work, mode) {
           reportNames:fs.readdirSync(reports), files:fs.readdirSync(registrySource),
           entries:registry.readRegistry(registrySource, base, true)};
       };
-      const history = () => readEnrollment({context, enrollment, readHost, readerClosure,
+      const history = () => readEnrollment({context, enrollment, readHost:h => observe(h, false), readerClosure,
         installationRollbackPin, installationHistory, pointerEvidence});
       if (replacing) {
-        const {staged} = await history();
+        const liveEnrollment = await history();
+        const {staged} = liveEnrollment;
+        const {readArchivedEnrollment} = await import('./erp-release-enrollment-history.mjs');
+        const assertArchive = async () => {
+          const archived = await readArchivedEnrollment({context, enrollment, readHost:h => observe(h, true),
+            readerClosure, installationRollbackPin, installationHistory, pointerEvidence});
+          required(isDeepStrictEqual(archived, liveEnrollment));
+        };
+        await assertArchive();
         const assertReplacement = async () => {
           work.check();
           await assertOwnership();
@@ -3214,7 +3254,7 @@ async function withHost(request, work, mode) {
           return assertOwnership();
         };
         return await stageReleaseWorker(context, enrollment, history, work.expectedHash,
-          assertReplacement, work.acknowledge);
+          assertReplacement, work.acknowledge, assertArchive);
       }
       let rendered;
       await withReleaseStaging(context, enrollment, history, async (body, identity) => {

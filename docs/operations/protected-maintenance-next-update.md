@@ -316,6 +316,13 @@ Only the acknowledged removal permits an observation with no Worker.
 The retained API, closed claims, retired PostgreSQL, original ingress
 and stopped frontend containers remain bound to the initial inventory.
 
+Before removal and at each recorded step, the owner reconstructs the
+original reader identities from the signed installation request and
+the staged fleet digest. It compares the result with the original live
+enrollment and checks the record sequence against its release heartbeat.
+This preserves evidence while the Worker is absent. It does not supply
+a live census or permit an interrupted replacement to resume.
+
 Under the original heartbeat the owner records intent,
 acknowledged removal of the never-started enrolled Worker and the actual
 Engine creation ID in three exclusive files. A partial record or lost reply

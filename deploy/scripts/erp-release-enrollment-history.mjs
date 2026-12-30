@@ -10,8 +10,18 @@ function check(ok) { if (!ok) throw failure(); }
 // Bind to the original owner's private readers. readHost uses the historical
 // prefix only for inspectionInventory(inspectInstall), never for live ownership.
 // withReleaseMemberContext checks the journal chain, enrolledCut and archivedPin.
-export async function readEnrollment({context, enrollment, readHost, readerClosure,
-  installationRollbackPin, installationHistory, pointerEvidence}) {
+export function readEnrollment(options) {
+  return verifyEnrollment(options, false);
+}
+
+// Re-read the same signed evidence across replacement, independently of
+// the live fleet census. Never use this observation to authorize staging.
+export function readArchivedEnrollment(options) {
+  return verifyEnrollment(options, true);
+}
+
+async function verifyEnrollment({context, enrollment, readHost, readerClosure,
+  installationRollbackPin, installationHistory, pointerEvidence}, archived) {
   const {session, rows: active, pin, assertOwnership} = context;
   async function guard() {
     check(session.phase === 'RELEASE_STARTED' && await assertOwnership() === true &&
@@ -59,14 +69,23 @@ export async function readEnrollment({context, enrollment, readHost, readerClosu
         row.details.releaseId === releaseId && row.details.previous === null && (!i || row.details.reference === reference)) &&
       same(record, {generation:1, previous:null, reference, journalAnchor:journal[2].hash, operationId}));
 
-    const {staged, expectedIds:containers, rows:readers} = initial;
+    const {staged} = initial;
     check(digest(staged.decision) && digest(staged.stagedFleetSha256) &&
-      staged.stagedFleetSha256 === enrollment.stagedFleetSha256 &&
-      readers.length === 2 && same(containers, readers.map(row => row.Id)) &&
-      readers.some(row => row.Id === enrollment.enrolledId && row.Image === session.rollbackReleaseSet.backend &&
-        row.Config.Labels['com.docker.compose.service'] === 'backend'));
+      staged.stagedFleetSha256 === enrollment.stagedFleetSha256);
+    let containers, images;
+    if (archived) {
+      check(initial.workerId === enrollment.enrolledId && initial.apiId !== initial.workerId &&
+        initial.images.includes(session.rollbackReleaseSet.backend));
+      ({containers, images} = initial);
+    } else {
+      const {expectedIds, rows:readers} = initial;
+      check(readers.length === 2 && same(expectedIds, readers.map(row => row.Id)) &&
+        readers.some(row => row.Id === enrollment.enrolledId && row.Image === session.rollbackReleaseSet.backend &&
+          row.Config.Labels['com.docker.compose.service'] === 'backend'));
+      containers = expectedIds;
+      images = [...new Set(readers.map(row => row.Image))].sort();
+    }
     // Preserve insertion order: installationHistory compares the original wire bytes.
-    const images = [...new Set(readers.map(row => row.Image))].sort();
     const challenge = {command:'initialize', action:'initialize', deploymentId, releaseId, targetCommit,
       phase:receipt.phase, generation:0, recoveryReference:null,
       leaseExpiresAt:Date.parse(beat.details.leaseExpiresAt), heartbeat:beat.hash, journalAnchor:null,

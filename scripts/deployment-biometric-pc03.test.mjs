@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { validatePc03Addition } from './deployment-biometric-configuration.mjs';
+import { createHash } from 'node:crypto';
+import { preflightNativePc03, validatePc03Addition } from './deployment-biometric-configuration.mjs';
 
 const pc03 = 'SABALAN-ACCOUNTING-PC03';
 const key = n => Buffer.alloc(32, n).toString('base64');
@@ -104,4 +105,93 @@ test('rejects duplicate JSON members, coerced IDs and malformed private input wi
 test('refuses an addition that would exceed the registry document limit', () => {
   const full = baseJson.padStart(256 * 1024);
   assert.throws(() => validatePc03Addition(withBase(full)));
+});
+
+const sha = value => createHash('sha256').update(value).digest('hex');
+function observation(document = baseJson, offset = 0) {
+  const buildId = 'erp_release_12';
+  const service = 'backend-api-' + sha(buildId).slice(0, 48);
+  const rows = [true, false].map(api => {
+    const row = reader(api);
+    const name = api ? service : 'backend';
+    const number = offset + (api ? 1 : 2);
+    row.Id = sha('container' + number);
+    row.Image = 'sha256:' + sha('image' + number);
+    row.Name = '/sabalanerp-' + name + '-1';
+    row.RestartCount = 0;
+    row.State = { Pid: 300 + number, StartedAt: '2026-12-30T12:00:00Z', Running: true,
+      Status: 'running', Health: { Status: 'healthy' }, Restarting: false, Paused: false,
+      Dead: false, OOMKilled: false, Error: '' };
+    row.Config.Labels = { 'com.docker.compose.project': 'sabalanerp', 'com.docker.compose.service': name,
+      'com.docker.compose.oneoff': 'False' };
+    row.Config.Env[1] = 'BIOMETRIC_WORKSTATIONS_JSON=' + document;
+    if (api) {
+      row.Config.Labels['io.sabalan.browser.build-id'] = buildId;
+      row.Config.Env.push('ERP_API_BUILD_ID=' + buildId, 'ERP_API_IMAGE=' + row.Image);
+    }
+    return row;
+  });
+  const carriers = rows.map(row => ({ service: row.Config.Labels['com.docker.compose.service'],
+    id: row.Id, image: row.Image, instanceSha256: sha(JSON.stringify([row.State.Pid, row.State.StartedAt, 0])) }));
+  return { rows, inventory: { carriers, readers: [{ service, buildId, image: rows[0].Image }] } };
+}
+const preflight = () => ({ ...observation(), baseJson, provisioningJson: request().provisioningJson });
+
+test('native preflight keeps the original healthy pair pinned across a fresh census without disclosing keys', () => {
+  const input = preflight();
+  const result = preflightNativePc03(input);
+  assert.equal(JSON.stringify(result), '{}');
+  assert.equal(result.verifyOriginal(observation().rows.reverse()), undefined);
+  input.rows[1].Id = input.inventory.carriers[1].id = sha('replacement');
+  assert.throws(() => result.verifyOriginal(input.rows));
+});
+
+test('both effective readers must have the exact addition or exact restored bytes against fresh pins', () => {
+  const result = preflightNativePc03(preflight());
+  const candidate = baseJson.slice(0, -1) + ',"SABALAN-ACCOUNTING-PC03":' + JSON.stringify(station(6)) + '}';
+  for (const [verify, expected, wrong] of [
+    [result.verifyCandidate, candidate, baseJson],
+    [result.verifyPrevious, baseJson, candidate],
+  ]) {
+    assert.equal(verify(observation(expected, 10)), undefined);
+    for (const index of [0, 1]) {
+      for (const drift of [wrong, expected + ' ', expected.replace(key(5), key(9)), expected.replace(key(3), key(9))]) {
+        const input = observation(expected, 10);
+        input.rows[index].Config.Env[1] = 'BIOMETRIC_WORKSTATIONS_JSON=' + drift;
+        assert.throws(() => verify(input), { message: 'Native PC03 comparison failed.' });
+      }
+      const changed = observation(expected, 10);
+      changed.rows[index].RestartCount++;
+      assert.throws(() => verify(changed));
+    }
+  }
+});
+
+test('preflight rejects incomplete, substituted or unhealthy readers and never forwards diagnostics', () => {
+  for (const change of [
+    input => input.rows.pop(),
+    input => input.rows.push(input.rows[0]),
+    input => input.inventory.carriers.reverse().pop(),
+    input => input.inventory.carriers.push(input.inventory.carriers[1]),
+    input => input.inventory.readers.push(input.inventory.readers[0]),
+    input => { input.inventory.readers[0].buildId = 'erp_changed'; },
+    input => { input.provisioningJson = 'private-invalid-json'; },
+    input => { input.rows[0].Config.Env.push('ERP_API_IMAGE=private-value'); },
+    input => { input.rows[0].Config.Labels['io.sabalan.browser.build-id'] = 'erp_changed'; },
+    ...[0, 1].flatMap(index => [
+      row => { row.Id = sha('changed'); },
+      row => { row.Image = 'sha256:' + sha('changed'); },
+      row => { row.State.Pid++; },
+      row => { row.State.StartedAt = '2026-12-30T12:01:00Z'; },
+      row => { row.State.Health.Status = 'starting'; },
+      row => { row.State.Paused = true; },
+      row => { row.Config.Labels['com.docker.compose.project'] = 'another'; },
+      row => { row.Config.Env.push('BIOMETRIC_WORKSTATION_REGISTRY_DIR='); },
+      row => { row.Mounts.push({ Destination: '/run/sabalan-biometric-registry/' }); },
+    ].map(mutate => input => mutate(input.rows[index]))),
+  ]) {
+    const input = preflight();
+    change(input);
+    assert.throws(() => preflightNativePc03(input), { message: 'Native PC03 comparison failed.' });
+  }
 });

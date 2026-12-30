@@ -45,9 +45,13 @@ export function checkIngress() {
   for (const [domain,health] of [['sabalanerp.com','200'],['inquiry.sabalanerp.com','410']]) {
     for (const route of [['--resolve',domain+':443:127.0.0.1'],
       ['--unix-socket','/run/sabalan-ingress/upstream.sock','-H','X-Real-IP: 127.0.0.1']]) {
-      for (const [path,code] of [['/healthz',health],['/','503'],['/api/ready','503']])
-        check(run('/usr/bin/curl',['-q','--noproxy','*','-sS','--max-time','4',...route,
-          '-o','/dev/null','-w','%{http_code}','https://'+domain+path]) === code);
+      // Keep TLS and the upstream socket separate. Require all three status
+      // codes in order, including both closures, on every route.
+      const targets = ['/healthz','/','/api/ready'].flatMap(path =>
+        ['-o','/dev/null','https://'+domain+path]);
+      const codes = run('/usr/bin/curl',['-q','--noproxy','*','-sS','--fail-early','--max-time','4',
+        ...route,'-w','%{http_code}\n',...targets]);
+      check(codes === [health,'503','503'].join('\n'));
     }
   }
 }

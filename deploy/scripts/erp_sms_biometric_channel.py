@@ -162,7 +162,7 @@ os.execv('/usr/bin/node',sys.argv[3:])"""
         argv = ['/usr/bin/python3','-ISB','-c',shim,str(os.getpid()),str(fd),*argv]
     # A borrowed FD means this sample also rebuilds the previous Worker
     # twice and verifies the maintenance boundary around every live read.
-    deadline = time.monotonic() + (30 if fd is not None else 10)
+    deadline = time.monotonic() + (60 if fd is not None else 10)
     check()
     with subprocess.Popen(argv, cwd=root, env={'PATH':'/usr/bin:/bin','LC_ALL':'C'},
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -345,10 +345,8 @@ def _reviews(scope, unit, admin):
                     process = Path('/proc') / str(pid)
                     line = _line(stream.fileno(), deadline, selector=True)
                     operation, command, kind = line[:-1].decode('ascii').split(' ')
-                    if command == 'installation-prepare':
+                    if command == 'installation-prepare' or _preview(command, kind):
                         deadline += 120
-                    elif _preview(command, kind):
-                        deadline += 44
                     selector = (operation, command, kind)
                     root = _BASE / ('operator-' + commit)
                     plan = _BASE / ('review-maintenance-' + maintenance + '.json')

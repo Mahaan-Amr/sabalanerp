@@ -23,7 +23,7 @@ async function observe(challenge,until) {
   check(!input.isTTY && !process.stdout.isTTY);
   const chunks = [];
   let length = 0;
-  const sampleMs = workerPreview(challenge.command) ? 32000 : 12000;
+  const sampleMs = workerPreview(challenge.command) ? 64000 : 12000;
   const timer = setTimeout(()=>input.destroy(failure()),Math.max(1,Math.min(sampleMs,until-Date.now())));
   try {
     process.stdout.write(file(challenge));
@@ -152,7 +152,7 @@ export async function collectInstallationReview(operationId,command,kind) {
   const {mandate:m,root} = inputs;
   const started = Date.now();
   // Both independent samples must still finish within the original grant and lease.
-  const reviewMs = command === 'installation-prepare' ? 144000 : workerPreview(command) ? 68000 : 24000;
+  const reviewMs = command === 'installation-prepare' || workerPreview(command) ? 144000 : 24000;
   const until = Math.min(started+reviewMs,m.validUntil-30000,inputs.deadline-30000,
     (inputs.gateUntil ?? inputs.deadline)-30000);
   function current() {

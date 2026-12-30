@@ -760,7 +760,12 @@ traffic to reopen.
 For the drain check, execution and closure, executorSha256 identifies the
 installed protected-configuration.mjs that runs orderedReaderDrain. Compare
 it with the original Maintenance plan. The recovery executor has its own
-evidence and neither digest establishes readiness.
+evidence and neither digest establishes readiness. The host reopens the
+current decision, verifies recovery readiness again under the same lease
+and matches the installed drain entry point before handing off. Execution
+also requires the original recovery definition and published readers.
+Closure requires the archived intent, complete terminal claims and quiet
+database. The launcher still refuses drain pending full installation recovery.
 
 For an API rebind following Worker recovery, both independent SQL samples
 must still exclude the retired Worker namespace cluster-wide. Each sample

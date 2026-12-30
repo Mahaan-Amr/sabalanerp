@@ -431,10 +431,6 @@ function requireInstallationRecovery(handoff, {session, reports, rows, closureSh
   throw new Error('BIOMETRIC_INSTALLATION_RECOVERY_UNAVAILABLE');
 }
 
-function requireDrainExecutor() {
-  throw new Error('BIOMETRIC_INSTALLATION_DRAIN_UNAVAILABLE');
-}
-
 const inventoryEvent = 'biometric-reader-inventory';
 const drainEvent = 'biometric-readers-drained';
 
@@ -1658,6 +1654,39 @@ async function withInstallationOwner(input, work, observationOnly, recoverySteps
       return Object.freeze({...handoff, recoveryReadySha256: approval.recoveryReadySha256,
         ...(binding.closureSha256 === undefined ? {} : {closureSha256: binding.closureSha256})});
     };
+    // This verifies the actual drain owner only after full recovery
+    // qualification. A check or closure can never authorize a stop.
+    async function requireDrainExecutor() {
+      const entry = 'deploy/scripts/protected-configuration.mjs';
+      required((checking || executing || closing) && !observationOnly && !admitted && !expected &&
+        installationGate.getStore() === gate && gate.ready && gate.live && !gate.started &&
+        session.phase === 'TRAFFIC_BLOCKED' && installation === null && drainRequested === !closing &&
+        process.argv[1] === fileURLToPath(new URL('./protected-configuration.mjs', import.meta.url)),
+        'BIOMETRIC_INSTALLATION_DRAIN_UNAVAILABLE');
+      const current = await readActiveApproval();
+      const verified = await readVerifiedRecoveryHandoff();
+      required(isDeepStrictEqual(current, approval) && verified.recoveryHandoff === current.recoveryHandoff &&
+        verified.recoveryReadySha256 === current.recoveryReadySha256 && digest(current.recoveryReadySha256) &&
+        current.heartbeat === heartbeat && current.executorSha256 ===
+          verifiedInstallationFiles(session, reports, rows, true).get(entry));
+      const inventory = recordedReaders(rows, request, session, current);
+      if (closing) {
+        required(current.terminalClaims.length === inventory.carriers.length &&
+          current.remainingDescendants === 0 && current.remainingSessions === 0 &&
+          current.preparedTransactions === 0 && digest(inspectIntent(true).admission));
+      } else {
+        required(current.unknownCount === 0 && !fs.lstatSync(intentFile, {throwIfNoEntry:false}));
+        if (executing) {
+          const pin = await owner.readVerifiedDefinitionPin();
+          required(pin.inventorySha256 === current.inventorySha256 &&
+            current.readerRecovery.executorSha256 === verified.manifest.earlyRecovery &&
+            current.readerRecovery.rollbackReleaseSetSha256 === inventory.rollbackReleaseSetSha256 &&
+            current.readerRecovery.publicationSha256 === inventory.publicationSha256 &&
+            isDeepStrictEqual(current.readerRecovery.readers, inventory.readers));
+        }
+      }
+      await gate.assertOwnership();
+    }
     if (initializing) {
       // The independent issuer authenticates the archived staging decision.
       // Docker can attest the same identities, not the archived operation ID.
@@ -2007,7 +2036,7 @@ async function withInstallationOwner(input, work, observationOnly, recoverySteps
         const {inventorySha256, rollbackInventory, independentReadback, expiresAt, recoveryHandoff,
           unknownCount, executorSha256, recoveryReadySha256} = approval;
         // A signed measurement cannot supply the live, qualified drain executor.
-        required(await requireDrainExecutor(handoff, executorSha256, recoveryReadySha256) === true);
+        await requireDrainExecutor();
         if (executing) {
           const reference = await capturePreviousWorker();
           required(digest(reference) && reference === gate.workerReference);
@@ -2083,7 +2112,7 @@ async function withInstallationOwner(input, work, observationOnly, recoverySteps
       async readVerifiedReaderClosure() {
         required(closing && installationGate.getStore() === gate && gate.ready && !expected);
         await gate.assertOwnership();
-        required(await requireDrainExecutor(handoff, approval.executorSha256, approval.recoveryReadySha256) === true);
+        await requireDrainExecutor();
         await gate.assertOwnership();
         const {inventorySha256, rollbackInventory, terminalClaims, descendantClosureSha256, sqlQuietSha256,
           independentReadback, expiresAt, recoveryHandoff, executorSha256, recoveryReadySha256,

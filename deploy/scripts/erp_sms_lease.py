@@ -57,7 +57,11 @@ def _sms_remote_lease(*, lock, session, identity, advisory_pid):
 
 
 def _read_sms_lease(lock, session, identity, advisory_pid, *, phase, admitted=False):
-    """Read the live checkpoint once. Return its private facts and a recheck bound to this owner."""
+    return _checkpoint_lease(lock, session, identity, advisory_pid, phase=phase, admitted=admitted)
+
+
+def _checkpoint_lease(lock, session, identity, advisory_pid, *, phase, admitted=False, worker=None):
+    """Only the live release owner can replace full quiet with a bound Worker."""
     try:
         _require(type(phase) is str and phase in ('SERVICES_DRAINED', 'LOCAL_CHECKPOINT_VERIFIED',
                                                   'REMOTE_CHECKPOINT_VERIFIED', 'MUTATION_STARTED', 'MIGRATIONS_APPLIED', 'RELEASE_STARTED'))
@@ -85,7 +89,27 @@ def _read_sms_lease(lock, session, identity, advisory_pid, *, phase, admitted=Fa
         active = ROOT / 'reports/deploy/active-deployment-session.json'
         advisory = STATE / ('edge-advisory-' + operation + '.json')
 
+        clients = ''
+        visibility = ''
+        if worker is not None:
+            _require(phase == 'RELEASE_STARTED' and callable(worker))
+            namespace, digest = worker()
+            _require(re.fullmatch('sabalan-rt-[a-f0-9]{48}', namespace)
+                     and re.fullmatch('[a-f0-9]{64}', digest))
+            runtime = f"""(backend_type='client backend' AND datname=current_database()
+                       AND usename='sabalan_application_runtime' AND client_addr IS NULL
+                       AND application_name='{namespace}')"""
+            clients = f'AND {runtime} IS NOT TRUE'
+            visibility = f"""AND current_setting('track_activities')='on'
+              AND EXISTS (SELECT FROM pg_roles WHERE rolname=current_user AND
+                          (rolsuper OR pg_has_role(current_user,'pg_read_all_stats','USAGE')))
+              AND EXISTS (SELECT FROM pg_stat_activity WHERE {runtime})
+              AND (SELECT count(*) FROM pg_stat_activity WHERE backend_type='client backend')
+                   < current_setting('max_connections')::integer * 0.85"""
+
         def binding():
+            if worker is not None:
+                _require(worker() == (namespace, digest))
             _require(lock.check() == held and identity == database)
             current, active_pin = _private(host, active, 0o600, 1024**2)
             receipt, receipt_pin = _private(host, advisory, 0o400, 4096)
@@ -136,9 +160,9 @@ def _read_sms_lease(lock, session, identity, advisory_pid, *, phase, admitted=Fa
           CROSS JOIN LATERAL (SELECT d."checkpointJson" AS c) AS metadata
           WHERE ({condition}) {admission} AND current_setting('transaction_read_only')='on'
             AND EXISTS (SELECT FROM pg_stat_activity WHERE pid={pid} AND client_addr IS NULL)
-            AND NOT EXISTS (SELECT FROM pg_prepared_xacts)
+            AND NOT EXISTS (SELECT FROM pg_prepared_xacts) {visibility}
             AND NOT EXISTS (SELECT FROM pg_stat_activity WHERE pid NOT IN (pg_backend_pid(),{pid})
-              AND backend_type IN ('client backend','logical replication worker','parallel worker','walsender'))
+              AND backend_type IN ('client backend','logical replication worker','parallel worker','walsender') {clients})
             AND d.id='{operation}' AND d."releaseId"='{operation[7:]}' AND d."targetCommit"='{target}'
             AND d.phase='{phase}' AND d."activeKey"='production' AND d."completedAt" IS NULL
             AND sha256(convert_to(d.owner,'UTF8'))=decode('{owner}','hex')

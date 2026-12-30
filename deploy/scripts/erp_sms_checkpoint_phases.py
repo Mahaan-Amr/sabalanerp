@@ -273,7 +273,7 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                     grant_digest=grant_digest, drain_digest=drain_digest, hold_digest=hold_digest)
                 boundary()
                 from erp_sms_drain_readback import _migrated_census
-                census, partial_guard = _migrated_census(
+                census, partial_guard, bind_worker = _migrated_census(
                     lock=lock, session=target, identity=identity, pin=pin, started=facts[0])
                 boundary()
                 bound_finish = False
@@ -387,7 +387,7 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                         require(_same_json(checkpoint, metadata) and observed == facts)
                         return quiet
 
-                    def check(current_session, quiet):
+                    def scope(current_session):
                         owned()
                         phase = current_session['phase']
                         require(_same_json(current_session, dict(target, phase=phase))
@@ -395,6 +395,10 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                                     operator_commit=operator_commit, phase=phase) == config['plan_raw']
                                 and _sms_checkpoint_retention(lock=lock, session=current_session,
                                     stage='AFTER_CHECKPOINT') == after)
+
+                    def check(current_session, quiet):
+                        scope(current_session)
+                        phase = current_session['phase']
                         # The enrolled census pins the original terminal claims,
                         # maintenance marker and stopped non-readers across both phases.
                         census(phase)
@@ -471,7 +475,52 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                                     plan_raw=config['plan_raw'], after_retention=True)
                                 require(renew_started() is True and _same_json(read(), started))
                                 stopped()
-                                return started, stopped, gates_readback
+                                from erp_sms_release_edge import _release_edge
+                                from erp_sms_worker_observation import _observe_candidate_worker
+                                from erp_sms_checkpoint_marker import _DIRECTORY
+                                from erp_sms_lease import _checkpoint_lease
+                                require(_release_edge(lock=lock, session=started, pin=pin, guard=stopped))
+                                terminal, surrounding = bind_worker()
+                                stopped()
+                                consumed = False
+
+                                def observe_worker(container):
+                                    nonlocal consumed
+                                    require(not consumed)
+                                    consumed = True
+
+                                    def guard():
+                                        owned()
+                                        require(configuration() == sealed)
+
+                                    def worker_identity():
+                                        guard()
+                                        surrounding(container)
+                                        digest = _observe_candidate_worker(lock=lock, session=started,
+                                            identity=identity, prior_terminal=terminal, container=container, guard=guard)
+                                        claim, raw = host.owner.read_state(_DIRECTORY / 'deployment-runtime-native.json')
+                                        require(hashlib.sha256(raw).hexdigest() == digest)
+                                        guard()
+                                        return claim['namespace'], digest
+
+                                    scope(started)
+                                    _public_maintenance(lock, held)
+                                    active, checkpoint, *observed = _checkpoint_lease(
+                                        lock, started, identity, advisory_pid, phase='RELEASE_STARTED',
+                                        worker=worker_identity)
+                                    require(_same_json(checkpoint, metadata) and observed == facts)
+
+                                    def live():
+                                        scope(started)
+                                        active()
+                                        _public_maintenance(lock, held)
+                                        active()
+                                        guard()
+
+                                    live()
+                                    return live
+
+                                return started, stopped, gates_readback, observe_worker
 
                             return begin_release
 

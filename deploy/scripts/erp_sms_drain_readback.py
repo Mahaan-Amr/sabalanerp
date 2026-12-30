@@ -119,9 +119,12 @@ def _migrated_census(*, lock, session, identity, pin, started):
         require(_same_json(current, dict(original, phase=phase)))
         return stamp
 
-    def unchanged():
+    def unchanged(candidate=None):
         live = _docker('ps', '--quiet', '--no-trunc', '--filter', project).decode('ascii').splitlines()
-        require(sorted(live) == sorted(fleet[r]['container'] for r in ('nginx', 'erp-release-edge')))
+        expected = [fleet[r]['container'] for r in ('nginx', 'erp-release-edge')]
+        if candidate is not None:
+            expected.append(candidate)
+        require(sorted(live) == sorted(expected))
         others = []
         for role in sorted(set(fleet) - readers):
             row = _docker('inspect', '--type=container', '--format', _FORMAT, fleet[role]['container'])
@@ -131,16 +134,25 @@ def _migrated_census(*, lock, session, identity, pin, started):
         require(marker['deploymentId'] == original['deploymentId'] and marker['releaseId'] == original['releaseId'])
         host.owner.assert_api_fleet_closed(_DIRECTORY)
         claims = []
-        for directory in (_DIRECTORY, _DIRECTORY / 'erp-api' / slot):
+        for directory in ([_DIRECTORY] if candidate is None else []) + [_DIRECTORY / 'erp-api' / slot]:
             closed, raw = host.owner.assert_closed(directory)
             require(closed and host.owner.encode(closed) == raw)
             claims.append(raw)
         require(_retired_postgres(original['rollbackReleaseSet']['postgres']) == retired)
+        if candidate is not None:
+            # Only the API remains closed. The Worker archive and successor
+            # are checked separately by the runtime owner.
+            require((others, stamp, claims) == (baseline[0], baseline[1], baseline[2][1:]))
+            return True
         return others, stamp, claims
 
-    def created():
+    def created(candidate=None):
         identities = []
         for role in sorted(readers):
+            if candidate is not None and role == 'backend':
+                # The caller independently authenticates the new live Worker.
+                identities.append([candidate, role, original['controlImage'], None])
+                continue
             # Project only the build identity from Env, never other entries.
             raw = _docker('inspect', '--type=container', '--format',
                           projection if role == api else common + ']', 'sabalanerp-' + role + '-1')
@@ -164,7 +176,8 @@ def _migrated_census(*, lock, session, identity, pin, started):
                 and sorted(ids) == sorted([*expected, retired[0]]))
         digest = hashlib.sha256(json.dumps(sorted(identities), separators=(',', ':')).encode('ascii')).hexdigest()
         worker, = [row[0] for row in identities if row[1] == 'backend']
-        return digest, worker
+        api_id, = [row[0] for row in identities if row[1] == api]
+        return (digest, worker), api_id
 
     try:
         stopped = _stopped_fleet(lock=lock, blocked=session, identity=identity, pin=pin,
@@ -221,9 +234,9 @@ def _migrated_census(*, lock, session, identity, pin, started):
             if not migrated:
                 require(before == stamp)
             require(unchanged() == baseline)
-            actual = created()
+            actual, staged_api = created()
             require((measured is None or measured == actual) and unchanged() == baseline
-                    and created() == actual and guard(phase) == before)
+                    and created() == (actual, staged_api) and guard(phase) == before)
             measured = actual
             failed = False
             return actual
@@ -238,4 +251,24 @@ def _migrated_census(*, lock, session, identity, pin, started):
                 and guard('MUTATION_STARTED') == stamp and unchanged() == baseline
                 and guard('MUTATION_STARTED') == stamp)
 
-    return observe, partial_guard
+    def bind_worker():
+        phase = 'RELEASE_STARTED'
+        enrolled = observe(phase)
+        before = guard(phase)
+        check, staged_api = created()
+        require(check == enrolled and observe(phase) == enrolled and guard(phase) == before)
+
+        def surrounding(candidate):
+            nonlocal failed
+            require(not failed)
+            failed = True
+            require(re.fullmatch('[a-f0-9]{64}', candidate)
+                    and candidate not in previous | {enrolled[1], staged_api, retired[0]}
+                    and guard(phase) == before and unchanged(candidate)
+                    and created(candidate)[1] == staged_api
+                    and unchanged(candidate) and guard(phase) == before)
+            failed = False
+
+        return baseline[2][0], surrounding
+
+    return observe, partial_guard, bind_worker

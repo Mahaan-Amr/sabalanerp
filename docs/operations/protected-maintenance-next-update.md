@@ -276,7 +276,15 @@ committed cheque decision with the exact deployment, release, target,
 checkpoint and qualification in the same read-only observation. After the
 transition it repeats that comparison and checks the new session, journal
 append and first heartbeat. The function returns the RELEASE_STARTED session,
-a recheck of the stopped fleet and the existing GATES_PASSED admission reader.
+a recheck of the stopped fleet, the existing GATES_PASSED admission reader
+and a one-use post-launch observer. Before handoff, the owner checks the
+original Edge publication and all five unresolved socket intents. The
+observer requires a full candidate ID from creation, the archived terminal
+claim, a healthy new Worker with its own guardian and namespace, the same
+unstarted API and the original non-reader lifetimes. Only that Worker may
+add local application sessions to the checkpoint lease observation. All
+earlier phases still require full quiet. This observer cannot renew the
+lease, authorize API rebind or recover an interrupted replacement.
 This phase change does not launch a candidate, grant permission to route
 traffic or replace the later financial check. Never retry an ambiguous exit.
 

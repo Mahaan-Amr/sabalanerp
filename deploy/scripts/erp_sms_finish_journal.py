@@ -176,7 +176,7 @@ def _finish_journal(*, lock, traffic_cut, guard, deadline):
             stage = -2
             raise RuntimeError(error) from None
 
-    def after_finish():
+    def after_finish(pending_notice):
         nonlocal stage, named, raw
         try:
             require(stage == 2)
@@ -188,6 +188,7 @@ def _finish_journal(*, lock, traffic_cut, guard, deadline):
                 require(set(event) == fields)
             else:
                 require(set(event) == fields | {'details'} and event['details'] == {'originalResult': 'COMPLETED'})
+                pending_notice(requested['at'], event['at'], heartbeat['details']['leaseExpiresAt'])
             require(stage == -1)
             require(guard() is None and snapshot(final) == (named, raw))
             stage = 3

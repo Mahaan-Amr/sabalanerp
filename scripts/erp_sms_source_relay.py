@@ -80,9 +80,10 @@ def _pins(commit, names):
     return {name: hashlib.sha256(source(name)).hexdigest() for name in names}
 
 
-def _command(commit, backup, scope, *, interruption=False, before=False, armed=False, checkpoint=False, watch=False, terminal=False):
+def _command(commit, backup, scope, *, interruption=False, before=False, armed=False, checkpoint=False, watch=False, terminal_ms=None):
+    terminal = terminal_ms is not None
     if terminal:
-        _require(backup and scope is not None and not (before or watch or armed or interruption or checkpoint))
+        _require(type(terminal_ms) is int and scope is not None and not (before or watch or armed or interruption or checkpoint))
     names = _BACKUP if backup else _PRIMARY
     if watch:
         _require(not (backup or interruption or before or armed or checkpoint) and len(scope) == 3)
@@ -104,6 +105,8 @@ def _command(commit, backup, scope, *, interruption=False, before=False, armed=F
     args = ()
     if backup and scope is not None:
         method, args = ('_before_pipe' if before else '_terminal_pipe' if terminal else '_retain_pipe'), scope
+    if terminal:
+        args = (*args, terminal_ms)
     module = names[-1]
     if watch:
         method, args = '_watch', scope
@@ -343,24 +346,31 @@ def _reviewed(operator_commit):
     _require(reviewed == Path(__file__).read_bytes())
 
 
-def _relay(operator_commit, scope, *, admitted=None, deadline=None, sender=None, terminal_pin=None):
+def _relay(operator_commit, scope, *, admitted=None, deadline=None, sender=None, terminal_pin=None, terminal_ms=None):
     """Call only from the reviewed checkout during serve_custody. Never retry."""
     try:
         _reviewed(operator_commit)
         before = admitted is not None
         terminal = terminal_pin is not None
+        _require(terminal == (terminal_ms is not None))
         if terminal:
             _require(not before and scope is not None and re.fullmatch('[a-f0-9]{64}', terminal_pin))
         _require((not before or scope is not None) and (sender is None or before and callable(sender)))
         observation = None
         verb = b'DRAIN ' if before else b'STORED '
-        commands = [_command(operator_commit, backup, scope, before=before, terminal=terminal and backup) for backup in (False, True)]
+        commands = [_command(operator_commit, backup, scope, before=before, terminal_ms=terminal_ms) for backup in (False, True)]
         with ExitStack() as stack:
             if before:
                 _require(0 < deadline - time.monotonic() <= 180)
             else:
                 _require(deadline is None)
-                deadline = time.monotonic() + 720
+                now = time.monotonic()
+                deadline = now + 720
+                if terminal:
+                    _require(type(terminal_ms) is int)
+                    left = (terminal_ms * 1_000_000 - time.time_ns()) / 1e9
+                    _require(0 < left <= 900)
+                    deadline = min(deadline, now + left)
             def start(command):
                 proc = stack.enter_context(subprocess.Popen(
                     command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,

@@ -193,6 +193,9 @@ The observer checks the unit digest, PID and process birth, FD9 lock, operation
 and target. It receives BEFORE, AFTER and TERMINAL once each respective
 data socket is listening. Never probe sms-source.sock for readiness.
 Keep the original stage observer connected after independent installation.
+The TERMINAL frame carries the original absolute mutation deadline. Bound
+every SSH peer by the smaller of its transport limit and the remaining
+owner window. Clock drift or timeout requires reconciliation.
 Only after a verified COMPLETED journal, database and ingress readback
 may the same owner serve TERMINAL. The independent host rechecks the
 original archive under both locks and compares the existing installation
@@ -391,8 +394,11 @@ same control image, source pins, original roles, retention and current
 lease before deactivation. It verifies the journal append, absence of the
 marker, public HTTPS and both native ingress paths before notification.
 If deactivation is proven and finish has not been attempted, a failed
-publication attempts one guarded reclosure and requires recovery. Never
-retry an ambiguous command or roll back over possible public writes.
+publication attempts one guarded reclosure and requires recovery.
+Verify both public 503 responses, the marker, the original journal append
+and the live lease before finishing RECOVERY_REQUIRED. Check the terminal
+database row and journal rename before notifying administrators once.
+Never retry an ambiguous command or roll back over possible public writes.
 A lost finish response needs terminal reconciliation. There is no public
 entry point for this continuation.
 

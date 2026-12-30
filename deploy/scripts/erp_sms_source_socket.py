@@ -18,11 +18,14 @@ from native_advisory import InheritedHost
 
 
 def _serve_source(*, lock, deadline, custody_source, installation, reference, stage, before=False, accept_grant=None,
-                  terminal_checksum=None):
+                  terminal_checksum=None, terminal_ms=None):
     """Serve one local peer synchronously. CLOSE is transport EOF, never a receipt."""
     check_stage, notify = stage
     terminal = terminal_checksum is not None
     require(not terminal or (not before and re.fullmatch('[a-f0-9]{64}', terminal_checksum)))
+    require((terminal_ms is not None) == terminal)
+    if terminal:
+        require(type(terminal_ms) is int and 0 < terminal_ms - time.time_ns() // 1_000_000 <= 900000)
     path = BASE / 'sms-source.sock'
     owner = os.getpid()
     created = None
@@ -40,6 +43,8 @@ def _serve_source(*, lock, deadline, custody_source, installation, reference, st
                     and current.st_uid == current.st_gid == 0 and current.st_nlink == 1
                     and stat.S_IMODE(current.st_mode) == 0o600)
         remaining = deadline - time.monotonic()
+        if terminal:
+            remaining = min(remaining, (terminal_ms * 1_000_000 - time.time_ns()) / 1e9)
         require(0 < remaining <= 900)
         return min(remaining, 1.0)
 
@@ -197,7 +202,10 @@ def _serve_source(*, lock, deadline, custody_source, installation, reference, st
                 guard()
                 listener.listen(1)
                 guard()
-                notify(b'BEFORE\n' if before else b'TERMINAL\n' if terminal else b'AFTER\n')
+                if terminal:
+                    notify(b'TERMINAL ' + str(terminal_ms).encode('ascii') + b'\n')
+                else:
+                    notify(b'BEFORE\n' if before else b'AFTER\n')
                 while True:
                     check_stage()
                     listener.settimeout(guard())

@@ -285,13 +285,22 @@ def _acquire_watched(*, lock, operation, maintenance, comparison, operator_commi
                                             guard=guard, deadline=window[0], plan_raw=raw, frozen=frozen,
                                             checkpoint_hash=checkpoint_hash, retained=retained, boundary=boundary,
                                             live_pair=live_pair, removed=removed, before=before)
-                                        terminal = after()
-                                        require(terminal[0] == 'COMPLETED')
-                                        _completed_readback(lock=lock, guard=guard, advisory_pid=holder.pid,
-                                            identity=identity, passed=committed, report_pins=report,
-                                            installation=installation, stored=stored,
-                                            checkpoint_hash=checkpoint_hash, frozen=frozen)
                                         from erp_sms_open_ingress import _open_ingress
+
+                                        def read_terminal(timing=None):
+                                            return _completed_readback(lock=lock, guard=guard, advisory_pid=holder.pid,
+                                                identity=identity, passed=committed, report_pins=report,
+                                                installation=installation, stored=stored, checkpoint_hash=checkpoint_hash,
+                                                frozen=frozen, pending_notice=timing)
+
+                                        def pending_notice(*timing):
+                                            require(read_terminal(timing) == 'DEPLOYMENT_NOTIFICATION_PENDING')
+                                            _open_ingress(lock, held)
+
+                                        terminal = after(pending_notice)
+                                        if terminal[0] == 'COMPLETED_WITH_NOTIFICATION_FAILURE':
+                                            raise RuntimeError('DEPLOYMENT_NOTIFICATION_PENDING')
+                                        require(terminal[0] == 'COMPLETED' and read_terminal() is None)
                                         _open_ingress(lock, held)
                                         from erp_sms_terminal_source import _terminal_source
                                         from erp_sms_source_socket import _serve_source
@@ -302,7 +311,7 @@ def _acquire_watched(*, lock, operation, maintenance, comparison, operator_commi
                                                 terminal=terminal, deadline=window[0]) as source:
                                             latest = _serve_source(lock=lock, deadline=window[0], custody_source=source,
                                                 installation=installation, reference=reference, stage=stage,
-                                                terminal_checksum=checkpoint_hash)
+                                                terminal_checksum=checkpoint_hash, terminal_ms=window[1])
                                             require(latest is not None)
                                     guard()
                                     stage[1](b'DONE\n')

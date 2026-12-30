@@ -55,7 +55,10 @@ def _publish_enrolled(*, lock, cut, identity, advisory_pid, pin, candidate, oper
 
     def command(action, check):
         nonlocal finishing, attempted_off
-        active()
+        # A recovery notice follows a checked terminal rename and release of
+        # activeKey. Only its original observer can verify that state.
+        verify = check if action == 'notify-recovery' else active
+        verify()
         argv, env = _drained_command(session=session, identity=identity, graph=graph, image_inspect=image,
             action=action, after_retention=True,
             retention_sha256=retained['DEPLOYMENT_REMOTE_RETENTION_RECEIPT_SHA256'])
@@ -66,18 +69,24 @@ def _publish_enrolled(*, lock, cut, identity, advisory_pid, pin, candidate, oper
                     == transport.verify_original_roles(identity, graph, pin['release']['operation']))
             check()
             idle()
-            active()
-            notice = action == 'notify-success'
+            verify()
+            notice = action in ('notify-success', 'notify-recovery')
             timeout = min(remaining(), 90)
             if action == 'maintenance-off':
                 require(not attempted_off)
                 attempted_off = True
-            if action in ('finish-success', 'finish-notice-failure'):
-                finishing = True
-            return subprocess.run(argv, cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE if notice else subprocess.DEVNULL,
-                stderr=subprocess.PIPE if notice else subprocess.DEVNULL,
-                timeout=timeout, check=False)
+            with subprocess.Popen(argv, cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE if notice else subprocess.DEVNULL,
+                    stderr=subprocess.PIPE if notice else subprocess.DEVNULL) as child:
+                if action in ('finish-success', 'finish-notice-failure', 'finish-recovery'):
+                    finishing = True
+                try:
+                    out, err = child.communicate(timeout=timeout)
+                except BaseException:
+                    child.kill()
+                    child.wait()
+                    raise
+                return subprocess.CompletedProcess(argv, child.returncode, out, err)
         finally:
             env.clear()
 
@@ -87,21 +96,55 @@ def _publish_enrolled(*, lock, cut, identity, advisory_pid, pin, candidate, oper
         host = observer()
         active()
         with _reclose_journal(lock=lock, off_cut=off_cut, guard=guard, deadline=deadline) as read:
-            reply = None
             try:
-                reply = command('reclose-traffic', active)
+                command('reclose-traffic', active)
             except subprocess.TimeoutExpired:
                 # The Docker client may have lost its response after rename.
                 # Only inspect once all labelled control containers have exited.
                 pass
             idle()
-            _, _, _, marker = read()
+            reclosed = read()
+            marker = reclosed[3]
+
+            def closed():
+                remaining()
+                guard()
+                host.probe_ingress(True)
+                _public_maintenance(lock, held)
+                require(_private(host, _DIRECTORY / 'deployment-maintenance.json', 0o600, 8192)[1] == marker)
+                remaining()
+
             active()
-            host.probe_ingress(True)
-            _public_maintenance(lock, held)
-            require(_private(host, _DIRECTORY / 'deployment-maintenance.json', 0o600, 8192)[1] == marker)
+            closed()
             active()
-            require(reply is not None and reply.returncode == 0)
+
+        from erp_sms_recovery_finish import _recovery_finish
+        from erp_sms_owner_sources import _source_guard
+        sources = _source_guard(plan_raw=plan_raw, operator_commit=operator_commit, lock=lock, session=session)
+        with _recovery_finish(lock=lock, guard=guard, advisory_pid=advisory_pid, identity=identity,
+                reclosed=reclosed, frozen=frozen, checkpoint_hash=checkpoint_hash,
+                deadline=deadline) as (observe, confirmed):
+            try:
+                command('finish-recovery', closed)
+            except subprocess.TimeoutExpired:
+                if not finishing:
+                    raise
+            idle()
+            observe()
+
+            def terminal():
+                confirmed()
+                sources()
+                closed()
+                receipt = ROOT / 'reports/deploy' / ('remote-retention-' + operation + '-AFTER_CHECKPOINT.json')
+                require(_private(host, receipt, 0o400, 8 * 1024**2)[1][1].hex()
+                        == retained['DEPLOYMENT_REMOTE_RETENTION_RECEIPT_SHA256'])
+                confirmed()
+
+            result = command('notify-recovery', terminal)
+            idle()
+            terminal()
+            require(_notice_result(result, 'RECOVERY_REQUIRED') == 'RECOVERY_REQUIRED')
 
     try:
         # A journaled removal can be proven even if the command response was lost.
@@ -122,7 +165,14 @@ def _publish_enrolled(*, lock, cut, identity, advisory_pid, pin, candidate, oper
             live_pair()
             before(outcome)
 
-        require(command(action, check_finish).returncode == 0)
+        try:
+            require(command(action, check_finish).returncode == 0)
+        except subprocess.TimeoutExpired:
+            if not finishing:
+                raise
+            # The original journal and database readers must both confirm
+            # the terminal result. Never replay finish on a lost response.
+        idle()
         guard()
     except Exception:
         if off_cut is not None and not finishing:
@@ -133,7 +183,7 @@ def _publish_enrolled(*, lock, cut, identity, advisory_pid, pin, candidate, oper
         raise RuntimeError('ERP_SMS_PUBLICATION_HOLD') from None
 
 
-def _notice_result(reply):
+def _notice_result(reply, expected='COMPLETED'):
     # Only the notification program's own structured response identifies a
     # definitive result. A transport failure cannot select the success branch.
     require(reply.returncode in (0, 1, 4))
@@ -142,8 +192,8 @@ def _notice_result(reply):
     row = json.loads(raw.splitlines()[-1].decode('utf-8'), object_pairs_hook=_unique)
     if reply.returncode == 0:
         require(set(row) == {'ok', 'recipients', 'result'} and row['ok'] is True
-                and row['result'] == 'COMPLETED' and type(row['recipients']) is int and row['recipients'] > 0)
-        return 'COMPLETED'
+                and row['result'] == expected and type(row['recipients']) is int and row['recipients'] > 0)
+        return expected
     require(set(row) == {'ok', 'code', 'message'} and row['ok'] is False
             and type(row['code']) is str and row['code'] and type(row['message']) is str
             and (row['code'] == 'P2021') == (reply.returncode == 4))

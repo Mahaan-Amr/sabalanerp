@@ -80,7 +80,7 @@ def _unique(pairs):
 
 
 @contextmanager
-def _connect_source():
+def _connect_source(*, terminal_deadline=None):
     """Yield read(nonce: str) -> bytes. The owner holds FD9 through the close handshake."""
     client = os.getpid()
     _require(os.getresuid() == os.getresgid() == (0, 0, 0))
@@ -120,7 +120,7 @@ def _connect_source():
                     guard()
                     stream.settimeout(30)
                     stream.sendall(b'READ ' + nonce.encode('ascii') + b'\n')
-                    deadline = time.monotonic() + 120
+                    deadline = terminal_deadline if terminal_deadline is not None else time.monotonic() + 120
                     line = bytearray()
                     while True:
                         chunk = receive(min(256 * 1024, _LIMIT + 1 - len(line)), deadline)
@@ -147,7 +147,7 @@ def _connect_source():
                     ready = False
                     guard()
                     stream.sendall(frame)
-                    deadline = time.monotonic() + 120
+                    deadline = terminal_deadline if terminal_deadline is not None else time.monotonic() + 120
                     remaining = b'BOUND\n'
                     while remaining:
                         piece = receive(len(remaining), deadline)

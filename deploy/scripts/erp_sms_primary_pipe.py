@@ -10,9 +10,17 @@ from erp_sms_admin_channel import _admin_session
 from erp_sms_source_peer import _connect_source
 
 
-def _read_pipe():
+def _read_pipe(terminal_ms=None):
     """Run once in the dedicated isolated interpreter owned by the SSH session."""
     deadline = time.monotonic() + 720
+    if terminal_ms is not None:
+        now = time.monotonic()
+        if type(terminal_ms) is not int:
+            raise RuntimeError('SMS_TERMINAL_DEADLINE_INVALID')
+        left = (terminal_ms * 1_000_000 - time.time_ns()) / 1e9
+        if not 0 < left <= 900:
+            raise RuntimeError('SMS_TERMINAL_DEADLINE_EXPIRED')
+        deadline = min(deadline, now + left)
 
     def stop(*_):
         raise SystemExit(1)
@@ -56,7 +64,7 @@ def _read_pipe():
             seen = set()
             admin = _admin_session()
             bound = False
-            with _connect_source() as (read, bind_result):
+            with _connect_source(terminal_deadline=deadline if terminal_ms is not None else None) as (read, bind_result):
                 while True:
                     guard()
                     line = bytearray()

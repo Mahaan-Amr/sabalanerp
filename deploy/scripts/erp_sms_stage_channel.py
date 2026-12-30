@@ -15,6 +15,13 @@ _PATH = _SOCKET.with_name('sms-stage.sock')
 _STAGES = (b'BEFORE\n', b'AFTER\n', b'TERMINAL\n', b'DONE\n')
 
 
+def _matches_stage(frame, expected):
+    if expected != b'TERMINAL\n':
+        return frame == expected
+    return (re.fullmatch(rb'TERMINAL [1-9][0-9]{12}\n', frame) is not None
+            and 0 < int(frame[9:-1]) - time.time_ns() // 1_000_000 <= 900000)
+
+
 def _scope(operation, target, unit):
     _require(re.fullmatch('deploy-[0-9]{8}T[0-9]{6}Z-[a-f0-9]{16}-release', operation)
              and re.fullmatch('[a-f0-9]{40}', target) and re.fullmatch('[a-f0-9]{64}', unit))
@@ -84,15 +91,16 @@ def _watch(operation, target, unit):
                     poll.register(pidfd, select.POLLIN)
                     for stage in (scope, *_STAGES):
                         wait(stream)
-                        _require(stream.recv(256) == stage and _credentials(stream) == pid
+                        frame = stream.recv(256)
+                        _require(_matches_stage(frame, stage) and _credentials(stream) == pid
                                  and _systemd_owner(pid) == owner)
                         check()
                         if stage != scope:
                             if stage != _STAGES[-1]:
                                 _socket_pin()
-                            _require(os.write(1, stage) == len(stage))
+                            _require(os.write(1, frame) == len(frame))
                         check()
-                        _require(stream.send(stage) == len(stage))
+                        _require(stream.send(frame) == len(frame))
                 finally:
                     os.close(pidfd)
         finally:
@@ -130,7 +138,7 @@ def _stage_channel(lock, operation, target):
 
         def notify(stage):
             nonlocal index
-            _require(index < len(_STAGES) and stage == _STAGES[index])
+            _require(index < len(_STAGES) and _matches_stage(stage, _STAGES[index]))
             exchange(stage)
             index += 1
             guard()

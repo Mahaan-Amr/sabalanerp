@@ -17,7 +17,7 @@ from erp_sms_return import _compare_record, sms_return_catalog_sql, sms_return_o
 
 
 def _completed_readback(*, lock, guard, advisory_pid, identity, passed, report_pins,
-                        installation, stored, checkpoint_hash, frozen):
+                        installation, stored, checkpoint_hash, frozen, pending_notice=None):
     """Compare only. Use the original GATES_PASSED snapshot and independent STORED pin.
 
     Pass _acquire_watched's original guard (including check-edge) while its
@@ -63,6 +63,14 @@ def _completed_readback(*, lock, guard, advisory_pid, identity, passed, report_p
 
         _require(guard() is None)
         initial = binding()
+        if pending_notice is not None:
+            # This path can only attest pending notification. It never issues
+            # an installation or latest receipt and cannot return success.
+            from erp_sms_recovery_finish import _terminal_row
+            _terminal_row(database, passed, (initial[0], initial[3]), frozen, checkpoint_hash,
+                          *pending_notice, pending_notice=True)
+            _require(binding() == initial)
+            return 'DEPLOYMENT_NOTIFICATION_PENDING'
         fragment = sms_return_catalog_sql(database, deployment_id=operation, target_commit=target,
                                           receipt_sha256=record['receipt_sha256'],
                                           activation_micros=record['activation_micros'])

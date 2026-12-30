@@ -42,12 +42,23 @@ def _before_pipe(operation, target, checkpoint_sha256):
     _exchange(_scope(operation, target, checkpoint_sha256), pre=True)
 
 
-def _terminal_pipe(operation, target, checkpoint_sha256):
-    _exchange(_scope(operation, target, checkpoint_sha256), terminal=True)
+def _terminal_pipe(operation, target, checkpoint_sha256, terminal_ms):
+    if type(terminal_ms) is not int:
+        raise RuntimeError("SMS_TERMINAL_DEADLINE_INVALID")
+    _exchange(_scope(operation, target, checkpoint_sha256), terminal_ms=terminal_ms)
 
 
-def _exchange(expected_scope, *, pre=False, terminal=False):
+def _exchange(expected_scope, *, pre=False, terminal_ms=None):
+    terminal = terminal_ms is not None
     deadline = time.monotonic() + (180 if pre else 720)
+    if terminal_ms is not None:
+        now = time.monotonic()
+        if type(terminal_ms) is not int:
+            raise RuntimeError('SMS_TERMINAL_DEADLINE_INVALID')
+        left = (terminal_ms * 1_000_000 - time.time_ns()) / 1e9
+        if not 0 < left <= 900:
+            raise RuntimeError('SMS_TERMINAL_DEADLINE_EXPIRED')
+        deadline = min(deadline, now + left)
 
     def check(ok):
         if not ok:

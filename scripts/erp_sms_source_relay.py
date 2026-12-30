@@ -11,8 +11,8 @@ import threading
 import time
 
 _ROOT = Path(__file__).resolve().parents[1]
-_PRIMARY = ('erp_sms_source_peer', 'erp_sms_primary_pipe')
-_BACKUP = ('independent_drill_bootstrap', 'independent_drill_restore', 'independent_drill_seed',
+_PRIMARY = ('erp_sms_admin_channel', 'erp_sms_source_peer', 'erp_sms_primary_pipe')
+_BACKUP = ('erp_sms_admin_channel', 'independent_drill_bootstrap', 'independent_drill_restore', 'independent_drill_seed',
            'erp_sms_custody', 'erp_sms_custody_preflight', 'erp_sms_return', 'erp_sms_install_compare',
            'erp_sms_initial_archive', 'erp_sms_initial_source', 'erp_sms_backup_pipe')
 _BOOT = """
@@ -157,14 +157,33 @@ def _relay(operator_commit, scope):
                 independent.stdin.write(response)
                 independent.stdin.flush()
                 del response
-            primary.stdin.write(request)
+
+            def close_backup():
+                _require(independent.poll() is None and time.monotonic() < deadline)
+                independent.stdin.write(b'ACK\n')
+                independent.stdin.close()
+                _require(independent.stdout.read(1) == b'' and independent.wait(timeout=10) == 0
+                         and time.monotonic() < deadline)
+
+            if scope is not None:
+                # The backup's final bootstrap verification runs after ACK/EOF.
+                # Keep the original primary SSH session open until that exit.
+                _require(stored == installation and re.fullmatch('[a-f0-9]{64}', stored))
+                close_backup()
+                _require(primary.poll() is None and time.monotonic() < deadline)
+                primary.stdin.write(b'STORED ' + stored.encode('ascii') + b'\n')
+                primary.stdin.flush()
+                _require(primary.stdout.readline(7) == b'BOUND\n'
+                         and primary.poll() is None and time.monotonic() < deadline)
+
+            _require(primary.poll() is None and time.monotonic() < deadline)
+            primary.stdin.write(b'CLOSE\n')
             primary.stdin.close()
             _require(primary.stdout.readline(5) == b'ACK\n' and primary.stdout.read(1) == b''
-                     and primary.wait(timeout=10) == 0 and independent.poll() is None)
-            independent.stdin.write(b'ACK\n')
-            independent.stdin.close()
-            _require(independent.stdout.read(1) == b'' and independent.wait(timeout=10) == 0
-                     and time.monotonic() < deadline)
+                     and primary.wait(timeout=10) == 0 and time.monotonic() < deadline)
+            if scope is None:
+                # Compare retains the original primary-first close sequence.
+                close_backup()
             return stored
     except Exception:
         raise RuntimeError('SMS_SOURCE_CHANNEL_HOLD') from None

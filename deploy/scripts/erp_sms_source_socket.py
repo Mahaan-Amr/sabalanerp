@@ -1,5 +1,6 @@
-"""Local read-only transport for the live mutation owner. No custody decision."""
+"""Live source reads and private handoff from the administrative SSH relay."""
 import base64
+import hashlib
 import json
 import os
 import re
@@ -10,6 +11,7 @@ import threading
 import time
 
 from erp_release_operator import BASE, require
+from erp_sms_admin_channel import _admin_session
 from erp_sms_checkpoint import _same_json
 from erp_sms_return import sms_installation_bytes
 from native_advisory import InheritedHost
@@ -40,15 +42,17 @@ def _serve_source(*, lock, deadline, custody_source, installation, reference):
     def serve(peer):
         credentials = struct.Struct('3i')
         pid, uid, gid = credentials.unpack(peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, credentials.size))
-        require(pid > 0 and uid == gid == 0)
+        require(pid > 1 and uid == gid == 0)
+        admin = _admin_session(pid)
+        stored = None
         seen = set()
         pending = bytearray()
         while True:
             while b'\n' not in pending:
-                require(len(pending) < 70)
+                require(len(pending) < 72)
                 peer.settimeout(guard())
                 try:
-                    chunk = peer.recv(70 - len(pending))
+                    chunk = peer.recv(72 - len(pending))
                 except socket.timeout:
                     continue
                 require(chunk)
@@ -68,7 +72,21 @@ def _serve_source(*, lock, deadline, custody_source, installation, reference):
                     except socket.timeout:
                         continue
                 guard()
-                return
+                return stored
+            require(stored is None)
+            admin()
+            if line.startswith(b'STORED '):
+                digest = hashlib.sha256(installation).hexdigest()
+                require(seen and not pending and line == b'STORED ' + digest.encode('ascii'))
+                # Only the still-connected administrative session may report
+                # the completed independent SSH result before closing stdin.
+                _, _, fresh = custody_source()
+                admin()
+                require(_same_json(fresh, original))
+                stored = digest
+                peer.settimeout(guard())
+                peer.sendall(b'BOUND\n')
+                continue
             match = re.fullmatch(rb'READ ([0-9a-f]{64})', line)
             require(match is not None)
             nonce = match[1].decode('ascii')
@@ -133,8 +151,9 @@ def _serve_source(*, lock, deadline, custody_source, installation, reference):
                         continue
                 with peer:
                     listener.close()
-                    serve(peer)
+                    result = serve(peer)
                     guard()
+                    return result
         finally:
             try:
                 if created is not None and os.getpid() == owner:

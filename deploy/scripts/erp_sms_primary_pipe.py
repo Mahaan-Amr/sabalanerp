@@ -6,6 +6,7 @@ import stat
 import sys
 import time
 
+from erp_sms_admin_channel import _admin_session
 from erp_sms_source_peer import _connect_source
 
 
@@ -53,11 +54,13 @@ def _read_pipe():
             require(remaining > 0)
             signal.setitimer(signal.ITIMER_REAL, remaining)
             seen = set()
-            with _connect_source() as read:
+            admin = _admin_session()
+            bound = False
+            with _connect_source() as (read, bind_storage):
                 while True:
                     guard()
                     line = bytearray()
-                    while len(line) < 70:
+                    while len(line) < 72:
                         byte = os.read(0, 1)
                         require(byte)
                         line.extend(byte)
@@ -67,6 +70,15 @@ def _read_pipe():
                         require(seen and os.read(0, 1) == b'')
                         guard()
                         break
+                    require(not bound)
+                    admin()
+                    if line.startswith(b'STORED '):
+                        require(seen and re.fullmatch(rb'STORED [a-f0-9]{64}\n', line))
+                        bind_storage(bytes(line[7:-1]))
+                        admin()
+                        bound = True
+                        send(b'BOUND\n')
+                        continue
                     match = re.fullmatch(rb'READ ([0-9a-f]{64})\n', line)
                     require(match is not None)
                     nonce = match[1].decode('ascii')

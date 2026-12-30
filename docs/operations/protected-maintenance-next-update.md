@@ -202,8 +202,12 @@ store under both storage locks. Its temporary writer exists only inside
 the verified archive observation. Before reporting storage it syncs the
 receipt and directory, reads back the bytes and checks the live source
 again. The workstation must match this response to the original installation
-bytes and witness both SSH exits. Preserve the result under the same release
-owner. No source response, challenge, digest or socket close alone proves
+bytes and witness both SSH exits. In retention mode the relay first
+closes the backup connection and requires a successful exit without extra
+output. Only then may it pass the stored digest through the still-open
+primary SSH session. The source owner checks the original pipe identities,
+installation bytes and live catalog again before binding the result.
+A comparison-only session cannot bind the migration transition. No source response, challenge, digest or socket close alone proves
 retention. A missing reply requires reconciliation. Never repeat the DDL
 or reset an occupied custody directory.
 The fourth result, bind_finish, requires a live source read and a closed

@@ -22,6 +22,7 @@ _SOURCES = (
     'erp_reader_observation_owner.py',
     'erp_reader_census_source.py',
     'erp_sms_acquire.py',
+    'erp_sms_admin_channel.py',
     'erp_sms_acquired_readback.py',
     'erp_sms_admission_owner.py',
     'erp_sms_admission_readback.py',

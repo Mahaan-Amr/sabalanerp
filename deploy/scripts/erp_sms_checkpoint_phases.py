@@ -1,5 +1,6 @@
 """Original checkpoint and one-shot preparation. No DDL or publication authority."""
 from copy import deepcopy
+import hashlib
 import json
 import subprocess
 import time
@@ -195,6 +196,7 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                 custody_failed = False
                 source_read = False
                 serving = served = False
+                stored = None
 
                 def custody_source():
                     # Live primary-side facts only. Never return the lease,
@@ -247,14 +249,14 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                 def serve_custody():
                     # Only the original owner may service the private SSH
                     # reader. Closing this channel is not a storage receipt.
-                    nonlocal serving, served, custody_failed
+                    nonlocal serving, served, custody_failed, stored
                     require(not serving and not served and not custody_failed and not bound_finish)
                     serving = True
                     try:
                         boundary()
                         from erp_sms_source_socket import _serve_source
-                        _serve_source(lock=lock, deadline=deadline, custody_source=custody_source,
-                                      installation=installation, reference=reference)
+                        stored = _serve_source(lock=lock, deadline=deadline, custody_source=custody_source,
+                                               installation=installation, reference=reference)
                         boundary()
                         require(source_read and not custody_failed)
                         served = True
@@ -265,10 +267,11 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                             custody_failed = True
 
                 def bind_finish():
-                    # Observation only, after independent retention and
-                    # enrollment. No transition or SMS custody is inferred.
+                    # Comparison-only sessions cannot bind the transition.
+                    # Enrollment still requires independent inspection.
                     nonlocal bound_finish
-                    require(not bound_finish and served and source_read and not custody_failed)
+                    require(not bound_finish and served and source_read and not custody_failed
+                            and stored == hashlib.sha256(installation).hexdigest())
                     bound_finish = True
                     from erp_sms_finish import _finish_migrations_readback
                     require(_same_json(current_catalog(), reference))

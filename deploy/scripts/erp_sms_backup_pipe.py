@@ -1,7 +1,5 @@
 """Independent backup comparison and scoped first installation under administrative SSH."""
 from contextvars import ContextVar
-from pathlib import Path
-import sys
 import fcntl
 import os
 import re
@@ -10,6 +8,7 @@ import stat
 import threading
 import time
 
+from erp_sms_admin_channel import _admin_session
 from erp_sms_initial_source import _hold_initial_source
 
 
@@ -21,47 +20,6 @@ def _active_custodian():
     if owner is None:
         raise RuntimeError('SMS_INDEPENDENT_CUSTODIAN_UNAVAILABLE')
     return owner
-
-
-def _admin_session():
-    """Only the dedicated root SSH command, with the original sshd pipes."""
-    def require(ok):
-        if not ok:
-            raise RuntimeError('SMS_ADMIN_CHANNEL_UNPROVEN')
-
-    pid = os.getppid()
-    parent = Path('/proc') / str(pid)
-    binary = Path('/usr/sbin/sshd')
-    require(pid > 1 and sys.flags.isolated and sys.flags.no_site and sys.dont_write_bytecode
-            and sys.argv == ['-c'] and os.getresuid() == os.getresgid() == (0, 0, 0))
-    executable = binary.lstat()
-    require(stat.S_ISREG(executable.st_mode) and executable.st_uid == 0 and not executable.st_mode & 0o022)
-    birth = (parent / 'stat').read_bytes().rsplit(b') ', 1)[1].split()[19]
-    def peer(fd, mode):
-        info = os.fstat(fd)
-        require(stat.S_ISFIFO(info.st_mode))
-        matches = []
-        for name in (parent / 'fd').iterdir():
-            try:
-                if os.path.samestat(name.stat(), info):
-                    matches.append(name.name)
-            except FileNotFoundError:
-                continue
-        number, = matches
-        flags = (parent / 'fdinfo' / number).read_text('ascii')
-        require(int(re.search(r'^flags:\s+([0-7]+)$', flags, re.M)[1], 8) & os.O_ACCMODE == mode)
-        return info.st_dev, info.st_ino, number
-
-    def snapshot():
-        require(os.getppid() == pid and os.path.samestat(executable, (parent / 'exe').stat())
-                and (parent / 'stat').read_bytes().rsplit(b') ', 1)[1].split()[19] == birth
-                and re.search(rb'^Uid:\s+0[ \t]+0[ \t]+0[ \t]+0$', (parent / 'status').read_bytes(), re.M))
-        return peer(0, os.O_WRONLY), peer(1, os.O_RDONLY)
-
-    original = snapshot()
-    def check():
-        require(snapshot() == original)
-    return check
 
 
 def _compare_pipe():
@@ -204,7 +162,12 @@ def _exchange(expected_scope):
                     _writers.reset(token)
             check(observation.binding() == before)
         check(seen)
-        if retained is not None:
+        # Both locks and the observation scope have exited successfully.
+        # ACK closes the transport only. The relay must still verify our exit.
+        if expected_scope is None:
+            check(retained is None)
+        else:
+            check(type(retained) is str and re.fullmatch('[a-f0-9]{64}', retained))
             send(b'STORED ' + retained.encode('ascii') + b'\n')
         send(b'CLOSE\n')
         expected = b'ACK\n'

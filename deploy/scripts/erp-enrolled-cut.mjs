@@ -1,8 +1,31 @@
+import { createHash } from 'node:crypto';
 import { isDeepStrictEqual as same } from 'node:util';
 
 const digest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 function requireMatch(ok) {
   if (!ok) throw new Error('BIOMETRIC_ENROLLED_CUT_MISMATCH');
+}
+
+// First enrollment installs only the registry bind. The already published
+// releases must remain recoverable in their original slots. The separately
+// pinned candidate belongs to the later database and release gates.
+export function enrollmentWorker(inventory, observedAt = Date.now()) {
+  const {previousBackend, candidateBackend, targetCommit} = inventory;
+  requireMatch([previousBackend,candidateBackend].every(image => typeof image === 'string' &&
+    /^sha256:[a-f0-9]{64}$/.test(image)) && /^[a-f0-9]{40}$/.test(targetCommit));
+  if (previousBackend === candidateBackend) return Object.freeze({image: previousBackend, commit: targetCommit});
+  requireMatch(targetCommit === 'd9eac8a0a5333587c8693afd4536f417079442a9');
+  const legacy = 'erp_ffbb7220f199f82a1f3058664160b554';
+  const active = 'erp_dbf58792210205f74ec668f4d7200245';
+  const previous = 'sha256:9ed2e17d514d544c2ee895d38f4020bf719766900b2340342032ffd1e1a9dfe9';
+  const current = 'sha256:1c079f5e0b3f12bd410ccb8b2dc267d19426b961394fddd911131497784d6f13';
+  requireMatch(inventory.publicationSha256 === '636020c4bf71e243b4eb19ea3695fdf1d6855357d1d0089505a7f19ce921cb78' &&
+    inventory.rollbackBuildId === legacy && inventory.previousBackend === previous &&
+    same(inventory.readers, [{service:'backend', buildId:legacy, image:previous},
+      {service:'backend-api-' + createHash('sha256').update(active).digest('hex').slice(0,48), buildId:active, image:current}]) &&
+    Number.isSafeInteger(observedAt) && observedAt >= Date.parse('2026-12-29T18:30:10.005Z') &&
+    observedAt <= Date.now() && inventory.candidateBackend !== current);
+  return Object.freeze({image: previous, commit: 'c7cc8358d2a742f1d1623508d14060eabdbc0585'});
 }
 
 // The caller owns the live lease, validated host journal, signed review and

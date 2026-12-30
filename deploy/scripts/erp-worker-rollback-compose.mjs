@@ -101,10 +101,8 @@ export async function withWorkerRollbackCompose(owner, bytes, canonicalService, 
   }
 }
 
-// Private pre-enrollment comparison only. The installation owner retains
-// the lease, enrollment boundary and independent definition pin. Use the
-// existing decrypted member during capture, before publishing its index.
-// The original container is not an input to this reconstruction.
+// Private render comparison only. The installation owner authenticates
+// the cut and decides which input its internal consumer can borrow.
 export async function verifyWorkerRollbackMember(owner, bytes, { reports, session, pin }, verifyRollbackInput, verifyStagingInput) {
   try {
     const { inventory, guard } = owner;
@@ -145,18 +143,15 @@ export async function verifyWorkerRollbackMember(owner, bytes, { reports, sessio
     const registry = { type: 'bind', source: registrySource, target: registryTarget, read_only: true,
       bind: { create_host_path: false, propagation: 'rprivate' } };
     const staged = { image: backendImage, config, hostConfig, mounts, registry };
-    // A changed Worker needs two distinct recovery inputs. Compare the
-    // stopped registry-bound projection as well as the pre-enrollment one.
-    // Neither comparison permits starting it or rewinding the registry.
-    if (inventory.previousBackend !== inventory.candidateBackend) {
-      await checkOwner();
-      await withWorkerStagingCompose(canonicalService, staged, async input => {
-        const before = sha(input);
-        const hash = await verifyStagingInput(input, 'backend', backendImage, config.Env);
-        check(typeof hash === 'string' && /^[a-f0-9]{64}$/.test(hash) && sha(input) === before);
-      });
-      await checkOwner();
-    }
+    // Both projections are required even when only enrollment changes.
+    check(typeof verifyStagingInput === 'function');
+    await checkOwner();
+    await withWorkerStagingCompose(canonicalService, staged, async input => {
+      const before = sha(input);
+      const hash = await verifyStagingInput(input, 'backend', backendImage, config.Env);
+      check(typeof hash === 'string' && /^[a-f0-9]{64}$/.test(hash) && sha(input) === before);
+    });
+    await checkOwner();
     const originalMounts = mounts.map(([Type, Name, Source, Destination, RW, Mode, Propagation]) =>
       ({ Type, Name, Source, Destination, RW, Mode, Propagation }));
     await withWorkerRollbackCompose(owner, bytes, canonicalService, staged, async input => {

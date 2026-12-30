@@ -3,6 +3,7 @@
  * No signing, response construction, private key access, CLI or caller-supplied policy.
  */
 import fs from 'node:fs';
+import {enrollmentWorker} from './erp-enrolled-cut.mjs';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -511,25 +512,6 @@ function checkRollbackImages(r, source) {
     source.previousApplicationTopology === 'erp-only' && source.targetApplicationTopology === 'erp-only');
 }
 
-// These facts are scoped to published-00000002.json, not to an arbitrary
-// issuance time or a caller's "expired" flag. Its predecessor and head are
-// also pinned by the protected edge checkpoint owner. Browser expiry is
-// independent of both registry generation and retirement authorization.
-function checkSmsPublication(inventory, observedAt) {
-  if (inventory.targetCommit !== 'd9eac8a0a5333587c8693afd4536f417079442a9' ||
-      inventory.previousBackend === inventory.candidateBackend) return;
-  const legacy = 'erp_ffbb7220f199f82a1f3058664160b554';
-  const active = 'erp_dbf58792210205f74ec668f4d7200245';
-  const previous = 'sha256:9ed2e17d514d544c2ee895d38f4020bf719766900b2340342032ffd1e1a9dfe9';
-  const current = 'sha256:1c079f5e0b3f12bd410ccb8b2dc267d19426b961394fddd911131497784d6f13';
-  check(inventory.publicationSha256 === '636020c4bf71e243b4eb19ea3695fdf1d6855357d1d0089505a7f19ce921cb78' &&
-    inventory.rollbackBuildId === legacy && inventory.previousBackend === previous &&
-    same(inventory.readers, [{service:'backend', buildId:legacy, image:previous},
-      {service:'backend-api-' + sha(active).slice(0,48), buildId:active, image:current}]) &&
-    Number.isSafeInteger(observedAt) && observedAt >= Date.parse('2026-12-29T18:30:10.005Z') &&
-    observedAt <= Date.now());
-}
-
 function stagedReaders(r, policy, source) {
   const services = new Set();
   const identities = source.fleet.map(item => {
@@ -543,7 +525,7 @@ function stagedReaders(r, policy, source) {
       ['none','sabalanerp_app_network'].includes(item.networkMode) &&
       [item.portBindings, item.ports].every(ports => ports === null || same(ports, {})));
     services.add(service);
-    if (service === 'backend') check(image === source.controlImage && buildId === null && item.role === 'standalone');
+    if (service === 'backend') check(image === source.rollbackReleaseSet.backend && buildId === null && item.role === 'standalone');
     else check(id(buildId) && item.role === 'erp-api' && service === 'backend-api-' + sha(buildId).slice(0,48));
     return [container, service, image, buildId];
   });
@@ -1256,6 +1238,8 @@ function priorStagedFleet(r, rows, policy, source, uid, capture, verifier) {
   const byContainer = fleet => [...fleet].sort((a,b) => a.container < b.container ? -1 : a.container > b.container ? 1 : 0);
   check(['pid','birth','controlImage','initialMemberSha256','rollbackReleaseSet'].every(key =>
     same(before[key], source[key])) && same(byContainer(before.fleet), byContainer(source.fleet)));
+  const inventory = rows.find(row => row.event === 'biometric-reader-inventory').details.inventory;
+  check(enrollmentWorker(inventory, archived.validFrom).image === source.rollbackReleaseSet.backend);
   stagedReaders({...r, stagedFleetSha256}, policy, source);
 }
 
@@ -1444,7 +1428,7 @@ function inspectInstallationGate(operationId, kind, root, uid, held) {
         evidence.workerDefinitionSha256 === policy.workerDefinitionSha256 &&
         sha(JSON.stringify(evidence)) === policy.recoveryReadySha256);
       const inventory = rows.find(row => row.event === 'biometric-reader-inventory').details.inventory;
-      checkSmsPublication(inventory, policy.validFrom);
+      check(enrollmentWorker(inventory, policy.validFrom).image === source.rollbackReleaseSet.backend);
       stage = {inventory, ciphertext, initialMemberSha256:restore.initialMemberSha256, readerRecovery: structuredClone(evidence), recoveryReadySha256:policy.recoveryReadySha256,
         inventorySha256:policy.inventorySha256, closureSha256:r.closureSha256, ...restore.legacy};
     }

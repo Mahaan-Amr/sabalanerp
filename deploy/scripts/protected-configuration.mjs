@@ -4,6 +4,7 @@ import path from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { readPinnedContent } from './prebuilt-release-plan.mjs';
+import { enrollmentWorker } from './erp-enrolled-cut.mjs';
 import { assertProtectedLock } from './erp-protected-routing-owner.mjs';
 
 const [command, repository, sessionPath, deploymentId, releaseId, targetCommit, phase] = process.argv.slice(2);
@@ -732,7 +733,7 @@ function stoppedReaderDefinitions(rows, inventory, claims, registryTarget) {
       mountsSha256: old.mountsSha256, lifetimeSha256: old.lifetimeSha256,
       restart: host.RestartPolicy.Name, activeClaimSha256: old.activeClaimSha256,
       terminalClaimSha256: claims.get(old.service).terminal });
-    const staged = Object.freeze({ image: worker ? inventory.candidateBackend : reader.image,
+    const staged = Object.freeze({ image: worker ? enrollmentWorker(inventory).image : reader.image,
       restart: 'no', status: 'created', registry });
     return Object.freeze({ service: old.service, name: row.Name, buildId: worker ? null : reader.buildId,
       network: host.NetworkMode, cmd, entrypoint: config.Entrypoint === null ? null : Object.freeze(['docker-entrypoint.sh']),
@@ -742,7 +743,7 @@ function stoppedReaderDefinitions(rows, inventory, claims, registryTarget) {
   // after verifying recovery, before allowing any carrier replacement.
   assert.ok(definitions.length === rows.size && definitions.some(item =>
     item.service === 'backend' && item.prior.image === inventory.previousBackend &&
-    item.staged.image === inventory.candidateBackend) &&
+    item.staged.image === inventory.previousBackend) &&
     inventory.readers.every(reader => definitions.some(item =>
       reader.service === item.service && reader.image === item.prior.image)));
   return Object.freeze(definitions);
@@ -1264,9 +1265,9 @@ function verifyCreatedWorker(row, inventory, registry, base, registryTarget, ver
   const prior = inventory.carriers.find(item => item.service === 'backend');
   assert.ok(prior.status === 'running' && prior.health === 'healthy' && prior.id !== row.Id &&
     prior.image === inventory.previousBackend && prior.activeClaimSha256 === inventory.priorWorker &&
-    row.Image === inventory.candidateBackend && row.Name === '/sabalanerp-backend-1' &&
+    row.Image === enrollmentWorker(inventory).image && row.Name === '/sabalanerp-backend-1' &&
     labels['com.docker.compose.project'] === 'sabalanerp' && labels['com.docker.compose.service'] === 'backend' &&
-    labels['com.docker.compose.oneoff'] === 'False' && labels['io.sabalan.performance.source-commit'] === targetCommit &&
+    labels['com.docker.compose.oneoff'] === 'False' && labels['io.sabalan.performance.source-commit'] === enrollmentWorker(inventory).commit &&
     !Object.hasOwn(labels, 'io.sabalan.browser.build-id'));
   assert.ok(state.Status === 'created' && state.Pid === 0 && state.Running === false && state.Paused === false &&
     state.Restarting === false && state.Dead === false && state.OOMKilled === false && state.ExitCode === 0 &&
@@ -1283,7 +1284,7 @@ function verifyCreatedWorker(row, inventory, registry, base, registryTarget, ver
     name.startsWith('DEPLOYMENT_SMS_') || name.startsWith('ERP_API_') ||
     ['SABALAN_DIRECT_TARGET', 'DEPLOYMENT_ACCOUNTING_GRANT_SHA256', 'DEPLOYMENT_LEASE_TOKEN'].includes(name)) &&
     (!names.includes('BACKEND_RUNTIME_ROLE') || config.Env.includes('BACKEND_RUNTIME_ROLE=standalone')) &&
-    config.Env.includes('APP_COMMIT=' + targetCommit) && config.Env.includes('SABALAN_DATABASE_TRANSPORT=native-postgres-v1'));
+    config.Env.includes('APP_COMMIT=' + enrollmentWorker(inventory).commit) && config.Env.includes('SABALAN_DATABASE_TRANSPORT=native-postgres-v1'));
   const protectedPaths = ['/run/sabalan-native-sms.json', '/run/sabalan-native-sms-drain.json',
     '/run/sabalan-buyer-sms-hold.json', '/run/sabalan-sms-installation.json', '/run/sabalan-native-accounting.json'];
   const safe = value => typeof value === 'string' && path.posix.isAbsolute(value) && value !== '/' &&
@@ -1307,7 +1308,7 @@ function verifyCreatedWorker(row, inventory, registry, base, registryTarget, ver
 // base inside its live gate. Never accept these from the CLI or carrier env.
 async function verifyStagedReaders(owner, request, predecessor, handoff, cut, guard, plan) {
   const { inventory, closure } = predecessor;
-  const { priorWorker, carriers, readers, candidateBackend, previousBackend } = inventory;
+  const { priorWorker, carriers, readers, previousBackend } = inventory;
   const { BrowserRoutingStore } = await import('./browser-routing-store.mjs');
   const { compileBrowserApiBindings, erpApiService } = await import('./browser-release-routing.mjs');
   const { verifyCreatedErpApiCarrier } = await import('./erp-api-carrier.mjs');
@@ -1344,7 +1345,7 @@ async function verifyStagedReaders(owner, request, predecessor, handoff, cut, gu
     const apis = new Map();
     assert.deepEqual(Object.values(owners).map(binding => {
       const service = erpApiService(binding);
-      if (service === 'backend') assert.equal(binding.image, candidateBackend);
+      if (service === 'backend') assert.equal(binding.image, previousBackend);
       else {
         assert.ok(!apis.has(service));
         apis.set(service, binding);
@@ -1369,7 +1370,7 @@ async function verifyStagedReaders(owner, request, predecessor, handoff, cut, gu
         added.length === 1 && added[0].Type === staged.registry.type && added[0].Source === staged.registry.source &&
         added[0].RW === false && added[0].Propagation === staged.registry.bind.propagation);
       assert.ok(remaining.delete(service) && digest(row.Id) && !ids.has(row.Id) &&
-        row.Image === (service === 'backend' ? candidateBackend : binding.image));
+        row.Image === (service === 'backend' ? previousBackend : binding.image));
       ids.add(row.Id);
       return [row.Id, service, row.Image, binding?.buildId ?? null];
     });

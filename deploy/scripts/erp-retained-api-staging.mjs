@@ -109,7 +109,8 @@ function checkWorkerChange(plan, previousWorker, stoppedWorker, api) {
   const [definition] = definitions;
   check(definitions.length === 1 && definition.prior.id === prior.id && definition.prior.image === previousBackend &&
     definition.prior.activeClaimSha256 === priorWorker && definition.prior.lifetimeSha256 === prior.lifetimeSha256 &&
-    definition.prior.mountsSha256 === prior.mountsSha256 && definition.staged.image === candidateBackend &&
+    definition.prior.mountsSha256 === prior.mountsSha256 && definition.staged.image === previousBackend &&
+    plan.enrolledWorker.image === previousBackend && plan.enrolledWorker.commit === previousWorker.sourceCommit &&
     definition.staged.status === 'created' && definition.staged.restart === 'no' &&
     worker.role === 'standalone' && worker.buildId === null && worker.image === candidateBackend &&
     typeof candidateBackend === 'string' && /^sha256:[a-f0-9]{64}$/.test(candidateBackend) &&

@@ -364,7 +364,9 @@ async function observeStoppedTransport(state,nginxId,operation,mixed,created=nul
     assert.equal(edge.Image,state.adoption.edgeImage);
     assert.equal(edge.State.Health.Status,'healthy');
     if(created) {
-      assert.equal(backend.Image,operation.controlImage);
+      assert.equal(backend.Image,binding.image);
+      assert.notEqual(backend.Image,operation.controlImage);
+      assert.equal(backend.Config.Labels['io.sabalan.performance.source-commit'],'c7cc8358d2a742f1d1623508d14060eabdbc0585');
       assert.equal(api.Config.Labels['io.sabalan.browser.build-id'],mixed.active.buildId);
       assert.deepEqual(createdReaderFacts([backend,api],mixed.service,mixed.active.buildId,true),created);
       assert.match(binding.image,/^sha256:[a-f0-9]{64}$/);
@@ -675,7 +677,8 @@ async function observeSmsStage({session,inventory},created) {
       (_,value)=>typeof value==='bigint'?String(value):value))};
     if(created) {
       assert.deepEqual(stageObservations.get(created.stage),observation);
-      assert.equal(created.facts[0][2],inventory.candidateBackend);
+      assert.equal(created.facts[0][2],inventory.previousBackend);
+      assert.equal(created.facts[0][2],old.image);
       assert.equal(created.facts[1][2],active.image);
       assert.ok(created.facts.every(([id])=>saved.hold.transport.carriers.every(([prior])=>prior!==id)));
     }

@@ -245,7 +245,19 @@ release environment as a fallback. Final database-dependent values still
 require the post-migration owner. The stopped census matches original readers
 against their prior images. After checking recovery and before replacement,
 the host requires staged coverage for every publication and the rollback
-image. An archived Worker alone cannot satisfy that requirement.
+image. An archived Worker alone cannot satisfy that requirement. For the
+pinned generation-two cut, the published standalone Worker keeps its
+original slot, image and source commit during enrollment. The other API
+keeps its own slot. A different publication or rollback identity blocks
+this path. Switching to the candidate requires its own runtime binding
+and the post-migration release checks.
+
+After the completion journal append, the same owner reopens the encrypted
+recovery member against the signed staging decision and the current lease.
+It compares the registry-bound Worker and every retained API with the
+stopped fleet, including Compose hashes, image identities and effective
+environments. It also checks the pre-enrollment Worker render. This
+readback never starts a reader or authorizes reverting generation one.
 
 For the first SMS migration, the host reopens the exact edge archive and
 transport hold before and after the stopped-reader comparisons. It checks

@@ -2500,8 +2500,8 @@ async function inspectPartialReplacement({session, sessionPath, rows, pin, remot
   // This is the pre-enrollment inspection owner only. Historical approval
   // pins the input bytes. Neither a valid render nor a census gap authorizes
   // replacement, restoration, startup or a successful inspection result.
-  const {workerStageLocator, readWorkerRecoveryIndex} = await import('./erp-worker-recovery-index.mjs');
-  const {verifyWorkerRollbackMember} = await import('./erp-worker-rollback-compose.mjs');
+  const {workerStageLocator} = await import('./erp-worker-recovery-index.mjs');
+  const {legacyRestorePlan} = await import('./biometric-legacy-restore-plan.mjs');
   const locator = workerStageLocator(prior.inventorySha256);
   const check = async () => {
     await guard();
@@ -2530,44 +2530,15 @@ async function inspectPartialReplacement({session, sessionPath, rows, pin, remot
       await check();
       return {inventorySha256:prior.inventorySha256, definitionSha256:prior.definitionSha256};
     }});
-  const reference = await readWorkerRecoveryIndex(context, async (bytes, previous) => {
-    await recheck();
-    const saved = JSON.parse(bytes.toString('utf8'));
-    const remaining = new Map(recorded.carriers.map(old => [old.service,old]));
-    const worker = remaining.get('backend');
-    required(worker && previous.containerId === worker.id && previous.backendImage === worker.image &&
-      previous.sourceCommit === enrollmentWorker(recorded).commit);
-    const original = await verifyWorkerRollbackMember(context, bytes,
-      {reports:settings.reports,session,pin}, (input, service, image, lines, mounts) => {
-        required(service === 'backend' && image === worker.image && remaining.delete(service));
-        return verifyRollbackInput(input, service, image, lines, mounts);
-      }, verifyStagingInput);
-    required(isDeepStrictEqual(original, previous));
-    await recheck();
-    withRecoveredApis(saved, recorded, (service, enrolled, input) => {
-      if (enrolled) return;
-      const old = remaining.get(service);
-      const entry = saved.retainedApis.find(item => item.service === service);
-      required(old && service !== 'backend' && remaining.delete(service) &&
-        entry.id === old.id && entry.image === old.image);
-      // Reconstitute the effective environment independently of the escaped
-      // Compose document. Preserve empty values and embedded equals signs.
-      const values = new Map(saved.config.Env.map(line => {
-        const at = line.indexOf('=');
-        required(at > 0);
-        return [line.slice(0,at),line.slice(at+1)];
-      }));
-      required(values.size === saved.config.Env.length);
-      for (const [key,value] of Object.entries(entry.changes)) values.set(key,value);
-      const lines = [...values].map(([key,value]) => key + '=' + value);
-      const mounts = entry.mounts.map(([Type,Name,Source,Destination,RW,Mode,Propagation]) =>
-        ({Type,Name,Source,Destination,RW,Mode,Propagation}));
-      required(digest(verifyRollbackInput(input, service, old.image, lines, mounts)));
-    });
-    required(remaining.size === 0);
-    await recheck();
-  });
-  required(reference === prior.reference);
+  const plan = await legacyRestorePlan({context, prior, session, reports:settings.reports, pin, recheck,
+    verifyRollbackInput, verifyStagingInput});
+  required(plan.reference === prior.reference && plan.decision === prior.decision &&
+    plan.inventorySha256 === prior.inventorySha256);
+  const {observeLegacyNames} = await import('./biometric-legacy-name-check.mjs');
+  const names = await observeLegacyNames(plan, recorded, recheck);
+  required(names.length === plan.readers.length && names.every((item, index) =>
+    item.service === plan.readers[index].service && !item.previousIdPresent &&
+    item.occupied === (plan.readers[index].state === 'created')), 'ERP_LEGACY_READER_NAME_CONFLICT');
   await recheck();
   // This private comparison is specific to the pre-seal interruption
   // inspection. No ordinary command is allowed to consume it as admission.

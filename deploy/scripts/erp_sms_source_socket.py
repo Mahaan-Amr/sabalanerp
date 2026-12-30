@@ -77,7 +77,7 @@ def _serve_source(*, lock, deadline, custody_source, installation, reference, be
             admin()
             if before and line.startswith(b'DRAIN '):
                 require(seen and not pending)
-                _, _, (drain, _) = custody_source()
+                _, _, (drain, _, _) = custody_source()
                 admin()
                 stored = hashlib.sha256(drain).hexdigest()
                 require(line == b'DRAIN ' + stored.encode('ascii'))
@@ -106,10 +106,10 @@ def _serve_source(*, lock, deadline, custody_source, installation, reference, be
             guard()
             message = dict(nonce=nonce, identity=identity, checkpoint=checkpoint)
             if before:
-                drain, hold = evidence
+                drain, hold, lease = evidence
                 require(type(drain) is bytes and 0 < len(drain) <= 65536
                         and type(hold) is bytes and 0 < len(hold) <= 16384)
-                message.update(drain=base64.b64encode(drain).decode('ascii'),
+                message.update(lease=lease, drain=base64.b64encode(drain).decode('ascii'),
                                hold=base64.b64encode(hold).decode('ascii'))
                 del drain, hold
             else:

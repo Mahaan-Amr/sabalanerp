@@ -214,7 +214,16 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                         base_guard()
                         within_window()
                         require(time.monotonic() < end and 0 <= time.time_ns() - start_ns < 180_000_000_000)
-                        return database, deepcopy(metadata), (drain, raw)
+                        # boundary() has just rechecked the original SQL facts, session
+                        # and protected plan under FD9. Never open a parallel connection.
+                        started, rows, pid, birth = facts
+                        require(rows == metadata['directCatalogReceiptSha256']
+                                and _nanos(started) <= _nanos(observed['finishedAt']))
+                        lease = dict(startedAt=started, rows=rows, pid=pid, birth=birth,
+                                     planSha256=target['maintenanceImages']['planSha256'],
+                                     image=target['controlImage'],
+                                     tokenSha256=hashlib.sha256(target['leaseToken'].encode('ascii')).hexdigest())
+                        return database, deepcopy(metadata), (drain, raw, lease)
 
                     require(_serve_source(lock=lock, deadline=end, custody_source=source,
                                           installation=None, reference=None, before=True) == hashlib.sha256(drain).hexdigest())

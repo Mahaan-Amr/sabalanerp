@@ -1,6 +1,8 @@
 """Private SSH relay. Storage requires a separate scoped invocation and independent readback."""
 from contextlib import ExitStack
 import ast
+from calendar import timegm
+from datetime import datetime
 import base64
 import hashlib
 import json
@@ -137,11 +139,52 @@ def _compare_live_sms_source(operator_commit):
     _relay(operator_commit, None)
 
 
-def _compare_before_sms(*, operator_commit, operation, target, checkpoint_sha256):
-    # This comparison is never a grant and returns no admission pins.
+def _utc_ns(value):
+    match = re.fullmatch(r'(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)\.(\d{3,9})Z', value, re.ASCII)
+    _require(match)
+    return timegm(datetime.strptime(match[1], '%Y-%m-%dT%H:%M:%S').timetuple()) * 10**9 + int(match[2].ljust(9, '0'))
+
+
+def _workstation_observation(source, raw, admitted):
+    # The backup verifies the exact drain, hold, database and archive.
+    # Lease facts travel only from the original owner to this workstation.
+    lease = source.pop('lease')
+    drain = json.loads(raw)
+    checkpoint, identity = source['checkpoint'], source['identity']
+    _require(set(lease) == {'startedAt', 'rows', 'pid', 'birth', 'planSha256', 'image', 'tokenSha256'}
+             and (lease['planSha256'], lease['image'], drain['worker'], drain['image'], drain['hold']) == admitted
+             and type(lease['pid']) is int and 1 < lease['pid'] <= 2**31 - 1
+             and re.fullmatch(r'[0-9]+\.[0-9]{6}', lease['birth'])
+             and re.fullmatch('[a-f0-9]{64}', lease['tokenSha256'])
+             and lease['rows'] == checkpoint['directCatalogReceiptSha256']
+             and identity['operator'] != 'sabalan_application_runtime'
+             and 0 < _utc_ns(lease['startedAt']) <= _utc_ns(drain['finishedAt']) <= _utc_ns(drain['observedAt']))
+    return dict(lease=lease, database=identity, observedAt=drain['observedAt'],
+                delivery=hashlib.sha256(raw).hexdigest())
+
+
+def _compare_before_sms(*, operator_commit, operation, target, checkpoint_sha256,
+                        plan_sha256, control_image, worker, previous, hold_sha256):
+    # Fixed out of band from the admitted image selection and pre-drain fleet.
+    # Return observations only after both authenticated sessions have succeeded.
+    admitted = (plan_sha256, control_image, worker, previous, hold_sha256)
+    _require(all(re.fullmatch('[a-f0-9]{64}', pin) for pin in (plan_sha256, worker, hold_sha256))
+             and control_image != previous
+             and all(re.fullmatch('sha256:[a-f0-9]{64}', image) for image in (control_image, previous)))
     _require(re.fullmatch('deploy-[0-9]{8}T[0-9]{6}Z-[a-f0-9]{16}-release', operation)
              and re.fullmatch('[a-f0-9]{40}', target) and re.fullmatch('[a-f0-9]{64}', checkpoint_sha256))
-    _relay(operator_commit, (operation, target, checkpoint_sha256), before=True)
+    _reviewed(operator_commit)
+    # Load only the pinned Git blob, without a module search or bytecode cache.
+    path = _ROOT / 'scripts/erp_sms_reviewed_sources.py'
+    raw = subprocess.check_output(
+        ['git', '--no-replace-objects', 'show', operator_commit + ':scripts/erp_sms_reviewed_sources.py'],
+        cwd=_ROOT, stdin=subprocess.DEVNULL, timeout=10)
+    _require(path.read_bytes() == raw)
+    review = dict(__file__=str(path), __name__='erp_sms_reviewed_sources')
+    exec(compile(raw, str(path), 'exec'), review)
+    sources = review['_reviewed_sms_sources'](operator_commit, target)
+    live = _relay(operator_commit, (operation, target, checkpoint_sha256), admitted=admitted)
+    return dict(live=live, sources=sources)
 
 
 def _retain_live_sms_source(*, operator_commit, operation, target, checkpoint_sha256):
@@ -162,11 +205,13 @@ def _reviewed(operator_commit):
     _require(reviewed == Path(__file__).read_bytes())
 
 
-def _relay(operator_commit, scope, *, before=False):
+def _relay(operator_commit, scope, *, admitted=None):
     """Call only from the reviewed checkout during serve_custody. Never retry."""
     try:
         _reviewed(operator_commit)
-        _require(type(before) is bool and (not before or scope is not None))
+        before = admitted is not None
+        _require(not before or scope is not None)
+        observation = None
         verb = b'DRAIN ' if before else b'STORED '
         commands = [_command(operator_commit, backup, scope, before=before) for backup in (False, True)]
         with ExitStack() as stack:
@@ -212,13 +257,17 @@ def _relay(operator_commit, scope, *, before=False):
                 if before:
                     source = json.loads(response)
                     checkpoint = source['checkpoint']
-                    _require(set(source) == {'nonce','checkpoint','identity','drain','hold'}
+                    _require(set(source) == {'nonce','checkpoint','identity','drain','hold','lease'}
                              and (checkpoint['deploymentId'], checkpoint['targetCommit'], checkpoint['checksum']) == scope)
                     raw = base64.b64decode(source['drain'], validate=True)
                     _require(0 < len(raw) <= 65536)
-                    digest = hashlib.sha256(raw).hexdigest()
-                    _require(installation is None or installation == digest)
-                    installation = digest
+                    current = _workstation_observation(source, raw, admitted)
+                    _require(observation is None or observation == current)
+                    observation = current
+                    installation = current['delivery']
+                    # Strip all lease facts before forwarding the canonical archive request.
+                    response = (json.dumps(source, sort_keys=True, ensure_ascii=True, allow_nan=False,
+                                           separators=(',', ':')) + '\n').encode('ascii')
                     del source, raw, checkpoint
                 elif scope is not None:
                     source = json.loads(response)
@@ -261,6 +310,9 @@ def _relay(operator_commit, scope, *, before=False):
             if scope is None:
                 # Compare retains the original primary-first close sequence.
                 close_backup()
+            if before:
+                _require(observation['delivery'] == stored and time.monotonic() < deadline)
+                return observation
             return stored
     except Exception:
         raise RuntimeError('SMS_SOURCE_CHANNEL_HOLD') from None

@@ -174,7 +174,14 @@ generation-one inspection and migration transition. No replacement can
 borrow the original container IDs. Preparation returns the drain observation,
 expected grant bytes for comparison, a single-use comparison and a one-use
 runner. During compare_before the workstation calls _compare_before_sms
-with the admitted operation, target and verified checkpoint digest. Under
+with the admitted operation, target, verified checkpoint digest, original
+plan digest, control image, Worker ID, previous image and hold digest.
+Pin these independently before the drain. The workstation reads all 560
+migration blobs directly from the selected application commit and compares
+the 558 baseline and both additions with the pinned controller. Only the
+original FD9 owner rechecks the live lease. The workstation removes the
+lease digest and holder observations before sending the archive request.
+Neither the lease token nor the expected grant leaves the owner. Under
 both storage locks the backup host compares the encrypted archive, stopped
 Worker observation and predecessor hold for exactly three messages. Only
 after successful backup exit can the workstation return the original drain
@@ -245,7 +252,10 @@ stage inventory and the measured readers under the same lease. The
 private pipe carries only two digests and the inspection must still
 report an interruption hold. The peer checks the same reader facts.
 A missing reader or one replaced reader grants no restart, recovery
-or promotion authority.
+or promotion authority. Partial replacement inspection compares the original
+Worker and API renders from protected storage. It checks the original names
+and IDs across the entire Engine twice. A renamed predecessor or a foreign
+occupant stops reconciliation. This observation reserves no Docker name.
 
 The generation-one controller accepts completion only after comparing the
 one appended journal entry, original rollback checkpoint and committed

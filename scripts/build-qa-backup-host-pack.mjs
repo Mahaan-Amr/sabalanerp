@@ -34,6 +34,7 @@ const files=[
     'deploy/scripts/erp_sms_custody_preflight.py',
     'deploy/scripts/erp_sms_install_compare.py',
     'deploy/scripts/erp_sms_initial_archive.py',
+    'deploy/scripts/erp_sms_initial_source.py',
     'deploy/scripts/erp_sms_return.py',
   ]:[]),
   'deploy/scripts/backup-checkpoint-retention.cjs',

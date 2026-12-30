@@ -193,12 +193,13 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                 bound_finish = False
                 custody_failed = False
                 source_read = False
+                serving = served = False
 
                 def custody_source():
                     # Live primary-side facts only. Never return the lease,
                     # advisory proof, grant, or any transport credentials.
                     nonlocal custody_failed, source_read
-                    require(not custody_failed and not bound_finish)
+                    require(serving and not custody_failed and not bound_finish)
                     custody_failed = True
                     boundary()
                     observed = current_catalog()
@@ -213,11 +214,30 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                     source_read = True
                     return source, checkpoint, observed
 
+                def serve_custody():
+                    # Only the original owner may service the private SSH
+                    # reader. Closing this channel is not a storage receipt.
+                    nonlocal serving, served, custody_failed
+                    require(not serving and not served and not custody_failed and not bound_finish)
+                    serving = True
+                    try:
+                        boundary()
+                        from erp_sms_source_socket import _serve_source
+                        _serve_source(lock=lock, deadline=deadline, custody_source=custody_source,
+                                      installation=installation, reference=reference)
+                        boundary()
+                        require(source_read and not custody_failed)
+                        served = True
+                    finally:
+                        serving = False
+                        if not served:
+                            custody_failed = True
+
                 def bind_finish():
                     # Observation only, after independent retention and
                     # enrollment. No transition or SMS custody is inferred.
                     nonlocal bound_finish
-                    require(not bound_finish and source_read and not custody_failed)
+                    require(not bound_finish and served and source_read and not custody_failed)
                     bound_finish = True
                     from erp_sms_finish import _finish_migrations_readback
                     require(_same_json(current_catalog(), reference))
@@ -251,7 +271,7 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
 
                     return after_transition
 
-                return installation, reference.copy(), custody_source, bind_finish
+                return installation, reference.copy(), serve_custody, bind_finish
 
             return drain, comparison, run
 

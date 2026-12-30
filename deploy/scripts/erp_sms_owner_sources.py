@@ -59,6 +59,8 @@ _SOURCES = (
     'erp_sms_promotion.py',
     'erp_sms_return.py',
     'erp_sms_saved_plan.py',
+    'erp_sms_source_peer.py',
+    'erp_sms_source_socket.py',
     'erp_sms_stop_inventory.py',
     'erp_sms_supervisor.py',
     'erp_sms_transaction_readback.py',

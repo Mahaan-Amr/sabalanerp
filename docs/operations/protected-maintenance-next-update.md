@@ -176,12 +176,19 @@ expected grant bytes for comparison and a one-use runner. Supply only
 independently authenticated pins to that runner. It checks the closed fleet,
 maintenance and lease on both sides of the supervised command and keeps the
 child result separate from the installation record. Its third result,
-custody_source, reads the committed catalog under the original lock, active
-session, advisory holder, attempt file and deadlines. Use this private
-reader while the original readers are still stopped. It returns the source
-database identity, original checkpoint and fresh catalog result. A failed
-read closes the handoff. The fourth result, bind_finish, requires a live
-source read and compares the catalog again before binding the transition.
+serve_custody, serves one root-only local socket under the original lock,
+active session, advisory holder, attempt file and deadlines. The private
+SSH peer verifies the systemd parent, process lifetime and FD9 on each
+read. Each fresh challenge reads the original checkpoint, source identity
+and committed catalog while the original readers are still stopped.
+A failed read closes the handoff. CLOSE and EOF are transport events only.
+On the independent host, _hold_initial_source holds both storage locks,
+checks the empty initial store, compares the full encrypted archive and
+sidecar and repeats the live source comparison across the borrowed scope.
+The caller must authenticate both SSH endpoints and keep them connected.
+No source response, challenge or socket close authorizes a receipt write.
+The fourth result, bind_finish, requires a live source read
+and a closed channel and compares the catalog again before binding the transition.
 A successful local read cannot prove independent receipt storage.
 The observer retains the original gateway identities, stopped frontends,
 maintenance marker and terminal claims through replacement. Invoke it only

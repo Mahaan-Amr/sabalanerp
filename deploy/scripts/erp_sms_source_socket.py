@@ -1,0 +1,152 @@
+"""Local read-only transport for the live mutation owner. No custody decision."""
+import base64
+import json
+import os
+import re
+import socket
+import stat
+import struct
+import threading
+import time
+
+from erp_release_operator import BASE, require
+from erp_sms_checkpoint import _same_json
+from erp_sms_return import sms_installation_bytes
+from native_advisory import InheritedHost
+
+
+def _serve_source(*, lock, deadline, custody_source, installation, reference):
+    """Serve one local peer synchronously. CLOSE is transport EOF, never a receipt."""
+    path = BASE / 'sms-source.sock'
+    owner = os.getpid()
+    created = None
+    directory = node = None
+
+    def guard():
+        require(os.getpid() == owner and os.geteuid() == os.getegid() == 0
+                and lock.fd == 9 and lock.check() == held)
+        parent = os.fstat(directory)
+        require(parent.st_uid == 0 and not parent.st_mode & 0o022
+                and BASE.resolve(strict=True) == BASE and os.path.samestat(parent, BASE.lstat()))
+        if created is not None:
+            current = os.stat(path.name, dir_fd=directory, follow_symlinks=False)
+            require(os.path.samestat(created, current) and stat.S_ISSOCK(current.st_mode)
+                    and current.st_uid == current.st_gid == 0 and current.st_nlink == 1
+                    and stat.S_IMODE(current.st_mode) == 0o600)
+        remaining = deadline - time.monotonic()
+        require(0 < remaining <= 900)
+        return min(remaining, 1.0)
+
+    def serve(peer):
+        credentials = struct.Struct('3i')
+        pid, uid, gid = credentials.unpack(peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, credentials.size))
+        require(pid > 0 and uid == gid == 0)
+        seen = set()
+        pending = bytearray()
+        while True:
+            while b'\n' not in pending:
+                require(len(pending) < 70)
+                peer.settimeout(guard())
+                try:
+                    chunk = peer.recv(70 - len(pending))
+                except socket.timeout:
+                    continue
+                require(chunk)
+                pending.extend(chunk)
+            line, _, pending = pending.partition(b'\n')
+            guard()
+            if line == b'CLOSE':
+                require(seen and not pending)
+                # Retain the socket inode and FD9 until the reader has
+                # checked this EOF under its original peer credentials.
+                peer.shutdown(socket.SHUT_WR)
+                while True:
+                    peer.settimeout(guard())
+                    try:
+                        require(peer.recv(1) == b'')
+                        break
+                    except socket.timeout:
+                        continue
+                guard()
+                return
+            match = re.fullmatch(rb'READ ([0-9a-f]{64})', line)
+            require(match is not None)
+            nonce = match[1].decode('ascii')
+            require(nonce not in seen)
+            seen.add(nonce)
+            identity, checkpoint, catalog = custody_source()
+            guard()
+            require(_same_json(catalog, original) and _same_json(reference, original)
+                    and checkpoint['deploymentId'] == catalog['deploymentId']
+                    and checkpoint['targetCommit'] == catalog['targetCommit']
+                    and sms_installation_bytes(identity, catalog) == installation)
+            message = dict(nonce=nonce, identity=identity, checkpoint=checkpoint,
+                           catalog=catalog, reference=original, installation=encoded)
+            raw = (json.dumps(message, sort_keys=True, ensure_ascii=True, allow_nan=False,
+                              separators=(',', ':')) + '\n').encode('ascii')
+            require(len(raw) <= 96 * 1024**2)
+            with memoryview(raw) as data:
+                offset = 0
+                while offset < len(data):
+                    peer.settimeout(guard())
+                    try:
+                        count = peer.send(data[offset:offset + 262144])
+                    except socket.timeout:
+                        continue
+                    require(count > 0)
+                    offset += count
+            del raw, message, identity, checkpoint, catalog
+            guard()
+
+    try:
+        try:
+            require(threading.current_thread() is threading.main_thread()
+                    and type(lock) is InheritedHost and lock.fd == 9
+                    and type(deadline) in (float, int) and callable(custody_source)
+                    and type(installation) is bytes and 0 < len(installation) <= 16384
+                    and type(reference) is dict)
+            held = lock.check()
+            original = reference.copy()
+            encoded = base64.b64encode(installation).decode('ascii')
+            directory = os.open(BASE, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY | os.O_CLOEXEC)
+            guard()
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+                # Bind exclusively. Never unlink an existing name, even on EADDRINUSE.
+                mask = os.umask(0o177)
+                try:
+                    listener.bind(os.fspath(path))
+                finally:
+                    os.umask(mask)
+                node = os.open(path.name, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=directory)
+                info = os.fstat(node)
+                require(stat.S_ISSOCK(info.st_mode) and info.st_uid == info.st_gid == 0
+                        and stat.S_IMODE(info.st_mode) == 0o600 and info.st_nlink == 1)
+                created = info
+                guard()
+                listener.listen(1)
+                while True:
+                    listener.settimeout(guard())
+                    try:
+                        peer, _ = listener.accept()
+                        break
+                    except socket.timeout:
+                        continue
+                with peer:
+                    listener.close()
+                    serve(peer)
+                    guard()
+        finally:
+            try:
+                if created is not None and os.getpid() == owner:
+                    named = os.stat(path.name, dir_fd=directory, follow_symlinks=False)
+                    require(os.path.samestat(created, named))
+                    os.unlink(path.name, dir_fd=directory)
+            finally:
+                try:
+                    if node is not None:
+                        os.close(node)
+                finally:
+                    if directory is not None:
+                        os.close(directory)
+    except Exception:
+        raise RuntimeError('ERP_SMS_SOURCE_SOCKET_HOLD') from None

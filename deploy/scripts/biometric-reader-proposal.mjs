@@ -15,8 +15,9 @@ export function readerProposal({base, policy, source, second}) {
   const {operationId, kind, requestSha256, policySha256, sourceSha256, binding,
     manifest, recoveryHandoff, rollbackReleaseSetSha256, validFrom, expiresAt} = base;
   const drain = binding.command === 'installation-drain';
+  const checking = binding.command === 'installation-drain-check';
   check(Object.isFrozen(base) && Object.isFrozen(binding) && Object.isFrozen(manifest) &&
-    kind === 'installation-gate' && (drain || binding.command === 'installation-inventory') &&
+    kind === 'installation-gate' && (checking || drain || binding.command === 'installation-inventory') &&
     binding.phase === 'TRAFFIC_BLOCKED' && binding.installation === null &&
     !Object.hasOwn(binding, 'closureSha256') && digest(binding.heartbeat));
 
@@ -42,17 +43,18 @@ export function readerProposal({base, policy, source, second}) {
   const proposal = {operationId, kind, requestSha256, policySha256, sourceSha256, binding,
     manifest, recoveryHandoff, rollbackReleaseSetSha256, validFrom, expiresAt,
     inventorySha256, rollbackInventory, independentReadback, observedAt, readBackAt};
-  if (!drain) return Object.freeze(proposal);
+  if (!drain && !checking) return Object.freeze(proposal);
 
   // An archived drain can lack a Worker definition. A new capture cannot.
   const {heartbeat, executorSha256, recoveryReadySha256, drainIntentSha256, unknownCount} = policy;
   const evidence = source.readerRecovery;
   check(heartbeat === binding.heartbeat && unknownCount === 0 && source.drainIntentSha256 === null &&
-    [executorSha256, recoveryReadySha256, drainIntentSha256, policy.workerDefinitionSha256].every(digest) &&
+    (checking ? !Object.hasOwn(policy, 'drainIntentSha256') : digest(drainIntentSha256)) &&
+    [executorSha256, recoveryReadySha256, policy.workerDefinitionSha256].every(digest) &&
     policy.readerRecoveryExecutorSha256 === manifest.earlyRecovery &&
     evidence?.workerDefinitionSha256 === policy.workerDefinitionSha256 &&
     evidence.inventorySha256 === inventorySha256 && evidence.rollbackInventory === rollbackInventory &&
     hash(JSON.stringify(evidence)) === recoveryReadySha256);
   return Object.freeze({...proposal, heartbeat, executorSha256, recoveryReadySha256,
-    drainIntentSha256, unknownCount, readerRecovery: Object.freeze(structuredClone(evidence))});
+    ...(drain ? {drainIntentSha256} : {}), unknownCount, readerRecovery: Object.freeze(structuredClone(evidence))});
 }

@@ -256,12 +256,13 @@ def _acquire_watched(*, lock, operation, maintenance, comparison, operator_commi
                                         candidate=candidate, api=api, live_pair=live_pair,
                                         performance=performance, deadline=window[0])
                                     guard()
-                                passed, report = _run_release_gates(lock=lock, session=started, identity=identity,
+                                passed, report, transitioned, renewed = _run_release_gates(
+                                    lock=lock, session=started, identity=identity,
                                     pin=pin, candidate=candidate, deadline=window[0], boundary=boundary,
                                     checkpoint_hash=checkpoint_hash, live_pair=live_pair, guard=guard, admission=gates,
                                     maintenance=maintenance, plan_raw=raw)
                                 guard()
-                                return passed, candidate, api, live_pair, performance, report
+                                return passed, candidate, api, live_pair, performance, report, transitioned, renewed
 
                             return installation, reference, observe_interruption, advance_release
 

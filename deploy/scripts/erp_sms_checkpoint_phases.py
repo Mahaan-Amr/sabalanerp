@@ -733,10 +733,11 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                                             nonlocal runtime, passed_pin
                                             if phase_cut is not None:
                                                 current, stamp, _ = phase_cut
-                                                require(_same_json(current, dict(started, phase='GATES_PASSED'))
-                                                        and (passed_pin is None or passed_pin == stamp))
+                                                phase = current['phase']
+                                                require(phase in ('GATES_PASSED', 'TRAFFIC_OPENED')
+                                                        and _same_json(current, dict(started, phase=phase)))
                                                 observe_browsers(phase_cut)
-                                                runtime, passed_pin = current.copy(), stamp
+                                                runtime, passed_pin = current.copy(), (phase, stamp)
                                             scope(runtime)
                                             both(report, phase_cut)
                                             _public_maintenance(lock, held)

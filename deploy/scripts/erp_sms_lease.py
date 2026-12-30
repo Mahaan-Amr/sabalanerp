@@ -233,6 +233,9 @@ def _checkpoint_lease(lock, session, identity, advisory_pid, *, phase, admitted=
         _require(checkpoint['directCatalogReceiptSha256'] == facts['paper'])
 
         committed = None
+        # The paired reader can follow only a transition and one heartbeat
+        # per phase, in command order, under the same retained observations.
+        cuts = iter(('GATES_PASSED', 'GATES_PASSED', 'TRAFFIC_OPENED', 'TRAFFIC_OPENED'))
 
         def recheck(report=None, phase_cut=None):
             nonlocal failed, committed, session, phase, initial
@@ -242,13 +245,15 @@ def _checkpoint_lease(lock, session, identity, advisory_pid, *, phase, admitted=
                 if phase_cut is not None:
                     from erp_sms_checkpoint import _same_json
                     current, stamp, _ = phase_cut
+                    expected = next(cuts)
                     _require(pair is not None and report is None and committed is not None
-                             and _same_json(current, dict(session, phase='GATES_PASSED')))
-                    if phase == 'RELEASE_STARTED':
+                             and _same_json(current, dict(session, phase=expected)))
+                    if phase != expected:
+                        _require(stamp[0][0] == initial[0][0][0] and stamp[0][1] != initial[0][0][1])
                         session = current.copy()
-                        phase = 'GATES_PASSED'
+                        phase = expected
                         initial = (stamp, *initial[1:])
-                    _require(phase == 'GATES_PASSED' and initial[0] == stamp)
+                    _require(initial[0] == stamp)
                 _require(read(0, 0) == (facts, b''))
                 if report is not None:
                     from erp_sms_checkpoint import _same_json

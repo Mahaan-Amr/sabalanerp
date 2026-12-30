@@ -134,7 +134,7 @@ def _observe_candidate_worker(*, lock, session, identity, prior_terminal, contai
         release, commit, candidate = original['releaseId'], original['targetCommit'], original['controlImage']
         binding = original['maintenanceImages']
         require(re.fullmatch(RELEASE, original['deploymentId']) and original['deploymentId'] == 'deploy-' + release
-                and original['phase'] in ('RELEASE_STARTED', 'GATES_PASSED') and original['bootstrap'] is False
+                and original['phase'] in ('RELEASE_STARTED', 'GATES_PASSED', 'TRAFFIC_OPENED') and original['bootstrap'] is False
                 and original['previousApplicationTopology'] == original['targetApplicationTopology'] == 'erp-only'
                 and re.fullmatch('[a-f0-9]{64}', original['leaseToken']) and re.fullmatch('[a-f0-9]{40}', commit)
                 and re.fullmatch('sha256:[a-f0-9]{64}', candidate) and candidate != original['rollbackReleaseSet']['backend']

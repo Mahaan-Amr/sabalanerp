@@ -371,6 +371,14 @@ pointer and deployment journal. An interrupted or repeated checkpoint
 requires recovery review. Do not retry the command or infer permission
 to open traffic from its result.
 
+After the first encrypted comparison the owner binds two one-use journal
+readers to the same GATES_PASSED session. They observe the TRAFFIC_OPENED
+transition and its first heartbeat in order. Both still require the maintenance
+marker, public 503 responses, the original advisory holder, report, independent
+retention receipt and six container lifetimes. Neither reader issues a
+transition or removes the marker. Never infer public availability from the
+phase name or replay an ambiguous transition.
+
 Under the original heartbeat the owner records intent,
 acknowledged removal of the never-started enrolled Worker and the actual
 Engine creation ID in three exclusive files. A partial record or lost reply

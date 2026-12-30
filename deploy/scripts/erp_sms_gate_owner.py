@@ -127,7 +127,7 @@ def _run_release_gates(*, lock, session, identity, pin, candidate, deadline, bou
         boundary()
         latest, document = read()
         require(latest == pins and _same_json(document, report) and remaining() > 0)
-        from erp_sms_gates_journal import _gates_journal
+        from erp_sms_gates_journal import _gates_journal, _traffic_journal
         transition, renewal = _gates_journal(lock=lock, session=session, guard=guard, deadline=deadline)
         current = session
         for action, observe in (('finish-gates', transition), ('heartbeat', renewal)):
@@ -166,8 +166,42 @@ def _run_release_gates(*, lock, session, identity, pin, candidate, deadline, bou
         require(latest == pins and _same_json(document, report) and ingress() == original
                 and _sms_checkpoint_retention(lock=lock, session=current, stage='AFTER_CHECKPOINT') == receipt)
         boundary(current)
+        # A phase transition and a maintenance marker change are distinct.
+        # Both observations still require closed public ingress. No command
+        # to release traffic can be inferred from a journal entry.
+        transition_read, heartbeat_read = _traffic_journal(
+            lock=lock, session=current, guard=guard, deadline=deadline)
+        boundary(current)
         require(remaining() > 0)
-        return current, pins
+        position = 0
+
+        def observe(index, snapshot):
+            nonlocal position
+            try:
+                require(index == position)
+                position = -1
+                cut = snapshot()
+                opened = cut[0]
+                require(live_pair(phase_cut=cut) is None)
+                boundary(opened)
+                latest, document = read()
+                require(latest == pins and _same_json(document, report) and ingress() == original
+                        and _sms_checkpoint_retention(lock=lock, session=opened, stage='AFTER_CHECKPOINT') == receipt)
+                boundary(opened)
+                require(remaining() > 0)
+                position = index + 1
+                return opened
+            except Exception:
+                position = -1
+                raise RuntimeError('ERP_SMS_TRAFFIC_OBSERVATION_HOLD') from None
+
+        def after_transition():
+            return observe(0, transition_read)
+
+        def after_heartbeat():
+            return observe(1, heartbeat_read)
+
+        return current, pins, after_transition, after_heartbeat
     except Exception:
         raise RuntimeError('ERP_SMS_RELEASE_GATES_HOLD') from None
     finally:

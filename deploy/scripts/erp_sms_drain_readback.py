@@ -353,8 +353,9 @@ def _migrated_census(*, lock, session, identity, pin, started):
             nonlocal failed
             require(not failed)
             failed = True
-            current, stamp = (phase, before) if passed_pin is None else ('GATES_PASSED', passed_pin)
-            require(re.fullmatch('[a-f0-9]{64}', candidate)
+            current, stamp = (phase, before) if passed_pin is None else passed_pin
+            require((passed_pin is None or current in ('GATES_PASSED', 'TRAFFIC_OPENED'))
+                    and re.fullmatch('[a-f0-9]{64}', candidate)
                     and candidate not in previous | {enrolled[1], staged_api, retired[0]}
                     and (passed_pin is None or tuple(browsers) == ('frontend', 'frontend-green'))
                     and guard(current) == stamp and unchanged(candidate, staged_api, browsers)

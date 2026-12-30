@@ -98,7 +98,7 @@ def _release_gates(*, lock, session, identity, pin, candidate, api, live_pair, p
         owner, held = os.getpid(), lock.check()
         original, database, armed = deepcopy((session, identity, pin))
         operation, fleet = original['deploymentId'], armed['fleet']
-        require(original['phase'] in ('RELEASE_STARTED', 'GATES_PASSED') and original['bootstrap'] is False
+        require(original['phase'] in ('RELEASE_STARTED', 'GATES_PASSED', 'TRAFFIC_OPENED') and original['bootstrap'] is False
                 and original['previousApplicationTopology'] == original['targetApplicationTopology'] == 'erp-only'
                 and re.fullmatch(RELEASE, operation) and operation == 'deploy-' + original['releaseId']
                 and original['rollbackReleaseSet']['backend'] == fleet['backend']['image']

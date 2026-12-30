@@ -163,7 +163,8 @@ def _browser_starter(*, lock, session, pin, guard, performance, deadline):
             if phase_cut is not None:
                 passed, stamp, observed_journal = phase_cut
                 require(attempted and tuple(committed) == order
-                        and _same_json(passed, dict(original, phase='GATES_PASSED'))
+                        and passed['phase'] in ('GATES_PASSED', 'TRAFFIC_OPENED')
+                        and _same_json(passed, dict(original, phase=passed['phase']))
                         and observed_journal[:2] == journal_pin[:2] and observed_journal[2] > journal_pin[2])
                 latest = evidence()
                 require(_same_json(latest[0][0], passed) and latest[0][1] == stamp and latest[1:] == saved[1:])

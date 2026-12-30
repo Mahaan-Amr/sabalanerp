@@ -17,10 +17,21 @@ from native_advisory import InheritedHost
 
 
 def _gates_journal(*, lock, session, guard, deadline):
+    return _phase_journal(lock, session, guard, deadline, traffic=False)
+
+
+def _traffic_journal(*, lock, session, guard, deadline):
+    """Bind after enrollment. The two observations do not release maintenance."""
+    return _phase_journal(lock, session, guard, deadline, traffic=True)
+
+
+def _phase_journal(lock, session, guard, deadline, *, traffic):
     """Observe the two original owner commands separately, in order."""
+    hold = 'ERP_SMS_TRAFFIC_JOURNAL_HOLD' if traffic else 'ERP_SMS_GATES_JOURNAL_HOLD'
+
     def require(ok):
         if not ok:
-            raise ValueError('ERP_SMS_GATES_JOURNAL_HOLD')
+            raise ValueError(hold)
 
     def timestamp(value):
         require(re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z', value))
@@ -79,7 +90,7 @@ def _gates_journal(*, lock, session, guard, deadline):
                 and 0 < deadline - time.monotonic() <= 900 and Path.cwd() == ROOT and os.geteuid() == os.getegid() == 0)
         owner, held, original = os.getpid(), lock.check(), deepcopy(session)
         operation = original['deploymentId']
-        prior, target = 'RELEASE_STARTED', 'GATES_PASSED'
+        prior, target = ('GATES_PASSED', 'TRAFFIC_OPENED') if traffic else ('RELEASE_STARTED', 'GATES_PASSED')
         duration = timedelta(milliseconds=1200000)
         fields = {'sequence', 'at', 'deploymentId', 'phase', 'event', 'previousHash', 'hash'}
         require(re.fullmatch(RELEASE, operation) and operation == 'deploy-' + original['releaseId']
@@ -103,17 +114,30 @@ def _gates_journal(*, lock, session, guard, deadline):
         require(first['event'] == 'deployment-prepared' and first['phase'] == 'PREFLIGHT'
                 and _same_json(first['details']['maintenanceImages'], original['maintenanceImages'])
                 and _same_json(first['details']['customerChequeQualification'], qualification)
-                and not any(row['phase'] in (target, 'ROLLBACK_STARTED', 'TRAFFIC_OPENED') for row in rows))
+                and 'protectedConfigurationRequired' not in first['details']
+                and 'protectedConfiguration' not in first['details']
+                and not any(row['phase'] in (target, 'ROLLBACK_STARTED', 'TRAFFIC_OPENED', 'RECOVERY_REQUIRED')
+                            or row['event'] in ('protected-configuration-verified', 'maintenance-deactivation-requested',
+                                                'deployment-finished') for row in rows))
         completed, = [r for r in rows if r['event'] == 'biometric-installation-completed']
         migrated, = [r for r in rows if r['event'] == 'phase-transition' and r['phase'] == 'MIGRATIONS_APPLIED']
-        release, = [r for r in rows if r['event'] == 'phase-transition' and r['phase'] == prior]
+        release, = [r for r in rows if r['event'] == 'phase-transition' and r['phase'] == 'RELEASE_STARTED']
+        gates = None
+        if traffic:
+            gates, = [r for r in rows if r['event'] == 'phase-transition' and r['phase'] == prior]
+            require(set(gates) == fields and release['sequence'] + 1 < gates['sequence'] < last['sequence'])
         require(completed['phase'] == 'MUTATION_STARTED' and type(completed['details']['generation']) is int
                 and completed['details']['generation'] == 1 and set(release) == fields
                 and completed['sequence'] < migrated['sequence'] < release['sequence'] < last['sequence'])
         previous_at = timestamp(release['at'])
         expiry = None
         for row in rows[release['sequence']:]:
-            at, expires = heartbeat(row, prior)
+            if row is gates:
+                at = timestamp(row['at'])
+                require(previous_at <= at < expiry)
+                previous_at = at
+                continue
+            at, expires = heartbeat(row, prior if traffic and row['sequence'] > gates['sequence'] else 'RELEASE_STARTED')
             renewed = expires - duration
             require(previous_at <= renewed and (expiry is None or renewed < expiry))
             previous_at, expiry = at, expires
@@ -126,7 +150,7 @@ def _gates_journal(*, lock, session, guard, deadline):
         stage = 0
         transitioned_pin = None
     except Exception:
-        raise RuntimeError('ERP_SMS_GATES_JOURNAL_HOLD') from None
+        raise RuntimeError(hold) from None
 
     def advance(index):
         nonlocal stage, prefix, inode, last, lower, transitioned_pin
@@ -162,7 +186,7 @@ def _gates_journal(*, lock, session, guard, deadline):
             return current, pin, named
         except Exception:
             stage = -2
-            raise RuntimeError('ERP_SMS_GATES_JOURNAL_HOLD') from None
+            raise RuntimeError(hold) from None
 
     def after_transition():
         return advance(0)

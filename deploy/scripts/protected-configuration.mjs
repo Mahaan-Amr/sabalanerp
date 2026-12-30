@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
+import { isDeepStrictEqual as same, types } from 'node:util';
+import { checkLegacyReplayNames, checkLegacySlots } from './biometric-legacy-name-check.mjs';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { readPinnedContent } from './prebuilt-release-plan.mjs';
 import { legacyIntent, legacyJournalPrefix, prepared as legacyPrepared } from './biometric-legacy-journal.mjs';
 import { enrollmentWorker } from './erp-enrolled-cut.mjs';
@@ -370,7 +372,135 @@ function legacyCreationRecorder({before, plan, prior, checkLiveHost}) {
     current();
     return structuredClone(head);
   }
-  return Object.freeze({prepare, record, snapshot});
+  const recorder = Object.freeze({record, snapshot});
+  let attempted = false;
+  async function restoreVacant(transition) {
+    // Only the independently authorized recovery owner can invoke this
+    // closure. Neither a diagnostic nor the original stage approval suffices.
+    assert.ok(!attempted && !busy && head !== initial && index === 0 && transition.plan === plan);
+    attempted = true;
+    current();
+    await transition.captureBefore();
+    current();
+    await withLegacySubmit({transition, recorder, before:initial, inventory, prior, checkLiveHost});
+    current();
+    verifyPrefix();
+    assert.equal(index, plan.readers.length);
+  }
+  return Object.freeze({prepare, restoreVacant, snapshot});
+}
+
+const socket = '/var/run/docker.sock';
+const failure = () => new Error('ERP_LEGACY_SUBMIT_HOLD');
+function check(ok) { if (!ok) throw failure(); }
+
+function socketIdentity() {
+  const stat = fs.lstatSync(socket, {bigint:true});
+  check(stat.isSocket() && stat.uid === 0n && !(stat.mode & 0o002n));
+  return [stat.dev, stat.ino];
+}
+
+// Owner only, after prepare() and captureBefore(). serverApiVersion is the
+// live Engine Server.APIVersion on this socket, never the Compose version.
+// Only the sealed transition receives submit. No transport is returned.
+async function withLegacySubmit({transition, recorder, before, inventory, prior,
+  checkLiveHost}) {
+  let active = false;
+  try {
+    const {plan} = transition;
+    check(repository === '/opt/sabalanerp' && process.platform === 'linux' && process.geteuid() === 0 &&
+      Object.isFrozen(transition) && Object.isFrozen(recorder) && Object.isFrozen(plan) &&
+      Object.isFrozen(plan.readers));
+    const owner = process.pid;
+    const initial = structuredClone(before.rows);
+    const expires = Date.parse(initial.at(-1).details.leaseExpiresAt);
+    const recorded = new Map();
+    let identity;
+    function current() {
+      check(active && process.pid === owner && checkLiveHost() === true);
+      assertProtectedLock(repository);
+      const {rows} = recorder.snapshot();
+      const prefix = legacyJournalPrefix({plan, inventory, prior, before:initial, rows});
+      check(same(prefix, recorded) && Date.now() + 30000 < expires);
+      const observed = socketIdentity();
+      if (!identity) identity = observed;
+      check(same(identity, observed));
+    }
+
+    function engineVersion() {
+      current();
+      const value = execFileSync('/usr/bin/docker', ['--host=unix://' + socket, 'version',
+        '--format', '{{.Server.APIVersion}}'], {cwd:'/', encoding:'ascii', env:{PATH:'/usr/bin:/bin', LC_ALL:'C'},
+        stdio:['ignore','pipe','ignore'], timeout:5000, maxBuffer:64});
+      current();
+      check(/^1\.[1-9][0-9]{0,2}\n$/.test(value));
+      return value.trim();
+    }
+    let pending, serverApiVersion;
+    function submit(service, bytes) {
+      let output;
+      try {
+        check(active && !pending && recorded.size < plan.readers.length);
+        const item = plan.readers[recorded.size];
+        check(item.service === service && /^(backend|backend-api-[a-f0-9]{48})$/.test(service) &&
+          Buffer.isBuffer(bytes) && !types.isSharedArrayBuffer(bytes.buffer) && bytes.length > 0);
+        check(engineVersion() === serverApiVersion);
+        checkLegacySlots(plan, inventory, recorded);
+        pending = service;
+        const name = 'sabalanerp-' + service + '-1';
+        const url = 'http://localhost/v' + serverApiVersion + '/containers/create?name=' + name;
+        current();
+        // Keep the entire transport timeout inside the original lease margin.
+        const timeout = Math.min(12000, expires - Date.now() - 30000);
+        check(Number.isSafeInteger(timeout) && timeout > 0);
+        const result = spawnSync('/usr/bin/curl', [
+          '--disable', '--silent', '--noproxy', '*', '--proto', '=http',
+          '--unix-socket', socket, '--http1.1', '--connect-timeout', '3', '--max-time', '10',
+          '--max-filesize', '4096', '--request', 'POST', '--header', 'Content-Type: application/json',
+          '--header', 'Expect:', '--data-binary', '@-', '--write-out', '%{http_code}', '--', url,
+        ], {
+          cwd: '/', env: {PATH:'/usr/bin:/bin', LC_ALL:'C'}, input:bytes,
+          stdio:['pipe','pipe','ignore'], timeout, killSignal:'SIGKILL', maxBuffer:4099,
+        });
+        output = result.stdout;
+        check(!result.error && result.status === 0 && result.signal === null &&
+          Buffer.isBuffer(output) && output.length > 3 && output.length <= 4099 &&
+          output.toString('latin1', output.length - 3) === '201');
+        current();
+        // legacyEngineResponse owns and wipes this private copy.
+        const body = Buffer.alloc(output.length - 3);
+        output.copy(body, 0, 0, body.length);
+        return {status:201, body};
+      } catch {
+        active = false;
+        throw failure();
+      } finally {
+        if (Buffer.isBuffer(output)) output.fill(0);
+      }
+    }
+
+    function record(service, id) {
+      check(active && typeof pending === 'string' && pending === service && !recorded.has(service));
+      current();
+      check(recorder.record(service, id) === true);
+      recorded.set(service, id);
+      current();
+      pending = undefined;
+      return true;
+    }
+
+    active = true;
+    current();
+    serverApiVersion = engineVersion();
+    await transition.withCreationInputs(submit, record);
+    await checkLegacyReplayNames(plan, inventory, recorded, transition.recheck);
+    current();
+    check(!pending && recorded.size === plan.readers.length);
+  } catch {
+    throw failure();
+  } finally {
+    active = false;
+  }
 }
 
 // Never export the recovery reference, challenge or proof. The launcher

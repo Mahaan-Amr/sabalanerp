@@ -107,19 +107,27 @@ export async function checkLegacyReplayNames(plan, inventory, createdIds, rechec
     await recheck();
     const second = engineNames();
     check(same(first, second) && same(expected, targets(plan, inventory)));
-    const ids = new Set(second.values());
-    for (const old of inventory.carriers) {
-      const item = expected.find(row => row.service === old.service);
-      const name = 'sabalanerp-' + old.service + '-1';
-      if (!item) check(second.get(name) === old.id);
-      else {
-        check(!ids.has(old.id) && !ids.has(item.observedId));
-        if (createdIds.has(old.service)) check(second.get(name) === createdIds.get(old.service));
-        else check(!second.has(name));
-      }
-    }
+    verifySlots(expected, inventory, createdIds, second);
     await recheck();
   } catch {
     throw new Error('ERP_LEGACY_REPLAY_NAME_HOLD');
+  }
+}
+
+export function checkLegacySlots(plan, inventory, createdIds) {
+  verifySlots(targets(plan, inventory), inventory, createdIds, engineNames());
+}
+
+function verifySlots(expected, inventory, createdIds, names) {
+  const ids = new Set(names.values());
+  for (const old of inventory.carriers) {
+    const item = expected.find(row => row.service === old.service);
+    const name = 'sabalanerp-' + old.service + '-1';
+    if (!item) check(names.get(name) === old.id);
+    else {
+      check(!ids.has(old.id) && !ids.has(item.observedId));
+      if (createdIds.has(old.service)) check(names.get(name) === createdIds.get(old.service));
+      else check(!names.has(name));
+    }
   }
 }

@@ -755,6 +755,24 @@ Before enrollment, inspection of a partial replacement reopens the encrypted
 definition and checks the legacy Worker and API renders against the recorded
 mounts and environments. A matching render still ends in a hold.
 
+The private recovery code in `protected-configuration.mjs` binds the original
+plan and non-secret reader facts to `biometric-legacy-restore-prepared`. Each
+accepted Engine response must be recorded as `biometric-legacy-reader-created`
+in the same journal before another submission. The transport uses only the
+local Engine socket, a fresh API version and the verified project names.
+It cannot start or remove containers. No operator command currently grants
+authority to begin this replacement. A stage decision cannot grant recovery.
+
+When an independent recovery owner has recorded a nonempty prefix and a new
+heartbeat is present, early inspection compares the original stage decision,
+sealed definitions, full reader census and global name ownership.
+`ERP_LEGACY_RECREATED_PARTIAL_HOLD` indicates a verified prefix.
+`ERP_LEGACY_RECREATED_STOPPED_HOLD` indicates all planned containers were
+found in the never-started state. Neither emits the ordinary comparison frame.
+If creation succeeded but the response or durable append was lost, keep
+Maintenance closed. Never reconstruct an Engine response from a container
+name or retry creation after an ambiguous result.
+
 For installation-initialize, the independent gate and completion policies
 and their signed proofs carry stagedOperationId and stagedFleetSha256 from
 the previous installation-staged decision. Retain the staging request,

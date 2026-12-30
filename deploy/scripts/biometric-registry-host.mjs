@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { isDeepStrictEqual } from 'node:util';
@@ -39,9 +39,9 @@ const bundle = name => {
   return load(file);
 };
 
-function execute(program, args, input, environment = env) {
+function execute(program, args, input, environment = env, maxBuffer = 16 * 1024 ** 2) {
   return execFileSync(program, args, {cwd: repository, encoding: 'utf8', env: environment, input,
-    stdio: [input ? 'pipe' : 'ignore', 'pipe', 'pipe'], timeout: 12000, maxBuffer: 16 * 1024 ** 2}).trim();
+    stdio: [input ? 'pipe' : 'ignore', 'pipe', 'pipe'], timeout: 12000, maxBuffer}).trim();
 }
 
 function databaseIdentity() {
@@ -54,9 +54,9 @@ function databaseIdentity() {
 
 // Host-only, read-only snapshot following erp_native_checkpoint.py. No new Prisma
 // pool or application database credentials. Never return the database token over stdout.
-function activeStore(pin, session, registering = false) {
+function activeStore(pin, session, registering = false, measuring = false) {
   let holder;
-  const query = `SELECT json_build_object('deploymentId',d.id,'releaseId',d."releaseId",
+  const query = `SELECT json_build_object(${measuring ? "'checkpoint',d.\"checkpointJson\"," : ''}'deploymentId',d.id,'releaseId',d."releaseId",
     'targetCommit',d."targetCommit",'owner',d.owner,'phase',d.phase,
     'expires',floor(extract(epoch from d."leaseExpiresAt")*1000)::bigint,
     'tokenHash',encode(sha256(convert_to(d."leaseToken",'UTF8')),'hex'),
@@ -105,7 +105,7 @@ function activeStore(pin, session, registering = false) {
         AND NOT EXISTS (SELECT FROM public.deployment_operations other
           WHERE other.id<>d.id AND other.id<>original.id AND other."startedAt">=original."completedAt")
     )` : '') + ';', {...env, PGCONNECT_TIMEOUT: '4', PGCLIENTENCODING: 'UTF8',
-      PGOPTIONS: '-c default_transaction_read_only=on -c statement_timeout=5000 -c search_path=pg_catalog'}));
+      PGOPTIONS: '-c default_transaction_read_only=on -c statement_timeout=5000 -c search_path=pg_catalog'},measuring ? 65 * 1024 ** 2 : undefined));
     required(['operator','databaseOid','systemIdentifier'].every(k => row[k] === pin[k]) &&
       ['deploymentId','releaseId','targetCommit','owner','phase'].every(k => row[k] === session[k]) &&
       row.tokenHash === sha(session.leaseToken) && row.expires > Date.now() + 30000);
@@ -122,6 +122,21 @@ export async function observeBiometricLease(session, retiredNamespace) {
   return {databaseOid,systemIdentifier,holder,expires};
 }
 
+// Only the two public digests can leave the authenticated primary.
+export async function observeBiometricCheckpoint(session,expected) {
+  required(session.phase === 'REMOTE_CHECKPOINT_VERIFIED');
+  const pin = databaseIdentity();
+  const {checkpoint,databaseOid,systemIdentifier,holder,expires} =
+    await activeStore(pin,session,false,true).findActive();
+  const lease = {databaseOid,systemIdentifier,holder,expires};
+  required(isDeepStrictEqual(lease,expected));
+  const {observeNativeCheckpoint} = await import('./biometric-native-checkpoint.mjs');
+  const {checkpointSha256,canonicalMetadataSha256} = observeNativeCheckpoint({session,lease,checkpoint});
+  required(digest(checkpointSha256) && digest(canonicalMetadataSha256) &&
+    isDeepStrictEqual(await observeBiometricLease(session),lease));
+  return {checkpointSha256,canonicalMetadataSha256};
+}
+
 // The administrator independently reconstructs the live definition. Only
 // the two pre-stop reviews need the existing open lock description.
 function shareReviewLock(socket) {
@@ -133,10 +148,14 @@ function shareReviewLock(socket) {
     'assert os.path.samestat(os.fstat(9), os.lstat("/opt/sabalanerp/.deploy-state/deployment.lock"))',
     'assert s.sendmsg([b"F"],[(socket.SOL_SOCKET,socket.SCM_RIGHTS,array.array("i",[9]))])==1',
   ].join('\n');
-  const child = spawnSync('/usr/bin/python3',['-IB','-c',script],{
+  const child = spawn('/usr/bin/python3',['-IB','-c',script],{
     stdio:['ignore','ignore','ignore',socket,'ignore','ignore','ignore','ignore','ignore',9],
     timeout:2000,env:{PATH:'/usr/bin:/bin',LC_ALL:'C'}});
-  required(!child.error && !child.signal && child.status === 0);
+  return new Promise((resolve,reject) => {
+    child.once('error',reject);
+    child.once('close',(code,signal)=>code === 0 && !signal ? resolve() :
+      reject(new Error('BIOMETRIC_REVIEW_LOCK_UNPROVEN')));
+  });
 }
 
 export async function observeArchivedReaderRecovery(template) {
@@ -182,12 +201,13 @@ async function requestIndependentReview(review, command, kind) {
   required(info.isSocket() && info.uid === 0 && (info.mode & 0o7777) === 0o600 &&
     fs.realpathSync(endpoint) === endpoint);
   const socket = createConnection(endpoint);
+  let shared;
   try {
     await new Promise((resolve,reject) => {
       const expected = Buffer.from('REVIEWED\n');
       let received = Buffer.alloc(0);
       const fail = () => reject(new Error('BIOMETRIC_REVIEW_RELAY_UNAVAILABLE'));
-      socket.setTimeout(28000, fail);
+      socket.setTimeout(command === 'installation-prepare' ? 148000 : 28000, fail);
       socket.once('error', fail);
       socket.once('connect',() => socket.write([review.operationId, command, kind].join(' ')+'\n',error => {
         if (error) return fail();
@@ -195,7 +215,8 @@ async function requestIndependentReview(review, command, kind) {
           try {
             const current = fs.lstatSync(endpoint);
             required(info.dev === current.dev && info.ino === current.ino);
-            shareReviewLock(socket);
+            shared = shareReviewLock(socket);
+            shared.catch(fail);
           } catch { fail(); }
         }
       }));
@@ -206,6 +227,7 @@ async function requestIndependentReview(review, command, kind) {
       socket.once('end',() => received.equals(expected) ? resolve() : fail());
       socket.once('close', fail);
     });
+    await shared;
   } finally { socket.destroy(); }
 }
 

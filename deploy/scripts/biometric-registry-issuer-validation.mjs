@@ -2033,6 +2033,30 @@ export function installationReviewInputs(operationId, command, kind) {
         name=>capture(storage+'/'+name,uid,0o600,65536),admissionHistoryVerifier());
       recovery = {...recovery,readerRecovery};
     }
+    if ((command === 'installation-stage' || returning || initializing) && recovery.legacy === null) {
+      const inventory = recovery.readerRecovery.inventorySha256;
+      check(digest(inventory));
+      const prepared = json(capture(custody+'/prepare-'+inventory+'.json',0,0o400,4096));
+      check(digest(prepared.operationId) && digest(prepared.decisionSha256));
+      const prefix = storage+'/'+prepared.operationId+'-installation-gate';
+      const signed = capture(prefix+'.signed',uid,0o600,65536);
+      const raw = capture(prefix+'.json',uid,0o600,65536);
+      const decision = admissionHistoryVerifier().verify(json(signed));
+      const p = decision.proof;
+      check(sha(signed) === prepared.decisionSha256 && decision.approved === true &&
+        decision.requestSha256 === sha(raw) && decision.kind === 'installation-gate' &&
+        p.operationId === prepared.operationId && p.target === 'production' &&
+        p.binding.command === 'installation-prepare' && p.binding.phase === 'REMOTE_CHECKPOINT_VERIFIED' &&
+        same(json(raw),{format:'sabalan-biometric-review/v1',kind:decision.kind,operationId:p.operationId,...p.binding}) &&
+        ['deploymentId','releaseId','targetCommit','maintenanceSha256','rollbackReleaseSetSha256',
+          'databaseOid','systemIdentifier'].every(k=>p.binding[k] === mandate[k]) &&
+        p.independentAdmission === mandate.approvalSha256 && same(p.manifest,mandate.manifest) &&
+        p.inventorySha256 === inventory && same(p.readerRecovery,recovery.readerRecovery) &&
+        p.rollbackInventory === mandate.rollbackInventory && p.initialMemberSha256 === recovery.initialMemberSha256 &&
+        digest(p.legacyCheckpoint) && digest(p.independentReadback) && p.independentReadback !== p.legacyCheckpoint);
+      const {legacyCheckpoint,independentReadback,rollbackInventory} = p;
+      recovery = {...recovery,legacy:{legacyCheckpoint,independentReadback,rollbackInventory}};
+    }
     if (returning || initializing) {
       const inventory = recovery.readerRecovery.inventorySha256;
       check(digest(inventory));

@@ -322,6 +322,8 @@ def _reviews(scope, unit, admin):
                     process = Path('/proc') / str(pid)
                     line = _line(stream.fileno(), deadline, selector=True)
                     operation, command, kind = line[:-1].decode('ascii').split(' ')
+                    if command == 'installation-prepare':
+                        deadline += 120
                     selector = (operation, command, kind)
                     root = _BASE / ('operator-' + commit)
                     plan = _BASE / ('review-maintenance-' + maintenance + '.json')

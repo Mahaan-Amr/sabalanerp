@@ -120,7 +120,7 @@ function snapshot(input) {
   const drained = rows.filter(row=>row.event === 'biometric-readers-drained');
   const prepared = rows.filter(row=>row.event === 'biometric-installation-prepared');
   check(drained.length === Number(after) && prepared.length === Number(staging));
-  if (staging) check(prepared[0].details.legacyCheckpoint === scope.legacyCheckpoint &&
+  if (staging) check(digest(prepared[0].details.legacyCheckpoint) && scope.legacyCheckpoint === null &&
     prepared[0].details.rollbackInventory === scope.rollbackInventory);
   let sealed;
   const local = '/var/lib/sabalanerp/biometric-checkpoints';
@@ -452,6 +452,12 @@ async function recoveryObservation(input,cut,preview) {
       check(same(readerRecovery,await host.observeArchivedReaderRecovery(template)));
   } else readerRecovery = await host.observeArchivedReaderRecovery(template);
   check(readerRecovery.inventorySha256 === inventorySha256);
+  if (cut.closure && input.command !== 'installation-prepare') {
+    const prepared = deployment.trimEnd().split('\n').map(line=>JSON.parse(line))
+      .filter(row=>row.event === 'biometric-installation-prepared');
+    check(prepared.length === 1 && digest(prepared[0].details.legacyCheckpoint));
+    return {...scope,readerRecovery,legacyCheckpoint:prepared[0].details.legacyCheckpoint};
+  }
   return {...scope,readerRecovery};
 }
 
@@ -465,7 +471,11 @@ async function sample(input,cut,routing,scope) {
   const closed = command === 'installation-drained';
   const head = await routing.readPublication();
   let facts;
-  if (cut.closure) facts = recoveryFacts(input,{...cut,scope},head);
+  if (command === 'installation-prepare') {
+    check(cut.closure && scope.legacyCheckpoint === null);
+    const pins = await host.observeBiometricCheckpoint(session,lease);
+    facts = {...recoveryFacts(input,{...cut,scope:{...scope,legacyCheckpoint:pins.checkpointSha256}},head),...pins};
+  } else if (cut.closure) facts = recoveryFacts(input,{...cut,scope},head);
   else {
     const observed = census(head,session,prior,closed);
     const inventorySha256 = inventoryHash(session,prior,beat,observed,maintenanceSha256,closed);

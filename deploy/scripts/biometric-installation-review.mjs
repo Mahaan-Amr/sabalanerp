@@ -141,7 +141,7 @@ export async function collectInstallationReview(operationId,command,kind) {
   const inputs = installationReviewInputs(operationId,command,kind);
   const {mandate:m,root} = inputs;
   const started = Date.now();
-  const until = Math.min(started+24000,m.validUntil-30000,inputs.deadline-30000,
+  const until = Math.min(started+(command === 'installation-prepare' ? 144000 : 24000),m.validUntil-30000,inputs.deadline-30000,
     (inputs.gateUntil ?? inputs.deadline)-30000);
   function current() {
     inputs.current();
@@ -160,6 +160,21 @@ export async function collectInstallationReview(operationId,command,kind) {
   const challenge = {format:'sabalan-biometric-observe/v1',operationId,command,kind,nonce:randomBytes(32).toString('hex')};
   const reply = await observe(challenge,until);
   current();
+  if (command === 'installation-prepare') {
+    const {measureLegacyArchive} = await import('./biometric-legacy-archive.mjs');
+    const {source} = reply;
+    check(inputs.recovery.legacy === null && source.cut.phase === 'REMOTE_CHECKPOINT_VERIFIED' &&
+      source.checkpointSha256 === source.legacyCheckpoint && source.rollbackInventory === m.rollbackInventory &&
+      ['deploymentId','releaseId','targetCommit','databaseOid','systemIdentifier'].every(k=>source.cut[k] === m[k]));
+    const {deploymentId,releaseId,targetCommit,databaseOid,systemIdentifier,rollbackReleaseSetSha256,rollbackInventory} = m;
+    const {checkpointSha256,canonicalMetadataSha256} = source;
+    const legacy = measureLegacyArchive({deploymentId,releaseId,targetCommit,databaseOid,systemIdentifier,
+      rollbackReleaseSetSha256,rollbackInventory,checkpointSha256,canonicalMetadataSha256});
+    current();
+    check(legacy.legacyCheckpoint === checkpointSha256 && legacy.rollbackInventory === rollbackInventory &&
+      /^[a-f0-9]{64}$/.test(legacy.independentReadback) && legacy.independentReadback !== checkpointSha256);
+    inputs.recovery = {...inputs.recovery,legacy};
+  }
   const {policy,records} = evidence(inputs,challenge,reply,started);
   const prefix = root+'/'+kind+'.';
   if (!['installation-staged','initial','installation-completion'].includes(kind)) fs.mkdirSync(root,{mode:0o700});

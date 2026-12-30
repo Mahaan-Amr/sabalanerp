@@ -32,7 +32,8 @@ def _launch_review(commit, pins, operation, command, kind):
     entry = 'deploy/scripts/biometric-installation-review.mjs'
     _require(Path(__file__) == base / 'deploy/scripts/erp_biometric_backup_pipe.py' and
              {entry,'deploy/scripts/biometric-installation-issuer.mjs','deploy/scripts/erp_worker_custody.py',
-              'deploy/scripts/biometric-registry-issuer-validation.mjs'} <= set(pins))
+              'deploy/scripts/biometric-registry-issuer-validation.mjs',
+              'deploy/scripts/erp_legacy_archive.py','deploy/scripts/biometric-legacy-archive.mjs'} <= set(pins))
     lock = Path('/run/lock/sabalan-backup-storage.lock')
     def check():
         admin()
@@ -63,7 +64,7 @@ def _launch_review(commit, pins, operation, command, kind):
         check()
         subprocess.run(['/usr/bin/node',base / entry,operation,command,kind], cwd=base,
             env={'PATH':'/usr/bin:/bin','LC_ALL':'C'}, pass_fds=(9,), stderr=subprocess.DEVNULL,
-            timeout=26, check=True)
+            timeout=146 if command == 'installation-prepare' else 26, check=True)
         check()
     finally:
         os.close(9)

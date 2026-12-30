@@ -182,8 +182,11 @@ async function issue(operationId,kind,validate,automatic) {
     issuerKey(publicKey);
     check(fs.readFileSync(staged).equals(response));
     verify();
-    if (kind === 'installation-gate' && proposal.binding.command === 'installation-initialize') {
-      const fd = fs.openSync('/run/sabalan-biometric-review/initialize-'+proposal.inventorySha256+'.json','wx',0o400);
+    if (kind === 'installation-gate' &&
+        ['installation-prepare','installation-initialize'].includes(proposal.binding.command)) {
+      const step = proposal.binding.command === 'installation-prepare' ? 'prepare' : 'initialize';
+      check(/^[a-f0-9]{64}$/.test(proposal.inventorySha256));
+      const fd = fs.openSync('/run/sabalan-biometric-review/'+step+'-'+proposal.inventorySha256+'.json','wx',0o400);
       try {
         fs.writeFileSync(fd,file({operationId,decisionSha256:createHash('sha256').update(response).digest('hex')}));
         fs.fsyncSync(fd);

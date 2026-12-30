@@ -80,7 +80,7 @@ def _issuer_command(commit):
     build = source('scripts/build-qa-backup-host-pack.mjs').decode('utf8')
     listing = build.split('const independentReaders=[',1)[1].split('];',1)[0]
     modules = [line.strip().removesuffix(',').strip("'") for line in listing.splitlines() if line.strip()]
-    names = ('erp_sms_admin_channel','erp_biometric_backup_pipe','erp_worker_custody','erp_sms_custody',
+    names = ('erp_sms_admin_channel','erp_biometric_backup_pipe','erp_worker_custody','erp_legacy_archive','erp_sms_custody',
              'independent_drill_restore','independent_drill_bootstrap','independent_drill_seed')
     relay._require(modules == sorted(set(modules)) and all(
         re.fullmatch(r'(?:deploy|backend)/scripts/[a-zA-Z0-9_-]+\.mjs', name) for name in modules))
@@ -184,7 +184,7 @@ def _workstation_owner(*, operator_commit, operation, target, manifest_digest, r
                     def expire_review():
                         timeout()
                         backup.kill()
-                    limit = threading.Timer(29,expire_review)
+                    limit = threading.Timer(149 if selector[1] == 'installation-prepare' else 29,expire_review)
                     try:
                         limit.start()
                         _forward_reviews(child,backup,selector,live)

@@ -553,6 +553,12 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                                 require(_release_edge(lock=lock, session=started, pin=pin, guard=stopped))
                                 terminal, surrounding, running_pair = bind_worker()
                                 stopped()
+                                config_hash = _configuration_cut(lock=lock, session=started,
+                                    plan_raw=config['plan_raw'], maintenance=config['maintenance'],
+                                    mode='protected', action='release-worker-render', release_deadline=deadline,
+                                    release_input=dict(enrolledId=worker, stagedFleetSha256=fleet_digest,
+                                        enrolledCutSha256=enrolled_cut, performance=performance()))
+                                stopped()
                                 consumed = False
 
                                 def observe_worker(container):
@@ -569,7 +575,7 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                                         guard()
                                         digest = _observe_candidate_worker(lock=lock, session=started,
                                             identity=identity, prior_terminal=terminal, container=container,
-                                            guard=guard, performance=performance())
+                                            guard=guard, performance=performance(), config_hash=config_hash)
                                         claim, raw = host.owner.read_state(_DIRECTORY / 'deployment-runtime-native.json')
                                         require(hashlib.sha256(raw).hexdigest() == digest)
                                         guard()

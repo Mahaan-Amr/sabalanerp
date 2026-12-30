@@ -2019,7 +2019,43 @@ async function verifySmsCheckpointBoundary() {
   assertProtectedLock(repository);
 }
 
+// The pinned bootstrap can request a private render only. A digest is
+// compared to the future Engine label, never accepted as a launch grant.
+async function releaseWorkerRender() {
+  assert.deepEqual(process.execArgv, ['--input-type=module']);
+  assert.ok(process.argv.length === 9 && repository === '/opt/sabalanerp' &&
+    sessionPath === path.join(repository, 'reports/deploy/active-deployment-session.json') &&
+    phase === 'RELEASE_STARTED' && deploymentId === 'deploy-' + releaseId &&
+    /^[0-9]{8}T[0-9]{6}Z-[a-f0-9]{16}-release$/.test(releaseId) && /^[a-f0-9]{40}$/.test(targetCommit));
+  const before = observeSession();
+  const current = enrollment();
+  const beat = before.rows.at(-1);
+  assert.ok(current?.generation === 1 && beat.phase === phase && beat.event === 'lease-heartbeat');
+  const expires = Date.parse(beat.details.leaseExpiresAt);
+  const check = maintenanceGuard(before, expires);
+  check();
+  const raw = process.env.SABALAN_RELEASE_RENDER_FD;
+  delete process.env.SABALAN_RELEASE_RENDER_FD;
+  assert.match(raw, /^[1-9][0-9]{0,6}$/);
+  const fd = Number(raw);
+  assert.ok(fd > 2 && fd !== 9 && fs.fstatSync(fd).isFIFO());
+  const frame = Buffer.alloc(1025);
+  let length;
+  try {
+    length = fs.readSync(fd, frame);
+    assert.ok(length > 0 && length <= 1024 && fs.readSync(fd, frame, length, 1, null) === 0);
+  } finally { fs.closeSync(fd); }
+  const {renderEnrolledRelease} = await import('./biometric-registry-host.mjs');
+  const result = await renderEnrolledRelease({command, action:'verify', repository, sessionPath,
+    deploymentId, releaseId, targetCommit, phase}, frame.subarray(0,length));
+  assert.ok(digest(result));
+  check();
+  assert.deepEqual(enrollment(), current);
+  process.stdout.write(result);
+}
+
 async function main() {
+  if (command === 'release-worker-render') return releaseWorkerRender();
   if (command === 'sms-checkpoint-boundary') return verifySmsCheckpointBoundary();
   if (command === 'installation-drain-recovery-check') return interruptedDrainCommand();
   if (command === 'installation-drain-recover') return interruptedDrainCommand(recoveryExecution);

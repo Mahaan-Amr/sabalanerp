@@ -2102,6 +2102,12 @@ function checkLock(){
 async function run(){
   const enrolled=exists('/var/lib/sabalanerp/biometric-registry') ||
     exists(path.join(reports,'protected-configuration.current.json'));
+  const rendering=command==='release-worker-render';
+  if(rendering){
+    assert.ok(maintenance==='1' && !recoveryId && !recoveryHash && args.length===7 &&
+      enrolled && exists(session) && args[6]==='RELEASE_STARTED');
+    checkLock();
+  }
   const early=command==='inspect-early-installation';
   const repairing=command==='reconcile-installation-pointer';
   const recovering=early || command==='inspect-installation' || repairing;
@@ -2224,7 +2230,7 @@ async function run(){
   // The externally pinned plan must also agree with the original session,
   // the first deployment row and the saved record. Do not execute resume.
   let checkCut;
-  if(recovering || (installing && command!=='installation-preflight')){
+  if(rendering || recovering || (installing && command!=='installation-preflight')){
     const binding='backend/scripts/maintenance-image-binding.mjs';
     verify(binding);
     verify('backend/scripts/preserved-clamav-policy.mjs');

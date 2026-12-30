@@ -348,6 +348,7 @@ export function withComposeOwner(request, work) {
 }
 
 const firstInstall = Symbol();
+const releaseRender = Symbol();
 const inspectInstall = Symbol();
 const inspectEarly = Symbol();
 const reconcilePointer = Symbol();
@@ -2846,7 +2847,15 @@ async function inspectPartialReplacement({session, sessionPath, rows, pin, remot
   throw new Error(prior.reason);
 }
 
+// Read-only entry. No consumer or storage callback crosses this boundary.
+export async function renderEnrolledRelease(request, frame) {
+  const {decodeReleaseOwnerInput} = await import('./erp-release-owner-input.mjs');
+  const input = decodeReleaseOwnerInput(frame);
+  return withHost(request, input, releaseRender);
+}
+
 async function withHost(request, work, mode) {
+  const rendering = mode === releaseRender;
   const repairing = mode === reconcilePointer;
   const inspecting = mode === inspectInstall || repairing;
   const early = mode === inspectEarly;
@@ -2871,7 +2880,8 @@ async function withHost(request, work, mode) {
     const { reports, remote, backupHost, checkpointStorage } = settings;
     const {command, phase, deploymentId, releaseId, targetCommit, action, sessionPath} = request;
     required(sessionPath === path.join(reports, 'active-deployment-session.json') &&
-      (early ? command === 'inspect-early-installation' && action === 'verify' &&
+      (rendering ? command === 'release-worker-render' && action === 'verify' && phase === 'RELEASE_STARTED' :
+        early ? command === 'inspect-early-installation' && action === 'verify' &&
           ['REMOTE_CHECKPOINT_VERIFIED','MUTATION_STARTED'].includes(phase) :
         repairing ? command === 'reconcile-installation-pointer' && action === 'reconcile' && phase === 'MUTATION_STARTED' :
         inspecting ? command === 'inspect-installation' && action === 'verify' && phase === 'MUTATION_STARTED' :
@@ -2895,11 +2905,12 @@ async function withHost(request, work, mode) {
       return [stat.dev, stat.ino, stat.ctimeNs, stat.mtimeNs, stat.size];
     });
     const identities = installing ? null : enrolledFiles();
-    const inspected = mode === inspectInstall ? state.inspectGenerationOne() : null;
+    const inspected = mode === inspectInstall || rendering ? state.inspectGenerationOne() : null;
     const current = inspected?.value ?? state.current();
     if (repairing) required(current === null);
     let committed;
-    required(inspecting ? current === null || current.generation === 1 : installing ? current === null : current && ((compose && phase === 'RELEASE_STARTED') || ['SERVICES_DRAINED','ROLLBACK_STARTED','LEASE_ACQUIRED','MAINTENANCE_REQUESTED',
+    required(rendering ? inspected?.pending === null && current?.generation === 1 :
+      inspecting ? current === null || current.generation === 1 : installing ? current === null : current && ((compose && phase === 'RELEASE_STARTED') || ['SERVICES_DRAINED','ROLLBACK_STARTED','LEASE_ACQUIRED','MAINTENANCE_REQUESTED',
       'TRAFFIC_BLOCKED','LOCAL_CHECKPOINT_VERIFIED','REMOTE_CHECKPOINT_VERIFIED','GATES_PASSED'].includes(phase)));
     readPinnedContent(active, undefined, {maximum: 16 * 1024 ** 2});
     const rows = await validateDeploymentHostJournal(active);
@@ -2907,7 +2918,7 @@ async function withHost(request, work, mode) {
     const replaying = rows.some(row => row.event.startsWith('biometric-legacy-'));
     if (replaying) required(mode === inspectEarly && phase === 'MUTATION_STARTED' && current === null);
     const leaseExpiresAt = Date.parse(heartbeat?.details?.leaseExpiresAt);
-    required(rows[0]?.event === 'deployment-prepared' && (installing ?
+    required(rows[0]?.event === 'deployment-prepared' && (installing || rendering ?
       !Object.hasOwn(rows[0].details, 'protectedConfigurationRequired') && !Object.hasOwn(rows[0].details, 'protectedConfiguration') :
       rows[0].details?.protectedConfigurationRequired === true) &&
       rows.every(row => row.deploymentId === deploymentId) && heartbeat.event === 'lease-heartbeat' &&
@@ -2972,6 +2983,42 @@ async function withHost(request, work, mode) {
         recovery,settings,memoryRoot});
     }
     required(!replaying, 'ERP_LEGACY_JOURNAL_HOLD');
+    if (rendering) {
+      const {readEnrollment} = await import('./erp-release-enrollment-history.mjs');
+      const {performance, ...enrollment} = work;
+      const assertOwnership = async () => {
+        await guard();
+        required(isDeepStrictEqual(await validateDeploymentHostJournal(active), rows));
+        return true;
+      };
+      const context = {session, rows, reports, settings, pin, assertOwnership, readPerformance:() => performance};
+      const readHost = async historical => {
+        await assertOwnership();
+        const initial = inspectionInventory({mode:inspectInstall, ...historical,
+          sessionPath, pin, remote, mount, trust})();
+        const base = registry.parseRegistryBase(initial.baseJson);
+        required(isDeepStrictEqual(base, registry.parseRegistryBase(settings.composeBase())));
+        verifyBiometricFleet(registry, base, initial.expectedIds, initial.rows);
+        return {initial, base, trust, localRoot, remoteRoot, sessionPath,
+          pointer:state.inspectGenerationOne(), current:state.current(),
+          record:privateDocument(path.join(reports, 'biometric-registry.prepared.json'), 0o400, 1024),
+          journal:await validateDeploymentHostJournal(journalFile),
+          journalBytes:readPinnedContent(journalFile, undefined, {maximum:65536}),
+          reportNames:fs.readdirSync(reports), files:fs.readdirSync(registrySource),
+          entries:registry.readRegistry(registrySource, base, true)};
+      };
+      const history = () => readEnrollment({context, enrollment, readHost, readerClosure,
+        installationRollbackPin, installationHistory, pointerEvidence});
+      let rendered;
+      await withReleaseStaging(context, enrollment, history, async (body, identity) => {
+        required(!rendered && Buffer.isBuffer(body) && identity.service === 'backend' &&
+          identity.image === session.controlImage && digest(identity.configHash));
+        rendered = identity.configHash;
+      });
+      await assertOwnership();
+      required(digest(rendered));
+      return rendered;
+    }
     // Only the live first-install owner may consume never-started readers.
     // The two observation commands authenticate staging history separately.
     const observeReaders = (mode === inspectInstall || mode === inspectEarly) && phase === 'MUTATION_STARTED'

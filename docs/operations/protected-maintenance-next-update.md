@@ -290,6 +290,14 @@ reference across both migrations and release admission. It compares both
 configuration file identities and accepts only consecutive lease renewals
 after the first release heartbeat. The private candidate renderer also checks
 the two original staged IDs, mounts and registry base against this digest.
+Before releasing the stopped fleet, the Python owner calls the pinned
+configuration bootstrap with a private pipe containing only the enrolled
+Worker ID, fleet and enrollment digests and four performance digests. The
+read-only release-worker-render command checks the two public maintenance
+responses, generation-one registry, archived decisions, checkpoint member,
+lease, lock and original session. It returns only the Compose configuration
+hash. The post-launch observer requires that hash on the actual candidate
+container alongside the existing image, environment and claim checks.
 These comparisons alone cannot authorize Worker replacement.
 
 Before handoff, the owner checks the

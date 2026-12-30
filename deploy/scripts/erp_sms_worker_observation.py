@@ -21,7 +21,7 @@ from native_source import _docker
 # Project only public identity fields, never the full environment or health log.
 _WORKER = _FORMAT[:-1] + """,{{if .State.Health}}{{json .State.Health.Status}}{{else}}null{{end}},
 {{json .Config.Image}},{{json (index .Config.Labels "io.sabalan.performance.source-commit")}},
-{{json .Config.Cmd}},{{json .Mounts}}
+{{json .Config.Cmd}},{{json .Mounts}},{{json (index .Config.Labels "com.docker.compose.config-hash")}}
 {{range .Config.Env}}{{$k := index (split . "=") 0}}
 {{if or (eq $k "APP_COMMIT") (eq $k "PERFORMANCE_RELEASE_COMMIT") (eq $k "DEPLOYMENT_RELEASE_ID")
 (eq $k "DEPLOYMENT_BACKEND_IMAGE") (eq $k "DEPLOYMENT_APPLICATION_TOPOLOGY")
@@ -31,7 +31,7 @@ _WORKER = _FORMAT[:-1] + """,{{if .State.Health}}{{json .State.Health.Status}}{{
 (eq $k "SABALAN_DATABASE_TRANSPORT") (eq $k "BACKEND_RUNTIME_ROLE")}},{{json .}}{{end}}{{end}}]""".replace('\n', ' ')
 
 
-def _observe_candidate_worker(*, lock, session, identity, prior_terminal, container, guard, performance):
+def _observe_candidate_worker(*, lock, session, identity, prior_terminal, container, guard, performance, config_hash):
     """Return only the exact ACTIVE file digest under the post-launch guard.
 
     The caller pins the original terminal bytes before replacement and the
@@ -53,7 +53,8 @@ def _observe_candidate_worker(*, lock, session, identity, prior_terminal, contai
         row = json.loads(raw.decode('utf-8'), object_pairs_hook=_unique)
         (cid, image, name, project, service, oneoff, status, pid, code, oom,
          running, restarting, paused, dead, error, birth, finish, restarts,
-         health, configured, source, cmd, mounts, *entries) = row
+         health, configured, source, cmd, mounts, rendered, *entries) = row
+        require(re.fullmatch('[a-f0-9]{64}', config_hash) and rendered == config_hash)
         require((cid, image, name, project, service, oneoff) ==
                 (container, candidate, '/sabalanerp-backend-1', 'sabalanerp', 'backend', 'False')
                 and configured == candidate and source == commit and status == 'running'

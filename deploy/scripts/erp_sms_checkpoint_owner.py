@@ -129,13 +129,22 @@ def _retain_checkpoint(*, lock, session, identity, pin, heartbeat, verify):
     return retained
 
 
-def _configuration_cut(*, lock, session, plan_raw, maintenance, mode, action, approval=None, enrolled_cut=None, reader_cut=None):
+def _configuration_cut(*, lock, session, plan_raw, maintenance, mode, action, approval=None, enrolled_cut=None, reader_cut=None,
+                       release_input=None, release_deadline=None):
     """Run the exact configuration bootstrap pinned in the operator's deploy.sh."""
     installing = {'installation-preflight': 'PREFLIGHT', 'installation-inventory': 'TRAFFIC_BLOCKED',
                   'installation-drain-check': 'TRAFFIC_BLOCKED', 'installation-drain': 'TRAFFIC_BLOCKED',
                   'installation-drained': 'TRAFFIC_BLOCKED',
                   'installation-prepare': 'REMOTE_CHECKPOINT_VERIFIED',
                   'installation-stage': 'MUTATION_STARTED', 'installation-initialize': 'MUTATION_STARTED'}
+    rendering = action == 'release-worker-render'
+    if rendering:
+        import time
+        require(type(release_input) is dict and type(release_deadline) is float
+                and session['phase'] == 'RELEASE_STARTED' and session['bootstrap'] is False
+                and mode == 'protected' and approval is None and session['maintenanceImages']['planSha256'] == maintenance)
+    else:
+        require(release_input is None and release_deadline is None)
     partial = action == 'inspect-early-installation'
     inspecting = partial or action == 'inspect-installation'
     env = {'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'}
@@ -151,6 +160,8 @@ def _configuration_cut(*, lock, session, plan_raw, maintenance, mode, action, ap
     if inspecting:
         require(mode == 'protected' and approval is None and session['phase'] == 'MUTATION_STARTED'
                 and session['bootstrap'] is False and session['maintenanceImages']['planSha256'] == maintenance)
+    elif rendering:
+        require(enrolled_cut is None and reader_cut is None)
     elif action in installing:
         require(mode == 'legacy' and session['phase'] == installing[action]
                 and type(approval) is str and re.fullmatch('[a-f0-9]{64}', approval))
@@ -185,6 +196,28 @@ def _configuration_cut(*, lock, session, plan_raw, maintenance, mode, action, ap
                             '1', command, ROOT, ROOT / 'reports/deploy/active-deployment-session.json',
                             session['deploymentId'], session['releaseId'], session['targetCommit'], session['phase'],
                             *([approval] if action in installing else [])]
+    if rendering:
+        # The pinned bootstrap stays on stdin. Only the seven comparison
+        # hashes cross this bounded pipe, never the rendered environment.
+        frame = json.dumps(release_input, separators=(',', ':'), allow_nan=False).encode('ascii')
+        require(0 < len(frame) <= 1024)
+        rfd, wfd = os.pipe2(os.O_CLOEXEC | os.O_NONBLOCK)
+        try:
+            try:
+                require(rfd > 2 and rfd != 9 and os.write(wfd, frame) == len(frame))
+            finally:
+                os.close(wfd)
+            env['SABALAN_RELEASE_RENDER_FD'] = str(rfd)
+            remaining = release_deadline - time.monotonic()
+            require(0 < remaining <= 900)
+            child = subprocess.run(argv, input=bootstrap, cwd=ROOT, pass_fds=(9, rfd),
+                                   capture_output=True, env=env, timeout=remaining)
+        finally:
+            os.close(rfd)
+        check()
+        require(time.monotonic() < release_deadline and child.returncode == 0 and not child.stderr
+                and re.fullmatch(rb'[a-f0-9]{64}', child.stdout))
+        return child.stdout.decode('ascii')
     if partial:
         # Keep the diagnostic on an inherited pipe. Only the exact classified
         # hold may supply a comparison. Never translate this into a commit.

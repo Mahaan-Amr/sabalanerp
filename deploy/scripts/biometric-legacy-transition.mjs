@@ -1,6 +1,9 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual as same, types } from 'node:util';
-import { withLegacyEngineRequests } from './biometric-legacy-engine.mjs';
+import { verifyLegacyCreated } from './biometric-legacy-created.mjs';
+import { withLegacyEngineObservations } from './biometric-legacy-engine-observations.mjs';
+import { legacyEngineResponse } from './biometric-legacy-engine-response.mjs';
+import { inspectLegacyEngineRequests, withLegacyEngineRequests } from './biometric-legacy-engine.mjs';
 import { digest } from './biometric-registry-state.mjs';
 import { legacyRestorePlan, withLegacyRestoreInputs } from './biometric-legacy-restore-plan.mjs';
 
@@ -79,7 +82,30 @@ export async function bindLegacyTransition(options, first, readerCensus) {
     }
   }
 
-  const bound = Object.freeze({...options, recheck});
+  function live() {
+    fixed();
+    check(options.checkLiveHost() === true);
+    return true;
+  }
+
+  function observe(target, metadata, consume) {
+    withLegacyEngineObservations({plan:target, inventory, metadata, execute:options.execute, guard:live},
+      ({composeVersion, observations}) => {
+        const evidence = new Map();
+        for (const {service} of target.readers) {
+          const {image, volumes} = observations.get(service);
+          evidence.set(service, {...metadata.get(service), image, volumes});
+        }
+        consume({plan:target, inventory, composeVersion, evidence});
+      });
+  }
+
+  function inspectInputs(target, worker, api, metadata) {
+    check(state === 'original' && !plan);
+    observe(target, metadata, inputs => inspectLegacyEngineRequests(inputs, worker, api));
+  }
+
+  const bound = Object.freeze({...options, recheck, inspectInputs});
   await exclusive(async () => {
     check(typeof readerCensus === 'function' && typeof originalCheck === 'function' &&
       Array.isArray(first) && same(await census(), first));
@@ -130,26 +156,48 @@ export async function bindLegacyTransition(options, first, readerCensus) {
 
   // Only the owner can supply Engine results, synchronously while both
   // inputs are live. Never infer IDs from names or a census difference.
-  async function withCreationInputs({composeVersion, observations}, consume) {
+  async function withCreationInputs(submit, record) {
     await exclusive(async () => {
-      check(state === 'vacant' && typeof consume === 'function' &&
-        !types.isAsyncFunction(consume) && !types.isGeneratorFunction(consume) && !types.isProxy(consume));
+      check(state === 'vacant' && [submit, record].every(fn => typeof fn === 'function' &&
+        !types.isAsyncFunction(fn) && !types.isGeneratorFunction(fn) && !types.isProxy(fn)));
       await recheck();
       const checkLegacyCreation = await withLegacyRestoreInputs(bound, plan, (worker, api, metadata) => {
         fixed();
         check(state === 'vacant' && hash(before) === expected);
-        version = composeVersion;
-        const evidence = new Map();
-        check(types.isMap(observations) && observations.size === plan.readers.length);
-        for (const {service} of plan.readers) {
-          const {image, volumes} = observations.get(service);
-          evidence.set(service, {...metadata.get(service), image, volumes});
-        }
-        const createdIds = withLegacyEngineRequests({plan, inventory, composeVersion, evidence},
-          worker, api, requests => {
-            fixed();
-            return consume(requests);
+        let createdIds;
+        observe(plan, metadata, inputs => {
+          version = inputs.composeVersion;
+          createdIds = withLegacyEngineRequests(inputs, worker, api, requests => {
+            const accepted = new Map();
+            let snapshot = before;
+            for (const [service, bytes] of requests) {
+              live();
+              check(same(readerCensus(), snapshot));
+              observe(plan, metadata, fresh => check(same(inputs, fresh)));
+              live();
+              const {status, body} = submit(service, bytes);
+              const id = legacyEngineResponse({plan, inventory, createdIds:accepted, service, status, body});
+              check(first.every(row => row.Id !== id) && before.every(row => row.Id !== id));
+              // The owner must persist the actual response before any next
+              // submission. No retry or inference if acknowledgement is lost.
+              check(record(service, id) === true);
+              accepted.set(service, id);
+              live();
+              const next = readerCensus();
+              const current = new Map(next.map(row => [row.Id, row]));
+              check(current.size === next.length && current.size === snapshot.length + 1 &&
+                snapshot.every(row => same(current.get(row.Id), row)) &&
+                current.get(id)?.Config.Labels['com.docker.compose.version'] === version);
+              const readers = Object.freeze(plan.readers.filter(item => accepted.has(item.service)));
+              const partial = Object.freeze({...plan, readers});
+              const rows = readers.map(item => current.get(accepted.get(item.service)));
+              verifyLegacyCreated({plan:partial, inventory, rows}, worker, api);
+              snapshot = next;
+              live();
+            }
+            return accepted;
           });
+        });
         fixed();
         check(types.isMap(createdIds) && Object.getPrototypeOf(createdIds) === Map.prototype &&
           Reflect.ownKeys(createdIds).length === 0 && createdIds.size === plan.readers.length);

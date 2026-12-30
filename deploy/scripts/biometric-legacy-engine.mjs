@@ -113,6 +113,11 @@ function body(graph, item, old, inventory, version, evidence) {
 // Inside transition.withCreationInputs only. The owner pins the current
 // Compose version and each predecessor's version before removal. The name
 // belongs in the Engine query, never in the JSON body. No transport here.
+const inspectOnly = () => {};
+export function inspectLegacyEngineRequests(options, worker, api) {
+  withLegacyEngineRequests(options, worker, api, inspectOnly);
+}
+
 export function withLegacyEngineRequests({plan, inventory, composeVersion, evidence}, worker, api, consume) {
   const buffers = [];
   try {
@@ -140,6 +145,7 @@ export function withLegacyEngineRequests({plan, inventory, composeVersion, evide
       buffers.push(bytes);
       requests.set(service, bytes);
     }
+    if (consume === inspectOnly) return;
     const ids = consume(requests);
     check(types.isMap(ids) && Object.getPrototypeOf(ids) === Map.prototype &&
       Reflect.ownKeys(ids).length === 0 && ids.size === plan.readers.length &&

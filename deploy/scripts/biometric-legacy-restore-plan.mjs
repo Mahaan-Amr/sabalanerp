@@ -83,7 +83,7 @@ export async function withLegacyRestoreInputs(options, plan, consume) {
 }
 
 async function renderPair({context, prior, session, reports, pin, recheck,
-  verifyRollbackInput, verifyStagingInput}, borrow) {
+  verifyRollbackInput, verifyStagingInput, inspectInputs}, borrow) {
   try {
     const inventory = context.inventory;
     const cut = structuredClone(prior);
@@ -143,20 +143,26 @@ async function renderPair({context, prior, session, reports, pin, recheck,
         const mounts = entry.mounts.map(([Type, Name, Source, Destination, RW, Mode, Propagation]) =>
           ({Type, Name, Source, Destination, RW, Mode, Propagation}));
         compare(api, input, lines, mounts);
+        const readers = [...plans.values()].filter(item => item.state !== 'exited');
+        const metadata = new Map([
+          [worker.service, {mounts:saved.mounts, previousVersion:saved.config.Labels['com.docker.compose.version']}],
+          [api.service, {mounts:entry.mounts, previousVersion:entry.composeVersion}],
+        ]);
+        if (!borrow && Object.hasOwn(entry, 'composeVersion')) {
+          // Older members remain inspectable but never imply a missing version.
+          const preview = Object.freeze({inventorySha256:cut.inventorySha256, decision:cut.decision,
+            reference:cut.reference, readers:Object.freeze(readers)});
+          check(inspectInputs(preview, workerInput, input, metadata) === undefined &&
+            sha(workerInput) === renders.get(worker.service).inputSha256 &&
+            sha(input) === renders.get(api.service).inputSha256);
+        }
         if (borrow) {
-          const readers = [...plans.values()].filter(item => item.state !== 'exited');
           check(!consumed && plans.size === 2 && same(readers, borrow.plan.readers) &&
             same(renders, borrow.pins.renders) && sha(workerInput) === renders.get(worker.service).inputSha256 &&
             sha(bytes) === cut.definitionSha256 && same(prior, cut) &&
             sha(JSON.stringify(inventory)) === cut.inventorySha256);
           consumed = true;
           const {consume} = borrow;
-          // Versions and original mount tuples are supplied only by the sealed
-          // member. Older members remain readable for inspection.
-          const metadata = new Map([
-            [worker.service, {mounts:saved.mounts, previousVersion:saved.config.Labels['com.docker.compose.version']}],
-            [api.service, {mounts:entry.mounts, previousVersion:entry.composeVersion}],
-          ]);
           check(consume(workerInput, input, metadata) === undefined &&
             sha(workerInput) === renders.get(worker.service).inputSha256 &&
             sha(input) === renders.get(api.service).inputSha256);

@@ -2386,7 +2386,7 @@ async function firstInstallWork(owner, registry, recovery) {
 
 // Negative diagnostic only. A missing row means absent from the project
 // census, never absence from Docker. A created row is not an admitted fleet.
-async function inspectPartialReplacement({session, sessionPath, rows, pin, remote, mount, trust, guard,
+async function inspectPartialReplacement({session, sessionPath, rows, pin, remote, mount, trust, guard, checkLiveHost,
   recovery, settings, memoryRoot}) {
   await guard();
   // The diagnostic applies only to the two-reader replacement. Preserve
@@ -2533,7 +2533,7 @@ async function inspectPartialReplacement({session, sessionPath, rows, pin, remot
       await check();
       return {inventorySha256:prior.inventorySha256, definitionSha256:prior.definitionSha256};
     }});
-  const transition = await bindLegacyTransition({context, prior, session, reports:settings.reports, pin, recheck,
+  const transition = await bindLegacyTransition({context, prior, session, reports:settings.reports, pin, recheck, execute, checkLiveHost,
     verifyRollbackInput, verifyStagingInput}, first, readerCensus);
   const {plan} = transition;
   required(plan.reference === prior.reference && plan.decision === prior.decision &&
@@ -2651,8 +2651,7 @@ async function withHost(request, work, mode) {
     required(!journalStat || digest(journalAnchor));
     const actor = session.owner;
     required(typeof actor === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(actor));
-    const guard = async () => {
-      if (mode === firstInstall) await installationGate.getStore().assertOwnership();
+    const checkLiveHost = () => {
       required(live && recovery.biometricHostIdentity() === lock && leaseExpiresAt > Date.now() + 30000 &&
         fs.statSync(early ? remote : remoteRoot).dev === mountDev &&
         (inspected ? isDeepStrictEqual(state.inspectGenerationOne(), inspected) :
@@ -2660,6 +2659,11 @@ async function withHost(request, work, mode) {
         isDeepStrictEqual(privateDocument(sessionPath, 0o600, 1024 ** 2), session));
       settings.check();
       trust.current();
+      return true;
+    };
+    const guard = async () => {
+      if (mode === firstInstall) await installationGate.getStore().assertOwnership();
+      checkLiveHost();
       const observed = await store.findActive();
       required(observed.leaseExpiresAt.getTime() === leaseExpiresAt);
       if (!installing) required(isDeepStrictEqual(state.current(), current) &&
@@ -2675,7 +2679,7 @@ async function withHost(request, work, mode) {
           !fs.lstatSync(journalFile,{throwIfNoEntry:false}) &&
           !fs.lstatSync(path.join(reports,'biometric-registry.prepared.json'),{throwIfNoEntry:false}));
       };
-      await inspectPartialReplacement({session,sessionPath,rows,pin,remote,mount,trust,guard:guardPartial,
+      await inspectPartialReplacement({session,sessionPath,rows,pin,remote,mount,trust,guard:guardPartial,checkLiveHost,
         recovery,settings,memoryRoot});
     }
     // Only the live first-install owner may consume never-started readers.

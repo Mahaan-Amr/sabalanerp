@@ -2096,6 +2096,7 @@ async function comparePc03() {
   assert.ok(same(initial.inventory, fresh.inventory));
   comparison.verifyOriginal(fresh.rows);
   await guard();
+  process.stdout.write(comparison.bindingSha256());
 }
 
 async function main() {

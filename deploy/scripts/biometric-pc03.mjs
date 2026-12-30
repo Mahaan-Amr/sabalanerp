@@ -1,5 +1,6 @@
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 
 const safeId = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const hash = value => crypto.createHash('sha256').update(value).digest('hex');
@@ -35,7 +36,7 @@ function parseWorkstationDocument(text) {
   return document;
 }
 
-function verifyBaseReader(row, api, baseJson) {
+function verifyBaseReader(row, api, baseJson, registered = false) {
   const service = row.Config.Labels['com.docker.compose.service'];
   const entries = new Map();
   for (const line of row.Config.Env) {
@@ -48,9 +49,16 @@ function verifyBaseReader(row, api, baseJson) {
   if ((api ? !/^backend-api-[a-f0-9]{48}$/.test(service) || role !== 'erp-api'
            : service !== 'backend' || role !== 'standalone') ||
       entries.get('SABALAN_DATABASE_TRANSPORT') !== 'native-postgres-v1' ||
-      entries.get('BIOMETRIC_WORKSTATIONS_JSON') !== baseJson ||
-      entries.has('BIOMETRIC_WORKSTATION_REGISTRY_DIR') ||
-      row.Mounts.some(mount => path.posix.resolve('/', mount.Destination) === '/run/sabalan-biometric-registry')) {
+      entries.get('BIOMETRIC_WORKSTATIONS_JSON') !== baseJson) {
+    throw new Error('Biometric reader does not match the protected base.');
+  }
+  const target = '/run/sabalan-biometric-registry';
+  const mounts = row.Mounts.filter(mount => path.posix.resolve('/', mount.Destination) === target);
+  const [mount] = mounts;
+  if (registered ? entries.get('BIOMETRIC_WORKSTATION_REGISTRY_DIR') !== target ||
+      mounts.length !== 1 || mount.Type !== 'bind' || mount.Source !== '/var/lib/sabalanerp/biometric-registry' ||
+      mount.Destination !== target || mount.RW !== false || mount.Propagation !== 'rprivate' :
+      entries.has('BIOMETRIC_WORKSTATION_REGISTRY_DIR') || mounts.length) {
     throw new Error('Biometric reader does not match the protected base.');
   }
   return entries;
@@ -59,9 +67,13 @@ function verifyBaseReader(row, api, baseJson) {
 // The protected caller owns the pinned reader inventory, custody and release
 // gates. The resulting document is private and must never be logged.
 export function validatePc03Addition({ baseJson, activeApi, worker, provisioningJson }) {
-  const pc03 = 'SABALAN-ACCOUNTING-PC03';
   verifyBaseReader(activeApi, true, baseJson);
   verifyBaseReader(worker, false, baseJson);
+  return additiveCandidate(baseJson, provisioningJson);
+}
+
+function additiveCandidate(baseJson, provisioningJson) {
+  const pc03 = 'SABALAN-ACCOUNTING-PC03';
   const base = parseWorkstationDocument(baseJson);
   const addition = parseWorkstationDocument(provisioningJson);
   if (!Object.hasOwn(base, 'SABALAN-ACCOUNTING-PC02') || !Object.hasOwn(base, 'SABALAN-LAPTOP-BIOMINI')) {
@@ -95,7 +107,7 @@ function privateComparison(compare) {
 
 // Use the protected reader inventory's carrier and binding fields. The caller
 // authenticates the publication, claims and complete census under its lease.
-function nativePair({ carriers, readers }, rows, document) {
+function nativePair({ carriers, readers }, rows, document, registered = false) {
   const requireMatch = condition => { if (!condition) throw new Error(); };
   requireMatch([carriers, rows].every(list => Array.isArray(list) && list.length === 2) &&
     Array.isArray(readers) && readers.length === 1 && carriers[0].id !== carriers[1].id);
@@ -116,12 +128,16 @@ function nativePair({ carriers, readers }, rows, document) {
       typeof state.StartedAt === 'string' && Number.isFinite(Date.parse(state.StartedAt)) &&
       Number.isSafeInteger(count) && count >= 0 &&
       hash(JSON.stringify([state.Pid, state.StartedAt, count])) === pin.instanceSha256);
-    const env = verifyBaseReader(row, name === service, document);
+    const env = verifyBaseReader(row, name === service, document, registered);
     if (name === service) requireMatch(image === row.Image && labels['io.sabalan.browser.build-id'] === buildId &&
       env.get('ERP_API_BUILD_ID') === buildId && env.get('ERP_API_IMAGE') === image);
     return row;
   }
   return { activeApi: pinned(service), worker: pinned('backend') };
+}
+
+function binding(baseJson, provisioningJson, candidate) {
+  return hash(JSON.stringify(['sabalan-pc03-addition/v1', baseJson, provisioningJson, candidate]));
 }
 
 export function preflightNativePc03(input) {
@@ -136,10 +152,26 @@ export function preflightNativePc03(input) {
       nativePair(fresh.inventory, fresh.rows, document);
     });
     return Object.freeze({
+      bindingSha256: () => binding(baseJson, provisioningJson, candidate),
       verifyOriginal: fresh => privateComparison(() => { nativePair(inventory, fresh, baseJson); }),
       verifyCandidate: readback(candidate),
       verifyPrevious: readback(baseJson),
     });
+  });
+}
+
+// Generation one is the unchanged base with an empty registry. Only the
+// protected writer may publish the separate generation-two addition.
+export function bindPc03Registration({baseJson, provisioningJson, bindingSha256, inventory}) {
+  return privateComparison(() => {
+    const candidate = additiveCandidate(baseJson, provisioningJson);
+    if (binding(baseJson, provisioningJson, candidate) !== bindingSha256) throw new Error();
+    const pins = structuredClone(inventory);
+    const check = expected => observed => privateComparison(() => {
+      nativePair(pins, observed.rows, baseJson, true);
+      if (!isDeepStrictEqual(observed.entries, expected)) throw new Error();
+    });
+    return Object.freeze({verifyEmpty:check({}), verifyPublished:check(JSON.parse(provisioningJson))});
   });
 }
 

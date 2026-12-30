@@ -408,6 +408,65 @@ export async function nativePc03Owner() {
   return Object.freeze({guard, rollback, anchor:acquired.hash, maintenanceSha256, composeBase:settings.composeBase});
 }
 
+// A deployment checkpoint or carrier decision cannot authorize registration.
+// Only a distinct live add owner can supply the independently approved pin,
+// reader inventory, custody and generation-two preparation callbacks. No
+// launcher issues this authority until the registration gates are installed.
+export async function registerNativePc03(owner, frame, bindingSha256) {
+  let input;
+  try {
+    const workstationId = 'SABALAN-ACCOUNTING-PC03';
+    required(liveOwners.has(owner) && owner.action === 'add' && owner.workstationId === workstationId &&
+      digest(bindingSha256) && owner.bindingSha256 === bindingSha256);
+    const {bindPc03Registration, consumePc03Frame} = await import('./biometric-pc03.mjs');
+    let bound;
+    consumePc03Frame(frame, provisioningJson => {
+      bound = bindPc03Registration({baseJson:owner.baseJson, provisioningJson, bindingSha256,
+        inventory:owner.inventory});
+      input = Buffer.from(provisioningJson);
+    });
+    const guard = async () => required(liveOwners.has(owner) && await owner.assertOwnership() === true);
+    await guard();
+    const settings = deploymentSettings();
+    required(settings.reports === owner.reports && settings.composeBase() === owner.baseJson);
+    const state = configurationState(owner.reports);
+    const original = state.current();
+    required(original?.generation === 1 && digest(original.recoveryReference));
+    const {registry, recovery} = owner;
+    const base = registry.parseRegistryBase(owner.baseJson);
+    async function readback(verify, expected) {
+      await guard();
+      const {expectedIds, rows} = await owner.inspectFleet();
+      verifyBiometricFleet(registry, base, expectedIds, rows);
+      const entries = registry.readRegistry(registrySource, base, true);
+      verify({rows, entries});
+      for (const row of rows) verifyRunningBind(row);
+      required(isDeepStrictEqual(registry.readRegistry(registrySource, base, true), entries));
+      settings.check();
+      required(isDeepStrictEqual(state.current(), expected));
+      await guard();
+    }
+    await readback(bound.verifyEmpty, original);
+    const controller = {async withProtectedLease(action, id, work) {
+      required(action === 'add' && id === workstationId);
+      await guard();
+      return work(owner);
+    }};
+    const result = await runProtectedBiometricOperation(controller, registry, recovery, 'add',
+      {workstationId, transportKeyId:'transport-v1', input});
+    required(result.operationId === owner.operationId && result.generation === 2 &&
+      digest(result.recoveryReference) && result.recoveryReference !== original.recoveryReference &&
+      result.reference === result.recoveryReference && digest(result.journalAnchor));
+    await readback(bound.verifyPublished, {generation:2, recoveryReference:result.recoveryReference});
+  } catch {
+    // Includes uncertain post-publication outcomes. Reconcile before retry.
+    throw new Error('BIOMETRIC_PC03_REGISTRATION_UNPROVEN');
+  } finally {
+    if (Buffer.isBuffer(frame)) frame.fill(0);
+    input?.fill(0);
+  }
+}
+
 export function withVerifiedDeploymentOwner(request, work) {
   return withHost(request, work, false);
 }

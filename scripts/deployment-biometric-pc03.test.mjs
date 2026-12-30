@@ -195,3 +195,56 @@ test('preflight rejects incomplete, substituted or unhealthy readers and never f
     assert.throws(() => preflightNativePc03(input), { message: 'Native PC03 comparison failed.' });
   }
 });
+
+test('the private preflight pin binds the exact original base and installer bytes', () => {
+  const input = preflight();
+  const pin = preflightNativePc03(input).bindingSha256();
+  assert.match(pin, /^[a-f0-9]{64}$/);
+  assert.equal(preflightNativePc03(preflight()).bindingSha256(), pin);
+  for (const change of [
+    {provisioningJson: input.provisioningJson + '\n'},
+    {provisioningJson: request({[pc03]: station(8)}).provisioningJson},
+    {baseJson: baseJson + ' ', ...observation(baseJson + ' ')},
+  ]) assert.notEqual(preflightNativePc03({...input, ...change}).bindingSha256(), pin);
+});
+
+function registeredPair() {
+  const pair = observation(baseJson, 10);
+  for (const row of pair.rows) {
+    row.Config.Env.push('BIOMETRIC_WORKSTATION_REGISTRY_DIR=/run/sabalan-biometric-registry');
+    row.Mounts.push({Destination:'/run/sabalan-biometric-registry', Type:'bind', RW:false,
+      Source:'/var/lib/sabalanerp/biometric-registry', Propagation:'rprivate'});
+    row.HostConfig = {Privileged:false};
+  }
+  return pair;
+}
+
+test('live registration keeps both approved bases intact and requires only the original PC03 in the registry', async () => {
+  const { bindPc03Registration } = await import('../deploy/scripts/biometric-pc03.mjs');
+  const input = {baseJson, provisioningJson:request().provisioningJson, inventory:registeredPair().inventory,
+    bindingSha256:preflightNativePc03(preflight()).bindingSha256()};
+  const bound = bindPc03Registration(input);
+  const check = {rows:registeredPair().rows, entries:{[pc03]:station(6)}};
+  assert.equal(bound.verifyEmpty({...check, entries:{}}), undefined);
+  assert.throws(() => bound.verifyEmpty(check));
+  assert.equal(bound.verifyPublished(check), undefined);
+  assert.equal(JSON.stringify(bound), '{}');
+  const failed = {message:'Native PC03 comparison failed.'};
+  for (const entries of [{}, {[pc03]:station(8)}, {...check.entries, OTHER:station(8)}])
+    assert.throws(() => bound.verifyPublished({...check, entries}), failed);
+  for (const change of [{baseJson:baseJson + ' '}, {provisioningJson:input.provisioningJson + ' '}, {bindingSha256:sha('other')}])
+    assert.throws(() => bindPc03Registration({...input, ...change}), failed);
+  for (const index of [0,1]) {
+    for (const change of [
+      row => { row.Config.Env[1] += ' '; },
+      row => { row.Config.Env.pop(); },
+      row => { row.State.Pid++; },
+      row => { row.State.Health.Status = 'starting'; },
+      row => { row.Mounts[0].RW = true; },
+    ]) {
+      const pair = registeredPair();
+      change(pair.rows[index]);
+      assert.throws(() => bound.verifyPublished({...check, rows:pair.rows}), failed);
+    }
+  }
+});

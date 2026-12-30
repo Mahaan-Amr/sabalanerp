@@ -37,3 +37,16 @@ test('native comparison owner refuses an unbound session before reading private 
   const { nativePc03Owner } = await import('../deploy/scripts/biometric-registry-host.mjs');
   await assert.rejects(nativePc03Owner(), {message: 'BIOMETRIC_CONFIGURATION_UNPROVEN'});
 });
+
+test('a caller-supplied owner cannot register PC03 and loses its private frame on refusal', async () => {
+  const {registerNativePc03} = await import('../deploy/scripts/biometric-registry-host.mjs');
+  const frame = Buffer.from('private input');
+  let consulted = false;
+  const owner = {action:'add', workstationId:'SABALAN-ACCOUNTING-PC03', assertOwnership() {
+    consulted = true;
+    return true;
+  }};
+  await assert.rejects(registerNativePc03(owner, frame, 'a'.repeat(64)), {message:'BIOMETRIC_PC03_REGISTRATION_UNPROVEN'});
+  assert.equal(consulted, false);
+  assert.ok(frame.every(byte => byte === 0));
+});

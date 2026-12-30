@@ -1,3 +1,4 @@
+import {bindReaderRecovery} from './biometric-reader-recovery-pin.mjs';
 import {issueAutomaticInstallation} from './biometric-installation-issuer.mjs';
 import fs from 'node:fs';
 import {randomBytes,createHash} from 'node:crypto';
@@ -76,7 +77,9 @@ function evidence(inputs, challenge, reply, started) {
 
   // The recovery custodian measures the definition and restore independently.
   // Never synthesize recovery readiness from the observer or transfer account.
-  const {readerRecovery:e} = recovery;
+  const e = command === 'installation-drain-check'
+    ? bindReaderRecovery(recovery.readerRecovery,policy.inventorySha256,source.readerRecovery.workerDefinitionSha256)
+    : recovery.readerRecovery;
   check(recovery.format === 'sabalan-biometric-installation-recovery/v1' &&
     recovery.approvalSha256 === approvalSha256 && recovery.maintenanceSha256 === maintenanceSha256 &&
     e.executorSha256 === manifest.earlyRecovery && e.inventorySha256 === policy.inventorySha256 &&

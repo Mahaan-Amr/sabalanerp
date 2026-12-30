@@ -429,8 +429,34 @@ function recoveryFacts(input,cut,head) {
   return {...result,fleet};
 }
 
-async function sample(input,cut,routing) {
-  const {session,scope,advisory,beat,prior} = cut;
+async function recoveryObservation(input,cut,preview) {
+  const {prior,session,scope,deployment} = cut;
+  if (!prior) return scope;
+  const {inventory,inventorySha256} = prior;
+  check(hash(inventory) === inventorySha256);
+  const template = scope.readerRecovery;
+  let readerRecovery;
+  if (['installation-drain-check','installation-drain'].includes(input.command)) {
+    const {bindReaderRecovery} = await import('./biometric-reader-recovery-pin.mjs');
+    const lease = await host.observeBiometricLease(session);
+    async function guard() {
+      checkIngress();
+      check(same(cut,snapshot(input)) && same(lease,await host.observeBiometricLease(session)) &&
+        lease.expires > Date.now()+30000);
+      return true;
+    }
+    const rows = deployment.trimEnd().split('\n').map(line=>JSON.parse(line));
+    const definition = await host.previewAdministrativeWorker(session,inventory,rows,preview,guard);
+    readerRecovery = bindReaderRecovery(template,inventorySha256,definition);
+    if (input.command === 'installation-drain')
+      check(same(readerRecovery,await host.observeArchivedReaderRecovery(template)));
+  } else readerRecovery = await host.observeArchivedReaderRecovery(template);
+  check(readerRecovery.inventorySha256 === inventorySha256);
+  return {...scope,readerRecovery};
+}
+
+async function sample(input,cut,routing,scope) {
+  const {session,advisory,beat,prior} = cut;
   const {deploymentId,releaseId,targetCommit,operationId,command,maintenanceSha256,recoveryHandoff,sessionPath} = input;
   const lease = await host.observeBiometricLease(session);
   const {databaseOid,systemIdentifier,holder:[pid,birth],expires} = lease;
@@ -439,7 +465,7 @@ async function sample(input,cut,routing) {
   const closed = command === 'installation-drained';
   const head = await routing.readPublication();
   let facts;
-  if (cut.closure) facts = recoveryFacts(input,cut,head);
+  if (cut.closure) facts = recoveryFacts(input,{...cut,scope},head);
   else {
     const observed = census(head,session,prior,closed);
     const inventorySha256 = inventoryHash(session,prior,beat,observed,maintenanceSha256,closed);
@@ -457,7 +483,7 @@ async function sample(input,cut,routing) {
     rollbackInventory:scope.rollbackInventory,...facts};
 }
 
-export async function observeReaders(input) {
+export async function observeReaders(input,preview) {
   try {
     check(process.platform === 'linux' && process.geteuid() === 0 &&
       ((input.command === 'installation-initialize' &&
@@ -473,9 +499,10 @@ export async function observeReaders(input) {
     const routing = new BrowserRoutingStore({directory:state+'/erp-blue-green/publications'});
     const cut = snapshot(input);
     checkIngress();
-    const first = await sample(input,cut,routing);
+    const scope = await recoveryObservation(input,cut,preview);
+    const first = await sample(input,cut,routing,scope);
     const observedAt = Date.now();
-    const second = await sample(input,cut,routing);
+    const second = await sample(input,cut,routing,scope);
     checkIngress();
     check(same(first,second) && same(cut,snapshot(input)) && Date.now() > observedAt);
     const result = {source:{...first,observedAt},deployment:cut.deployment,

@@ -1,3 +1,4 @@
+import {archivedReaderRecovery} from './biometric-reader-recovery-pin.mjs';
 /**
  * Independent backup owner only. A successful comparison grants no authority.
  * No signing, response construction, private key access, CLI or caller-supplied policy.
@@ -2027,6 +2028,11 @@ export function installationReviewInputs(operationId, command, kind) {
   let recovery, drain, drainDecisionSha256, stage, initialization;
   if (!['installation-preflight','installation-inventory'].includes(command)) {
     recovery = json(capture(keys+'/recovery.json',0,0o400,16384));
+    if (command !== 'installation-drain-check' && recovery.readerRecovery.inventorySha256 === null) {
+      const readerRecovery = archivedReaderRecovery(recovery.readerRecovery,fs.readdirSync(storage),
+        name=>capture(storage+'/'+name,uid,0o600,65536),admissionHistoryVerifier());
+      recovery = {...recovery,readerRecovery};
+    }
     if (returning || initializing) {
       const inventory = recovery.readerRecovery.inventorySha256;
       check(digest(inventory));

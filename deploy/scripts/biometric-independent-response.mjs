@@ -40,14 +40,18 @@ export function verifyIndependentResponse({proposal, request, response, publicKe
     const reader = closed || checking || drain || binding.command === 'installation-inventory';
     const registration = kind === 'registration' || kind === 'registration-prepared';
     const returning = kind === 'enrolled-return';
-    if (!registration && !returning) check((staged ? stage : kind === 'installation-gate') && (prepare || stage || reader || binding.command === 'installation-preflight') &&
-      binding.phase === (stage ? 'MUTATION_STARTED' : prepare ? 'REMOTE_CHECKPOINT_VERIFIED' : reader ? 'TRAFFIC_BLOCKED' : 'PREFLIGHT') &&
+    const inner = kind === 'installation' || kind === 'initial';
+    const completing = kind === 'installation-completion';
+    const initializing = binding.command === 'installation-initialize';
+    if (!registration && !returning && !inner) check((staged ? stage : completing ? initializing : kind === 'installation-gate') &&
+      (initializing || prepare || stage || reader || binding.command === 'installation-preflight') &&
+      binding.phase === (stage || initializing ? 'MUTATION_STARTED' : prepare ? 'REMOTE_CHECKPOINT_VERIFIED' : reader ? 'TRAFFIC_BLOCKED' : 'PREFLIGHT') &&
       [operationId, proposal.policySha256, proposal.sourceSha256, binding.approvalSha256,
         binding.maintenanceSha256, binding.installationRequestSha256, recoveryHandoff].every(digest) &&
       binding.rollbackReleaseSetSha256 === rollbackReleaseSetSha256 &&
-      (prepare || stage || reader ? digest(rollbackReleaseSetSha256) : rollbackReleaseSetSha256 === null));
+      (initializing || prepare || stage || reader ? digest(rollbackReleaseSetSha256) : rollbackReleaseSetSha256 === null));
     const {format, kind: requestedKind, operationId: requestedId, ...fields} = document(request);
-    const requested = staged ? {...binding,stagedFleetSha256:proposal.stagedFleetSha256} : binding;
+    const requested = completing ? {...binding,completed:proposal.completed} : staged ? {...binding,stagedFleetSha256:proposal.stagedFleetSha256} : binding;
     check(format === 'sabalan-biometric-review/v1' && requestedKind === kind && requestedId === operationId &&
       same(fields, requested) && sha(request) === proposal.requestSha256 &&
       request.equals(Buffer.from(JSON.stringify({format, kind, operationId, ...requested}) + '\n')));
@@ -58,6 +62,22 @@ export function verifyIndependentResponse({proposal, request, response, publicKe
     check(signature.length === 64 && verify(null, Buffer.concat([domain, payload]), publicKey, signature));
     const signed = document(payload);
     const p = signed.proof;
+    if (inner) {
+      check(binding.command === 'initialize' && binding.action === 'initialize' && binding.generation === 0 &&
+        binding.phase === 'MUTATION_STARTED' && binding.recoveryReference === null && binding.journalAnchor === null &&
+        same(signed,{format:'sabalan-biometric-independent/v1',kind,approved:true,requestSha256:proposal.requestSha256,
+          proof:proposal.proof}) && p.format === 'sabalan-biometric-carriers/v1' && p.target === 'production' &&
+        p.operationId === operationId && p.releaseId === binding.releaseId && p.recoveryReference === null &&
+        p.installation === binding.installation && p.closureSha256 === binding.closureSha256 && same(p.images,binding.images) &&
+        [operationId,proposal.policySha256,proposal.sourceSha256,p.independentAdmission,p.restore,p.independentReadback,
+          p.encryptedBackup,p.initialMemberSha256,p.installation,p.closureSha256,p.recoveryReadySha256].every(digest) &&
+        [now,p.validFrom,p.expiresAt,binding.leaseExpiresAt].every(Number.isSafeInteger) &&
+        p.validFrom <= now && p.expiresAt > now+30000 && p.expiresAt <= binding.leaseExpiresAt &&
+        (kind === 'initial' ? same(p.preparation,binding.preparation) && p.preparation.generation === 1 &&
+          p.preparation.previous === null && p.preparation.operationId === operationId && digest(p.preparation.journalAnchor) &&
+          p.encryptedBackup === p.preparation.reference : !Object.hasOwn(p,'preparation') && !Object.hasOwn(binding,'preparation')));
+      return;
+    }
     if (returning) {
       check(binding.command === 'enrolled-rollback-carriers' && binding.action === 'return' && binding.generation === 1 &&
         ['MUTATION_STARTED','MIGRATIONS_APPLIED','RELEASE_STARTED'].includes(binding.phase) &&
@@ -130,6 +150,17 @@ export function verifyIndependentResponse({proposal, request, response, publicKe
           same(p.readerRecovery, proposal.readerRecovery) &&
           sha(JSON.stringify(p.readerRecovery)) === p.recoveryReadySha256);
       }
+    }
+    if (initializing) {
+      for (const key of ['stagedOperationId','stagedFleetSha256','inventorySha256','closureSha256','recoveryReadySha256',
+        'legacyCheckpoint','rollbackInventory','independentReadback','initialMemberSha256'])
+        check(digest(p[key]) && p[key] === proposal[key]);
+      check(p.stagedOperationId !== operationId && p.closureSha256 === binding.closureSha256 &&
+        !Object.hasOwn(binding,'completed') && (completing ? same(p.completed,proposal.completed) &&
+          p.completed.generation === 1 && p.completed.installation === binding.installation &&
+          p.completed.operationId !== operationId && p.completed.recoveryReference !== p.legacyCheckpoint &&
+          [p.completed.operationId,p.completed.recoveryReference,p.completed.journalAnchor].every(digest)
+          : !Object.hasOwn(p,'completed')));
     }
     if (staged) check(digest(p.stagedFleetSha256) && !Object.hasOwn(binding,'stagedFleetSha256') &&
       p.stagedFleetSha256 === proposal.stagedFleetSha256);

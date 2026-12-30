@@ -100,8 +100,24 @@ function evidence(inputs, challenge, reply, started) {
   } else {
     const {legacy,initialMemberSha256} = recovery;
     const {closureSha256} = source;
+    let members = {};
+    if (command === 'installation-initialize') {
+      members = inputs.measure(source);
+      Object.assign(policy,inputs.initialization,{gateDecisionSha256});
+      if (kind === 'installation' || kind === 'initial') {
+        policy.installation = {cut:source.installation.cut,...legacy,heartbeat:source.heartbeat};
+        if (kind === 'initial') policy.installationRequestSha256 = source.localFiles[operationId+'-installation.json'];
+      }
+      if (kind === 'initial' || kind === 'installation-completion') {
+        const registry = Buffer.from(source.registryJournal);
+        records.set('registry.jsonl',registry);
+        policy.registryJournalSha256 = sha(registry);
+      }
+    }
     const restore = file({format:'sabalan-biometric-restore-readiness/v1',operationId,requestSha256,legacy,
-      initialMemberSha256,closureSha256,readerRecovery:e,recoveryHandoff:policy.recoveryHandoff,members:{}});
+      initialMemberSha256,closureSha256,readerRecovery:e,recoveryHandoff:policy.recoveryHandoff,members,
+      ...(kind === 'installation-completion' ? {independentReadback:hash({members,completed:source.completed,
+        sourceSha256:policy.sourceSha256})} : {})});
     records.set('restore.json',restore);
     Object.assign(policy,{legacy,closureSha256,restoreSha256:sha(restore)});
     if (kind === 'enrolled-return') {
@@ -143,7 +159,7 @@ export async function collectInstallationReview(operationId,command,kind) {
   current();
   const {policy,records} = evidence(inputs,challenge,reply,started);
   const prefix = root+'/'+kind+'.';
-  if (kind !== 'installation-staged') fs.mkdirSync(root,{mode:0o700});
+  if (!['installation-staged','initial','installation-completion'].includes(kind)) fs.mkdirSync(root,{mode:0o700});
   records.set('policy.json',file(policy));
   write(prefix+'decision.json.automatic',file(challenge));
   for (const [name,bytes] of records) write(prefix+name,bytes);

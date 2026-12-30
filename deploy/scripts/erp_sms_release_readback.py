@@ -137,7 +137,35 @@ def _release_readback(*, lock, session, guard):
                     and named.st_ctime_ns == final_inode.st_ctime_ns and final_raw == raw)
             now = datetime.now(timezone.utc)
             require(at <= now and expires > now + timedelta(seconds=30))
-            return final
+            completed, = [row for row in rows if row['event'] == 'biometric-installation-completed']
+            require(completed['phase'] == 'MUTATION_STARTED' and completed['sequence'] < migrated['sequence']
+                    and completed['details']['generation'] == 1)
+
+            retained = raw
+
+            def release_journal(enrolled_cut, staged, reference):
+                nonlocal retained
+                # Before replacing the enrolled Worker only the original owner
+                # may renew. Never accept a second phase or rebase the prefix.
+                require(all(re.fullmatch('[a-f0-9]{64}', value) for value in (enrolled_cut, staged, reference))
+                        and completed['details']['recoveryReference'] == reference
+                        and hashlib.sha256(json.dumps([staged, completed['hash'], reference],
+                            separators=(',', ':')).encode('ascii')).hexdigest() == enrolled_cut)
+                active_now, current_pin, journal_now, history = snapshot()
+                require(_same_json(active_now, final) and current_pin == pin
+                        and os.path.samestat(named, journal_now) and history.startswith(retained))
+                last_at, until = at, expires
+                if len(history) > len(raw):
+                    for row in entries(history[len(raw):], beat['sequence'], beat['hash']):
+                        next_at, new_expiry = heartbeat(row, target)
+                        require(last_at <= new_expiry - duration < until)
+                        last_at, until = next_at, new_expiry
+                clock = datetime.now(timezone.utc)
+                require(last_at <= clock and until > clock + timedelta(seconds=30))
+                live()
+                retained = history
+
+            return final, release_journal
         except Exception:
             raise RuntimeError('ERP_SMS_RELEASE_READBACK_HOLD') from None
 

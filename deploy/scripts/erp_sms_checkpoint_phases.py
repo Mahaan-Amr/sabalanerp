@@ -459,7 +459,7 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
 
                     def after_transition(observe, quiet):
                         owned()
-                        migrated, enrolled_worker = observe()
+                        migrated, enrolled_worker, enrollment = observe()
                         marker = _checkpoint_marker(lock=lock, session=migrated, pin=pin,
                             phase='MIGRATIONS_APPLIED', enrolled_worker=enrolled_worker)
                         check(migrated, quiet)
@@ -499,6 +499,8 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
 
                                 sealed = configuration()
                                 worker = enrolled_worker()
+                                pointer_pin, prepared_pin, enrolled_cut, enrolled_id, fleet_digest = enrollment
+                                require(worker == enrolled_id and (sealed[0][1], sealed[1][1]) == (pointer_pin, prepared_pin))
                                 prior()
                                 read = _release_readback(lock=lock, session=migrated, guard=owned)
                                 execute(migrated, 'begin-release', after, prior)
@@ -507,7 +509,7 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
 
                                 def retained_worker():
                                     owned()
-                                    require(configuration() == sealed and census('RELEASE_STARTED')[1] == worker)
+                                    require(configuration() == sealed and census('RELEASE_STARTED') == (fleet_digest, worker))
                                     return worker
 
                                 boundary = _checkpoint_marker(lock=lock, session=started, pin=pin,
@@ -520,7 +522,10 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                                 drained_release()
                                 renew_started = _sms_heartbeat(**common, session=started,
                                     plan_raw=config['plan_raw'], after_retention=True)
-                                require(renew_started() is True and _same_json(read(), started))
+                                require(renew_started() is True)
+                                observed, release_journal = read()
+                                require(_same_json(observed, started))
+                                release_journal(enrolled_cut, fleet_digest, sealed[0][0]['recoveryReference'])
                                 drained_release()
                                 report, measured, report_pin = execute(started, 'performance-identity',
                                     after, drained_release, deadline_limit=deadline)
@@ -539,6 +544,7 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                                 def stopped():
                                     drained_release()
                                     performance()
+                                    release_journal(enrolled_cut, fleet_digest, sealed[0][0]['recoveryReference'])
 
                                 from erp_sms_release_edge import _release_edge
                                 from erp_sms_worker_observation import _observe_candidate_worker

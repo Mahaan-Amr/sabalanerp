@@ -140,7 +140,7 @@ def _sms_phase_readback(*, lock, session, prepare_installation=None, enrollment_
                         and prepared['operationId'] == details['operationId']
                         and prepared['reference'] == value['recoveryReference'])
                 guard()
-                return identity, seal, hashlib.sha256(encoded([staged, completed['hash'], value['recoveryReference']])).hexdigest(), worker
+                return identity, seal, hashlib.sha256(encoded([staged, completed['hash'], value['recoveryReference']])).hexdigest(), worker, staged
 
             pins = generation_one(prior)
             _public_maintenance(lock, held)
@@ -196,7 +196,9 @@ def _sms_phase_readback(*, lock, session, prepare_installation=None, enrollment_
                                     and set(renewal['details']) == {'leaseExpiresAt'})
                     guard()
                     return pins[3]
-                return current, enrolled_worker
+                # Retain exactly what the independent inspection compared.
+                # This tuple cannot authorize a launch or replace live checks.
+                return current, enrolled_worker, pins
             return current
         except Exception:
             raise RuntimeError('ERP_SMS_PHASE_READBACK_HOLD') from None

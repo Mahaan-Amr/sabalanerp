@@ -276,7 +276,7 @@ committed cheque decision with the exact deployment, release, target,
 checkpoint and qualification in the same read-only observation. After the
 transition it repeats that comparison and checks the new session, journal
 append and first heartbeat. The function returns the RELEASE_STARTED session,
-a recheck of the stopped fleet, the existing GATES_PASSED admission reader
+a recheck of the stopped fleet, the existing GATES_PASSED admission reader,
 a one-use post-launch observer and a reader for the four performance
 environment values. The owner reserves a new private report for the candidate
 database identity after migration. An existing report or uncertain completion
@@ -284,7 +284,15 @@ stops this run. The infrastructure measurement uses the candidate Git tree,
 the pinned native overlays and the read-only registry mount observed on the
 enrolled Worker. It is a Compose config measurement only. The release render
 must consume these values under the same owner and the live Worker must
-match all four. Before handoff, the owner checks the
+match all four. While the enrolled pair remains stopped, the owner retains
+the original inspected digest of the fleet, completion row and registry
+reference across both migrations and release admission. It compares both
+configuration file identities and accepts only consecutive lease renewals
+after the first release heartbeat. The private candidate renderer also checks
+the two original staged IDs, mounts and registry base against this digest.
+These comparisons alone cannot authorize Worker replacement.
+
+Before handoff, the owner checks the
 original Edge publication and all five unresolved socket intents. The
 observer requires a full candidate ID from creation, the archived terminal
 claim, a healthy new Worker with its own guardian and namespace, the same

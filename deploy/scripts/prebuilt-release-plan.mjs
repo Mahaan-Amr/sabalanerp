@@ -64,7 +64,7 @@ const workerRecoveryFiles=scripts(['erp-installation-prefix.mjs','erp-installati
  'biometric-legacy-journal.mjs','biometric-legacy-replay.mjs',
  'erp-worker-rollback-compose.mjs','erp-retained-api-rollback.mjs','erp-retained-api-recovery.mjs',
  'erp-worker-bind-identity.mjs','erp-worker-created.mjs','erp-retained-api-created.mjs','erp-enrolled-cut.mjs',
- 'erp-worker-staging-compose.mjs','erp-worker-release-staging.mjs','erp-worker-release-engine.mjs','erp-retained-api-staging.mjs',
+ 'erp-worker-staging-compose.mjs','erp-worker-release-staging.mjs','erp-release-enrolled-reader.mjs','erp-release-member-context.mjs','erp-worker-release-engine.mjs','erp-retained-api-staging.mjs',
  'erp-worker-restoration.mjs','erp-worker-recovery-index.mjs','erp-worker-previous-release.mjs',
  'erp-worker-recovery-member.mjs','erp-worker-definition.mjs',
  'canonical-previous-release-configuration.mjs']);

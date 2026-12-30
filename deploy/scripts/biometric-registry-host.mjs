@@ -815,8 +815,48 @@ function inspectCreatedReaders(context, plan, comparisons) {
 // environment. Never return the private document or Docker diagnostics.
 // Private release callback. Use host-owned validators for both the rollback
 // member and candidate, and never export the decrypted member or environment.
-async function withReleaseStaging(context, member, workerReference, enrolledId, consume) {
+async function withReleaseStaging(context, enrollment, readEnrollment, consume) {
+  const {settings, assertOwnership} = context;
+  const {remote, backupHost} = settings;
+  const {withReleaseMemberContext} = await import('./erp-release-member-context.mjs');
+  const recovery = bundle('biometricRegistryRecovery');
+  required(context.session.phase === 'RELEASE_STARTED' && context.reports === settings.reports &&
+    typeof recovery.workerRecoveryStorage === 'function' && await assertOwnership() === true);
+  await assertProtectedErpRemoteMount(remote, backupHost, false);
+  const mount = fs.statSync(remote);
+  const mounted = async () => {
+    required(await assertOwnership() === true);
+    await assertProtectedErpRemoteMount(remote, backupHost, false);
+    const now = fs.statSync(remote);
+    required(now.dev === mount.dev && now.ino === mount.ino && now.uid === mount.uid &&
+      (now.mode & 0o7777) === 0o700 && await assertOwnership() === true);
+    return true;
+  };
+  await withReleaseMemberContext({
+    context:{...context, assertOwnership:mounted},
+    read:installationHistoryReader(remote, mount), verifier:admissionHistoryVerifier(),
+    async readEnrollment() {
+      await mounted();
+      const result = await readEnrollment();
+      required(result.staged.stagedFleetSha256 === enrollment.stagedFleetSha256);
+      await mounted();
+      return result;
+    },
+    workerStorage: guard => recovery.workerRecoveryStorage({
+      localRoot:'/var/lib/sabalanerp/erp-worker-recovery',
+      remoteRoot:path.join(remote, 'erp-worker-recovery'), memoryRoot:'/run/sabalan-biometric-recovery',
+      localKey:settings.checkpointStorage.readSecret('DEPLOYMENT_LOCAL_ROLLBACK_KEY'),
+      remotePublicKey:settings.checkpointStorage.readConfiguredFile('DEPLOYMENT_REMOTE_RECOVERY_PUBLIC_KEY'),
+    }, guard),
+  }, (member, reference) => renderReleaseWorker({...context, assertOwnership:mounted},
+    member, reference, enrollment, consume));
+  await mounted();
+}
+
+async function renderReleaseWorker(context, member, workerReference, enrollment, consume) {
   const {session, settings, assertOwnership} = context;
+  const {enrolledId, stagedFleetSha256, enrolledCutSha256} = enrollment;
+  const {verifyReleaseEnrolledReader} = await import('./erp-release-enrolled-reader.mjs');
   required(session.phase === 'RELEASE_STARTED' && await assertOwnership() === true);
   const {withReleaseWorkerEngine} = await import('./erp-worker-release-engine.mjs');
   const registry = bundle('biometricWorkstationRegistry');
@@ -831,8 +871,9 @@ async function withReleaseStaging(context, member, workerReference, enrolledId, 
   required(images.length === 1 && images[0].Id === session.controlImage && await assertOwnership() === true);
   const inspect = () => {
     const rows = readerRows();
-    required(rows.length === 2 && digest(enrolledId));
-    for (const row of rows) requireNeverStartedReader(row);
+    required(verifyReleaseEnrolledReader({session, rows:context.rows, census:rows,
+      enrolledId, stagedFleetSha256, enrolledCutSha256, registry, base,
+      checkCreatedIdentity, preservedReaderMounts}) === enrolledId);
     const previous = rows.find(row => row.Id === enrolledId);
     required(previous?.Config.Labels['com.docker.compose.service'] === 'backend' &&
       previous.Image === session.rollbackReleaseSet.backend);
@@ -843,7 +884,7 @@ async function withReleaseStaging(context, member, workerReference, enrolledId, 
     const volumes = JSON.parse(docker(['volume','inspect',...names])).map(
       ({Name,Driver,Scope,Mountpoint,Options}) => ({Name,Driver,Scope,Mountpoint,Options}));
     const composeVersion = docker(['compose','version','--short']).replace(/^v/, '');
-    return {previous, volumes, composeVersion};
+    return {previous, volumes, composeVersion, readers:rows};
   };
   const observed = inspect();
   await withReleaseWorkerEngine({context, member, workerReference, image:images[0], ...observed,

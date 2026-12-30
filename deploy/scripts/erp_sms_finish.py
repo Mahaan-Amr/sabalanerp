@@ -85,11 +85,11 @@ def _finish_migrations_readback(*, lock, session, identity, graph, image_inspect
             require(not used)
             used = True
             guard()
-            current, enrolled_worker = observe()
+            current, enrolled_worker, enrollment = observe()
             require(_same_json(current, dict(original, phase=target))
                     and inputs(current) == (raw, retained))
             guard()
-            return current, enrolled_worker
+            return current, enrolled_worker, enrollment
         except Exception:
             raise RuntimeError('ERP_SMS_FINISH_READBACK_HOLD') from None
 

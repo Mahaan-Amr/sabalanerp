@@ -45,6 +45,18 @@ class RollbackSQL(TestCase):
         return dict(started=self.args['facts'][0], digest=hashlib.sha256(data).hexdigest(),
                     size=len(data), chunk=data.hex())
 
+    def test_active_lease_requires_exact_renewal_and_both_original_runtime_clients(self):
+        actors = (('sabalan-rt-' + '1'*48, 'a'*64), ('sabalan-rt-' + '2'*48, 'b'*64))
+        self.assertIsNone(reader._rollback_readback(**self.args, active_expiry=self.notice[2], actors=actors))
+        sql = self.query.call_args.args[0][-1]
+        for clause in ["d.phase='ROLLBACK_STARTED'", """d."activeKey"='production'""", self.notice[2],
+                       'd."completedAt" IS NULL', "interval '30 seconds'", "interval '1200 seconds'",
+                       'count(*) = 558', 'rollback-deploy-', 'pg_read_all_stats', actors[0][0], actors[1][0]]:
+            self.assertIn(clause, sql)
+        with self.assertRaises(RuntimeError):
+            reader._rollback_readback(**self.args, active_expiry=self.notice[2], actors=actors[:1])
+        self.query.assert_called_once()
+
     def test_pending_callback_checks_original_rollback_without_reporting_success(self):
         result = reader._rollback_readback(**self.args, pending_notice=self.notice)
         self.assertEqual(result, 'DEPLOYMENT_NOTIFICATION_PENDING')
@@ -140,7 +152,7 @@ class TerminalScope(TestCase):
         session = dict(phase='ROLLBACK_STARTED')
         reports = Mock(return_value=None)
         callback = reader._restored_terminal(**args, guard=lambda: None, session=session,
-            reports=reports, health=Mock(), history=lambda phase: (session, 1, 2))
+            reports=reports, actors=(('worker', 'a'), ('api', 'b')), health=Mock(), history=lambda phase: (session, 1, 2))
 
         @contextmanager
         def scope(**kwargs):
@@ -150,12 +162,17 @@ class TerminalScope(TestCase):
                 if pending:
                     self.assertEqual(check(1, 2, 3), 'DEPLOYMENT_NOTIFICATION_PENDING')
                 return ('COMPLETED_WITH_NOTIFICATION_FAILURE' if pending else 'ROLLED_BACK', 1, 2)
-            yield None, None, after
+            yield None, None, after, lambda: 'expiry'
 
         verdict = 'DEPLOYMENT_NOTIFICATION_PENDING' if pending else None
         with patch.object(journal, '_rollback_finish_journal', scope), patch.object(
                 reader, '_rollback_readback', return_value=verdict) as compare:
-            with callback() as (_, _, finish):
+            with callback() as (_, _, finish, active):
+                compare.return_value = None
+                active()
+                self.assertEqual(compare.call_args.kwargs['active_expiry'], 'expiry')
+                compare.reset_mock()
+                compare.return_value = verdict
                 finish()
                 self.assertEqual(compare.call_count, 2 if pending else 1)
             with self.assertRaises(Exception), callback():

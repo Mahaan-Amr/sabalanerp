@@ -198,3 +198,85 @@ def _notice_result(reply, expected='COMPLETED'):
             and type(row['code']) is str and row['code'] and type(row['message']) is str
             and (row['code'] == 'P2021') == (reply.returncode == 4))
     return 'COMPLETED_WITH_NOTIFICATION_FAILURE'
+
+
+def _publish_restored(*, lock, session, identity, pin, candidate, retained, deadline,
+                      closed, active, live_pair, terminal):
+    """Return the original pre-stage readers under the one-use rollback observer."""
+    parent, held = os.getpid(), lock.check()
+    operation = session['deploymentId']
+    require(session['phase'] == 'ROLLBACK_STARTED' and candidate == pin['fleet']['backend']['container'])
+
+    def remaining():
+        require(os.getpid() == parent and lock.check() == held)
+        left = deadline - time.monotonic()
+        require(0 < left <= 900)
+        return left
+
+    def verify():
+        remaining()
+        require(active() is None)
+        require(_sms_checkpoint_retention(lock=lock, session=session, stage='AFTER_CHECKPOINT') == retained)
+        remaining()
+
+    def idle():
+        require(not _docker('ps', '-aq', '--no-trunc', '--filter',
+                            'label=io.sabalan.deployment.id=' + operation).strip())
+        remaining()
+
+    def command(action, boundary, outcome=None):
+        verify()
+        graph = transport.render_graph(ENV_FILE, identity, ROOT)
+        image, = json.loads(_docker('image', 'inspect', session['controlImage']))
+        argv, env = _drained_command(session=session, identity=identity, graph=graph, image_inspect=image,
+            action=action, after_retention=True,
+            retention_sha256=retained['DEPLOYMENT_REMOTE_RETENTION_RECEIPT_SHA256'])
+        try:
+            require(all(env[key] == value for key, value in retained.items()))
+            _render_checkpoint(argv, env, graph, identity)
+            require(transport.verify_control_graph(operation, graph, candidate)
+                    == transport.verify_original_roles(identity, graph, pin['release']['operation']))
+            require(boundary() is None and active_sql() is None and boundary() is None)
+            if outcome is not None:
+                before(outcome)
+            verify()
+            idle()
+            output = subprocess.PIPE if action == 'notify-rollback' else subprocess.DEVNULL
+            timeout = min(remaining(), 90)
+            with subprocess.Popen(argv, cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
+                                  stdout=output, stderr=output) as child:
+                try:
+                    out, err = child.communicate(timeout=timeout)
+                except BaseException as error:
+                    child.kill()
+                    child.wait()
+                    if isinstance(error, subprocess.TimeoutExpired):
+                        return None
+                    raise
+                return subprocess.CompletedProcess(argv, child.returncode, out, err)
+        finally:
+            env.clear()
+
+    verify()
+    with terminal() as (off, before, finish, active_sql):
+        reply = command('rollback-off', closed)
+        idle()
+        off()
+        if reply is None or reply.returncode != 0:
+            raise RuntimeError('ERP_SMS_ROLLBACK_DEACTIVATION_UNPROVEN')
+        reply = command('notify-rollback', live_pair)
+        idle()
+        if reply is None:
+            raise RuntimeError('ERP_SMS_ROLLBACK_NOTICE_UNPROVEN')
+        outcome = _notice_result(reply, 'ROLLED_BACK')
+
+        action = 'finish-rollback' if outcome == 'ROLLED_BACK' else 'finish-rollback-notice-failure'
+        reply = command(action, live_pair, outcome)
+        # Only a dispatched finish can be reconciled by the original
+        # journal and promoted database readers after a timeout.
+        require(reply is None or reply.returncode == 0)
+        idle()
+        result = finish()
+        require(result[0] == outcome)
+        remaining()
+    return result

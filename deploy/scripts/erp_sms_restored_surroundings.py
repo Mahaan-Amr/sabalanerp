@@ -1,4 +1,4 @@
-"""Observe only the original Worker lifetime change under closed ingress."""
+"""Observe the original Worker and API lifetimes under closed ingress."""
 
 from copy import deepcopy
 from ipaddress import IPv4Interface
@@ -41,13 +41,17 @@ def _restored_surroundings(*, lock, session, pin, baseline, closed, guard, deadl
         require(os.getpid() == parent and lock.check() == held and time.monotonic() < deadline
                 and _same_json(session, original) and _same_json(pin, armed))
 
-    def files():
+    def files(pair=False):
         check()
         current, session_pin = _private(host, ROOT / 'reports/deploy/active-deployment-session.json', 0o600, 1024**2)
         marker, marker_pin = _private(host, _DIRECTORY / 'deployment-maintenance.json', 0o600, 8192)
         hold, receipt_pin = _private(host, BASE / ('transport-hold-' + operation + '.json'), 0o400, 65536)
         require(_same_json(current, original) and marker['deploymentId'] == operation
                 and marker['releaseId'] == original['releaseId'])
+        if pair:
+            # The pair reader checks the API successor and its archived
+            # terminal claim. The other three file pins and hold stay fixed.
+            return session_pin, marker_pin, receipt_pin, hold, pinned[-1]
         terminal, raw = host.owner.assert_closed(_DIRECTORY / 'erp-api' / fleet[api]['slot'])
         require(terminal and terminal['activeClaimSha256'] == api_hash and terminal['role'] == 'erp-api'
                 and terminal['initialDatabase']['oid'] == armed['release']['oid']
@@ -60,14 +64,17 @@ def _restored_surroundings(*, lock, session, pin, baseline, closed, guard, deadl
         require(0 < len(raw) <= 65536)
         return json.loads(raw.decode('utf-8'), object_pairs_hook=_unique)
 
-    def sample(running):
-        require(files() == pinned)
+    def sample(running, pair=False):
+        require(files(pair) == pinned)
         ids = _docker('ps', '--all', '--quiet', '--no-trunc', '--filter',
                       'label=com.docker.compose.project=sabalanerp').decode('ascii').splitlines()
         require(sorted(ids) == expected and _retired_postgres(postgres) == retired)
         attached = set(gateways)
         if running:
             attached.add('backend')
+        if pair:
+            require(running)
+            attached.add(api)
         links = {}
         for name, members in ((app, attached), (ingress, gateways)):
             net, internal, endpoints = inspect('network', 'inspect', '--format',
@@ -88,7 +95,8 @@ def _restored_surroundings(*, lock, session, pin, baseline, closed, guard, deadl
             require(len(row) == len(prior) == 22 and _same_json(row[:6], prior[:6])
                     and row[:2] == [item['container'], item['image']] and row[4] == role
                     and _same_json(row[19:21], prior[19:21]))
-            if role != 'backend' or not running:
+            active = (running and role == 'backend') or (pair and role == api)
+            if not active:
                 require(_same_json(row[:2] + row[15:18], carrier))
                 if role in gateways:
                     require(_same_json(row, prior))
@@ -100,11 +108,11 @@ def _restored_surroundings(*, lock, session, pin, baseline, closed, guard, deadl
                         require(b'0A' in states and states <= {b'0A', b'06'})
                 else:
                     require(_same_json(row[6:15], ['exited', 0, 0, False, False, False, False, False, '']))
-            if role != 'backend':
+            if role == 'backend':
+                worker = row
+            else:
                 others[role] = row
-                continue
-            worker = row
-            if running:
+            if active:
                 require(type(row[7]) is int and row[7] > 1 and row[6] == 'running'
                         and _same_json(row[8:15], [0, False, True, False, False, False, ''])
                         and type(row[17]) is int and row[17] == 0 and row[18] in ('starting', 'healthy')
@@ -115,7 +123,7 @@ def _restored_surroundings(*, lock, session, pin, baseline, closed, guard, deadl
                 require(link['NetworkID'] == networks[app][0] and re.fullmatch('[a-f0-9]{64}', link['EndpointID'])
                         and link['EndpointID'] == endpoint['EndpointID'] and endpoint['Name'] == row[2][1:]
                         and link['IPAddress'] == str(IPv4Interface(endpoint['IPv4Address']).ip))
-        require(files() == pinned)
+        require(files(pair) == pinned)
         return others, worker
 
     def mapping():
@@ -173,26 +181,34 @@ def _restored_surroundings(*, lock, session, pin, baseline, closed, guard, deadl
         require(_same_json(list(sample(False)), [others, stopped]) and closed() is None)
         check()
         lower = time.time_ns()
+        api_lifetime = None
         lifetime, healthy, failed = None, False, False
     except Exception:
         raise RuntimeError(error) from None
 
-    def observe():
-        nonlocal lifetime, healthy, failed
+    def observe(pair=False):
+        nonlocal lifetime, healthy, failed, api_lifetime
         try:
-            require(not failed)
+            require(not failed and (healthy if pair else api_lifetime is None))
             check()
             require(guard() is None)
             for second in (False, True):
                 if second:
                     mapping()
-                surrounding, worker = sample(True)
+                surrounding, worker = sample(True, pair)
+                expected_others = others
+                if pair:
+                    live_api = surrounding.pop(api)
+                    require(live_api[18] == 'healthy' and
+                            (api_lifetime is None or _same_json(live_api, api_lifetime)))
+                    api_lifetime = live_api
+                    expected_others = {k: v for k, v in others.items() if k != api}
                 current = worker[:18] + worker[19:]
-                require(_same_json(surrounding, others) and (lifetime is None or _same_json(current, lifetime))
+                require(_same_json(surrounding, expected_others) and (lifetime is None or _same_json(current, lifetime))
                         and (not healthy or worker[18] == 'healthy'))
                 lifetime, healthy = current, worker[18] == 'healthy'
             check()
-            require(guard() is None and files() == pinned)
+            require(guard() is None and files(pair) == pinned)
             check()
             return worker[7], worker[15], worker[18]
         except Exception:

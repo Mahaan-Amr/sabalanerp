@@ -179,6 +179,7 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
         history = _pre_stage_history(lock=lock, session=target)
         files = _pre_stage_files(lock=lock, session=target)
         opened = False
+        after_receipt = None
         stage_started = False
         uncertain = False
 
@@ -384,7 +385,7 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                 def serve_custody():
                     # Only the original owner may service the private SSH
                     # reader. Closing this channel is not a storage receipt.
-                    nonlocal serving, served, custody_failed, stored, uncertain
+                    nonlocal serving, served, custody_failed, stored, uncertain, after_receipt
                     require(not serving and not served and not custody_failed and not bound_finish)
                     serving = True
                     try:
@@ -394,6 +395,7 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                                                installation=installation, reference=reference, stage=stage)
                         boundary()
                         require(source_read and not custody_failed and stored == hashlib.sha256(installation).hexdigest())
+                        after_receipt = installation, deepcopy(reference), stored
                         served = True
                         uncertain = False
                         return observe_interruption
@@ -1116,6 +1118,35 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                                     check_sources()
                                     verify_closed(rollback)
                                     configuration(rollback)
+
+                                if after_receipt is not None:
+                                    # The signed-off installation belongs to the source
+                                    # database. Never regenerate it using the restored OID.
+                                    from erp_sms_source_socket import _serve_source
+                                    installation, reference, stored = after_receipt
+                                    source = {key: identity[key] for key in
+                                              ('database', 'databaseOid', 'systemIdentifier',
+                                               'operator', 'peerRole', 'auth')}
+
+                                    def restored_source():
+                                        finalized()
+                                        verify_runtime()
+                                        require(source['databaseOid'] == pin['release']['oid']
+                                                and observed['databaseOid'] != source['databaseOid']
+                                                and source['systemIdentifier'] == observed['systemIdentifier']
+                                                and hashlib.sha256(installation).hexdigest() == stored)
+                                        finalized()
+                                        return deepcopy((source, metadata, reference))
+
+                                    restored_source()
+                                    receipt = _serve_source(lock=lock, deadline=deadline,
+                                        custody_source=restored_source, installation=installation,
+                                        reference=reference, stage=stage, terminal_checksum=metadata['checksum'],
+                                        terminal_ms=deadline_ms, restored_oid=observed['databaseOid'])
+                                    require(receipt == stored)
+                                    restored_source()
+                                    stage[1](b'HELD\n')
+                                    finalized()
 
                                 from erp_sms_restored_worker import _restored_worker
                                 observe_worker = _restored_worker(lock=lock, session=rollback,

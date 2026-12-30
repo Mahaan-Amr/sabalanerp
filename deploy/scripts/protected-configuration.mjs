@@ -396,8 +396,8 @@ export function releaseInstallationResult() {
 // actual executables and independent custody before returning it. No CLI,
 // environment, session or locally generated manifest supplies that authority.
 async function recoveryHandoff(owner, request, rollbackReleaseSetSha256, predecessor) {
-  assert.equal(await owner.assertRecoveryReady(), true);
-  assert.equal(typeof owner.readVerifiedRecoveryHandoff, 'function');
+  // The host brackets this single verification with two live ownership
+  // reads. Use the proof returned by that same verification.
   const proof = await owner.readVerifiedRecoveryHandoff();
   const { recoveryHandoff, manifest, expiresAt } = proof;
   assert.ok(digest(recoveryHandoff) && Number.isSafeInteger(expiresAt) && expiresAt > Date.now());
@@ -1404,7 +1404,8 @@ async function verifyStagedReaders(owner, request, predecessor, handoff, cut, gu
 // 'installation' review binds already staged container IDs and cannot do this.
 async function install() {
   const [approvalSha256, maintenanceSha256, ...extra] = process.argv.slice(9);
-  assert.ok(!extra.length && digest(approvalSha256) && digest(maintenanceSha256) &&
+  assert.ok((command === 'installation-preflight' ? extra.length === 1 && path.isAbsolute(extra[0]) : !extra.length) &&
+    digest(approvalSha256) && digest(maintenanceSha256) &&
     repository === '/opt/sabalanerp' && sessionPath === path.join(reports, 'active-deployment-session.json'));
   assertProtectedLock(repository);
   const { withVerifiedBiometricInstallation, initializeBiometricMaintenance } =

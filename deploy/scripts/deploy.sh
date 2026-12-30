@@ -2207,6 +2207,9 @@ async function run(){
     'backend/scripts/preserved-clamav-policy.mjs','deploy/scripts/production-image-execution-binding.mjs'])verify(name);
   const url=name=>pathToFileURL(path.join(root,name)).href;
   if(installing)args.push(expected);
+  // Before prepare there is no saved session. Pass only the original
+  // launcher-selected plan path, never a path from the incoming decision.
+  if(command==='installation-preflight')args.push(planFile);
   process.argv.splice(1,process.argv.length-1,path.join(root,runner),...args);
   const {configurationImports,validateConfigurationHostFiles,registryModules,registryServices}=await import(url(policy));
   if(maintenance!=='1')validateConfigurationHostFiles(files,{registryRequired:true});
@@ -2244,6 +2247,10 @@ async function run(){
   checkLock();
   for(const name of verified)verify(name);
   if(command==='compose')runnerModule.releaseComposeResult();
+  if(command==='installation-preflight'){
+    assert.ok(read(planFile,8*1024**2,0o400n).equals(raw));
+    assert.ok(!exists(session));
+  }
   if(checkCut){checkCut();checkLock();}
   if(recovering)runnerModule.releaseInstallationResult();
 }

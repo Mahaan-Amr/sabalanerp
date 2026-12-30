@@ -225,7 +225,13 @@ pointer before accepting the exact shared append. The existing issuer-side
 registry validator cannot certify staging or recovery readiness. It grants
 no decision for either new review kind.
 
-The host deliberately refuses assertRecoveryReady and stageApprovedCarriers.
+Before a session exists, installation preflight reopens the launcher's
+original private plan against its pinned digest and verifies installed files.
+Later phases use the persisted Maintenance record. A single handoff check
+runs between live ownership checks and rechecks expiry before returning.
+A drain observation cannot grant execution authority.
+
+The host still refuses installation readiness and carrier staging.
 No approved executable currently recovers every interrupted installation
 under maintenance, preserves the legacy checkpoint and generation one, and
 hands off to enrollment-aware rollback and traffic gates. No approved

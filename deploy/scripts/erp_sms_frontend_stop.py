@@ -225,10 +225,7 @@ def _close_installation_readers(*, lock, blocked, identity, pin, advisory_pid, b
 
     attempted = False
 
-    def stop():
-        nonlocal attempted
-        require(not attempted)
-        attempted = True
+    def stop_once():
         # A partial intent or lost Engine response is a hold. Never retry
         # by service name, restart a container, or escalate to SIGKILL.
         exited = set()
@@ -253,5 +250,29 @@ def _close_installation_readers(*, lock, blocked, identity, pin, advisory_pid, b
             check_prefix(exited)
         after()
         retained()
+
+    def stop():
+        nonlocal attempted
+        require(not attempted)
+        attempted = True
+        try:
+            stop_once()
+        except Exception:
+            # Lost daemon replies are ambiguous. Reuse the original fleet,
+            # journal and live lease, never replay a stop or enter checkpoint.
+            try:
+                retained()
+                require(history()[1] == closed and time.time() < until)
+                live = _docker('ps', '--no-trunc', '-q', '--filter',
+                               'label=com.docker.compose.project=sabalanerp').decode('ascii').split()
+                exited = {j['service'] for j in jobs if j['container'] not in live}
+                require(exited in (set(), {order[0]}, set(order)))
+                check_prefix(exited)
+                retained()
+                check_prefix(exited)
+                require(history()[1] == closed and time.time() < until)
+            except Exception:
+                raise RuntimeError('ERP_SMS_FRONTEND_RECOVERY_HOLD') from None
+            raise RuntimeError(f'ERP_SMS_FRONTEND_STOP_HOLD_{len(exited)}_EXITED') from None
 
     return stop, retained

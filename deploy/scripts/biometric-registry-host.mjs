@@ -241,9 +241,22 @@ function authenticatedHandoff(proof, request, rollbackReleaseSetSha256) {
 }
 
 function requireInstallationRecovery(handoff, {session, reports, rows, closureSha256, recoveryReadySha256}) {
-  // Preflight has no persisted Maintenance record. Never substitute loose
-  // checkout files or a manifest-provided path for that independent pin.
-  if (session !== null) {
+  // Preflight authenticates the launcher's original plan. All later
+  // phases must use the persisted Maintenance record and original journal.
+  if (session === null) {
+    required(handoff.request.command === 'installation-preflight' && rows.length === 0 &&
+      handoff.rollbackReleaseSetSha256 === null && process.argv.length === 12 &&
+      process.argv[1] === fileURLToPath(new URL('./protected-configuration.mjs', import.meta.url)));
+    const raw = readPinnedContent(process.argv[11], handoff.request.maintenanceSha256,
+      {privatePlan:true, maximum:8 * 1024 ** 2});
+    const plan = JSON.parse(raw);
+    required(isDeepStrictEqual(plan.target, {composeFile:'docker-compose.prod.yml', qaPlanSha256:null}));
+    const installed = installationFilesFromPlan(plan, true);
+    for (const [role, name] of Object.entries(installationExecutors)) {
+      if (name !== null) required(installed.get(name) === handoff.manifest[role]);
+    }
+    required(installed.get('deploy/scripts/protected-configuration.mjs') === handoff.manifest.earlyRecovery);
+  } else {
     required(installationRollbackPin(handoff.request, session, rows[0].details) === handoff.rollbackReleaseSetSha256);
     if (handoff.request.command !== 'installation-inventory') required(digest(recoveryReadySha256));
     if (session.phase === 'TRAFFIC_BLOCKED') required(closureSha256 === undefined);
@@ -1227,8 +1240,8 @@ async function withInstallationOwner(input, work, observationOnly, recoverySteps
       (preflight || blocked || preparing || staging || initializing) && digest(approvalSha256) && digest(maintenanceSha256) &&
       phase === (preflight ? 'PREFLIGHT' : blocked ? 'TRAFFIC_BLOCKED' : preparing ? 'REMOTE_CHECKPOINT_VERIFIED' : 'MUTATION_STARTED'));
     const argv = process.argv.slice(2);
-    required(argv.length === 9 && isDeepStrictEqual(argv.slice(0, 3), [command, repository, sessionPath]) &&
-      isDeepStrictEqual(argv.slice(6), [phase, approvalSha256, maintenanceSha256]) &&
+    required(argv.length === (preflight ? 10 : 9) && isDeepStrictEqual(argv.slice(0, 3), [command, repository, sessionPath]) &&
+      isDeepStrictEqual(argv.slice(6, 9), [phase, approvalSha256, maintenanceSha256]) &&
       (preflight || isDeepStrictEqual(argv.slice(3, 6), [deploymentId, releaseId, targetCommit])));
     const settings = deploymentSettings();
     const {reports, remote, backupHost} = settings;
@@ -1384,11 +1397,15 @@ async function withInstallationOwner(input, work, observationOnly, recoverySteps
     };
     gate.assertOwnership = async () => { await readActiveApproval(); return true; };
     const readVerifiedRecoveryHandoff = async () => {
+      required(installationGate.getStore() === gate && gate.live);
       await gate.assertOwnership();
       const readiness = await requireInstallationRecovery(handoff, {session, reports, rows,
         closureSha256: binding.closureSha256, recoveryReadySha256: approval.recoveryReadySha256});
       required(observingDrain ? readiness === handoff : readiness === true);
       await gate.assertOwnership();
+      required(installationGate.getStore() === gate && gate.live && handoff.expiresAt > Date.now() + 30000);
+      if (observingDrain) observationVerified = true;
+      else gate.ready = true;
       return Object.freeze({...handoff, recoveryReadySha256: approval.recoveryReadySha256,
         ...(binding.closureSha256 === undefined ? {} : {closureSha256: binding.closureSha256})});
     };
@@ -1491,12 +1508,6 @@ async function withInstallationOwner(input, work, observationOnly, recoverySteps
     }
     const owner = Object.freeze({
       assertOwnership: gate.assertOwnership,
-      async assertRecoveryReady() {
-        await readVerifiedRecoveryHandoff();
-        if (observingDrain) observationVerified = true;
-        else gate.ready = true;
-        return true;
-      },
       readVerifiedRecoveryHandoff,
       async readVerifiedDefinitionPin() {
         required((checking || executing || recovering) && installationGate.getStore() === gate && gate.live &&
@@ -1678,7 +1689,7 @@ async function withInstallationOwner(input, work, observationOnly, recoverySteps
     await gate.assertOwnership();
     const result = await installationGate.run(gate, async () => {
       const value = await work(observationOnly ? Object.freeze({
-        assertOwnership: owner.assertOwnership, assertRecoveryReady: owner.assertRecoveryReady,
+        assertOwnership: owner.assertOwnership,
         readVerifiedRecoveryHandoff: owner.readVerifiedRecoveryHandoff,
         readVerifiedInterruptedDrain: owner.readVerifiedInterruptedDrain,
         ...(recovering ? {async readVerifiedReaderRecoveryStep() {
@@ -2472,11 +2483,15 @@ function pointerExecutor(session, reports, rows, cut, approvalSha256) {
 function verifiedInstallationFiles(session, reports, rows, recoveringReaders = false) {
   const {deploymentId, maintenanceImages} = session;
   required(/^deploy-[a-zA-Z0-9_-]{1,153}$/.test(deploymentId) && digest(maintenanceImages.planSha256));
-  const root = fileURLToPath(new URL('../../', import.meta.url));
-  const runner = 'deploy/scripts/protected-configuration.mjs';
   const record = readMaintenanceRecord(path.join(reports, 'maintenance-images-' + deploymentId + '.json'), maintenanceImages);
   required(isDeepStrictEqual(validateMaintenanceResume(session, rows[0], record, maintenanceImages), maintenanceImages));
   const plan = JSON.parse(Buffer.from(record.planRawBase64, 'base64').toString('utf8'));
+  return installationFilesFromPlan(plan, recoveringReaders);
+}
+
+function installationFilesFromPlan(plan, recoveringReaders) {
+  const root = fileURLToPath(new URL('../../', import.meta.url));
+  const runner = 'deploy/scripts/protected-configuration.mjs';
   required(/^sabalan-maintenance-image-selection\/v[12]$/.test(plan.format));
   const files = plan.operations.files;
   const installed = new Map();

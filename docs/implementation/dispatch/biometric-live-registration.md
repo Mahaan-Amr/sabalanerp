@@ -679,12 +679,16 @@ read. The owner must retain the lock, decide independently and check freshness
 and replay before issuing anything. This interface cannot sign or publish a
 decision and does not apply to a drain, migration or switch.
 
-For installation-stage, withIndependentWorkerStage reads the validated
-readerRecovery evidence twice under the same independent lock. The independent
-decryptor transfers a disposable plaintext Buffer alongside the operation ID
-and synchronous callback. The verifier obtains the inventory from the pinned
-journal, checks the exact member header and previous Worker definition and
-clears the buffer even on failure. This comparison confers no
+For installation-stage the primary host reads workerReference from the
+original root-only index and binds it to both review requests. The index is
+a locator only. Both reviews reopen the same ciphertext on the backup host.
+The backup owner must await withIndependentWorkerStage(operationId, decrypt,
+consume) under the storage lock. Its private decryptor receives the checked
+ciphertext Buffer and reference and returns a disposable plaintext Buffer.
+The verifier rereads custody after decryption, checks the exact header and
+definition against the pinned journal and recovery evidence and clears the
+buffer even on failure. The synchronous consumer receives only proposal
+facts. Discard its result if the final reread fails. This comparison confers no
 signing authority. Before creating a replacement, the host compares the signed
 recovery digest and Worker definition with both encrypted copies, the recorded
 inventory and the candidate render under the live lease. Reading both copies

@@ -304,7 +304,7 @@ async function retainedTransportFence(state,nginxId,sessionFile,mixed) {
   console.error('ERP_REFRESH_TRANSPORT_CLOSED_RETAINED',holds.length);
 }
 
-async function observeStoppedTransport(state,nginxId,operation,mixed) {
+async function observeStoppedTransport(state,nginxId,operation,mixed,created=null) {
   if(mixed) {
     assert.equal(operation.targetCommit,mixed.target);
     assert.equal(state.publication.generation,2);
@@ -324,14 +324,15 @@ async function observeStoppedTransport(state,nginxId,operation,mixed) {
       '{{json .State.Status}},{{json .State.Running}},{{json .State.StartedAt}},{{json .State.FinishedAt}},'+
       '{{json .State.Pid}},{{json .State.ExitCode}},{{json .State.OOMKilled}},{{json .State.Dead}},'+
       '{{json .State.Restarting}},{{json .State.Paused}},{{json .RestartCount}},'+
-      '{{if .State.Health}}{{json .State.Health.Status}}{{else}}null{{end}}]';
+      '{{if .State.Health}}{{json .State.Health.Status}}{{else}}null{{end}}'+
+      (created?',{{json .State.Error}},{{json .HostConfig.RestartPolicy}},{{json .HostConfig.AutoRemove}}':'')+']';
     const raw=execFileSync('/usr/bin/docker',['--host=unix:///var/run/docker.sock','inspect','--type=container',
       '--format',fields,...roles.map(role=>'sabalanerp-'+role+'-1')],
       {encoding:'utf8',timeout:12000,maxBuffer:2**20,stdio:['ignore','pipe','pipe']});
     return raw.trim().split('\n').map(line=>{
       const [Id,Name,Image,Labels,Status,Running,StartedAt,FinishedAt,Pid,ExitCode,OOMKilled,
-        Dead,Restarting,Paused,RestartCount,health]=JSON.parse(line);
-      return {Id,Name,Image,Config:{Labels},RestartCount,State:{Status,Running,StartedAt,FinishedAt,Pid,
+        Dead,Restarting,Paused,RestartCount,health,error,restart,autoRemove]=JSON.parse(line);
+      return {Id,Name,Image,Config:{Labels},RestartCount,...(created?{error,restart,autoRemove}:{}),State:{Status,Running,StartedAt,FinishedAt,Pid,
         ExitCode,OOMKilled,Dead,Restarting,Paused,Health:{Status:health}}};
     });
   };
@@ -362,9 +363,17 @@ async function observeStoppedTransport(state,nginxId,operation,mixed) {
     assert.equal(edge.RestartCount,0);
     assert.equal(edge.Image,state.adoption.edgeImage);
     assert.equal(edge.State.Health.Status,'healthy');
-    assert.equal(backend.Image,binding.image);
+    if(created) {
+      assert.equal(backend.Image,operation.controlImage);
+      assert.equal(api.Config.Labels['io.sabalan.browser.build-id'],mixed.active.buildId);
+      assert.deepEqual(createdReaderFacts([backend,api],mixed.service,mixed.active.buildId,true),created);
+      assert.match(binding.image,/^sha256:[a-f0-9]{64}$/);
+      const oldId=execFileSync('/usr/bin/docker',['--host=unix:///var/run/docker.sock','image','inspect',
+        '--format','{{.Id}}',binding.image],{encoding:'utf8',timeout:12000,stdio:['ignore','pipe','pipe']});
+      assert.equal(oldId,binding.image+'\n');
+    } else assert.equal(backend.Image,binding.image);
     assert.equal(frontend.Image,state.adoption.blueImage);
-    for(const row of rows.slice(2)) {
+    for(const row of created?[frontend,green]:rows.slice(2)) {
       assert.equal(row.State.Status,'exited');
       assert.equal(row.State.ExitCode,0);
       assert.equal(row.State.Pid,0);
@@ -509,9 +518,52 @@ export async function _captureSmsEdge({nginxId, target, head}) {
   await recheck();
 }
 
+// The same process must retain the actual pre-replacement observation.
+// Never keep private inspect data or session material in this map.
+const stageObservations=new WeakMap(),createdObservations=new WeakMap();
+
+function createdReaderFacts(rows,service,buildId,live=false) {
+  assert.ok(Array.isArray(rows) && rows.length===2);
+  const facts=['backend',service].map(role=>{
+    const row=rows.find(item=>item.Config.Labels['com.docker.compose.service']===role);
+    const {State:s,Config:{Labels:labels}}=row;
+    const restart=live?row.restart:row.HostConfig.RestartPolicy;
+    assert.match(row.Id,/^[a-f0-9]{64}$/);
+    assert.match(row.Image,/^sha256:[a-f0-9]{64}$/);
+    assert.ok(row.Name==='/sabalanerp-'+role+'-1' && labels['com.docker.compose.project']==='sabalanerp' &&
+      labels['com.docker.compose.oneoff']==='False' && s.Status==='created' && s.Pid===0 && s.ExitCode===0 &&
+      [s.Running,s.Restarting,s.Paused,s.Dead,s.OOMKilled].every(flag=>flag===false) &&
+      (live?row.error:s.Error)==='' && s.StartedAt==='0001-01-01T00:00:00Z' && s.FinishedAt===s.StartedAt &&
+      row.RestartCount===0 && restart.Name==='no' && restart.MaximumRetryCount===0 &&
+      (live?row.autoRemove:row.HostConfig.AutoRemove)===false);
+    if(role!=='backend')assert.equal(labels['io.sabalan.browser.build-id'],buildId);
+    return [row.Id,role,row.Image,role==='backend'?null:buildId];
+  });
+  assert.notEqual(facts[0][0],facts[1][0]);
+  return facts;
+}
+
+export async function _observeSmsStageCreated({session,inventory,rows,stage}) {
+  try {
+    assert.ok(stageObservations.has(stage));
+    const service=erpApiService({slotId:stageObservations.get(stage).slotId,buildId:stage.activeBuildId});
+    const facts=createdReaderFacts(rows,service,stage.activeBuildId);
+    const result=await observeSmsStage({session,inventory},{stage,facts});
+    assert.deepEqual(createdReaderFacts(rows,service,stage.activeBuildId),facts);
+    const previous=createdObservations.get(stage);
+    if(previous!==undefined)assert.equal(previous,result.stagedFleetSha256);
+    else createdObservations.set(stage,result.stagedFleetSha256);
+    return result;
+  } catch {throw Error('ERP_SMS_STAGE_CREATED_UNPROVEN');}
+}
+
 // Read only, under the installation owner's live guard, before replacing
 // either original reader. Never infer permission to stage from this result.
 export async function _observeSmsStageStops({session,inventory}) {
+  return observeSmsStage({session,inventory},null);
+}
+
+async function observeSmsStage({session,inventory},created) {
   try {
     const repository='/opt/sabalanerp';
     const directory='/var/lib/docker/volumes/sabalanerp_recovery_coordination/_data';
@@ -560,12 +612,13 @@ export async function _observeSmsStageStops({session,inventory}) {
       assert.match(nginxId,/^[a-f0-9]{64}$/);
       assert.match(workerId,/^[a-f0-9]{64}$/);
       assert.ok(nginxImage===rollback.nginx && edgeId===hold.originalEdge && workerId===hold.transport.worker);
+      const mountedWorker=created?created.facts[0][0]:workerId;
       const mounts=execFileSync('/usr/bin/docker',['--host=unix:///var/run/docker.sock','inspect','--type=container',
-        '--format','{{.Id}} {{json .Mounts}}',nginxId,workerId],
+        '--format','{{.Id}} {{json .Mounts}}',nginxId,mountedWorker],
         {encoding:'utf8',timeout:12000,stdio:['ignore','pipe','pipe']}).trim().split('\n');
       assert.equal(mounts.length,2);
       for(const [index,line] of mounts.entries()){
-        assert.equal(line.slice(0,65),[nginxId,workerId][index]+' ');
+        assert.equal(line.slice(0,65),[nginxId,mountedWorker][index]+' ');
         const shared=JSON.parse(line.slice(65)).filter(m=>m.Destination==='/app/recovery-coordination');
         assert.equal(shared.length,1);
         const [mount]=shared;
@@ -616,6 +669,14 @@ export async function _observeSmsStageStops({session,inventory}) {
       assert.ok(carrier.id===id && carrier.image===image &&
         carrier.lifetimeSha256===sha(JSON.stringify([birth,restarts])));
     }
+    const observation={slotId:active.slotId, digest:sha(JSON.stringify([saved,inventory,state],
+      (_,value)=>typeof value==='bigint'?String(value):value))};
+    if(created) {
+      assert.deepEqual(stageObservations.get(created.stage),observation);
+      assert.equal(created.facts[0][2],inventory.candidateBackend);
+      assert.equal(created.facts[1][2],active.image);
+      assert.ok(created.facts.every(([id])=>saved.hold.transport.carriers.every(([prior])=>prior!==id)));
+    }
     const fd=fs.openSync(saved.file,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK);
     try {
       assert.deepEqual(pin(fs.fstatSync(fd,{bigint:true})),saved.stamp);
@@ -631,8 +692,19 @@ export async function _observeSmsStageStops({session,inventory}) {
       assert.deepEqual(pin(fs.fstatSync(fd,{bigint:true})),saved.stamp);
     } finally { fs.closeSync(fd); }
     const {before,holds,physical}=await observeStoppedTransport(state,saved.nginxId,session,
-      {target,old,service,active,current});
-    assert.deepEqual(before,saved.hold.transport);
+      {target,old,service,active,current},created?.facts);
+    if(created) {
+      // Only the two reader lifetimes change. The prior receipt remains intact.
+      const expected=structuredClone(saved.hold.transport);
+      const never='0001-01-01T00:00:00Z';
+      expected.worker=created.facts[0][0];
+      expected.finished=never;
+      for(const [i,index] of [2,5].entries()){
+        const [id,,image]=created.facts[i];
+        expected.carriers[index]=[id,image,never,never,0];
+      }
+      assert.deepEqual(before,expected);
+    } else assert.deepEqual(before,saved.hold.transport);
     assert.deepEqual(holds,saved.hold.holds);
     assert.deepEqual(await _smsFallbackPair({target,head}),{state,old,service,active,current,previous});
     assert.deepEqual(evidence(),saved);
@@ -640,8 +712,15 @@ export async function _observeSmsStageStops({session,inventory}) {
     assertTerminalAcksIdle(path.join(state.root,'journals'));
     assert.deepEqual(supplied,{session,inventory});
     assertProtectedLock(repository);
-    return Object.freeze({publicationSha256:head,rollbackBuildId:old.buildId,activeBuildId:active.buildId,
+    const result=Object.freeze({publicationSha256:head,rollbackBuildId:old.buildId,activeBuildId:active.buildId,
       supportUntil:previous.supportUntil,archiveSha256:saved.archive,unknownCount:holds.length});
+    if(created) {
+      assert.deepEqual(result,created.stage);
+      const sorted=[...created.facts].sort(([a],[b])=>a<b?-1:a>b?1:0);
+      return Object.freeze({...result,stagedFleetSha256:sha(JSON.stringify(sorted))});
+    }
+    stageObservations.set(result,observation);
+    return result;
   } catch { throw Error('ERP_SMS_STAGE_STOPS_UNPROVEN'); }
 }
 

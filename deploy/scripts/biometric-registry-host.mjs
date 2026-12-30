@@ -873,8 +873,8 @@ async function stageInstallationFleet(context, verifyWorker) {
     await context.assertOwnership();
     return cut;
   };
+  const edge = await observeEdge();
   try {
-    const edge = await observeEdge();
     const previousWorker = await verifyWorker(before, comparisons);
     await context.assertOwnership();
     await compareStoppedReaders(context, before, privateApis, comparisons, previousWorker);
@@ -892,13 +892,27 @@ async function stageInstallationFleet(context, verifyWorker) {
   await createInstallationReaders(context, before, comparisons);
   gate.inspectingCreated = true;
   await context.assertOwnership();
-  const inspected = inspectCreatedReaders(context, before, comparisons);
+  const inspectFleet = async () => {
+    const current = inspectCreatedReaders(context, before, comparisons);
+    if (edge) {
+      await context.assertOwnership();
+      const {_observeSmsStageCreated} = await import('./erp-edge-fallback.mjs');
+      const observed = await _observeSmsStageCreated({session:context.session,
+        inventory, rows:current.rows, stage:edge});
+      required(observed.stagedFleetSha256 === current.stagedFleetSha256 &&
+        observed.archiveSha256 === edge.archiveSha256 && observed.unknownCount === edge.unknownCount);
+      await context.assertOwnership();
+    }
+    return current;
+  };
+  const inspected = await inspectFleet();
   const {stagedFleetSha256} = inspected;
   await context.review.request('installation-staged', {stagedFleetSha256});
   const proof = await context.review.read('installation-staged');
   authenticatedHandoff(proof, context.request, context.approval.rollbackReleaseSetSha256);
   required(proof.stagedFleetSha256 === stagedFleetSha256 && proof.recoveryHandoff === context.approval.recoveryHandoff &&
     proof.inventorySha256 === context.approval.inventorySha256 &&
+    proof.binding.workerReference === gate.workerReference &&
     proof.closureSha256 === readerClosure(context.rows, context.session) &&
     proof.recoveryReadySha256 === context.approval.recoveryReadySha256 &&
     proof.expiresAt <= context.approval.expiresAt &&
@@ -917,7 +931,7 @@ async function stageInstallationFleet(context, verifyWorker) {
     assertCurrent();
     await context.assertOwnership();
     required(isDeepStrictEqual(await prepareInstallationReaders(context), before));
-    const current = inspectCreatedReaders(context, before, comparisons);
+    const current = await inspectFleet();
     required(current.stagedFleetSha256 === stagedFleetSha256 && current.registry === inspected.registry &&
       isDeepStrictEqual(current.base, inspected.base) && isDeepStrictEqual(current.rows, inspected.rows) &&
       isDeepStrictEqual(await context.review.read('installation-staged'), proof));
@@ -1367,8 +1381,9 @@ async function withInstallationOwner(input, work, observationOnly, recoverySteps
     let appended;
     if (blocked) required(/^deploy-[a-zA-Z0-9_-]{1,153}$/.test(deploymentId));
     const intentFile = blocked && path.join(reports, 'biometric-reader-drain-' + deploymentId + '.json');
-    let inspectIntent, steps, admitted = false, drainRequested = false;
+    let inspectIntent, steps, workerLocator, admitted = false, drainRequested = false;
     const guard = async () => {
+      workerLocator?.recheck();
       if (blocked && !historical && !admitted) required(absent(intentFile));
       if (inspectIntent && (historical || admitted)) inspectIntent(historical);
       required(gate.live && recovery.biometricHostIdentity() === lock && deadline > Date.now() + 30000 &&
@@ -1403,7 +1418,16 @@ async function withInstallationOwner(input, work, observationOnly, recoverySteps
       }
       return true;
     };
+    if (staging) {
+      await guard();
+      const entries = rows.filter(row => row.event === inventoryEvent);
+      required(entries.length === 1 && entries[0].details.inventorySha256 === sha(JSON.stringify(entries[0].details.inventory)));
+      const {workerStageLocator} = await import('./erp-worker-recovery-index.mjs');
+      workerLocator = workerStageLocator(entries[0].details.inventorySha256);
+      await guard();
+    }
     const binding = {command, phase, approvalSha256, maintenanceSha256, rollbackReleaseSetSha256,
+      ...(staging ? {workerReference: workerLocator.reference} : {}),
       ...(preflight || blocked ? {} : {closureSha256: readerClosure(rows, session)}),
       installationRequestSha256: sha(JSON.stringify(fields.map(key => [key, request[key]]))),
       ...(preflight ? {} : {deploymentId, releaseId, targetCommit, heartbeat, installation,
@@ -1518,7 +1542,7 @@ async function withInstallationOwner(input, work, observationOnly, recoverySteps
         const context = {...member, storage:Object.freeze({open:member.storage.open.bind(member.storage)})};
         let previousWorker;
         const reference = await readWorkerRecoveryIndex(context, async (bytes, previous) => {
-          const prior = await verifyWorkerRollbackMember(context, bytes, {reports, session, pin}, verifyRollbackInput);
+          const prior = await verifyWorkerRollbackMember(context, bytes, {reports, session, pin}, verifyRollbackInput, verifyStagingInput);
           required(isDeepStrictEqual(prior, previous) && prior.backendImage === plan.previousBackend &&
             prior.containerId === plan.worker.predecessor.id);
           previousWorker = prior;
@@ -1553,7 +1577,8 @@ async function withInstallationOwner(input, work, observationOnly, recoverySteps
               });
             });
         });
-        required(digest(reference) && await guard());
+        required(digest(reference) && reference === workerLocator.reference &&
+          reference === approval.binding.workerReference && await guard());
         gate.workerReference = reference;
         return previousWorker;
       } finally {
@@ -1609,7 +1634,7 @@ async function withInstallationOwner(input, work, observationOnly, recoverySteps
                   read_only:true, bind:{create_host_path:false, propagation:'rprivate'}}) &&
                 sha(JSON.stringify(staged.mounts.map(tuple => sha(JSON.stringify(tuple))).sort())) === old.mountsSha256);
               const {verifyWorkerRollbackMember} = await import('./erp-worker-rollback-compose.mjs');
-              const previous = await verifyWorkerRollbackMember(context, bytes, {reports, session, pin}, verifyRollbackInput);
+              const previous = await verifyWorkerRollbackMember(context, bytes, {reports, session, pin}, verifyRollbackInput, verifyStagingInput);
               if (inventory.candidateBackend === inventory.previousBackend) {
                 const {withWorkerStagingCompose} = await import('./erp-worker-staging-compose.mjs');
                 await guard();

@@ -52,6 +52,28 @@ function readPrivate(file, directory, mode, limit) {
   } finally { fs.closeSync(fd); }
 }
 
+// The stage request can name an object before its signed decision exists.
+// This locator grants no trust in the definition or decryptability. The
+// original owner must still open both copies with the independent pins.
+export function workerStageLocator(inventorySha256) {
+  try {
+    requireIndex(process.platform === 'linux' && process.geteuid() === 0 && digest(inventorySha256));
+    const directories = roots();
+    const file = path.join(local, inventorySha256 + '.index.json');
+    const read = () => readPrivate(file, directories.get(local), 0o400n, 1024);
+    const original = read();
+    const {definitionSha256, reference} = JSON.parse(original.bytes.toString('utf8'));
+    requireIndex(digest(definitionSha256) && digest(reference) &&
+      original.bytes.equals(Buffer.from(JSON.stringify({format:'sabalan-erp-worker-recovery-index/v1',
+        inventorySha256, definitionSha256, reference}) + '\n')));
+    const recheck = () => requireIndex(same(roots(), directories) && same(read(), original));
+    recheck();
+    return Object.freeze({reference, recheck});
+  } catch {
+    throw failure();
+  }
+}
+
 // The private installation owner supplies the same guarded store and verified
 // pin reader as capture. Never accept a path, plaintext or pin from the index.
 async function withIndex(owner, install, observation, inputs, consume) {

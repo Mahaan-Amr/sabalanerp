@@ -559,6 +559,10 @@ function gateRequest(r, policy, source) {
   }
   if (!preflight) fields.push(...identity, 'databaseOid', 'systemIdentifier');
   if (!preflight && !capturing) fields.push('closureSha256');
+  if (r.command === 'installation-stage') {
+    check(digest(r.workerReference));
+    fields.push('workerReference');
+  }
   if (completing) fields.push('completed');
   if (staged) {
     check(r.command === 'installation-stage');
@@ -1137,6 +1141,12 @@ function priorGate(r, policy, source, root, uid, capture, verifier) {
   const before = json(bytes);
   gateRequest(json(prior), original, before);
   if (kind === 'installation-staged') {
+    check(digest(original.workerDefinitionSha256) &&
+      original.workerDefinitionSha256 === policy.workerDefinitionSha256 &&
+      p.readerRecovery?.workerDefinitionSha256 === original.workerDefinitionSha256 &&
+      sha(JSON.stringify(p.readerRecovery)) === original.recoveryReadySha256 &&
+      p.readerRecovery.inventorySha256 === original.inventorySha256 &&
+      p.binding.workerReference === r.workerReference);
     // Container IDs change on recreation. Account for each drained service
     // exactly once and keep every retained API on its original image.
     const remaining = new Map(source.fleet.map(item => [item.service, item]));
@@ -1328,15 +1338,20 @@ function inspectInstallationGate(operationId, kind, root, uid, held) {
     const capturing = beforeDrain(r) && !early;
     const restore = capturing ? null : json(pinned('restoreSha256', 'restore.json', 16384));
     gateCut(early ? {...r, reviewExpiresAt: expires} : r, rows, policy, source, restore);
-    if (kind === 'installation-gate' && r.command === 'installation-stage') {
-      // Only a new staging decision needs the original Worker member.
-      // gateCut authenticated the complete recovery object against policy.
+    if (r.command === 'installation-stage') {
+      // The reference is only a locator. The independent journal and policy
+      // authenticate the definition. Reopen this exact object on both cuts.
+      const dir = storage + '/erp-worker-recovery';
+      check(directory(dir, uid).dev === directory(storage, uid).dev);
+      const ciphertext = capture(dir + '/' + r.workerReference + '.sabrec', uid, 0o600, 600000);
+      check(sha(ciphertext) === r.workerReference);
+      checkEnvelope(ciphertext);
       const evidence = restore.readerRecovery;
       check(digest(policy.workerDefinitionSha256) &&
         evidence.workerDefinitionSha256 === policy.workerDefinitionSha256 &&
         sha(JSON.stringify(evidence)) === policy.recoveryReadySha256);
       const inventory = rows.find(row => row.event === 'biometric-reader-inventory').details.inventory;
-      stage = {inventory, readerRecovery: structuredClone(evidence), recoveryReadySha256:policy.recoveryReadySha256,
+      stage = {inventory, ciphertext, readerRecovery: structuredClone(evidence), recoveryReadySha256:policy.recoveryReadySha256,
         inventorySha256:policy.inventorySha256, closureSha256:r.closureSha256, ...restore.legacy};
     }
     if (capturing) {
@@ -1510,7 +1525,11 @@ function inspect(operationId, kind) {
 }
 
 export function validateIndependentBiometricRequest(operationId, kind) {
-  try { inspect(operationId, kind); }
+  try {
+    // A structural envelope check alone cannot complete a new Worker review.
+    const facts = inspect(operationId, kind);
+    check(facts?.binding.command !== 'installation-stage');
+  }
   catch { throw new Error('BIOMETRIC_INDEPENDENT_EVIDENCE_UNPROVEN'); }
 }
 
@@ -1521,17 +1540,34 @@ export function withIndependentBiometricPreflight(operationId, consume) {
   return withInstallationFacts(operationId, 'installation-preflight', consume);
 }
 
-// The independent decryptor transfers a disposable plaintext buffer.
-// No caller-provided inventory, definition digest or key is accepted.
-export function withIndependentWorkerStage(operationId, plaintext, consume) {
+// The backup owner supplies its private decryptor, never a request-selected
+// command, key, path or plaintext. Only the pinned ciphertext crosses into
+// that process. The result is a disposable buffer, never a signing grant.
+export async function withIndependentWorkerStage(operationId, decrypt, consume) {
+  let plaintext, input;
   try {
-    withInstallationFacts(operationId, 'installation-stage', facts => {
-      verifyIndependentWorkerMember(plaintext, facts.inventory, facts);
-      const {inventory, ...proposal} = facts;
-      check(consume(Object.freeze(structuredClone(proposal))) === undefined);
-    });
+    check(typeof decrypt === 'function' && typeof consume === 'function');
+    const held = storageLock();
+    const readFresh = () => {
+      const facts = inspect(operationId, 'installation-gate');
+      check(facts?.binding.command === 'installation-stage' && facts.expiresAt > Date.now() + 30000 &&
+        same(storageLock(), held));
+      return facts;
+    };
+    const facts = readFresh();
+    const {inventory, ciphertext, ...proposal} = facts;
+    input = Buffer.from(ciphertext);
+    plaintext = await decrypt(input, facts.binding.workerReference);
+    check(same(storageLock(), held) && same(readFresh(), facts));
+    verifyIndependentWorkerMember(plaintext, inventory, facts);
+    plaintext.fill(0);
+    check(consume(Object.freeze(structuredClone(proposal))) === undefined);
+    check(same(readFresh(), facts));
+  } catch {
+    throw new Error('BIOMETRIC_INDEPENDENT_EVIDENCE_UNPROVEN');
   } finally {
     if (Buffer.isBuffer(plaintext)) plaintext.fill(0);
+    input?.fill(0);
   }
 }
 

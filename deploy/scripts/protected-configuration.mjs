@@ -1715,6 +1715,13 @@ async function main() {
   // of these commands can stop a reader, stage a carrier or enroll a host.
   if (['installation-preflight', 'installation-inventory', 'installation-drain-check',
     'installation-drained', 'installation-prepare'].includes(command)) return install();
+  // Dispatch this operation only from the module bootstrap. Invocation
+  // shape confers no authority. install() independently authenticates the
+  // installed plan, current lock, recovery owner and one-use stop decision.
+  if (command === 'installation-drain') {
+    assert.deepEqual(process.execArgv, ['--input-type=module']);
+    return install();
+  }
   // Also reject direct invocations of the authenticated runner. Enabling
   // staging alone cannot supply enrollment-aware publication and rollback.
   if (command.startsWith('installation-')) throw new Error('BIOMETRIC_INSTALLATION_HANDOFF_UNAVAILABLE');

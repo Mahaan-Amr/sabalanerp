@@ -145,6 +145,16 @@ It compares the saved qualification, rollback identities, scopes and role
 pins before mutation. This does not replace the MIGRATIONS_APPLIED cheque
 admission and publication readback in deploy.sh.
 
+The native owner returns a one-use `drain_readers` function after inventory
+and drain checks. It renews the lease and compares the original six live
+carriers, image IDs, maintenance marker, advisory holder and incident hold
+again before dispatch through the pinned configuration bootstrap. The
+protected controller requires separate signed execution and closure decisions.
+Only a verified closure can return the frontend stop and checkpoint function.
+A lost reply consumes the attempt. Use interruption recovery under maintenance.
+The ordinary shell drain remains unavailable. Production entry still requires
+qualified installation recovery and independent admission.
+
 The private `_capture_drained_checkpoint` path requires the original
 SERVICES_DRAINED session and FD9. It checks the backup child and captured
 edge, then runs the controller's local and remote checkpoint transitions.

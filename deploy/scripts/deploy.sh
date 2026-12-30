@@ -2053,6 +2053,8 @@ configuration_compose() (
 
 configuration_owner() (
   owner_command="$1"
+  # Only the native FD9 owner drives this cut through the pinned bootstrap.
+  [ "$owner_command" != installation-drain ] || return 1
   shift
   # Only Node builtins run until the independently supplied plan covers the
   # executable closure. No new release plan is needed to recover an unbound
@@ -2109,7 +2111,7 @@ async function run(){
       !exists(path.join(reports,'protected-configuration.current.json')) && enrolled);
     checkLock();
   }
-  const installing=['installation-preflight','installation-inventory','installation-drain-check','installation-drained','installation-prepare','installation-stage','installation-initialize'].includes(command);
+  const installing=['installation-preflight','installation-inventory','installation-drain-check','installation-drain','installation-drained','installation-prepare','installation-stage','installation-initialize'].includes(command);
   if(installing){
     assert.ok(maintenance==='1' && !recoveryId && !recoveryHash && args.length===8 && digest.test(args[7]));
     assert.equal(enrolled,command==='installation-initialize');

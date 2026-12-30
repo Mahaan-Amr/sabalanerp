@@ -121,7 +121,7 @@ def _acquire_sms_release(*, lock, operation, maintenance, comparison, operator_c
             from erp_sms_frontend_stop import _close_installation_readers
             blocked, beat = _block_traffic(acquired=acquired, guard=guard, **common)
             guard()
-            baseline = before_stop(blocked=blocked, advisory_pid=holder.pid)
+            before_signal = before_stop(blocked=blocked, advisory_pid=holder.pid)
             guard()
             raw = _sms_saved_plan(lock=lock, session=blocked, operator_commit=operator_commit, phase='TRAFFIC_BLOCKED')
             config = dict(lock=lock, session=blocked, plan_raw=raw, maintenance=maintenance,
@@ -134,12 +134,29 @@ def _acquire_sms_release(*, lock, operation, maintenance, comparison, operator_c
             guard()
             closing = False
 
-            def after_readers():
-                # No stop authority here. Only the original drain executor
-                # may enter after the admitted API and Worker stops.
+            def drain_readers():
+                # Consume the attempt before the fresh heartbeat. A lost
+                # response belongs to interruption recovery, never a retry.
                 nonlocal closing
                 require(not closing)
                 closing = True
+                from erp_sms_dispatch_guard import _public_maintenance
+                from erp_sms_owner_sources import _source_guard
+                sources = _source_guard(plan_raw=raw, operator_commit=operator_commit,
+                                        lock=lock, session=blocked)
+                guard()
+                sources()
+                _public_maintenance(lock, held)
+                beat()
+                baseline = before_signal()
+                guard()
+                sources()
+                _configuration_cut(**config, action='installation-drain')
+                guard()
+                sources()
+                _public_maintenance(lock, held)
+                # Re-observe the stopped Worker and SQL quiet before
+                # requesting a distinct signed closure on the next beat.
                 beat(stopped=True)
                 stop_frontends, reader_cut = _close_installation_readers(
                     blocked=blocked, baseline=baseline, maintenance=maintenance,
@@ -175,7 +192,7 @@ def _acquire_sms_release(*, lock, operation, maintenance, comparison, operator_c
 
                 return stop_and_checkpoint
 
-            return blocked, after_readers
+            return blocked, drain_readers
 
         yield acquired, identity, pin, promotion, holder.pid, guard, block_traffic
         guard()

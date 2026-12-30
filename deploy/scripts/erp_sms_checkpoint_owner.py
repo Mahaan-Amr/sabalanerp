@@ -132,7 +132,8 @@ def _retain_checkpoint(*, lock, session, identity, pin, heartbeat, verify):
 def _configuration_cut(*, lock, session, plan_raw, maintenance, mode, action, approval=None):
     """Run the exact configuration bootstrap pinned in the operator's deploy.sh."""
     installing = {'installation-preflight': 'PREFLIGHT', 'installation-inventory': 'TRAFFIC_BLOCKED',
-                  'installation-drain-check': 'TRAFFIC_BLOCKED', 'installation-drained': 'TRAFFIC_BLOCKED',
+                  'installation-drain-check': 'TRAFFIC_BLOCKED', 'installation-drain': 'TRAFFIC_BLOCKED',
+                  'installation-drained': 'TRAFFIC_BLOCKED',
                   'installation-prepare': 'REMOTE_CHECKPOINT_VERIFIED'}
     if action in installing:
         require(mode == 'legacy' and session['phase'] == installing[action]

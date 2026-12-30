@@ -876,7 +876,7 @@ function stagingLabels(service, image, hash, previous) {
   }).map(([key,value]) => ['com.docker.compose.' + key, value]));
 }
 
-async function prepareStoppedWorker(context, plan, row, previousWorker, recovered) {
+async function prepareStoppedWorker(context, plan, row, previousWorker, recovered, retain) {
   const {renderPreviousWorker} = await import('./erp-worker-previous-release.mjs');
   const {withWorkerStagingCompose} = await import('./erp-worker-staging-compose.mjs');
   const config = structuredClone(row.Config);
@@ -906,6 +906,7 @@ async function prepareStoppedWorker(context, plan, row, previousWorker, recovere
   await withWorkerStagingCompose(canonicalService, staged, bytes => {
     hash = verifyStagingInput(bytes, 'backend', row.Image, config.Env);
     required(recovered === apiRenderPin(bytes, 'backend'));
+    retain('backend', row, bytes, hash);
   });
   const labels = stagingLabels('backend', row.Image, hash, row);
   context.settings.check();
@@ -914,7 +915,7 @@ async function prepareStoppedWorker(context, plan, row, previousWorker, recovere
     row:created, staged, expectedIdentity, expectedComposeLabels:labels})};
 }
 
-async function compareStoppedReaders(context, plan, privateApis, comparisons, previousWorker, apiPins) {
+async function compareStoppedReaders(context, plan, privateApis, comparisons, previousWorker, apiPins, retain) {
   const gate = installationGate.getStore();
   required(gate?.live && gate.ready && !gate.started && digest(gate.workerReference) && !gate.inspectingCreated &&
     gate.assertOwnership === context.assertOwnership && context.request.command === 'installation-stage' &&
@@ -957,7 +958,7 @@ async function compareStoppedReaders(context, plan, privateApis, comparisons, pr
     if (old.service === 'backend') {
       await context.assertOwnership();
       required(!comparisons.has(old.service));
-      comparisons.set(old.service, await prepareStoppedWorker(context, plan, row, previousWorker, apiPins.get('backend:true')));
+      comparisons.set(old.service, await prepareStoppedWorker(context, plan, row, previousWorker, apiPins.get('backend:true'), retain));
       await context.assertOwnership();
     } else if (old.service !== 'backend') {
       const {withRetainedApiStaging} = await import('./erp-retained-api-staging.mjs');
@@ -982,6 +983,7 @@ async function compareStoppedReaders(context, plan, privateApis, comparisons, pr
           required(apiPins.get(old.service + ':true') === apiRenderPin(bytes, old.service));
           hash = verifyStagingInput(bytes, old.service, old.image,
             [...config.Env, 'BIOMETRIC_WORKSTATION_REGISTRY_DIR=' + registryTarget]);
+          retain(old.service, row, bytes, hash);
         });
       const api = plan.apiPlans.find(item => item.service === old.service);
       const labels = stagingLabels(old.service, old.image, hash, row);
@@ -993,7 +995,7 @@ async function compareStoppedReaders(context, plan, privateApis, comparisons, pr
   await context.assertOwnership();
 }
 
-async function createInstallationReaders(context, plan, comparisons) {
+async function createInstallationReaders(context, plan, comparisons, inputs, apiPins) {
   const gate = installationGate.getStore();
   required(gate?.live && gate.ready && gate.started && !gate.inspectingCreated &&
     gate.assertOwnership === context.assertOwnership && context.request.command === 'installation-stage' &&
@@ -1006,11 +1008,30 @@ async function createInstallationReaders(context, plan, comparisons) {
   const rows = readerRows();
   required(targets.size === rows.length && rows.length === plan.predecessors.length &&
     rows.every(row => plan.predecessors.some(old => old.id === row.Id && old.image === row.Image)));
+  // The renderers clear their own buffers on return. These private copies
+  // belong only to this cut. Verify the exact bytes and the canonical member
+  // projection separately, including the staged Compose configuration hash.
+  required(inputs.size === rows.length && gate.workerReference === context.approval.binding.workerReference);
+  for (const old of plan.predecessors) {
+    const input = inputs.get(old.service);
+    const comparison = comparisons.get(old.service);
+    const current = rows.find(row => row.Id === old.id);
+    required(input && comparison && current && comparison.id === old.id &&
+      isDeepStrictEqual(current, input.previous) && current.Image === old.image &&
+      current.Config.Labels['com.docker.compose.service'] === old.service &&
+      comparison.labels['com.docker.compose.image'] === old.image &&
+      comparison.labels['com.docker.compose.config-hash'] === input.configHash &&
+      sha(input.bytes) === input.rawSha256 &&
+      apiRenderPin(input.bytes, old.service) === apiPins.get(old.service + ':true'));
+  }
+  await context.assertOwnership();
+  required(installationGate.getStore() === gate && gate.live && gate.ready && gate.started &&
+    !gate.inspectingCreated && isDeepStrictEqual(readerRows(), rows));
   // Exited containers still own their Compose names. Never rename or remove
   // them, and never treat missing predecessors as permission to create.
   required(rows.every(row => !targets.has(row.Name)), 'BIOMETRIC_INSTALLATION_STAGER_UNAVAILABLE');
   // A renamed predecessor would still be counted by the service-label census.
-  // The projection carries no private Compose inputs or qualified restore executor.
+  // Verified inputs confer neither replacement authority nor a restore executor.
   throw new Error('BIOMETRIC_INSTALLATION_STAGER_UNAVAILABLE');
 }
 
@@ -1039,24 +1060,37 @@ async function stageInstallationFleet(context, verifyWorker) {
     return cut;
   };
   const edge = await observeEdge();
+  const inputs = new Map(), apiPins = new Map();
+  const retain = (service, previous, bytes, configHash) => {
+    required(installationGate.getStore() === gate && gate.live && gate.ready && !gate.started &&
+      !gate.inspectingCreated && !inputs.has(service) && digest(configHash) && Buffer.isBuffer(bytes) &&
+      before.predecessors.some(old => old.service === service && old.id === previous.Id && old.image === previous.Image));
+    const rawSha256 = sha(bytes);
+    inputs.set(service, {previous, configHash, rawSha256, bytes:Buffer.from(bytes)});
+  };
   try {
-    const apiPins = new Map();
-    const previousWorker = await verifyWorker(before, comparisons, apiPins);
-    required(apiPins.size === 2 * before.apiPlans.length + 1);
+    try {
+      const previousWorker = await verifyWorker(before, comparisons, apiPins);
+      required(apiPins.size === 2 * before.apiPlans.length + 1);
+      await context.assertOwnership();
+      await compareStoppedReaders(context, before, privateApis, comparisons, previousWorker, apiPins, retain);
+      required(isDeepStrictEqual(await observeEdge(), edge));
+    } finally { privateApis.clear(); }
     await context.assertOwnership();
-    await compareStoppedReaders(context, before, privateApis, comparisons, previousWorker, apiPins);
-    required(isDeepStrictEqual(await observeEdge(), edge));
-  } finally { privateApis.clear(); }
-  await context.assertOwnership();
-  required(gate.live && gate.ready && !gate.started && digest(gate.workerReference));
-  // A verified archive is not a serving reader. Preserve every published
-  // binding and the rollback carrier before entering the replacement phase.
-  required(before.definitions.some(item => item.staged.image === before.previousBackend) &&
-    before.readers.every(reader => before.definitions.some(item =>
-      reader.service === item.service && reader.image === item.staged.image)),
-    'BIOMETRIC_STAGED_READER_COVERAGE_UNPROVEN');
-  gate.started = true;
-  await createInstallationReaders(context, before, comparisons);
+    required(gate.live && gate.ready && !gate.started && digest(gate.workerReference));
+    // A verified archive is not a serving reader. Preserve every published
+    // binding and the rollback carrier before entering the replacement phase.
+    required(before.definitions.some(item => item.staged.image === before.previousBackend) &&
+      before.readers.every(reader => before.definitions.some(item =>
+        reader.service === item.service && reader.image === item.staged.image)),
+      'BIOMETRIC_STAGED_READER_COVERAGE_UNPROVEN');
+    gate.started = true;
+    await createInstallationReaders(context, before, comparisons, inputs, apiPins);
+  } finally {
+    for (const input of inputs.values()) input.bytes.fill(0);
+    inputs.clear();
+    apiPins.clear();
+  }
   gate.inspectingCreated = true;
   await context.assertOwnership();
   const inspectFleet = async () => {

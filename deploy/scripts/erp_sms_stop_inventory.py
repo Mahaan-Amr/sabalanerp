@@ -183,7 +183,28 @@ def _stop_inventory(*, lock, operation, identity, pin):
             available()
             require(snapshot() == baseline and files() == before)
             guard()
-            return baseline
+            # The inventory and independent drain check can take time.
+            # Re-observe the same six carriers after the execution heartbeat,
+            # without replaying the shorter maintenance-entry journal.
+            consumed = False
+            original = deepcopy(blocked)
+
+            def before_signal():
+                nonlocal consumed
+                require(not consumed)
+                consumed = True
+                guard()
+                require(_same_json(blocked, original) and files() == before)
+                hold()
+                available()
+                require(snapshot() == baseline)
+                _verify_early_lease(lock, current=blocked, database=database,
+                                    advisory_pid=advisory_pid, phase='TRAFFIC_BLOCKED')
+                require(files() == before and snapshot() == baseline and files() == before)
+                guard()
+                return baseline
+
+            return before_signal
         except Exception:
             raise RuntimeError('ERP_SMS_STOP_INVENTORY_HOLD') from None
 

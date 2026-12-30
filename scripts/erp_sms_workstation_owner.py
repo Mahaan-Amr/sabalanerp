@@ -12,6 +12,19 @@ import time
 import erp_sms_source_relay as relay
 
 
+def _review_selector(line):
+    match = re.fullmatch(rb'REVIEW ([a-f0-9]{64}) ([a-z-]+) ([a-z-]+)\n', line)
+    relay._require(match)
+    operation, command, kind = (item.decode('ascii') for item in match.groups())
+    relay._require((kind == 'installation-gate' and command in {
+        'installation-preflight','installation-inventory','installation-drain-check','installation-drain',
+        'installation-drained','installation-prepare','installation-stage','installation-initialize'}) or
+        (kind == 'installation-staged' and command == 'installation-stage') or
+        (command == 'installation-initialize' and kind in {'installation','initial','installation-completion'}) or
+        (kind == 'enrolled-return' and command == 'enrolled-rollback-carriers'))
+    return operation, command, kind
+
+
 def _forward_reviews(primary, backup, selector, live):
     operation, command, kind = selector
     nonces = set()
@@ -164,9 +177,7 @@ def _workstation_owner(*, operator_commit, operation, target, manifest_digest, r
                 line = child.stdout.readline(160)
                 if not line.startswith(b'REVIEW '):
                     return line
-                match = re.fullmatch(rb'REVIEW ([a-f0-9]{64}) (installation-[a-z-]+|enrolled-rollback-carriers) (installation-gate|installation-staged|enrolled-return)\n',line)
-                require(match)
-                selector = tuple(item.decode('ascii') for item in match.groups())
+                selector = _review_selector(line)
                 with subprocess.Popen(issuer(selector),stdin=subprocess.PIPE,stdout=subprocess.PIPE,
                         stderr=subprocess.DEVNULL,close_fds=True,bufsize=0,
                         creationflags=subprocess.CREATE_NO_WINDOW) as backup:

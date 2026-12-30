@@ -936,6 +936,10 @@ async function readerInventory(request, rollbackReleaseSetSha256, guard, recorde
     maintenanceSha256: request.maintenanceSha256, heartbeat: inventoryHeartbeat, rollbackReleaseSetSha256,
     publicationSha256: head.publicationSha256, rollbackBuildId: head.rollbackBuildId, priorWorker,
     previousBackend: backend.Image, candidateBackend: session.controlImage, readers, carriers };
+  if (command === 'pc03-preflight') {
+    assert.ok(!closed && !recorded && !recovering);
+    return {inventory:observed, rows:[...rows.values()]};
+  }
   if (!closed) return observed;
   assert.equal(carriers.filter(row => stopped.has(row.id)).length, stopped.size);
   const identity = snapshot => ({ ...snapshot, carriers: snapshot.carriers.map(row => {
@@ -2055,7 +2059,47 @@ async function releaseWorkerCut() {
   process.stdout.write(result);
 }
 
+// A private bootstrap can request only a comparison. It must preload
+// and close an anonymous pipe before launch, under the original FD 9.
+async function comparePc03() {
+  assert.ok(repository === '/opt/sabalanerp' &&
+    sessionPath === path.join(repository, 'reports/deploy/active-deployment-session.json'));
+  assertProtectedLock(repository);
+  assert.ok(fs.fstatSync(3).isFIFO() && /^pipe:\[\d+\]$/.test(fs.readlinkSync('/proc/self/fd/3')));
+  const flags = /^flags:\s+([0-7]+)$/m.exec(fs.readFileSync('/proc/self/fdinfo/3', 'utf8'));
+  assert.ok(flags && (Number.parseInt(flags[1], 8) & (fs.constants.O_NONBLOCK | 3)) === fs.constants.O_NONBLOCK);
+  const {nativePc03Owner} = await import('./biometric-registry-host.mjs');
+  const {consumePc03Frame, preflightNativePc03} = await import('./biometric-pc03.mjs');
+  const before = observeSession();
+  const owner = await nativePc03Owner();
+  const request = {command, maintenanceSha256:owner.maintenanceSha256, heartbeat:owner.anchor};
+  const guard = async () => {
+    await owner.guard();
+    assert.deepEqual(observeSession(), before);
+    assert.ok(before.previousHash === owner.anchor);
+  };
+  const observePair = () => readerInventory(request, owner.rollback, guard);
+  const initial = await observePair();
+  const frame = Buffer.alloc(4097);
+  let comparison;
+  try {
+    const length = fs.readSync(3, frame);
+    assert.ok(length > 0 && length < frame.length && fs.readSync(3, frame, length, 1, null) === 0);
+    consumePc03Frame(frame.subarray(0, length), provisioningJson => {
+      comparison = preflightNativePc03({...initial, baseJson:owner.composeBase(), provisioningJson});
+    });
+  } finally {
+    frame.fill(0);
+    fs.closeSync(3);
+  }
+  const fresh = await observePair();
+  assert.ok(same(initial.inventory, fresh.inventory));
+  comparison.verifyOriginal(fresh.rows);
+  await guard();
+}
+
 async function main() {
+  if (command === 'pc03-preflight') return comparePc03();
   if (['release-worker-render','release-worker-stage'].includes(command)) return releaseWorkerCut();
   if (command === 'sms-checkpoint-boundary') return verifySmsCheckpointBoundary();
   if (command === 'installation-drain-recovery-check') return interruptedDrainCommand();

@@ -49,7 +49,7 @@ def _acquire_sms_release(*, lock, operation, maintenance, comparison, operator_c
     host = observer()
     database = pg.verify()
     _unblocked(database)
-    prepared, identity, pin, promotion = _prepare_sms_release(
+    prepared, identity, pin, promotion, before_stop = _prepare_sms_release(
         lock=lock, operation=operation, maintenance=maintenance, comparison=comparison,
         operator_commit=operator_commit, registry_digest=registry_digest, manifest_digest=manifest_digest)
     require(identity == database and prepared['deploymentId'] == operation and lock.check() == held)
@@ -114,6 +114,9 @@ def _acquire_sms_release(*, lock, operation, maintenance, comparison, operator_c
             common = dict(lock=lock, identity=identity, pin=pin, operator_commit=operator_commit,
                           advisory_pid=holder.pid)
             blocked = _block_traffic(acquired=acquired, guard=guard, **common)
+            guard()
+            before_stop(blocked=blocked, advisory_pid=holder.pid)
+            guard()
             finished = False
 
             def checkpoint_after_stop():

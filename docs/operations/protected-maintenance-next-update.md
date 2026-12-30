@@ -110,6 +110,21 @@ live advisory lock. Only invoke its one-shot traffic block after preflight
 and recovery readiness. It checks the shared marker and both origins while
 the original Worker is running. It never stops a reader.
 
+Before creating the session, `_stop_inventory` captures the six original
+container lifetimes, both networks, the native Worker and API guardians,
+the SMS hold and the immutable images available on this Engine. The owner
+reopens that inventory immediately after the traffic block, before another
+heartbeat or stop. A changed identity or missing image requires reconciliation.
+Image availability alone does not demonstrate restart or rollback readiness.
+
+The traffic block returns the blocked session and a one-shot checkpoint
+continuation. Keep both in the original process. Only after the independent
+drain owner has closed the exact readers and frontends can it invoke that
+continuation. It checks the original terminal claims, live ingress, quiet
+database and transport holds before recording `SERVICES_DRAINED`. The
+transition and heartbeat are read back before checkpoint capture. Neither
+the inventory nor the continuation issues a stop or replaces recovery admission.
+
 Before draining, `_pin_sms_roles` binds the standing Worker identity to
 the original allocation and cheque queries. Pass its exact qualification
 to control prepare as `DEPLOYMENT_CUSTOMER_CHEQUE_QUALIFICATION`. Keep the

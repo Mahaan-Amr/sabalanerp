@@ -17,6 +17,7 @@ from erp_sms_owner_sources import _check_sms_owner_sources
 from erp_sms_plan import _check_enrolled_observer, _refresh_review, inspect_plan
 from erp_sms_prepared_readback import _prepared_readback
 from erp_sms_saved_plan import _sms_saved_plan
+from erp_sms_stop_inventory import _stop_inventory
 from native_advisory import InheritedHost
 import native_postgres as pg
 import native_postgres_transport as transport
@@ -83,6 +84,7 @@ def _prepare_sms_release(*, lock, operation, maintenance, comparison, operator_c
             and prediction['after'] == 560 and prediction['productionAdmission'] is False)
     first = armed_hold(host, lock, fleet['previousBackendImage'])[0]
     database = pg.verify()
+    before_stop = _stop_inventory(lock=lock, operation=operation, identity=database, pin=first)
     previous, rollback = _previous(first, database)
     owner, = [line.partition('=')[2] for line in ENV_FILE.read_text().splitlines()
               if line.startswith('DEPLOYMENT_OWNER=')]
@@ -129,4 +131,4 @@ def _prepare_sms_release(*, lock, operation, maintenance, comparison, operator_c
     session = _prepared_readback(lock=lock, expected=expected)
     require(_sms_saved_plan(lock=lock, session=session, operator_commit=operator_commit, phase='PREFLIGHT') == raw)
     check()
-    return session, identity, pin, recheck
+    return session, identity, pin, recheck, before_stop

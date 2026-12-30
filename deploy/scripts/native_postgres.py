@@ -47,7 +47,7 @@ def query_command(pin, sql=None):
     check_identity(pin, pin)
     if sql is not None:
         require(len(sql) <= 65536 and hashlib.sha256(sql.encode()).hexdigest() ==
-                "432e879958dcd5b98771db50691920000d9d1dc31a9a3037010a2f063833a0d0",
+                "16b926911e8320dcd051c06104af338f89104033043ea610d2e9e88aa47ef5e2",
                 "unapproved observation")
     database = pin["database"]
     if pin["auth"] == "scram":

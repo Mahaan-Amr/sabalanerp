@@ -79,6 +79,16 @@ function commandFor(context, runtime) {
 function checkCut(command, cut, action, entries, pinned) {
   const {phase, releaseId, targetCommit} = cut;
   const rollback = phase === 'ROLLBACK_STARTED';
+  if (command === 'verify-enrollment') {
+    const installed = entries.filter(row => row.event === 'biometric-installation-completed');
+    required(action === 'checkpoint' && phase === 'GATES_PASSED' && pinned.generation === 1 &&
+      entries.filter(row => row.event === 'phase-transition').at(-1)?.phase === phase &&
+      !entries.some(row => row.event === 'protected-configuration-verified') &&
+      installed.length === 1 && installed[0].phase === 'MUTATION_STARTED' &&
+      installed[0].details.releaseId === releaseId && installed[0].details.targetCommit === targetCommit &&
+      installed[0].details.generation === 1 && installed[0].details.recoveryReference === pinned.recoveryReference);
+    return undefined;
+  }
   const initial = entries[0].details.protectedConfiguration;
   required(digest(initial?.recoveryReference) && Number.isSafeInteger(initial.generation) && initial.generation > 0);
   if (rollback) {
@@ -144,7 +154,11 @@ async function deploymentRegistry(context, work, scope) {
     required(stat.isFile() && stat.uid === 0 && stat.nlink === 1 && !(stat.mode & 0o077) &&
       fs.realpathSync(journal) === journal);
     const entries = await runtime.validateDeploymentHostJournal(journal);
-    required(entries[0]?.event === 'deployment-prepared' && entries[0].details?.protectedConfigurationRequired === true &&
+    required(entries[0]?.event === 'deployment-prepared' && (command === 'verify-enrollment' ?
+      runtime.command === command && phase === 'GATES_PASSED' && action === 'checkpoint' &&
+      !Object.hasOwn(entries[0].details, 'protectedConfigurationRequired') &&
+      !Object.hasOwn(entries[0].details, 'protectedConfiguration') :
+      entries[0].details?.protectedConfigurationRequired === true) &&
       entries.every(row => row.deploymentId === deploymentId) && entries.at(-1)?.phase === phase);
     required(live && scope.live && owners.getStore() === scope && recovery.biometricHostIdentity() === lock);
     if (admitted) validProof(admitted, runtime, pinned.recoveryReference);

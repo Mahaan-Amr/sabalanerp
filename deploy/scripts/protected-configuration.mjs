@@ -2103,7 +2103,23 @@ async function main() {
   const { runBiometricOperation } = await import('./biometric-registry-operations.mjs');
   const { readBack } = await import('./biometric-registry-checkpoint.mjs');
   if (command === 'status') return void process.stdout.write('protected');
-  const before = observe();
+  const enrolling = command === 'verify-enrollment';
+  function observeBound() {
+    if (!enrolling) return observe();
+    assert.deepEqual(process.execArgv, ['--input-type=module']);
+    const snapshot = observeSession();
+    const {rows} = snapshot;
+    const pinned = enrollment();
+    const installs = rows.filter(row => row.event === 'biometric-installation-completed');
+    assert.ok(phase === 'GATES_PASSED' && pinned?.generation === 1 && installs.length === 1 &&
+      installs[0].details.recoveryReference === pinned.recoveryReference &&
+      !Object.hasOwn(rows[0].details, 'protectedConfigurationRequired') &&
+      !Object.hasOwn(rows[0].details, 'protectedConfiguration') && !rows.some(row => row.event === receipt));
+    maintenanceGuard(snapshot, Date.parse(rows.at(-1).details.leaseExpiresAt))();
+    return {...snapshot, current:pinned};
+  }
+  const before = observeBound();
+  const baseline = enrolling ? current : before.initial;
   if (command === 'prepared') return;
   assert.deepEqual(before.current, current);
   const heartbeat = before.rows.at(-1);
@@ -2116,12 +2132,12 @@ async function main() {
     assert.ok(['LEASE_ACQUIRED', 'MAINTENANCE_REQUESTED', 'TRAFFIC_BLOCKED', 'SERVICES_DRAINED',
       'LOCAL_CHECKPOINT_VERIFIED', 'REMOTE_CHECKPOINT_VERIFIED'].includes(phase));
     assert.ok(!before.rows.some(row => ['MUTATION_STARTED', 'ROLLBACK_STARTED', 'TRAFFIC_OPENED'].includes(row.phase)));
-  } else assert.ok(record ? rollback || phase === 'SERVICES_DRAINED' :
+  } else assert.ok(enrolling ? phase === 'GATES_PASSED' : record ? rollback || phase === 'SERVICES_DRAINED' :
     command === 'verify' && (rollback || ['REMOTE_CHECKPOINT_VERIFIED', 'GATES_PASSED'].includes(phase)));
   if (!unchanged) assert.equal(before.rows.filter(row => row.event === 'phase-transition').at(-1)?.phase, phase);
   const receipts = before.rows.filter(row => row.event === receipt);
   if (unchanged) assert.ok(receipts.length <= 1);
-  else assert.equal(receipts.length, Number(rollback) + Number(!record));
+  else assert.equal(receipts.length, Number(rollback) + Number(!record && !enrolling));
   for (const [index, row] of receipts.entries()) {
     const pin = index ? current : before.initial;
     assert.ok(row.phase === (index ? 'ROLLBACK_STARTED' : 'SERVICES_DRAINED') &&
@@ -2155,15 +2171,15 @@ async function main() {
     if (unchanged) {
       // No new cut is authorized while aborting an unchanged release.
       assert.ok(await lease.assertOwnership() === true);
-      assert.deepEqual(observe(), before);
+      assert.deepEqual(observeBound(), before);
       completed = true;
       return evidence;
     }
     const checkpointReference = receipts.length ? receipts[0].details.checkpointReference : result.reference;
     assert.ok(valid(checkpointReference) && checkpointReference !== current.recoveryReference &&
-      checkpointReference !== before.initial.recoveryReference);
+      checkpointReference !== baseline.recoveryReference);
     // Compare the historical cut to its original committed state, never restore it over a newer one.
-    await readBack(lease, checkpointReference, await readBack(lease, before.initial.recoveryReference));
+    await readBack(lease, checkpointReference, await readBack(lease, baseline.recoveryReference));
     const binding = Object.freeze({ deploymentId, releaseId, targetCommit, phase, checkpointReference, ...current });
     // The pinned verifier must authenticate the exact cut as well as carrier admission.
     const proof = await lease.verifyBiometricAdmission(binding);
@@ -2179,7 +2195,7 @@ async function main() {
     admittedUntil = expiresAt;
     if (record) details = { format: 'sabalan-protected-configuration/v1', releaseId, targetCommit,
       checkpointReference, ...current, encryptedBackup, independentReadback, restore, independentAdmission, expiresAt };
-    else assert.deepEqual(observe(), before);
+    else assert.deepEqual(observeBound(), before);
     completed = true;
     return evidence;
   };
@@ -2200,7 +2216,7 @@ async function main() {
     // decision. Only record may append to the deployment journal.
     assert.ok(completed && await runtime.assertOwnership() === true && Date.now() < admittedUntil);
     if (record) append(before, details);
-    else assert.deepEqual(observe(), before);
+    else assert.deepEqual(observeBound(), before);
     finalized = true;
     return evidence;
   });

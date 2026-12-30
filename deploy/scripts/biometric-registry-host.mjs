@@ -21,6 +21,8 @@ import { runProtectedBiometricOperation } from './biometric-registry-operations.
 
 import { verifyCreatedRestoredWorker } from './erp-worker-created.mjs';
 import {apiRenderPin, captureRetainedApis, withRecoveredApis} from './erp-retained-api-recovery.mjs';
+import {generationOneBoundary} from './erp-generation-one-boundary.mjs';
+import {verifyEnrollmentFleet} from './erp-enrollment-fleet.mjs';
 import { enrolledCut, enrollmentWorker } from './erp-enrolled-cut.mjs';
 import { verifyRetainedApiCreated } from './erp-retained-api-created.mjs';
 
@@ -3080,6 +3082,8 @@ async function withHost(request, work, mode) {
     const settings = deploymentSettings();
     const { reports, remote, backupHost, checkpointStorage } = settings;
     const {command, phase, deploymentId, releaseId, targetCommit, action, sessionPath} = request;
+    const enrolling = mode === false && command === 'verify-enrollment' &&
+      action === 'checkpoint' && phase === 'GATES_PASSED';
     required(sessionPath === path.join(reports, 'active-deployment-session.json') &&
       (rendering ? command === (replacing ? 'release-worker-stage' : 'release-worker-render') && action === 'verify' && phase === 'RELEASE_STARTED' :
         early ? command === 'inspect-early-installation' && action === 'verify' &&
@@ -3089,7 +3093,7 @@ async function withHost(request, work, mode) {
         installing ? command === 'initialize' && action === 'initialize' && phase === 'MUTATION_STARTED' :
         compose ? ['config','hash','create','rollback'].includes(request.composeAction) && action === 'verify' &&
         ['verify','unchanged'].includes(command) :
-        ['record','verify','unchanged'].includes(command) && ['checkpoint','verify'].includes(action)));
+        enrolling || ['record','verify','unchanged'].includes(command) && ['checkpoint','verify'].includes(action)));
     const session = privateDocument(sessionPath, 0o600, 1024 ** 2);
     required(session.bootstrap === false && digest(session.leaseToken) &&
       ['deploymentId','releaseId','targetCommit','phase'].every(k => session[k] === request[k]));
@@ -3106,11 +3110,11 @@ async function withHost(request, work, mode) {
       return [stat.dev, stat.ino, stat.ctimeNs, stat.mtimeNs, stat.size];
     });
     const identities = installing ? null : enrolledFiles();
-    const inspected = mode === inspectInstall || rendering ? state.inspectGenerationOne() : null;
+    const inspected = mode === inspectInstall || rendering || enrolling ? state.inspectGenerationOne() : null;
     const current = inspected?.value ?? state.current();
     if (repairing) required(current === null);
     let committed;
-    required(rendering ? inspected?.pending === null && current?.generation === 1 :
+    required(rendering || enrolling ? inspected?.pending === null && current?.generation === 1 :
       inspecting ? current === null || current.generation === 1 : installing ? current === null : current && ((compose && phase === 'RELEASE_STARTED') || ['SERVICES_DRAINED','ROLLBACK_STARTED','LEASE_ACQUIRED','MAINTENANCE_REQUESTED',
       'TRAFFIC_BLOCKED','LOCAL_CHECKPOINT_VERIFIED','REMOTE_CHECKPOINT_VERIFIED','GATES_PASSED'].includes(phase)));
     readPinnedContent(active, undefined, {maximum: 16 * 1024 ** 2});
@@ -3119,7 +3123,7 @@ async function withHost(request, work, mode) {
     const replaying = rows.some(row => row.event.startsWith('biometric-legacy-'));
     if (replaying) required(mode === inspectEarly && phase === 'MUTATION_STARTED' && current === null);
     const leaseExpiresAt = Date.parse(heartbeat?.details?.leaseExpiresAt);
-    required(rows[0]?.event === 'deployment-prepared' && (installing || rendering ?
+    required(rows[0]?.event === 'deployment-prepared' && (installing || rendering || enrolling ?
       !Object.hasOwn(rows[0].details, 'protectedConfigurationRequired') && !Object.hasOwn(rows[0].details, 'protectedConfiguration') :
       rows[0].details?.protectedConfigurationRequired === true) &&
       rows.every(row => row.deploymentId === deploymentId) && heartbeat.event === 'lease-heartbeat' &&
@@ -3167,6 +3171,7 @@ async function withHost(request, work, mode) {
       checkLiveHost();
       const observed = await store.findActive();
       required(observed.leaseExpiresAt.getTime() === leaseExpiresAt);
+      if (enrolling) required(isDeepStrictEqual(await validateDeploymentHostJournal(active), rows));
       if (!installing) required(isDeepStrictEqual(state.current(), current) &&
         isDeepStrictEqual(enrolledFiles(), identities));
       return true;
@@ -3291,6 +3296,36 @@ async function withHost(request, work, mode) {
         remoteRoot, memoryRoot, checkpointStorage, trust, guard, mounted, registry, recovery, store, actor,
         initial, base, images, pin, leaseExpiresAt, validateDeploymentHostJournal, active, journalFile, work});
     }
+    let checkEnrolled;
+    if (enrolling) {
+      const journal = await validateDeploymentHostJournal(journalFile);
+      const {receipt, inventory} = generationOneBoundary({rows, registry:journal, current});
+      const record = privateDocument(path.join(reports, 'biometric-registry.prepared.json'), 0o400, 1024);
+      required(journal[0].details.actor === actor && journal[3].hash === journalAnchor &&
+        record.journalAnchor === journal[2].hash);
+      // Historical prefix only. The live guard stays bound to GATES_PASSED.
+      const historical = {rows:rows.slice(0, receipt.sequence), session:{...session, phase:receipt.phase}};
+      enrolledCut({...historical, pointer:inspected, current, record, journalAnchor});
+      const stage = signedStageHistory({...historical, mode:inspectInstall, sessionPath, pin, remote, mount, trust});
+      const staged = stage();
+      const installed = verifiedInstallationFiles(session, reports, rows, true);
+      const manifest = {format:'sabalan-biometric-recovery-handoff/v1',
+        maintenanceSha256:session.maintenanceImages.planSha256};
+      for (const [role, file] of Object.entries(installationExecutors)) {
+        required(file !== null && digest(installed.get(file)), 'BIOMETRIC_INSTALLATION_RECOVERY_UNAVAILABLE');
+        manifest[role] = installed.get(file);
+      }
+      required(sha(JSON.stringify(manifest)) === staged.recoveryHandoff);
+      checkEnrolled = observed => {
+        required(isDeepStrictEqual(stage(), staged) &&
+          isDeepStrictEqual(registry.parseRegistryBase(settings.composeBase()), base) &&
+          isDeepStrictEqual(registry.readRegistry(registrySource, base, true), {}));
+        verifyEnrollmentFleet({inventory, session, initial:observed});
+        for (const row of observed.rows) verifyRunningBind(row);
+      };
+      checkEnrolled(initial);
+      await guard();
+    }
     const review = independentRegistryReview({trust, store: new FilesystemRemoteCheckpointStore(remoteRoot),
       local: localRoot, remote: remoteRoot, guard, challenge: {
         command, action, deploymentId, releaseId, targetCommit, phase, ...current, leaseExpiresAt,
@@ -3305,6 +3340,7 @@ async function withHost(request, work, mode) {
       required(isDeepStrictEqual(initial.expectedIds, observed.expectedIds) &&
         observed.rows.every((row, i) => row.Image === initial.rows[i].Image));
       verifyBiometricFleet(registry, base, initial.expectedIds, observed.rows);
+      if (enrolling) checkEnrolled(observed);
       return {expectedIds: [...initial.expectedIds], rows: observed.rows};
     };
     let requested, sealed;
@@ -3857,6 +3893,7 @@ function installationFilesFromPlan(plan, recoveringReaders) {
   const files = plan.operations.files;
   const installed = new Map();
   for (const name of [runner, 'deploy/scripts/deploy.sh', 'deploy/scripts/prebuilt-release-plan.mjs',
+    'deploy/scripts/erp-generation-one-boundary.mjs', 'deploy/scripts/erp-enrollment-fleet.mjs',
     'deploy/scripts/erp-enrolled-cut.mjs', 'deploy/scripts/biometric-drain-executor.mjs',
     ...(recoveringReaders ? ['deploy/scripts/erp-api-carrier.mjs', 'deploy/scripts/browser-release-routing.mjs'] : []),
     'backend/scripts/maintenance-image-binding.mjs', 'backend/scripts/preserved-clamav-policy.mjs',

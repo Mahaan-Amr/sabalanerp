@@ -360,6 +360,17 @@ and heartbeat in order. Read the cheque decision back under the renewed
 lease and preserve the original report, checkpoint and browser lifetimes.
 Any ambiguous command leaves the maintenance boundary closed.
 
+On the first enrollment only, verify-enrollment requires the original
+four registry events and the signed installation history at GATES_PASSED.
+The independent observer must record the two running readers with the
+staged fleet schema, including state.health, state.pid and restartCount.
+Compare both read-only mounts and the original base with the enrolled
+snapshot. Require a fresh encrypted checkpoint and independent restored
+member comparison under the same lease. Preserve the generation-one
+pointer and deployment journal. An interrupted or repeated checkpoint
+requires recovery review. Do not retry the command or infer permission
+to open traffic from its result.
+
 Under the original heartbeat the owner records intent,
 acknowledged removal of the never-started enrolled Worker and the actual
 Engine creation ID in three exclusive files. A partial record or lost reply

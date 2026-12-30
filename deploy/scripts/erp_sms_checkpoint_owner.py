@@ -141,7 +141,13 @@ def _configuration_cut(*, lock, session, plan_raw, maintenance, mode, action, ap
     replacing = action == 'release-worker-stage'
     rendering = replacing or action == 'release-worker-render'
     require(replacing == (replacement is not None))
-    if rendering:
+    verifying = action == 'verify-enrollment'
+    if verifying:
+        import time
+        require(release_input is None and type(release_deadline) is float
+                and session['phase'] == 'GATES_PASSED' and session['bootstrap'] is False
+                and mode == 'protected' and approval is None and session['maintenanceImages']['planSha256'] == maintenance)
+    elif rendering:
         import time
         require(type(release_input) is dict and type(release_deadline) is float
                 and session['phase'] == 'RELEASE_STARTED' and session['bootstrap'] is False
@@ -163,7 +169,7 @@ def _configuration_cut(*, lock, session, plan_raw, maintenance, mode, action, ap
     if inspecting:
         require(mode == 'protected' and approval is None and session['phase'] == 'MUTATION_STARTED'
                 and session['bootstrap'] is False and session['maintenanceImages']['planSha256'] == maintenance)
-    elif rendering:
+    elif rendering or verifying:
         require(enrolled_cut is None and reader_cut is None)
     elif action in installing:
         require(mode == 'legacy' and session['phase'] == installing[action]
@@ -245,8 +251,11 @@ def _configuration_cut(*, lock, session, plan_raw, maintenance, mode, action, ap
             child.stderr))
         require(frame[:65] == reader_cut.encode('ascii') + b' ' and re.fullmatch(rb'[a-f0-9]{64}\n', frame[65:]))
         return frame[65:-1].decode('ascii')
-    child = subprocess.run(argv, input=bootstrap, cwd=ROOT, pass_fds=(9,), capture_output=True, env=env)
+    remaining = release_deadline - time.monotonic() if verifying else None
+    require(not verifying or 0 < remaining <= 900)
+    child = subprocess.run(argv, input=bootstrap, cwd=ROOT, pass_fds=(9,), capture_output=True, env=env, timeout=remaining)
     check()
+    require(not verifying or time.monotonic() < release_deadline)
     expected = b'committed' if inspecting else mode.encode('ascii') if action == 'status' else b''
     require(child.returncode == 0 and not child.stderr and child.stdout == expected)
 

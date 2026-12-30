@@ -4,6 +4,8 @@
  */
 import fs from 'node:fs';
 import { verifyRebindEvidence } from './biometric-rebind-evidence.mjs';
+import {generationOneBoundary} from './erp-generation-one-boundary.mjs';
+import {verifyEnrollmentFleet} from './erp-enrollment-fleet.mjs';
 import {enrollmentWorker} from './erp-enrolled-cut.mjs';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
@@ -1655,7 +1657,22 @@ function inspect(operationId, kind) {
       refs.add(preparation.reference);
     }
   } else {
-    initial = checkBoundary(r, rows);
+    if (r.command === 'verify-enrollment') {
+      const {deploymentId, releaseId, targetCommit, phase, generation, recoveryReference} = r;
+      const tail = rows.at(-1);
+      check(['carrier','deployment'].includes(kind) && phase === 'GATES_PASSED' &&
+        r.action === 'checkpoint' && generation === 1 && rows[0].deploymentId === deploymentId &&
+        tail.event === 'lease-heartbeat' && tail.phase === phase && tail.hash === r.heartbeat &&
+        Date.parse(tail.details.leaseExpiresAt) === r.leaseExpiresAt && registry[3]?.hash === r.journalAnchor);
+      initial = {generation, recoveryReference};
+      const {inventory} = generationOneBoundary({rows, registry:registry.slice(0,4), current:initial});
+      verifyEnrollmentFleet({inventory, r, source});
+      if (kind === 'deployment') {
+        const {checkpointReference} = r.deployment;
+        check(digest(checkpointReference) && checkpointReference !== recoveryReference &&
+          same(r.deployment, {deploymentId, releaseId, targetCommit, phase, checkpointReference, generation, recoveryReference}));
+      }
+    } else initial = checkBoundary(r, rows);
     checkRegistry(r, registry);
     refs.add(r.recoveryReference);
   }

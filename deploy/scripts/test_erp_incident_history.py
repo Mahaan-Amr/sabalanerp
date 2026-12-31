@@ -27,4 +27,3 @@ class IncidentHistory(unittest.TestCase):
     def test_native_query_pin(self):
         pin = hashlib.sha256(reader['SQL'].encode()).hexdigest()
         self.assertIn(pin, Path(__file__).with_name('native_postgres.py').read_text())
-

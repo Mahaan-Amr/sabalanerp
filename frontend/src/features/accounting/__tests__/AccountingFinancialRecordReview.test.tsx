@@ -28,7 +28,7 @@ test('partner financial review shows Sabalan amount, settlement, tax and history
   assert.match(html, /دریافت‌ها و مانده/);
   assert.match(html, /۹۰۰٬۰۰۰/);
   assert.match(html, /وضعیت مالیات/);
-  assert.match(html, /تاریخچه.*تأیید مالی صورتحساب.*ایجاد پیش‌نویس صورتحساب/s);
+  assert.match(html, /تاریخچه[\s\S]*تأیید مالی صورتحساب[\s\S]*ایجاد پیش‌نویس صورتحساب/);
   assert.doesNotMatch(html, /شماره فاکتور سیستمی/);
   assert.doesNotMatch(html, /partner-financial-1/);
 });

@@ -17,11 +17,11 @@ const hash = input => createHash('sha256').update(input).digest('hex');
 const image = digit => 'sha256:'+digit.repeat(64);
 const bytes = value => Buffer.from(JSON.stringify(value));
 
-function rehearsal(rotating=false,versioned=false) {
+function rehearsal(rotating=false,versioned=false,serving='b'.repeat(40),candidate='e'.repeat(40)) {
   const blueBuild = 'erp_'+'b'.repeat(32);
   const greenBuild = 'erp_'+'e'.repeat(32);
   const artifact = {
-    format:'sabalan-qualified-erp-artifacts/v1',commit:'e'.repeat(40),tree:'a'.repeat(40),sourceHash:'1'.repeat(64),
+    format:'sabalan-qualified-erp-artifacts/v1',commit:candidate,tree:'a'.repeat(40),sourceHash:'1'.repeat(64),
     operations:'2'.repeat(64),browserId:greenBuild,recoveryPostgres:image('a'),postgresRef:'postgres@'+image('e'),
     images:Object.fromEntries(['backend','frontend'].map((role,index)=>[role,{
       archiveGraph:{index:image('f'),platform:image('7'),config:image(index?'b':'c'),rootfsDiffIds:[image('d')],
@@ -31,7 +31,7 @@ function rehearsal(rotating=false,versioned=false) {
   };
   const decision = {
     format:'sabalan-erp-native-edge-qualification/v2',operation:'promote',repository:'/opt/sabalanerp',
-    servingCommit:'b'.repeat(40),backendCommit:'b'.repeat(40),candidateCommit:artifact.commit,candidateTree:artifact.tree,
+    servingCommit:serving,backendCommit:serving,candidateCommit:artifact.commit,candidateTree:artifact.tree,
     candidateSourceHash:artifact.sourceHash,artifactManifestSha256:hash(bytes(artifact)),
     backendImage:image('6'),blueImage:image('8'),greenImage:image('b'),edgeImage:image('8'),postgresImage:image('a'),
     slotId:'frontend_green',
@@ -351,6 +351,11 @@ test('the third carrier needs runtime proof of the older retained producer throu
   assert.equal(enroll(fixture).slotService,'frontend-staging');
   delete fixture.run.runtime.before['frontend-green'];
   assert.throws(()=>enroll(fixture),/RETAINED/);
+});
+
+test('the first 558 API rehearsal requires an independent UI witness',()=>{
+  const fixture = rehearsal(true,true,'c7cc8358d2a742f1d1623508d14060eabdbc0585','0607764cfee13baed3ee7638acd966e5e711daaf');
+  assert.throws(()=>enroll(fixture),/ERP_EDGE_QA_UI_LINK_REQUIRED/);
 });
 
 test('a shared backend rehearsal cannot certify a versioned API',()=>{

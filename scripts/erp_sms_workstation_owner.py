@@ -526,3 +526,31 @@ def _register_after_release(*,operator_commit,operation,target,maintenance,bindi
     finally:
         if type(pc03) is bytearray:
             pc03[:]=bytes(len(pc03))
+
+
+def _run_reviewed_release_and_register_pc03(*, operator_commit, operation, target, manifest_digest,
+                                             registry_digest, maintenance, comparison, installation_approval, pc03):
+    """Consume one private installer. Never resume or repeat either operation here."""
+    relay._require(type(pc03) is bytearray)
+    registration = bytearray()
+    try:
+        relay._require(0 < len(pc03) <= 4096 and pc03.isascii())
+        # The preflight transport consumes the original before maintenance.
+        registration.extend(pc03)
+        binding = _run_reviewed_release(operator_commit=operator_commit, operation=operation,
+            target=target, manifest_digest=manifest_digest, registry_digest=registry_digest,
+            maintenance=maintenance, comparison=comparison, installation_approval=installation_approval,
+            pc03=pc03)
+        relay._require(type(binding) is str and re.fullmatch('[a-f0-9]{64}', binding))
+        # Only completed_origin under the primary deployment lock can prove
+        # COMPLETED. Registration checks it before issuing a fresh mandate.
+        try:
+            return _register_after_release(operator_commit=operator_commit, operation=operation,
+                target=target, maintenance=maintenance, binding=binding, pc03=registration)
+        except Exception:
+            # Inspect the durable admission and terminal receipt before any
+            # intervention. A missing SSH result cannot establish failure.
+            raise RuntimeError('ERP_PC03_REGISTRATION_HOLD') from None
+    finally:
+        registration[:] = bytes(len(registration))
+        pc03[:] = bytes(len(pc03))

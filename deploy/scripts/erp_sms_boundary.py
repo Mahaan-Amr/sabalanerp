@@ -15,8 +15,8 @@ import native_postgres_transport as transport
 from native_source import _docker
 from erp_sms_control import _sms_control
 from erp_sms_inputs import verified_sms_inputs
-from erp_native_checkpoint import (LEDGER_SHA256, MEASURED_SMS_LEDGER_SHA256,
-                                   MEASUREMENT_SHA256, SMS_SHA256)
+from erp_native_checkpoint import (LEDGER_SHA256, LOADINGS_LEDGER_SHA256,
+                                   MEASUREMENT_SHA256, SMS_SHA256, LOADINGS_SHA256)
 from erp_native_release import observer
 from erp_release_operator import BASE, ENV_FILE, ROOT, require
 from erp_sms_checkpoint import check_sms_checkpoint
@@ -127,13 +127,13 @@ def _transaction_boundary(*, lock, session, identity, pin, advisory_pid, deadlin
         current = _archives(session, checkpoint, identity, pin, paper, recheck)
         drain = sms_drain_bytes(lock, current, pin=pin, checkpoint=checkpoint, started_at=started)
         observed = json.loads(drain)
-        release_set = _sha((MEASUREMENT_SHA256 + '\n' + SMS_SHA256).encode('ascii'))
+        release_set = _sha((MEASUREMENT_SHA256 + '\n' + SMS_SHA256 + '\n' + LOADINGS_SHA256).encode('ascii'))
         expected = dict(format='sabalan-native-sms-tracking-grant/v1', operation=session['deploymentId'],
                         release=session['releaseId'], tokenSha256=_sha(session['leaseToken'].encode('ascii')),
                         target=session['targetCommit'], image=session['controlImage'], previous=observed['image'],
                         system=identity['systemIdentifier'], oid=identity['databaseOid'], operator=identity['operator'],
                         pid=pid, birth=birth, checkpoint=checkpoint['checksum'], rows=paper,
-                        releaseSet=release_set, before=LEDGER_SHA256, after=MEASURED_SMS_LEDGER_SHA256,
+                        releaseSet=release_set, before=LEDGER_SHA256, after=LOADINGS_LEDGER_SHA256,
                         delivery=_sha(drain), hold=observed['hold'], worker=observed['worker'])
         grant = (json.dumps(expected, sort_keys=True, separators=(',', ':')) + '\n').encode('ascii')
         receipt = _sms_transaction_reader(lock=lock, session=session, identity=identity,

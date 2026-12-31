@@ -82,7 +82,7 @@ def _prepare_sms_release(*, lock, operation, maintenance, comparison, operator_c
     _check_enrolled_observer()
     prediction = inspect_plan(maintenance, comparison)
     require(prediction['candidate'] == plan['applicationCommit'] and prediction['before'] == 558
-            and prediction['after'] == 560 and prediction['productionAdmission'] is False)
+            and prediction['after'] == 561 and prediction['productionAdmission'] is False)
     first = armed_hold(host, lock, fleet['previousBackendImage'])[0]
     database = pg.verify()
     before_stop = _stop_inventory(lock=lock, operation=operation, identity=database, pin=first)

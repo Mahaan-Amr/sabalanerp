@@ -20,6 +20,9 @@ LEDGER_SHA256 = '10c11e96e950fe14640bbadd075ac51dfb1c261cf2bc2d4c01d74766df9b69d
 MEASUREMENT = '20261228131500_project_return_measurement_modes'
 MEASUREMENT_SHA256 = '0fff1b8c2b4ce3cfdf2fec88d90d49c93cef4687dae5031859be65f7cc75950a'
 MEASURED_SMS_LEDGER_SHA256 = '5535053d0dc2a441ef523e00abb8100cf9033eeec4ea56c193b1922af930a1a4'
+LOADINGS = '20261230160000_multiple_loadings_per_admission'
+LOADINGS_SHA256 = '26447b978b3bde7c18a32882d07b2ca9feb54a240e10c23c66e97cae028c1213'
+LOADINGS_LEDGER_SHA256 = '9658ba17597e635e2648b6c81ce4185cf6513dbf10aeddde87b5cb77fdb0ff22'
 PAPER = '20261227100000_paper_delivery_receipt'
 PAPER_SHA256 = '1e7d8668b3c91d453817f782f470dae7960f56664b0a68ee1f5edbc5b671ad6a'
 DAY = '20261227090000_attendance_day_completion'
@@ -64,6 +67,69 @@ def measured_sms_return_sql():
       FROM pg_constraint k JOIN pg_class c ON c.oid=k.conrelid
       WHERE c.oid='public.project_return_version_items'::regclass
         AND k.conname IN ('project_return_item_calculation_basis_check','project_return_item_calculation_unit_check'))"""
+
+
+def loadings_shape_sql():
+    """Require the PostgreSQL 15 replacements and the retirement of the three unique indexes."""
+    return """NOT EXISTS (
+        SELECT FROM (VALUES
+          ('public.guard_driver_queue_turns'::regclass,'addingLoading','boolean',true,'false'),
+          ('public.guard_driver_queue_turns'::regclass,'visitVersion','integer',true,'0'),
+          ('public.logistics_loadings'::regclass,'visitTurnId','text',false,NULL),
+          ('public.logistics_loadings'::regclass,'deliveryOrder','integer',true,'0'),
+          ('public.dispatch_pickup_verifications'::regclass,'visitEvidence','jsonb',false,NULL),
+          ('public.dispatch_confirmation_sessions'::regclass,'visitEvidence','jsonb',false,NULL),
+          ('public.dispatch_exit_authorizations'::regclass,'guardDiscrepancy','boolean',true,'false')
+        ) expected(tbl,col,kind,required,initial_value)
+        WHERE NOT EXISTS (
+          SELECT FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid
+            JOIN pg_type t ON t.oid=a.atttypid
+            LEFT JOIN pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum
+          WHERE a.attrelid=expected.tbl AND a.attname=expected.col AND a.attnum>0
+            AND c.relkind='r' AND c.relpersistence='p' AND NOT c.relispartition
+            AND NOT a.attisdropped AND a.attidentity='' AND a.attgenerated='' AND a.attcollation=t.typcollation
+            AND format_type(a.atttypid,a.atttypmod)=expected.kind AND a.attnotnull=expected.required
+            AND pg_get_expr(d.adbin,d.adrelid) IS NOT DISTINCT FROM expected.initial_value))
+      AND EXISTS (SELECT FROM pg_constraint k WHERE k.conrelid='public.logistics_loadings'::regclass
+        AND k.conname='logistics_loadings_visitTurnId_fkey' AND k.contype='f'
+        AND k.convalidated AND k.conislocal AND NOT k.condeferrable AND NOT k.condeferred
+        AND pg_get_constraintdef(k.oid)='FOREIGN KEY ("visitTurnId") REFERENCES public.guard_driver_queue_turns(id) ON UPDATE RESTRICT ON DELETE RESTRICT'
+        AND NOT EXISTS (SELECT FROM pg_trigger g WHERE g.tgconstraint=k.oid AND g.tgenabled NOT IN ('O','A')))
+      AND NOT EXISTS (
+        SELECT FROM (VALUES
+          ('public.logistics_loadings'::regclass,
+           'CREATE INDEX "logistics_loadings_visitTurnId_idx" ON public.logistics_loadings USING btree ("visitTurnId")'),
+          ('public.guard_physical_exits'::regclass,
+           'CREATE INDEX "guard_physical_exits_queueTurnId_idx" ON public.guard_physical_exits USING btree ("queueTurnId")'),
+          ('public.manual_outage_exits'::regclass,
+           'CREATE INDEX "manual_outage_exits_queueTurnId_idx" ON public.manual_outage_exits USING btree ("queueTurnId")'),
+          ('public.sales_dispatch_invoices'::regclass,
+           'CREATE UNIQUE INDEX sales_dispatch_invoices_active_loading_trip ON public.sales_dispatch_invoices USING btree ("loadingId", "queueTurnId") WHERE (("voidedAt" IS NULL) AND ("queueTurnId" IS NOT NULL))')
+        ) expected(tbl,definition)
+        WHERE NOT EXISTS (SELECT FROM pg_index i WHERE i.indrelid=expected.tbl
+          AND i.indisready AND i.indisvalid AND i.indislive AND i.indimmediate
+          AND pg_get_indexdef(i.indexrelid) COLLATE "C"=expected.definition))
+      AND to_regclass('public."guard_physical_exits_queueTurnId_key"') IS NULL
+      AND to_regclass('public."manual_outage_exits_queueTurnId_key"') IS NULL
+      AND to_regclass('public.sales_dispatch_invoices_active_trip') IS NULL"""
+
+
+def loadings_return_sql():
+    """The authenticated SMS row m binds both sibling receipts in this snapshot."""
+    return f"""({measured_sms_return_sql()}) AND ({loadings_shape_sql()})
+      AND (SELECT count(*)=1 FROM public._prisma_migrations WHERE migration_name='{LOADINGS}')
+      AND EXISTS (SELECT FROM public._prisma_migrations l WHERE l.migration_name='{LOADINGS}'
+        AND l.rolled_back_at IS NULL AND l.applied_steps_count=1 AND l.checksum='{LOADINGS_SHA256}'
+        AND m.started_at<=m.finished_at AND m.finished_at<=l.started_at
+        AND l.started_at<=l.finished_at AND l.finished_at<=clock_timestamp()
+        AND encode(sha256(convert_to(l.logs,'UTF8')),'hex')=m.logs::jsonb->>'loadingsReceiptSha256'
+        AND l.logs::jsonb->>'format'='sabalan-protected-current-release/v2'
+        AND l.logs::jsonb->>'order'='121' AND l.logs::jsonb->>'sqlSha256'=l.checksum
+        AND l.logs::jsonb->>'deploymentId'=m.logs::jsonb->>'deploymentId'
+        AND l.logs::jsonb->>'releaseId'=m.logs::jsonb->>'releaseId'
+        AND l.logs::jsonb->'catalogDatabase'=m.logs::jsonb->'catalogDatabase'
+        AND l.logs::jsonb->>'catalogSha256'=m.logs::jsonb->>'catalogSha256'
+        AND l.logs::jsonb->>'releaseSetSha256'=m.logs::jsonb->>'releaseSetSha256')"""
 
 
 def day_shape_sql():
@@ -225,12 +291,13 @@ def serving_catalog_sql(identity=None):
 
 def check_serving_catalog(identity):
     """Reject an incomplete handoff before entering edge Maintenance."""
+    from erp_sms_return import pre_installation_shape_sql
     lock = _lock()
     pg.require(identity == pg.verify(), 'edge database changed')
     sql = f"""BEGIN READ ONLY;
       SET LOCAL search_path=pg_catalog;
       SET LOCAL statement_timeout='5s';
-      SELECT json_build_object('ready', {serving_catalog_sql(identity)},
+      SELECT json_build_object('ready', ({serving_catalog_sql(identity)}) AND ({pre_installation_shape_sql()}),
         'oid',(SELECT oid::text FROM pg_database WHERE datname=current_database()),
         'system',(pg_control_system()).system_identifier::text);
       ROLLBACK;"""
@@ -369,20 +436,18 @@ def check_sms_catalog(identity, deployment_id, target_commit, *, reference):
       SELECT json_build_object('ready',
         (SELECT count(DISTINCT migration_name)=count(*)
           AND bool_and(finished_at IS NOT NULL AND checksum IS NOT NULL)
+          AND count(*)=561
           AND encode(sha256(convert_to(string_agg(entry,chr(10) ORDER BY migration_name COLLATE "C"),
-            'UTF8')),'hex')=CASE count(*) WHEN 559 THEN '{SMS_LEDGER_SHA256}'
-              WHEN 560 THEN '{MEASURED_SMS_LEDGER_SHA256}' END
+            'UTF8')),'hex')='{LOADINGS_LEDGER_SHA256}'
           AND encode(sha256(convert_to(string_agg(entry,chr(10) ORDER BY migration_name COLLATE "C")
-            FILTER (WHERE migration_name NOT IN ('{SMS}','{MEASUREMENT}')),'UTF8')),'hex')='{LEDGER_SHA256}' FROM history)
+            FILTER (WHERE migration_name NOT IN ('{SMS}','{MEASUREMENT}','{LOADINGS}')),'UTF8')),'hex')='{LEDGER_SHA256}'
+          FROM history)
         AND (SELECT count(*)=1 FROM sms)
         AND (SELECT count(*)=1 FROM activation)
         AND EXISTS (SELECT FROM sms m JOIN public.deployment_operations d ON d.id='{deployment_id}'
           CROSS JOIN activation a
           WHERE m.rolled_back_at IS NULL AND m.applied_steps_count=1 AND m.checksum='{SMS_SHA256}'
-            AND (((SELECT count(*) FROM history)=559
-                AND NOT EXISTS (SELECT FROM public._prisma_migrations WHERE migration_name='{MEASUREMENT}')
-                AND NOT (m.logs::jsonb ? 'measurementReceiptSha256'))
-              OR ((SELECT count(*) FROM history)=560 AND ({measured_sms_return_sql()})))
+            AND ({loadings_return_sql()})
             AND d."releaseId"='{deployment_id[7:]}' AND d."targetCommit"='{target_commit}'
             AND d."checkpointJson"->>'deploymentId'=d.id AND d."checkpointJson"->>'releaseId'=d."releaseId"
             AND d."checkpointJson"->>'targetCommit'=d."targetCommit"

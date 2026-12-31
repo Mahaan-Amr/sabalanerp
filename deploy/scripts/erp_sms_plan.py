@@ -1,4 +1,4 @@
-"""Read the actual native 558 predecessor using only the pinned 560 image.
+"""Read the actual native 558 predecessor using only the pinned 561 image.
 
 Run under the deployment lock after both capacity forecasts. This child has
 no lease, grant, delivery settings, writable volume or network connection.
@@ -20,8 +20,8 @@ import native_postgres_transport as transport
 from native_advisory import InheritedHost
 from erp_release_operator import BASE, HASH, ROOT, require, reviewed
 from erp_native_release import observer
-from erp_native_checkpoint import (check_serving_catalog, LEDGER_SHA256, MEASUREMENT,
-                                   MEASURED_SMS_LEDGER_SHA256, SMS, SMS_SHA256)
+from erp_native_checkpoint import (check_serving_catalog, LEDGER_SHA256, MEASUREMENT, LOADINGS,
+                                   LOADINGS_LEDGER_SHA256, SMS, SMS_SHA256)
 from erp_sms_installation import armed_hold
 
 DOCKER = ['/usr/bin/docker', '--host=unix:///var/run/docker.sock']
@@ -212,16 +212,22 @@ def inspect_plan(maintenance, comparison):
     lock.check()
     result = subprocess.run(cmd, env={**ENV, **env}, stdin=subprocess.DEVNULL, capture_output=True, timeout=100)
     require(before == inputs())
+    prediction = validate_native_plan(result, target)
+    lock.check()
+    return prediction
+
+
+def validate_native_plan(result, target):
+    """Accept only an exact read-only prediction from the pinned candidate."""
     if result.returncode:
         match = re.fullmatch(rb'\{"ok":false,"code":"([A-Z_0-9]{2,76})"\}\n', result.stderr)
         if match and not result.stdout:
             sys.exit('NATIVE_SMS_PLAN_REJECTED ' + match[1].decode('ascii'))
-    expected = dict(migration=SMS, sqlSha256=SMS_SHA256, before=LEDGER_SHA256, after=MEASURED_SMS_LEDGER_SHA256,
-                    pending=[MEASUREMENT, SMS], productionAdmission=False, maintenanceRequired=True)
+    expected = dict(migration=SMS, sqlSha256=SMS_SHA256, before=LEDGER_SHA256, after=LOADINGS_LEDGER_SHA256,
+                    pending=[MEASUREMENT, SMS, LOADINGS], productionAdmission=False, maintenanceRequired=True)
     require(result.returncode == 0 and not result.stderr
             and result.stdout == (json.dumps(expected, separators=(',', ':')) + '\n').encode())
-    lock.check()
-    return dict(candidate=target, before=558, after=560, pending=expected['pending'],
+    return dict(candidate=target, before=558, after=561, pending=expected['pending'],
                 productionAdmission=False, maintenanceRequired=True)
 
 

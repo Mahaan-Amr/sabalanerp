@@ -34,6 +34,30 @@ test('live review authenticates completed HTTP records without claiming a drain'
   await assert.rejects(journal.reviewHttpHistory(),/ORPHAN_COMPLETION/);
 }));
 
+test('controller reads a large journal in whole pairs and joins every reader before returning',
+  {skip:process.platform!=='linux'},async()=>fixture(async(journal,directory)=>{
+  const write=async(id,complete)=>{
+    const intent={format:'sabalan-browser-operation/v1',id,instanceId:'1'.repeat(64),...operation,startedAt:'2026-11-01T00:00:00.000Z'};
+    const raw=JSON.stringify(intent)+'\n';
+    const {createHash}=await import('node:crypto');
+    const done={format:'sabalan-browser-operation-completion/v1',id,instanceId:intent.instanceId,
+      intentSha256:createHash('sha256').update(raw).digest('hex'),outcome:'UPSTREAM_ENDED',completedAt:intent.startedAt};
+    const write=(suffix,b)=>fs.writeFile(path.join(directory,id+'.'+suffix+'.json'),b,{flag:'wx',mode:0o600});
+    await write('intent',raw);
+    if(complete)await write('complete',JSON.stringify(done)+'\n');
+  };
+  const id=i=>i.toString(16).padStart(32,'0');
+  for(let n=0;n<4224;n+=64)await Promise.all(Array.from({length:64},(_,i)=>write(id(n+i),n+i!==1024)));
+  assert.deepEqual((await journal.offlinePending()).map(x=>x.id),[id(1024)]);
+  await assert.rejects(journal.reviewHttpHistory(),/HISTORY_PENDING/);
+  await journal.complete(id(1024),'UPSTREAM_ENDED');
+  const proof=await journal.reviewHttpHistory();
+  assert.equal(proof.records,8448);
+  assert.deepEqual(await journal.reviewHttpHistory(),proof);
+  await fs.appendFile(path.join(directory,id(3111)+'.intent.json'),' ');
+  await assert.rejects(journal.offlinePending(),/COMPLETION_INVALID/);
+}));
+
 test('offline HTTP census retains unknown intents and checks every completed pair',{skip:process.platform!=='linux'},async()=>fixture(async(journal,directory)=>{
   const id=await journal.begin(operation);
   await journal.begin(operation);

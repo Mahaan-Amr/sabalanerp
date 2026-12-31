@@ -265,9 +265,9 @@ def _rollback_readback(*, lock, guard, holder, proof, observed, session, facts, 
 
         initial = binding()
         if active:
-            from erp_sms_lease import _runtime_clients
+            from erp_sms_lease import _observed_clients
             _require(len(actors) == 2)
-            clients, visibility = _runtime_clients(actors)
+            clients, visibility, verify_marker = _observed_clients(host, operation, actors)
             expiry = active_expiry
             _time(expiry)
             phase = f"""d.phase='ROLLBACK_STARTED' AND d."activeKey"='production' AND d."completedAt" IS NULL
@@ -334,6 +334,8 @@ def _rollback_readback(*, lock, guard, holder, proof, observed, session, facts, 
                                     '-p', '5432', '-U', database['operator'], '-d',
                                     f"dbname=sabalanerp require_auth=scram-sha-256 passfile={pg.BASE}/pgpass",
                                     '-c', sql])
+            if active:
+                verify_marker()
             _require(binding() == initial and type(row) is dict and set(row) == {'started', 'size', 'digest', 'chunk'})
             chunk = bytes.fromhex(row.pop('chunk'))
             _require(row['started'] == started and type(row['size']) is int and 0 < row['size'] <= 64 * 1024**2

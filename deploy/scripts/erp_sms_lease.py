@@ -74,6 +74,10 @@ def _cheque_predicate(session):
 
 
 def _runtime_clients(actors):
+    return _client_predicates(actors, closed=False)
+
+
+def _client_predicates(actors, *, closed):
     # The caller binds both claim digests and namespaces before and after SQL.
     _require(type(actors) is tuple and len(actors) in (1, 2)
              and len({name for name, _ in actors}) == len(actors)
@@ -85,8 +89,12 @@ def _runtime_clients(actors):
         predicates.append(f"""(backend_type='client backend' AND datname=current_database()
                AND usename='sabalan_application_runtime' AND client_addr IS NULL
                AND application_name='{namespace}')""")
+    if closed:
+        _require(len(predicates) == 2)
+        predicates[1] = "(" + predicates[1] + " AND state='idle' AND xact_start IS NULL)"
     clients = 'AND (' + ' OR '.join(predicates) + ') IS NOT TRUE'
-    present = ' '.join('AND EXISTS (SELECT FROM pg_stat_activity WHERE ' + sql + ')' for sql in predicates)
+    required = predicates[:1] if closed else predicates
+    present = ' '.join('AND EXISTS (SELECT FROM pg_stat_activity WHERE ' + sql + ')' for sql in required)
     visibility = f"""AND current_setting('track_activities')='on'
       AND EXISTS (SELECT FROM pg_roles WHERE rolname=current_user AND
                   (rolsuper OR pg_has_role(current_user,'pg_read_all_stats','USAGE')))
@@ -94,6 +102,66 @@ def _runtime_clients(actors):
       AND (SELECT count(*) FROM pg_stat_activity WHERE backend_type='client backend')
            < current_setting('max_connections')::integer * 0.85"""
     return clients, visibility
+
+
+def _maintenance_stamp(host, operation):
+    from erp_sms_checkpoint_marker import _DIRECTORY
+    file = _DIRECTORY / 'deployment-maintenance.json'
+    try:
+        file.lstat()
+    except FileNotFoundError:
+        return None
+    marker, stamp = _private(host, file, 0o600, 8192)
+    _require(marker['deploymentId'] == operation == 'deploy-' + marker['releaseId'])
+    return stamp
+
+
+def _confirm_closed_api(actors, marker):
+    from native_source import _docker
+    # This retained API rejects requests before Prisma when the marker is present.
+    # Read its own mount and revalidate the same two claims around the HTTP probe.
+    program = r"""
+const fs=require('node:fs'), hash=b=>require('node:crypto').createHash('sha256').update(b).digest('hex');
+const root='/app/recovery-coordination/', [worker,api,marker]=process.argv.slice(1);
+const slot=hash(process.env.ERP_API_BUILD_ID);
+function verify(){
+ const read=name=>fs.readFileSync(root+name);
+ const raw=read('erp-api/'+slot+'/deployment-runtime-native.json');
+ const claim=JSON.parse(raw);
+ if(hash(raw)!==api || claim.phase!=='ACTIVE' || claim.role!=='erp-api' || claim.workerSha256!==worker ||
+    hash(read('deployment-runtime-native.json'))!==worker || hash(read('deployment-maintenance.json'))!==marker ||
+    claim.buildId!==process.env.ERP_API_BUILD_ID || claim.commit!==process.env.APP_COMMIT ||
+    claim.guardian.pidNamespace!==fs.readlinkSync('/proc/1/ns/pid') ||
+    claim.guardian.startTicks!==fs.readFileSync('/proc/1/stat','utf8').split(') ').at(-1).split(' ')[19])throw Error();
+}
+(async()=>{
+ verify();
+ const r=await fetch('http://127.0.0.1:5000/api/ready',{redirect:'error',signal:AbortSignal.timeout(2000)});
+ if(r.status!==503 || JSON.stringify(await r.json())!=='{"ready":false}')throw Error();
+ verify();
+ process.stdout.write('closed');
+})().catch(()=>process.exitCode=1);
+"""
+    service = 'sabalanerp-backend-api-eef95fa19bdf392147f29ef40d825e292a10511308981c54-1'
+    _require(_docker('exec', service, 'node', '-e', program, actors[0][1], actors[1][1], marker) == b'closed')
+
+
+def _observed_clients(host, operation, actors):
+    clients, visibility = _runtime_clients(actors)
+    if len(actors) != 2:
+        return clients, visibility, lambda: None
+    stamp = _maintenance_stamp(host, operation)
+
+    def verify():
+        _require(_maintenance_stamp(host, operation) == stamp)
+
+    if stamp is not None:
+        _confirm_closed_api(actors, stamp[1].hex())
+        verify()
+        # The Worker must be visible. Any retained API connections must be
+        # idle outside a transaction. All other clients are still rejected.
+        clients, visibility = _client_predicates(actors, closed=True)
+    return clients, visibility, verify
 
 
 def _gate_report_pin(pin):
@@ -145,7 +213,8 @@ def _checkpoint_lease(lock, session, identity, advisory_pid, *, phase, admitted=
             _require(phase in ('RELEASE_STARTED','GATES_PASSED') and callable(observer_fn))
             actors = (worker(),) if pair is None else pair()
             _require(type(actors) is tuple and len(actors) == (1 if pair is None else 2))
-            clients, visibility = _runtime_clients(actors)
+            _runtime_clients(actors)
+            clients, visibility = '__CLIENTS__', '__VISIBILITY__'
 
         def binding():
             if observer_fn is not None:
@@ -230,11 +299,16 @@ def _checkpoint_lease(lock, session, identity, advisory_pid, *, phase, admitted=
             _require(not report or pair is not None or return_report is not None)
             document = '''d."reportJson" - 'sepidarPartyEffectiveDates' ''' if report else 'c'
             sql = query.replace('__LEASE_PHASE__', phase).replace('__DOCUMENT__', document)
+            if observer_fn is not None:
+                allowed, required, verify_marker = _observed_clients(host, operation, actors)
+                sql = sql.replace('__CLIENTS__', allowed).replace('__VISIBILITY__', required)
             sql = sql.replace('__OFFSET__', str(offset + 1)).replace('__LIMIT__', str(size))
             row = pg.bounded_query([pg.PSQL, '-XwqAt', '-v', 'ON_ERROR_STOP=1', '-h', pg.SOCKET,
                                     '-p', '5432', '-U', database['operator'], '-d',
                                     f"dbname=sabalanerp require_auth=scram-sha-256 passfile={pg.BASE}/pgpass",
                                     '-c', sql])
+            if observer_fn is not None:
+                verify_marker()
             _require(type(row) is dict and set(row) == {'checkpoint','size','chunk','started','paper','digest','receipt'}
                      and re.fullmatch('[a-f0-9]{64}', row['digest'])
                      and (row['receipt'] is None or re.fullmatch('[a-f0-9]{64}', row['receipt']))

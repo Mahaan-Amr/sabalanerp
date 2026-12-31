@@ -804,9 +804,12 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                                                 observe_browsers(phase_cut)
                                                 runtime, passed_pin = current.copy(), (phase, stamp)
                                             scope(runtime)
-                                            frozen = both(report, phase_cut)
                                             if opened:
                                                 from erp_sms_open_ingress import _open_ingress
+                                                # The first admitted readiness query initializes the retained API pool.
+                                                _open_ingress(lock, held)
+                                            frozen = both(report, phase_cut)
+                                            if opened:
                                                 _open_ingress(lock, held)
                                             else:
                                                 _public_maintenance(lock, held)

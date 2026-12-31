@@ -64,3 +64,7 @@ export function exceedsLoadingQuantity(amounts: string[], remaining: string) {
     return true;
   }
 }
+
+export function remainingAfterRelatedDrafts(available: string, shares: string[]) {
+  return formatQuantity(shares.reduce((balance, value) => balance - quantityAtoms(value, 35), quantityAtoms(available, 35)));
+}

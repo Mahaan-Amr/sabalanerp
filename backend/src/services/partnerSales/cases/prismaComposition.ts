@@ -1,3 +1,4 @@
+import { projectCanonicalProductGraph } from '@sabalanerp/contract-product-graph';
 import { readContractEditSession } from '../../contractEditSessionRead';
 import { randomUUID } from 'node:crypto';
 import { Prisma, type PrismaClient } from '@prisma/client';
@@ -254,6 +255,8 @@ export async function resolvePrismaPartnerCaseDraft(tx: Transaction, input: {
   const rows: ResolvedCaseDraft['rows'] = [];
   const catalog = object(saved.context)?.catalog;
   const catalogProducts = Array.isArray(object(catalog)?.products) ? object(catalog)!.products as unknown[] : [];
+  const operationsByProduct = new Map(projectCanonicalProductGraph(saved.graph, 'accounting').products
+    .map(product => [product.productRowId, product.operations]));
   const materialPricingReady = additionalMaterialApprovals.length === supplemental.length;
   for (const row of saved.graph.rows) {
     const view = saved.view.rows.find(item => item.configurationRef.productRowId === row.productRowId);
@@ -285,22 +288,25 @@ export async function resolvePrismaPartnerCaseDraft(tx: Transaction, input: {
           (hash !== approvedSubjectHash && hash !== approvedLegacyHash)))) {
       return { ok: false, error: partnerError('INTEGRITY_CONFLICT') };
     }
+    const operations = operationsByProduct.get(row.productRowId);
     let wholesale: ReturnType<typeof calculatePartnerCanonicalWholesale> | undefined;
     if (approval && materialPricingReady) {
       try { wholesale = calculatePartnerCanonicalWholesale(row, paidRemainder ? '0' : approval.wholesaleUnitPrice.toString(),
-        saved.graph.layerConfigurations, additionalRates, approval.wholesaleMandatory, additionalMandatoryPolicies); }
+        saved.graph.layerConfigurations, additionalRates, approval.wholesaleMandatory, additionalMandatoryPolicies, operations); }
       catch { return { ok: false, error: partnerError('INTEGRITY_CONFLICT') }; }
     }
     const commercialQuantity = new Prisma.Decimal(view.quantity);
     if (commercialQuantity.lte(0)) return { ok: false, error: partnerError('INTEGRITY_CONFLICT') };
     let retail: ReturnType<typeof calculatePartnerCanonicalRetail>;
     try { retail = calculatePartnerCanonicalRetail(row, intentRow.retailUnitPrice.amount,
-      saved.graph.layerConfigurations); }
+      saved.graph.layerConfigurations, operations); }
     catch { return { ok: false, error: partnerError('INTEGRITY_CONFLICT') }; }
     rows.push({ productRowId: row.productRowId, configurationHash: hash ?? currentSubjectHash!, quantity: view.quantity,
       unit: view.unit, precisionPolicyVersion: identityRow.roundingPolicyVersion, description: row.contractualTitle, productCode: product.code,
       retailUnitPriceAmount: new Prisma.Decimal(retail.totalAmount).div(commercialQuantity).toString(),
       retailLineTotalAmount: retail.totalAmount,
+      ...(retail.wholesalePricing?.billingServices ? { retailServices: retail.wholesalePricing.billingServices } : {}),
+      ...(row.commercial.calculationSnapshot?.salesRounding === true ? { retailMaterialAmount: retail.materialAmount } : {}),
       ...(wholesale ? { wholesaleUnitPriceAmount: new Prisma.Decimal(wholesale.totalAmount).div(commercialQuantity).toString(),
         wholesaleLineTotalAmount: wholesale.totalAmount, ...(wholesale.wholesalePricing ? { wholesalePricing: wholesale.wholesalePricing } : {}) } : {}) });
   }

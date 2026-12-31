@@ -193,7 +193,7 @@ async function readTechnicalPolicyForAccount(tx: Prisma.TransactionClient, accou
     return { ok: false, error: partnerError('STATE_CONFLICT') };
   }
   const terms = { schemaVersion: 1, purpose: 'PARTNER_TECHNICAL_PRICING',
-    calculationPolicy: { calculation: 'calculation-v1', packing: 'packing-v1', pricing: 'pricing-v1', rounding: 'rounding-v1' },
+    calculationPolicy: { calculation: 'calculation-v1', packing: 'packing-v1', pricing: 'pricing-v1', rounding: 'sales-milli-rial-v1' },
     mandatoryEnabled: false, mandatoryPercentage: '20', slabCuttingPricingMethod: 'lineBased',
     sawKerfMeters: '0.003', materialRateScale: '1', currency: 'IRT',
     rates: { longitudinalCutRateToman: longitudinal.pricePerMeter.toFixed(),
@@ -493,7 +493,7 @@ function createContext(policy: PartnerTechnicalSalesPolicy, publicProducts: Part
     ? '20' : policy.mandatoryPercentage;
   return { technicalPolicy: policy,
     catalog: { products: publicProducts, operations: publicOperations, sawKerfMeters: policy.sawKerfMeters },
-    policy: policy.calculationPolicy,
+    policy: { ...policy.calculationPolicy, rounding: 'sales-milli-rial-v1' },
     products: products.map(product => {
       const entered = enteredMaterialPrice(draft, product.id);
       const rate = product.basePrice === null

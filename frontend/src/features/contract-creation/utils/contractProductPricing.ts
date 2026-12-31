@@ -190,7 +190,7 @@ export const getContractPayableTotal = (
   applyMonetaryRounding = true
 ): number => {
   const source = getContractUnroundedPayableTotal(products, standaloneServiceRows, discountAmount);
-  return Number(applyMonetaryRounding ? roundContractPayableTotal(source, 'تومان').roundedAmount : source);
+  return Number(applyMonetaryRounding ? roundContractPayableTotal(source, 'تومان', true).roundedAmount : source);
 };
 
 export const getContractUnroundedPayableTotal = (

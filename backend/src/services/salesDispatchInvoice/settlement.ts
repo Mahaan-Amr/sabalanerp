@@ -4,7 +4,7 @@ import { AccountingLedgerError, hashAccountingEvidence } from '../accountingLedg
 import { postCustomerSaleWithin, provisionApprovedSalesContractCustomer, type CustomerSalePosting } from '../accountingCustomerTreasuryPrisma';
 import { requireNewCustomerSaleAfterOpening } from '../accountingCustomerSaleOpeningGuard';
 import { requireAllocationReservationWithin } from '../accountingCustomerAllocationFence';
-import { guardPhysicalExitIntegrityHash } from '../physicalGateExit';
+import { guardPhysicalExitIntegrityHash, PhysicalGateExitConflictError } from '../physicalGateExit';
 import { releaseContractAdvanceWithin } from '../customerAdvanceRelease';
 import { readShipmentQuantityProjection } from '../shipmentQuantityProjectionStore';
 import { readPartnerShipmentQuantityProjection } from '../partnerSales/fulfillment/quantityStore';
@@ -16,7 +16,7 @@ import type { IssuedInvoiceSnapshot } from './render';
 
 import { partnerOwner } from '../accountingPartnerWorkspace';
 type Tx = Prisma.TransactionClient;
-const conflict = (message: string): never => { throw new AccountingCustomerTreasuryError('DISPATCH_REVIEW', message,409); };
+const conflict = (message: string, code = 'DISPATCH_REVIEW'): never => { throw new AccountingCustomerTreasuryError(code, message,409); };
 const manager = (actor: CustomerTreasuryActor) => {
   if (actor.profile !== 'ACCOUNTING_MANAGER') throw new AccountingCustomerTreasuryError('ACCOUNTING_MANAGER_REQUIRED','تطبیق خروج به مدیر حسابداری نیاز دارد.',403);
 };
@@ -81,7 +81,7 @@ export async function reconcileDispatchExit(db:PrismaClient, input:Review) {
 
 // Guard supplies the physical witness only. A matching manager-approved rule
 // supplies financial authority. A blocked post never erases a true departure.
-export async function settleExitWithin(tx:Tx, exitId:string, invoiceId:string|null) {
+export async function settleExitWithin(tx:Tx, exitId:string, invoiceId:string|null, required = false) {
   const exit = await exitEvidence(tx,exitId);
   await tx.$executeRawUnsafe('SAVEPOINT dispatch_finance');
   try {
@@ -90,6 +90,14 @@ export async function settleExitWithin(tx:Tx, exitId:string, invoiceId:string|nu
     await tx.$executeRawUnsafe('RELEASE SAVEPOINT dispatch_finance');
   } catch (error) {
     if (!(error instanceof AccountingCustomerTreasuryError || error instanceof AccountingLedgerError || error instanceof SalesInvoiceError)) throw error;
+    if (required) {
+      console.error('Grouped dispatch settlement blocked', { exitId, invoiceId, error });
+      if (error instanceof AccountingCustomerTreasuryError && ['DISPATCH_POSTING_SETUP', 'DISPATCH_TAX_SETUP'].includes(error.code)) {
+        const subject = error.code === 'DISPATCH_TAX_SETUP' ? 'قاعدهٔ مالیات فروش' : 'دورهٔ مالی و قاعدهٔ ثبت مشتری';
+        throw new PhysicalGateExitConflictError(`خروج هیچ‌یک از بارگیری‌ها ثبت نشد. حسابداری باید ${subject} را بررسی کند. پس از رفع مشکل، خروج را دوباره ثبت کنید.`);
+      }
+      throw new PhysicalGateExitConflictError('خروج خودرو ثبت نشد. حسابداری باید ثبت مالی بارگیری‌ها را بررسی کند. پس از رفع مشکل، خروج را دوباره ثبت کنید.');
+    }
     await tx.$executeRawUnsafe('ROLLBACK TO SAVEPOINT dispatch_finance');
     const key = exceptionKey(exitId);
     await tx.accountingExceptionCase.upsert({where:{sourceType_sourceId_sourceVersion_code:key},update:{},
@@ -148,13 +156,13 @@ async function settle(tx:Tx,exit:Exit,invoiceId:string,reason:string,reviewer?:C
   const [period,...periods] = await tx.accountingPostingPeriod.findMany({where:{fiscalYear:{bookId:book.id},status:'OPEN',
     startsAt:{lte:at},endsAt:{gte:at},isAdjustment:false}});
   const [rule,...others] = await tx.accountingCustomerPostingRule.findMany({where:effective});
-  if (!period || periods.length || !rule || others.length) return conflict('دوره باز و قاعده مؤثر و یکتای ثبت مشتری لازم است.');
+  if (!period || periods.length || !rule || others.length) return conflict('دوره باز و قاعده مؤثر و یکتای ثبت مشتری لازم است.', 'DISPATCH_POSTING_SETUP');
   const taxes = await tx.accountingTaxRule.findMany({where:{...effective,invoiceType:'SALE',invoicePattern:{in:['DISPATCH','ORIGINAL']}}});
   const direct = taxes.filter(row=>row.invoicePattern==='DISPATCH');
   const [tax,...rest] = direct.length ? direct : taxes;
   const rateBasisPoints = Number((tax?.components as {rateBasisPoints?:number})?.rateBasisPoints);
   if (!tax || rest.length || !Number.isInteger(rateBasisPoints) || rateBasisPoints<0 || rateBasisPoints>10000)
-    return conflict('قاعده مالیاتی مؤثر فروش خروج را در دفتر تعریف یا رفع ابهام کنید.');
+    return conflict('قاعده مالیاتی مؤثر فروش خروج را در دفتر تعریف یا رفع ابهام کنید.', 'DISPATCH_TAX_SETUP');
   const actor = reviewer ?? {id:rule.createdBy,profile:'ACCOUNTANT' as const};
   if (partner) {
     await tx.$queryRaw`SELECT id FROM partner_sale_cases WHERE id = ${partner.caseId} FOR UPDATE`;

@@ -1,3 +1,4 @@
+import { SALES_ROUNDING, salesAmountToman, salesQuantity } from './contractMonetaryRounding';
 import Decimal from 'decimal.js';
 import { multiplyContractMonetaryAmounts, sumContractMonetaryAmounts, PRECISE_PREPARED_MATERIAL_POLICY } from './contractMonetaryRounding';
 import { parseCanonicalDecimal, type CanonicalDecimal } from './canonicalDecimal';
@@ -995,6 +996,12 @@ export const calculatePricing = (request: PricingRequest): PricingResult => {
       throw new TypeError(`Duplicate pricing line identity: ${line.lineId}.`);
     }
     lineIdentities.add(line.lineId);
+    if (request.roundingPolicyVersion === SALES_ROUNDING) {
+      // Percent bases and operation subtotals are money, never physical measures.
+      const material = ['base-material', 'slab-material'].includes(line.lineId) || line.lineId.endsWith(':material');
+      const billed = line.lineId === 'mandatory' ? line.quantity : salesQuantity(line.quantity, material);
+      return { ...line, quantity: billed, amountToman: salesAmountToman(multiplyContractMonetaryAmounts(billed, line.rateToman)) };
+    }
     return {
       ...line,
       amountToman: request.policyVersion === PRECISE_PREPARED_MATERIAL_POLICY

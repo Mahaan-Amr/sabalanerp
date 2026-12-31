@@ -2,10 +2,15 @@ import { DispatchIssueTime } from "./DispatchIssueTime";
 import { ErpBadge, type ErpColumn, type ErpFilter, type ErpTone } from "@/components/erp";
 import { dispatchCaseReference, dispatchDriverName } from "@/features/dispatch-case/dispatchCasePresentation";
 import { operationalStatusLabel } from "@/features/dispatch/operationalStatusPresentation";
-import { normalizeDigits } from "@/lib/numberFormat";
+import { normalizeDigits, toPersianDigits } from "@/lib/numberFormat";
 import { SepidarInvoiceNumbers, sepidarInvoiceLabel, sepidarInvoicesOf, type SepidarInvoiceOwner } from "./SepidarDispatchInvoices";
 
 export type DispatchTableCandidate = SepidarInvoiceOwner & {
+  visitTurnId?: string | null;
+  visitAdding?: boolean;
+  guardDiscrepancy?: string | null;
+  loadingCreatedAt?: string;
+  deliveryOrder?: number;
   queueTurnId?: string;
   revisionNumber?: number;
   loadingStatus?: string;
@@ -14,6 +19,7 @@ export type DispatchTableCandidate = SepidarInvoiceOwner & {
     loadingNumber?: string | null;
     driverName?: string | null;
     plate?: string | null;
+    vehicleType?: string | null;
     customerName?: string | null;
     projectName?: string | null;
     projectAddress?: string | null;
@@ -72,12 +78,24 @@ export function currentLoadingCandidates<T extends DispatchTableCandidate>(candi
   return Array.from(latest.values());
 }
 
-export function dispatchTableColumns(showHistoricalWaybills: boolean): ErpColumn<DispatchTableRow>[] {
+export function dispatchTableColumns(showHistoricalWaybills: boolean, groups?: {
+  first: (row: DispatchTableRow) => DispatchTableRow;
+  toggle: (row: DispatchTableRow) => React.ReactNode; progress: (row: DispatchTableRow) => string | null;
+  highlight: (row: DispatchTableRow) => boolean;
+}): ErpColumn<DispatchTableRow>[] {
   const shownWaybills = (row: DispatchTableRow) => waybillsOf(row).filter(waybill => showHistoricalWaybills || isCurrentWaybill(waybill.status));
-  return [
+  const columns: ErpColumn<DispatchTableRow>[] = [
     { id: "loading", header: "بارگیری", priority: "primary", mobilePlacement: "header",
       sortValue: row => row.owner.summary?.loadingNumber,
-      cell: row => loadingReference(row) },
+      cell: row => {
+        const label = loadingReference(row);
+        const dated = /^بارگیری (شماره [۰-۹]+) · ([۰-۹/]+)$/.exec(label);
+        return <div className="flex min-w-24 flex-col items-start gap-1">
+          {groups?.toggle(row)}
+          <span className={groups?.highlight(row) ? "font-bold" : ""}>{dated ? dated[1] : label}</span>
+          {dated && <bdi className="text-xs sds-text-secondary">{dated[2]}</bdi>}
+        </div>;
+      } },
     { id: "sepidar", header: sepidarInvoiceLabel,
       sortValue: row => sepidarInvoicesOf(row.owner).map(invoice => invoice.number).join("، "),
       cell: row => <SepidarInvoiceNumbers invoices={sepidarInvoicesOf(row.owner)} showAmounts={showHistoricalWaybills} /> },
@@ -92,12 +110,12 @@ export function dispatchTableColumns(showHistoricalWaybills: boolean): ErpColumn
       cell: row => <>
         <div>{unique(row.members.map(candidate => candidate.summary?.customerName)).join("، ") || "—"}</div>
         <div className="sds-text-secondary">{unique(row.members.map(candidate => candidate.summary?.projectName)).join("، ") || "—"}</div>
-        {contractsOf(row.members).length > 0 && <div className="text-xs sds-text-secondary">قرارداد {contractsOf(row.members).join("، ")}</div>}
+        {contractsOf(row.members).length > 0 && <div className="text-xs sds-text-secondary">قرارداد {toPersianDigits(contractsOf(row.members).join("، "))}</div>}
         {unique(row.members.flatMap(candidate => candidate.summary?.personalPickup?.partners.map(partner => partner.name) ?? [])).map(name =>
           <div key={name} className="text-xs sds-text-secondary">{name}</div>)}
       </> },
     { id: "status", header: "وضعیت", mobilePlacement: "header", sortValue: row => row.statuses.map(candidateStatusLabel).join("، "),
-      cell: row => <div className="flex flex-wrap gap-1">{row.statuses.map(status =>
+      cell: row => row.owner.guardDiscrepancy ? <strong>{row.owner.guardDiscrepancy}</strong> : groups?.progress(row) ? <span>{groups.progress(row)} تأیید شده</span> : <div className="flex flex-wrap gap-1">{row.statuses.map(status =>
         <ErpBadge key={status} tone={statusTone(status)}><span className="whitespace-nowrap">{candidateStatusLabel(status)}</span></ErpBadge>)}</div> },
     { id: "waybill", header: "بارنامه", sortValue: row => shownWaybills(row).map(waybill => waybill.number).join("، "),
       cell: row => shownWaybills(row).length ? <ul className="space-y-1">{shownWaybills(row).map(waybill =>
@@ -108,6 +126,11 @@ export function dispatchTableColumns(showHistoricalWaybills: boolean): ErpColumn
       cell: row => <><bdi>{row.owner.currentSalesInvoice?.number.replace(/[0-9]/g, digit => "۰۱۲۳۴۵۶۷۸۹"[Number(digit)]) ?? "—"}</bdi>
         <DispatchIssueTime issuedAt={row.owner.currentSalesInvoice?.issuedAt} /></> },
   ];
+  if (!groups) return columns;
+  return columns.map(column => {
+    const value = column.sortValue;
+    return value ? { ...column, sortValue: (row: DispatchTableRow) => value(groups.first(row)) } : column;
+  });
 }
 
 const searchText = (value: unknown) => normalizeDigits(String(value ?? "")).toLowerCase()

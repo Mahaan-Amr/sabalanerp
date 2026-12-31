@@ -71,7 +71,7 @@ export const assertContractPayableTotal = (
 /** New/draft writes seal the actual obligation; historical reads never call this. */
 export const sealContractPayableTotal = (productTotal: string, contractData: Record<string, unknown>,
   submittedTotal: unknown, currency: string) => {
-  const monetaryRounding = roundContractPayableTotal(contractPayableSource(productTotal, contractData), currency);
+  const monetaryRounding = roundContractPayableTotal(contractPayableSource(productTotal, contractData), currency, true);
   // Existing clients may supply the precise total. Only that exact source or its
   // deterministic rounded obligation is accepted, never an arbitrary difference.
   const submitted = decimal(submittedTotal, 'totalAmount');

@@ -2382,3 +2382,18 @@ test('audited active-discount recovery preserves selected-item discount allocati
   assert.equal(version.discountAmount, '100.000000000000');
   assert.equal(version.netAmount, '1150.000000000000');
 });
+
+test('current full approvals seal independent service shares separately from the approved product amount', () => {
+  const source = approvedPricingSourceFixture();
+  const data = source.contract.contractData as Record<string, any>;
+  data.discount = { enabled: false, baseSubtotal: '1000', percent: '0', amount: '0', currency: 'تومان' };
+  data.serviceRows = [{ id: 'cutting', title: 'برش مستقل', totalPrice: '1500000' }];
+  data.payment.totalContractAmount = '1501250';
+  data.monetaryRounding = roundContractPayableTotal('1501250', 'تومان', true);
+  source.leaf.amount = '15012500';
+  const version = buildApprovedPricingVersion(source, 1, 'independent-cumulative');
+  const billing = version.sourceEvidence.billing as { serviceTarget: string }[];
+  assert.equal(billing.reduce((sum, row) => sum.plus(row.serviceTarget), new Prisma.Decimal(version.netAmount)).toFixed(),
+    new Prisma.Decimal(approvedPricingInvoiceObligation(version)).toFixed());
+  assert.equal(billing[0].serviceTarget, '1500000');
+});

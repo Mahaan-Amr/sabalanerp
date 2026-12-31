@@ -635,8 +635,8 @@ export function createPartnerCaseRouter(input: { database?: PrismaClient; authen
           ...(resolved.value.serviceRows?.length ? { serviceRows: resolved.value.serviceRows.map(row => ({
             serviceRowId: row.serviceRowId, retailUnitPrice: row.retailUnitPrice,
             wholesaleUnitPrice: { amount: row.wholesaleUnitPriceAmount, currency: 'IRT' },
-            retailLineTotal: { amount: new Prisma.Decimal(row.quantity).mul(row.retailUnitPrice.amount).toFixed(), currency: 'IRT' },
-            wholesaleLineTotal: { amount: new Prisma.Decimal(row.quantity).mul(row.wholesaleUnitPriceAmount).toFixed(), currency: 'IRT' },
+            retailLineTotal: { amount: new Prisma.Decimal(row.quantity).mul(row.retailUnitPrice.amount).toDP(1, Prisma.Decimal.ROUND_HALF_UP).toFixed(), currency: 'IRT' },
+            wholesaleLineTotal: { amount: new Prisma.Decimal(row.quantity).mul(row.wholesaleUnitPriceAmount).toDP(1, Prisma.Decimal.ROUND_HALF_UP).toFixed(), currency: 'IRT' },
           })) } : {}) }) };
       }, PARTNER_CREATION_TRANSACTION_OPTIONS);
       respond(response, result);

@@ -9,7 +9,7 @@ import { useProductPricingVisibility } from './productPricingVisibility';
 import { ErpPressable, ErpInput, ErpAdaptiveSelect } from '@/components/erp';
 import {
   calculateProductOperations,
-  multiplyContractMonetaryAmounts,
+  salesQuantity, salesAmountToman, multiplyContractMonetaryAmounts,
   parseCanonicalDecimal,
   parseStableIdentity,
   splitOperationGroup,
@@ -60,7 +60,7 @@ const operationUnitLabel = (unit: 'meter' | 'squareMeter') =>
 function RetailOperationPrice({ rate, unit, quantity }: { rate?: string; unit: 'meter' | 'squareMeter'; quantity?: string }) {
   return <><span>{rate === undefined ? `نرخ ثبت نشده / ${operationUnitLabel(unit)}` : `${formatPrice(rate)} / ${operationUnitLabel(unit)}`}</span>
     <span className="font-semibold">{rate !== undefined && quantity !== undefined
-      ? formatPrice(multiplyContractMonetaryAmounts(rate, quantity)) : '—'}</span></>;
+      ? formatPrice(salesAmountToman(multiplyContractMonetaryAmounts(rate, salesQuantity(quantity)))) : '—'}</span></>;
 }
 
 const resolveDisplayedOverride = (

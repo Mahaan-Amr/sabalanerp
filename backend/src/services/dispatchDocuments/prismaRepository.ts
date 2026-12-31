@@ -1,3 +1,4 @@
+import { invalidateRelatedConfirmations } from '../loadingVisit';
 import { authorizeSellerDispatch } from '../sellerDispatchWork';
 import { exactQuantityText } from '../exactQuantity';
 import { createHash, randomUUID } from 'node:crypto';
@@ -151,6 +152,7 @@ export async function voidDispatchBundleInTransaction(
 ) {
   if (waybill.status !== 'ISSUED' || waybill.physicalExit || waybill.manualOutageExit) throw new DispatchDocumentConflictError('Only an unexited issued waybill can be voided.');
   const at = input.at ?? new Date();
+  await invalidateRelatedConfirmations(tx, waybill.id, input.actorId, at, input.reason);
   await tx.dispatchExitAuthorization.updateMany({ where: { waybillId: waybill.id, status: 'ACTIVE' }, data: { status: 'REVOKED', revokedAt: at, revokedBy: input.actorId, revocationReason: input.reason } });
   await tx.accountingDispatchWaybill.update({ where: { id: waybill.id }, data: { status: AccountingDispatchWaybillStatus.VOIDED, voidedAt: at, voidedBy: input.actorId, voidReason: input.reason } });
   const result = { id: waybill.id, number: waybill.number.toString(), status: 'VOIDED' as const };
@@ -410,6 +412,7 @@ export class PrismaDispatchDocumentRepository implements DispatchDocumentReposit
       if (freshness.status !== 'CURRENT') throw new DispatchDocumentConflictError('Stale priced evidence requires a successor allocation, not document replacement.');
       await verifyDispatchArtifactStorageUnderLock({ transaction: tx, storage: this.artifactStorage, artifacts: input.artifacts });
       const at = new Date(input.replacement.issuedAt);
+      await invalidateRelatedConfirmations(tx, predecessor.id, input.actorId, at, input.reason);
       await tx.dispatchExitAuthorization.updateMany({ where: { waybillId: predecessor.id, status: 'ACTIVE' }, data: { status: 'REVOKED', revokedAt: at, revokedBy: input.actorId, revocationReason: input.reason } });
       await tx.accountingDispatchWaybill.update({ where: { id: predecessor.id }, data: { status: 'VOIDED', voidedAt: at, voidedBy: input.actorId, voidReason: input.reason } });
       const replacement = await tx.accountingDispatchWaybill.create({ data: { id: input.replacement.id, number: BigInt(input.replacement.number), candidateId: predecessor.candidateId,

@@ -1839,6 +1839,10 @@ _Avoid_: تکرار نام طولانی سنگ در عنوان لایه، پنه
 A product catalog search that treats Persian, Arabic, and Latin digits as the same value when matching numeric product details such as عرض, ضخامت, کد, and قیمت.
 _Avoid_: making users switch keyboard language to find numeric product values
 
+**سهم سنگ مصرفی بارگیری**:
+سهم همان بار از سنگ مادر یک ردیف قرارداد که مبنای مبلغ سنگ در فاکتور فروش است. عرض، عرض سنگ مادر است و متر طول و متر مربع به سهم بار مربوط‌اند. برای نمونه ۲۰۰ متر محصول عرض ۱۳ با سه نوار از عرض ۴۰، معادل ۲۶ متر مربع محصول و ۲۶٫۶۶۷ متر مربع سهم سنگ مصرفی در نخستین بار است.
+_Avoid_: یکی گرفتن سهم مالی با تعداد سنگ مادر، مصرف اندازه‌گیری‌شده کارگاه یا کل سفارش
+
 **سنگ مصرفی**:
 The customer-facing material-charge presentation row for the full base stone consumed to create a sold cut product, including a quantity-zero longitudinal product. It shows actual source width, consumed source length, source quantity, consumed area, material unit rate, and base material total, but is not a second charged product row or a workshop cutting instruction; internal production-piece and remainder breakdowns stay outside customer PDF/print.
 _Avoid_: adding سنگ مصرفی to contract totals, delivery quantities, or inventory as a separate sale row, or treating its displayed material price as an additional charge
@@ -5449,6 +5453,14 @@ _Avoid_: بازنویسی اطلاعات ارسال قبلی، تغییر پلا
 **Guard Driver Queue Turn**:
 One immutable, time-ordered admission of the driver and vehicle physically presented to Guard for loading, retaining their source identities, the applicable internal assignment when relevant, and an admission snapshot. Later identity or assignment edits never rewrite the turn; eligibility is revalidated before loading-area entry and Logistics reservation, and an invalid turn is removed with accountable evidence rather than mutated.
 _Avoid_: a live projection of the current assignment, overwriting the admitted combination, carrying an invalidated turn forward, or reusing one turn for repeat visits
+
+**سفر با چند بارگیری**:
+یک مراجعهٔ یک راننده با یک خودرو که طی آن چند بارگیری مستقل در یک خروج فیزیکی حمل می‌شوند. هر بارگیری می‌تواند اقلام چند قرارداد مجاز یک پروژه را در بر بگیرد و شماره، فاکتور فروش، بارنامه و نتیجهٔ تحویل مستقل دارد.
+_Avoid_: یکی‌گرفتن تعداد قراردادها با تعداد بارگیری‌ها، تجمیع اسناد بارگیری‌های مختلف، یا ثبت چند مراجعه برای یک سفر
+
+**تأیید مشترک راننده**:
+تأیید یک‌بارهٔ راننده برای مجموعهٔ مشخص بارنامه‌های یک سفر که برای هر بارنامه جداگانه قابل پیگیری است. تغییر بارنامه پیش از خروج، تأیید تازهٔ مجموعهٔ نهایی را لازم می‌کند.
+_Avoid_: تأیید تحویل خریدار، تأیید یک بارنامه به نمایندگی از بقیه، یا تعمیم تأیید قبلی به بارنامهٔ اصلاح‌شده
 
 **Dispatch Case Identity**:
 The cross-workspace correlation identity anchored to one Guard Driver Queue Turn and carried through its Logistics allocation lineage, Accounting candidates and waybills, confirmations, authorizations, and physical exit. Successor revisions and replacement waybills remain visible within that same case, while a repeat physical visit always begins a new case through a new queue turn.

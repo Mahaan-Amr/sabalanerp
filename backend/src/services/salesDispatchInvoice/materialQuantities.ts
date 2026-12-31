@@ -1,3 +1,4 @@
+import { widthCut, widthCutShare } from '../widthCut';
 import { invoiceMaterialArea } from './measurementDisplay';
 import type { CutAreaShare } from '../partnerSales/fulfillment/cutArea';
 import { Prisma } from '@prisma/client';
@@ -11,7 +12,7 @@ const positive = (value: unknown) => {
   catch { return undefined; }
 };
 const display = (value: InstanceType<typeof Decimal>) => printDigits(value.toDecimalPlaces(4).toFixed().replace('.', '٫'));
-const unknown = (row: DispatchProductPrintRow) => ({ ...row, count: '—', linearMeasurement: row.linearMeasurement ? '—' : '', squareMeasurement: row.squareMeasurement ? '—' : '' });
+const unknown = (row: DispatchProductPrintRow) => ({ ...row, length: '—', count: '—', linearMeasurement: row.linearMeasurement ? '—' : '', squareMeasurement: row.squareMeasurement ? '—' : '' });
 
 /** Shipment material is presentation evidence only: retain every recorded monetary cell.
  * Cumulative source-piece deltas consume a mother piece once even when its output
@@ -26,7 +27,7 @@ export function projectLoadedMaterialRows(
   const contracted = positive(basis?.contractedQuantity ?? (
     ['count', 'piece', 'number', 'عدد'].includes(loaded.unit) ? product.quantity
       : ['m2', 'squareMeter', 'متر مربع'].includes(loaded.unit) ? product.squareMeters
-        : ['m', 'meter', 'متر طول'].includes(loaded.unit) ? product.linearMeters : undefined));
+        : ['m', 'meter', 'متر طول'].includes(loaded.unit) ? product.smartCutPlan?.totalRequestedLengthM ?? product.linearMeters : undefined));
   const shipped = positive(loaded.quantity);
   if (!contracted || !shipped) return rows.map(row => row.category === 'سنگ مصرفی' ? unknown(row) : row);
   let before = new Decimal(0), after = shipped;
@@ -35,7 +36,50 @@ export function projectLoadedMaterialRows(
   } catch { return rows.map(row => row.category === 'سنگ مصرفی' ? unknown(row) : row); }
   if (!before.isFinite() || !after.isFinite() || before.lt(0) || after.gt(contracted) || !after.minus(before).eq(shipped))
     return rows.map(row => row.category === 'سنگ مصرفی' ? unknown(row) : row);
+  const cut = widthCut(loaded.cutArea?.widthCut ?? product.smartCutPlan?.widthCut);
+  if (cut && material.length === 1 && (basis || shipped.eq(contracted))) {
+    const interval = loaded.cutArea ? {
+      contractedQuantity: loaded.cutArea.totalFinished, beforeQuantity: loaded.cutArea.beforeFinished,
+      afterQuantity: new Decimal(loaded.cutArea.beforeFinished).plus(loaded.cutArea.finished).toFixed(),
+    } : { contractedQuantity: contracted.toFixed(), beforeQuantity: before.toFixed(), afterQuantity: after.toFixed() };
+    const share = widthCutShare(cut, interval);
+    const area = loaded.cutArea ? new Decimal(loaded.cutArea.material) : share.area;
+    const total = parsePrintNumber(material[0].total);
+    return rows.map(row => row !== material[0] ? row : { ...row,
+      length: '', width: printDigits(cut.width.replace('.', '٫')), linearMeasurement: display(share.length),
+      count: '—', squareMeasurement: display(area),
+      ...(total && !loaded.cutArea ? { loadedMaterialAmount: total.mul(area).div(cut.area).toFixed() } : {}),
+    });
+  }
+  const approvedArea = positive(product.approvedMaterialArea ?? (loaded.cutArea?.salesRounding ? loaded.cutArea.totalMaterial : undefined));
+  if (basis && material.length === 1 && approvedArea) {
+    const row = material[0];
+    const end = (value: Prisma.Decimal, q: Prisma.Decimal) => value.mul(q).div(contracted).toDP(3, Decimal.ROUND_CEIL);
+    const delta = (value: Prisma.Decimal) => end(value, after).minus(end(value, before));
+    const total = parsePrintNumber(row.total);
+    const linear = parsePrintNumber(row.linearMeasurement);
+    const pieces = parsePrintNumber(row.count)?.mul(shipped).div(contracted);
+    const billed = (q: Prisma.Decimal) => end(approvedArea, q).mul(total ?? 0).div(approvedArea).toDP(1, Decimal.ROUND_HALF_UP);
+    return rows.map(item => item !== row ? item : { ...row, count: pieces?.isInteger() ? display(pieces) : '—',
+      squareMeasurement: display(delta(approvedArea)),
+      linearMeasurement: linear ? display(delta(linear)) : row.linearMeasurement,
+      ...(total && !loaded.cutArea ? { loadedMaterialAmount: billed(after).minus(billed(before)).toFixed() } : {}),
+    });
+  }
   if (shipped.eq(contracted)) return rows;
+  // Older bulk cuts have a known continuous length, not an integer mother-piece count.
+  const plan = product.smartCutPlan;
+  if (material.length === 1 && plan?.enabled && plan.stripsPerSource > 1 &&
+      (plan.derivedQuantity || Number(plan.sourceBandsNeeded) === 1) &&
+      positive(plan.sourceLengthConsumedM) && positive(plan.consumedAreaSqm) &&
+      ['m', 'meter', 'متر طول'].includes(loaded.unit)) {
+    const delta = (value: number) => {
+      const end = (q: InstanceType<typeof Decimal>) => new Decimal(value).mul(q).div(contracted).toDP(3, Decimal.ROUND_CEIL);
+      return display(end(after).minus(end(before)));
+    };
+    return rows.map(row => row !== material[0] ? row : { ...row, count: '—', length: '',
+      linearMeasurement: delta(plan.sourceLengthConsumedM), squareMeasurement: delta(plan.consumedAreaSqm) });
+  }
   const sourceCount = material.length === 1 ? parsePrintNumber(material[0].count) : null;
   const stair = product.meta?.stair;
   const yieldCount = positive(stair?.piecesPerStone);

@@ -4,7 +4,7 @@ export type CanonicalLoadingDraftApi = {
   updateLoading: (loadingId: string, payload: Record<string, unknown>) => ApiResponse;
   reserveCanonicalDriver: (queueTurnId: string, loadingId: string) => ApiResponse;
   releaseCanonicalDriver: (queueTurnId: string, loadingId: string, reason: string) => ApiResponse;
-  saveCanonicalAllocation: (loadingId: string, queueTurnId: string, payload: { lines: unknown[] }) => ApiResponse;
+  saveCanonicalAllocation: (loadingId: string, queueTurnId: string, payload: { lines: unknown[]; expectedUpdatedAt?: string }) => ApiResponse;
   getLoading: (loadingId: string) => ApiResponse;
 };
 
@@ -31,7 +31,8 @@ export const saveCanonicalLoadingDraft = async ({
   const selected = new Set(selectedTurnIds);
   const reserved = new Set(reservedTurnIds);
 
-  await api.updateLoading(loadingId, loadingPayload);
+  const saved = await api.updateLoading(loadingId, loadingPayload);
+  const expectedUpdatedAt = (saved.data.data as { updatedAt?: string } | undefined)?.updatedAt;
 
   for (const queueTurnId of reservedTurnIds.filter((id) => !selected.has(id))) {
     await api.releaseCanonicalDriver(queueTurnId, loadingId, 'راننده از پیش‌نویس بارگیری حذف شد.');
@@ -42,7 +43,7 @@ export const saveCanonicalLoadingDraft = async ({
   }
 
   for (const allocation of allocations.filter((item) => selected.has(item.queueTurnId))) {
-    await api.saveCanonicalAllocation(loadingId, allocation.queueTurnId, { lines: allocation.lines });
+    await api.saveCanonicalAllocation(loadingId, allocation.queueTurnId, { lines: allocation.lines, ...(expectedUpdatedAt ? { expectedUpdatedAt } : {}) });
   }
 
   return api.getLoading(loadingId);

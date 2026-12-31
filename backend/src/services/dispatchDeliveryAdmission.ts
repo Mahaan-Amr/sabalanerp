@@ -45,8 +45,8 @@ export async function readDriverDeliveryBlocks(
           { driverSource: 'EXTERNAL', externalDriverId: { in: drivers.external } },
         ] },
         { OR: [
-          { physicalExit: { deliveryReceipt: blockingReceipt } },
-          { manualOutageExit: { status: 'REGISTERED', deliveryReceipt: blockingReceipt } },
+          { physicalExit: { some: { deliveryReceipt: blockingReceipt } } },
+          { manualOutageExit: { some: { status: 'REGISTERED', deliveryReceipt: blockingReceipt } } },
         ] },
       ],
     },

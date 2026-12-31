@@ -157,6 +157,7 @@ export default function RoleAwareDispatchCases({ workspace, subjectId, loadingId
                     </strong>
                     <span className="mt-1 flex flex-wrap items-center gap-2">
                       <ErpBadge tone="neutral">{dispatchStationLabel(event.station)}</ErpBadge>
+                      {event.detail?.actorName && <span className="text-xs">{String(event.detail.actorName)}</span>}
                       <time className="text-xs sds-text-secondary">{new Date(event.occurredAt).toLocaleString('fa-IR')}</time>
                     </span>
                   </span>

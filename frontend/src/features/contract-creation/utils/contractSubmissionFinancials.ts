@@ -12,7 +12,7 @@ export const prepareContractSubmissionFinancials = (
   applyMonetaryRounding = true
 ) => {
   const monetaryRounding = applyMonetaryRounding ? roundContractPayableTotal(
-    getContractUnroundedPayableTotal(products, serviceRows, discountAmount), payment.currency) : undefined;
+    getContractUnroundedPayableTotal(products, serviceRows, discountAmount), payment.currency, true) : undefined;
   const totalAmount = getContractPayableTotal(products, serviceRows, discountAmount, applyMonetaryRounding);
   const normalizedPayment = { ...payment, totalContractAmount: totalAmount };
   return {

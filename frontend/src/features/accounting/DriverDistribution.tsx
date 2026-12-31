@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { toPersianDigits } from "@/lib/numberFormat";
 import { FaCheck } from "react-icons/fa";
 import { ErpButton, ErpEmptyState, ErpField, ErpFieldView, ErpFilters, ErpInlineState, ErpInput, ErpListContent, ErpLoading, ErpSheet,
   type ErpColumn } from "@/components/erp";
@@ -16,6 +17,7 @@ const confirmationLabels = {
 
 type Departure = {
   id: string;
+  visitKey: string; loadingId: string;
   driverName: string | null;
   customerName: string | null;
   projectName: string | null;
@@ -45,7 +47,7 @@ const columns: ErpColumn<Departure>[] = [
   { id: "project", header: "پروژه", cell: row => row.projectName ?? placeholder },
   { id: "occurredAt", header: "زمان خروج", cell: row =>
     <time dateTime={row.occurredAt}>{exitTime.format(new Date(row.occurredAt))}</time> },
-  { id: "invoice", header: "شماره فاکتور فروش", cell: row => row.salesInvoiceNumber ?? placeholder },
+  { id: "invoice", header: "شماره فاکتور فروش", cell: row => row.salesInvoiceNumber ? toPersianDigits(row.salesInvoiceNumber) : placeholder },
   { id: "confirmed", header: "تأیید خریدار", align: "center", cell: row =>
     row.buyerConfirmed ? <span className="inline-flex items-center gap-1">
       <ResultMark marked label="تأیید خریدار" />
@@ -180,9 +182,22 @@ export default function DriverDistribution({ api, refreshKey }: {
   const [status, setStatus] = useState("");
   const [cursors, setCursors] = useState<string[]>([]);
   const [read, setRead] = useState<ReadState>();
+  const searchPending = search.trim() !== query;
+  const [performance, setPerformance] = useState(false);
+  const [totals, setTotals] = useState<Array<{name:string;visits:number;loadings:number}> | null>();
+  useEffect(() => {
+    setTotals(undefined);
+    if (!performance || searchPending) return;
+    const request = new AbortController();
+    api.get("/accounting/driver-distribution", {
+      params: { performance: "1", q: query || undefined, status: status || undefined }, signal: request.signal,
+    }).then(({ data }) => {
+      if (!request.signal.aborted) setTotals(data.data.performance);
+    }).catch(() => { if (!request.signal.aborted) setTotals(null); });
+    return () => request.abort();
+  }, [api, performance, query, refreshKey, status, searchPending]);
   const [selected, setSelected] = useState<Departure | null>(null);
   const before = cursors[cursors.length - 1];
-  const searchPending = search.trim() !== query;
 
   useEffect(() => {
     if (!searchPending) return;
@@ -226,6 +241,16 @@ export default function DriverDistribution({ api, refreshKey }: {
         { value: "RETURNED", label: "برگشت خورده" },
       ] },
   ]} />
+  <ErpButton label={performance ? "بستن عملکرد رانندگان" : "عملکرد رانندگان در همهٔ نتایج"} variant="outline"
+    onClick={() => setPerformance(current => !current)} />
+  {performance && !searchPending && (totals === null ? <ErpInlineState kind="error" title="عملکرد رانندگان دریافت نشد." /> :
+    !totals ? <ErpLoading /> : <ErpListContent rows={totals.map((entry,id) => ({...entry,id:String(id)}))}
+      rowKey={row => row.id} density="compact" columns={[
+        { id:"name",header:"راننده",cell:row => row.name },
+        { id:"visits",header:"تعداد مراجعه",cell:row => row.visits.toLocaleString("fa-IR") },
+        { id:"loadings",header:"تعداد بارگیری",cell:row => row.loadings.toLocaleString("fa-IR") },
+      ]} emptyState={<ErpEmptyState title="عملکردی برای نمایش وجود ندارد." />} />)}
+  {data && !searchPending && <p>در این صفحه {new Set(data.rows.map(row => row.visitKey)).size.toLocaleString("fa-IR")} مراجعه و {new Set(data.rows.map(row => row.loadingId)).size.toLocaleString("fa-IR")} بارگیری</p>}
   {!searchPending && read?.error ? <ErpInlineState kind="error" title={read.error} /> : <ErpListContent
     columns={columns}
     rowActionMode="menu"

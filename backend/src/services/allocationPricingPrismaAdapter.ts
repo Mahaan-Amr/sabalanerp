@@ -1,3 +1,4 @@
+import { widthCut } from './widthCut';
 import { exactQuantityText } from './exactQuantity';
 import { readShipmentPriceCorrections } from './shipmentPricingHistory';
 import { Prisma } from '@prisma/client';
@@ -68,6 +69,8 @@ export const createPrismaAllocationPricingBindingPort = (tx: Tx): AllocationPric
       });
       if (!readiness || readiness.pricingVersionId !== storedVersion.id) continue;
       const sourceEvidence = record(storedVersion.sourceEvidence);
+      const cuts = new Map((Array.isArray(sourceEvidence.widthCuts) ? sourceEvidence.widthCuts : [])
+        .map(item => [item.productRowId, { cut: widthCut(item.cut)!, base: String(item.base) }] as const));
       const customer = record(sourceEvidence.customer);
       const project = record(sourceEvidence.project);
       const destination = record(sourceEvidence.destination);
@@ -96,6 +99,12 @@ export const createPrismaAllocationPricingBindingPort = (tx: Tx): AllocationPric
             contractItemId: approvedPricingOperationalContractItemId(row),
             productRowId: row.productRowId,
             ordinal: row.ordinal,
+            ...(sourceEvidence.salesRounding === true ? { salesRounding: true,
+              serviceTarget: Array.isArray(sourceEvidence.billing)
+                ? sourceEvidence.billing.find(entry => entry.productRowId === row.productRowId)?.serviceTarget : undefined,
+              components: Array.isArray(sourceEvidence.billing)
+                ? sourceEvidence.billing.find(entry => entry.productRowId === row.productRowId)?.components : undefined } : {}),
+            widthPricing: cuts.get(row.productRowId),
             contractedQuantity: exactQuantityText(row.contractedQuantity),
             unit: row.unit,
             canonicalAllInTotal: row.canonicalAllInTotal.toFixed(12),

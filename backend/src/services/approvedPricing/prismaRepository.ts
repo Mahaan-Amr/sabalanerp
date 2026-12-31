@@ -1,3 +1,4 @@
+import { salesComponents } from '../salesRounding';
 import { dependentStairWitness, reconcileAreaLength } from '../legacyLoadingEvidence';
 import { exactQuantityText } from '../exactQuantity';
 import {
@@ -960,6 +961,9 @@ export class PrismaApprovedPricingRepository implements ApprovedPricingRepositor
           catalogProductId: canonicalRow?.catalogProductId ?? '',
           contractualTitle: row.contractualTitle,
           productType: row.productType,
+          salesComponents: salesComponents(canonicalRow?.commercial.calculationSnapshot, row.operations),
+          ...(canonicalRow?.commercial.calculationSnapshot?.widthCut
+            ? { widthCut: canonicalRow.commercial.calculationSnapshot.widthCut } : {}),
           baseAmountToman: pricing.baseAmountToman,
           totalAmountToman: pricing.totalAmountToman,
           ...(legacyRawTotalAmountToman != null ? { legacyRawTotalAmountToman } : {}),

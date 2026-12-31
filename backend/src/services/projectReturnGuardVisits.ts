@@ -1,3 +1,4 @@
+import { fenceDeliveryAdmission, readDriverDeliveryBlocks } from './dispatchDeliveryAdmission';
 import { Prisma, type PrismaClient } from '@prisma/client';
 import { assertCanonicalDispatchCommandAllowed } from './dispatchCutover';
 import { appendQueueEvent, GuardQueueConflictError, GuardQueueValidationError, isGuardQueueTurnCurrentlyReady } from './guardDriverQueue';
@@ -87,6 +88,15 @@ export function releaseProjectReturnVisit(db: PrismaClient, { turnId, actorId, a
       throw new GuardQueueConflictError('ابتدا تحویل مرجوعی یا لغو بدون تحویل را ثبت کنید.');
     }
     const releasedAt = new Date();
+    if (transfer && (turn.internalDriverId || turn.externalDriverId)) {
+      const key = turn.driverSource + ':' + (turn.internalDriverId || turn.externalDriverId);
+      await fenceDeliveryAdmission(tx, key);
+      const blocks = await readDriverDeliveryBlocks(tx, {
+        internal: turn.internalDriverId ? [turn.internalDriverId] : [],
+        external: turn.externalDriverId ? [turn.externalDriverId] : [],
+      });
+      if (blocks.get(key)?.length) throw new GuardQueueConflictError('تا تعیین تکلیف همهٔ رسیدها ورود فقط برای مرجوعی مجاز است.');
+    }
     if (transfer && !await isGuardQueueTurnCurrentlyReady(tx, turn, releasedAt)) {
       throw new GuardQueueConflictError('راننده یا خودرو در حال حاضر شرایط بارگیری را ندارد.');
     }

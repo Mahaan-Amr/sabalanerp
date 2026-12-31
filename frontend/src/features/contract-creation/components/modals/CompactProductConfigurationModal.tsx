@@ -53,7 +53,7 @@ const POLICY_VERSION = {
   calculationPolicyVersion: 'calculation-v1',
   packingPolicyVersion: 'packing-v1',
   pricingPolicyVersion: 'pricing-v1',
-  roundingPolicyVersion: 'rounding-v1'
+  roundingPolicyVersion: 'sales-milli-rial-v1'
 } as const;
 
 const centimetersToMeters = (value: number) =>
@@ -129,7 +129,7 @@ const operationsForGeometry = ({
   return {
     policyVersion: 'calculation-v1',
     pricingPolicyVersion: 'pricing-v1',
-    roundingPolicyVersion: 'rounding-v1',
+    roundingPolicyVersion: 'sales-milli-rial-v1',
     productRowId: parseStableIdentity('product-row', productRowId),
     lengthMeters: nextLength,
     widthMeters: nextWidth,
@@ -318,7 +318,7 @@ export function CompactProductConfigurationModal({
       !productConfig.longitudinalPolicyInput
     ) {
       const longitudinalCutRate = getCuttingTypePricePerMeter('LONG');
-      const empty = createNewLongitudinalProductInput({
+      const initial = createNewLongitudinalProductInput({
         ...POLICY_VERSION,
         sourceBatchId: sourceBatchId(selectedProduct.id),
         motherWidthMeters: centimetersToMeters(
@@ -337,6 +337,7 @@ export function CompactProductConfigurationModal({
             }
           : {})
       });
+      const empty: LongitudinalProductInput = { ...initial, materialRounding: 'width-ceil-v2' };
       const existingLengthMeters = Number(productConfig.length) > 0
         ? parseCanonicalDecimal(String(
             (productConfig.lengthUnit || 'm') === 'cm'

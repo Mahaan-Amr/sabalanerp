@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { currentPartnerInvoices } from '../partnerSales/accounting/currentInvoice';
 import { partnerAccountingContractRow } from '../accountingUnifiedContracts';
 
 test('cancelled Partner contract stays cancelled in Accounting despite retained financial history', () => {
@@ -110,4 +111,16 @@ test('historical Persian currency aliases convert exactly without guessing unkno
   assert.equal(row?.accounting.remainingAmount, '900');
   assert.equal(row?.accounting.currency, 'IRT');
   assert.throws(() => partnerAccountingContractRow({ ...base, currency: 'UNKNOWN' }));
+});
+
+test('the register and detail prefer a live invoice and retain a void-only case', () => {
+  const invoice = (id: string, caseId: string, status: string, time: number) =>
+    ({ id, partnerContext: { caseId }, status, createdAt: new Date(time) });
+  const issued = invoice('2173', 'a', 'ISSUED', 2);
+  const voided = invoice('latest', 'b', 'VOIDED', 4);
+  const current = currentPartnerInvoices([invoice('old', 'a', 'VOIDED', 1), issued,
+    invoice('other', 'a', 'VOIDED', 3), voided, invoice('prior', 'b', 'VOIDED', 1)]);
+  assert.equal(current.size, 2);
+  assert.equal(current.get('a'), issued);
+  assert.equal(current.get('b'), voided);
 });

@@ -1,3 +1,4 @@
+import { assertNoGuardDiscrepancy } from './loadingVisit';
 import { correctPostedTrip } from './salesDispatchInvoice/financialCorrection';
 import { settleExitWithin } from './salesDispatchInvoice/settlement';
 import { lockPartnerOperationsControl } from './partnerSales/authorization/technicalRollout';
@@ -100,8 +101,8 @@ const appendAudit = async (tx: Tx, input: { aggregateType: string; aggregateId: 
     eventType: input.eventType, payload: json(payload), actorId: input.actorId, recordedAt: input.at,
     previousHash, eventHash: dispatchLifecycleAuditEventHash({ ...input, payload, previousHash }) } });
 };
-const serializable = <T>(prisma: PrismaClient, work: (tx: Tx) => Promise<T>) =>
-  prisma.$transaction(work, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+const serializable = <T>(prisma: PrismaClient, work: (tx: Tx) => Promise<T>, timeout?: number) =>
+  prisma.$transaction(work, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, timeout });
 const serializableCorrectionPosting = async <T>(prisma: PrismaClient, work: (tx: Tx) => Promise<T>) => {
   let lastError: unknown;
   for (let attempt = 0; attempt < 3; attempt += 1) {
@@ -496,7 +497,7 @@ export const createManualOutageExit = async (prisma: PrismaClient, input: { outa
     const revision = waybill.candidate.allocationRevision;
     await lock(tx, [`MANUAL_OUTAGE_QUEUE:${revision.queueTurnId}`, `MANUAL_OUTAGE_REVISION:${revision.id}`]);
     const duplicate = await tx.manualOutageExit.findFirst({ where: { OR: [{ paperNumber }, { waybillId: input.waybillId },
-      { queueTurnId: revision.queueTurnId }, { allocationRevisionId: revision.id }] } });
+      { allocationRevisionId: revision.id }] } });
     if (duplicate) {
       const at = new Date();
       const exceptionType = duplicate.paperNumber === paperNumber
@@ -588,6 +589,9 @@ export const registerManualOutageExit = (prisma: PrismaClient, input: { id: stri
       throw new DispatchRecoveryConflictError('Retrospective outage registration requires a Guard supervisor.');
     }
     if (input.notifyBuyer) await lockPartnerOperationsControl(tx);
+    const anchor = await tx.manualOutageExit.findUniqueOrThrow({ where: { id: input.id } });
+    await lock(tx, ['GUARD_QUEUE:' + anchor.queueTurnId]);
+    const recordOne = async (input: { id: string; actorId: string; authority: Authority; notifyBuyer?: boolean }, last: boolean) => {
     const initial = await tx.manualOutageExit.findUnique({ where: { id: input.id }, include: { waybill: { include: {
       exitAuthorizations: { where: { status: 'ACTIVE' } }, candidate: { include: { allocationRevision: true } },
     } } } });
@@ -676,14 +680,14 @@ export const registerManualOutageExit = (prisma: PrismaClient, input: { id: stri
           beforeStatus: 'ACTIVE', afterStatus: 'REVOKED' }, actorId: input.actorId, authority: input.authority, at });
     }
     await tx.accountingDispatchWaybill.update({ where: { id: waybill.id }, data: { status: AccountingDispatchWaybillStatus.EXIT_RECORDED } });
-    await tx.guardDriverQueueTurn.update({ where: { id: revision.queueTurnId }, data: { status: GuardDriverQueueTurnStatus.EXIT_RECORDED,
+    if (last) await tx.guardDriverQueueTurn.update({ where: { id: revision.queueTurnId }, data: { status: GuardDriverQueueTurnStatus.EXIT_RECORDED,
       exitedAt: record.actualOccurredAt, exitedBy: input.actorId } });
     await appendQueueEvent(tx, { turnId: revision.queueTurnId, eventType: 'MANUAL_OUTAGE_EXIT_REGISTERED',
-      fromStatus: GuardDriverQueueTurnStatus.LOADING_FINALIZED, toStatus: GuardDriverQueueTurnStatus.EXIT_RECORDED,
+      fromStatus: GuardDriverQueueTurnStatus.LOADING_FINALIZED, toStatus: last ? GuardDriverQueueTurnStatus.EXIT_RECORDED : GuardDriverQueueTurnStatus.LOADING_FINALIZED,
       actorId: input.actorId, payload: { manualOutageExitId: record.id, paperNumber: record.paperNumber, waybillId: waybill.id } });
     const registered = await tx.manualOutageExit.update({ where: { id: record.id }, data: { status: 'REGISTERED',
       recordedAt: at, recordedBy: input.actorId, snapshot: json(snapshot), integrityHash } });
-    await settleExitWithin(tx,record.id,salesInvoiceId);
+    await settleExitWithin(tx,record.id,salesInvoiceId,members.length > 1);
     if (eligible) {
       await createDispatchDeliveryReceipt(tx, { manualOutageExitId: record.id, confirmationPhone: phoneNumber,
         now: at, sendCode: input.notifyBuyer === true });
@@ -707,7 +711,22 @@ export const registerManualOutageExit = (prisma: PrismaClient, input: { id: stri
         after: { waybill: 'EXIT_RECORDED', queueTurn: 'EXIT_RECORDED' }, integrityHash },
       actorId: input.actorId, authority: input.authority, at });
     return registered;
-  });
+    };
+    if (anchor.status === 'REGISTERED') return recordOne(input,true);
+    await assertNoGuardDiscrepancy(tx, anchor.queueTurnId, DispatchRecoveryConflictError);
+    const turn = await tx.guardDriverQueueTurn.findUniqueOrThrow({ where: { id: anchor.queueTurnId } });
+    if (turn.addingLoading) throw new DispatchRecoveryConflictError('افزودن بارگیری در جریان است.');
+    const members = await tx.logisticsLoading.findMany({ where: { visitTurnId: anchor.queueTurnId, status: { in: ['DRAFT','FINALIZED'] } },
+      select: { id: true, status: true } });
+    const papers = await tx.manualOutageExit.findMany({ where: { queueTurnId: anchor.queueTurnId, status: { not: 'SPOILED' } },
+      include: { allocationRevision: { select: { loadingId: true } } } });
+    if (papers.length !== Math.max(1,members.length) || members.some(m => m.status !== 'FINALIZED' ||
+        !papers.some(p => p.allocationRevision.loadingId === m.id)) || papers.some(p => p.status !== 'APPROVED' ||
+        p.outageId !== anchor.outageId || p.actualOccurredAt.getTime() !== anchor.actualOccurredAt.getTime()))
+      throw new DispatchRecoveryConflictError('همهٔ برگه‌های تأییدشدهٔ این مراجعه باید زمان خروج و قطعی یکسان داشته باشند.');
+    for (const paper of papers) if (paper.id !== input.id) await recordOne({ ...input, id: paper.id },false);
+    return recordOne(input,true);
+  }, 60_000);
 
 export const spoilManualOutageExit = (prisma: PrismaClient, input: { id: string; reason: string; actorId: string; authority: Authority }) =>
   serializable(prisma, async (tx) => {

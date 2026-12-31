@@ -4,8 +4,16 @@ import { parseCanonicalDecimal } from './canonicalDecimal';
 export const CONTRACT_MONETARY_ROUNDING_POLICY = 'contract-payable-whole-unit-v1' as const;
 export const PRECISE_PREPARED_GRAPH_PRICING_POLICY = 'pricing-precise-prepared-v2' as const;
 export const PRECISE_PREPARED_MATERIAL_POLICY = 'prepared-price-precise-v1' as const;
+export const SALES_ROUNDING = 'sales-milli-rial-v1' as const;
+const SalesDecimal = Decimal.clone({ precision: 150 });
+export function salesQuantity(value: string | number, material = false) {
+  return parseCanonicalDecimal(new SalesDecimal(value).toDP(3, material ? Decimal.ROUND_CEIL : Decimal.ROUND_HALF_UP).toFixed());
+}
+export function salesAmountToman(value: string | number) {
+  return parseCanonicalDecimal(new SalesDecimal(value).toDP(1, Decimal.ROUND_HALF_UP).toFixed());
+}
 export interface ContractMonetaryRounding {
-  policyVersion: typeof CONTRACT_MONETARY_ROUNDING_POLICY;
+  policyVersion: typeof CONTRACT_MONETARY_ROUNDING_POLICY | typeof SALES_ROUNDING;
   currency: string;
   sourceAmount: string;
   roundedAmount: string;
@@ -41,9 +49,15 @@ export function sumContractMonetaryAmounts(values: readonly (string | number)[])
 }
 
 /** Currency is the agreement's unit (e.g. IRT), not an inferred conversion. */
-export function roundContractPayableTotal(source: string | number, currency: string): ContractMonetaryRounding {
+export function roundContractPayableTotal(source: string | number, currency: string, rial = false): ContractMonetaryRounding {
   const sourceAmount = text(source);
   if (sourceAmount.startsWith('-') || !currency.trim()) throw new TypeError('Invalid contract payable amount or currency');
+  if (rial) {
+    const roundedAmount = ['IRT', 'TOMAN', 'تومان'].includes(currency.trim().toUpperCase())
+      ? salesAmountToman(sourceAmount) : new SalesDecimal(sourceAmount).toDP(0, Decimal.ROUND_HALF_UP).toFixed();
+    return { policyVersion: SALES_ROUNDING, currency, sourceAmount, roundedAmount,
+      difference: sumContractMonetaryAmounts([roundedAmount, '-' + sourceAmount]) };
+  }
   const [whole, fraction = ''] = sourceAmount.split('.');
   const roundedAmount = (BigInt(whole) + (fraction[0] >= '5' ? BigInt(1) : BigInt(0))).toString();
   return { policyVersion: CONTRACT_MONETARY_ROUNDING_POLICY, currency, sourceAmount, roundedAmount,
@@ -52,7 +66,8 @@ export function roundContractPayableTotal(source: string | number, currency: str
 
 /** Replay sealed evidence exactly. Unknown policies and changed witnesses fail closed. */
 export function verifyContractMonetaryRounding(source: string | number, currency: string, evidence: unknown): string {
-  const expected = roundContractPayableTotal(source, currency);
+  const expected = roundContractPayableTotal(source, currency,
+    (evidence as Partial<ContractMonetaryRounding> | null)?.policyVersion === SALES_ROUNDING);
   if (!evidence || typeof evidence !== 'object' || Array.isArray(evidence) ||
     Object.keys(evidence).length !== Object.keys(expected).length ||
     Object.entries(expected).some(([key, value]) => (evidence as Record<string, unknown>)[key] !== value)) {

@@ -1,3 +1,4 @@
+import { SALES_ROUNDING, salesQuantity } from './contractMonetaryRounding';
 import { calculateStairPartGeometry } from './stairTechnical';
 import Decimal from 'decimal.js';
 import { parseCanonicalDecimal, type CanonicalDecimal } from './canonicalDecimal';
@@ -453,7 +454,8 @@ export const calculateStairPart = (
       };
     }
     const area = decimal(facts.requestedAreaSquareMeters);
-    const consumedMotherArea = decimal(facts.consumedMotherAreaSquareMeters);
+    const consumedMotherArea = decimal(input.roundingPolicyVersion === SALES_ROUNDING
+      ? salesQuantity(facts.consumedMotherAreaSquareMeters, true) : facts.consumedMotherAreaSquareMeters);
     const paidRemainderArea = decimal(facts.paidRemainderAreaSquareMeters);
     const lines = [
       {

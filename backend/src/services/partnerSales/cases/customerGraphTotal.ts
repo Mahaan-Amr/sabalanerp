@@ -1,5 +1,5 @@
 import { Prisma } from '@prisma/client';
-import { roundContractPayableTotal, type CanonicalProductGraph } from '@sabalanerp/contract-product-graph';
+import { salesQuantity, roundContractPayableTotal, type CanonicalProductGraph } from '@sabalanerp/contract-product-graph';
 import type { Money, PartnerTechnicalDraft } from '@sabalanerp/partner-sales-contracts';
 import { calculatePartnerCanonicalRetail } from './canonicalWholesale';
 
@@ -17,11 +17,12 @@ export function partnerCustomerGraphTotal(graph: Pick<CanonicalProductGraph, 'ro
   }
   for (const service of draft.serviceRows ?? []) {
     if (!service.quantity || !service.retailUnitPrice || new Prisma.Decimal(service.quantity).lte(0) || new Prisma.Decimal(service.retailUnitPrice.amount).lte(0)) throw new Error('Service price and quantity required');
-    subtotal = subtotal.plus(new Prisma.Decimal(service.quantity).mul(service.retailUnitPrice.amount).div(service.retailUnitPrice.currency === 'IRR' ? 10 : 1));
+    subtotal = subtotal.plus(new Prisma.Decimal(salesQuantity(service.quantity)).mul(service.retailUnitPrice.amount)
+      .div(service.retailUnitPrice.currency === 'IRR' ? 10 : 1).toDP(1, Prisma.Decimal.ROUND_HALF_UP));
   }
   const reduction = discountPercent === undefined
     ? new Prisma.Decimal(discount.amount).div(discount.currency === 'IRR' ? 10 : 1)
     : subtotal.mul(discountPercent).div(100);
   if (reduction.isNegative() || reduction.gt(subtotal)) throw new Error('Invalid customer discount');
-  return { amount: roundContractPayableTotal(subtotal.minus(reduction).toFixed(), 'IRT').roundedAmount, currency: 'IRT' };
+  return { amount: roundContractPayableTotal(subtotal.minus(reduction.toDP(1, Prisma.Decimal.ROUND_HALF_UP)).toFixed(), 'IRT', true).roundedAmount, currency: 'IRT' };
 }

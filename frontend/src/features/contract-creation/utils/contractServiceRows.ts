@@ -6,7 +6,7 @@ import type {
   StoneFinishing,
   SubService
 } from '../types/contract.types';
-import { multiplyContractMonetaryAmounts } from '@sabalanerp/contract-product-graph';
+import { salesAmountToman, salesQuantity, SALES_ROUNDING, multiplyContractMonetaryAmounts } from '@sabalanerp/contract-product-graph';
 
 type ServiceCatalogItem = SubService | CuttingType | StoneFinishing;
 
@@ -51,9 +51,9 @@ export const createContractServiceRow = (
   quantity = 1,
   unitPrice?: number
 ): ContractServiceRow => {
-  const normalizedQuantity = Number.isFinite(quantity) && quantity > 0 ? quantity : 1;
+  const normalizedQuantity = Number.isFinite(quantity) && quantity > 0 ? Number(salesQuantity(quantity)) : 1;
   const normalizedUnitPrice = unitPrice ?? getServiceRowUnitPriceFromCatalog(sourceType, item);
-  const exactTotal = multiplyContractMonetaryAmounts(normalizedQuantity, normalizedUnitPrice);
+  const exactTotal = salesAmountToman(multiplyContractMonetaryAmounts(normalizedQuantity, normalizedUnitPrice));
 
   return {
     id: makeServiceRowId(sourceType, item.id),
@@ -66,7 +66,7 @@ export const createContractServiceRow = (
     quantity: normalizedQuantity,
     unitPrice: normalizedUnitPrice,
     totalPrice: Number(exactTotal),
-    exactPricing: { policyVersion: 'service-decimal-v1', quantity: normalizedQuantity, unitPrice: normalizedUnitPrice, totalPrice: exactTotal },
+    exactPricing: { policyVersion: SALES_ROUNDING, quantity: normalizedQuantity, unitPrice: normalizedUnitPrice, totalPrice: exactTotal },
     currency: 'تومان',
     images: Array.isArray((item as any).images) ? [...(item as any).images] : []
   };
@@ -76,26 +76,27 @@ export const recalculateContractServiceRow = (
   row: ContractServiceRow,
   updates: Partial<Pick<ContractServiceRow, 'quantity' | 'unitPrice' | 'description' | 'images'>>
 ): ContractServiceRow => {
-  const quantity = updates.quantity ?? row.quantity;
+  const quantity = Number(salesQuantity(Math.max(updates.quantity ?? row.quantity, 0)));
   const unitPrice = updates.unitPrice ?? row.unitPrice;
   if (updates.quantity === undefined && updates.unitPrice === undefined) return { ...row, ...updates };
-  const exactTotal = multiplyContractMonetaryAmounts(Math.max(quantity, 0), Math.max(unitPrice, 0));
+  const exactTotal = salesAmountToman(multiplyContractMonetaryAmounts(Math.max(quantity, 0), Math.max(unitPrice, 0)));
   return {
     ...row,
     ...updates,
     quantity,
     unitPrice,
     totalPrice: Number(exactTotal),
-    exactPricing: { policyVersion: 'service-decimal-v1', quantity, unitPrice, totalPrice: exactTotal }
+    exactPricing: { policyVersion: SALES_ROUNDING, quantity, unitPrice, totalPrice: exactTotal }
   };
 };
 
 export const getContractServiceRowExactAmount = (row: ContractServiceRow): string => {
   const exact = row.exactPricing;
-  if (exact?.policyVersion === 'service-decimal-v1' && exact.quantity === row.quantity &&
+  if ((exact?.policyVersion === 'service-decimal-v1' || exact?.policyVersion === SALES_ROUNDING) && exact.quantity === row.quantity &&
     exact.unitPrice === row.unitPrice && Number(exact.totalPrice) === Number(row.totalPrice)) {
     const amount = multiplyContractMonetaryAmounts(Math.max(row.quantity, 0), Math.max(row.unitPrice, 0));
-    if (amount === exact.totalPrice) return amount;
+    const expected = exact.policyVersion === SALES_ROUNDING ? salesAmountToman(amount) : amount;
+    if (expected === exact.totalPrice) return expected;
   }
   return String(row.totalPrice);
 };

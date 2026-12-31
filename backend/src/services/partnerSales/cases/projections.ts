@@ -27,6 +27,8 @@ export async function buildCaseProjections(input: { caseId: string; revision: nu
         ...(row.productCode ? { productCode: row.productCode } : {}), ...(row.productType ? { productType: row.productType } : {}),
         ...(row.lengthMeters ? { lengthMeters: row.lengthMeters } : {}), ...(row.widthMeters ? { widthMeters: row.widthMeters } : {}),
         ...(row.areaSquareMeters ? { areaSquareMeters: row.areaSquareMeters } : {}), ...(row.count ? { count: row.count } : {}),
+        ...(row.retailServices ? { retailServices: row.retailServices } : {}),
+        ...(row.retailMaterialAmount !== undefined ? { retailMaterialAmount: row.retailMaterialAmount } : {}),
         ...(row.retailLineTotal ? { retailLineTotal: row.retailLineTotal } : {}) })),
       ...(input.evidence.customerContent.project ? { project: input.evidence.customerContent.project } : {}),
       totals: input.evidence.retailEnvelope.totals,

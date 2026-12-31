@@ -46,7 +46,7 @@ const snapshotName = (snapshot: unknown) => {
 
 const workspaceWhere = (workspace: string, filters: { subjectId?: string; loadingId?: string }): Prisma.GuardDriverQueueTurnWhereInput => {
   const scope: Prisma.GuardDriverQueueTurnWhereInput[] = [];
-  if (filters.loadingId) scope.push({ OR: [{ loadingId: filters.loadingId }, { allocationRevisions: { some: { loadingId: filters.loadingId } } }] });
+  if (filters.loadingId) scope.push({ OR: [{ loadingId: filters.loadingId }, { visitLoadings: { some: { id: filters.loadingId } } }, { allocationRevisions: { some: { loadingId: filters.loadingId } } }] });
   if (filters.subjectId) scope.push({ OR: [{ internalDriver: { personnelId: filters.subjectId } }, { internalDriverId: filters.subjectId }, { externalDriverId: filters.subjectId }] });
   if (workspace === 'logistics' && !filters.loadingId) scope.push({ OR: [{ loadingId: { not: null } }, { allocationRevisions: { some: {} } }] });
   if (workspace === 'accounting') scope.push({
@@ -98,12 +98,19 @@ export const getDispatchCaseTimeline = async (prisma: PrismaClient, queueTurnId:
   const turn = await prisma.guardDriverQueueTurn.findFirst({ where: { id: queueTurnId, ...workspaceWhere(access.workspace, filters) },
     include: { events: true, allocationRevisions: { where: { loadingId: filters.loadingId }, include: { candidate: { include: { workItem: true, commands: true,
       waybills: { include: { confirmationSessions: { include: { attempts: true, guardApprovals: true, exitAuthorization: true, alerts: true } },
-        physicalExit: true, manualOutageExit: true, dispatchCorrections: { include: { lines: true } } } } } }, physicalExit: true, manualOutageExit: true } } } });
+        physicalExit: { include: { deliveryReceipt: { select: { confirmedAt: true, paperConfirmed: true, historicalConfirmationCutoff: true } } } },
+        manualOutageExit: { include: { deliveryReceipt: { select: { confirmedAt: true, paperConfirmed: true, historicalConfirmationCutoff: true } } } }, dispatchCorrections: { include: { lines: true } } } } } }, physicalExit: true, manualOutageExit: true } } } });
   if (!turn) return null;
+  // Older reopen records only captured the affected bills, before membership snapshots.
+  const loadingBills = new Set(turn.allocationRevisions.flatMap(r => r.candidate?.waybills.map(b => b.id) ?? []));
   const queueEvents = turn.events.filter(event => {
     if (event.eventType === 'MANAGER_RECORDED_PAST_EXIT') return false;
     const loadingId = (event.payload as { loadingId?: string } | null)?.loadingId;
-    return !filters.loadingId || !loadingId || loadingId === filters.loadingId;
+    const detail = event.payload as { targetId?: string; loadingIds?: string[]; affectedWaybillIds?: string[]; action?: string } | null;
+    return !filters.loadingId || !loadingId || loadingId === filters.loadingId ||
+      detail?.targetId === filters.loadingId || detail?.loadingIds?.includes(filters.loadingId) ||
+      (event.eventType === 'VISIT_LOADINGS_CHANGED' && detail?.action === 'reopen' && !detail.loadingIds &&
+        Array.isArray(detail.affectedWaybillIds) && detail.affectedWaybillIds.some(id => loadingBills.has(id)));
   });
   const events: TimelineEvent[] = queueEvents.map((item) => ({ id: item.id, station: turn.driverSource === 'PERSONAL_PICKUP'
     && !['PHYSICAL_EXIT_RECORDED', 'MANUAL_OUTAGE_EXIT_REGISTERED'].includes(item.eventType) ? 'LOGISTICS' : 'GUARD', eventType: item.eventType,
@@ -141,6 +148,11 @@ export const getDispatchCaseTimeline = async (prisma: PrismaClient, queueTurnId:
           if (authorization.status === 'EXPIRED' && !authorization.revokedAt && !authorization.consumedAt) events.push({ id: `${authorization.id}:expired`, station: 'SYSTEM', eventType: 'EXIT_AUTHORIZATION_EXPIRED', occurredAt: authorization.validUntil.toISOString(), actorId: null, detail: {} });
         }
       }
+      const delivery = waybill.physicalExit?.deliveryReceipt ?? waybill.manualOutageExit?.deliveryReceipt;
+      if (delivery?.confirmedAt && !delivery.paperConfirmed && !delivery.historicalConfirmationCutoff) {
+        events.push({ id: waybill.id + ':delivery', station: 'SYSTEM', eventType: 'DELIVERY_CODE_CONFIRMED',
+          occurredAt: delivery.confirmedAt.toISOString(), detail: { loadingId: revision.loadingId } });
+      }
       if (waybill.physicalExit) {
         const managerial = waybill.physicalExit.method === 'MANAGER_RECORDED_PAST_EXIT';
         events.push({ id: waybill.physicalExit.id, station: managerial ? 'RECOVERY' : 'GUARD',
@@ -155,6 +167,12 @@ export const getDispatchCaseTimeline = async (prisma: PrismaClient, queueTurnId:
   const audits = await prisma.dispatchLifecycleAudit.findMany({ where: { aggregateId: { in: aggregateIds } }, orderBy: [{ recordedAt: 'asc' }, { id: 'asc' }] });
   for (const audit of audits) events.push({ id: `audit:${audit.id}`, station: 'AUDIT', eventType: audit.eventType,
     occurredAt: audit.recordedAt.toISOString(), actorId: audit.actorId, detail: { aggregateType: audit.aggregateType, ...(audit.payload as any) } });
+  if (access.permission !== 'view') {
+    const users = await prisma.user.findMany({ where: { id: { in: [...new Set(events.flatMap(e => e.actorId ? [e.actorId] : []))] } },
+      select: { id: true, firstName: true, lastName: true } });
+    const names = new Map(users.map(u => [u.id, [u.firstName,u.lastName].filter(Boolean).join(' ')]));
+    for (const event of events) if (event.actorId && names.has(event.actorId) && event.detail && typeof event.detail === 'object') event.detail.actorName = names.get(event.actorId);
+  }
   const loadingCancelled = queueEvents.some(event => event.eventType === 'FINALIZED_LOADING_CANCELLED');
   const status = access.workspace === 'accounting' && filters.loadingId && loadingCancelled ? 'CANCELLED' : turn.status;
   return { case: { id: turn.id, status, loadingId: filters.loadingId ?? turn.loadingId, admittedAt: turn.admittedAt },

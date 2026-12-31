@@ -116,6 +116,7 @@ import { createAuditedPartnerAuthorization } from './partnerSales/authorization/
 import { readPartnerSnapshot } from './partnerSales/authorization/readSnapshot';
 import { batchAccountingCaseAuthority } from './partnerSales/accounting/batchCaseAuthority';
 import { appendAuthorizationDecisions, type AuthorizationDecisionAudit } from './effectiveAuthorization/audit';
+import { currentPartnerInvoices } from './partnerSales/accounting/currentInvoice';
 import { partnerAccountingContractRow } from './accountingUnifiedContracts';
 import { readAccountingDashboardSnapshot } from './accountingDashboardSnapshot';
 import { readPartnerOutstandingHistory, readPartnerAccountingTrend, accountingCurrencyTotals } from './partnerSales/accounting/history';
@@ -1296,7 +1297,7 @@ type AccountingLifecycleView = 'active' | 'inactive' | 'pending';
 
 const readPartnerContractSources = async (scope: AccountingReadScope, actorId: string,
   lifecycleView: AccountingLifecycleView, reviewablePartner: boolean) => {
-  const contextualized = scope.partnerContractRecords();
+  const contextualized = Array.from(currentPartnerInvoices(scope.partnerContractRecords()).values());
   const flags = await scope.database.accountingContractFlag.findMany({ where: {
     sourceFinancialRecordId: { in: contextualized.map(record => record.id) }, status: 'OPEN' },
     select: { sourceFinancialRecordId: true, severity: true, createdAt: true, assignedToUserId: true, title: true } });
@@ -1616,7 +1617,7 @@ const readAccountingContractPage = async (database: Prisma.TransactionClient, qu
 
   if (query.sourceStatus && query.sourceStatus !== 'ALL') {
     items = items.filter((item) => query.sourceStatus === 'HAS_FINANCIAL_RECORDS'
-      ? item.accounting.invoiceStatus === 'ISSUED'
+      ? ['ISSUED', 'POSTED'].includes(item.accounting.invoiceStatus)
       : item.accounting.sourceStatus === query.sourceStatus);
   }
   if (query.taxStatus && query.taxStatus !== 'ALL') {

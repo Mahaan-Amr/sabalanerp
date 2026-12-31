@@ -1,4 +1,5 @@
 "use client";
+import { LoadingVisitPanel, useLoadingVisit, reviewOf } from "@/features/logistics/LoadingVisit";
 import { LogisticsPage } from "@/features/logistics/LogisticsWorkspace";
 import { LoadingAllocationCards } from "@/features/logistics/LoadingAllocationCards";
 import ManagerPastExit from "@/features/logistics/ManagerPastExit";
@@ -67,6 +68,7 @@ export default function LoadingDetailPage() {
   const [section, setSection] = useState<DetailSection>(() => searchParams.get("print") === "1" ? "print" : "summary");
   const [action, setAction] = useState<DetailAction>(null);
   const [loading, setLoading] = useState<any>(null);
+  const { visit: review } = useLoadingVisit(loading?.visitTurnId ? loading.id : undefined, loading?.updatedAt);
   const [activeInvoiceId, setActiveInvoiceId] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -230,6 +232,8 @@ export default function LoadingDetailPage() {
   const driver = loading.driverSnapshot || {};
   const assignedDrivers = loadingDriverSnapshots(loading).map(driverSnapshot => ({ driverSnapshot }));
   const driverSummary = loadingDriversName(loading);
+  const singleExit = loading.canonicalAllocationRevisions?.length === 1
+    ? loading.canonicalAllocationRevisions[0].physicalExit : undefined;
   const managerialDepartures: { id: string; occurredAt: string }[] = (loading.canonicalAllocationRevisions || [])
     .flatMap((revision: { physicalExit?: { id: string; method: string; occurredAt: string } }) =>
       revision.physicalExit?.method === "MANAGER_RECORDED_PAST_EXIT" ? [revision.physicalExit] : []);
@@ -353,6 +357,7 @@ export default function LoadingDetailPage() {
         { label: "به‌روزرسانی", icon: FaSync, onClick: load, tone: "neutral" },
       ]}
     >
+      {section !== "print" && <LoadingVisitPanel id={params.id} readOnly={!actionAvailability.EDIT_LOADING?.enabled} />}
       {section !== "print" && finalizationPrerequisite === "CANONICAL_ALLOCATION_REQUIRED" && (
         <ErpInlineState kind="stale" title={loadingAllocationRequiredMessage} />
       )}
@@ -376,22 +381,24 @@ export default function LoadingDetailPage() {
           { value: "summary", label: "خلاصه" },
           { value: "items", label: "اقلام بارگیری" },
           { value: "print", label: "برگه چاپی" },
-          { value: "cases", label: "مراحل ارسال" },
+          { value: "cases", label: "تاریخچهٔ عملیات" },
         ]}
       />
 
       {section === "summary" && (
         <ErpSection title="وضعیت بارگیری">
           <div className="mb-4 flex flex-wrap justify-end gap-2">
-            {user && canManageAcrossWorkspaces && ["FINALIZED", "CANCELLED"].includes(loading.status) && (
+            {!singleExit && user && canManageAcrossWorkspaces && ["FINALIZED", "CANCELLED"].includes(loading.status) && (
               <ManagerPastExit key={`${user.id}:${loading.id}`} actorId={user.id} loadingId={loading.id} finalized={loading.status === "FINALIZED"}
                 onRecorded={() => { setPastExitRecorded(true); void load(); }} />
             )}
-            {canManageAcrossWorkspaces && loading.status === "FINALIZED" && <ErpButton label="تأیید راننده و مجوز خروج"
+            {!singleExit && canManageAcrossWorkspaces && loading.status === "FINALIZED" && <ErpButton label="تأیید راننده و مجوز خروج"
               variant="ghost" href={`/dashboard/accounting/dispatch?loading=${encodeURIComponent(loading.loadingNumber)}`} />}
             {actionMenu.length > 0 && <ErpActionMenu portal label="عملیات بارگیری" actions={actionMenu} />}
           </div>
           {pastExitRecorded && <ErpInlineState kind="success" title="خروج ثبت شد." />}
+          {singleExit && !managerialDepartures.length && <ErpInlineState kind="success"
+            title={`خروج خودرو در ${dateFa(singleExit.occurredAt)} ثبت شد.`} />}
           {managerialDepartures.map(exit => <ErpInlineState key={exit.id} kind="success"
             title={`خروج انجام‌شده در ${dateFa(exit.occurredAt)} ثبت شده است.`} />)}
           <ErpSummaryGrid
@@ -415,7 +422,7 @@ export default function LoadingDetailPage() {
               title="این بارگیری هنوز پیش‌نویس است و مانده قرارداد را کاهش نمی‌دهد."
             />
           )}
-          {(loading.status === "FINALIZED" || canCompleteCancellation) && (
+          {!singleExit && (loading.status === "FINALIZED" || canCompleteCancellation) && (
             <ErpInlineState
               className="mt-4"
               kind="success"
@@ -613,7 +620,7 @@ export default function LoadingDetailPage() {
               onClick={async () => {
                 if (
                   await runAction(() =>
-                    logisticsAPI.finalizeLoading(loading.id),
+                    logisticsAPI.finalizeLoading(loading.id, undefined, reviewOf(review)),
                   )
                 )
                   setAction(null);
@@ -625,7 +632,8 @@ export default function LoadingDetailPage() {
         {sheetError}
         <ErpInlineState
           kind="stale"
-          title="پس از نهایی‌سازی، اقلام و راننده این سند قابل ویرایش مستقیم نیستند. این اقدام هنوز به معنی خروج فیزیکی بار نیست."
+          title={review ? "پیش‌نویس‌های این مراجعه با هم نهایی می‌شوند — " + review.rows.filter(r => r.status === "DRAFT").map(r => r.loadingNumber).join("، ") :
+            "پس از نهایی‌سازی، اقلام و راننده این سند قابل ویرایش مستقیم نیستند. این اقدام هنوز به معنی خروج فیزیکی بار نیست."}
         />
       </ErpSheet>
       <ErpSheet

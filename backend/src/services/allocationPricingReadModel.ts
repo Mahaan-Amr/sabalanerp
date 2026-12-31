@@ -41,6 +41,7 @@ type OrdinaryBoundPricedAllocationReadModel = {
     discountAmount: string;
     netAmount: string;
     ledgerSequence: number;
+    serviceAmount?: string;
     quantityBasis?: AllocationQuantityBasis;
   }>;
   totals: { grossAmount: string; discountAmount: string; netAmount: string };
@@ -252,6 +253,7 @@ export const readBoundPricedAllocation = async (
       contractItemId: revisionLine.sourceContractItemId,
       productRowId: revisionLine.productRowId,
       unit: revisionLine.unit,
+      ...(typeof evidence.serviceAmount === 'string' ? { serviceAmount: evidence.serviceAmount } : {}),
       quantity: payload.quantity,
       grossAmount: payload.grossAmount,
       discountAmount: payload.discountAmount,

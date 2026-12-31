@@ -1480,7 +1480,7 @@ export const createDispatchConfirmationAPI = (api: RequestClient) => ({
   resendOtp: (sessionId: string) => api.post(`/dispatch-confirmation/sessions/${sessionId}/otp/resend`, {}),
   verifyOtp: (sessionId: string, code: string) => api.post(`/dispatch-confirmation/sessions/${sessionId}/otp/verify`, { code }),
   revokeAuthorization: (authorizationId: string, reason: string) => api.post(`/dispatch-confirmation/authorizations/${authorizationId}/revoke`, { reason }),
-  revokeAuthorizationAsGuard: (authorizationId: string, reason: string) => api.post(`/dispatch-confirmation/guard/authorizations/${authorizationId}/revoke`, { reason }),
+  revokeAuthorizationAsGuard: (authorizationId: string, reason: string, discrepancy = false) => api.post(`/dispatch-confirmation/guard/authorizations/${authorizationId}/revoke`, { reason, discrepancy }),
 });
 export const dispatchConfirmationAPI = createDispatchConfirmationAPI(api);
 
@@ -1519,6 +1519,9 @@ export const createSalesReportsAPI = (api: RequestClient) => ({
 export const salesReportsAPI = createSalesReportsAPI(api);
 
 export const logisticsAPI = {
+  loadingVisit: (id: string) => api.get(`/logistics/loadings/${encodeURIComponent(id)}/visit`),
+  changeLoadingVisit: (id: string, command: { action: string; version: number; targetId?: string; expected?: unknown; order?: string[]; projectId?: string; deliveryId?: string; idempotencyKey?: string }) =>
+    api.post(`/logistics/loadings/${encodeURIComponent(id)}/visit`, command),
   getDashboard: () => api.get('/logistics/dashboard'),
   getLoadableCustomers: (params?: any) => api.get('/logistics/customers', { params }),
   getCustomerProjects: (customerId: string, projectId?: string) =>
@@ -1530,9 +1533,12 @@ export const logisticsAPI = {
     api.get('/logistics/loadings', { params, signal }).then(response => params?.page === undefined ? response :
       { ...response, data: compatibleLoadingPage(response.data, params) }),
   createLoading: (data: any) => api.post('/logistics/loadings', data),
+  splitLoadingDrivers: (id: string, turnIds: string[], expected?: unknown) =>
+    api.post(`/logistics/loadings/${encodeURIComponent(id)}/split-drivers`, { turnIds, expected }),
   getLoading: (id: string) => api.get(`/logistics/loadings/${id}`),
   updateLoading: (id: string, data: any) => api.put(`/logistics/loadings/${id}`, data),
   savePartnerLoadingDraft: (id: string, data: {
+    expectedUpdatedAt?: string;
     expected: import("@/features/logistics/partnerLoadingWizard").PartnerLoadingRevision;
     rowIds: string[];
     notes: string;
@@ -1542,9 +1548,9 @@ export const logisticsAPI = {
     }> }>;
   }) => api.put(`/logistics/loadings/${encodeURIComponent(id)}/partner-draft`, data),
   deleteLoading: (id: string) => api.delete(`/logistics/loadings/${id}`),
-  finalizeLoading: (id: string, partner?: { expected: unknown; reason: string }) => {
+  finalizeLoading: (id: string, partner?: { expected: unknown; reason: string }, visitReview?: { version: number; drafts: Record<string,string> }) => {
     const request = buildLoadingFinalizeRequest(id);
-    return api.post(request.path, partner ?? request.body, request.config);
+    return api.post(request.path, { ...request.body, ...partner, visitReview }, request.config);
   },
   requestLoadingCancellation: (id: string, reason: string) =>
     api.post(`/logistics/loadings/${encodeURIComponent(id)}/cancellation-request`, { reason }),

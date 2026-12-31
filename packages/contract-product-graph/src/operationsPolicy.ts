@@ -456,6 +456,7 @@ export const calculateProductOperations = (
       ],
     });
     const pricedFields = (lineId: string) => ({
+      finalQuantity: pricing.lines.find(line => line.lineId === lineId)!.quantity,
       rateToman: rates.get(lineId)!,
       amountToman: pricing.lines.find(line => line.lineId === lineId)!.amountToman,
     });

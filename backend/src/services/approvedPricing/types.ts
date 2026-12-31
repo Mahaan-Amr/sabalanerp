@@ -36,6 +36,8 @@ export type ApprovedPricingComponentSource = {
 };
 
 export type ApprovedPricingGraphRowSource = {
+  salesComponents?: import('../salesRounding').SalesComponent[];
+  widthCut?: unknown;
   productRowId: string;
   catalogProductId: string;
   contractualTitle: string;

@@ -65,7 +65,7 @@ export const calculateRemainingChildCuttingBreakdown = ({
   });
   const pricing = calculatePricing({
     policyVersion: 'pricing-v1',
-    roundingPolicyVersion: 'rounding-v2',
+    roundingPolicyVersion: 'sales-milli-rial-v1',
     lines: cuttingQuantities.map(({ type, quantity }) => ({
       lineId: `${row.id}:${type}-cut`,
       quantity,

@@ -24,6 +24,7 @@ export const canonicalProductSavePricing = (
   };
   return {
     authority: 'canonical-current-save' as const,
+    salesRounding: true,
     materialBase: Number(facts.materialBase),
     mandatoryAmount: Number(facts.mandatoryAmount ?? 0),
     cuttingCost: Number(facts.cuttingCost),

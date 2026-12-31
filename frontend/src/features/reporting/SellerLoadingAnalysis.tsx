@@ -10,7 +10,7 @@ import { downloadBlobResponse } from '@/lib/downloadFile';
 import { userFacingError } from '@/features/dispatch/userFacingError';
 
 type Amount = { unit: string; loaded: string; returned: string; corrections: string; net: string };
-type Metrics = { loadingCount: number; exitCount: number; returnCount: number; reviewCount: number; amounts: Amount[] };
+type Metrics = { visitCount: number; invoiceCount: number; waybillCount: number; contractCount: number; loadingCount: number; exitCount: number; returnCount: number; reviewCount: number; amounts: Amount[] };
 type Event = Metrics & { id: string; kind: string; loading: string; date: string; buyerOutcome?: string };
 type Product = Metrics & { key: string; code: string; name: string; events: Event[] };
 type Stone = Metrics & { name: string; products: Product[] };
@@ -33,7 +33,12 @@ const eventName: Record<string, string> = { exit: 'خروج واقعی', finaliz
 function metricsColumns<T extends Metrics>(exit: boolean) {
   return [
     { id: 'loadings', header: 'بارگیری یکتا', cell: (row: T) => number(row.loadingCount) },
-    ...(exit ? [{ id: 'exits', header: 'خروج خودرو', cell: (row: T) => number(row.exitCount) }] : []),
+    { id: 'visits', header: 'مراجعهٔ خودرو', cell: (row: T) => number(row.visitCount) },
+    { id: 'contracts', header: 'قرارداد یکتا', cell: (row: T) => number(row.contractCount) },
+    ...(exit ? [
+      { id: 'invoices', header: 'فاکتور فعال', cell: (row: T) => number(row.invoiceCount) },
+      { id: 'waybills', header: 'بارنامه', cell: (row: T) => number(row.waybillCount) },
+      { id: 'exits', header: 'خروج خودرو', cell: (row: T) => number(row.exitCount) }] : []),
     { id: 'quantity', header: exit ? 'مقدار خروج' : 'مقدار نهایی‌شده', cell: (row: T) => amount(row, 'loaded') },
     ...(exit ? [
       { id: 'returns', header: 'تعداد مرجوعی', cell: (row: T) => number(row.returnCount) },

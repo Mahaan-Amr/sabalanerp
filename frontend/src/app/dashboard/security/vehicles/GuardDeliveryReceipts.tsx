@@ -3,9 +3,20 @@
 import { useEffect, useState } from "react";
 import { ErpBadge, ErpButton, ErpField, ErpFieldView, ErpTextarea, ErpInlineState, ErpInput, ErpSheet } from "@/components/erp";
 import { userFacingError } from "@/features/dispatch/userFacingError";
+import { toPersianDigits } from "@/lib/numberFormat";
 import type { createSecurityAPI } from "@/lib/api";
 
+function ReceiptDocuments({ receipt }: { receipt: GuardDeliveryReceipt }) {
+  if (!receipt.waybillNumber) return null;
+  return <strong className="block w-full text-sm">
+    بارنامه {toPersianDigits(receipt.waybillNumber)}
+    {receipt.salesInvoiceNumber && ` · فاکتور فروش ${toPersianDigits(receipt.salesInvoiceNumber)}`}
+  </strong>;
+}
+
 export type GuardDeliveryReceipt = {
+  waybillNumber?: string;
+  salesInvoiceNumber?: string;
   receiptId: string;
   exitId: string;
   source: "PHYSICAL" | "MANUAL_OUTAGE";
@@ -181,6 +192,7 @@ export default function GuardDeliveryReceipts({ receipts, securityAPI, onChanged
     <>
       {receipts.map(receipt => (
         <div key={receipt.receiptId} className="mt-2 flex flex-wrap items-center gap-2">
+          <ReceiptDocuments receipt={receipt} />
           <time dateTime={receipt.occurredAt} className="text-sm sds-text-secondary">خروج {formatTime(receipt.occurredAt)}</time>
           <ErpBadge tone={outcomes[receipt.status].tone}>{receipt.paperConfirmed ? "تأیید خریدار با رسید کاغذی" : outcomes[receipt.status].label}</ErpBadge>
           {receipt.canViewSentCode && (
@@ -228,6 +240,7 @@ export default function GuardDeliveryReceipts({ receipts, securityAPI, onChanged
         )}>
         {selected && details && (
           <div className="space-y-3">
+            <ReceiptDocuments receipt={selected.receipt} />
             <time dateTime={selected.receipt.occurredAt} className="text-sm sds-text-secondary">
               خروج {formatTime(selected.receipt.occurredAt)}
             </time>
@@ -238,7 +251,7 @@ export default function GuardDeliveryReceipts({ receipts, securityAPI, onChanged
                 <ErpFieldView label="پلاک" value={<bdi>{selected.receipt.paperDetails.plate || "—"}</bdi>} />
                 <ErpFieldView label="خریدار" value={selected.receipt.paperDetails.customerName || "—"} />
                 <ErpFieldView label="پروژه" value={selected.receipt.paperDetails.projectName || "—"} />
-                <ErpFieldView label="شماره فاکتور فروش" value={selected.receipt.paperDetails.invoiceNumber || "—"} />
+                <ErpFieldView label="شماره فاکتور فروش" value={toPersianDigits(selected.receipt.paperDetails.invoiceNumber || "—")} />
               </div>
             )}
             {selected.action === "cancel-paper" && (

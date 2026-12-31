@@ -24,7 +24,7 @@ const stableValue = (value: unknown): unknown => {
 
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(stableValue(value))).digest('hex');
 const activeAt = (at: Date) => ({ effectiveFrom: { lte: at }, OR: [{ effectiveTo: null }, { effectiveTo: { gt: at } }] });
-type GuardQueueEventType = 'PERSONAL_PICKUP_SELECTED' | 'ADMITTED' | 'MADE_AVAILABLE_FOR_LOADING' | 'RESERVED_FOR_LOADING' | 'RESERVATION_RELEASED'
+type GuardQueueEventType = 'VISIT_LOADINGS_CHANGED' | 'LOADING_DRAFT_SPLIT' | 'PERSONAL_PICKUP_SELECTED' | 'ADMITTED' | 'MADE_AVAILABLE_FOR_LOADING' | 'RESERVED_FOR_LOADING' | 'RESERVATION_RELEASED'
   | 'LOADING_FINALIZED' | 'PHYSICAL_EXIT_RECORDED' | 'MANUAL_OUTAGE_EXIT_REGISTERED' | 'MANAGER_RECORDED_PAST_EXIT'
   | 'RETURNED_TO_GATE_WAITING' | 'RESERVATION_RELEASED_FOR_DEPARTURE' | 'CLOSED_WITHOUT_LOADING'
   | 'RESERVATION_RELEASED_FOR_VOID' | 'VOIDED' | 'FINALIZED_LOADING_CANCELLED'
@@ -239,7 +239,7 @@ const admitGuardDriverQueueTurnOnce = async (prisma: PrismaClient, input: Admiss
       external: input.source === 'EXTERNAL' ? [input.driverId] : [],
     });
     const blockingExits = blocks.get(driverKey);
-    if (blockingExits?.length) throw new DriverDeliveryAdmissionError(blockingExits);
+    if (input.purpose !== 'PROJECT_RETURN' && blockingExits?.length) throw new DriverDeliveryAdmissionError(blockingExits);
   }
   const projectReturn = input.purpose === 'PROJECT_RETURN';
   const snapshot = stableValue(projectReturn ? { ...(resolved.snapshot as object), purpose: 'PROJECT_RETURN' } : resolved.snapshot) as Prisma.InputJsonObject;
@@ -326,12 +326,13 @@ export const reserveGuardQueueTurn = async (prisma: PrismaClient, input: { turnI
   ]);
   if (!turn) throw new GuardQueueValidationError('Canonical queue turn was not found.');
   if (!loading) throw new GuardQueueValidationError('Loading was not found.');
+  if (loading.visitTurnId) throw new GuardQueueConflictError('رانندهٔ این مراجعه قبلاً تعیین شده است.');
   if (loading.status !== 'DRAFT') throw new GuardQueueConflictError('Only a draft loading can reserve a queue turn.');
   if (turn.projectReturnStatus && (!turn.projectReturnReleasedAt || turn.driverSource === 'PERSONAL_PICKUP')) throw new GuardQueueConflictError('راننده در مراجعهٔ مرجوعی است و برای بارگیری در دسترس نیست.');
   if (turn.status !== GuardDriverQueueTurnStatus.AVAILABLE_FOR_LOADING) throw new GuardQueueConflictError('Only an available queue turn can be reserved.');
   if (!await isGuardQueueTurnCurrentlyReady(tx, turn)) throw new GuardQueueConflictError('The admitted driver or vehicle is no longer currently ready for loading.');
-  if (turn.driverSource === 'PERSONAL_PICKUP' || await tx.guardDriverQueueTurn.count({ where: { loadingId: loading.id, driverSource: 'PERSONAL_PICKUP', status: 'RESERVED_FOR_LOADING' } }))
-    throw new GuardQueueConflictError('بارگیری شخصی با رانندگان دیگر ترکیب نمی‌شود. ابتدا نوع بارگیری را تغییر دهید.');
+  if (turn.driverSource === 'PERSONAL_PICKUP' || await tx.guardDriverQueueTurn.count({ where: { loadingId: loading.id, status: 'RESERVED_FOR_LOADING' } }))
+    throw new GuardQueueConflictError('برای هر بارگیری فقط یک راننده قابل انتخاب است.');
   const changed = await tx.guardDriverQueueTurn.updateMany({
     where: { id: turn.id, status: GuardDriverQueueTurnStatus.AVAILABLE_FOR_LOADING, loadingId: null },
     data: { status: GuardDriverQueueTurnStatus.RESERVED_FOR_LOADING, loadingId: loading.id, reservedAt: new Date(), reservedBy: input.actorId },
@@ -362,6 +363,8 @@ export const releaseGuardQueueReservation = async (prisma: PrismaClient, input: 
   if (turn.status !== GuardDriverQueueTurnStatus.RESERVED_FOR_LOADING || turn.loadingId !== input.loadingId) {
     throw new GuardQueueConflictError('Only the loading that holds this reservation can release it.');
   }
+  if (await tx.logisticsLoading.count({ where: { visitTurnId: turn.id, status: { in: ['DRAFT','FINALIZED'] } } }))
+    throw new GuardQueueConflictError('ابتدا بارگیری‌های مرتبط این مراجعه را تعیین تکلیف کنید.');
   const reason = input.reason.trim();
   if (!reason) throw new GuardQueueValidationError('A reservation release reason is required.');
   const removedDrafts = await tx.logisticsAllocationDraft.deleteMany({
@@ -425,6 +428,10 @@ export const closeGuardQueueTurnWithoutLoading = async (prisma: PrismaClient, in
     throw new GuardQueueConflictError('Only a non-finalized physical visit can close without loading.');
   }
   if (turn.status === GuardDriverQueueTurnStatus.RESERVED_FOR_LOADING) {
+    if (turn.addingLoading || await tx.logisticsLoading.count({ where: { visitTurnId: turn.id, status: { in: ['DRAFT','FINALIZED'] } } }))
+      throw new GuardQueueConflictError('ابتدا بارگیری‌های مرتبط را در لجستیک تعیین تکلیف کنید.');
+    if (turn.addingLoading || await tx.logisticsLoading.count({ where: { visitTurnId: turn.id, status: { in: ['DRAFT','FINALIZED'] } } }))
+      throw new GuardQueueConflictError('ابتدا بارگیری‌های مرتبط را در لجستیک تعیین تکلیف کنید.');
     const loadingId = turn.loadingId;
     turn = await tx.guardDriverQueueTurn.update({ where: { id: turn.id }, data: {
       status: GuardDriverQueueTurnStatus.AVAILABLE_FOR_LOADING, loadingId: null, reservedAt: null, reservedBy: null,

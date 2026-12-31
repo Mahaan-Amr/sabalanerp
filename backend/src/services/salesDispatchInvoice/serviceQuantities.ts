@@ -59,7 +59,7 @@ export function projectLoadedServiceRows(
         projected[cell] = '—';
         continue;
       }
-      const cumulative = (value: InstanceType<typeof Decimal>) => quantity.mul(value).div(interval.total).toDecimalPlaces(4);
+      const cumulative = (value: InstanceType<typeof Decimal>) => quantity.toDP(3, Decimal.ROUND_HALF_UP).mul(value).div(interval.total).toDecimalPlaces(3, Decimal.ROUND_HALF_UP);
       const share = cumulative(interval.after).minus(cumulative(interval.before));
       // Retain recorded count units such as نوار and ست.
       const suffix = cell === 'count' ? row[cell].replace(/[۰-۹٠-٩0-9٬,٫.\s+-]/g, '') : '';

@@ -6,7 +6,7 @@ import { OperationMinimumContext, OperationMinimumCatalogHint } from '../compone
 import { FaLock } from 'react-icons/fa';
 import { evaluateOperationMinimums, operationMinimumMessage } from '@sabalanerp/contract-product-graph';
 import { PartnerTechnicalDraftSchema, type PartnerTechnicalDraft, type PartnerTechnicalServiceCatalogItem } from '@sabalanerp/partner-sales-contracts';
-import { multiplyContractMonetaryAmounts } from '@sabalanerp/contract-product-graph';
+import { salesQuantity, roundContractPayableTotal, multiplyContractMonetaryAmounts } from '@sabalanerp/contract-product-graph';
 import { ErpButton, ErpCard, ErpField, ErpInput, ErpPressable, ErpSegmentedControl } from '@/components/erp';
 import { normalizeNumericText } from '@/lib/numberFormat';
 import { getServiceRowSourceLabel, getServiceRowUnitLabel } from '../utils/contractServiceRows';
@@ -59,8 +59,8 @@ export function PartnerStandaloneServiceEditor({ draft, catalog, onChange }: {
     </div>}
     {(draft.serviceRows ?? []).map(row => {
       let amount: string | undefined;
-      try { if (row.quantity && row.retailUnitPrice) amount = multiplyContractMonetaryAmounts(row.quantity,
-        row.retailUnitPrice.amount); } catch { /* Incomplete drafts stay editable. */ }
+      try { if (row.quantity && row.retailUnitPrice) amount = roundContractPayableTotal(multiplyContractMonetaryAmounts(salesQuantity(row.quantity),
+        row.retailUnitPrice.amount), row.retailUnitPrice.currency, true).roundedAmount; } catch { /* Incomplete drafts stay editable. */ }
       return <div key={row.serviceRowId} className="space-y-2 border-b border-[var(--sds-border-subtle)] py-3 last:border-b-0">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div><strong className="sds-text-primary text-sm">{row.title || 'خدمت'}</strong>
@@ -80,7 +80,9 @@ export function PartnerStandaloneServiceEditor({ draft, catalog, onChange }: {
           <ErpField label="مقدار" error={Number(row.quantity) > 0 ? undefined : 'مقدار را وارد کنید.'}><ErpInput inputMode="decimal"
             value={editingText[`${row.serviceRowId}:quantity`] ?? row.quantity ?? ''} onChange={event => {
               setEditingText(current => ({ ...current, [`${row.serviceRowId}:quantity`]: event.target.value }));
-              update(row.serviceRowId, { quantity: numericValue(event.target.value) }); }} /></ErpField>
+              const value = numericValue(event.target.value);
+              update(row.serviceRowId, { quantity: value ? salesQuantity(value) : undefined }); }}
+            onBlur={() => setEditingText(current => { const next = { ...current }; delete next[`${row.serviceRowId}:quantity`]; return next; })} /></ErpField>
           <ErpField label="نرخ (تومان)" error={Number(row.retailUnitPrice?.amount) > 0 ? undefined : 'قیمت را وارد کنید.'}><ErpInput numberFormat="money" inputMode="decimal"
             value={editingText[`${row.serviceRowId}:price`] ?? row.retailUnitPrice?.amount ?? ''} onChange={event => { const amount = numericValue(event.target.value);
               setEditingText(current => ({ ...current, [`${row.serviceRowId}:price`]: event.target.value }));

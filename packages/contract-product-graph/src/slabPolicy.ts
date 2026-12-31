@@ -1,3 +1,4 @@
+import { SALES_ROUNDING, salesQuantity } from './contractMonetaryRounding';
 import { calculateSlabGeometry } from './slabTechnical';
 import Decimal from 'decimal.js';
 import { hashCanonicalValue } from './canonicalHash';
@@ -311,7 +312,8 @@ export const calculateSlab = (input: SlabPolicyInput): SlabCalculation => {
     }
     if (missingRates.length > 0) return { ok: false, conflicts: missingRates };
 
-    const materialArea = facts.materialAreaSquareMeters;
+    const materialArea = input.roundingPolicyVersion === SALES_ROUNDING
+      ? salesQuantity(facts.materialAreaSquareMeters, true) : facts.materialAreaSquareMeters;
     const verticalMeters = facts.verticalCutMeters;
     const pricing = calculatePricing({
       policyVersion: input.pricingPolicyVersion,

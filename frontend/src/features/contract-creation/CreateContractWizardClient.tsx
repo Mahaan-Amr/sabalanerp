@@ -314,7 +314,7 @@ import {
   refreshProductOperationsGeometry,
   resolveStaircaseQuantity,
   type ProductOperationsInput,
-  multiplyContractMonetaryAmounts,
+  salesQuantity, salesAmountToman, multiplyContractMonetaryAmounts,
   sumContractMonetaryAmounts,
 } from '@sabalanerp/contract-product-graph';
 
@@ -414,7 +414,7 @@ const createLayerSideOperationInput = (
   return normalizeAutomaticLayerOperationGroups({
     policyVersion: 'calculation-v1',
     pricingPolicyVersion: 'pricing-v1',
-    roundingPolicyVersion: 'rounding-v1',
+    roundingPolicyVersion: 'sales-milli-rial-v1',
     productRowId: current?.productRowId || parseStableIdentity(
       'product-row',
       `stair-layer-draft:${productId}:${part}:${
@@ -4779,7 +4779,9 @@ const getLayerEdgeDemands = (_part: StairStepperPart, draft: StairPartDraftV2): 
     if (productType === 'prepared') {
       const preparedKind = productConfig.preparedKind || inferPreparedKindFromProduct(selectedProduct);
       const preparedUnit = getPreparedUnit(productConfig as ContractProduct);
-      const preparedQuantity = Number(productConfig.preparedQuantity ?? productConfig.quantity ?? 0) || 0;
+      const enteredQuantity = Number(productConfig.preparedQuantity ?? productConfig.quantity ?? 0) || 0;
+      const preparedQuantity = preparedUnit === 'count' ? enteredQuantity
+        : Number(salesQuantity(enteredQuantity, preparedUnit === 'squareMeter'));
       const unitPrice = Number(productConfig.unitPrice ?? productConfig.pricePerSquareMeter ?? 0) || 0;
       const previousPreparedProduct = isEditMode && editingProductIndex !== null
         ? wizardData.products[editingProductIndex]
@@ -4797,7 +4799,7 @@ const getLayerEdgeDemands = (_part: StairStepperPart, draft: StairPartDraftV2): 
       }
 
       const squareMeters = preparedUnit === 'squareMeter' ? preparedQuantity : 0;
-      const preparedAmount = multiplyContractMonetaryAmounts(preparedQuantity, unitPrice);
+      const preparedAmount = salesAmountToman(multiplyContractMonetaryAmounts(preparedQuantity, unitPrice));
       const pricing = canonicalProductSavePricing({ materialBase: preparedAmount, cuttingCost: 0, totalAmount: preparedAmount });
       const totalPrice = pricing.totalPrice;
       const finalProduct: ContractProduct = {
@@ -5536,6 +5538,11 @@ const getLayerEdgeDemands = (_part: StairStepperPart, draft: StairPartDraftV2): 
       setErrors({ products: 'محاسبه معتبر مبلغ محصول ممکن نیست؛ تنظیمات محصول را بررسی کنید.' });
       return;
     }
+    if (canonicalPricing?.widthCut && finalProduct.smartCutPlan) {
+      const cut = canonicalPricing.widthCut;
+      finalProduct.smartCutPlan = { ...finalProduct.smartCutPlan, widthCut: cut,
+        consumedAreaSqm: Number(cut.area), sourceLengthConsumedM: Number(cut.lengthNumerator) / Number(cut.divisor) };
+    }
     // Save the same monetary facts the server replays, without multiplying float geometry.
     finalProduct.originalTotalPrice = canonicalPricing?.materialBase ?? finalProduct.originalTotalPrice;
     finalProduct.cuttingCost = canonicalPricing?.cuttingCost ?? billableCuttingCost;
@@ -5556,7 +5563,7 @@ const getLayerEdgeDemands = (_part: StairStepperPart, draft: StairPartDraftV2): 
         toolsCost: existingSubServiceCost,
         finishingCost: resolvedFinishingCost,
         totalPrice: finalProduct.totalPrice,
-        ...(canonicalPricing?.ok ? { exactAmounts: canonicalPricing.exactAmounts } : {})
+        ...(canonicalPricing?.ok ? { salesRounding: true, exactAmounts: canonicalPricing.exactAmounts } : {})
       }
     } as any;
 

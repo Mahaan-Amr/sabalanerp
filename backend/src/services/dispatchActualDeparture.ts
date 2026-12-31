@@ -1,13 +1,13 @@
 import type { Prisma } from '@prisma/client';
 
 export function actualDispatchDepartures<P extends { occurredAt: Date }, M extends { status: string; actualOccurredAt: Date }>(
-  exits: { physicalExit: P | null; manualOutageExit: M | null },
+  exits: { physicalExit: P | P[] | null; manualOutageExit: M | M[] | null },
 ) {
   const { physicalExit, manualOutageExit } = exits;
   return [
-    ...(physicalExit ? [{ ...physicalExit, source: 'PHYSICAL' as const }] : []),
-    ...(manualOutageExit?.status === 'REGISTERED'
-      ? [{ ...manualOutageExit, source: 'MANUAL_OUTAGE' as const, occurredAt: manualOutageExit.actualOccurredAt }] : []),
+    ...[physicalExit ?? []].flat().map(exit => ({ ...exit, source: 'PHYSICAL' as const })),
+    ...[manualOutageExit ?? []].flat().filter(exit => exit.status === 'REGISTERED')
+      .map(exit => ({ ...exit, source: 'MANUAL_OUTAGE' as const, occurredAt: exit.actualOccurredAt })),
   ];
 }
 

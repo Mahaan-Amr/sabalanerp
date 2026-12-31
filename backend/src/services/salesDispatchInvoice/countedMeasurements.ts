@@ -60,5 +60,14 @@ export function countedMeasurements(
     const width = positive(main?.width) ?? positive(line.width);
     if (length && width) squareMeasurement = display(length.mul(width).mul(count));
   }
-  return { squareMeasurement, linearMeasurement: share(positive(main?.linearMeasurement)) };
+  let linearMeasurement = share(positive(main?.linearMeasurement));
+  if (!linearMeasurement && !mixed && !layer && main?.productType === 'longitudinal') {
+    const pieceLength = positive(main.length) ?? positive(line.length);
+    const width = positive(main.width) ?? positive(line.width);
+    const loadedArea = positive(squareMeasurement);
+    if (pieceLength && (!loadedArea || !width || pieceLength.mul(count).mul(width).eq(loadedArea)))
+      linearMeasurement = display(pieceLength.mul(count));
+    else if (loadedArea && width) linearMeasurement = display(loadedArea.div(width));
+  }
+  return { squareMeasurement, linearMeasurement };
 }

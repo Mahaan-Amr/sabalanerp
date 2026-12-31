@@ -85,10 +85,10 @@ export const planLegacyProductGraphMigration = (
   const money = input.calculationPolicy.pricing === PRECISE_PREPARED_GRAPH_PRICING_POLICY
     ? (value: unknown) => new Decimal(String(value ?? '0'))
     : (value: unknown) => new Decimal(String(value ?? '0')).toDecimalPlaces(0, Decimal.ROUND_HALF_UP);
-  // Precision belongs to prepared rows. Existing stone policies still produce
-  // whole-toman amounts, including recovered snapshots with binary residues.
+  // Legacy stone rows may contain binary residues from whole-toman pricing.
   const productMoney = (product: Readonly<Record<string, unknown>>) =>
-    input.calculationPolicy.pricing === PRECISE_PREPARED_GRAPH_PRICING_POLICY && product.productType === 'prepared'
+    input.calculationPolicy.pricing === PRECISE_PREPARED_GRAPH_PRICING_POLICY && (product.productType === 'prepared' ||
+      (product.meta as {pricing?: {salesRounding?: boolean}} | undefined)?.pricing?.salesRounding === true)
       ? money(product.totalPrice)
       : new Decimal(String(product.totalPrice ?? '0')).toDecimalPlaces(0, Decimal.ROUND_HALF_UP);
   const semanticRepair = repairRecoverableLegacyProductSemantics(input);

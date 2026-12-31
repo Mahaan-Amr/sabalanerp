@@ -1549,7 +1549,7 @@ async function orderedReaderDrain({ owner, request, before, predecessor, proof, 
     // As in protected API retirement, never escalate to a daemon-side kill.
     // The client deadline only ends observation and leaves the intent held.
     const reply = execFileSync('/usr/bin/docker', ['--host=unix:///var/run/docker.sock',
-      'stop', '--time', '-1', row.id], { encoding: 'utf8', env: { PATH: '/usr/bin:/bin' },
+      'stop', '--timeout', '-1', row.id], { encoding: 'utf8', env: { PATH: '/usr/bin:/bin' },
       stdio: ['ignore', 'pipe', 'pipe'], timeout, maxBuffer: 4096 });
     assert.equal(reply.trim(), row.id);
     stopped.add(row.id);

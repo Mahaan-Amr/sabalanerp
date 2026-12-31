@@ -212,12 +212,20 @@ export function blockedApiHealth(row, deploymentId) {
   }
   assert.ok(service === predecessorService && row.Image === predecessorImage &&
     config.Labels['io.sabalan.performance.source-commit'] === '0607764cfee13baed3ee7638acd966e5e711daaf' &&
-    row.RestartCount === 0 && state.StartedAt === '2026-12-28T18:26:53.78984932Z' &&
+    row.RestartCount === 0 && state.StartedAt === '2026-12-31T04:50:30.236054415Z' &&
     state.Running && !state.Paused && !state.Restarting && !state.Dead && !state.OOMKilled &&
     state.Error === '' && state.Health.Status === 'unhealthy' && state.Health.FailingStreak >= 10);
   assert.deepEqual(config.Healthcheck.Test,legacyApiHealthTest);
   const marker = volumeFor(row,false)+'/deployment-maintenance.json';
   assert.equal(marker,'/var/lib/docker/volumes/sabalanerp_recovery_coordination/_data/deployment-maintenance.json');
+  const slot = predecessorService.slice('backend-api-'.length);
+  const build = config.Env.filter(line=>line.startsWith('ERP_API_BUILD_ID='));
+  assert.equal(build.length,1);
+  const id = sha(build[0].slice('ERP_API_BUILD_ID='.length));
+  assert.equal(id.slice(0,48),slot);
+  const native = readClaim(volumeFor(row,false)+'/erp-api/'+id+'/deployment-runtime-native.json');
+  assert.equal(sha(native),'2ee8d6246bdb34d1bc944dfd15a347dc1f2d323e2808c29b330a447edc8af376');
+  assert.equal(JSON.parse(native).previousSha256,'01360edf351a4a25732629dab2451779b36476f41349302d52c814184176c288');
   const bytes = readClaim(marker);
   const value = JSON.parse(bytes);
   const session = JSON.parse(readClaim('/opt/sabalanerp/reports/deploy/active-deployment-session.json'));

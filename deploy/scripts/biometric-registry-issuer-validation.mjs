@@ -773,7 +773,9 @@ function readerObservations(r, rows, policy, source, second, step) {
         service === 'backend-api-eef95fa19bdf392147f29ef40d825e292a10511308981c54' &&
         item.container === '54af2b78e0ab4edb2b6c35d831ea25127316a88b17818d10bbb383b4f2361f8c' &&
         item.image === 'sha256:1c079f5e0b3f12bd410ccb8b2dc267d19426b961394fddd911131497784d6f13' &&
-        item.startedAt === '2026-12-28T18:26:53.78984932Z' && item.restartCount === 0 &&
+        item.startedAt === '2026-12-31T04:50:30.236054415Z' && item.restartCount === 0 &&
+        item.claimSha256 === '2ee8d6246bdb34d1bc944dfd15a347dc1f2d323e2808c29b330a447edc8af376' &&
+        claim.previousSha256 === '01360edf351a4a25732629dab2451779b36476f41349302d52c814184176c288' &&
         claim.commit === '0607764cfee13baed3ee7638acd966e5e711daaf' && item.error === '';
       check(item.status === 'running' && (item.health === 'healthy' || blocked) && item.running === true &&
         Number.isSafeInteger(item.pid) && item.pid > 1);

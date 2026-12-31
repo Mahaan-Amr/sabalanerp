@@ -248,7 +248,7 @@ def _close_installation_readers(*, lock, blocked, identity, pin, advisory_pid, b
             left = min(300, until - time.time())
             require(left > 0)
             response = subprocess.run(['/usr/bin/docker', '--host=unix:///var/run/docker.sock',
-                                       'stop', '--time', '-1', cid], cwd=ROOT, stdin=subprocess.DEVNULL,
+                                       'stop', '--timeout', '-1', cid], cwd=ROOT, stdin=subprocess.DEVNULL,
                                       capture_output=True, timeout=left, env=dict(PATH='/usr/bin:/bin', LC_ALL='C'))
             require(response.returncode == 0 and not response.stderr and response.stdout == (cid + '\n').encode())
             exited.add(job['service'])

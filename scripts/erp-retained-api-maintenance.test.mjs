@@ -67,6 +67,12 @@ test('only the recovered API may render its authenticated successor Worker', () 
   const configured = '57b9b17193fc38626e1cb9e892663189b6f11e5f9394ff127b225c438a405e7e';
   const worker = '02f6ee323039ae92ba04d24ce4566d616518e524e9471edcc81dc98b8573a707';
   const api = {id,activeClaimSha256};
+  const next={id,activeClaimSha256:'ca4a61d898ccb0d6beb0c25ff47aa70b73b08bcf9d753cfe47559d037b2181b4'};
+  const replacement='8c2ae1d3e8f7a53eb31844ac4e911b9e42e63837d49c1fb6b46c4d63f2b53171';
+  assert.equal(retainedWorkerBinding(next,configured,replacement),replacement);
+  assert.throws(()=>retainedWorkerBinding(next,configured,worker));
+  assert.throws(()=>retainedWorkerBinding(api,configured,replacement));
+  assert.throws(()=>retainedWorkerBinding({...next,id:'f'.repeat(64)},configured,replacement));
   assert.equal(configuredRetainedWorker(api,worker),configured);
   assert.equal(configuredRetainedWorker({...api,id:'f'.repeat(64)},worker),worker);
   assert.throws(()=>configuredRetainedWorker(api,'e'.repeat(64)));

@@ -198,18 +198,25 @@ export function erpWorkerSha256(backend) {
 const predecessorId = '54af2b78e0ab4edb2b6c35d831ea25127316a88b17818d10bbb383b4f2361f8c';
 const predecessorImage = 'sha256:1c079f5e0b3f12bd410ccb8b2dc267d19426b961394fddd911131497784d6f13';
 const predecessorService = 'backend-api-eef95fa19bdf392147f29ef40d825e292a10511308981c54';
-// d139480a returned the same container with a signed Worker rebind.
+// Two signed recoveries returned the original container without changing Env.
+// Select the exact pair by the authenticated runtime claim, never by image.
 // Its immutable Env stays in the captured hash. Only newly rendered copies
 // use the Worker from the verified ACTIVE claim.
 const recoveredApi = 'c9c95abaccb69c72e67a8932f8687083283422f9e00b0d0ec0ac02d713e3bc80';
 const recoveredWorker = '02f6ee323039ae92ba04d24ce4566d616518e524e9471edcc81dc98b8573a707';
+const originalWorker='57b9b17193fc38626e1cb9e892663189b6f11e5f9394ff127b225c438a405e7e';
+const recoveredPairs=new Map([
+  [recoveredApi,{worker:recoveredWorker,started:'2026-12-31T05:36:47.097753166Z',
+    previous:'991d0617eaa71f330fba3a37fb41c4b3bebeae35906372f6e18b9d98d6b4f664'}],
+  ['ca4a61d898ccb0d6beb0c25ff47aa70b73b08bcf9d753cfe47559d037b2181b4',{worker:'8c2ae1d3e8f7a53eb31844ac4e911b9e42e63837d49c1fb6b46c4d63f2b53171',
+    started:'2026-12-31T14:56:15.49273546Z',previous:'800c98e5d06b6d81dba221134a2a94595cbd5e63c05801b31b6e97c95b105a59'}]
+]);
 export function configuredRetainedWorker(predecessor, worker) {
   assert.ok(typeof worker === 'string' && digest.test(worker));
-  if (predecessor.id !== predecessorId || predecessor.activeClaimSha256 !== recoveredApi) {
-    return worker;
-  }
-  assert.equal(worker,recoveredWorker);
-  return '57b9b17193fc38626e1cb9e892663189b6f11e5f9394ff127b225c438a405e7e';
+  const pair=recoveredPairs.get(predecessor.activeClaimSha256);
+  if(predecessor.id!==predecessorId || !pair)return worker;
+  assert.equal(worker,pair.worker);
+  return originalWorker;
 }
 
 export function retainedWorkerBinding(predecessor, configured, worker) {
@@ -252,7 +259,7 @@ export function recoveredApiClosure(row,deploymentId,scope) {
     [state.Dead,state.Paused,state.Restarting,state.OOMKilled].every(v=>v===false) && state.Error==='' &&
     ['starting','unhealthy'].includes(state.Health.Status) && env.BACKEND_RUNTIME_ROLE==='erp-api' &&
     env.ERP_API_IMAGE===image && env.APP_COMMIT===config.Labels['io.sabalan.performance.source-commit'] &&
-    env.ERP_API_WORKER_SHA256===configuredRetainedWorker({id:container,activeClaimSha256:recoveredApi},recoveredWorker));
+    env.ERP_API_WORKER_SHA256===originalWorker);
   assert.deepEqual(config.Healthcheck.Test,legacyApiHealthTest);
   const root=volumeFor(row,false),slot=sha(env.ERP_API_BUILD_ID);
   assert.equal(root,'/var/lib/docker/volumes/sabalanerp_recovery_coordination/_data');
@@ -282,7 +289,7 @@ export function recoveredApiClosure(row,deploymentId,scope) {
     Date.parse(marker.activatedAt)<Date.parse(state.StartedAt) &&
     Number(before[2].stamp[2]/1000000n)<=Date.parse(state.StartedAt));
   assert.ok(claim.phase==='ACTIVE' && claim.role==='erp-api' && claim.previousSha256===previousSha256 &&
-    sha(active.bytes)!==recoveredApi && claim.buildId===env.ERP_API_BUILD_ID && claim.commit===env.APP_COMMIT &&
+    !recoveredPairs.has(sha(active.bytes)) && claim.buildId===env.ERP_API_BUILD_ID && claim.commit===env.APP_COMMIT &&
     isIPv4(claim.edgeAddress) && claim.edgeAddress===env.ERP_API_EDGE_IPV4 && claim.workerSha256===workerSha256 &&
     claim.format==='sabalan-runtime-native/v1' && claim.format===worker.format &&
     worker.role==='standalone' && worker.phase==='ACTIVE' && sha(native.bytes)===workerSha256 &&
@@ -309,7 +316,7 @@ export function blockedApiHealth(row, deploymentId) {
   }
   assert.ok(service === predecessorService && row.Image === predecessorImage &&
     config.Labels['io.sabalan.performance.source-commit'] === '0607764cfee13baed3ee7638acd966e5e711daaf' &&
-    row.RestartCount === 0 && state.StartedAt === '2026-12-31T05:36:47.097753166Z' &&
+    row.RestartCount === 0 &&
     state.Running && !state.Paused && !state.Restarting && !state.Dead && !state.OOMKilled &&
     state.Error === '' && state.Health.Status === 'unhealthy' && state.Health.FailingStreak >= 10);
   assert.deepEqual(config.Healthcheck.Test,legacyApiHealthTest);
@@ -321,11 +328,15 @@ export function blockedApiHealth(row, deploymentId) {
   const id = sha(build[0].slice('ERP_API_BUILD_ID='.length));
   assert.equal(id.slice(0,48),slot);
   const native = readClaim(volumeFor(row,false)+'/erp-api/'+id+'/deployment-runtime-native.json');
-  assert.equal(sha(native),'c9c95abaccb69c72e67a8932f8687083283422f9e00b0d0ec0ac02d713e3bc80');
-  assert.equal(JSON.parse(native).previousSha256,'991d0617eaa71f330fba3a37fb41c4b3bebeae35906372f6e18b9d98d6b4f664');
-  assert.equal(JSON.parse(native).workerSha256,recoveredWorker);
-  const grant = readClaim('/var/lib/sabalan-blue-green/api-grants/'+id+'/'+recoveredWorker+'.json');
-  assert.equal(sha(grant),'833ca072f21a4c20efed8deb010a801881af802d7bbc2bf61ecbc1231b56c7b3');
+  const pair=recoveredPairs.get(sha(native));
+  assert.ok(pair && state.StartedAt===pair.started);
+  const claim=JSON.parse(native);
+  assert.equal(claim.previousSha256,pair.previous);
+  assert.equal(claim.workerSha256,pair.worker);
+  const grantPath='/var/lib/sabalan-blue-green/api-grants/'+id+'/'+pair.worker+'.json';
+  const grant=readClaim(grantPath);
+  assert.equal(grant.toString(),JSON.stringify({container:row.Id,format:'sabalan-api-rebind/v1',
+    image:row.Image,service,workerSha256:pair.worker})+'\n');
   const bytes = readClaim(marker);
   const value = JSON.parse(bytes);
   const session = JSON.parse(readClaim('/opt/sabalanerp/reports/deploy/active-deployment-session.json'));
@@ -337,6 +348,8 @@ export function blockedApiHealth(row, deploymentId) {
   assert.equal(execFileSync('/usr/bin/docker',['--host=unix:///var/run/docker.sock','exec',row.Id,'node','-e',probe],
     {env:{PATH:'/usr/bin:/bin'},stdio:['ignore','pipe','pipe'],timeout:5000,encoding:'utf8'}),'closed\n');
   assert.deepEqual(readClaim(marker),bytes);
+  assert.deepEqual(readClaim(grantPath),grant);
+  assert.deepEqual(readClaim(volumeFor(row,false)+'/erp-api/'+id+'/deployment-runtime-native.json'),native);
   return 'maintenance-closed';
 }
 

@@ -101,6 +101,18 @@ class RestoredApi(unittest.TestCase):
                 patch.object(census, '_RECOVERED_WORKER', self.pin['activeSha256']):
             self.check_launch(configured=original)
 
+    def test_second_signed_rebind_is_not_interchangeable_with_first(self):
+        import erp_reader_census_source as census
+        cid = '54af2b78e0ab4edb2b6c35d831ea25127316a88b17818d10bbb383b4f2361f8c'
+        api = 'ca4a61d898ccb0d6beb0c25ff47aa70b73b08bcf9d753cfe47559d037b2181b4'
+        worker = '8c2ae1d3e8f7a53eb31844ac4e911b9e42e63837d49c1fb6b46c4d63f2b53171'
+        self.assertEqual(census.configured_retained_worker(cid, api, worker), '57b9b17193fc38626e1cb9e892663189b6f11e5f9394ff127b225c438a405e7e')
+        self.assertEqual(census.configured_retained_worker('f'*64, api, worker), worker)
+        with self.assertRaises((ValueError, RuntimeError)):
+            census.configured_retained_worker(cid, api, census._RECOVERED_WORKER)
+        with self.assertRaises((ValueError, RuntimeError)):
+            census.configured_retained_worker(cid, census._RECOVERED_API[1], worker)
+
     def test_replacement_rejects_original_immutable_environment(self):
         original = '57b9b17193fc38626e1cb9e892663189b6f11e5f9394ff127b225c438a405e7e'
         self.check_launch(returned=True, configured=original, rejected=True)

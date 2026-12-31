@@ -50,6 +50,10 @@ _RECOVERED_WORKER = '02f6ee323039ae92ba04d24ce4566d616518e524e9471edcc81dc98b857
 
 
 def configured_retained_worker(container, active_claim, worker):
+    # The second return retained the original Env and consumed a new rebind.
+    if (container, active_claim) == (_RECOVERED_API[0], 'ca4a61d898ccb0d6beb0c25ff47aa70b73b08bcf9d753cfe47559d037b2181b4'):
+        require(worker == '8c2ae1d3e8f7a53eb31844ac4e911b9e42e63837d49c1fb6b46c4d63f2b53171')
+        return '57b9b17193fc38626e1cb9e892663189b6f11e5f9394ff127b225c438a405e7e'
     # The d139480a rebind changed the authenticated claim, never Docker Env.
     # Compare this value only on the exact original container, never a replacement.
     if (container, active_claim) == _RECOVERED_API:

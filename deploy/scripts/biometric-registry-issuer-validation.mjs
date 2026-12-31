@@ -4,7 +4,7 @@ import {archivedReaderRecovery,nativeReaderBytes,verifyApiReturn} from './biomet
  * No signing, response construction, private key access, CLI or caller-supplied policy.
  */
 import fs from 'node:fs';
-import { recoveryIndex, verifyRecoveryAuthority, verifyClosedApiReturn } from './biometric-recovery-issuer-policy.mjs';
+import { recoveryIndex, verifyRecoveryAuthority, verifyClosedApiReturn, verifiedClosedPair } from './biometric-recovery-issuer-policy.mjs';
 import { readerProposal } from './biometric-reader-proposal.mjs';
 import { verifyRebindEvidence } from './biometric-rebind-evidence.mjs';
 import {checkPc03Members, verifyPc03Journal, verifyPc03Decision} from './biometric-pc03.mjs';
@@ -698,6 +698,12 @@ function priorDrain(r, rows, policy, source, root, uid, capture, verifier) {
   return prior.independentReadback;
 }
 
+function incidentEvidence(operation, name) {
+  const root='/srv/sabalanerp-recovery/incident-pair-'+operation;
+  directory(root,0);
+  return read(root+'/'+name,0,0o400,1024**2);
+}
+
 // Reconstruct the controller's inventory from two independent-custody captures.
 // Neither the request nor the transfer directory supplies a reader list.
 function readerObservations(r, rows, policy, source, second, step) {
@@ -771,14 +777,7 @@ function readerObservations(r, rows, policy, source, second, step) {
       // Both independently captured samples above must agree, including the claim.
       const blocked = item.health === 'maintenance-closed' && beat.phase === 'TRAFFIC_BLOCKED' &&
         ['installation-inventory','installation-drain-check','installation-drain'].includes(r.command) &&
-        service === 'backend-api-eef95fa19bdf392147f29ef40d825e292a10511308981c54' &&
-        item.container === '54af2b78e0ab4edb2b6c35d831ea25127316a88b17818d10bbb383b4f2361f8c' &&
-        item.image === 'sha256:1c079f5e0b3f12bd410ccb8b2dc267d19426b961394fddd911131497784d6f13' &&
-        item.startedAt === '2026-12-31T05:36:47.097753166Z' && item.restartCount === 0 &&
-        item.claimSha256 === 'c9c95abaccb69c72e67a8932f8687083283422f9e00b0d0ec0ac02d713e3bc80' &&
-        linkedWorker === '02f6ee323039ae92ba04d24ce4566d616518e524e9471edcc81dc98b8573a707' &&
-        claim.previousSha256 === '991d0617eaa71f330fba3a37fb41c4b3bebeae35906372f6e18b9d98d6b4f664' &&
-        claim.commit === '0607764cfee13baed3ee7638acd966e5e711daaf' && item.error === '';
+        verifiedClosedPair(item,fleet.find(row=>row.service==='backend'),linkedWorker,incidentEvidence);
       const returned = step && beat.phase === 'TRAFFIC_BLOCKED' && item.health === 'maintenance-closed';
       if (returned) verifyClosedApiReturn(r, prior, step.gateFleet.find(t=>t.container===item.container), item, linkedWorker);
       else check(!Object.hasOwn(item,'maintenanceClosure'));

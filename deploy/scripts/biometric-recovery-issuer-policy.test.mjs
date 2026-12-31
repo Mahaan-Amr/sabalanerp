@@ -10,7 +10,7 @@ import {createHash,generateKeyPairSync,sign} from 'node:crypto';
 import {nativeReaderBytes} from './biometric-reader-recovery-pin.mjs';
 import {withIndependentReaderRecovery,withIndependentReaderDrain,independentDrainIntent} from './biometric-registry-issuer-validation.mjs';
 import {recoveredApiClosure,legacyApiHealthTest,waitForClosedApi} from './erp-api-carrier.mjs';
-import {recoveryPolicy,recoveryIndex,verifyClosedApiReturn} from './biometric-recovery-issuer-policy.mjs';
+import {recoveryPolicy,recoveryIndex,verifyClosedApiReturn,verifyIncidentChain,verifiedClosedPair} from './biometric-recovery-issuer-policy.mjs';
 import {verifyIndependentResponse} from './biometric-independent-response.mjs';
 
 const sha = data=>createHash('sha256').update(data).digest('hex');
@@ -20,6 +20,44 @@ const storage='/srv/sabalanerp-recovery/checkpoints',root='/run/sabalan-biometri
 const keys='/etc/sabalan/biometric-admission',pub='/etc/sabalan-runtime/biometric-admission.der';
 const gateKind='installation-gate',stepKind='reader-recovery-step';
 const command='installation-drain-recover';
+test('signed pair history requires the anchored terminal, both samples and a single v2 signer',()=>{
+  const keys=generateKeyPairSync('ed25519');
+  const operation='deploy-example',version='97df0e26/v2',drain=sha('drain');
+  const row=(role,extra={})=>{
+    const claim={role,phase:'ACTIVE',previousSha256:sha(role),...extra};
+    return {container:sha(role+'id'),image:sha(role+'image'),claim,pin:sha(nativeReaderBytes(claim))};
+  };
+  const worker=row('standalone'),api=row('erp-api',{workerSha256:worker.pin});
+  function run(change='') {
+    const records=new Map();
+    let prior=drain, issued=1000000;
+    for(const action of ['intent','start-worker-once','bind-start-api-once','pair-observed']) {
+      const grant=sha('grant'),journal=sha('journal'),nonce=sha(action);
+      const sample={liveWorker:worker,liveApi:api,grant,journal,granted:true,apiProbe:'closed',
+        oldSessions:0,workerSessions:true};
+      const evidence=file([0,1].map(index=>({index,nonce,stage:action,time:issued-2+index,
+        sample:change==='drift' && index===1 ? {...sample,oldSessions:1}:sample})));
+      const statement={deploymentId:operation,format:'sabalan-incident-pair-return/'+version,action,nonce,
+        prior:change==='prior'?sha('wrong'):prior,issued,until:issued+180000,evidence:sha(evidence),
+        grant,journal,api:api.container,image:api.image,claim:api.claim.previousSha256,
+        workerContainer:worker.container,workerImage:worker.image,workerTerminal:worker.claim.previousSha256};
+      const signer=change==='rotate' && action==='pair-observed' ? generateKeyPairSync('ed25519') : keys;
+      const signature=sign(null,file(statement),signer.privateKey);
+      if(change==='signature') signature[0]^=1;
+      const raw=file({statement,signature:signature.toString('base64'),
+        public:signer.publicKey.export({type:'spki',format:'der'}).toString('base64')});
+      records.set(action+'.signed',raw);
+      records.set(action+'.measurements',evidence);
+      prior=sha(raw);
+      issued+=1000;
+    }
+    return verifyIncidentChain({operation,version,drain,terminal:change==='anchor'?sha('bad'):prior},
+      (id,name)=>{assert.equal(id,operation);return records.get(name);});
+  }
+  assert.deepEqual(run().api,api);
+  for (const reason of ['drift','prior','rotate','signature','anchor']) assert.throws(()=>run(reason),reason);
+});
+
 const now=Date.now()-20000;
 const iso=delta=>new Date(now+delta).toISOString();
 
@@ -453,6 +491,22 @@ test('only the newly rebound predecessor can prove maintenance closure under the
   const item={container,image,service,claim,claimSha256,maintenanceClosure,startedAt:iso(5),restartCount:0,error:'',health:'maintenance-closed'};
   const validate=value=>verifyClosedApiReturn(r,{inventory,inventorySha256},terminal,value,workerSha256);
   validate(item);
+  for (const pin of ['ca4a61d898ccb0d6beb0c25ff47aa70b73b08bcf9d753cfe47559d037b2181b4',sha('foreign')]) {
+    const next={...carrier,activeClaimSha256:pin};
+    const currentInventory={carriers:[next]};
+    const cut=hash(currentInventory);
+    const closed={...terminal,claim:{...terminal.claim,activeClaimSha256:pin}};
+    closed.claimSha256=sha(nativeReaderBytes(closed.claim));
+    const fresh={...claim,previousSha256:closed.claimSha256};
+    const digest=sha(nativeReaderBytes(fresh));
+    const closure={...maintenanceClosure,inventorySha256:cut,previousSha256:closed.claimSha256,claimSha256:digest};
+    const review=()=>verifyClosedApiReturn({...r,inventorySha256:cut},
+      {inventory:currentInventory,inventorySha256:cut},closed,
+      {...item,claim:fresh,claimSha256:digest,maintenanceClosure:closure},workerSha256);
+    if (pin===sha('foreign')) assert.throws(review);
+    else review();
+  }
+  assert.throws(()=>verifiedClosedPair({...item,claimSha256:sha('foreign')},null,null,()=>assert.fail()));
   for(const key of Object.keys(maintenanceClosure)) assert.throws(()=>validate({...item,
     maintenanceClosure:{...maintenanceClosure,[key]:key==='status'?200:sha('foreign')}}));
   for(const key of Object.keys(scope)) assert.throws(()=>recoveredApiClosure(row,deploymentId,{...scope,[key]:sha('foreign')}));

@@ -1,6 +1,6 @@
 // Projection only. The independent owner supplies the pinned mandate, native
 // observations and archived predecessors. This module never signs or publishes.
-import {createHash} from 'node:crypto';
+import {createHash,createPublicKey,verify} from 'node:crypto';
 import {isDeepStrictEqual as same} from 'node:util';
 import {nativeReaderBytes} from './biometric-reader-recovery-pin.mjs';
 
@@ -38,6 +38,97 @@ export function verifyRecoveryAuthority(m, source) {
     source.executorSha256 === executor && source.maintenance === 'closed');
 }
 
+// Each terminal digest was witnessed on both hosts. Historical signatures
+// establish reader identity only and can never authorize a new restart.
+const incidents = [
+  {operation:'deploy-20261231T050600Z-d139480a77c299a1-release',version:'d139480a/v1',
+    active:'c9c95abaccb69c72e67a8932f8687083283422f9e00b0d0ec0ac02d713e3bc80',
+    drain:'eaa9dfc8523039c943b1cbd8790d1fb2a1269d69cbab50511670f666354dfea1',
+    terminal:'e146595c1c5d73c4b8d89b6ed95d55d29bc2b7bf174e8605324ad8cfc1a1253e'},
+  {operation:'deploy-20261231T143120Z-97df0e26fe8a89d4-release',version:'97df0e26/v2',
+    active:'ca4a61d898ccb0d6beb0c25ff47aa70b73b08bcf9d753cfe47559d037b2181b4',
+    drain:'28d3739414414d709413233f2763165841927447810aa54ef23f1af6c6e82902',
+    terminal:'56c4ec1c719c83e81c8329ade3641ff845a9c9d65a2e9d952e92d54285cca3ca'}
+];
+
+function originalApi({container,service,image,claim}) {
+  return service==='backend-api-eef95fa19bdf392147f29ef40d825e292a10511308981c54' &&
+    container==='54af2b78e0ab4edb2b6c35d831ea25127316a88b17818d10bbb383b4f2361f8c' &&
+    image==='sha256:1c079f5e0b3f12bd410ccb8b2dc267d19426b961394fddd911131497784d6f13' &&
+    claim.commit==='0607764cfee13baed3ee7638acd966e5e711daaf';
+}
+
+// The concrete issuer supplies root-only, stable bytes under its storage lock.
+// Verify every statement and both contemporaneous measurements against the
+// witnessed terminal, including the v2 single-key rule.
+export function verifyIncidentChain({operation,version,drain,terminal},read) {
+  let prior=drain, last, key, initial, sample;
+  for (const action of ['intent','start-worker-once','bind-start-api-once','pair-observed']) {
+    const raw=read(operation,action+'.signed');
+    const ticket=JSON.parse(raw), s=ticket.statement;
+    check(raw.equals(file(ticket)) && s.deploymentId===operation && s.action===action &&
+      s.format==='sabalan-incident-pair-return/'+version && s.prior===prior &&
+      Number.isSafeInteger(s.issued) && s.until===s.issued+180000 && (!last || last.issued<s.issued));
+    key ??= ticket.public;
+    check(version==='d139480a/v1' || key===ticket.public);
+    const pub=createPublicKey({key:Buffer.from(ticket.public,'base64'),type:'spki',format:'der'});
+    check(pub.asymmetricKeyType==='ed25519' && verify(null,file(s),pub,Buffer.from(ticket.signature,'base64')));
+    const bytes=read(operation,action+'.measurements');
+    check(sha(bytes)===s.evidence);
+    const pair=JSON.parse(bytes);
+    check(Array.isArray(pair) && pair.length===2 && pair.every((row,i)=>row.index===i && row.stage===action &&
+      row.nonce===s.nonce && Number.isSafeInteger(row.time) && row.time<=s.issued && s.issued-row.time<120000) &&
+      pair[0].time<pair[1].time && same(pair[0].sample,pair[1].sample));
+    sample=pair[0].sample;
+    if (!last) initial=sample;
+    prior=sha(raw);
+    last=s;
+  }
+  check(prior===terminal && sample.granted===true && sample.grant===last.grant &&
+    sample.journal===last.journal && sample.oldSessions===0 && sample.workerSessions===true &&
+    sample.apiProbe==='closed');
+  const {liveApi:api,liveWorker:worker}=sample;
+  for (const [row,container,image,role,previous] of [
+    [worker,last.workerContainer,last.workerImage,'standalone',last.workerTerminal],
+    [api,last.api,last.image,'erp-api',last.claim]]) {
+    check(row.container===container && row.image===image && row.claim.role===role &&
+      row.claim.phase==='ACTIVE' && row.claim.previousSha256===previous &&
+      sha(nativeReaderBytes(row.claim))===row.pin);
+  }
+  check(api.claim.workerSha256===worker.pin);
+  return {api,worker,initial};
+}
+
+export function verifiedClosedPair(item,worker,linkedWorker,read) {
+  if (!originalApi(item) || item.restartCount!==0 || item.error!=='') return false;
+  const index=incidents.findIndex(row=>row.active===item.claimSha256);
+  check(index>=0);
+  let previous;
+  for (const incident of incidents.slice(0,index+1)) {
+    const pair=verifyIncidentChain(incident,read);
+    check(pair.api.pin===incident.active);
+    if (previous) {
+      const {initial}=pair;
+      check(initial.deploymentId===incident.operation && initial.worker===previous.worker.pin &&
+        initial.closure.event==='biometric-readers-drained' &&
+        initial.closure.details.inventorySha256===initial.drainIntent.inventorySha256 &&
+        initial.inventory.carriers.length===2);
+      for (const [i,role] of ['worker','api'].entries()) {
+        const before=previous[role], current=pair[role], carrier=initial.inventory.carriers[i];
+        check(before.pin!==current.pin && before.container===current.container && before.image===current.image &&
+          carrier.id===before.container && carrier.image===before.image && carrier.activeClaimSha256===before.pin);
+      }
+    }
+    previous=pair;
+  }
+  const {api,worker:observed}=previous;
+  check(item.startedAt===api.time && api.pin===item.claimSha256 && same(api.claim,item.claim) &&
+    api.container===item.container && api.image===item.image && linkedWorker===observed.pin &&
+    worker.container===observed.container && worker.image===observed.image &&
+    worker.claimSha256===observed.pin && same(worker.claim,observed.claim));
+  return true;
+}
+
 export function verifyClosedApiReturn(r, prior, terminal, item, workerSha256) {
   const {container,image,service,claim,claimSha256} = item;
   const {heartbeat,inventorySha256,recoveryIntentSha256} = r;
@@ -47,15 +138,13 @@ export function verifyClosedApiReturn(r, prior, terminal, item, workerSha256) {
     inventorySha256===prior.inventorySha256 && terminal.container===container &&
     terminal.status==='exited' && terminal.claim.phase==='QUIESCENT' &&
     terminal.claimSha256===sha(nativeReaderBytes(terminal.claim)) &&
-    terminal.claim.activeClaimSha256==='c9c95abaccb69c72e67a8932f8687083283422f9e00b0d0ec0ac02d713e3bc80' &&
+    incidents.some(row=>row.active===terminal.claim.activeClaimSha256) &&
     prior.inventory.carriers.some(c=>c.id===container && c.image===image && c.service===service &&
       c.health==='maintenance-closed' && c.activeClaimSha256===terminal.claim.activeClaimSha256) &&
-    service==='backend-api-eef95fa19bdf392147f29ef40d825e292a10511308981c54' &&
-    container==='54af2b78e0ab4edb2b6c35d831ea25127316a88b17818d10bbb383b4f2361f8c' &&
-    image==='sha256:1c079f5e0b3f12bd410ccb8b2dc267d19426b961394fddd911131497784d6f13' &&
+    originalApi(item) &&
     item.health==='maintenance-closed' && item.restartCount===0 && item.error==='' &&
     Date.parse(item.startedAt)>Date.parse(terminal.finishedAt) &&
-    claim.commit==='0607764cfee13baed3ee7638acd966e5e711daaf' && claim.phase==='ACTIVE' &&
+    claim.phase==='ACTIVE' &&
     claim.workerSha256===workerSha256 && claim.previousSha256===terminal.claimSha256 &&
     claimSha256===sha(nativeReaderBytes(claim)) &&
     same(item.maintenanceClosure,{status:503,bodySha256:sha('{"ready":false}'),heartbeat,

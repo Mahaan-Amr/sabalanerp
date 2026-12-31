@@ -1086,7 +1086,7 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                     def transport_digest():
                         closed()
                         check_sources()
-                        digest = mapping.stopped_transport() if stage_started else _stopped_transport(rollback, pin)
+                        digest = mapping.stopped_transport() if stage_started else _stopped_transport(rollback, pin, deadline=deadline)
                         check_sources()
                         closed()
                         return digest

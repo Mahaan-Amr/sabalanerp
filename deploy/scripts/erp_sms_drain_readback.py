@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import time
 
 from erp_native_release import RELEASE, ROOT, observer
 from erp_release_operator import require
@@ -17,10 +18,18 @@ from native_advisory import InheritedHost
 from native_source import _docker
 
 
-def _stopped_transport(session, pin):
+def _stopped_transport(session, pin, *, deadline=None):
     """Observe only the original six lifetimes. Rollback must also match the sealed hold."""
     phase = session['phase']
     require(phase in ('TRAFFIC_BLOCKED', 'ROLLBACK_STARTED'))
+    # Two complete HTTP histories plus socket holds and live fleet reads.
+    # A cold inventory can require disk IO for every file. Only the original
+    # lease owner can admit the result, after another quiet check.
+    require((phase == 'TRAFFIC_BLOCKED' and deadline is None) or
+            (phase == 'ROLLBACK_STARTED' and type(deadline) in (float, int)
+             and 0 < deadline - time.monotonic() <= 900))
+    timeout = 120 if deadline is None else min(120, deadline - time.monotonic())
+    require(timeout > 0)
     script = """import { _observeSmsStops, _observeRollbackEdge } from './erp-edge-fallback.mjs';
 const [phase,deploymentId,nginxId,target,head]=process.argv.slice(1);
 const observe=phase==='ROLLBACK_STARTED'?_observeRollbackEdge:_observeSmsStops;
@@ -29,7 +38,8 @@ process.stdout.write(await observe({deploymentId,nginxId,target,head}));"""
                            session['deploymentId'], pin['fleet']['nginx']['container'],
                            session['targetCommit'], pin['release']['erpEdge']['head']],
                           cwd=Path(__file__).parent, stdin=subprocess.DEVNULL, capture_output=True,
-                          env=dict(PATH='/usr/bin:/bin', LC_ALL='C'), timeout=45, pass_fds=(9,))
+                          env=dict(PATH='/usr/bin:/bin', LC_ALL='C'), timeout=timeout, pass_fds=(9,))
+    require(deadline is None or time.monotonic() < deadline)
     require(proc.returncode == 0 and not proc.stderr and re.fullmatch(rb'[a-f0-9]{64}', proc.stdout))
     return proc.stdout
 

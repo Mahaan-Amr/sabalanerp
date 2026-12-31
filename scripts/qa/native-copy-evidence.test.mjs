@@ -25,6 +25,28 @@ test('restore admits only the complete retained ledger, never the candidate',()=
     assert.throws(()=>checkLedger(changed));
   }
 });
+test('preserve the exact historical rolled-back row, including its original metadata',async()=>{
+  const {checkHistoricalRollback}=await import('./native-copy-evidence.mjs');
+  const pin='9ebd7c9cda5d63a3866550a4b2eb3f7797ed4f05d070b2c0722c720c00b9ca4a';
+  checkHistoricalRollback([pin]);
+  for(const rows of [[],[pin,pin],['0'.repeat(64)]])assert.throws(()=>checkHistoricalRollback(rows));
+});
 test('empty, swapped and unrelated recovery objects cannot identify a source',()=>{
   for (const data of [null,{},[],{independentRestoreVerified:true}])assert.throws(()=>checkNativeInputs(data,{}));
+});
+
+import {checkDatabaseBoundary} from './native-copy-evidence.mjs';
+test('native target requires the original private database or its proved successor',()=>{
+  const target={systemIdentifier:'7845678909876543210',oid:'16396',markerSha256:'a'.repeat(64)};
+  const source={systemIdentifier:'7812345678987654321',oid:'987'};
+  const before={...target,name:'sabalanerp',owner:'sabalanerp',local:true,version:'15.16',locale:'en_US.utf8',admitted:true};
+  const after={...before,oid:'26398'};
+  checkDatabaseBoundary(target,source,before,false);
+  checkDatabaseBoundary(target,source,after,true);
+  for(const change of [{local:false},{oid:'1000'},{admitted:false},{name:'postgres'},{owner:'foreign'},
+    {version:'15.15'},{markerSha256:'b'.repeat(64)},{systemIdentifier:source.systemIdentifier}])
+    assert.throws(()=>checkDatabaseBoundary(target,source,{...before,...change},false));
+  assert.throws(()=>checkDatabaseBoundary(target,target,before,false));
+  assert.throws(()=>checkDatabaseBoundary(target,source,before,true));
+  assert.throws(()=>checkDatabaseBoundary(target,source,{...after,oid:'0'},true));
 });

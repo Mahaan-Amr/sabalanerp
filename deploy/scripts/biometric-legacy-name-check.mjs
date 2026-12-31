@@ -29,7 +29,7 @@ function targets(plan, inventory) {
     check(Object.isFrozen(item) && old && original.delete(old.service) &&
       item.previousId === old.id && item.image === old.image && digest(item.configHash) &&
       digest(old.mountsSha256) && item.mountsSha256 === old.mountsSha256);
-    if (item.state === 'created') {
+    if (['created','drained'].includes(item.state)) {
       check(digest(item.observedId) && !seen.has(item.observedId) &&
         inventory.carriers.every(row => row.id !== item.observedId));
       seen.add(item.observedId);

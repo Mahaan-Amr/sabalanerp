@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import stat
 import time
 
 from erp_native_release import RELEASE, STATE, observer, release_lock
@@ -158,7 +159,7 @@ def _acquire_watched(*, lock, operation, maintenance, comparison, operator_commi
                           advisory_pid=holder.pid)
             from erp_sms_checkpoint_owner import _configuration_cut, _capture_drained_checkpoint
             from erp_sms_frontend_stop import _close_installation_readers
-            blocked, beat = _block_traffic(acquired=acquired, guard=guard, **common)
+            blocked, beat, control = _block_traffic(acquired=acquired, guard=guard, **common)
             guard()
             before_signal = before_stop(blocked=blocked, advisory_pid=holder.pid)
             guard()
@@ -190,16 +191,21 @@ def _acquire_watched(*, lock, operation, maintenance, comparison, operator_commi
                 baseline = before_signal()
                 guard()
                 sources()
-                _configuration_cut(**config, action='installation-drain')
-                guard()
-                sources()
-                _public_maintenance(lock, held)
-                # Re-observe the stopped Worker and SQL quiet before
-                # requesting a distinct signed closure on the next beat.
-                beat(stopped=True)
-                stop_frontends, reader_cut = _close_installation_readers(
-                    blocked=blocked, baseline=baseline, maintenance=maintenance,
-                    approval=installation_approval, guard=guard, **common)
+                try:
+                    _configuration_cut(**config, action='installation-drain')
+                    guard()
+                    sources()
+                    _public_maintenance(lock, held)
+                    # Re-observe the stopped Worker and SQL quiet before
+                    # requesting a distinct signed closure on the next beat.
+                    beat(stopped=True)
+                    stop_frontends, reader_cut = _close_installation_readers(
+                        blocked=blocked, baseline=baseline, maintenance=maintenance,
+                        approval=installation_approval, guard=guard, **common)
+                except Exception:
+                    _restore_interrupted_readers(blocked=blocked, guard=guard, sources=sources,
+                        config=config, beat=beat, control=control, **common)
+                    raise
                 finished = False
 
                 def stop_and_checkpoint():
@@ -438,7 +444,205 @@ def _block_traffic(*, lock, acquired, identity, pin, operator_commit, advisory_p
             marker()
             quiet()
 
-    return blocked, beat
+    return blocked, beat, control
+
+
+def _early_reader_observation(*, row, role, root, host, database, closed, worker_sha):
+    """Pin the native reader while separately testing its current admission state."""
+    service = row['Config']['Labels']['com.docker.compose.service']
+    api = service.startswith('backend-api-')
+    state = row['State']
+    require(role == service and (api or service == 'backend') and type(closed) is bool)
+    directory = root
+    if api:
+        import hashlib
+        build, = [line.partition('=')[2] for line in row['Config']['Env'] if line.startswith('ERP_API_BUILD_ID=')]
+        slot = hashlib.sha256(build.encode('ascii')).hexdigest()
+        require(service == 'backend-api-' + slot[:48])
+        directory = root / 'erp-api' / slot
+    claim_path = directory / 'deployment-runtime-native.json'
+    claim, stamp = _private(host, claim_path, 0o600, 16384)
+    pid = state['Pid']
+    proc = Path('/proc') / str(pid)
+    fd = (proc / 'fd/9').stat()
+    lock = (directory / 'deployment-runtime-control.lock').lstat()
+    guardian = claim['guardian']
+    require(claim['format'] == 'sabalan-runtime-native/v1' and claim['phase'] == 'ACTIVE'
+            and claim['role'] == ('erp-api' if api else 'standalone')
+            and claim['clusterIdentifier'] == database['systemIdentifier']
+            and claim['initialDatabase'] == dict(name=database['database'], oid=database['databaseOid'])
+            and claim['lock'] == dict(device=str(fd.st_dev), inode=str(fd.st_ino))
+            and guardian['pid'] == 1 and guardian['pidNamespace'] == os.readlink(proc / 'ns/pid')
+            and guardian['startTicks'] == (proc / 'stat').read_text().rsplit(') ', 1)[1].split()[19]
+            and guardian['bootId'] == Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+            and row['Id'] in (proc / 'cgroup').read_text() and stat.S_ISREG(lock.st_mode)
+            and lock.st_nlink == 1 and os.path.samestat(fd, lock)
+            and re.search(rf'^lock:\s+\d+: FLOCK\s+ADVISORY\s+WRITE\s+\S+\s+\S+:{fd.st_ino} 0 EOF$',
+                          (proc / 'fdinfo/9').read_text(), re.MULTILINE))
+    if api:
+        require(claim['buildId'] == build and claim['workerSha256'] == worker_sha
+                and claim['commit'] == row['Config']['Labels']['io.sabalan.performance.source-commit'])
+        if closed:
+            require(row['Image'] == 'sha256:1c079f5e0b3f12bd410ccb8b2dc267d19426b961394fddd911131497784d6f13'
+                    and state['Health']['Status'] in ('starting', 'unhealthy', 'healthy'))
+        else:
+            require(state['Health']['Status'] == 'healthy')
+        expected = ('r.status===503 && text===\'{"ready":false}\'' if closed else
+                    "r.status===200 && JSON.parse(text).ready===true && JSON.parse(text).runtimeRole==='erp-api'")
+        probe = ("fetch('http://127.0.0.1:5000/api/ready',{redirect:'error',signal:AbortSignal.timeout(2000)})"
+                 ".then(async r=>{const text=await r.text();if(" + expected + ")console.log('verified')})")
+        require(_docker('exec', row['Id'], 'node', '-e', probe) == b'verified\n')
+    else:
+        require(state['Health']['Status'] == 'healthy' and stamp[1].hex() == worker_sha)
+    require(_private(host, claim_path, 0o600, 16384) == (claim, stamp)
+            and os.path.samestat(fd, (proc / 'fd/9').stat()))
+    return stamp
+
+
+def _restore_interrupted_readers(*, lock, blocked, identity, pin, advisory_pid, operator_commit, guard, sources, config, beat, control):
+    """Stay in the original FD9/SQL lease. Only an unappended reader cut is eligible."""
+    from erp_sms_acquired_readback import _verify_early_lease
+    from erp_sms_checkpoint_marker import _DIRECTORY
+    from erp_sms_checkpoint_owner import _configuration_cut
+    from erp_sms_dispatch_guard import _public_maintenance
+    from erp_sms_gate_owner import _run_native_gates
+    from erp_sms_open_ingress import _open_ingress
+    from erp_sms_lease import _unique
+    import hashlib
+    host, held, owner = observer(), lock.check(), os.getpid()
+    deadline = time.monotonic() + 840
+    operation = blocked['deploymentId']
+    require(blocked['phase'] == 'TRAFFIC_BLOCKED' and re.fullmatch(RELEASE, operation))
+    reports = ROOT / 'reports/deploy'
+    intent = reports / ('biometric-reader-drain-' + operation + '.json')
+    recovery = reports / ('biometric-reader-recovery-' + operation + '.json')
+    final = reports / (operation + '.journal.jsonl')
+    active = reports / 'active-deployment-session.json'
+    journal = reports / 'active-deployment.jsonl'
+    marker = _DIRECTORY / 'deployment-maintenance.json'
+    original = _private(host, intent, 0o400, 65536)
+    maintenance = _private(host, marker, 0o600, 8192)
+    require(maintenance[0]['deploymentId'] == operation and maintenance[0]['releaseId'] == blocked['releaseId']
+            and original[0]['deploymentId'] == operation and not os.path.lexists(recovery) and not os.path.lexists(final))
+
+    def lease():
+        guard()
+        require(lock.check() == held and owner == os.getpid() and time.monotonic() < deadline)
+        require(_private(host, active, 0o600, 1024**2)[0] == blocked and _private(host, intent, 0o400, 65536) == original)
+        _verify_early_lease(lock, current=blocked, database=identity, advisory_pid=advisory_pid, phase='TRAFFIC_BLOCKED')
+
+    def history(path):
+        host.trusted(path)
+        pg.owned(path, stat.S_ISREG, 0o600)
+        info = path.lstat()
+        require(info.st_nlink == 1 and 0 < info.st_size <= 16*1024**2)
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as stream:
+            raw = stream.read(info.st_size + 1)
+            require(raw.endswith(b'\n') and len(raw) == info.st_size)
+            for now in (os.fstat(stream.fileno()), path.lstat()):
+                require(os.path.samestat(info, now) and info.st_ctime_ns == now.st_ctime_ns)
+        rows, previous = [], None
+        for i,line in enumerate(raw.splitlines(),1):
+            row = json.loads(line,object_pairs_hook=_unique)
+            body, separator, tail = line.rpartition(b',"hash":')
+            require(separator and tail == b'"'+row['hash'].encode('ascii')+b'"}' and
+                    hashlib.sha256(body+b'}').hexdigest() == row['hash'] and row['sequence'] == i and
+                    row['deploymentId'] == operation and row['previousHash'] == previous)
+            rows.append(row)
+            previous = row['hash']
+        return info.st_dev, info.st_ino, raw, rows
+
+    def closed():
+        lease()
+        sources()
+        require(_private(host, marker, 0o600, 8192) == maintenance)
+        _public_maintenance(lock, held)
+        lease()
+
+    closed()
+    first = history(journal)
+    require(first[-1][-1]['phase'] == 'TRAFFIC_BLOCKED' and first[-1][-1]['event'] == 'lease-heartbeat' and
+            not any(r['event'] in ('biometric-readers-drained','maintenance-deactivation-requested') for r in first[-1]))
+    worker = pin['fleet']['backend']['container']
+    status = _docker('inspect', '--type=container', '--format', '{{.State.Status}}', worker).strip()
+    require(status in (b'exited', b'running'))
+    beat(stopped=status == b'exited')
+    closed()
+    baseline = history(journal)
+    require(first[:2] == baseline[:2] and baseline[2].startswith(first[2]) and
+            len(baseline[-1]) == len(first[-1])+1 and baseline[-1][-1]['event'] == 'lease-heartbeat')
+    _configuration_cut(**config, action='installation-drain-recover')
+    receipt = _private(host,recovery,0o400,65536)
+    require(receipt[0]['heartbeat'] == baseline[-1][-1]['hash'] and receipt[0]['deploymentId'] == operation and
+            receipt[0]['inventorySha256'] == original[0]['inventorySha256'])
+
+    def census(*, closed=True):
+        worker_sha = _private(host, _DIRECTORY / 'deployment-runtime-native.json', 0o600, 16384)[1][1].hex()
+        ids = {item['container'] for item in pin['fleet'].values()}
+        live = _docker('ps','--no-trunc','-q','--filter','label=com.docker.compose.project=sabalanerp').decode().split()
+        require(len(ids) == len(live) == 6 and ids == set(live))
+        observations = []
+        for role,item in sorted(pin['fleet'].items()):
+            row, = json.loads(_docker('inspect','--type=container',item['container']))
+            state = row['State']
+            require(row['Id'] == item['container'] and row['Image'] == item['image'] and
+                    row['Config']['Labels']['com.docker.compose.service'] == role and
+                    state['Status'] == 'running' and state['Running'] and state['Pid'] > 1 and
+                    not any(state[k] for k in ('Dead','OOMKilled','Restarting','Paused','Error')))
+            stamp = None
+            if role == 'backend' or role.startswith('backend-api-'):
+                stamp = _early_reader_observation(row=row, role=role, root=_DIRECTORY, host=host,
+                                                  database=identity, closed=closed, worker_sha=worker_sha)
+            observations.append((role, state['Pid'], state['StartedAt'], row['RestartCount'], stamp))
+        return observations
+
+    restored = census()
+    def boundary():
+        closed()
+        require(history(journal) == baseline and _private(host,recovery,0o400,65536) == receipt and census() == restored)
+
+    boundary()
+    verify, retained = _run_native_gates(lock=lock, session=blocked, identity=identity, pin=pin, candidate=worker,
+        deadline=deadline, boundary=boundary, checkpoint_hash=None, mode='PREVIOUS_UNCHANGED')
+    verify()
+    boundary()
+    control(blocked,'previous-off')
+    try:
+        lease()
+        opened = history(journal)
+        require(opened[:2] == baseline[:2] and opened[2].startswith(baseline[2]) and
+                len(opened[-1]) == len(baseline[-1])+1 and opened[-1][-1]['event']=='maintenance-deactivation-requested')
+        _open_ingress(lock, held)
+        retained()
+        lease()
+        # The old role-only health check stays red throughout maintenance.
+        # Wait for its next successful sample before accepting the public cut.
+        until = min(deadline, time.monotonic() + 20)
+        api, = [v['container'] for k,v in pin['fleet'].items() if k.startswith('backend-api-')]
+        while _docker('inspect', '--type=container', '--format', '{{.State.Health.Status}}', api).strip() != b'healthy':
+            require(time.monotonic() < until)
+            lease()
+            time.sleep(0.5)
+        require(census(closed=False)==restored and history(journal)==opened)
+    except Exception:
+        lease()
+        control(blocked,'previous-reclose')
+        _public_maintenance(lock,held)
+        raise
+    # After finish is attempted, never issue another mutation on an ambiguous reply.
+    control(blocked,'finish-aborted')
+    ended = history(final)
+    require(not any(os.path.lexists(p) for p in (active, marker, journal)) and ended[:2]==opened[:2] and
+            ended[2].startswith(opened[2]) and len(ended[-1])==len(opened[-1])+1 and
+            ended[-1][-1]['event']=='deployment-finished' and ended[-1][-1]['phase']=='ABORTED')
+    retained()
+    guard()
+    _open_ingress(lock,held)
+    require(census(closed=False)==restored)
+    _verify_early_lease(lock, current=blocked, database=identity, advisory_pid=advisory_pid,
+                        phase='TRAFFIC_BLOCKED', aborted=True)
+    guard()
+    raise SystemExit(78)
 
 
 def _finish_sms_drain(*, lock, blocked, identity, pin, operator_commit, advisory_pid, guard):

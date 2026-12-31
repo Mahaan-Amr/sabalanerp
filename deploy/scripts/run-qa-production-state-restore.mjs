@@ -135,4 +135,9 @@ function main() {
   { cwd: repository, stdio: 'inherit' });
 }
 
-try { main(); } catch { process.stderr.write('QA_PRODUCTION_STATE_RESTORE_REFUSED\n'); process.exitCode = 1; }
+try {
+  if (process.argv[2] === '--native-copy') {
+    const { nativeCopy } = await import('../../scripts/qa/run-native-copy.mjs');
+    nativeCopy(process.argv.slice(3));
+  } else main();
+} catch { process.stderr.write('QA_PRODUCTION_STATE_RESTORE_REFUSED\n'); process.exitCode = 1; }

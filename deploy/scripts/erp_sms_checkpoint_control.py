@@ -17,7 +17,7 @@ def _sms_checkpoint_control(*, session, identity, graph, image_inspect, retentio
 
 
 def _drained_command(*, session, identity, graph, image_inspect, action, retention_sha256=None, after_retention=False,
-                     mutation_deadline_ms=None, data_step=None):
+                     mutation_deadline_ms=None, data_step=None, return_report=None):
     """Render only the original phase-specific Maintenance commands.
 
     The owner must keep the same production project, overlays, mounts, image,
@@ -31,6 +31,12 @@ def _drained_command(*, session, identity, graph, image_inspect, action, retenti
         transitions = {drained: 'LOCAL_CHECKPOINT_VERIFIED', 'LOCAL_CHECKPOINT_VERIFIED': remote}
         early = {'LEASE_ACQUIRED': 'MAINTENANCE_REQUESTED', 'MAINTENANCE_REQUESTED': 'TRAFFIC_BLOCKED'}
         serving = phase in (*early, 'TRAFFIC_BLOCKED')
+        unchanged = action in ('previous-gates', 'previous-off', 'previous-reclose', 'finish-aborted')
+        if unchanged:
+            _require(phase == 'TRAFFIC_BLOCKED' and not after_retention and retention_sha256 is None
+                     and not {'purpose', 'firstRoleCutover', 'firstRoleRuntime', 'preservedClamav'}.intersection(session)
+                     and not session['rollbackReleaseSet'].get('clamav')
+                     and session['maintenanceImages']['content']['uploadPolicy'] == 'no-malware-scan')
         closing = phase == 'TRAFFIC_BLOCKED' and action == 'finish-drain'
         preparing = action == 'prepare'
         acquiring = action == 'acquire'
@@ -51,6 +57,10 @@ def _drained_command(*, session, identity, graph, image_inspect, action, retenti
             _require(released)
         passing = action == 'finish-gates'
         passed = phase == 'GATES_PASSED'
+        _require((passed and action=='begin-rollback-558') == (return_report is not None))
+        if return_report is not None:
+            from erp_sms_lease import _gate_report_pin
+            _gate_report_pin(return_report)
         opening = action == 'begin-traffic'
         opened = phase == 'TRAFFIC_OPENED'
         # These private selectors render only the exact terminal branches of
@@ -72,7 +82,7 @@ def _drained_command(*, session, identity, graph, image_inspect, action, retenti
         elif passing or passed:
             _require(after_retention is True and retention_sha256 is not None
                      and re.fullmatch('[a-f0-9]{64}', session['leaseToken'])
-                     and ((released and passing) or (passed and action == 'heartbeat')))
+                     and ((released and passing) or (passed and action in ('heartbeat','begin-rollback-558'))))
         elif starting or released:
             _require(after_retention is True and retention_sha256 is not None
                      and re.fullmatch('[a-f0-9]{64}', session['leaseToken'])
@@ -100,7 +110,7 @@ def _drained_command(*, session, identity, graph, image_inspect, action, retenti
         }
         returning = action in ('rollback-off', 'rollback-reclose', 'notify-rollback', *rollback_outcomes)
         if restore or rollback or rollback_gates or returning:
-            _require((mutating or migrated or released if rollback else phase == 'ROLLBACK_STARTED')
+            _require((mutating or migrated or released or passed if rollback else phase == 'ROLLBACK_STARTED')
                      and after_retention is True and retention_sha256 is not None
                      and re.fullmatch('[a-f0-9]{64}', session['leaseToken'])
                      and not {'purpose', 'firstRoleCutover', 'firstRoleRuntime', 'preservedClamav'}.intersection(session)
@@ -119,7 +129,7 @@ def _drained_command(*, session, identity, graph, image_inspect, action, retenti
             _require(phase == 'PREFLIGHT' and 'leaseToken' not in session and retention_sha256 is None)
         elif serving:
             _require(retention_sha256 is None and re.fullmatch('[a-f0-9]{64}', session['leaseToken']))
-            _require(closing or (action == 'maintenance-on' and phase == 'MAINTENANCE_REQUESTED')
+            _require(unchanged or closing or (action == 'maintenance-on' and phase == 'MAINTENANCE_REQUESTED')
                      or (action == 'transition' and phase in early)
                      or (action == 'heartbeat' and phase in early.values()))
         elif acquiring:
@@ -137,7 +147,12 @@ def _drained_command(*, session, identity, graph, image_inspect, action, retenti
             stage = 'AFTER_CHECKPOINT'
         outcome = outcomes.get(action)
         recovery = action in ('finish-recovery', 'notify-recovery')
-        if returning:
+        if unchanged:
+            if action == 'finish-aborted':
+                phase, action = 'ABORTED', 'finish'
+            elif action != 'previous-gates':
+                action = 'maintenance-on' if action == 'previous-reclose' else 'maintenance-off'
+        elif returning:
             notice = action == 'notify-rollback'
             outcome = rollback_outcomes.get(action)
             if outcome:
@@ -274,8 +289,8 @@ def _drained_command(*, session, identity, graph, image_inspect, action, retenti
             env['DEPLOYMENT_ORIGINAL_RESULT'] = result if outcome == 'COMPLETED_WITH_NOTIFICATION_FAILURE' else ''
         if admission:
             env['DEPLOYMENT_CUSTOMER_CHEQUE_MUTATION_DEADLINE_MS'] = str(mutation_deadline_ms)
-        if gates or rollback_gates:
-            env.update(DEPLOYMENT_GATE_MODE='ROLLBACK' if rollback_gates else 'RELEASE',
+        if gates or rollback_gates or action == 'previous-gates':
+            env.update(DEPLOYMENT_GATE_MODE='PREVIOUS_UNCHANGED' if unchanged else 'ROLLBACK' if rollback_gates else 'RELEASE',
                        DEPLOYMENT_ALLOW_MISSING_PERFORMANCE_EXPORT_TABLE='false')
         if 'preservedClamav' in session:
             scanner = json.dumps(session['preservedClamav'], separators=(',', ':'), ensure_ascii=False,
@@ -314,7 +329,7 @@ def _drained_command(*, session, identity, graph, image_inspect, action, retenti
             argv.extend(['scripts/with-backend-control-ownership.sh', 'node', 'dist/scripts/deployment-checkpoint.js'])
         elif notice:
             argv.extend(['node', 'dist/scripts/deployment-notify.js'])
-        elif gates or rollback_gates:
+        elif gates or rollback_gates or action == 'previous-gates':
             argv.extend(['node', 'dist/scripts/deployment-gates.js'])
         elif measuring:
             argv.extend(['node', 'dist/scripts/deployment-performance-identity.js',
@@ -324,7 +339,7 @@ def _drained_command(*, session, identity, graph, image_inspect, action, retenti
         elif admission:
             argv.extend(['scripts/with-backend-control-ownership.sh', 'node', 'dist/scripts/deployment-control.js', action])
         elif action in ('prepare', 'acquire', 'transition', 'heartbeat', 'maintenance-on') or (
-                (opened or returning) and action in ('maintenance-off', 'finish')):
+                (opened or returning or unchanged) and action in ('maintenance-off', 'finish')):
             argv.extend(['node', 'dist/scripts/deployment-control.js', action])
         else:
             argv.extend(['node', 'dist/scripts/deployment-retention-local.js', action, stage])

@@ -128,7 +128,8 @@ def _enrollment_history(rows, session, phase):
     inventory, = [r for r in rows if r['event'] == 'biometric-reader-inventory']
     prepared, = [r for r in rows if r['event'] == 'biometric-installation-prepared']
     current, at, completed = _MUTATION, _time(mutation['at']), None
-    next_phase = {_MUTATION: 'MIGRATIONS_APPLIED', 'MIGRATIONS_APPLIED': 'RELEASE_STARTED'}
+    next_phase = {_MUTATION: 'MIGRATIONS_APPLIED', 'MIGRATIONS_APPLIED': 'RELEASE_STARTED',
+                  'RELEASE_STARTED': 'GATES_PASSED'}
     for event in rows[mutation['sequence']:]:
         now = _time(event['at'])
         _require(at <= now < expires)
@@ -255,7 +256,7 @@ def _pre_stage_history(*, lock, session):
         # Bind to this owner's original mutation prefix and inode. The caller
         # independently pins both sealed files and the actual stopped pair.
         nonlocal failed
-        _require(not failed and phase in (_MUTATION, 'MIGRATIONS_APPLIED', 'RELEASE_STARTED'))
+        _require(not failed and phase in (_MUTATION, 'MIGRATIONS_APPLIED', 'RELEASE_STARTED', 'GATES_PASSED'))
         failed = True
         source_pin, named, raw = snapshot(phase, True)
         _require(os.path.samestat(inode, named) and raw.startswith(prefix)

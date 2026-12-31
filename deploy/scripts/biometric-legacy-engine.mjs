@@ -139,7 +139,7 @@ export function withLegacyEngineRequests({plan, inventory, composeVersion, evide
       const old = inventory.carriers.find(r => r.service === service);
       check(Object.isFrozen(item) && !requests.has(service) && old.id === item.previousId &&
         old.image === item.image && old.mountsSha256 === item.mountsSha256 &&
-        (item.state === 'census-gap' ? item.observedId === null : item.state === 'created' && digest(item.observedId)));
+        (item.state === 'census-gap' ? item.observedId === null : ['created','drained'].includes(item.state) && digest(item.observedId)));
       const input = service === 'backend' ? worker : api;
       const bytes = body(JSON.parse(input.toString('utf8')), item, old, inventory, composeVersion, evidence.get(service));
       buffers.push(bytes);

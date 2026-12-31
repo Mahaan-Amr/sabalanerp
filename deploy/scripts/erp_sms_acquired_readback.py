@@ -122,12 +122,19 @@ def _acquired_readback(*, lock, prepared, identity, advisory_pid):
         raise RuntimeError('ERP_SMS_ACQUIRED_READBACK_HOLD') from None
 
 
-def _verify_early_lease(lock, *, current, database, advisory_pid, phase, expiry=None):
+def _verify_early_lease(lock, *, current, database, advisory_pid, phase, expiry=None, aborted=False):
     held = lock.check()
     operation, target = current['deploymentId'], current['targetCommit']
     _require(re.fullmatch(RELEASE, operation) and re.fullmatch('[a-f0-9]{40}', target)
              and re.fullmatch('[a-f0-9]{64}', current['leaseToken'])
              and phase in ('LEASE_ACQUIRED', 'MAINTENANCE_REQUESTED', 'TRAFFIC_BLOCKED'))
+    _require(type(aborted) is bool and (not aborted or (phase == 'TRAFFIC_BLOCKED' and expiry is None)))
+    ownership = f"""d.phase='{phase}' AND d."activeKey"='production' AND d."completedAt" IS NULL
+        AND d."leaseExpiresAt" > (clock_timestamp() AT TIME ZONE 'UTC') + interval '30 seconds'"""
+    if aborted:
+        ownership = """d.phase='ABORTED' AND d."activeKey" IS NULL AND d."completedAt" IS NOT NULL
+            AND d."completedAt" >= d."heartbeatAt" AND NOT EXISTS
+            (SELECT FROM public.deployment_operations WHERE "activeKey" IS NOT NULL)"""
     expires = first = ''
     if expiry is not None:
         _require(phase == 'LEASE_ACQUIRED' and current['phase'] == 'PREFLIGHT')
@@ -162,12 +169,11 @@ def _verify_early_lease(lock, *, current, database, advisory_pid, phase, expiry=
           WHERE phase IN ('RECOVERY_REQUIRED','COMPLETED_WITH_NOTIFICATION_FAILURE'))
         AND EXISTS (SELECT FROM public.deployment_operations d
           WHERE d.id='{operation}' AND d."releaseId"='{operation[7:]}' AND d."targetCommit"='{target}'
-            AND d.phase='{phase}' AND d."activeKey"='production' AND d."completedAt" IS NULL
+            AND {ownership}
             AND d."checkpointJson" IS NULL {first}
             AND sha256(convert_to(d.owner,'UTF8'))=decode('{owner}','hex')
             AND sha256(convert_to(d."leaseToken",'UTF8'))=decode('{token}','hex')
-            {expires}
-            AND d."leaseExpiresAt" > (clock_timestamp() AT TIME ZONE 'UTC') + interval '30 seconds'));
+            {expires}));
       ROLLBACK;"""
     row = pg.bounded_query([pg.PSQL, '-XwqAt', '-v', 'ON_ERROR_STOP=1', '-h', pg.SOCKET,
                             '-p', '5432', '-U', database['operator'], '-d',

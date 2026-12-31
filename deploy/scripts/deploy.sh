@@ -2115,7 +2115,7 @@ async function run(){
     assert.ok(maintenance==='1' && !recoveryId && !recoveryHash && args.length===8 && args[7]===planHash &&
       exists(session) && (earlyReturn ? args[6]==='MUTATION_STARTED' &&
       !exists(path.join(reports,'protected-configuration.current.json')) :
-      enrolled && ['MUTATION_STARTED','MIGRATIONS_APPLIED','RELEASE_STARTED'].includes(args[6])));
+      enrolled && ['MUTATION_STARTED','MIGRATIONS_APPLIED','RELEASE_STARTED','GATES_PASSED'].includes(args[6])));
     checkLock();
   }
   const comparingPc03=command==='pc03-preflight';
@@ -2144,7 +2144,7 @@ async function run(){
       !exists(path.join(reports,'protected-configuration.current.json')) && enrolled);
     checkLock();
   }
-  const installing=['installation-preflight','installation-inventory','installation-drain-check','installation-drain','installation-drained','installation-prepare','installation-stage','installation-initialize'].includes(command);
+  const installing=['installation-preflight','installation-inventory','installation-drain-check','installation-drain','installation-drained','installation-drain-recover','installation-prepare','installation-stage','installation-initialize'].includes(command);
   if(installing){
     assert.ok(maintenance==='1' && !recoveryId && !recoveryHash && args.length===8 && digest.test(args[7]));
     assert.equal(enrolled,command==='installation-initialize');

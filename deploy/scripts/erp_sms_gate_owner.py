@@ -32,11 +32,13 @@ def _run_native_gates(*, lock, session, identity, pin, candidate, deadline, boun
     """Run exactly one gate command and retain both private report readers."""
     env = {}
     try:
+        unchanged = mode == 'PREVIOUS_UNCHANGED'
         require(type(lock) is InheritedHost and lock.fd == 9 and Path.cwd() == ROOT
-                and mode in ('RELEASE', 'ROLLBACK') and session['phase'] == mode + '_STARTED'
-                and re.fullmatch('[a-f0-9]{64}', checkpoint_hash))
+                and ((unchanged and session['phase'] == 'TRAFFIC_BLOCKED' and checkpoint_hash is None)
+                     or (mode in ('RELEASE', 'ROLLBACK') and session['phase'] == mode + '_STARTED'
+                         and re.fullmatch('[a-f0-9]{64}', checkpoint_hash))))
         rollback = mode == 'ROLLBACK'
-        if rollback:
+        if rollback or unchanged:
             require(candidate == pin['fleet']['backend']['container'])
         owner, held = os.getpid(), lock.check()
         host = observer()
@@ -48,7 +50,7 @@ def _run_native_gates(*, lock, session, identity, pin, candidate, deadline, boun
         prefix = 'ingress-' + operation + '-' + mode + '-' + nginx
         overlay, hosts = state / (prefix + '.yml'), state / (prefix + '.hosts')
         reports = ROOT / 'reports/deploy'
-        target = reports / (operation + ('.rollback.json' if rollback else '.json'))
+        target = reports / (operation + ('.rollback.json' if rollback else '.previous.json' if unchanged else '.json'))
         shared = _DIRECTORY / 'deployment-report.json'
 
         def remaining():
@@ -72,14 +74,14 @@ def _run_native_gates(*, lock, session, identity, pin, candidate, deadline, boun
             return result.stdout, pins
 
         boundary()
-        receipt = _sms_checkpoint_retention(lock=lock, session=session, stage='AFTER_CHECKPOINT')
+        receipt = {} if unchanged else _sms_checkpoint_retention(lock=lock, session=session, stage='AFTER_CHECKPOINT')
         graph = transport.render_graph(ENV_FILE, identity, ROOT)
         require(transport.verify_control_graph(operation, graph, candidate)
                 == transport.verify_original_roles(identity, graph, pin['release']['operation']))
         control, = json.loads(_docker('image', 'inspect', session['controlImage']))
         args, env = _drained_command(session=session, identity=identity, graph=graph, image_inspect=control,
-            action='rollback-gates' if rollback else 'release-gates', after_retention=True,
-            retention_sha256=receipt['DEPLOYMENT_REMOTE_RETENTION_RECEIPT_SHA256'])
+            action='previous-gates' if unchanged else 'rollback-gates' if rollback else 'release-gates',
+            after_retention=not unchanged, retention_sha256=receipt.get('DEPLOYMENT_REMOTE_RETENTION_RECEIPT_SHA256'))
         require(all(env[key] == value for key, value in receipt.items())
                 and env['DEPLOYMENT_GATE_MODE'] == mode
                 and env['DEPLOYMENT_ALLOW_MISSING_PERFORMANCE_EXPORT_TABLE'] == 'false'
@@ -123,8 +125,12 @@ def _run_native_gates(*, lock, session, identity, pin, candidate, deadline, boun
             gates = report['gates']
             # deployment-gates.js skips the three release-only migration checks during rollback.
             expected_names = _NAMES[:1] + _NAMES[4:] if rollback else _NAMES
+            if unchanged:
+                expected_names = _NAMES[:1] + _NAMES[4:-2] + _NAMES[-1:]
             require(tuple(row['name'] for row in gates) == expected_names
                     and all(row['passed'] is True and 'error' not in row for row in gates))
+            if unchanged:
+                return (stamp, second), report
             checkpoint = gates[-2]['details']
             require(checkpoint['checksum'] == checkpoint_hash and checkpoint['releaseId'] == session['releaseId']
                     and checkpoint['remoteReadBack'] is True)
@@ -134,12 +140,12 @@ def _run_native_gates(*, lock, session, identity, pin, candidate, deadline, boun
 
         def verify(current):
             require(ingress() == original and remaining() > 0
-                    and _sms_checkpoint_retention(lock=lock, session=current, stage='AFTER_CHECKPOINT') == receipt)
+                    and (unchanged or _sms_checkpoint_retention(lock=lock, session=current, stage='AFTER_CHECKPOINT') == receipt))
             latest, document = read()
             require(latest == pins and _same_json(document, report) and remaining() > 0)
             return document
 
-        if rollback:
+        if rollback or unchanged:
             # Never retain the rendered environment or expose a transition to the rollback reader.
             _verify_started(candidate, session, remaining)
             boundary()
@@ -196,6 +202,11 @@ def _run_release_gates(*, lock, session, identity, pin, candidate, deadline, bou
             require(live_pair(phase_cut=cut) is None and read()[0] == pins)
             return cut
 
+        def check_gate_files():
+            latest, document = read()
+            require(latest == pins and _same_json(document, report) and remaining() > 0)
+
+        live_pair.retain_gate_files(check_gate_files)
         current = advance(session, 'finish-gates', transition)[0]
         current = advance(current, 'heartbeat', renewal)[0]
         require(admission() is None)
@@ -204,6 +215,7 @@ def _run_release_gates(*, lock, session, identity, pin, candidate, deadline, bou
         # Keep the original file identities and SQL observation alive across
         # the potentially slow independent encrypted checkpoint comparison.
         from erp_sms_checkpoint_owner import _configuration_cut
+        live_pair.begin_enrollment_check()
         _configuration_cut(lock=lock, session=current, plan_raw=plan_raw, maintenance=maintenance,
                            mode='protected', action='verify-enrollment', release_deadline=deadline)
         boundary(current)
@@ -257,7 +269,7 @@ def _verify_started(candidate, session, remaining):
     labels = {'com.docker.compose.project': project, 'com.docker.compose.service': role}
     row = dict(Image=image, State=dict(Running=running), Config=dict(Labels=labels, Env=entries))
     script = Path(__file__).with_name('customer-cheque-release.mjs')
-    rollback = session['phase'] == 'ROLLBACK_STARTED'
+    rollback = session['phase'] in ('ROLLBACK_STARTED', 'TRAFFIC_BLOCKED')
     if rollback:
         args = ['verify-retained', ROOT / 'reports/deploy/active-deployment-session.json', session['deploymentId']]
     else:

@@ -1,3 +1,4 @@
+import {recoveryIndex} from './biometric-recovery-issuer-policy.mjs';
 import {collectInstallationReview} from './biometric-installation-review.mjs';
 // Backup storage owner only, under its original exclusive FD 9. The owner
 // authenticates the decision and observation through independent custody.
@@ -11,7 +12,7 @@ import {verifyIndependentResponse} from './biometric-independent-response.mjs';
 import {
   withIndependentBiometricPreflight, withIndependentReaderInventory,
   withIndependentDrainedReaders, withIndependentReturn, withIndependentInitialization, withIndependentPreparation, withIndependentStagedReaders,
-  withIndependentReaderDrainCheck, withIndependentReaderDrain, withIndependentWorkerStage, withIndependentPc03
+  withIndependentReaderRecovery, withIndependentReaderDrainCheck, withIndependentReaderDrain, withIndependentWorkerStage, withIndependentPc03
 } from './biometric-registry-issuer-validation.mjs';
 
 const validators = new Map([
@@ -99,7 +100,7 @@ function issuerKey(publicKey) {
 function responseFor(proposal,publicKey) {
   const key = issuerKey(publicKey);
   const {kind,requestSha256,...claims} = proposal;
-  const proof = enrollment(kind) || inner(kind) || pc03(kind) || kind === 'early-return' || kind === 'enrolled-return' ? proposal.proof : {...claims,format:'sabalan-biometric-installation-gate/v1',target:'production',
+  const proof = enrollment(kind) || inner(kind) || pc03(kind) || kind === 'early-return' || kind === 'enrolled-return' ? proposal.proof : {...claims,format:kind==='reader-recovery-step'?'sabalan-biometric-reader-recovery-step/v1':'sabalan-biometric-installation-gate/v1',target:'production',
     independentAdmission:proposal.binding.approvalSha256};
   const payload = file({format,kind,approved:true,requestSha256,proof});
   const signature = sign(null,Buffer.concat([Buffer.from(format+'\n'),payload]),key);
@@ -132,14 +133,34 @@ export async function issueAutomaticInstallation(operationId,command,kind) {
     (kind === 'enrolled-return' && command === 'enrolled-rollback-carriers');
   const initializing = command === 'installation-initialize' &&
     (inner(kind) || kind === 'installation-gate' || kind === 'installation-completion');
-  check(returning || initializing || (validators.has(command) && (kind === 'installation-gate' ||
+  const recovering = command === 'installation-drain-recover' && ['installation-gate','reader-recovery-step'].includes(kind);
+  check(recovering || returning || initializing || (validators.has(command) && (kind === 'installation-gate' ||
     (kind === 'installation-staged' && command === 'installation-stage'))));
   for (const path of ['/etc','/etc/sabalan','/srv',recovery,'/run']) directory(path);
 
   const automatic = await collectInstallationReview(operationId,command,kind);
-  const validate = initializing ? (id,consume)=>withIndependentInitialization(id,kind,consume)
+  const validate = recovering ? (id,consume)=>withIndependentReaderRecovery(id,kind,consume)
+    : initializing ? (id,consume)=>withIndependentInitialization(id,kind,consume)
     : returning ? (id,consume)=>withIndependentReturn(id,consume,kind) : kind === 'installation-staged' ? withIndependentStagedReaders : validators.get(command);
   return issue(operationId,kind,validate,automatic);
+}
+
+export function checkStopSuccessor(before,after) {
+  if(before.step==='api') {
+    check(after.step==='worker' && same(before.readers[0],after.readers[0]));
+    const [, ,finish,pid]=after.readers[1];
+    check(pid===0 && same(after.readers[1],[...before.readers[1].slice(0,2),finish,0,before.readers[1][4]]));
+    for(const [i,[cid,birth,end,oldPid]] of before.browsers.entries()) {
+      const next=after.browsers[i];
+      check(same(next,[cid,birth,oldPid?next[2]:end,0]) && (!oldPid || Date.parse(next[2])<=Date.parse(finish)));
+    }
+  } else {
+    check(before.step==='worker' && Array.isArray(after) && after.length===2);
+    for(const [i,[cid,birth,end,,claim]] of before.readers.entries()) {
+      const [id,started,finished,,active]=after[i];
+      check(id===cid && started===birth && claim===active && (!i || finished===end));
+    }
+  }
 }
 
 async function issue(operationId,kind,validate,automatic) {
@@ -179,10 +200,47 @@ async function issue(operationId,kind,validate,automatic) {
     const reservation = ledger+'/'+operationId+(kind === 'installation-gate' || kind === 'early-return' || kind === 'enrolled-return' ? '' : '-'+kind);
     fs.mkdirSync(reservation,{mode:0o700});
     syncDirectory(ledger);
+    let acknowledge;
     if (kind === 'early-return' || kind === 'enrolled-return') {
-      // One attempt per authenticated stage even if the client changes its
-      // challenge ID or loses the response during an uncertain publication.
-      fs.mkdirSync(ledger+'/return-'+proposal.binding.stageOperationId,{mode:0o700});
+      // One terminal branch per authenticated stage. A late return consumes
+      // it at API stop. Only the next measured lifetime can extend it.
+      const {stopSha256,closedPairSha256,...base}=proposal.binding;
+      const root=ledger+'/return-'+base.stageOperationId;
+      const cut=proposal.lateObservation;
+      const step=stopSha256 ? cut.step : closedPairSha256 ? 'closed' : null;
+      if(!step || step==='api') {
+        fs.mkdirSync(root,{mode:0o700});
+        syncDirectory(ledger);
+      }
+      if(step) {
+        check(automatic && kind==='enrolled-return' && ['api','worker','closed'].includes(step) &&
+          createHash('sha256').update(JSON.stringify(cut)).digest('hex')===(stopSha256||closedPairSha256));
+        directory(root,true);
+        if(step!=='api') {
+          const prior=step==='worker'?'api':'worker';
+          const previous=JSON.parse(read(root+'/'+prior+'.json',8192));
+          check(same(previous.base,base) && previous.cut.step===prior && previous.operationId!==operationId);
+          checkStopSuccessor(previous.cut,cut);
+        }
+        fs.mkdirSync(root+'/'+step,{mode:0o700});
+        syncDirectory(root);
+        acknowledge=()=>{
+          const fd=fs.openSync(root+'/'+step+'.json','wx',0o400);
+          try {
+            fs.writeFileSync(fd,file({base,cut,operationId}));
+            fs.fsyncSync(fd);
+          } finally { fs.closeSync(fd); }
+          syncDirectory(root);
+        };
+      }
+    }
+    if (proposal.binding.command === 'installation-drain-recover') {
+      check(automatic && /^[a-f0-9]{64}$/.test(proposal.inventorySha256));
+      const index = recoveryIndex({kind,...proposal.binding});
+      const pointer = ledger+'/reader-'+proposal.inventorySha256+'-'+index+'.json';
+      const fd = fs.openSync(pointer,'wx',0o400);
+      try { fs.writeFileSync(fd,file({operationId,policySha256:proposal.policySha256})); fs.fsyncSync(fd); }
+      finally { fs.closeSync(fd); }
       syncDirectory(ledger);
     }
     const response = responseFor(proposal,publicKey);
@@ -260,5 +318,6 @@ sys.exit(renameat2(AT_FDCWD, os.fsencode(sys.argv[1]), AT_FDCWD, os.fsencode(sys
       {env:{LC_ALL:'C'},cwd:'/',stdio:'ignore',timeout:5000});
     syncDirectory(destination);
     syncDirectory(reservation);
+    acknowledge?.();
   } catch { throw new Error('BIOMETRIC_INSTALLATION_ISSUANCE_UNPROVEN'); }
 }

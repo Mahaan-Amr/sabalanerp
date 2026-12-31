@@ -1,4 +1,4 @@
-"""Observe original or independently recreated, never-started rollback readers."""
+"""Verify rollback readers, including independently authorized candidate stops."""
 
 from copy import deepcopy
 import hashlib
@@ -18,6 +18,335 @@ from erp_sms_drain_readback import _stopped_fleet
 from erp_sms_lease import _private
 from native_advisory import InheritedHost
 from native_source import _docker
+
+
+def _late_reader_history(*, host, root, database, baseline, slot, actors):
+    """Verify original ACTIVE -> archived QUIESCENT -> observed ACTIVE -> QUIESCENT.
+
+    Neither a tag nor an EXITED container authenticates a terminal. The owner
+    supplies both live observations from the original lease, never the files.
+    No Engine mutation or authority to stop a process is provided here.
+    """
+    from erp_sms_restored_surroundings import _prior_active
+    from erp_sms_lease import _runtime_clients
+    require(type(actors) is tuple and len(actors) == 2 and re.fullmatch('[a-f0-9]{64}', slot))
+    _runtime_clients(actors)
+    require(len(baseline) == len(set(baseline)) == 2
+            and all(re.fullmatch('[a-f0-9]{64}', d) for d in baseline)
+            and not set(baseline).intersection(v for _, v in actors))
+    seen_ns, seen_pid, terminal_digests = set(), set(), []
+
+    def read(directory, filename, digest, role):
+        host.trusted(directory, True)
+        host.trusted(directory / filename)
+        claim, raw = host.owner.assert_closed(directory, filename)
+        require(claim and claim['phase'] == 'QUIESCENT' and claim['role'] == role
+                and raw == host.owner.encode(claim) and claim['format'] == 'sabalan-runtime-native/v1'
+                and claim['databaseQuiet'] is True and claim['nativeReaped'] is True
+                and type(claim['stoppedBySignal']) is bool
+                and type(claim['nativeStatus']) is int and claim['nativeStatus'] == 0)
+        active = _prior_active(host.owner, claim, digest)
+        guardian = active['guardian']
+        require(type(guardian['pid']) is int and guardian['pid'] == 1
+                and re.fullmatch(r'pid:\[[1-9][0-9]*\]', guardian['pidNamespace'])
+                and guardian['pidNamespace'] not in seen_pid and active['namespace'] not in seen_ns
+                and re.fullmatch('[a-f0-9]{48}', active['instanceId'])
+                and active['namespace'] == 'sabalan-rt-' + active['instanceId']
+                and active['clusterIdentifier'] == database['systemIdentifier']
+                and _same_json(active['initialDatabase'],dict(name='sabalanerp',oid=database['databaseOid'])))
+        seen_ns.add(active['namespace'])
+        seen_pid.add(guardian['pidNamespace'])
+        if role == 'standalone':
+            host.owner.verify_standalone(active, host=host.PG_SOCKET)
+        return active, hashlib.sha256(raw).hexdigest()
+
+    require(database['database'] == 'sabalanerp')
+    locations = ((root, 'standalone'), (root / 'erp-api' / slot, 'erp-api'))
+    for i, (directory, role) in enumerate(locations):
+        namespace, digest = actors[i]
+        active, result = read(directory, 'deployment-runtime-native.json', digest, role)
+        prior_sha = active['previousSha256']
+        require(namespace == active['namespace'] and re.fullmatch('[a-f0-9]{64}', prior_sha))
+        previous, archived = read(directory / 'deployment-runtime-history', prior_sha + '.json', baseline[i], role)
+        require(prior_sha == archived and set(active['guardian']) == set(previous['guardian'])
+                and active['guardian']['bootId'] == previous['guardian']['bootId'])
+        expected = dict(previous, guardian=active['guardian'], namespace=namespace, instanceId=active['instanceId'],
+                        previousSha256=archived)
+        if i:
+            require(previous['workerSha256'] == baseline[0]
+                    and hashlib.sha256(previous['buildId'].encode('ascii')).hexdigest() == slot
+                    and previous['guardian']['bootId'] == worker['guardian']['bootId']
+                    and previous['connection'] == worker['connection']
+                    and previous['commandSha256'] == worker['commandSha256'])
+            expected['workerSha256'] = actors[0][1]
+        else:
+            worker = active
+        require(_same_json(active, expected))
+        terminal_digests.append(result)
+    return tuple(terminal_digests)
+
+
+def _stop_authorized_readers(*, snapshot, lease, approve, signal, guard, deadline):
+    """Single use by the original FD9 owner. Each cut gets a fresh decision.
+
+    Stop the bounded browser set and retained API together, then obtain a new
+    Worker-only authorization over the closed API. Never retry a lost reply.
+    """
+    approvals = set()
+    terminal = {}
+
+    def sample():
+        guard()
+        require(0 < deadline - time.monotonic() <= 900)
+        observed = snapshot()
+        guard()
+        return observed
+
+    before = sample()
+    require(before['readers'][0][3] > 1 and before['readers'][1][3] > 1)
+    for count, step in ((2, 'api'), (1, 'worker')):
+        require(_same_json(sample(),before) and before['step'] == step)
+        check = lease(count)
+        check()
+        digest = hashlib.sha256(json.dumps(before, separators=(',', ':'), allow_nan=False).encode('ascii')).hexdigest()
+        approval = approve(digest)
+        expires = approval['expiresAt']
+        require(type(expires) is int and time.time_ns()//1_000_000 + 30000 < expires
+                and _same_json(approval,dict(format='sabalan-candidate-stop-approval/v1',stopSha256=digest,
+                    expiresAt=expires,decisionSha256=approval['decisionSha256'],operationId=approval['operationId'])))
+        pair = [approval['operationId'],approval['decisionSha256']]
+        require(len(set(pair)) == 2 and all(re.fullmatch('[a-f0-9]{64}', item) and item not in approvals for item in pair))
+        approvals.update(pair)
+        jobs = [('browsers', i) for i in (1,0) if before['browsers'][i][3] > 1] if count == 2 else []
+        jobs.append(('readers',count-1))
+        for group, index in jobs:
+            require(_same_json(sample(),before))
+            check()
+            require(_same_json(sample(),before))
+            row = before[group][index]
+            require(row[3] > 1 and re.fullmatch('[a-f0-9]{64}',row[0]) and row[0] not in terminal)
+            seconds = min(deadline-time.monotonic(), expires/1000-time.time()) - 5
+            require(seconds > 8)
+            lower = time.time_ns()
+            signal(row[0], seconds)
+            observed = sample()
+            stop = observed[group][index]
+            require(stop[3] == 0 and lower <= _nanos(stop[2]) <= time.time_ns()
+                    and _nanos(row[1]) < _nanos(stop[2]) and time.time_ns()//1_000_000 < expires)
+            expected = deepcopy(before)
+            expected[group][index][2:4] = [stop[2],0]
+            if group == 'readers':
+                expected['step'] = 'worker' if index else 'closed'
+            require(_same_json(observed,expected))
+            terminal[row[0]] = stop[2]
+            before = observed
+    lease(0)()
+    require(before['step'] == 'closed' and _same_json(sample(),before))
+    return terminal
+
+
+def _stop_candidate(*, lock, session, pin, host, baseline, ids, actors, browsers, identity,
+                    advisory_pid, metadata, facts, guard, approve, deadline, return_report=None):
+    """Invoke only for the pair authenticated by the retained runtime lease."""
+    import subprocess
+    from erp_native_release import ROOT
+    from erp_sms_lease import _checkpoint_lease, _unique
+    require(type(lock) is InheritedHost and lock.fd == 9 and Path.cwd() == ROOT
+            and os.geteuid() == os.getegid() == 0 and type(deadline) is float
+            and session['phase'] in ('RELEASE_STARTED','GATES_PASSED') and session['bootstrap'] is False
+            and (session['phase']=='GATES_PASSED') == (return_report is not None)
+            and baseline[2][0] == pin['activeSha256'] and len(actors) == len(ids) == 2)
+    owner, held = os.getpid(), lock.check()
+    service, = (s for s in pin['fleet'] if s.startswith('backend-api-'))
+    slot = pin['fleet'][service]['slot']
+    require(service == 'backend-api-' + slot[:48] and re.fullmatch('[a-f0-9]{64}',slot))
+    names = ('frontend','frontend-green')
+    require(tuple(browsers) == names[:len(browsers)])
+    wanted = {role:item['container'] for role,item in pin['fleet'].items()}
+    require(set(wanted) == {*names,service,'backend','nginx','erp-release-edge'}
+            and not set(ids).intersection(wanted.values()))
+    wanted['backend'],wanted[service] = ids
+    retired = _retired_postgres(session['rollbackReleaseSet']['postgres'])
+    expected = sorted([*wanted.values(),retired[0]])
+    require(len(set(expected)) == 7 and all(re.fullmatch('[a-f0-9]{64}',x) for x in expected))
+    projection = (_FORMAT[:-1] + ',{{json .HostConfig.RestartPolicy}},{{json .Config.Image}},'
+                  '{{json .HostConfig.AutoRemove}},{{json (index .Config "StopSignal")}}]')
+    lower = time.time_ns()
+    def inspect(role):
+        cid = wanted[role]
+        raw = _docker('inspect','--type=container','--format',projection,cid)
+        require(0 < len(raw) <= 8192)
+        row = json.loads(raw, object_pairs_hook=_unique)
+        prior = baseline[0][role]
+        image = session['controlImage'] if role == 'backend' else prior[1]
+        require(len(row)==22 and row[:6] == [cid,image,*prior[2:6]] and row[4]==role)
+        if role in ('nginx','erp-release-edge'):
+            require(_same_json(row[:18],prior[:18]))
+            return
+        require(row[20] is False and row[21] in (None,'','SIGTERM','TERM','15')
+                and _same_json(row[18],dict(Name='unless-stopped' if role in names else 'no',MaximumRetryCount=0))
+                and (role in names or row[19] == image)
+                and type(row[17]) is int and type(row[7]) is int and 0 < _nanos(row[15]) < lower)
+        if role in names and role not in browsers:
+            require(_same_json(row[6:15],['exited',0,0,False,False,False,False,False,''])
+                    and row[15] == prior[15] and row[17] == prior[17] and _nanos(row[16]) < lower)
+        else:
+            require(_nanos(row[15]) > _nanos(prior[15]) and row[17] == 0)
+            if role in names:
+                bound = json.loads(browsers[role],object_pairs_hook=_unique)
+                require(bound[15] == row[15] and (row[6] != 'running' or _same_json(row[:18],bound)))
+            if row[6]=='running':
+                require(row[7]>1 and _same_json(row[8:15],[0,False,True,False,False,False,''])
+                        and (role in names or row[16] == '0001-01-01T00:00:00Z'))
+            else:
+                require(_same_json(row[6:15],['exited',0,0,False,False,False,False,False,''])
+                        and _nanos(row[16])>=lower)
+        return [cid,row[15],row[16],row[7]]
+    def current():
+        require(owner==os.getpid() and held==lock.check() and 0<deadline-time.monotonic()<=900)
+        guard()
+        require(owner==os.getpid() and held==lock.check() and 0<deadline-time.monotonic()<=900)
+
+    def reader(index):
+        role = ('backend',service)[index]
+        row = inspect(role)
+        cid,_,_,pid = row
+        directory = _DIRECTORY if not index else _DIRECTORY/'erp-api'/slot
+        marker = directory/'deployment-runtime-native.json'
+        host.trusted(marker)
+        if pid:
+            claim,raw = host.owner.read_state(marker)
+            require(raw == host.owner.encode(claim) and hashlib.sha256(raw).hexdigest()==actors[index][1]
+                    and claim['phase']=='ACTIVE' and cid in Path(f'/proc/{pid}/cgroup').read_text())
+            host.verify_guardian(pid,claim)
+            host.verify_fd9(directory,pid,claim)
+        else:
+            from erp_sms_restored_surroundings import _prior_active
+            stopped, raw = host.owner.assert_closed(directory)
+            require(stopped and stopped['nativeReaped'] is True and stopped['databaseQuiet'] is True
+                    and type(stopped['nativeStatus']) is int and stopped['nativeStatus']==0
+                    and type(stopped['stoppedBySignal']) is bool and raw==host.owner.encode(stopped))
+            claim = _prior_active(host.owner, stopped, actors[index][1])
+            host.verify_old_namespace(directory)
+        require(claim['namespace']==actors[index][0] and claim['clusterIdentifier']==identity['systemIdentifier']
+                and claim['initialDatabase']==dict(name='sabalanerp',oid=identity['databaseOid']))
+        if index:
+            require(claim['role']=='erp-api' and claim['workerSha256']==actors[0][1])
+        else:
+            host.owner.verify_standalone(claim,host=host.PG_SOCKET)
+        return [*row,actors[index][1]]
+
+    def snapshot():
+        observed = _docker('ps','--all','--quiet','--no-trunc','--filter',
+                           'label=com.docker.compose.project=sabalanerp').decode('ascii').splitlines()
+        require(sorted(observed)==expected and _retired_postgres(session['rollbackReleaseSet']['postgres'])==retired)
+        for role in ('nginx','erp-release-edge'):
+            inspect(role)
+        readers=[reader(0),reader(1)]
+        require(not readers[1][3] or readers[0][3])
+        step='api' if readers[1][3] else 'worker' if readers[0][3] else 'closed'
+        return dict(format='sabalan-candidate-stop/v1',deploymentId=session['deploymentId'],
+                    targetCommit=session['targetCommit'],phase=session['phase'],step=step,readers=readers,
+                    browsers=[inspect(n) for n in names])
+
+    def lease(count):
+        def observed(i):
+            require(held==lock.check() and owner==os.getpid() and time.monotonic()<deadline and reader(i)[3]>1)
+            return actors[i]
+        opts = dict(pair=lambda:(observed(0),observed(1))) if count==2 else dict(worker=lambda:observed(0)) if count else {}
+        current()
+        check, document, *recorded = _checkpoint_lease(lock, session, identity, advisory_pid,
+                                                       phase=session['phase'], return_report=return_report, **opts)
+        require(_same_json(document,metadata) and recorded==facts)
+        return check
+
+    def shutdown(cid,seconds):
+        require(owner==os.getpid() and held==lock.check() and deadline-time.monotonic()>seconds)
+        result = subprocess.run(['/usr/bin/docker','--host=unix:///var/run/docker.sock','stop','--timeout','-1',cid],
+            cwd=ROOT,stdin=subprocess.DEVNULL,capture_output=True,timeout=seconds,
+            env={'PATH':'/usr/bin:/bin','LC_ALL':'C'})
+        require(result.returncode==0 and not result.stderr and result.stdout==(cid+'\n').encode('ascii'))
+
+    stops = _stop_authorized_readers(snapshot=snapshot,lease=lease,approve=approve,guard=current,
+                                     signal=shutdown,deadline=deadline)
+    return {name:[wanted[name],json.loads(raw)[15],stops[wanted[name]]] for name,raw in browsers.items()}
+
+
+def _late_candidate_census(*, host, session, pin, baseline, database, ids, actors, guard, quiet, browser_stops=None):
+    """Read a closed candidate only after both live identities were verified.
+
+    The signed return owner must independently authorize vacating these exact
+    carriers. This reader never sends a signal, removes a grant or uses the
+    created-carrier census as proof that these processes did not run.
+    """
+    from erp_sms_lease import _unique
+    require(session['phase'] in ('RELEASE_STARTED','GATES_PASSED') and session['bootstrap'] is False
+            and session['previousApplicationTopology'] == session['targetApplicationTopology'] == 'erp-only'
+            and baseline[2][0] == pin['activeSha256'] and type(ids) is tuple and len(set(ids)) == len(ids) == 2
+            and not set(ids).intersection(row['container'] for row in pin['fleet'].values())
+            and all(re.fullmatch('[a-f0-9]{64}', cid) for cid in ids))
+    role, = [name for name in pin['fleet'] if name.startswith('backend-api-')]
+    slot = pin['fleet'][role]['slot']
+    require(role == 'backend-api-' + slot[:48] and pin['fleet']['backend']['image']
+            == session['rollbackReleaseSet']['backend'] != session['controlImage'])
+    wanted = {name:row['container'] for name, row in pin['fleet'].items()}
+    wanted.update(backend=ids[0])
+    wanted[role] = ids[1]
+    require(set(wanted) == {'backend',role,'frontend','frontend-green','nginx','erp-release-edge'})
+    retired = _retired_postgres(session['rollbackReleaseSet']['postgres'])
+    expected = sorted([*wanted.values(),retired[0]])
+    require(len(set(expected)) == 7)
+    projection = _FORMAT[:-1] + ',{{json .HostConfig.RestartPolicy}},{{json .Config.Image}}]'
+
+    def claims():
+        guard()
+        host.owner.assert_api_fleet_closed(_DIRECTORY)
+        digests = _late_reader_history(host=host,root=_DIRECTORY,database=database,
+            baseline=baseline[2],slot=slot,actors=actors)
+        quiet()
+        guard()
+        return digests
+
+    def census():
+        terminal = claims()
+        observed = _docker('ps','--all','--quiet','--no-trunc','--filter',
+                           'label=com.docker.compose.project=sabalanerp').decode('ascii').splitlines()
+        require(sorted(observed) == expected and _retired_postgres(session['rollbackReleaseSet']['postgres']) == retired)
+        readers = []
+        for name, cid in wanted.items():
+            raw = _docker('inspect','--type=container','--format',projection,cid)
+            require(0 < len(raw) <= 8192)
+            row = json.loads(raw,object_pairs_hook=_unique)
+            old = baseline[0][name]
+            require(len(row) == 20 and row[0] == cid and row[2:6] == old[2:6]
+                    and row[3:6] == ['sabalanerp',name,'False'])
+            if name in ('nginx','erp-release-edge'):
+                require(_same_json(row[:18],old[:18]))
+                continue
+            require(_same_json(row[6:15],['exited',0,0,False,False,False,False,False,''])
+                    and 0 < _nanos(row[15]) < _nanos(row[16]) <= time.time_ns())
+            if name in ('frontend','frontend-green'):
+                require(row[1] == old[1])
+                if browser_stops and name in browser_stops:
+                    require([cid,row[15],row[16]] == browser_stops[name] and _nanos(row[15]) > _nanos(old[15])
+                            and type(row[17]) is int and row[17]==0)
+                else:
+                    require(row[15] == old[15] and _same_json(row[17],old[17]))
+                continue
+            image = session['controlImage'] if name == 'backend' else old[1]
+            require(row[1] == row[19] == image and _nanos(row[15]) > _nanos(old[15])
+                    and _same_json(row[17:19],[0,dict(Name='no',MaximumRetryCount=0)]))
+            readers.append((cid,row[15],row[16]))
+        require(claims() == terminal)
+        return terminal, tuple(sorted(readers))
+
+    before = census()
+
+    def recheck():
+        require(census() == before)
+        return list(ids)
+
+    return recheck, claims, before[0]
 
 
 def _rollback_census(*, lock, guard, session, identity, pin, baseline, started, deadline, returned=None):
@@ -50,6 +379,14 @@ def _rollback_census(*, lock, guard, session, identity, pin, baseline, started, 
             require(0 < len(raw) <= 4096)
             row = json.loads(raw)
             prior = initial[role]
+            if role in browser_stops:
+                require(late and role in ('frontend','frontend-green') and len(row)==18
+                        and _same_json(row[:6],prior[:6]) and row[0]==item['container']
+                        and _same_json(row[6:15],['exited',0,0,False,False,False,False,False,''])
+                        and [row[0],row[15],row[16]]==browser_stops[role]
+                        and start < _nanos(row[15]) < _nanos(row[16]) <= time.time_ns()
+                        and type(row[17]) is int and row[17]==0)
+                continue
             if returned is not None and role in ('backend', api):
                 from erp_sms_restored_surroundings import _returned_row
                 created = _returned_row(item, prior)
@@ -68,6 +405,11 @@ def _rollback_census(*, lock, guard, session, identity, pin, baseline, started, 
                         and 0 < _nanos(row[15]) <= start <= _nanos(row[16]) <= time.time_ns())
         host.owner.assert_api_fleet_closed(_DIRECTORY)
         # The API's Worker reference alone cannot identify the drained API.
+        if late is not None:
+            actors, terminals = late
+            require(_late_reader_history(host=host,root=_DIRECTORY,database=database,
+                baseline=(worker_hash,api_hash),slot=slot,actors=tuple(map(tuple,actors))) == tuple(terminals))
+            return
         for directory, digest in ((_DIRECTORY, worker_hash), (_DIRECTORY / 'erp-api' / slot, api_hash)):
             claim, raw = host.owner.assert_closed(directory)
             require(claim and claim['activeClaimSha256'] == digest and host.owner.encode(claim) == raw
@@ -112,12 +454,21 @@ def _rollback_census(*, lock, guard, session, identity, pin, baseline, started, 
         require(type(lock) is InheritedHost and lock.fd == 9 and callable(guard)
                 and type(deadline) is float and 0 < deadline - time.monotonic() <= 900
                 and (session['phase'] == 'MUTATION_STARTED' if returned is None else
-                     session['phase'] in ('MUTATION_STARTED', 'MIGRATIONS_APPLIED', 'RELEASE_STARTED')))
+                     session['phase'] in ('MUTATION_STARTED', 'MIGRATIONS_APPLIED', 'RELEASE_STARTED', 'GATES_PASSED')))
         parent, held, host = os.getpid(), lock.check(), observer()
         original, database, armed = deepcopy((session, identity, pin))
         initial, _, (worker_hash, api_hash) = deepcopy(baseline)
         start = _nanos(started)
+        require('closedCandidate' not in armed)
+        late = deepcopy(returned.get('closedCandidate')) if returned is not None else None
+        browser_stops = deepcopy(returned.get('closedBrowsers',{})) if returned is not None else {}
+        require(not browser_stops or (late and set(browser_stops) <= {'frontend','frontend-green'}))
         fleet = deepcopy(returned['fleet']) if returned is not None else armed['fleet']
+        if session['phase']=='GATES_PASSED':
+            require(late and set(browser_stops)=={'frontend','frontend-green'})
+        if late is not None:
+            require(session['phase'] in ('RELEASE_STARTED','GATES_PASSED')
+                    and sum('returnedRow' in r for r in fleet.values()) == 2)
         fixed = {'backend', 'frontend', 'frontend-green', 'nginx', 'erp-release-edge'}
         api, = set(fleet) - fixed
         slot = fleet[api]['slot']
@@ -216,7 +567,7 @@ def _rollback_census(*, lock, guard, session, identity, pin, baseline, started, 
 def _returned_carriers(session, pin, reply, suffix, staged, inventory, reference):
     """Bind the owner-only result to the exact appended journal and original images."""
     phase = session['phase']
-    require(phase in ('MUTATION_STARTED', 'MIGRATIONS_APPLIED', 'RELEASE_STARTED')
+    require(phase in ('MUTATION_STARTED', 'MIGRATIONS_APPLIED', 'RELEASE_STARTED', 'GATES_PASSED')
             and len(suffix) == 4 and all(event['phase'] == phase for event in suffix)
             and [event['event'] for event in suffix] == [
                 'biometric-enrolled-return-prepared', 'biometric-enrolled-reader-created',
@@ -257,9 +608,9 @@ def _returned_carriers(session, pin, reply, suffix, staged, inventory, reference
 
 
 def _return_enrolled(*, session, pin, history, pair, seal, initialized, dispatch, quiet, guard):
-    """Call the sole enrollment owner only for the original never-started pair."""
+    """Submit only the independently observed, fully inactive pair for return."""
     phase = session['phase']
-    require(phase in ('MUTATION_STARTED', 'MIGRATIONS_APPLIED', 'RELEASE_STARTED'))
+    require(phase in ('MUTATION_STARTED', 'MIGRATIONS_APPLIED', 'RELEASE_STARTED', 'GATES_PASSED'))
     guard()
     quiet()
     staged = pair()

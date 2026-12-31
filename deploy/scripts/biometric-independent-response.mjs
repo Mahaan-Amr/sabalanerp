@@ -37,7 +37,9 @@ export function verifyIndependentResponse({proposal, request, response, publicKe
     const closed = binding.command === 'installation-drained';
     const drain = binding.command === 'installation-drain';
     const checking = binding.command === 'installation-drain-check';
-    const reader = closed || checking || drain || binding.command === 'installation-inventory';
+    const recovering = binding.command === 'installation-drain-recover';
+    const recoveryStep = recovering && kind === 'reader-recovery-step';
+    const reader = recovering || closed || checking || drain || binding.command === 'installation-inventory';
     const registration = kind === 'registration' || kind === 'registration-prepared';
     const early = kind === 'early-return';
     const returning = early || kind === 'enrolled-return';
@@ -45,7 +47,7 @@ export function verifyIndependentResponse({proposal, request, response, publicKe
     const completing = kind === 'installation-completion';
     const initializing = binding.command === 'installation-initialize';
     const enrollment = kind === 'carrier' || kind === 'deployment';
-    if (!enrollment && !registration && !returning && !inner) check((staged ? stage : completing ? initializing : kind === 'installation-gate') &&
+    if (!enrollment && !registration && !returning && !inner) check((staged ? stage : completing ? initializing : recoveryStep || kind === 'installation-gate') &&
       (initializing || prepare || stage || reader || binding.command === 'installation-preflight') &&
       binding.phase === (stage || initializing ? 'MUTATION_STARTED' : prepare ? 'REMOTE_CHECKPOINT_VERIFIED' : reader ? 'TRAFFIC_BLOCKED' : 'PREFLIGHT') &&
       [operationId, proposal.policySha256, proposal.sourceSha256, binding.approvalSha256,
@@ -102,7 +104,7 @@ export function verifyIndependentResponse({proposal, request, response, publicKe
         binding.command === 'enrolled-rollback-carriers' && binding.generation === 1 &&
         digest(binding.recoveryReference) && digest(binding.journalAnchor) && binding.stagedIds.length === 2 &&
         new Set(binding.stagedIds).size === 2 && binding.stagedIds.every(digest)) &&
-        ['MUTATION_STARTED','MIGRATIONS_APPLIED','RELEASE_STARTED'].includes(binding.phase) &&
+        ['MUTATION_STARTED','MIGRATIONS_APPLIED','RELEASE_STARTED','GATES_PASSED'].includes(binding.phase) &&
         same(signed,{format:'sabalan-biometric-independent/v1',kind,approved:true,requestSha256:proposal.requestSha256,
           proof:proposal.proof}) && p.format === 'sabalan-biometric-carriers/v1' && p.target === 'production' &&
         p.operationId === operationId && p.releaseId === binding.releaseId && p.recoveryReference === binding.recoveryReference &&
@@ -138,7 +140,7 @@ export function verifyIndependentResponse({proposal, request, response, publicKe
     }
     check(signed.format === 'sabalan-biometric-independent/v1' && signed.kind === kind &&
       signed.approved === true && signed.requestSha256 === proposal.requestSha256 &&
-      p.format === 'sabalan-biometric-installation-gate/v1' && p.target === 'production' &&
+      p.format === (recoveryStep?'sabalan-biometric-reader-recovery-step/v1':'sabalan-biometric-installation-gate/v1') && p.target === 'production' &&
       p.operationId === operationId && same(p.binding, binding) &&
       p.independentAdmission === binding.approvalSha256 && same(p.manifest, manifest) &&
       p.recoveryHandoff === recoveryHandoff && p.rollbackReleaseSetSha256 === rollbackReleaseSetSha256);
@@ -156,13 +158,46 @@ export function verifyIndependentResponse({proposal, request, response, publicKe
       check(p.observedAt === proposal.observedAt && p.readBackAt === proposal.readBackAt &&
         p.validFrom <= p.observedAt && p.observedAt < p.readBackAt && p.readBackAt <= now &&
         p.sourceSha256 !== p.independentReadback);
-      if (closed) {
+      if (closed || recovering) {
+        check(digest(proposal.drainOperationId) && proposal.drainOperationId !== operationId &&
+          p.drainOperationId === proposal.drainOperationId && digest(proposal.drainDecisionSha256) &&
+          p.drainDecisionSha256 === proposal.drainDecisionSha256);
+      }
+      if (recovering) {
+        const {kind: omitted,requestSha256,...claims} = proposal;
+        check(same(p,{...claims,format:'sabalan-biometric-'+kind+'/v1',target:'production',
+          independentAdmission:binding.approvalSha256}) && binding.installation === null &&
+          p.unknownCount === 0 && !Object.hasOwn(p,'closureSha256') &&
+          p.recoveryExecutorSha256 === manifest.earlyRecovery && p.rebindWriterSha256 === manifest.earlyRecovery &&
+          p.executorSha256 === manifest.earlyRecovery && digest(p.drainOperationId) && p.drainOperationId !== operationId);
+        if (recoveryStep) {
+          check(digest(p.workerSha256) && digest(binding.gateOperationId) && binding.gateOperationId !== operationId &&
+            same(p.remaining,[...new Set(p.remaining)]) && p.remaining.every(digest) &&
+            ['stage','index','previousReadback','recoveryIntentSha256','recoveryHandoff','recoveryReadySha256',
+              'inventorySha256','rollbackInventory','drainIntentSha256'].every(k=>binding[k]===p[k]) &&
+            ['intent','before','after'].includes(p.stage) &&
+            (p.stage==='intent'?p.carrier===null && p.index===-1:
+              p.stage==='before'?same(p.carrier,binding.exited) && p.remaining.includes(p.carrier.id):
+              p.carrier.id===binding.exited.id && p.carrier.status==='running' &&
+              (p.carrier.health==='healthy' || (p.carrier.health==='maintenance-closed' && p.remaining.length===0 &&
+                p.carrier.id==='54af2b78e0ab4edb2b6c35d831ea25127316a88b17818d10bbb383b4f2361f8c' &&
+                p.carrier.image==='sha256:1c079f5e0b3f12bd410ccb8b2dc267d19426b961394fddd911131497784d6f13' &&
+                p.carrier.service==='backend-api-eef95fa19bdf392147f29ef40d825e292a10511308981c54')) &&
+              !p.remaining.includes(p.carrier.id)));
+          check(Object.hasOwn(binding,'rebindWorkerSha256') ?
+            p.stage==='before' && binding.rebindWorkerSha256===p.workerSha256 && digest(p.rebindGrantSha256)
+            : !Object.hasOwn(p,'rebindGrantSha256'));
+        } else check(p.stopped.length > 0 && p.stopped.length===p.finished.length &&
+          p.stopped.length===p.terminalClaims.length && p.stopped.every(digest) &&
+          p.finished.every(Number.isSafeInteger) && !Object.hasOwn(p,'rebindGrantSha256'));
+      }
+      if (closed || (recovering && !recoveryStep)) {
         check(Array.isArray(p.terminalClaims) && p.terminalClaims.length > 0 && p.terminalClaims.every(digest) &&
           same(p.terminalClaims, proposal.terminalClaims) &&
           ['remainingDescendants','remainingSessions','preparedTransactions'].every(k=>p[k] === 0 && proposal[k] === 0) &&
           ['sqlQuietSha256','descendantClosureSha256'].every(k=>digest(p[k]) && p[k] === proposal[k]));
       }
-      if (checking || drain || closed) {
+      if (recovering || checking || drain || closed) {
         if (checking) check(!Object.hasOwn(proposal, 'drainIntentSha256') && !Object.hasOwn(p, 'drainIntentSha256'));
         else check(digest(proposal.drainIntentSha256) && p.drainIntentSha256 === proposal.drainIntentSha256);
         for (const key of ['heartbeat', 'executorSha256', 'recoveryReadySha256'])

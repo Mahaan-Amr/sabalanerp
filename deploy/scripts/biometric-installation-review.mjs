@@ -4,7 +4,8 @@ import fs from 'node:fs';
 import {randomBytes,createHash} from 'node:crypto';
 import {isDeepStrictEqual as same} from 'node:util';
 import {fileURLToPath} from 'node:url';
-import {installationReviewInputs, independentDrainIntent} from './biometric-registry-issuer-validation.mjs';
+import {recoveryPolicy} from './biometric-recovery-issuer-policy.mjs';
+import {installationReviewInputs, independentDrainIntent,journal} from './biometric-registry-issuer-validation.mjs';
 
 const file = obj => Buffer.from(JSON.stringify(obj)+'\n');
 const sha = data => createHash('sha256').update(data).digest('hex');
@@ -14,7 +15,7 @@ function check(ok) { if (!ok) throw failure(); }
 
 function extendedObservation(command) {
   return command === 'installation-drain-check' || command === 'installation-drain' ||
-    ['installation-drained','installation-prepare','installation-stage','installation-initialize',
+    ['installation-drained','installation-drain-recover','installation-prepare','installation-stage','installation-initialize',
         'early-rollback-carriers','enrolled-rollback-carriers'].includes(command);
 }
 
@@ -54,7 +55,8 @@ function evidence(inputs, challenge, reply, started) {
   const {operationId,command,kind} = challenge;
   const {source,deployment,readback} = reply;
   const preflight = command === 'installation-preflight';
-  const reader = ['installation-inventory','installation-drain-check','installation-drain','installation-drained'].includes(command);
+  const recovering = command === 'installation-drain-recover';
+  const reader = recovering || ['installation-inventory','installation-drain-check','installation-drain','installation-drained'].includes(command);
   const sourceBytes = file(source);
   const records = new Map([['source.json',sourceBytes]]);
   const {manifest,sessionPath,approvalSha256,maintenanceSha256} = m;
@@ -96,7 +98,12 @@ function evidence(inputs, challenge, reply, started) {
   if (reader) {
     check(same(e,source.readerRecovery));
     Object.assign(policy,{heartbeat:source.heartbeat,executorSha256:m.executorSha256});
-    if (command === 'installation-drained') {
+    if (recovering) {
+      const inventory = journal(Buffer.from(deployment)).find(r=>r.event==='biometric-reader-inventory').details.inventory;
+      const {fields,intent} = recoveryPolicy(inputs,policy,source,inventory);
+      Object.assign(policy,fields);
+      if (intent) records.set('intent.json',intent);
+    } else if (command === 'installation-drained') {
       const {intent,drainOperationId} = inputs.drain;
       records.set('intent.json',file(intent));
       Object.assign(policy,{drainOperationId,drainDecisionSha256,drainIntentSha256:sha(file(intent)),

@@ -18,6 +18,7 @@ def _review_kind(command, kind):
     return ((kind == 'installation-gate' and command in {
         'installation-preflight','installation-inventory','installation-drain-check','installation-drain',
         'installation-drained','installation-prepare','installation-stage','installation-initialize'}) or
+        (command == 'installation-drain-recover' and kind in {'installation-gate','reader-recovery-step'}) or
         (command == 'verify-enrollment' and kind in {'carrier','deployment'}) or
         (command == 'register-pc03' and kind in {'registration','registration-prepared'}) or
         (kind == 'installation-staged' and command == 'installation-stage') or
@@ -35,7 +36,7 @@ def _launch_review(commit, pins, operation, command, kind):
     entry = 'deploy/scripts/biometric-installation-review.mjs'
     _require(Path(__file__) == base / 'deploy/scripts/erp_biometric_backup_pipe.py' and
              {entry,'deploy/scripts/biometric-installation-issuer.mjs','deploy/scripts/erp_worker_custody.py',
-              'deploy/scripts/biometric-registry-issuer-validation.mjs',
+              'deploy/scripts/biometric-registry-issuer-validation.mjs','deploy/scripts/biometric-recovery-issuer-policy.mjs',
               'deploy/scripts/erp_legacy_archive.py','deploy/scripts/biometric-legacy-archive.mjs'} <= set(pins))
     lock = Path('/run/lock/sabalan-backup-storage.lock')
     def check():
@@ -68,7 +69,7 @@ def _launch_review(commit, pins, operation, command, kind):
         subprocess.run(['/usr/bin/node',base / entry,operation,command,kind], cwd=base,
             env={'PATH':'/usr/bin:/bin','LC_ALL':'C'}, pass_fds=(9,), stderr=subprocess.DEVNULL,
             timeout=146 if command in ('installation-drain-check', 'installation-drain',
-                    'installation-drained', 'installation-prepare', 'installation-stage', 'installation-initialize',
+                    'installation-drained', 'installation-drain-recover', 'installation-prepare', 'installation-stage', 'installation-initialize',
                     'early-rollback-carriers', 'enrolled-rollback-carriers')
                     else 26, check=True)
         check()

@@ -223,13 +223,19 @@ class RollbackJournal(unittest.TestCase):
             guard.enrolled('MUTATION_STARTED')
 
     def test_closed_enrollment_journal_retains_original_lease_until_rollback(self):
+        self.closed_enrollment(('MIGRATIONS_APPLIED', 'RELEASE_STARTED'))
+
+    def test_closed_gated_return_retains_renewal_before_any_publication(self):
+        self.closed_enrollment(('MIGRATIONS_APPLIED','RELEASE_STARTED','GATES_PASSED'))
+
+    def closed_enrollment(self, phases):
         guard = history._pre_stage_history(lock=self.lock, session=self.session)
         records = [json.loads(row) for row in self.raw.splitlines()]
         prepared = records[-3]['hash']
         self.append('MUTATION_STARTED', 'biometric-installation-completed',
                     dict(installation=prepared, generation=1, operationId='9'*64, recoveryReference='8'*64))
         self.beat('MUTATION_STARTED')
-        for phase in ('MIGRATIONS_APPLIED', 'RELEASE_STARTED'):
+        for phase in phases:
             self.append(phase)
             self.beat(phase)
         self.current = dict(self.session, phase=phase)

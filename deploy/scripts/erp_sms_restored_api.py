@@ -25,14 +25,19 @@ def _restored_binding(host, pin, database, service, prior_digest, terminal, work
     """Compare the archived API and restored Worker before deriving a grant."""
     api = pin['fleet'][service]
     slot, image, container = api['slot'], api['image'], api['container']
-    require(hashlib.sha256(host.owner.encode(worker)).hexdigest() == active and active != pin['activeSha256'])
+    predecessor = pin['activeSha256']
+    if 'closedCandidate' in pin:
+        actors, terminals = pin['closedCandidate']
+        predecessor = actors[0][1]
+        require(actors[1][1] == prior_digest and hashlib.sha256(host.owner.encode(terminal)).hexdigest() == terminals[1])
+    require(hashlib.sha256(host.owner.encode(worker)).hexdigest() == active and active not in (pin['activeSha256'],predecessor))
     host.owner.verify_standalone(worker, host=host.PG_SOCKET)
     require(database['database'] == 'sabalanerp' and database['databaseOid'] != pin['release']['oid']
             and re.fullmatch('[1-9][0-9]{0,9}', database['databaseOid'])
             and worker['initialDatabase'] == dict(name='sabalanerp', oid=database['databaseOid'])
             and terminal['initialDatabase'] == dict(name='sabalanerp', oid=pin['release']['oid'])
             and terminal['clusterIdentifier'] == worker['clusterIdentifier'] == database['systemIdentifier']
-            == pin['release']['system'] and terminal['workerSha256'] == pin['activeSha256']
+            == pin['release']['system'] and terminal['workerSha256'] == predecessor
             and terminal['connection'] == worker['connection'] and terminal['commandSha256'] == worker['commandSha256']
             and terminal['guardian']['bootId'] == worker['guardian']['bootId']
             and terminal['role'] == 'erp-api' and terminal['phase'] == 'QUIESCENT'
@@ -163,7 +168,10 @@ def _restored_api(*, lock, session, pin, observed, baseline, worker, guard, dead
         slot, container = api['slot'], api['container']
         initial = deepcopy(baseline[0][service])
         returned = _returned_row(api, initial)
-        old_worker, old_api = baseline[2]
+        from erp_sms_restored_surroundings import _pre_restore_claims
+        old_worker = baseline[2][0]
+        _, old_api = _pre_restore_claims(armed, baseline)
+        require(returned or 'closedCandidate' not in armed)
         require(original['phase'] == 'ROLLBACK_STARTED' and original['bootstrap'] is False
                 and original['previousApplicationTopology'] == original['targetApplicationTopology'] == 'erp-only'
                 and re.fullmatch(RELEASE, original['deploymentId'])

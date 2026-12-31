@@ -33,10 +33,13 @@ function historicalBeat(rows, heartbeat, phase) {
   const start = one(transitions.filter(row => row.phase === 'RELEASE_STARTED'), 'phase-transition');
   const tail = transitions.slice(transitions.indexOf(start));
   check(same(tail.map(row => row.phase), phase === 'RELEASE_STARTED' ?
-    ['RELEASE_STARTED'] : ['RELEASE_STARTED', 'ROLLBACK_STARTED']) &&
+    ['RELEASE_STARTED'] : phase==='GATES_PASSED' ? ['RELEASE_STARTED','GATES_PASSED'] :
+      ['RELEASE_STARTED', 'ROLLBACK_STARTED']) &&
     transitions[transitions.indexOf(start) - 1]?.phase === 'MIGRATIONS_APPLIED');
   const beat = one(rows.filter(row => row.hash === heartbeat), 'lease-heartbeat');
   check(beat.sequence > start.sequence && beat.sequence < (tail[1]?.sequence ?? rows.length + 1));
+  if(phase==='GATES_PASSED') check(rows.at(-3)===beat && rows.at(-2)===tail[1] &&
+    rows.at(-1).event==='lease-heartbeat' && rows.at(-1).phase===phase);
   const prior = rows[start.sequence - 2];
   check(prior.event === 'lease-heartbeat' && prior.phase === 'MIGRATIONS_APPLIED' &&
     timestamp(prior.at) <= timestamp(start.at));
@@ -65,7 +68,7 @@ export async function readReleaseWorkerHistory({ context, enrollment, identity, 
     const { configHash } = identity;
     const pid = process.pid;
     check(process.platform === 'linux' && process.geteuid() === 0 && context.reports === reports &&
-      ['RELEASE_STARTED', 'ROLLBACK_STARTED'].includes(phase) && session.bootstrap === false &&
+      ['RELEASE_STARTED', 'GATES_PASSED', 'ROLLBACK_STARTED'].includes(phase) && session.bootstrap === false &&
       /^deploy-[0-9]{8}T[0-9]{6}Z-[a-f0-9]{16}-release$/.test(deploymentId));
     assertProtectedLock(repository);
     const lock = fs.fstatSync(9, { bigint: true });

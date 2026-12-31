@@ -358,3 +358,17 @@ test('PC03 mixed publication binds the direct Worker and exactly one retained AP
       {message:'Native PC03 comparison failed.'});
   }
 });
+
+test('PC03 readback commits to each observed journal while the two live reader identities stay fixed', async () => {
+  const {pc03SourceRecord} = await import('../deploy/scripts/biometric-pc03-review.mjs');
+  const source = {journalAnchor:sha('generation one'), fleet:registeredPair().inventory.carriers};
+  const initial = JSON.stringify({hash:source.journalAnchor}) + '\n';
+  const prepared = initial + JSON.stringify({hash:sha('prepared'), previousHash:source.journalAnchor}) + '\n';
+  const first = pc03SourceRecord(source,initial);
+  const second = pc03SourceRecord(source,prepared);
+  assert.deepEqual(JSON.parse(first), {...source,registryJournalSha256:sha(initial)});
+  assert.deepEqual(JSON.parse(second), {...source,registryJournalSha256:sha(prepared)});
+  assert.notEqual(sha(first),sha(second));
+  assert.deepEqual(pc03SourceRecord(source,prepared),second);
+  assert.throws(()=>pc03SourceRecord(JSON.parse(first),prepared));
+});

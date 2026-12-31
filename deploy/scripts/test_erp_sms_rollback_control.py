@@ -46,6 +46,23 @@ class Terminal(unittest.TestCase):
 
     @patch.object(t, 'verify_fleet_graph')
     @patch.object(t.owner, 'database_transport', return_value=(SimpleNamespace(username='owner'), None, None))
+    def test_pre_mutation_return_is_not_a_release_or_rollback(self, *mocks):
+        for action, executable in [('previous-gates','dist/scripts/deployment-gates.js'),
+                                   ('previous-off','maintenance-off'),('previous-reclose','maintenance-on'),
+                                   ('finish-aborted','finish')]:
+            def render(phase, **kwargs):
+                return c._drained_command(session=dict(session, phase=phase, **kwargs), action=action,
+                                          graph=graph, identity=identity, image_inspect=control)
+            args, environment = render('TRAFFIC_BLOCKED')
+            self.assertEqual(args[-1], executable)
+            self.assertEqual(environment['DEPLOYMENT_PHASE'], 'ABORTED' if action=='finish-aborted' else 'TRAFFIC_BLOCKED')
+            self.assertEqual(environment.get('DEPLOYMENT_GATE_MODE'), 'PREVIOUS_UNCHANGED' if action=='previous-gates' else None)
+            for phase in ['LEASE_ACQUIRED','SERVICES_DRAINED','MUTATION_STARTED','ROLLBACK_STARTED','GATES_PASSED','TRAFFIC_OPENED']:
+                self.assertRaises(ValueError, render, phase)
+            self.assertRaises(ValueError, render, 'TRAFFIC_BLOCKED', purpose='biometric-pc03')
+
+    @patch.object(t, 'verify_fleet_graph')
+    @patch.object(t.owner, 'database_transport', return_value=(SimpleNamespace(username='owner'), None, None))
     def test_selectors(self, *mocks):
         for selector, command, phase in (('rollback-off', 'maintenance-off', 'ROLLBACK_STARTED'),
             ('rollback-reclose', 'maintenance-on', 'ROLLBACK_STARTED'),
@@ -78,12 +95,20 @@ class Terminal(unittest.TestCase):
     @patch.object(t, 'verify_fleet_graph')
     @patch.object(t.owner, 'database_transport', return_value=(SimpleNamespace(username='owner'), None, None))
     def test_return_from_stopped_enrollment_only(self, *mocks):
-        def render(phase, retained=True):
+        def render(phase, retained=True, report=None):
             return c._drained_command(session=dict(session, phase=phase), action='begin-rollback-558',
-                after_retention=retained, retention_sha256=sha, graph=graph, identity=identity, image_inspect=control)
+                return_report=report, after_retention=retained, retention_sha256=sha, graph=graph, identity=identity, image_inspect=control)
         for phase in ('MUTATION_STARTED', 'MIGRATIONS_APPLIED', 'RELEASE_STARTED'):
             argv, env = render(phase)
             self.assertEqual((argv[-1], env['DEPLOYMENT_PHASE']), ('transition', 'ROLLBACK_STARTED'))
             self.assertRaises(ValueError, render, phase, False)
+        report = dict(checkpoint='a'*64,started='2026-01-02T00:00:00.123456Z',paper='b'*64,
+                      receipt=None,digest='c'*64,size=4096)
+        argv, env = render('GATES_PASSED',report=report)
+        self.assertEqual((argv[-1],env['DEPLOYMENT_PHASE']),('transition','ROLLBACK_STARTED'))
+        self.assertRaises(ValueError, render, 'GATES_PASSED', report=dict(report,digest='invalid'))
+        self.assertRaises(ValueError, render, 'GATES_PASSED', False, report)
+        self.assertRaises(ValueError, render, 'RELEASE_STARTED', report=report)
+        self.assertRaises(ValueError, render, 'TRAFFIC_OPENED', report=report)
         for phase in ('TRAFFIC_OPENED', 'RECOVERY_REQUIRED', 'GATES_PASSED', 'ROLLBACK_STARTED'):
             self.assertRaises(ValueError, render, phase)

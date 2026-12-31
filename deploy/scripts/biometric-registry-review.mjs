@@ -324,7 +324,7 @@ export function independentRegistryReview({trust, store, local, remote, guard, c
   required(challenge.command !== 'installation-drain-recovery-check');
   const operationId = randomBytes(32).toString('hex');
   const gate = kind => ['installation-gate','installation-staged','installation-completion'].includes(kind);
-  const transient = kind => kind === 'early-return' || kind === 'enrolled-return' || gate(kind) || kind === 'compose' || kind === 'early-interruption';
+  const transient = kind => kind === 'reader-recovery-step' || kind === 'early-return' || kind === 'enrolled-return' || gate(kind) || kind === 'compose' || kind === 'early-interruption';
   const requests = new Map();
   const decisions = new Map();
   async function send(kind, fields) {

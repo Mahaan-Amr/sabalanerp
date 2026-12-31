@@ -4,8 +4,8 @@ import {createHash} from 'node:crypto';
 import {bindReturnJournal} from '../deploy/scripts/erp-enrolled-return-journal.mjs';
 
 const hash = data => createHash('sha256').update(JSON.stringify(data)).digest('hex');
-function setup() {
-  const phase='RELEASE_STARTED', deploymentId='deploy-op';
+function setup(phase='RELEASE_STARTED') {
+  const deploymentId='deploy-op';
   const expires=Date.now()+120000;
   const rows=[{phase,deploymentId,event:'lease-heartbeat',at:new Date().toISOString(),
     hash:hash('first'),details:{leaseExpiresAt:new Date(expires).toISOString()}}];
@@ -23,6 +23,10 @@ function setup() {
     head.previousHash=saved.hash;
     head.size+=Buffer.byteLength(JSON.stringify(saved)+'\n');
     rows.push(saved);
+  }
+  if(phase==='GATES_PASSED') {
+    rows.unshift({event:'lease-heartbeat',phase:'RELEASE_STARTED'},
+      {event:'phase-transition',phase:'GATES_PASSED'});
   }
   const session={phase,deploymentId};
   const initial=structuredClone(head);
@@ -44,6 +48,19 @@ test('return appends intent, two acknowledged IDs and one completion on the same
   assert.deepEqual(head.rows.slice(1).map(row=>row.event),['biometric-enrolled-return-prepared',
     'biometric-enrolled-reader-created','biometric-enrolled-reader-created','biometric-enrolled-return-completed']);
   assert.throws(()=>writer.finish());
+});
+
+test('post-gate journal requires an authenticated closed pair and its own renewal',()=>{
+  const {bind,cut}=setup('GATES_PASSED');
+  assert.throws(bind);
+  cut.prior={closedPair:cut.stagedIds.map(id=>[id])};
+  assert.throws(bind);
+  cut.prior={closedPair:cut.stagedIds.map(id=>[id,'2026-01-01T00:00:00Z','2026-01-01T00:01:00Z',
+    hash('old'+id),hash('active'+id),hash('closed'+id)])};
+  bind().prepare();
+  const published=setup('TRAFFIC_OPENED');
+  published.cut.prior=cut.prior;
+  assert.throws(published.bind);
 });
 
 test('reject substituted journals, reused IDs, out of order or ambiguous creates',()=>{

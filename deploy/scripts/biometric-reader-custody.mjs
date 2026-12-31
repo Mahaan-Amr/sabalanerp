@@ -40,7 +40,7 @@ function authorize(m,i) {
     [m.validFrom,m.validUntil].every(Number.isSafeInteger) && m.validFrom<=now && m.validUntil>now+30000 &&
     observedAt<=now && now-observedAt<120000);
   const allowed=['installation-preflight','installation-inventory','installation-drain-check','installation-drain',
-    'installation-drained','installation-prepare','installation-stage','installation-initialize','early-rollback-carriers','enrolled-rollback-carriers','verify-enrollment'];
+    'installation-drained','installation-drain-recover','installation-prepare','installation-stage','installation-initialize','early-rollback-carriers','enrolled-rollback-carriers','verify-enrollment'];
   check(Array.isArray(m.commands) && m.commands.includes('installation-preflight') &&
     new Set(m.commands).size===m.commands.length && m.commands.every(c=>allowed.includes(c)));
   if (m.commands.includes('verify-enrollment')) {
@@ -59,7 +59,7 @@ function authorize(m,i) {
     const a=m.returnAuthorization;
     check(a.approved===true && digest(a.independentAdmission) && a.independentAdmission!==m.approvalSha256 &&
       Array.isArray(a.phases) && a.phases.length>0 &&
-      a.phases.every(p=>['MUTATION_STARTED','MIGRATIONS_APPLIED','RELEASE_STARTED'].includes(p)));
+      a.phases.every(p=>['MUTATION_STARTED','MIGRATIONS_APPLIED','RELEASE_STARTED','GATES_PASSED'].includes(p)));
   }
   const manifest={format:'sabalan-biometric-recovery-handoff/v1',maintenanceSha256:i.maintenanceSha256};
   for (const role of ['custody','earlyRecovery','interruptionRecovery','carrierStaging',

@@ -23,7 +23,7 @@ export function verifyIndependentWorkerMember(plaintext, inventory, facts) {
       binding.command === 'installation-stage' && binding.phase === 'MUTATION_STARTED';
     const returning = facts.kind === 'enrolled-return' && binding.command === 'enrolled-rollback-carriers' &&
       binding.action === 'return' && binding.generation === 1 &&
-      ['MUTATION_STARTED','MIGRATIONS_APPLIED','RELEASE_STARTED'].includes(binding.phase) &&
+      ['MUTATION_STARTED','MIGRATIONS_APPLIED','RELEASE_STARTED','GATES_PASSED'].includes(binding.phase) &&
       binding.definitionSha256 === readerRecovery.workerDefinitionSha256 &&
       binding.inventorySha256 === inventorySha256 && binding.workerReference !== binding.recoveryReference &&
       [facts.completionHash,binding.stageDecisionSha256,binding.stageOperationId,binding.workerReference,

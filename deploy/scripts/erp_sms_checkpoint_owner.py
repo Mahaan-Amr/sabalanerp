@@ -199,7 +199,7 @@ def _run_configuration_cut(*, lock, session, plan_raw, maintenance, mode, action
     """Run the exact configuration bootstrap pinned in the operator's deploy.sh."""
     installing = {'installation-preflight': 'PREFLIGHT', 'installation-inventory': 'TRAFFIC_BLOCKED',
                   'installation-drain-check': 'TRAFFIC_BLOCKED', 'installation-drain': 'TRAFFIC_BLOCKED',
-                  'installation-drained': 'TRAFFIC_BLOCKED',
+                  'installation-drained': 'TRAFFIC_BLOCKED', 'installation-drain-recover': 'TRAFFIC_BLOCKED',
                   'installation-prepare': 'REMOTE_CHECKPOINT_VERIFIED',
                   'installation-stage': 'MUTATION_STARTED', 'installation-initialize': 'MUTATION_STARTED'}
     replacing = action == 'release-worker-stage'
@@ -209,12 +209,16 @@ def _run_configuration_cut(*, lock, session, plan_raw, maintenance, mode, action
     comparing = action == 'pc03-preflight'
     early = action == 'early-rollback-carriers'
     returning = early or action == 'enrolled-rollback-carriers'
+    stopping = returning and release_input is not None
     if returning:
         import time
-        require(session['phase'] in ('MUTATION_STARTED', 'MIGRATIONS_APPLIED', 'RELEASE_STARTED')
+        if stopping:
+            require(not early and session['phase'] in ('RELEASE_STARTED','GATES_PASSED') and type(release_input) is dict
+                    and set(release_input) == {'stopSha256'} and re.fullmatch('[a-f0-9]{64}', release_input['stopSha256']))
+        require(session['phase'] in ('MUTATION_STARTED', 'MIGRATIONS_APPLIED', 'RELEASE_STARTED', 'GATES_PASSED')
                 and session['bootstrap'] is False and mode == ('legacy' if early else 'protected') and approval is None
                 and (not early or session['phase'] == 'MUTATION_STARTED')
-                and release_input is None and type(release_deadline) is float
+                and type(release_deadline) is float
                 and session['maintenanceImages']['planSha256'] == maintenance)
     elif comparing:
         require(type(release_input) is bytearray and 0 < len(release_input) <= 4096
@@ -236,6 +240,8 @@ def _run_configuration_cut(*, lock, session, plan_raw, maintenance, mode, action
     partial = action == 'inspect-early-installation'
     inspecting = partial or action == 'inspect-installation'
     env = {'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'}
+    if stopping:
+        env['SABALAN_CANDIDATE_STOP_SHA256'] = release_input['stopSha256']
     require(partial == (reader_cut is not None))
     if partial:
         require(enrolled_cut is None and re.fullmatch('[a-f0-9]{64}', reader_cut))
@@ -291,6 +297,17 @@ def _run_configuration_cut(*, lock, session, plan_raw, maintenance, mode, action
                                capture_output=True, env=env, timeout=remaining)
         check()
         require(time.monotonic() < release_deadline and child.returncode == 0 and not child.stderr)
+        if stopping:
+            from erp_sms_lease import _unique
+            require(len(child.stdout) <= 1024)
+            frame = json.loads(child.stdout, object_pairs_hook=_unique)
+            require(json.dumps(frame, separators=(',', ':'), allow_nan=False).encode() == child.stdout
+                    and set(frame) == {'format','stopSha256','operationId','decisionSha256','expiresAt'}
+                    and frame['format'] == 'sabalan-candidate-stop-approval/v1'
+                    and frame['stopSha256'] == release_input['stopSha256']
+                    and type(frame['expiresAt']) is int and frame['expiresAt'] > time.time_ns()//1_000_000 + 30000
+                    and all(re.fullmatch('[a-f0-9]{64}', frame[k]) for k in ('operationId','decisionSha256')))
+            return frame
         return _returned_carriers(child.stdout, session, early=early)
     if comparing:
         return _pc03_compare(argv, bootstrap, env, release_input, release_deadline, check)

@@ -148,7 +148,7 @@ def _assert_borrowed(fd, owner):
 
 def _archive_review(command):
     # recoveryObservation verifies the remote archive before both live samples.
-    return command in ('installation-drained', 'installation-prepare', 'installation-stage', 'installation-initialize',
+    return command in ('installation-drained', 'installation-drain-recover', 'installation-prepare', 'installation-stage', 'installation-initialize',
              'early-rollback-carriers', 'enrolled-rollback-carriers')
 
 
@@ -205,7 +205,7 @@ os.execv('/usr/bin/node',sys.argv[3:])"""
                 child.kill()
 
 
-def _measure(scope, selector, check, fd=None):
+def _measure(scope, selector, check, fd=None, recovery=None):
     commit, deploy, target, manifest, registry, maintenance, comparison, approval = scope
     operation, command, kind = selector
     check()
@@ -238,6 +238,9 @@ def _measure(scope, selector, check, fd=None):
         request = dict(deploymentId=deploy, releaseId=deploy[7:], targetCommit=target, operationId=operation,
                        command=command, kind=kind, maintenanceSha256=maintenance, recoveryHandoff=handoff,
                        sessionPath=str(_SESSION))
+        if command == 'installation-drain-recover':
+            _require(recovery is not None and (not recovery) == (kind == 'installation-gate'))
+            request['recovery'] = recovery
         _require((fd is not None) == _preview(command, kind))
         program = """import fs from 'node:fs';
 import {observeReaders} from './deploy/scripts/biometric-primary-observation.mjs';
@@ -299,12 +302,40 @@ def _review_sequence():
     children, operations = {}, {}
     failed = False
 
-    def accept(operation, command, kind, child):
+    def accept(operation, command, kind, child, *, return_step=None):
         nonlocal failed
         _require(not failed)
         failed = True
+        if command == 'installation-drain-recover':
+            # Recovery consumes the forward branch permanently. The issuer
+            # validates each step against the complete signed predecessor chain.
+            _require(('installation-drain', False) in operations and pending and
+                     re.fullmatch('[a-f0-9]{64}', operation) and operation not in operations.values())
+            first = command not in children
+            if first:
+                _require(kind == 'installation-gate' and pending[0] in (
+                    ('installation-drained', 'installation-gate'), ('installation-prepare', 'installation-gate')))
+                children[command] = child
+                pending[:] = [(command, 'reader-recovery-step')]
+            else:
+                _require(kind == 'reader-recovery-step' and pending == [(command, kind)]
+                         and children[command] == child)
+            operations[(command, len(operations))] = operation
+            failed = False
+            return
         if (command, kind) == ('enrolled-rollback-carriers', 'enrolled-return'):
-            _require(pending and pending[0] == ('verify-enrollment','carrier'))
+            if return_step in ('api','worker','closed'):
+                # One separate observation and child for each action. Only the
+                # original, unconsumed forward path may initiate a stop.
+                expected = (('verify-enrollment','carrier') if return_step == 'api' else (command,return_step))
+                _require(pending and pending[0] == expected and child not in children.values()
+                         and re.fullmatch('[a-f0-9]{64}', operation) and operation not in operations.values())
+                children[(command,return_step)] = child
+                operations[(command,return_step)] = operation
+                pending[:] = [] if return_step == 'closed' else [(command,'worker' if return_step == 'api' else 'closed')]
+                failed = False
+                return
+            _require(return_step is None and pending and pending[0] == ('verify-enrollment','carrier'))
             pending[:] = [(command,kind)]
         if (command, kind) == ('early-rollback-carriers', 'early-return'):
             _require(('installation-stage', False) in operations and pending and
@@ -334,6 +365,9 @@ def _reviews(scope, unit, admin):
     _require(all(re.fullmatch('[a-f0-9]{64}', value) for value in (manifest, registry, maintenance, comparison, approval))
              and re.fullmatch('[a-f0-9]{40}', commit))
     accept_selector = _review_sequence()
+    # The live administrator channel retains the measured predecessor. The
+    # application request cannot choose a namespace or an observation index.
+    recovery = {}
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
         previous = os.umask(0o177)
         try:
@@ -367,7 +401,7 @@ def _reviews(scope, unit, admin):
                         phase = session['phase']
                         _require(kind != 'early-return' or phase == 'MUTATION_STARTED')
                         _require(session['deploymentId'] == deploy and session['targetCommit'] == target and
-                                 phase in ('MUTATION_STARTED','MIGRATIONS_APPLIED','RELEASE_STARTED'))
+                                 phase in ('MUTATION_STARTED','MIGRATIONS_APPLIED','RELEASE_STARTED','GATES_PASSED'))
                     expected = ['/usr/bin/node','--input-type=module','-',str(root),str(plan),maintenance,'','','1',
                                 command,str(_ROOT),str(_SESSION),deploy,deploy[7:],target,phase,*([] if command == 'verify-enrollment' else [maintenance if returning else approval])]
                     def pinned():
@@ -381,7 +415,8 @@ def _reviews(scope, unit, admin):
                                  os.path.samefile(process/'fd/9',Path('/proc')/str(owner[0])/'fd/9'))
                         return fields[19]
                     start = pinned()
-                    accept_selector(*selector, (pid, start))
+                    if kind != 'enrolled-return':
+                        accept_selector(*selector, (pid, start))
 
                     preview = _preview(command, kind)
                     if preview:
@@ -403,11 +438,29 @@ def _reviews(scope, unit, admin):
 
                         check()
                         _write(b'REVIEW ' + line, check)
-                        _exchange(lambda: _challenge(_line(0,deadline,guard=check), selector),
-                                  lambda: _measure(scope, selector, check, fd), send)
+                        def measure():
+                            nonlocal sample
+                            observed = _measure(scope, selector, check, fd, recovery)
+                            if kind == 'enrolled-return' and sample is None:
+                                source = observed['source']
+                                step = 'closed' if 'closedPair' in source else None
+                                if 'stop' in source:
+                                    _require(step is None and source['stop']['step'] in ('api','worker'))
+                                    step = source['stop']['step']
+                                accept_selector(*selector, (pid, start), return_step=step)
+                            sample = observed
+                            return sample
+                        sample = None
+                        _exchange(lambda: _challenge(_line(0,deadline,guard=check), selector), measure, send)
                         check()
                     _require(_line(0,deadline) == b'REVIEWED\n')
                     _require(pinned() == start and not select.select([stream], [], [], 0)[0])
+                    if command == 'installation-drain-recover':
+                        if kind == 'installation-gate':
+                            worker, = [x for x in sample['source']['fleet'] if x['service'] == 'backend']
+                            recovery.update(position=1, worker=worker)
+                        else:
+                            recovery['position'] += 1
                     stream.sendall(b'REVIEWED\n')
 
             yield listener, accept

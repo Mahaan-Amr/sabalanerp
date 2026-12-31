@@ -7,7 +7,7 @@ const hash = value => createHash('sha256').update(JSON.stringify(value)).digest(
 const failure = () => new Error('ERP_INSTALLATION_RECOVERY_CENSUS_HOLD');
 function check(ok) { if (!ok) throw failure(); }
 
-function stopped(row, old, target) {
+function stopped(row, old, target, proof) {
   const {Config: config, State: state, HostConfig: host} = row;
   const labels = config.Labels;
   check(row.Name === '/sabalanerp-' + old.service + '-1' && row.Image === old.image &&
@@ -25,8 +25,13 @@ function stopped(row, old, target) {
       hash([state.StartedAt, row.RestartCount]) === old.lifetimeSha256);
     return;
   }
-  check(target.state === 'created' && row.Id === target.observedId && state.Status === 'created' &&
-    state.StartedAt === '0001-01-01T00:00:00Z' && state.FinishedAt === state.StartedAt &&
+  if(target.state==='drained') {
+    check(Array.isArray(proof) && proof.length===6 && proof.slice(3).every(digest) &&
+      same(proof.slice(0,3),[row.Id,state.StartedAt,state.FinishedAt]) && state.Status==='exited' &&
+      Date.parse(state.StartedAt)>0 && Date.parse(state.StartedAt)<Date.parse(state.FinishedAt));
+  } else check(!proof && target.state==='created' && state.Status==='created' &&
+    state.StartedAt === '0001-01-01T00:00:00Z' && state.FinishedAt === state.StartedAt);
+  check(row.Id === target.observedId &&
     row.RestartCount === 0 && host.RestartPolicy.Name === 'no' && host.RestartPolicy.MaximumRetryCount === 0 &&
     ['none', 'sabalanerp_app_network'].includes(host.NetworkMode) &&
     [host.PortBindings, row.NetworkSettings.Ports].every(value => value === null || same(value, {})) &&
@@ -37,7 +42,7 @@ function stopped(row, old, target) {
 // first is the owner's authenticated readerCensus snapshot. removed is an
 // ordered array of full IDs from that owner, never inferred from absences.
 // Success only compares snapshots. It does not imply that every name is free.
-export function verifyInstallationRecoveryCensus({plan, inventory, first, current, removed, replacement}) {
+export function verifyInstallationRecoveryCensus({plan, inventory, first, current, removed, replacement, closedPair}) {
   try {
     check(inventory.format === 'sabalan-biometric-reader-inventory/v1' &&
       inventory.previousBackend !== inventory.candidateBackend && hash(inventory) === plan.inventorySha256 &&
@@ -58,12 +63,14 @@ export function verifyInstallationRecoveryCensus({plan, inventory, first, curren
         item.image === old.image && digest(item.configHash) && digest(item.mountsSha256) &&
         item.mountsSha256 === old.mountsSha256);
       targets.set(item.service, item);
-      if (item.state === 'created') {
+      if (['created','drained'].includes(item.state)) {
         check(digest(item.observedId) && item.observedId !== worker.id && item.observedId !== api.id &&
           !staged.includes(item.observedId));
         staged.push(item.observedId);
       } else check(item.state === 'census-gap' && item.observedId === null);
     }
+    if(closedPair) check(replacement && closedPair.length===2 && plan.readers.length===2 &&
+      plan.readers.every(item=>item.state==='drained') && same(staged,closedPair.map(row=>row[0])));
     check(first.length === originals.size - targets.size + staged.length &&
       removed.length <= staged.length && same(removed, staged.slice(0, removed.length)));
     const remaining = new Map();
@@ -73,9 +80,9 @@ export function verifyInstallationRecoveryCensus({plan, inventory, first, curren
       check(old && originals.delete(service));
       if (replacement && service === 'backend') {
         check(replacement.id === row.Id && replacement.image === inventory.candidateBackend &&
-          replacement.image !== old.image && targets.get(service)?.state === 'created');
-        stopped(row, {...old,image:replacement.image}, targets.get(service));
-      } else stopped(row, old, targets.get(service));
+          replacement.image !== old.image && ['created','drained'].includes(targets.get(service)?.state));
+        stopped(row, {...old,image:replacement.image}, targets.get(service),closedPair?.[0]);
+      } else stopped(row, old, targets.get(service),closedPair?.[1]);
       if (!removed.includes(row.Id)) remaining.set(row.Id, row);
     }
     for (const service of originals.keys()) check(targets.get(service)?.state === 'census-gap');

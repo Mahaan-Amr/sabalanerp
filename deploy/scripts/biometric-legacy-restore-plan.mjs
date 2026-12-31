@@ -30,12 +30,24 @@ function classify(inventory, prior) {
       typeof created === 'boolean' && created === (old.id !== id));
     seen.add(id);
     if (created) {
-      check(finished === '0001-01-01T00:00:00Z' && inventory.carriers.every(row => row.id !== id));
-      result.set(service, Object.freeze({state: 'created', observedId: id}));
+      check(inventory.carriers.every(row => row.id !== id));
+      if (prior.closedPair) {
+        const proof=prior.closedPair[result.size];
+        check(proof[0]===id && proof[2]===finished && Date.parse(finished)>Date.parse(proof[1]));
+        result.set(service,Object.freeze({state:'drained',observedId:id}));
+      } else {
+        check(finished === '0001-01-01T00:00:00Z');
+        result.set(service, Object.freeze({state: 'created', observedId: id}));
+      }
     } else {
       check(typeof finished === 'string' && Number.isFinite(Date.parse(finished)));
       result.set(service, Object.freeze({state: 'exited', observedId: id}));
     }
+  }
+  if (prior.closedPair) {
+    check(!remaining.size && prior.reason==='ERP_CANDIDATE_PAIR_CLOSED' &&
+      [...result.values()].every(item=>item.state==='drained'));
+    return result;
   }
   const [missing] = remaining.keys();
   const changed = [...result].filter(([, item]) => item.state === 'created');
@@ -91,11 +103,15 @@ async function renderPair({context, prior, session, reports, pin, recheck,
       const current = await recheck();
       check(current === undefined || current === true);
       check((session.phase === 'MUTATION_STARTED' || (context.returnSession === session &&
-        ['MIGRATIONS_APPLIED','RELEASE_STARTED'].includes(session.phase))) && session.bootstrap === false &&
+        (['MIGRATIONS_APPLIED','RELEASE_STARTED'].includes(session.phase) ||
+         session.phase==='GATES_PASSED' && Array.isArray(context.closedPair) && context.closedPair.length===2))) && session.bootstrap === false &&
         same(prior, cut) && sha(JSON.stringify(inventory)) === cut.inventorySha256);
     };
     await guard();
     check([cut.decision, cut.reference, cut.inventorySha256, cut.definitionSha256].every(digest));
+    if(Object.hasOwn(cut,'closedPair'))check(['RELEASE_STARTED','GATES_PASSED'].includes(session.phase) &&
+      context.returnSession===session && context.replacement?.id===cut.closedPair[0][0] &&
+      Array.isArray(cut.closedPair) && cut.closedPair.length===2 && same(cut.closedPair,context.closedPair));
     const observed = classify(inventory, cut);
     const plans = new Map();
     const renders = new Map();

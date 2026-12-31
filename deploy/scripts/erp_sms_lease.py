@@ -56,8 +56,9 @@ def _sms_remote_lease(*, lock, session, identity, advisory_pid):
     return _read_sms_lease(lock, session, identity, advisory_pid, phase='REMOTE_CHECKPOINT_VERIFIED')
 
 
-def _read_sms_lease(lock, session, identity, advisory_pid, *, phase, admitted=False):
-    return _checkpoint_lease(lock, session, identity, advisory_pid, phase=phase, admitted=admitted)
+def _read_sms_lease(lock, session, identity, advisory_pid, *, phase, admitted=False, return_report=None):
+    return _checkpoint_lease(lock, session, identity, advisory_pid, phase=phase, admitted=admitted,
+                             return_report=return_report)
 
 
 def _cheque_predicate(session):
@@ -95,11 +96,23 @@ def _runtime_clients(actors):
     return clients, visibility
 
 
-def _checkpoint_lease(lock, session, identity, advisory_pid, *, phase, admitted=False, worker=None, pair=None):
+def _gate_report_pin(pin):
+    _require(type(pin) is dict and set(pin)=={'checkpoint','started','paper','receipt','digest','size'}
+             and type(pin['size']) is int and 0 < pin['size'] <= 8*1024**2
+             and re.fullmatch(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z',pin['started'])
+             and (pin['receipt'] is None or re.fullmatch('[a-f0-9]{64}',pin['receipt']))
+             and all(re.fullmatch('[a-f0-9]{64}',pin[k]) for k in ('checkpoint','paper','digest')))
+
+
+def _checkpoint_lease(lock, session, identity, advisory_pid, *, phase, admitted=False, worker=None, pair=None, return_report=None):
     """Only the live release owner can replace full quiet with a bound Worker."""
     try:
         _require(type(phase) is str and phase in ('SERVICES_DRAINED', 'LOCAL_CHECKPOINT_VERIFIED',
-                                                  'REMOTE_CHECKPOINT_VERIFIED', 'MUTATION_STARTED', 'MIGRATIONS_APPLIED', 'RELEASE_STARTED'))
+                                                  'REMOTE_CHECKPOINT_VERIFIED', 'MUTATION_STARTED', 'MIGRATIONS_APPLIED', 'RELEASE_STARTED', 'GATES_PASSED'))
+        _require((phase == 'GATES_PASSED') == (return_report is not None))
+        if return_report is not None:
+            _require(not admitted)
+            _gate_report_pin(return_report)
         _require(type(lock) is InheritedHost and type(session) is dict and type(identity) is dict
                  and type(advisory_pid) is int and advisory_pid > 1)
         held = lock.check()
@@ -129,7 +142,7 @@ def _checkpoint_lease(lock, session, identity, advisory_pid, *, phase, admitted=
         _require(worker is None or pair is None)
         observer_fn = worker if pair is None else pair
         if observer_fn is not None:
-            _require(phase == 'RELEASE_STARTED' and callable(observer_fn))
+            _require(phase in ('RELEASE_STARTED','GATES_PASSED') and callable(observer_fn))
             actors = (worker(),) if pair is None else pair()
             _require(type(actors) is tuple and len(actors) == (1 if pair is None else 2))
             clients, visibility = _runtime_clients(actors)
@@ -158,7 +171,7 @@ def _checkpoint_lease(lock, session, identity, advisory_pid, *, phase, admitted=
         # holder and quiet snapshot. Never project financial data to stdout.
         _require(type(admitted) is bool and (not admitted or phase == 'MIGRATIONS_APPLIED'))
         admission = ''
-        if admitted or phase == 'RELEASE_STARTED':
+        if admitted or phase in ('RELEASE_STARTED','GATES_PASSED'):
             admission = _cheque_predicate(session)
         # All interpolated values are checked identifiers, integers or digests.
         # Read only one bounded chunk per query. Bind all chunks to the
@@ -166,7 +179,7 @@ def _checkpoint_lease(lock, session, identity, advisory_pid, *, phase, admitted=
         # Bind the original protected receipt before the gate writer runs.
         # Only the paired runtime can compare a newly committed report.
         protected = ''
-        if pair is not None:
+        if pair is not None or return_report is not None:
             protected = '''AND NOT (coalesce(d."reportJson",'{}'::jsonb) ? 'firstRoleCutoverAcl')'''
         query = f"""BEGIN READ ONLY;
           SET LOCAL search_path=pg_catalog;
@@ -214,7 +227,7 @@ def _checkpoint_lease(lock, session, identity, advisory_pid, *, phase, admitted=
         failed = False
         def read(offset, size, report=False):
             _require(binding() == initial)
-            _require(not report or pair is not None)
+            _require(not report or pair is not None or return_report is not None)
             document = '''d."reportJson" - 'sepidarPartyEffectiveDates' ''' if report else 'c'
             sql = query.replace('__LEASE_PHASE__', phase).replace('__DOCUMENT__', document)
             sql = sql.replace('__OFFSET__', str(offset + 1)).replace('__LIMIT__', str(size))
@@ -243,7 +256,7 @@ def _checkpoint_lease(lock, session, identity, advisory_pid, *, phase, admitted=
         checkpoint = json.loads(raw.decode('utf-8'), object_pairs_hook=_unique)
         _require(checkpoint['directCatalogReceiptSha256'] == facts['paper'])
 
-        committed = None
+        committed = return_report.copy() if return_report is not None else None
         # The paired reader can follow only a transition and one heartbeat
         # per phase, in command order, under the same retained observations.
         cuts = iter(('GATES_PASSED', 'GATES_PASSED', 'TRAFFIC_OPENED', 'TRAFFIC_OPENED'))
@@ -253,6 +266,7 @@ def _checkpoint_lease(lock, session, identity, advisory_pid, *, phase, admitted=
             _require(not failed)
             failed = True
             try:
+                _require(return_report is None or (report is None and phase_cut is None))
                 if phase_cut is not None:
                     from erp_sms_checkpoint import _same_json
                     current, stamp, _ = phase_cut

@@ -47,6 +47,39 @@ class InitializationReview(unittest.TestCase):
                           [('a','installation-gate'),('b','installation'),('b','initial'),('a','installation-completion')])
         self.steps.append(('c'*64, 'enrolled-rollback-carriers', 'enrolled-return', (9, 1)))
 
+    def test_candidate_stop_review_order(self):
+        from erp_sms_biometric_channel import _review_sequence
+        def prefix():
+            accept = _review_sequence()
+            for row in self.steps[:-1]:
+                accept(*row)
+            return accept
+        commands = [([op*64,*self.steps[-1][1:3],(n,1)],step)
+                    for n,(op,step) in enumerate(zip('cde',('api','worker','closed')),9)]
+        for i in range(3):
+            for j in range(3):
+                accept = prefix()
+                for args, step in commands[:i]:
+                    accept(*args,return_step=step)
+                args, step = commands[j]
+                if i != j:
+                    self.assertRaises(ValueError,accept,*args,return_step=step)
+                else:
+                    accept(*args,return_step=step)
+                    self.assertRaises(ValueError,accept,*args,return_step=step)
+        for completed in (False,True):
+            accept = prefix()
+            accept('f'*64,'verify-enrollment','carrier',(40,1))
+            if completed:
+                accept('f'*64,'verify-enrollment','deployment',(40,1))
+            self.assertRaises(ValueError,accept,*commands[0][0],return_step='api')
+        for field in (0,3):
+            accept = prefix()
+            accept(*commands[0][0],return_step='api')
+            bad = commands[1][0].copy()
+            bad[field] = commands[0][0][field]
+            self.assertRaises(ValueError,accept,*bad,return_step='worker')
+
     def test_primary_requires_both_reviews_in_one_original_initialization(self):
         from erp_sms_biometric_channel import _review_sequence
         accept = _review_sequence()
@@ -70,6 +103,24 @@ class InitializationReview(unittest.TestCase):
                         accept(*step)
                     self.assertRaises(ValueError, accept, *bad)
                     self.assertRaises(ValueError, accept, *self.steps[index])
+
+    def test_reader_recovery_consumes_forward_path_and_pins_owner(self):
+        from erp_sms_biometric_channel import _review_sequence
+        command = 'installation-drain-recover'
+        gate = ('d'*64, command, 'installation-gate', (22, 1))
+        step = ('e'*64, command, 'reader-recovery-step', (22, 1))
+        for end in (4, 5):
+            for bad in [step, gate, self.steps[end], ('f'*64, command, step[2], (22, 2))]:
+                accept = _review_sequence()
+                for row in [*self.steps[:end], gate, step]:
+                    accept(*row)
+                self.assertRaises(ValueError, accept, *bad)
+                self.assertRaises(ValueError, accept, 'f'*64, command, step[2], (22, 1))
+        for end in (0,3,6):
+            accept = _review_sequence()
+            for row in self.steps[:end]:
+                accept(*row)
+            self.assertRaises(ValueError, accept, *gate)
 
     def test_workstation_and_backup_allow_only_matching_commands(self):
         import sys

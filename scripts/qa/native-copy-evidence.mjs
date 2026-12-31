@@ -23,6 +23,10 @@ export function checkLedger(rows) {
   return observed;
 }
 
+export function checkHistoricalRollback(rows) {
+  requireProof(equal(rows, ['9ebd7c9cda5d63a3866550a4b2eb3f7797ed4f05d070b2c0722c720c00b9ca4a']));
+}
+
 export function checkApplied(rows) {
   requireProof(rows.length===558 && rows.every(row=>row.finished===true && row.rolledBack===false &&
     typeof row.name==='string' && /^[0-9a-f]{64}$/.test(row.checksum)));
@@ -47,4 +51,16 @@ export function checkNativeInputs(raw,retirement) {
     equal(archive,m.inquiryRetirementArchive) && equal(archive,source.inquiryRetirementArchive));
   return Object.freeze({qaOnly:true,productionAdmission:false,previous,checkpoint,images,
     expectedBytes:source.size,expectedSha256:source.checksum,archiveSha256:archive.archiveSha256});
+}
+
+export function checkDatabaseBoundary(target,source,current,promoted) {
+  const oid=v=>typeof v==='string' && /^[1-9][0-9]{0,9}$/.test(v);
+  const cluster=v=>typeof v==='string' && /^[1-9][0-9]{0,19}$/.test(v);
+  requireProof(typeof promoted==='boolean' && cluster(source.systemIdentifier) && cluster(target.systemIdentifier) &&
+    target.systemIdentifier!==source.systemIdentifier && oid(source.oid) && oid(target.oid) && oid(current.oid) &&
+    (promoted ? target.oid!==current.oid : target.oid===current.oid) &&
+    /^[0-9a-f]{64}$/.test(target.markerSha256) && current.markerSha256===target.markerSha256 &&
+    current.systemIdentifier===target.systemIdentifier && current.local===true && current.admitted===true &&
+    current.name==='sabalanerp' && current.owner==='sabalanerp' && current.version==='15.16' &&
+    current.locale==='en_US.utf8');
 }

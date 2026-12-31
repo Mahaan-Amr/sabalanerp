@@ -13,14 +13,20 @@ export function bindReturnJournal({session,before,cut,decision,expires,observe,a
   const prior = structuredClone(inventory.carriers);
   const last = before.rows.at(-1);
   const excluded = new Set([...prior.map(row=>row.id),...stagedIds]);
-  check(['MUTATION_STARTED','MIGRATIONS_APPLIED','RELEASE_STARTED'].includes(phase) &&
+  check(['MUTATION_STARTED','MIGRATIONS_APPLIED','RELEASE_STARTED','GATES_PASSED'].includes(phase) &&
     before.previousHash === last.hash && last.phase === phase && last.deploymentId === deploymentId &&
     last.event === 'lease-heartbeat' && Number.isSafeInteger(expires) &&
     expires <= Date.parse(last.details.leaseExpiresAt) && inventorySha256 === hash(inventory) &&
     [recoveryReference,decision,...excluded].every(digest) && excluded.size === 4 &&
     prior.length === 2 && stagedIds.length === 2 && prior[0].service === 'backend' &&
     /^backend-api-[a-f0-9]{48}$/.test(prior[1].service) &&
-    !before.rows.some(row=>['TRAFFIC_OPENED','ROLLBACK_STARTED','GATES_PASSED'].includes(row.phase) ||
+    (phase!=='GATES_PASSED' || (Array.isArray(cut.prior?.closedPair) && cut.prior.closedPair.length===2 &&
+      cut.prior.closedPair.every((row,i)=>Array.isArray(row) && row.length===6 && row[0]===stagedIds[i] &&
+        row.slice(3).every(digest) && Date.parse(row[1])<Date.parse(row[2]) && Date.parse(row[2])<=Date.now()) &&
+      before.rows.at(-2)?.event==='phase-transition' && before.rows.at(-2).phase===phase &&
+      before.rows.at(-3)?.event==='lease-heartbeat' && before.rows.at(-3).phase==='RELEASE_STARTED')) &&
+    !before.rows.some(row=>['TRAFFIC_OPENED','ROLLBACK_STARTED'].includes(row.phase) ||
+      (row.phase==='GATES_PASSED' && row.phase!==phase) ||
       /^biometric-(legacy-|enrolled-)/.test(row.event) || row.event === 'maintenance-deactivation-requested'));
   const common = {inventorySha256,recoveryReference,decisionSha256:decision};
   const created = new Map();

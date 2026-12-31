@@ -30,6 +30,7 @@ const independentReaders=[
   'deploy/scripts/biometric-reader-proposal.mjs',
   'deploy/scripts/biometric-reader-recovery-pin.mjs',
   'deploy/scripts/biometric-rebind-evidence.mjs',
+  'deploy/scripts/biometric-recovery-issuer-policy.mjs',
   'deploy/scripts/biometric-registry-binding.mjs',
   'deploy/scripts/biometric-registry-checkpoint.mjs',
   'deploy/scripts/biometric-registry-issuer-validation.mjs',

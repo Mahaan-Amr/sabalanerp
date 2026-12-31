@@ -64,12 +64,14 @@ export async function verifyDrainExecutorIdentity({
     }
     if (recovering) {
       const [worker] = inventory.carriers;
-      // A stopped API with its original Worker still live needs no rebind.
-      // Keep the mixed-fleet prohibition when the Worker itself stopped.
-      check(worker.service === 'backend' && Array.isArray(current.stopped) && current.stopped.length &&
-        current.stopped.every(id => inventory.carriers.some(item => item.id === id)) &&
-        (!current.stopped.includes(worker.id) ||
-          (inventory.carriers.length === 1 && same(current.stopped, [worker.id]))));
+      const api = inventory.carriers[1];
+      check(worker.service === 'backend' && Array.isArray(current.stopped) &&
+        current.recoveryExecutorSha256 === installed && current.rebindWriterSha256 === installed &&
+        current.unknownCount === 0 && current.remainingDescendants === 0 && current.remainingSessions === 0 &&
+        current.preparedTransactions === 0 && digest(current.descendantClosureSha256) && digest(current.sqlQuietSha256) &&
+        (inventory.carriers.length === 1 ? same(current.stopped,[worker.id]) :
+          inventory.carriers.length === 2 && api.service.startsWith('backend-api-') &&
+          (same(current.stopped,[api.id]) || same(current.stopped,[api.id,worker.id]))));
     }
     check(await gate.assertOwnership() === true);
     live();

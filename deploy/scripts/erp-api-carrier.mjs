@@ -106,10 +106,10 @@ export function verifyErpApiClaim({claim,plan,interrupted=false,rebinding=false}
   }
 }
 
-function readClaim(file) {
+function readClaim(file,maximum=16384) {
   const stat=fs.lstatSync(file);
   assert.ok(stat.isFile() && stat.nlink===1 && stat.uid===0 && !(stat.mode & 0o077)
-    && stat.size<=16384 && fs.realpathSync(file)===file,'ERP_API_NATIVE_CUSTODY');
+    && stat.size<=maximum && fs.realpathSync(file)===file,'ERP_API_NATIVE_CUSTODY');
   return fs.readFileSync(file);
 }
 
@@ -220,6 +220,84 @@ export function retainedWorkerBinding(predecessor, configured, worker) {
 export function closedPredecessor(carrier) {
   return carrier.id === predecessorId && carrier.image === predecessorImage &&
     carrier.service === predecessorService && carrier.health === 'maintenance-closed';
+}
+
+// A retained role-only Docker health check cannot succeed while this
+// deployment's marker is present. The wait loop may retry only a refused
+// loopback connection, never a wrong status or a malformed body.
+export function waitForClosedApi(id, timeout) {
+  assert.ok(id === predecessorId && Number.isSafeInteger(timeout) && timeout > 0);
+  const probe = `fetch('http://127.0.0.1:5000/api/ready',{redirect:'error',signal:AbortSignal.timeout(2000)})
+    .then(async r=>{if(r.status===503 && (await r.text())==='{"ready":false}')console.log('closed')},
+      e=>{if(e.cause?.code==='ECONNREFUSED')console.log('starting')})`;
+  const value=execFileSync('/usr/bin/docker',['--host=unix:///var/run/docker.sock','exec',id,'node','-e',probe],
+    {env:{PATH:'/usr/bin:/bin'},stdio:['ignore','pipe','pipe'],timeout:Math.min(5000,timeout),encoding:'utf8',maxBuffer:4096});
+  assert.ok(value==='closed\n' || value==='starting\n');
+  return value==='closed\n';
+}
+
+// Observation only, never serving readiness. Both the installation owner
+// and the independent native observer pin the exact intent and heartbeat.
+// The independent issuer also checks this claim against the archived terminal.
+export function recoveredApiClosure(row,deploymentId,scope) {
+  const {heartbeat,inventorySha256,recoveryIntentSha256,workerSha256,previousSha256}=scope;
+  const {Config:config,State:state,Image:image,Id:container}=row;
+  const service=config.Labels['com.docker.compose.service'];
+  const env=envOf(row);
+  assert.ok([heartbeat,inventorySha256,recoveryIntentSha256,workerSha256,previousSha256]
+    .every(v=>typeof v==='string' && digest.test(v)) && /^deploy-[a-zA-Z0-9_-]{1,153}$/.test(deploymentId));
+  assert.ok(closedPredecessor({id:container,image,service,health:'maintenance-closed'}) &&
+    config.Labels['io.sabalan.performance.source-commit']==='0607764cfee13baed3ee7638acd966e5e711daaf' &&
+    row.RestartCount===0 && state.Status==='running' && state.Pid>1 && state.Running===true &&
+    [state.Dead,state.Paused,state.Restarting,state.OOMKilled].every(v=>v===false) && state.Error==='' &&
+    ['starting','unhealthy'].includes(state.Health.Status) && env.BACKEND_RUNTIME_ROLE==='erp-api' &&
+    env.ERP_API_IMAGE===image && env.APP_COMMIT===config.Labels['io.sabalan.performance.source-commit'] &&
+    env.ERP_API_WORKER_SHA256===configuredRetainedWorker({id:container,activeClaimSha256:recoveredApi},recoveredWorker));
+  assert.deepEqual(config.Healthcheck.Test,legacyApiHealthTest);
+  const root=volumeFor(row,false),slot=sha(env.ERP_API_BUILD_ID);
+  assert.equal(root,'/var/lib/docker/volumes/sabalanerp_recovery_coordination/_data');
+  assert.equal('backend-api-'+slot.slice(0,48),service);
+  const api=root+'/erp-api/'+slot;
+  const dir='/var/lib/sabalan-blue-green/api-grants/'+slot;
+  const reports='/opt/sabalanerp/reports/deploy/';
+  const files=[root+'/deployment-maintenance.json',reports+'active-deployment-session.json',
+    reports+'biometric-reader-recovery-'+deploymentId+'.json',api+'/deployment-runtime-native.json',
+    root+'/deployment-runtime-native.json',dir+'/'+workerSha256+'.json'];
+  const capture=()=>files.map((p,i)=>{
+    const s=fs.lstatSync(p,{bigint:true});
+    assert.equal(s.mode&0o7777n,i===2?0o400n:0o600n);
+    return {bytes:readClaim(p,i===1?1024**2:i===2?65536:16384),stamp:[s.dev,s.ino,s.ctimeNs]};
+  });
+  const before=capture();
+  const [marker,session,intent,claim,worker,grant]=before.map(f=>JSON.parse(f.bytes));
+  const [,,,active,native,actualGrant]=before;
+  assert.ok(session.phase==='TRAFFIC_BLOCKED' && session.deploymentId===deploymentId &&
+    marker.deploymentId===deploymentId && marker.releaseId===session.releaseId &&
+    deploymentId==='deploy-'+session.releaseId && intent.deploymentId===deploymentId &&
+    intent.releaseId===session.releaseId && intent.targetCommit===session.targetCommit &&
+    intent.maintenanceSha256===session.maintenanceImages.planSha256 &&
+    intent.format==='sabalan-biometric-reader-recovery-intent/v1' && intent.heartbeat===heartbeat &&
+    intent.inventorySha256===inventorySha256 && intent.order.at(-1)===container &&
+    sha(before[2].bytes)===recoveryIntentSha256 &&
+    Date.parse(marker.activatedAt)<Date.parse(state.StartedAt) &&
+    Number(before[2].stamp[2]/1000000n)<=Date.parse(state.StartedAt));
+  assert.ok(claim.phase==='ACTIVE' && claim.role==='erp-api' && claim.previousSha256===previousSha256 &&
+    sha(active.bytes)!==recoveredApi && claim.buildId===env.ERP_API_BUILD_ID && claim.commit===env.APP_COMMIT &&
+    isIPv4(claim.edgeAddress) && claim.edgeAddress===env.ERP_API_EDGE_IPV4 && claim.workerSha256===workerSha256 &&
+    claim.format==='sabalan-runtime-native/v1' && claim.format===worker.format &&
+    worker.role==='standalone' && worker.phase==='ACTIVE' && sha(native.bytes)===workerSha256 &&
+    worker.clusterIdentifier===claim.clusterIdentifier && worker.initialDatabase.name==='sabalanerp' &&
+    worker.guardian.bootId===claim.guardian.bootId);
+  assert.deepEqual(claim.initialDatabase,worker.initialDatabase);
+  assert.deepEqual(claim.connection,worker.connection);
+  assert.deepEqual(grant,{container,format:'sabalan-api-rebind/v1',image,service,workerSha256});
+  assert.equal(actualGrant.bytes.toString(),JSON.stringify({container,format:'sabalan-api-rebind/v1',image,service,workerSha256})+'\n');
+  verifyGuardian(row,claim,api);
+  assert.ok(waitForClosedApi(container,5000));
+  verifyGuardian(row,claim,api);
+  assert.deepEqual(capture(),before);
+  return {status:503,bodySha256:sha('{"ready":false}'),heartbeat,inventorySha256,recoveryIntentSha256,
+    previousSha256,workerSha256,claimSha256:sha(active.bytes),grantSha256:sha(actualGrant.bytes)};
 }
 
 export function blockedApiHealth(row, deploymentId) {
@@ -398,7 +476,7 @@ export function verifyEphemeralApi({row,binding,workerSha256,edgeAddress,nonce})
   return verifyCarrier({row,binding,workerSha256,edgeAddress},'no');
 }
 
-function verifyCarrier({row,binding,workerSha256,edgeAddress,blockedDeployment,interrupted=false,rebinding=false,returnSource,qaPlanSha256},restart) {
+function verifyCarrier({row,binding,workerSha256,edgeAddress,blockedDeployment,recoveryScope,interrupted=false,rebinding=false,returnSource,qaPlanSha256},restart) {
   const {Config:config,HostConfig:host,State:state}=row;
   assertServingContext(row,qaPlanSha256!=null);
   const labels=config.Labels, env=envOf(row);
@@ -407,6 +485,12 @@ function verifyCarrier({row,binding,workerSha256,edgeAddress,blockedDeployment,i
   const plan=erpApiCarrierPlan({buildId,image:binding.image,commit,
     workerSha256:workerSha256 ?? (interrupted ? env.ERP_API_WORKER_SHA256 : undefined),edgeAddress});
   const {image,service}=plan;
+  let maintenanceClosure;
+  if (recoveryScope) {
+    assert.ok(!interrupted && !rebinding && !returnSource && !qaPlanSha256 && restart==='unless-stopped' &&
+      blockedDeployment && workerSha256===recoveryScope.workerSha256);
+    maintenanceClosure=recoveredApiClosure(row,blockedDeployment,recoveryScope);
+  }
   assert.ok(binding.slotId===plan.binding.slotId && binding.manifestSha256===plan.binding.manifestSha256
     && digest.test(row.Id) && row.Image===image && row.Name==='/sabalanerp-'+service+'-1'
     && labels['com.docker.compose.project']==='sabalanerp' && labels['com.docker.compose.service']===service
@@ -418,7 +502,7 @@ function verifyCarrier({row,binding,workerSha256,edgeAddress,blockedDeployment,i
     && host.RestartPolicy.Name===restart && state.Running && state.Pid>1
     && Object.keys(row.NetworkSettings.Networks).join()===network
     && row.NetworkSettings.Networks[network].Aliases.includes(service)
-    && (interrupted || rebinding || buildId===returnSource || (blockedDeployment ? blockedApiHealth(row,blockedDeployment) : state.Health.Status==='healthy')),'ERP_API_CARRIER_CHANGED');
+    && (interrupted || rebinding || buildId===returnSource || (blockedDeployment ? maintenanceClosure || blockedApiHealth(row,blockedDeployment) : state.Health.Status==='healthy')),'ERP_API_CARRIER_CHANGED');
   assert.deepEqual(config.Cmd,['sh','scripts/with-backend-control-ownership.sh','sh','scripts/start-backend.sh']);
   const grants=row.Mounts.filter(m=>m.Destination===grantMount);
   assert.ok(grants.length===1 && !grants[0].RW && grants[0].Type==='bind' && grants[0].Source===plan.grants);
@@ -452,7 +536,7 @@ function verifyCarrier({row,binding,workerSha256,edgeAddress,blockedDeployment,i
     assert.deepEqual(JSON.parse(readClaim(plan.grants+'/'+claim.workerSha256+'.json')),
       {format:'sabalan-api-rebind/v1',workerSha256:claim.workerSha256,service,container:row.Id,image});
   }
-  return {service,commit,slotId:binding.slotId,buildId,image};
+  return {service,commit,slotId:binding.slotId,buildId,image,...(maintenanceClosure?{maintenanceClosure}:{})};
 }
 
 export function erpApiCompose({plan,backend,environment,qaPlanSha256}) {

@@ -99,7 +99,7 @@ function smsMaintenanceBlocker(repository, api, candidate) {
   // The private transaction, command and mounted-grant verifier were
   // reviewed together. Source identity cannot establish a live host grant.
   const backendTree = git('rev-parse','--verify',candidate+':backend').trim();
-  const privateExecutor = grouped ? backendTree==='c64b3ca1b4262d7ad9b3fbb67f754d47d88e7f19'
+  const privateExecutor = grouped ? backendTree==='4f9924a277be8cc7ddece78f04d8492e953ab519'
     : combined && backendTree==='96042a381524654adaa19fd05b3b4653a8952421';
   if (privateExecutor) {
     sourceTransition.privateExecutor = {

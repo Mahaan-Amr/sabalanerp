@@ -39,7 +39,7 @@ export function legacyEngineResponse({plan, inventory, createdIds, service, stat
       const old = remaining.get(item.service);
       check(Object.isFrozen(item) && remaining.delete(item.service) && old.id === item.previousId &&
         old.image === item.image && old.mountsSha256 === item.mountsSha256 && digest(item.configHash));
-      if (item.state === 'created') {
+      if (['created','drained'].includes(item.state)) {
         check(digest(item.observedId) && !excluded.has(item.observedId));
         excluded.add(item.observedId);
       } else check(item.state === 'census-gap' && item.observedId === null);

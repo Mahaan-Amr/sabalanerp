@@ -170,7 +170,11 @@ def _restored_worker(*, lock, session, pin, observed, facts, holder, proof, guar
         terminal_claim, terminal = host.owner.assert_closed(_DIRECTORY)
         require(terminal_claim and terminal == host.owner.encode(terminal_claim) and terminal_claim['nativeStatus'] == 0
                 and type(terminal_claim['nativeStatus']) is int and type(terminal_claim['stoppedBySignal']) is bool)
-        previous = _prior_active(host.owner, terminal_claim, armed['activeSha256'])
+        from erp_sms_restored_surroundings import _pre_restore_claims
+        prior_worker, _ = _pre_restore_claims(armed, baseline)
+        if 'closedCandidate' in armed:
+            require(returned and hashlib.sha256(terminal).hexdigest() == armed['closedCandidate'][1][0])
+        previous = _prior_active(host.owner, terminal_claim, prior_worker)
         host.owner.verify_standalone(previous, host=host.PG_SOCKET)
         require(previous['clusterIdentifier'] == release['system']
                 and previous['initialDatabase'] == dict(name='sabalanerp', oid=source['oid']))

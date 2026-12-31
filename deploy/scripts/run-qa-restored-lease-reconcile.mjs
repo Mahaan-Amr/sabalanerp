@@ -180,11 +180,16 @@ function main() {
 }
 
 try {
-  if (process.env.QA_RECONCILE_HOST_LOCK_HELD !== 'true') {
+  if (process.argv[2]==='--native-copy') {
+    const {lease}=await import('../../scripts/qa/run-native-lease.mjs');
+    lease(process.argv.slice(3));
+  } else if (process.env.QA_RECONCILE_HOST_LOCK_HELD !== 'true') {
     assert.equal(process.platform, 'linux');
     assert.equal(process.getuid(), 0);
     execFileSync('sh', [fileURLToPath(new URL('./with-qa-restored-lease-host-lock.sh', import.meta.url)), ...process.argv.slice(2)], {
       cwd: repository, stdio: 'inherit',
     });
   } else main();
-} catch { process.stderr.write('QA_RESTORED_LEASE_RECONCILE_REFUSED\n'); process.exitCode = 1; }
+} catch (error) {
+  if(process.argv[2]==='--native-copy')console.error(String(error.stack).match(/run-native-lease\.mjs:\d+:\d+/)?.[0]??'HOLD');
+  process.stderr.write('QA_RESTORED_LEASE_RECONCILE_REFUSED\n'); process.exitCode = 1; }

@@ -71,13 +71,14 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
         verify()
         return verify, facts
 
-    def execute(current, action, receipt, verify, heartbeat=None, *, deadline_limit=None):
+    def execute(current, action, receipt, verify, heartbeat=None, *, deadline_limit=None, return_report=None):
         graph = transport.render_graph(ENV_FILE, identity, ROOT)
         roles = transport.verify_control_graph(operation, graph)
         require(transport.verify_original_roles(identity, graph, pin['release']['operation']) == roles)
         image, = json.loads(_docker('image', 'inspect', current['controlImage']))
         args, env = _drained_command(session=current, identity=identity, graph=graph, image_inspect=image,
-                                     action=action, after_retention=action in ('begin-installation', 'begin-release', 'performance-identity', 'begin-rollback-558'),
+                                     action=action, return_report=return_report,
+                                     after_retention=action in ('begin-installation', 'begin-release', 'performance-identity', 'begin-rollback-558'),
                                      retention_sha256=receipt['DEPLOYMENT_REMOTE_RETENTION_RECEIPT_SHA256'])
         try:
             require(all(env[key] == value for key, value in receipt.items()))
@@ -192,6 +193,8 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
         after_receipt = None
         stage_started = False
         stopped_pair = None
+        late_pair = None
+        gate_return = None
         early_witness = None
         initialized = None
         uncertain = False
@@ -746,14 +749,18 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                                     entered_api = False
 
                                     def observe_api(observe_browsers):
-                                        nonlocal entered_api
+                                        nonlocal entered_api, late_pair
                                         require(not entered_api)
                                         entered_api = True
                                         from erp_sms_api_observation import _observe_active_api
 
                                         runtime, passed_pin, opened = started, None, False
 
+                                        observed_pair = None
+                                        verified_browsers = {}
+
                                         def pair():
+                                            nonlocal observed_pair
                                             browsers = observe_browsers()
                                             observed_id, previous = running_pair(container, browsers, passed_pin, released=opened)
                                             require(observed_id == api_id and candidate_identity(runtime) == pinned_worker)
@@ -762,7 +769,11 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                                                 grant=expected, prior_terminal=previous, guard=guard)
                                             require(running_pair(container, browsers, passed_pin, released=opened) == (api_id, previous)
                                                     and observe_browsers() == browsers)
-                                            return pinned_worker, api_claim
+                                            current_pair = (pinned_worker, api_claim)
+                                            require(observed_pair is None or current_pair == observed_pair)
+                                            observed_pair = current_pair
+                                            verified_browsers.update(browsers)
+                                            return current_pair
 
                                         scope(started)
                                         _public_maintenance(lock, held)
@@ -770,8 +781,11 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                                             lock, started, identity, advisory_pid, phase='RELEASE_STARTED', pair=pair)
                                         require(_same_json(saved, metadata) and recorded == facts)
 
+                                        gate_report = None
+
                                         def live_pair(report=None, *, phase_cut=None, removal=None):
-                                            nonlocal runtime, passed_pin, opened
+                                            nonlocal runtime, passed_pin, opened, gate_report, gate_return
+                                            prior_cut = passed_pin
                                             if removal is not None:
                                                 # No SQL phase change. The finish journal has just
                                                 # authenticated exactly one deactivation request.
@@ -798,9 +812,38 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                                                 _public_maintenance(lock, held)
                                             both()
                                             guard()
+                                            if report is not None:
+                                                require(gate_report is None and runtime['phase']=='RELEASE_STARTED')
+                                                gate_report = deepcopy(frozen)
+                                            if phase_cut is not None and prior_cut == ('GATES_PASSED', phase_cut[1]) and runtime['phase']=='GATES_PASSED':
+                                                # Both the transition and its renewal were read by the same
+                                                # paired SQL observer. A transition alone cannot arm a return.
+                                                require(gate_return is None and gate_report is not None and not opened)
+                                                require(callable(check_gate_files))
+                                                gate_return = (phase_cut[1], phase_cut[2], gate_report, check_gate_files)
                                             return frozen
 
+                                        check_gate_files = None
+
+                                        def retain_gate_files(check):
+                                            nonlocal check_gate_files
+                                            require(check_gate_files is None and gate_report is not None and passed_pin is None)
+                                            require(check() is None)
+                                            check_gate_files = check
+
+                                        def begin_enrollment_check():
+                                            # Irreversible: the carrier review may append registry events.
+                                            nonlocal gate_return
+                                            require(gate_return is not None and not opened)
+                                            gate_return = None
+
+                                        live_pair.retain_gate_files = retain_gate_files
+                                        live_pair.begin_enrollment_check = begin_enrollment_check
                                         live_pair()
+                                        # Retain only lease-authenticated process identities. A
+                                        # startup error before this point cannot supply them.
+                                        require(late_pair is None and observed_pair is not None)
+                                        late_pair = ((container, api_id), observed_pair, verified_browsers)
                                         return live_pair
 
                                     def publish_rebind():
@@ -883,11 +926,28 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
             from erp_sms_dispatch_guard import _public_maintenance
             within_window()
             require(_same_json(session, dict(target, phase=session['phase'])) and
-                    session['phase'] in ('MUTATION_STARTED', 'MIGRATIONS_APPLIED', 'RELEASE_STARTED'))
+                    session['phase'] in ('MUTATION_STARTED', 'MIGRATIONS_APPLIED', 'RELEASE_STARTED', 'GATES_PASSED'))
+            gated = session['phase'] == 'GATES_PASSED'
+            require(gated == (gate_return is not None))
+            lease_options = {}
+            if gated:
+                require(late_pair is not None and stage_started and tuple(late_pair[2]) == ('frontend','frontend-green'))
+                session_pin, journal_pin, original_report, gate_files = gate_return
+                lease_options['return_report'] = original_report
+
+            def verify_gate_prefix():
+                if gated:
+                    path = ROOT / 'reports/deploy/active-deployment.jsonl'
+                    host.trusted(path)
+                    info = path.lstat()
+                    require((info.st_dev,info.st_ino,info.st_size,info.st_ctime_ns,info.st_mtime_ns) == journal_pin)
 
             def verify_closed(current):
                 within_window()
                 owner_guard()
+                if gated and current['phase']=='GATES_PASSED':
+                    require(gate_files() is None)
+                    require(_private(host,ROOT/'reports/deploy/active-deployment-session.json',0o600,1024**2)[1] == session_pin)
                 require(_sms_saved_plan(lock=lock, session=current, operator_commit=operator_commit,
                                         phase=current['phase']) == config['plan_raw'])
                 require(_sms_checkpoint_retention(lock=lock, session=current, stage='AFTER_CHECKPOINT') == after)
@@ -930,6 +990,7 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                     require(_private(host, coordination, 0o600, 64 * 1024**2)[1] == file_pin)
 
                 def dispatch():
+                    verify_gate_prefix()
                     if early:
                         return _configuration_cut(**dict(config, session=session, mode='legacy'),
                             action='early-rollback-carriers', approval=None, release_deadline=deadline)
@@ -937,16 +998,52 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                         action='enrolled-rollback-carriers', approval=None, release_deadline=deadline)
 
                 guard()
-                quiet, checkpoint, *observed = _read_sms_lease(lock, session, identity, advisory_pid, phase=phase)
+                if late_pair is not None:
+                    from erp_sms_rollback_census import _stop_candidate
+                    ids, actors, browsers = late_pair
+                    require(not early and initialized is not None and phase in ('RELEASE_STARTED','GATES_PASSED'))
+                    def stop_guard():
+                        guard()
+                        verify_gate_prefix()
+                    def signed_stop(digest):
+                        stop_guard()
+                        require(enrolled_seal() == initialized)
+                        approval = _configuration_cut(**dict(config, session=session, mode='protected'),
+                            action='enrolled-rollback-carriers', approval=None, release_deadline=deadline,
+                            release_input=dict(stopSha256=digest))
+                        guard()
+                        require(enrolled_seal() == initialized)
+                        return approval
+
+                    browser_stops = _stop_candidate(lock=lock, host=host, session=session, pin=pin,
+                        baseline=baseline, ids=ids, actors=actors, browsers=deepcopy(browsers), identity=identity,
+                        advisory_pid=advisory_pid, metadata=metadata, facts=facts, guard=stop_guard,
+                        approve=signed_stop, deadline=deadline, **lease_options)
+                quiet, checkpoint, *observed = _read_sms_lease(lock, session, identity, advisory_pid, phase=phase, **lease_options)
                 require(_same_json(checkpoint, metadata) and observed == facts)
                 if early:
                     runtime_pin, seal_guard, rollback_history = _return_early(session=session, pin=pin,
                         host=host, history=history, renew=renew, dispatch=dispatch, quiet=quiet,
                         guard=guard, witness=early_witness, baseline=baseline)
                 else:
+                    if late_pair is None:
+                        def pair():
+                            return stopped_pair(phase)
+                    else:
+                        # The prestart reader becomes permanently invalid at launch.
+                        # The stop decisions never substitute for quiet SQL or for
+                        # either authenticated terminal and its archived predecessor.
+                        from erp_sms_rollback_census import _late_candidate_census
+                        pair, closed_claims, terminals = _late_candidate_census(host=host, browser_stops=browser_stops,
+                            session=session, pin=pin, baseline=baseline, database=identity,
+                            ids=ids, actors=actors, guard=guard, quiet=quiet)
                     runtime_pin, seal_guard, rollback_history = _return_enrolled(session=session, pin=pin,
-                        history=history, pair=lambda: stopped_pair(phase), seal=enrolled_seal, initialized=initialized,
+                        history=history, pair=pair, seal=enrolled_seal, initialized=initialized,
                         dispatch=dispatch, quiet=quiet, guard=guard)
+                    if late_pair is not None:
+                        require(closed_claims() == terminals)
+                        runtime_pin['closedCandidate'] = [[list(actor) for actor in actors], list(terminals)]
+                        runtime_pin['closedBrowsers'] = browser_stops
 
                 def sealed_files(_phase):
                     seal_guard()
@@ -1339,7 +1436,7 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                     quiet()
                     within_window()
 
-                execute(session, 'begin-rollback-558', after, before_transition)
+                execute(session, 'begin-rollback-558', after, before_transition, **lease_options)
                 return readback(observe, census)
 
             return recover

@@ -23,7 +23,7 @@ function fixture(phase = 'MUTATION_STARTED') {
   const repository = '/opt/sabalanerp', reports = repository + '/reports/deploy';
   const sessionPath = path.join(reports, 'active-deployment-session.json');
   const releaseId = '20261230T010200Z-abcdef1234567890-release', deploymentId = 'deploy-' + releaseId;
-  const targetCommit = '98bb6b81524df5e8c6669f4b38100873f394fe51';
+  const targetCommit = '2d7e828aa4f31ae3e5ea460fe4f249852c259dbc';
   const previousBackend = 'sha256:9ed2e17d514d544c2ee895d38f4020bf719766900b2340342032ffd1e1a9dfe9';
   const apiImage = 'sha256:1c079f5e0b3f12bd410ccb8b2dc267d19426b961394fddd911131497784d6f13';
   const controlImage = 'sha256:' + h(1), maintenanceSha256 = h(2);

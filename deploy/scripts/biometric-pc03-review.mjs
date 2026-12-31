@@ -329,6 +329,14 @@ function evaluate(m,operationId,kind,reply) {
   return {binding,records};
 }
 
+// The same two readers and lease must survive both reviews. Bind each
+// observation to the actual journal bytes checked by evaluate and re-read
+// under the storage lock. The generation-one journalAnchor stays unchanged.
+export function pc03SourceRecord(source,registry) {
+  check(!Object.hasOwn(source,'registryJournalSha256') && typeof registry==='string');
+  return file({...source,registryJournalSha256:sha(registry)});
+}
+
 // The private operation directory is never reused. Each stage also reserves
 // the approved completed release on durable root storage. Altering the
 // transfer account's request or signing it under another selector cannot
@@ -384,7 +392,7 @@ export async function reviewPc03(operationId,kind) {
     const {members,current:recheckMembers}=measureRegistryMembers({records,
       initialMemberSha256:registration.currentMemberSha256,
       proposedMemberSha256:prepared?registration.proposedMemberSha256:null});
-    const files=new Map([['source.json',file(source)],['deployment.jsonl',Buffer.from(deployment)],
+    const files=new Map([['source.json',pc03SourceRecord(source,registry)],['deployment.jsonl',Buffer.from(deployment)],
       ['archive.jsonl',Buffer.from(archive)],['registry.jsonl',Buffer.from(registry)],
       ['restore.json',file({format:'sabalan-biometric-restore-readiness/v1',operationId,requestSha256,members})]]);
     const sourceSha256=sha(files.get('source.json'));

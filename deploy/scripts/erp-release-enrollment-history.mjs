@@ -31,7 +31,7 @@ async function verifyEnrollment({context, enrollment, readHost, readerClosure,
   const {session, rows: active, pin, assertOwnership} = context;
   const phase = session.phase;
   async function guard() {
-    check((phase === 'RELEASE_STARTED' || (returning && ['MUTATION_STARTED','MIGRATIONS_APPLIED'].includes(phase))) &&
+    check((phase === 'RELEASE_STARTED' || (returning && ['MUTATION_STARTED','MIGRATIONS_APPLIED','GATES_PASSED'].includes(phase))) &&
       await assertOwnership() === true && context.session === session && context.rows === active && session.phase === phase);
   }
   try {

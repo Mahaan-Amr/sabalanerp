@@ -28,7 +28,8 @@ export async function bindLegacyTransition(options, first, readerCensus) {
   function fixed() {
     check(state !== 'failed' && process.pid === owner && session.bootstrap === false &&
       (session.phase === 'MUTATION_STARTED' || (context.returnSession === session &&
-        ['MIGRATIONS_APPLIED','RELEASE_STARTED'].includes(session.phase))) && hash([session, pin, prior, first]) === original &&
+        (['MIGRATIONS_APPLIED','RELEASE_STARTED'].includes(session.phase) ||
+         session.phase==='GATES_PASSED' && Array.isArray(context.closedPair) && context.closedPair.length===2))) && hash([session, pin, prior, first]) === original &&
       context.inventory === inventory && hash(inventory) === definition.inventorySha256 &&
       (!plan || (plan.reference === prior.reference && plan.decision === prior.decision &&
         plan.inventorySha256 === definition.inventorySha256)) &&
@@ -123,7 +124,7 @@ export async function bindLegacyTransition(options, first, readerCensus) {
   async function captureBefore(removeStaged) {
     await exclusive(async () => {
       check(state === 'original');
-      const staged = new Set(plan.readers.filter(item => item.state === 'created').map(item => item.observedId));
+      const staged = new Set(plan.readers.filter(item => ['created','drained'].includes(item.state)).map(item => item.observedId));
       const preserved = first.filter(row => !staged.has(row.Id));
       check(first.length === preserved.length + staged.size &&
         preserved.length + plan.readers.length === inventory.carriers.length);
@@ -132,11 +133,12 @@ export async function bindLegacyTransition(options, first, readerCensus) {
       await recheck();
       const removed = [];
       const verify = current => verifyInstallationRecoveryCensus({plan, inventory, first, current, removed,
-        replacement:context.returnSession === session ? context.replacement : undefined});
+        replacement:context.returnSession === session ? context.replacement : undefined,
+        closedPair:context.returnSession === session ? context.closedPair : undefined});
       state = 'vacating';
       verify(await census());
       for (const item of plan.readers) {
-        if (item.state !== 'created') continue;
+        if (!['created','drained'].includes(item.state)) continue;
         live();
         verify(readerCensus());
         check(removeStaged(item) === item.observedId);

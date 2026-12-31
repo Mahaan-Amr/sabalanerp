@@ -409,7 +409,7 @@ function socketIdentity() {
 // Only the sealed transition receives submit. No transport is returned.
 async function vacate(transition, guard) {
     const identity = socketIdentity();
-    const staged = transition.plan.readers.filter(item => item.state === 'created');
+    const staged = transition.plan.readers.filter(item => ['created','drained'].includes(item.state));
     let position = 0, accepting = true;
     function guardRemoval() {
       assert.ok(accepting);
@@ -420,7 +420,9 @@ async function vacate(transition, guard) {
     try {
       await transition.captureBefore(item => {
         guardRemoval();
-        assert.ok(item === staged[position] && digest(item.observedId) && item.state === 'created');
+        assert.ok(item === staged[position] && digest(item.observedId) &&
+          (item.state === 'created' || (command==='enrolled-rollback-carriers' &&
+            phase==='RELEASE_STARTED' && item.state==='drained')));
         const reply = execFileSync('/usr/bin/docker', ['--host=unix://' + socket, 'container', 'rm', item.observedId],
           {cwd:'/', encoding:'ascii', env:{PATH:'/usr/bin:/bin', LC_ALL:'C'},
             stdio:['ignore','pipe','ignore'], timeout:12000, maxBuffer:128});
@@ -719,6 +721,7 @@ async function recoveryHandoff(owner, request, rollbackReleaseSetSha256, predece
     assert.equal(proof.closureSha256, closureSha256);
   }
   return Object.freeze({ recoveryHandoff, expiresAt, closureSha256,
+    ...(request.command === 'installation-drain-recover' ? {executorSha256:manifest.earlyRecovery} : {}),
     recoveryReadySha256: proof.recoveryReadySha256 });
 }
 
@@ -796,7 +799,7 @@ const inspectInterruptedDrain = Symbol('inspect-interrupted-drain');
 
 // Keep Docker inspect output in memory only. Persist no environment, command,
 // mount paths, credentials or runtime claim bytes, even on a failed census.
-async function readerInventory(request, rollbackReleaseSetSha256, guard, recorded = null, closed = false, originalWorker = null) {
+async function readerInventory(request, rollbackReleaseSetSha256, guard, recorded = null, closed = false, originalWorker = null, recoveryCut = null) {
   const recovering = originalWorker !== null;
   if (recovering) assert.ok(digest(originalWorker) && closed instanceof Set);
   // Preserve the original inventory hash without replacing the live request
@@ -883,7 +886,7 @@ async function readerInventory(request, rollbackReleaseSetSha256, guard, recorde
           assert.deepEqual(values('ERP_API_BUILD_ID'), [reader.buildId]);
           assert.deepEqual(values('ERP_API_IMAGE'), [reader.image]);
           // Starting an existing container does not rewrite its environment.
-          const original = recorded.carriers.find(carrier => carrier.id === row.Id && carrier.service === service);
+          const original = recoveryCut.inventory.carriers.find(carrier => carrier.id === row.Id && carrier.service === service);
           assert.deepEqual(values('ERP_API_WORKER_SHA256'), [configuredRetainedWorker(original, originalWorker)]);
           if (recorded.priorWorker !== originalWorker) assert.equal(row.Config.Hostname, row.Id.slice(0, 12));
           bind('/run/sabalan-api-grants', '/var/lib/sabalan-blue-green/api-grants/' + slot, false);
@@ -898,7 +901,8 @@ async function readerInventory(request, rollbackReleaseSetSha256, guard, recorde
     if (isStopped(row)) assert.ok(row.State.Status === 'exited' && row.State.Running === false &&
       row.State.Pid === 0 && row.State.ExitCode === 0 && !row.State.Error && Number.isFinite(Date.parse(row.State.FinishedAt)));
     else assert.ok(row.State.Status === 'running' && row.State.Running && row.State.Pid > 1 &&
-      (row.State.Health?.Status === 'healthy' || (blockedDeployment && row.State.Health?.Status === 'unhealthy' &&
+      (row.State.Health?.Status === 'healthy' || (blockedDeployment && (row.State.Health?.Status === 'unhealthy' ||
+        (recoveryCut?.terminals.has(row.Id) && row.State.Health?.Status === 'starting')) &&
         closedPredecessor({service,id:row.Id,image:row.Image,health:'maintenance-closed'}))));
     rows.set(service, row);
   }
@@ -918,7 +922,15 @@ async function readerInventory(request, rollbackReleaseSetSha256, guard, recorde
       assert.ok(!expected.has(service));
       const addresses = row.Config.Env.filter(line => line.startsWith('ERP_API_EDGE_IPV4='));
       assert.equal(addresses.length, 1);
-      if (!isStopped(row)) verifyErpApiCarrier({ row, binding, blockedDeployment, workerSha256: priorWorker, edgeAddress: addresses[0].split('=')[1] });
+      if (!isStopped(row)) {
+        const recoveryScope = recoveryCut?.terminals.has(row.Id) ? {
+          heartbeat: request.heartbeat, inventorySha256: recoveryCut.inventorySha256,
+          recoveryIntentSha256: recoveryCut.recoveryIntentSha256, workerSha256: priorWorker,
+          previousSha256: recoveryCut.terminals.get(row.Id),
+        } : undefined;
+        verifyErpApiCarrier({ row, binding, blockedDeployment, recoveryScope,
+          workerSha256: priorWorker, edgeAddress: addresses[0].split('=')[1] });
+      }
       // A stopped API's terminal claim still belongs to the drained Worker.
       const claimWorker = recovering && isStopped(row) ? originalWorker : priorWorker;
       claims.set(service, readerClaim(binding.buildId, claimWorker, isStopped(row),
@@ -937,7 +949,7 @@ async function readerInventory(request, rollbackReleaseSetSha256, guard, recorde
   const carriers = [...expected].sort().map(service => {
     const row = rows.get(service);
     return { service, id: row.Id, image: row.Image, status: row.State.Status,
-      health: !isStopped(row) && blockedDeployment && row.State.Health.Status === 'unhealthy' ?
+      health: !isStopped(row) && blockedDeployment && row.State.Health.Status !== 'healthy' ?
         'maintenance-closed' : row.State.Health?.Status ?? null,
       activeClaimSha256: claims.get(service).active,
       instanceSha256: hash([row.State.Pid, row.State.StartedAt, row.RestartCount]),
@@ -1326,10 +1338,14 @@ async function recoverInterruptedReaders(owner, request) {
   const remaining = new Set(measured.stopped);
   const apis = measured.stopped.filter(id => id !== worker.id);
   const order = remaining.has(worker.id) ? [worker.id, ...apis] : apis;
-  // A new Worker claim invalidates the immutable API environment. The
-  // same-release grant writer cannot be used under this installation lease.
-  if (remaining.has(worker.id) && inventory.carriers.length !== 1)
-    throw new Error('BIOMETRIC_READER_REBIND_UNAVAILABLE');
+  // Only the signed API-first stop and Worker-first return of the reviewed
+  // pair can enter the per-step grant writer under this installation lease.
+  if (remaining.has(worker.id) && inventory.carriers.length !== 1) {
+    assert.ok(inventory.carriers.length === 2 && apis.length === 1 &&
+      inventory.carriers.some(row => row.id === apis[0] && row.service.startsWith('backend-api-')) &&
+      proof.executorSha256 === handoff.executorSha256 && digest(proof.executorSha256));
+    assert.deepEqual(measured.stopped, [apis[0],worker.id]);
+  }
   assert.ok(order.length && order.length === remaining.size && order.every(digest));
   const file = path.join(reports, 'biometric-reader-recovery-' + deploymentId + '.json');
   const bytes = Buffer.from(JSON.stringify({ format: 'sabalan-biometric-reader-recovery-intent/v1',
@@ -1339,6 +1355,19 @@ async function recoverInterruptedReaders(owner, request) {
     independentReadback: proof.independentReadback, order }) + '\n');
   const pin = bytesDigest(bytes);
   const expected = structuredClone(inventory);
+  const { closedPredecessor, waitForClosedApi } = await import('./erp-api-carrier.mjs');
+  const terminals = new Map();
+  for (const id of apis) {
+    const prior = inventory.carriers.find(c => c.id === id);
+    if (!closedPredecessor(prior)) continue;
+    const reader = inventory.readers.find(r => r.service === prior.service);
+    const raw = readPinnedContent(path.join(coordination, 'erp-api', bytesDigest(reader.buildId),
+      'deployment-runtime-native.json'), undefined, { maximum: 16384 });
+    const claim = JSON.parse(raw);
+    assert.ok(nativeClaimBytes(claim).equals(raw) && claim.phase === 'QUIESCENT' &&
+      claim.activeClaimSha256 === prior.activeClaimSha256 && hash(claim) === measured.terminalClaims[measured.stopped.indexOf(id)]);
+    terminals.set(id, bytesDigest(raw));
+  }
   const rebindChecks = new Map();
   const admittedGrants = new Map();
   let fence;
@@ -1360,7 +1389,8 @@ async function recoverInterruptedReaders(owner, request) {
   const census = async () => {
     verifyMaintenance();
     await check();
-    const exited = await readerInventory(request, rollbackReleaseSetSha256, check, expected, remaining, inventory.priorWorker);
+    const exited = await readerInventory(request, rollbackReleaseSetSha256, check, expected, remaining, inventory.priorWorker,
+      { inventory, inventorySha256, recoveryIntentSha256: pin, terminals });
     assert.equal(exited.length, remaining.size);
     for (const { id, terminal, finished } of exited) {
       const index = measured.stopped.indexOf(id);
@@ -1390,6 +1420,9 @@ async function recoverInterruptedReaders(owner, request) {
       // previously healthy siblings remain bound to the exact original cut.
       Object.assign(prior, { activeClaimSha256, instanceSha256, lifetimeSha256 });
       if (prior.service === 'backend') expected.priorWorker = activeClaimSha256;
+      else if (prior.health === 'maintenance-closed') {
+        assert.ok(closedPredecessor(prior) && carrier.health === prior.health);
+      }
     }
     assert.equal(decision.workerSha256, expected.priorWorker);
     assert.deepEqual(decision.remaining, [...remaining]);
@@ -1455,12 +1488,16 @@ async function recoverInterruptedReaders(owner, request) {
       assert.ok(actual === id && image === prior.image && status === 'running' && running === true &&
         [dead,paused,restarting,oom].every(value => value === false) && error === '' &&
         Number.isSafeInteger(pid) && pid > 1 && count === 0 && Date.parse(start) > finished &&
-        ['starting','healthy'].includes(health));
+        (terminals.has(id) ? ['starting','unhealthy'] : ['starting','healthy']).includes(health));
       instance ??= hash([pid,start,count]);
       assert.equal(instance, hash([pid,start,count]));
       await check();
       assert.ok(until > Date.now() + 30000);
-      if (health === 'healthy') return instance;
+      if (terminals.has(id) ? waitForClosedApi(id, until - Date.now() - 30000) : health === 'healthy') {
+        await check();
+        assert.ok(until > Date.now() + 30000);
+        return instance;
+      }
       await new Promise(resolve => setTimeout(resolve, 1000));
     }
   };
@@ -2127,13 +2164,16 @@ async function comparePc03() {
 
 let returnedFrame;
 async function restoreEnrolled() {
+  const stopSha256=process.env.SABALAN_CANDIDATE_STOP_SHA256;
+  delete process.env.SABALAN_CANDIDATE_STOP_SHA256;
+  if(stopSha256!==undefined) assert.ok(digest(stopSha256) && ['RELEASE_STARTED','GATES_PASSED'].includes(phase));
   const maintenanceSha256 = process.argv[9];
   assert.ok(process.argv.length === 10 && digest(maintenanceSha256) && fs.fstatSync(1).isFIFO());
   const {restoreEnrolledCarriers} = await import('./biometric-registry-host.mjs');
   const {bindReturnJournal} = await import('./erp-enrolled-return-journal.mjs');
   const before = observeSession();
   let writer, frame;
-  const rows = await restoreEnrolledCarriers({command,repository,sessionPath,deploymentId,releaseId,
+  const rows = await restoreEnrolledCarriers({command,repository,sessionPath,deploymentId,releaseId,stopSha256,
     targetCommit,phase,maintenanceSha256,action:'return'}, Object.freeze({
     snapshot() {
       if (writer) return writer.snapshot();
@@ -2141,7 +2181,7 @@ async function restoreEnrolled() {
       return structuredClone(before);
     },
     async restore({transition,session,cut,decision,expires,checkLiveHost}) {
-      assert.ok(!writer && checkLiveHost() === true);
+      assert.ok(stopSha256===undefined && !writer && checkLiveHost() === true);
       const {inventory,prior,inventorySha256,recoveryReference} = cut;
       writer = bindReturnJournal({session,before,cut,decision,expires,observe:observeSession,append});
       writer.prepare();
@@ -2156,6 +2196,11 @@ async function restoreEnrolled() {
         inventorySha256,recoveryReference,journalAnchor,carriers:inventory.carriers};
     }
   }));
+  if(stopSha256!==undefined) {
+    assert.ok(!writer && !frame && rows.stopSha256===stopSha256 && rows.format==='sabalan-candidate-stop-approval/v1');
+    returnedFrame=Buffer.from(JSON.stringify(rows));
+    return;
+  }
   assert.equal(rows.length,2);
   returnedFrame = returnedBytes(frame,rows,writer.prefix(),writer);
 }

@@ -53,6 +53,11 @@ def _restored_launch(*, lock, session, pin, observed, baseline, worker, guard, c
         stopped = inspect()
         if returned:
             require(_same_json(stopped[:18], returned))
+        elif role in pin.get('closedBrowsers',{}):
+            require(role in ('frontend','frontend-green') and 'closedCandidate' in pin
+                    and [cid,stopped[15],stopped[16]]==pin['closedBrowsers'][role]
+                    and _same_json(stopped[6:15], ['exited', 0, 0, False, False, False, False, False, ''])
+                    and type(stopped[17]) is int and stopped[17]==0 and _nanos(prior[15]) < _nanos(stopped[15]))
         else:
             require(_same_json(stopped[6:15], ['exited', 0, 0, False, False, False, False, False, ''])
                     and stopped[15] == prior[15] and stopped[17] == prior[17])

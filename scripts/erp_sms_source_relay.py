@@ -176,8 +176,8 @@ def _published_selection(*, operator_commit, operation, target, manifest_digest,
     def check_selection():
         # This is a separate protected workstation action for the reviewed
         # combined migration. Never select a release from the SSH response.
-        _require(target == 'd9eac8a0a5333587c8693afd4536f417079442a9'
-                 and manifest_digest == 'b50ee080b8cf810987ab8792a77f91b02e5ccf131d3caa85564a4014991016b5')
+        _require(target == '2d7e828aa4f31ae3e5ea460fe4f249852c259dbc'
+                 and manifest_digest == 'fb3998b536635ac94e11a6679316e851f0d215ff3eec979acba81a9bb59a984b')
         _reviewed(operator_commit)
         def git(*args):
             return subprocess.check_output(['git', '--no-replace-objects', *args], cwd=_ROOT,

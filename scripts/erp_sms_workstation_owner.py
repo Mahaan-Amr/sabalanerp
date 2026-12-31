@@ -19,6 +19,7 @@ def _review_selector(line):
     relay._require((kind == 'installation-gate' and command in {
         'installation-preflight','installation-inventory','installation-drain-check','installation-drain',
         'installation-drained','installation-prepare','installation-stage','installation-initialize'}) or
+        (command == 'installation-drain-recover' and kind in {'installation-gate','reader-recovery-step'}) or
         (command == 'verify-enrollment' and kind in {'carrier','deployment'}) or
         (command == 'register-pc03' and kind in {'registration','registration-prepared'}) or
         (kind == 'installation-staged' and command == 'installation-stage') or
@@ -154,11 +155,13 @@ def _prepare_reader_custody(*,operator_commit,operation,maintenance,comparison,r
             validFrom=now-3000,validUntil=now+2400000,manifest=manifest,executorSha256=manifest['earlyRecovery'],
             commands=['installation-preflight','installation-inventory','installation-drain-check','installation-drain',
                 'installation-drained','installation-prepare','installation-stage','installation-initialize',
-                'early-rollback-carriers','enrolled-rollback-carriers','verify-enrollment'],
+                'installation-drain-recover','early-rollback-carriers','enrolled-rollback-carriers','verify-enrollment'],
+            readerRecoveryAuthorization=dict(approved=True,independentAdmission=approval,
+                executorSha256=manifest['earlyRecovery'],rebindWriterSha256=manifest['earlyRecovery']),
             enrollmentAuthorization=dict(approved=True,admissions=dict(carrier=secrets.token_hex(32),deployment=secrets.token_hex(32))),
             earlyAuthorization=dict(approved=True,independentAdmission=secrets.token_hex(32),phases=['MUTATION_STARTED']),
             returnAuthorization=dict(approved=True,independentAdmission=secrets.token_hex(32),
-                phases=['MUTATION_STARTED','MIGRATIONS_APPLIED','RELEASE_STARTED']),
+                phases=['MUTATION_STARTED','MIGRATIONS_APPLIED','RELEASE_STARTED','GATES_PASSED']),
             rollbackReleaseSetSha256=payload['inventory']['rollbackReleaseSetSha256'],
             **{k:scope[k] for k in ('deploymentId','releaseId','targetCommit','databaseOid','systemIdentifier','maintenanceSha256')})
         with channel(second) as backup:
@@ -273,7 +276,7 @@ def _workstation_owner(*, operator_commit, operation, target, manifest_digest, r
                         timeout()
                         backup.kill()
                     preview = selector[1] in ('installation-drain-check', 'installation-drain')
-                    archive = selector[1] in ('installation-drained', 'installation-prepare', 'installation-stage', 'installation-initialize',
+                    archive = selector[1] in ('installation-drained', 'installation-drain-recover', 'installation-prepare', 'installation-stage', 'installation-initialize',
                         'early-rollback-carriers', 'enrolled-rollback-carriers')
                     seconds = 149 if archive or preview else 29
                     limit = threading.Timer(seconds, expire_review)

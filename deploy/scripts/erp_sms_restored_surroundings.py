@@ -59,6 +59,24 @@ def _prior_active(owner, terminal, digest):
     return prior
 
 
+def _pre_restore_claims(pin, baseline):
+    """Keep the installed API environment pinned to the original Worker.
+
+    A signed return recreates legacy containers. The *last* active claims
+    may belong to the drained candidate immediately before this restore.
+    """
+    worker, api = baseline[2]
+    require(worker == pin['activeSha256'])
+    if 'closedCandidate' not in pin:
+        return worker, api
+    actors, terminals = pin['closedCandidate']
+    from erp_sms_lease import _runtime_clients
+    _runtime_clients(tuple(map(tuple,actors)))
+    require(len(actors) == len(terminals) == 2 and all(re.fullmatch('[a-f0-9]{64}', v) for v in terminals)
+            and len({worker,api,*terminals,actors[0][1],actors[1][1]}) == 6)
+    return actors[0][1],actors[1][1]
+
+
 def _restored_surroundings(*, lock, session, pin, baseline, closed, guard, deadline):
     """Bind immediately before the original Worker start, after finalize.
 
@@ -94,7 +112,9 @@ def _restored_surroundings(*, lock, session, pin, baseline, closed, guard, deadl
         terminal, raw = host.owner.assert_closed(_DIRECTORY / 'erp-api' / fleet[api]['slot'])
         require(terminal and terminal['activeClaimSha256'] == api_hash and terminal['role'] == 'erp-api'
                 and terminal['initialDatabase']['oid'] == armed['release']['oid']
-                and raw == host.owner.encode(terminal) and worker_hash == armed['activeSha256'])
+                and raw == host.owner.encode(terminal) and terminal['workerSha256'] == worker_hash)
+        if 'closedCandidate' in armed:
+            require(hashlib.sha256(raw).hexdigest() == armed['closedCandidate'][1][1])
         return session_pin, marker_pin, receipt_pin, hold, raw
 
     def inspect(*args):
@@ -140,6 +160,14 @@ def _restored_surroundings(*, lock, session, pin, baseline, closed, guard, deadl
             if returned:
                 require(role in ('backend', api) and carrier[:3] == [*prior[:2], prior[15]]
                         and carrier[4] == prior[17] and _nanos(prior[15]) < _nanos(carrier[3]) < time.time_ns())
+            if role in armed.get('closedBrowsers',{}):
+                cid, started_again, stopped_again = armed['closedBrowsers'][role]
+                require('closedCandidate' in armed and role in ('frontend','frontend-green')
+                        and cid==row[0] and carrier[:3]==[*prior[:2],prior[15]] and carrier[4]==prior[17]
+                        and _nanos(prior[15]) < _nanos(carrier[3]) < _nanos(started_again)
+                        < _nanos(stopped_again) < time.time_ns())
+                # Bind this lifetime separately, preserving the historical hold.
+                carrier = [cid,prior[1],started_again,stopped_again,0]
             if not active:
                 if returned:
                     require(_same_json(row[:18], returned))
@@ -197,7 +225,8 @@ def _restored_surroundings(*, lock, session, pin, baseline, closed, guard, deadl
                 and 0 < deadline - time.monotonic() <= 900)
         parent, held, host = os.getpid(), lock.check(), observer()
         original, armed = deepcopy((session, pin))
-        initial, networks, (worker_hash, api_hash) = deepcopy(baseline)
+        initial, networks, _ = deepcopy(baseline)
+        worker_hash, api_hash = _pre_restore_claims(armed, baseline)
         operation = original['deploymentId']
         fleet = armed['fleet']
         api, = set(fleet) - set(fixed)

@@ -1,6 +1,6 @@
 import { legacyHistory, legacyJournalPrefix } from './biometric-legacy-journal.mjs';
 import { priorWorkerTuples } from './erp-worker-bind-identity.mjs';
-import {nativeApiSlotBind,closedPredecessor,blockedApiHealth,configuredRetainedWorker} from './erp-api-carrier.mjs';
+import {nativeApiSlotBind,closedPredecessor,blockedApiHealth,recoveredApiClosure,configuredRetainedWorker} from './erp-api-carrier.mjs';
 import fs from 'node:fs';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import path from 'node:path';
@@ -97,7 +97,10 @@ function activeStore(pin, session, registering = false, measuring = false) {
     }
     const row = JSON.parse(execute(pin.psqlPath, ['-XwqAt', '-v', 'ON_ERROR_STOP=1', '-h', pin.socketDirectory,
       '-p', '5432', '-U', pin.operator, '-d', 'dbname=sabalanerp require_auth=scram-sha-256 passfile=/etc/sabalan-postgres/pgpass'],
-    query + quiet + (registering ? ` AND EXISTS (
+    (rebindNamespace === undefined ? query : query.replace("SELECT json_build_object(",
+      "SELECT json_build_object('tracking',current_setting('track_activities'),"+
+      "'superuser',(SELECT rolsuper FROM pg_roles WHERE rolname=current_user),"+
+      "'stats',pg_has_role(current_user,'pg_read_all_stats','USAGE'),")) + quiet + (registering ? ` AND EXISTS (
       SELECT FROM public.deployment_operations original
       WHERE original.id='deploy-'||d."releaseId" AND original."releaseId"=d."releaseId"
         AND original."targetCommit"=d."targetCommit" AND original.phase='COMPLETED'
@@ -120,6 +123,16 @@ export async function observeBiometricLease(session, retiredNamespace) {
   const pin = databaseIdentity();
   const {databaseOid,systemIdentifier,holder,expires} = await activeStore(pin,session,session.purpose === 'biometric-pc03').findActive(retiredNamespace);
   return {databaseOid,systemIdentifier,holder,expires};
+}
+
+export async function observeRebindLease(session, retiredNamespace, activeNamespace) {
+  required(session.phase === 'TRAFFIC_BLOCKED' && retiredNamespace && activeNamespace);
+  const {databaseOid,systemIdentifier,holder,expires,tracking,superuser,stats} =
+    await activeStore(databaseIdentity(),session).findActive(retiredNamespace,activeNamespace);
+  required(tracking === 'on' && typeof superuser === 'boolean' && typeof stats === 'boolean' && (superuser || stats));
+  return {lease:{databaseOid,systemIdentifier,holder,expires},track_activities:tracking,
+    rolsuper:superuser,pgReadAllStatsUsage:stats,
+    workerSession:{datid:databaseOid,backend_type:'client backend',application_name:activeNamespace}};
 }
 
 // Only the two public digests can leave the authenticated primary.
@@ -194,6 +207,25 @@ export async function previewAdministrativeWorker(session, inventory, rows, prev
   return result.workerDefinitionSha256;
 }
 
+async function requestRecoveryObservation({remote, trust, guard, challenge, step = false}) {
+  required(challenge.command === 'installation-drain-recover' && challenge.phase === 'TRAFFIC_BLOCKED');
+  const kind = step ? 'reader-recovery-step' : 'installation-gate';
+  const {FilesystemRemoteCheckpointStore} = bundle('deploymentCheckpointStorage');
+  const review = independentRegistryReview({trust, guard, local: '/run/sabalan-biometric-recovery', remote, challenge,
+    store: new FilesystemRemoteCheckpointStore(remote, {maxTransientUploadRetries: 0})});
+  await review.request(kind, {});
+  await guard();
+  await requestIndependentReview(review, challenge.command, kind);
+  await guard();
+  const observed = interruptedDrainObservation({remote, trust, guard, challenge, step});
+  return Object.freeze({async read(selector) {
+    required(selector === kind);
+    const proof = await observed.read(selector);
+    required(proof.operationId === review.operationId);
+    return proof;
+  }});
+}
+
 async function requestIndependentReview(review, command, kind) {
   const {createConnection} = await import('node:net');
   required(digest(review.operationId) && (
@@ -202,6 +234,7 @@ async function requestIndependentReview(review, command, kind) {
     kind === 'early-return' ? command === 'early-rollback-carriers' :
     kind === 'enrolled-return' ? command === 'enrolled-rollback-carriers' :
     kind === 'installation-gate' ? /^installation-[a-z-]+$/.test(command) :
+    kind === 'reader-recovery-step' ? command === 'installation-drain-recover' :
     kind === 'installation-staged' ? command === 'installation-stage' :
     command === 'installation-initialize' && ['installation','initial','installation-completion'].includes(kind)));
   const endpoint = '/var/lib/sabalan-blue-green/sms-review.sock';
@@ -216,7 +249,7 @@ async function requestIndependentReview(review, command, kind) {
       let received = Buffer.alloc(0);
       const fail = () => reject(new Error('BIOMETRIC_REVIEW_RELAY_UNAVAILABLE'));
       const preview = kind === 'installation-gate' && ['installation-drain-check','installation-drain'].includes(command);
-      const archive = ['installation-drained','installation-prepare','installation-stage','installation-initialize',
+      const archive = ['installation-drain-recover','installation-drained','installation-prepare','installation-stage','installation-initialize',
         'early-rollback-carriers','enrolled-rollback-carriers'].includes(command);
       socket.setTimeout(archive || preview ? 148000 : 28000, fail);
       socket.once('error', fail);
@@ -1579,7 +1612,7 @@ async function createInstallationReaders(context, plan, comparisons, inputs, api
     !gate.inspectingCreated && isDeepStrictEqual(readerRows(), rows));
   // No entry unless the original independent recovery handoff and actual
   // stopped fleet have been accepted by this installation owner.
-  required(context.session.targetCommit === '98bb6b81524df5e8c6669f4b38100873f394fe51' &&
+  required(context.session.targetCommit === '2d7e828aa4f31ae3e5ea460fe4f249852c259dbc' &&
     rows.length === 2 && rows.every(row => targets.has(row.Name)) &&
     digest(context.approval.recoveryReadySha256) && digest(context.approval.independentReadback) &&
     digest(context.approval.binding.closureSha256) && digest(context.approval.operationId) &&
@@ -1894,9 +1927,13 @@ function readerRecoverySteps({reports, remote, trust, request, binding, approval
   const recoveringWorker = stopped.includes(worker.id);
   const apis = stopped.filter(id => id !== worker.id);
   const order = recoveringWorker ? [worker.id, ...apis] : apis;
-  // Keep the controller's mixed-fleet veto until a qualified installation
-  // grant issuer and an independent active Worker check are both available.
-  required(!recoveringWorker || inventory.carriers.length === 1, 'BIOMETRIC_READER_REBIND_UNAVAILABLE');
+  if (recoveringWorker && inventory.carriers.length !== 1) {
+    required(inventory.carriers.length === 2 && apis.length === 1 &&
+      expected.get(apis[0]).service.startsWith('backend-api-') && isDeepStrictEqual(stopped,[apis[0],worker.id]) &&
+      digest(approval.executorSha256) && approval.recoveryExecutorSha256 === approval.executorSha256 &&
+      approval.rebindWriterSha256 === approval.executorSha256 && approval.executorSha256 === approval.manifest.earlyRecovery,
+      'BIOMETRIC_READER_REBIND_UNAVAILABLE');
+  }
   const claimFile = '/var/lib/docker/volumes/sabalanerp_recovery_coordination/_data/deployment-runtime-native.json';
   let retiredNamespace, terminalPin, rebindNamespace;
   if (recoveringWorker) {
@@ -1967,7 +2004,8 @@ function readerRecoverySteps({reports, remote, trust, request, binding, approval
       const file = standalone ? claimFile : path.join(path.dirname(claimFile), 'erp-api',
         sha(reader.buildId), 'deployment-runtime-native.json');
       const exited = pending.has(row.Id);
-      const claim = JSON.parse(readPinnedContent(file, exited ? undefined : current.activeClaimSha256, {maximum: 16384}));
+      const raw = readPinnedContent(file, exited ? undefined : current.activeClaimSha256, {maximum: 16384});
+      const claim = JSON.parse(raw);
       required((fs.lstatSync(file).mode & 0o7777) === 0o600 &&
         claim.format === 'sabalan-runtime-native/v1' && claim.role === (standalone ? 'standalone' : 'erp-api') &&
         claim.clusterIdentifier === binding.systemIdentifier && claim.initialDatabase.name === 'sabalanerp' &&
@@ -1984,14 +2022,16 @@ function readerRecoverySteps({reports, remote, trust, request, binding, approval
           claim.activeClaimSha256 === current.activeClaimSha256 && claim.nativeReaped === true &&
           claim.databaseQuiet === true && claim.nativeStatus === 0 &&
           sha(JSON.stringify(claim)) === terminalClaims[position]);
-        if (!standalone && !recoveringWorker) apiTerminals.set(row.Id,claim);
+        if (!standalone) apiTerminals.set(row.Id,{claim,previousSha256:sha(raw)});
       } else {
         if (!standalone && !recoveringWorker && restored.has(row.Id)) {
-          verifyApiReturn(apiTerminals.get(row.Id),terminalClaims[stopped.indexOf(row.Id)],claim,workerSha256);
+          verifyApiReturn(apiTerminals.get(row.Id).claim,terminalClaims[stopped.indexOf(row.Id)],claim,workerSha256);
         }
         required(state.Status === 'running' && state.Running === true &&
-          (state.Health?.Status === 'healthy' || (closedPredecessor(current) &&
-            blockedApiHealth(row,deploymentId) === current.health)) &&
+          (closedPredecessor(current) ? (restored.has(row.Id) ?
+            recoveredApiClosure(row,deploymentId,{heartbeat,inventorySha256,recoveryIntentSha256,workerSha256,
+              previousSha256:apiTerminals.get(row.Id).previousSha256}).claimSha256 === current.activeClaimSha256 :
+            blockedApiHealth(row,deploymentId) === current.health) : state.Health?.Status === 'healthy') &&
           state.Pid > 1 && claim.phase === 'ACTIVE' &&
           sha(JSON.stringify([state.Pid, state.StartedAt, row.RestartCount])) === current.instanceSha256);
         if (standalone) required(current.activeClaimSha256 === workerSha256 && erpWorkerSha256(row) === workerSha256);
@@ -2073,7 +2113,7 @@ function readerRecoverySteps({reports, remote, trust, request, binding, approval
           exited: stage === 'intent' ? null : {id, status: 'exited',
             terminal: terminalClaims[position], finished: finished[position]},
           ...(rebind ? {rebindWorkerSha256: workerSha256} : {})};
-        const review = interruptedDrainObservation({remote, trust, challenge, guard: check, step: true});
+        const review = await requestRecoveryObservation({remote, trust, challenge, guard: check, step: true});
         const p = await review.read('reader-recovery-step');
         const {carrier, observedAt, readBackAt, expiresAt} = p;
         required(p.independentAdmission === request.approvalSha256 && p.recoveryHandoff === recoveryHandoff &&
@@ -2274,7 +2314,7 @@ async function withInstallationOwner(input, work, observationOnly, recoverySteps
         isDeepStrictEqual(process.argv.slice(2), argv));
       settings.check();
       trust.current();
-      for (const dir of observationOnly ? [inbox] : [inbox, scratch]) {
+      for (const dir of observingDrain ? [inbox] : [inbox, scratch]) {
         const st = fs.lstatSync(dir);
         required(st.isDirectory() && fs.realpathSync(dir) === dir && (st.mode & 0o7777) === 0o700 &&
           (dir === inbox ? st.dev === mount.dev && st.uid === mount.uid : st.uid === 0 && fs.statfsSync(dir).type === 0x01021994));
@@ -2324,7 +2364,10 @@ async function withInstallationOwner(input, work, observationOnly, recoverySteps
         databaseOid: pin.databaseOid, systemIdentifier: pin.systemIdentifier}),
       reviewExpiresAt: deadline};
     let review, requestedAt;
-    if (observationOnly) {
+    if (recovering) {
+      requestedAt = Date.now();
+      review = await requestRecoveryObservation({trust, guard, remote: inbox, challenge: binding});
+    } else if (observingDrain) {
       // The signed observations predate this invocation, but must both
       // follow the current heartbeat. Never issue or refresh a decision.
       requestedAt = Date.parse(rows.at(-1).at);
@@ -3474,7 +3517,7 @@ async function returnScope({request,session,rows,reports,pin,active,guard,mounte
     remote,mount,remoteRoot,memoryRoot,localRoot,registry,recovery,trust,sessionPath,state,journalFile,journalAnchor,
     checkLiveHost,reviewStore,leaseExpiresAt,work}) {
   const {deploymentId,releaseId,targetCommit,phase,maintenanceSha256} = request;
-  const {readEnrolledReturn} = await import('./erp-enrolled-return.mjs');
+  const {readEnrolledReturn,candidateBrowsers} = await import('./erp-enrolled-return.mjs');
   const {workerStageLocator} = await import('./erp-worker-recovery-index.mjs');
   const {readReleaseWorkerHistory} = await import('./erp-release-worker-history.mjs');
   const {bindLegacyTransition} = await import('./biometric-legacy-transition.mjs');
@@ -3512,7 +3555,12 @@ async function returnScope({request,session,rows,reports,pin,active,guard,mounte
       reportNames:fs.readdirSync(reports),files:fs.readdirSync(registrySource),
       entries:registry.readRegistry(registrySource,base,true)};
   }
-  const cut = await readEnrolledReturn({context,readHost,readerClosure,installationRollbackPin,
+  const cut = await readEnrolledReturn({context,stopSha256:request.stopSha256,
+    readBrowsers:()=>candidateBrowsers(execute),readHost,readerClosure,installationRollbackPin,
+    readPrivateClaim(file,mode,maximum) {
+      required(mode===0o600 && maximum===16384 && (fs.lstatSync(file).mode & 0o7777)===mode);
+      return readPinnedContent(file,undefined,{maximum});
+    },
     installationHistory,pointerEvidence,readerCensus,requireNeverStartedReader,preservedReaderMounts,
     checkCreatedIdentity,registry,read:installationHistoryReader(remote,mount),
     readInstallation:installationHistoryReader(remoteRoot,mount),verifier:admissionHistoryVerifier(),
@@ -3521,7 +3569,7 @@ async function returnScope({request,session,rows,reports,pin,active,guard,mounte
       required(!fs.readdirSync(reports).some(name=>name.startsWith('release-worker-'+deploymentId+'-')));
       return null;
     }});
-  required(cut.staged.recoveryHandoff === sha(JSON.stringify(manifest)) &&
+  required(cut.stopSha256===request.stopSha256 && cut.staged.recoveryHandoff === sha(JSON.stringify(manifest)) &&
     cut.recoveryReference === state.current().recoveryReference && await cut.recheck() === true);
   const first = readerCensus();
   const worker = first.find(row=>row.Id === cut.stagedIds[0]);
@@ -3530,7 +3578,9 @@ async function returnScope({request,session,rows,reports,pin,active,guard,mounte
     leaseExpiresAt,heartbeat:rows.at(-1).hash,databaseOid:pin.databaseOid,systemIdentifier:pin.systemIdentifier,
     maintenanceSha256,inventorySha256:cut.inventorySha256,workerReference:cut.workerReference,
     definitionSha256:cut.definitionSha256,recoveryReference:cut.recoveryReference,generation:1,journalAnchor,
-    stagedIds:cut.stagedIds,images,stageDecisionSha256:cut.decisionSha256,stageOperationId:cut.staged.operationId};
+    stagedIds:cut.stagedIds,images,stageDecisionSha256:cut.decisionSha256,stageOperationId:cut.staged.operationId,
+    ...(cut.stopSha256 ? {stopSha256:cut.stopSha256} : {}),
+    ...(cut.prior?.closedPair ? {closedPairSha256:sha(JSON.stringify(cut.prior.closedPair))} : {})};
   const review = independentRegistryReview({trust,store:reviewStore,local:memoryRoot,remote,
     guard:assertOwnership,challenge});
   await review.request('enrolled-return',{});
@@ -3555,12 +3605,21 @@ async function returnScope({request,session,rows,reports,pin,active,guard,mounte
     check();
     return true;
   };
+  if(cut.stopSha256!==undefined) {
+    required(!cut.prior && digest(review.operationId) && digest(cut.stopSha256) && ['RELEASE_STARTED','GATES_PASSED'].includes(phase));
+    await mounted();
+    required(await retain()===true && await cut.recheck()===true &&
+      isDeepStrictEqual(verifiedInstallationFiles(session,reports,rows,true,true),installed) && check());
+    return Object.freeze({format:'sabalan-candidate-stop-approval/v1',stopSha256:cut.stopSha256,
+      operationId:review.operationId,decisionSha256:decision,expiresAt:deadline});
+  }
   const {inventory,prior} = cut;
   const storage = recovery.workerRecoveryStorage({
     localRoot:'/var/lib/sabalanerp/erp-worker-recovery',remoteRoot:path.join(remote,'erp-worker-recovery'),
     memoryRoot,localKey:settings.checkpointStorage.readSecret('DEPLOYMENT_LOCAL_ROLLBACK_KEY'),
     remotePublicKey:settings.checkpointStorage.readConfiguredFile('DEPLOYMENT_REMOTE_RECOVERY_PUBLIC_KEY')},retain);
   const owner = Object.freeze({inventory,guard:retain,returnSession:session,
+    ...(cut.prior.closedPair ? {closedPair:cut.prior.closedPair} : {}),
     replacement:worker.Id === cut.enrollment.enrolledId ? undefined : {id:worker.Id,image:worker.Image},
     storage:Object.freeze({open:storage.open.bind(storage)}),
     async readVerifiedDefinitionPin() {
@@ -3619,7 +3678,7 @@ async function withHost(request, work, mode) {
     required(sessionPath === path.join(reports, 'active-deployment-session.json') &&
       (restoring ? command === 'early-rollback-carriers' && action === 'return' && phase === 'MUTATION_STARTED' :
       returning ? command === 'enrolled-rollback-carriers' && action === 'return' &&
-        ['MUTATION_STARTED','MIGRATIONS_APPLIED','RELEASE_STARTED'].includes(phase) :
+        ['MUTATION_STARTED','MIGRATIONS_APPLIED','RELEASE_STARTED','GATES_PASSED'].includes(phase) :
       registering ? command === 'register-pc03' && action === 'add' && phase === 'LEASE_ACQUIRED' :
         rendering ? command === (replacing ? 'release-worker-stage' : 'release-worker-render') && action === 'verify' && phase === 'RELEASE_STARTED' :
         early ? command === 'inspect-early-installation' && action === 'verify' &&

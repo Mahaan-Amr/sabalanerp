@@ -175,7 +175,7 @@ export function verifyLegacyCreated({plan, inventory, rows}, workerInput, apiInp
       const old = remaining.get(item.service);
       check(Object.isFrozen(item) && remaining.delete(item.service) && old.id === item.previousId &&
         old.image === item.image && old.mountsSha256 === item.mountsSha256 &&
-        (item.state === 'census-gap' ? item.observedId === null : item.state === 'created' && digest(item.observedId)));
+        (item.state === 'census-gap' ? item.observedId === null : ['created','drained'].includes(item.state) && digest(item.observedId)));
       const matches = rows.filter(row => row.Config.Labels['com.docker.compose.service'] === item.service);
       check(matches.length === 1 && digest(matches[0].Id) && !ids.has(matches[0].Id));
       ids.add(matches[0].Id);

@@ -401,6 +401,7 @@ async function applyProtectedSmsMigration(input: Sources) {
     for (const [start, end] of [[0, 5], [5, 18], [18, 19], [19, 20], [20, 21], [21, 29], [29, 30]]) {
       await tx.$executeRawUnsafe(lines.slice(start, end).join('\n'));
     }
+    const activationMicros = await readSmsState(tx, true);
     if (grouped) {
       // Only the pinned file reaches this point. Keep its DDL inside the existing
       // lease-owned transaction. Never execute its standalone BEGIN or COMMIT.
@@ -409,9 +410,9 @@ async function applyProtectedSmsMigration(input: Sources) {
       const statements = ddl.join('\n').split(';');
       requireSms(statements.pop() === '' && statements.length === 12, 'LOADINGS_MIGRATION_SOURCE_CHANGED');
       for (const statement of statements) await tx.$executeRawUnsafe(statement);
+      requireSms(await readSmsState(tx, true) === activationMicros, 'SMS_ACTIVATION_CHANGED');
       boundary();
     }
-    const activationMicros = await readSmsState(tx, true);
     // Prisma stores these createdAt values as UTC timestamp without time zone.
     // A scheduled retry date is not a creation date. Equality stays frozen.
     const [cut] = await tx.$queryRaw<Array<{ safe: boolean }>>`

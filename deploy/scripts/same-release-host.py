@@ -184,18 +184,18 @@ def verify_pair_return(directory):
                       'e146595c1c5d73c4b8d89b6ed95d55d29bc2b7bf174e8605324ad8cfc1a1253e')
 
 
-def verify_frontend_pair_return(directory):
-    deployment = 'deploy-20261231T143120Z-97df0e26fe8a89d4-release'
+def _verify_frontend_pair_return(directory, deployment, *, journal, report, front, permit,
+                                 blue, green, worker, api, terminal):
     folder = directory / ('incident-pair-' + deployment)
     for path, expected in (
-            (directory / (deployment + '.journal.jsonl'), 'df2e9b053ae2424cc476b29545885e370a418dba2cc0bbd26ceac8e8d6b3b30d'),
-            (directory / (deployment + '.previous.json'), '76d668f0419578aa6752db1fee2028ef788aa3af096a68651fd61ac7cf59a347'),
-            (directory / ('frontend-drain-' + deployment + '.json'), 'ef3f0d45ace61d06d38a5ee53abcd9dd0051f628208ab6e511d0eba686697e66'),
-            (folder / 'frontends.consumed', '128534c1bf069d0e0a570fff9580dc2dee75ce25823a9db68e75232abfed58ac'),
-            (folder / 'frontend.ack', 'c49886a81ba7777cad4fa75afb2ec264904b8d1422069ec8d0090acf089803e6'),
-            (folder / 'frontend-green.ack', '6997f68bfa91b524fd82ad8f7980d7e071450672282b573884d0b0cb7ddb3200'),
-            (folder / 'worker.ack', '8e70d6733e8fb854ff3dac13937d9976a58db11a8ce22c506a1c0cea7b1e1462'),
-            (folder / 'api.ack', 'e8861de2183b2088e611a4dcb8ce68ee9cd77bbbf4f0d97d2baac140a9797f0c')):
+            (directory / (deployment + '.journal.jsonl'), journal),
+            (directory / (deployment + '.previous.json'), report),
+            (directory / ('frontend-drain-' + deployment + '.json'), front),
+            (folder / 'frontends.consumed', permit),
+            (folder / 'frontend.ack', blue),
+            (folder / 'frontend-green.ack', green),
+            (folder / 'worker.ack', worker),
+            (folder / 'api.ack', api)):
         require(file_digest(path) == expected)
     prior = file_digest(directory / ('biometric-reader-drain-' + deployment + '.json'))
     records = []
@@ -205,7 +205,30 @@ def verify_frontend_pair_return(directory):
         require(0 < path.stat().st_size <= 65536)
         records.append(path.read_bytes())
     verify_pair_chain(deployment, records, prior,
-                      '56c4ec1c719c83e81c8329ade3641ff845a9c9d65a2e9d952e92d54285cca3ca')
+                      terminal)
+
+
+def verify_frontend_pair_return(directory):
+    _verify_frontend_pair_return(directory, 'deploy-20261231T143120Z-97df0e26fe8a89d4-release',
+        journal='df2e9b053ae2424cc476b29545885e370a418dba2cc0bbd26ceac8e8d6b3b30d',
+        report='76d668f0419578aa6752db1fee2028ef788aa3af096a68651fd61ac7cf59a347',
+        front='ef3f0d45ace61d06d38a5ee53abcd9dd0051f628208ab6e511d0eba686697e66',
+        permit='128534c1bf069d0e0a570fff9580dc2dee75ce25823a9db68e75232abfed58ac',
+        blue='c49886a81ba7777cad4fa75afb2ec264904b8d1422069ec8d0090acf089803e6',
+        green='6997f68bfa91b524fd82ad8f7980d7e071450672282b573884d0b0cb7ddb3200',
+        worker='8e70d6733e8fb854ff3dac13937d9976a58db11a8ce22c506a1c0cea7b1e1462',
+        api='e8861de2183b2088e611a4dcb8ce68ee9cd77bbbf4f0d97d2baac140a9797f0c',
+        terminal='56c4ec1c719c83e81c8329ade3641ff845a9c9d65a2e9d952e92d54285cca3ca')
+    _verify_frontend_pair_return(directory, 'deploy-20261231T154110Z-1142f1e51ce511e9-release',
+        journal='227133c716de03225173404f8b782ca6da6e3b03b4d281adc4f656dac3465630',
+        report='3dbdfcd619c906b05955d2211e9e21fba61a63df31dd2156abb5c4c83844bf80',
+        front='cb73b4d6e22fab687f8980d2e5fc388d3f98c0ff2e0d60ce6e17219be2953a23',
+        permit='2d4752f4286d47ba95ea6840b2af4dc0f8882bb644e09069f26408831869556c',
+        blue='3fc480702b577a72c9e23b0aa7e2ae4b3e758bc283bdfdfe254bef62ecbf5e51',
+        green='9531b9e01ec09535c89f5b75f1cc4ffb609c466e8df4c0beddb697bc9964407a',
+        worker='1fb83bf4232e89f40f1b70be7705b2a191fd8d76561f1e12594a8e5cacc8968b',
+        api='6dbc5d1118919e7a9e6df19e599a1ada4191f3d62e99b2b96f6c8f09db12ca1c',
+        terminal='420cd92efa62e93635da083dfc465a0990745073214bdadb78a2fb535ebc597c')
 
 
 def verify_drained_incident():
@@ -570,7 +593,12 @@ SQL = """SELECT json_build_object(
               AND later."targetCommit"='2d7e828aa4f31ae3e5ea460fe4f249852c259dbc'
               AND later."startedAt"=timestamp '2026-12-31 14:39:38.327'
               AND later."heartbeatAt"=timestamp '2026-12-31 14:59:58.600'
-              AND later."completedAt"=timestamp '2026-12-31 15:01:24.712'))
+              AND later."completedAt"=timestamp '2026-12-31 15:01:24.712')
+          OR (later.id='deploy-20261231T154110Z-1142f1e51ce511e9-release'
+              AND later."targetCommit"='2d7e828aa4f31ae3e5ea460fe4f249852c259dbc'
+              AND later."startedAt"=timestamp '2026-12-31 15:49:16.421'
+              AND later."heartbeatAt"=timestamp '2026-12-31 16:08:02.014'
+              AND later."completedAt"=timestamp '2026-12-31 16:09:28.280'))
         AND later."checkpointJson" IS NULL AND later."reportJson" IS NULL
         AND later."errorCode" IS NULL AND later."errorMessage" IS NULL
         AND (SELECT count(*)=558 AND count(DISTINCT migration_name)=558

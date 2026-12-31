@@ -57,7 +57,7 @@ function receipts(backup) {
   return {last,sample};
 }
 
-function independent() {
+export function independent() {
   const {last,sample}=receipts(true);
   check(sample.granted===true && sample.grant===last.grant && sample.journal===last.journal &&
     sample.oldSessions===0 && sample.workerSessions===true && sample.apiProbe==='closed');
@@ -72,7 +72,7 @@ function independent() {
   return {worker,api,grant:sample.grant,configured:last.worker};
 }
 
-function serving() {
+export function serving() {
   const {last}=receipts(false);
   const docker=(...args)=>execFileSync('/usr/bin/docker',['--host=unix:///var/run/docker.sock',...args],
     {encoding:'utf8',timeout:12000,stdio:['ignore','pipe','pipe']});

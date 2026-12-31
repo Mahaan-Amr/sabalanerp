@@ -21,15 +21,24 @@ const accountingMigrations = [
 ];
 
 const paper = '20261227100000_paper_delivery_receipt';
-function currentLedger() {
+function paperLedger() {
   const directory = path.resolve(__dirname, '../../../prisma/migrations');
-  return new Map(fs.readdirSync(directory, { withFileTypes: true })
+  const files = new Map(fs.readdirSync(directory, { withFileTypes: true })
     .filter(entry => entry.isDirectory())
     .map(({ name }) => [name, fs.readFileSync(path.join(directory, name, 'migration.sql'))] as const));
+  const hash = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
+  assert.equal(files.size, 561);
+  assert.equal(hash([...files.keys()].sort().map(name => name + ':' + hash(files.get(name)!)).join('\n')),
+    '9658ba17597e635e2648b6c81ce4185cf6513dbf10aeddde87b5cb77fdb0ff22');
+  for (const name of ['20261228131500_project_return_measurement_modes','20261228170000_sms_tracking',
+    '20261230160000_multiple_loadings_per_admission']) assert.equal(files.delete(name), true);
+  assert.equal(hash([...files.keys()].sort().map(name => name + ':' + hash(files.get(name)!)).join('\n')),
+    '10c11e96e950fe14640bbadd075ac51dfb1c261cf2bc2d4c01d74766df9b69d6');
+  return files;
 }
 
 function migrationFiles() {
-  const files = currentLedger();
+  const files = paperLedger();
   // These historical planners predate the reader. Pin the entire current
   // ledger before reconstructing their exact input, including drift checks.
   const hash = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
@@ -549,7 +558,7 @@ test('day completion admits only the pinned successor of the completed reader ca
 });
 
 test('paper receipt admits exactly one pinned ALTER after the completed day ledger', () => {
-  const sources = currentLedger();
+  const sources = paperLedger();
   const applied = new Set(sources.keys());
   assert.deepEqual(planPaperReceipt(sources, applied).pending, []);
   applied.delete(paper);
@@ -565,7 +574,7 @@ test('paper receipt admits exactly one pinned ALTER after the completed day ledg
 });
 
 test('paper receipt extends the logical catalog without rewriting the day checkpoint', () => {
-  const sources = currentLedger();
+  const sources = paperLedger();
   const { files } = planPaperReceipt(sources, new Set(sources.keys()));
   const daySet = 'c5eb3e1b63a7cfe9e2660427bd72f4afb923cdddf31c9368df19ec198fe32e9a';
   const paperSet = '671383fb6f58960c4c035defed368c8d3e079289590d71e83d35b23dca5e3749';
@@ -584,7 +593,7 @@ test('paper receipt extends the logical catalog without rewriting the day checkp
 });
 
 test('paper verification rejects a mismatched history and application refuses replay before opening a transaction', async () => {
-  const sources = currentLedger();
+  const sources = paperLedger();
   const applied = new Set(sources.keys());
   const database = {} as PrismaClient;
   const owner = { releaseId: 'release', deploymentId: 'deploy-release', leaseToken: '0'.repeat(64) };

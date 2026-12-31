@@ -231,6 +231,16 @@ def verify_frontend_pair_return(directory):
         terminal='420cd92efa62e93635da083dfc465a0990745073214bdadb78a2fb535ebc597c')
 
 
+def verify_unactivated_abort(directory):
+    # This terminal decision certifies only the aborted request, never a restart.
+    deployment = 'deploy-20261231T164908Z-0fd87ae287ecd8e9-release'
+    folder = directory / ('incident-unactivated-' + deployment)
+    require(file_digest(folder / 'decision.json') == '6e63b12c9bb513bc2a75c4a1b75f18d1185232247f557113673ccbd5e01d762b')
+    require(file_digest(folder / 'advisory.original') == '2a2eb3c1bb9a90ebbe7acfd3c1857e7d14b45c8d9ca2de131e81a7130a7dcb9b')
+    require(file_digest(directory / (deployment + '.journal.jsonl')) ==
+            'd6d6131fbc01cc4d07a717289fac0a193d62c93159bbc64bb4b964c72249f841')
+
+
 def verify_drained_incident():
     # An aborted pre-checkpoint drain never supplies release or checkpoint identity.
     # Require the immutable incident and original independent gates together.
@@ -598,7 +608,13 @@ SQL = """SELECT json_build_object(
               AND later."targetCommit"='2d7e828aa4f31ae3e5ea460fe4f249852c259dbc'
               AND later."startedAt"=timestamp '2026-12-31 15:49:16.421'
               AND later."heartbeatAt"=timestamp '2026-12-31 16:08:02.014'
-              AND later."completedAt"=timestamp '2026-12-31 16:09:28.280'))
+              AND later."completedAt"=timestamp '2026-12-31 16:09:28.280')
+          OR (later.id='deploy-20261231T164908Z-0fd87ae287ecd8e9-release'
+              AND later."targetCommit"='2d7e828aa4f31ae3e5ea460fe4f249852c259dbc'
+              AND later."startedAt"=timestamp '2026-12-31 16:58:11.310'
+              AND later."heartbeatAt"=timestamp '2026-12-31 16:59:10.605'
+              AND later."completedAt"=timestamp '2026-12-31 17:03:43.207'
+              AND later."completedAt"<later."leaseExpiresAt"))
         AND later."checkpointJson" IS NULL AND later."reportJson" IS NULL
         AND later."errorCode" IS NULL AND later."errorMessage" IS NULL
         AND (SELECT count(*)=558 AND count(DISTINCT migration_name)=558
@@ -1071,6 +1087,7 @@ def collect(interrupted, *, listening, rebinding=False, returning=None):
             require(file_digest(proof) == digest)
         verify_pair_return(journal.parent)
         verify_frontend_pair_return(journal.parent)
+        verify_unactivated_abort(journal.parent)
     verify_database(release, database, interrupted)
     if release['operation'] == RESTORED_ADOPTION and release['oid'] == '3854070':
         proof = restored_lineage()

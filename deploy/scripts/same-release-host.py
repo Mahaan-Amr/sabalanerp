@@ -501,7 +501,11 @@ SQL = """SELECT json_build_object(
           OR (later.id='deploy-20261230T175113Z-317163c9197d17b2-release'
               AND later."startedAt"=timestamp '2026-12-30 17:59:10.893'
               AND later."heartbeatAt"=timestamp '2026-12-30 18:02:43.418'
-              AND later."completedAt"=timestamp '2026-12-30 18:04:43.342'))
+              AND later."completedAt"=timestamp '2026-12-30 18:04:43.342')
+          OR (later.id='deploy-20261230T181318Z-47fa17c1b8c54ba9-release'
+              AND later."startedAt"=timestamp '2026-12-30 18:21:23.835'
+              AND later."heartbeatAt"=timestamp '2026-12-31 04:47:42.394'
+              AND later."completedAt"=timestamp '2026-12-31 04:53:54.417'))
         AND later."checkpointJson" IS NULL AND later."reportJson" IS NULL
         AND later."errorCode" IS NULL AND later."errorMessage" IS NULL
         AND (SELECT count(*)=558 AND count(DISTINCT migration_name)=558
@@ -933,7 +937,7 @@ def collect(interrupted, *, listening, rebinding=False, returning=None):
     if database['operation'] == 'deploy-20261228T153353Z-f7aa9e9013212de8-release':
         verify_drained_incident()
     if database['operation'] == 'deploy-20261228T175252Z-f7d5949766506ebe-release':
-        # The first stopped at LEASE_ACQUIRED. All four traffic holds ended only after all 15 previous-release gates.
+        # The first stopped at LEASE_ACQUIRED. All five traffic holds ended only after all 15 previous-release gates.
         journal = root / 'reports/deploy/deploy-20261230T105619Z-ea704bd48011229b-release.journal.jsonl'
         trusted(journal)
         require(file_digest(journal) == '9f576ff85c1ad51de9f4951c8279655dc4eda91fea31c790f4a27034618b9633')
@@ -959,6 +963,17 @@ def collect(interrupted, *, listening, rebinding=False, returning=None):
                 ('.journal.jsonl', 'af12ae137f32eea219028a531b5f050a5c3b60ff6ea792ceae53157311379207'),
                 ('.previous.json', '0e6d32714f33fa0aaef988b938c346e78e3af042a962a8959652f91ecd2c3fe6')):
             proof = journal.parent / ('deploy-20261230T175113Z-317163c9197d17b2-release' + suffix)
+            trusted(proof)
+            require(file_digest(proof) == digest)
+        # The last abort included one independently verified API return.
+        incident = 'deploy-20261230T181318Z-47fa17c1b8c54ba9-release'
+        for name, digest in (
+                (incident + '.journal.jsonl', '8fd93f93942f6b52738c6f50ce60886e6499691159d0e9d0300c255f23b1fbdc'),
+                (incident + '.previous.json', '7338dc965bf8bdb61724af0339debe1f45a02fe194af63cd2c677c49d8039c84'),
+                ('biometric-reader-drain-' + incident + '.json', '794952d2570aa21e567f42bb8cd5d26a70d40d2467aeac25a74190fb5cbdb366'),
+                ('incident-api-' + incident + '/start-once.signed', '4ca8e060024768729a944bc7eb56d333f4e0f11deead6f49236fd882241d40db'),
+                ('incident-api-' + incident + '/return-observed.signed', 'b7042ed026ccad68bd0df52b7fd25fc211d05a707089820fc9c4f4bc3c7a35b7')):
+            proof = journal.parent / name
             trusted(proof)
             require(file_digest(proof) == digest)
     verify_database(release, database, interrupted)

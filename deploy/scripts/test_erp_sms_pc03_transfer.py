@@ -76,3 +76,75 @@ class IssuerRelay(unittest.TestCase):
         primary.stdout, backup.stdout = BytesIO(response), BytesIO(frames[0]*2)
         with self.assertRaises(RuntimeError):
             workstation._forward_reviews(primary, backup, selector, lambda:None)
+
+
+class IntegratedRegistration(unittest.TestCase):
+    scope = dict(operator_commit='a'*40, operation='deploy-20261231T100000Z-'+'b'*16+'-release',
+                 target='c'*40, manifest_digest='d'*64, registry_digest='e'*64, maintenance='f'*64,
+                 comparison='1'*64, installation_approval='2'*64)
+
+    def test_same_installer_and_bound_digest_survive_preflight_only_until_registration(self):
+        source = bytearray(b'installer')
+        frames = []
+        def launch(**kw):
+            frames.append(kw['pc03'])
+            workstation._send_pc03(BytesIO(), kw['pc03'])
+            return workstation._binding(BytesIO(b'BOUND '+b'3'*64+b'\n'))
+
+        def register(**kw):
+            frames.append(kw.pop('pc03'))
+            self.assertEqual(frames[-1], b'installer')
+            self.assertEqual(kw, dict(binding='3'*64, **{k:self.scope[k] for k in
+                ('operator_commit', 'operation', 'target', 'maintenance')}))
+            return 'deploy-pc03-'+'4'*32
+
+        with patch.object(workstation, '_launch_reviewed', launch), patch.object(
+                workstation, '_register_after_release', register):
+            result = workstation._run_reviewed_release_and_register_pc03(**self.scope, pc03=source)
+        self.assertEqual(result, 'deploy-pc03-'+'4'*32)
+        self.assertEqual([source, *frames], [bytes(9)]*3)
+
+    def test_rollback_or_missing_binding_never_starts_registration(self):
+        for failure in (RuntimeError('ERP_SMS_RELEASE_ROLLED_BACK'), TimeoutError(), None, 'a'*63):
+            with self.subTest(failure=failure):
+                source = bytearray(b'installer')
+                def launch(**kw):
+                    if isinstance(failure, Exception):
+                        raise failure
+                    return failure
+                with patch.object(workstation, '_launch_reviewed', launch), patch.object(
+                        workstation, '_register_after_release') as register:
+                    with self.assertRaises((RuntimeError, TimeoutError)):
+                        workstation._run_reviewed_release_and_register_pc03(**self.scope, pc03=source)
+                    register.assert_not_called()
+                self.assertEqual(source, bytes(9))
+
+    def test_ambiguous_completed_origin_blocks_mandate_and_is_not_retried(self):
+        from unittest.mock import MagicMock
+        source = bytearray(b'installer')
+        require = workstation.relay._require
+        child = MagicMock()
+        child.stdout = BytesIO(b'{"archiveSha256":"' + b'0'*64 +
+                               b'","databaseOid":"24","systemIdentifier":"16"}\nextra')
+        child.wait.return_value = 0
+        with patch.object(workstation, '_launch_reviewed', return_value='3'*64), patch.object(
+                workstation, '_issuer_command'), patch.object(workstation, 'relay') as relay, patch.object(
+                workstation, 'subprocess') as process:
+            relay._require.side_effect = require
+            relay._ssh_bootstrap.side_effect = lambda root,pins,module,method,args,backup: method
+            process.Popen.return_value.__enter__.return_value = child
+            with self.assertRaisesRegex(RuntimeError, '^ERP_PC03_REGISTRATION_HOLD$'):
+                workstation._run_reviewed_release_and_register_pc03(**self.scope, pc03=source)
+            self.assertEqual([call.args[0] for call in process.Popen.call_args_list], ['completed_origin'])
+        self.assertEqual(source, bytes(9))
+
+    def test_lost_registration_response_clears_all_frames_without_retry(self):
+        source = bytearray(b'installer')
+        with patch.object(workstation, '_launch_reviewed', return_value='3'*64) as release, patch.object(
+                workstation, '_register_after_release', side_effect=TimeoutError()) as registration:
+            with self.assertRaisesRegex(RuntimeError, '^ERP_PC03_REGISTRATION_HOLD$'):
+                workstation._run_reviewed_release_and_register_pc03(**self.scope, pc03=source)
+        release.assert_called_once()
+        registration.assert_called_once()
+        self.assertEqual(source, bytes(9))
+        self.assertEqual(registration.call_args.kwargs['pc03'], bytes(9))

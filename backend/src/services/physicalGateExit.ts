@@ -145,6 +145,7 @@ export class PhysicalGateExitService {
       if (await tx.guardDriverQueueTurn.count({ where: { id: queueTurnId, OR: [
         { addingLoading: true }, { visitLoadings: { some: { status: 'DRAFT' } } },
       ] } })) throw new PhysicalGateExitConflictError('پیش از خروج باید همهٔ بارگیری‌ها تعیین تکلیف شوند.');
+      const groupMovementIds = members.length > 1 ? new Set<string>() : undefined;
       const record = async (input: { loadingId: string; waybillId: string; actorId: string; actorRole: string;
         occurredAt: Date; explanation?: string; notifyBuyer: boolean }, last: boolean) => {
       const readWaybill = () => tx.accountingDispatchWaybill.findUnique({
@@ -321,7 +322,7 @@ export class PhysicalGateExitService {
             data: { status: 'NEEDS_ATTENTION', lastError: 'Buyer receipt confirmation was unavailable or already registered.' } });
         }
       }
-      await settleExitWithin(tx,exit.id,invoiceId,members.length > 1);
+      await settleExitWithin(tx,exit.id,invoiceId,groupMovementIds);
       return exit;
       };
       if (!members.length) return record(input,true);
@@ -395,6 +396,7 @@ export class PhysicalGateExitService {
       if (replay) return replay;
       const visit = await activeVisitBills(tx, queueTurnId, PhysicalGateExitConflictError);
       const at = this.now();
+      const groupMovementIds = visit && visit.bills.length > 1 ? new Set<string>() : undefined;
       const grants = visit ? await tx.dispatchExitAuthorization.findMany({ where: {
         waybillId: { in: visit.bills.map(b => b.id) }, status: 'ACTIVE', validUntil: { gt: at },
       }, orderBy: { waybillId: 'asc' } }) : [initial];
@@ -508,7 +510,7 @@ export class PhysicalGateExitService {
           authorizationIntegrityHash: authorization.integrityHash, correlationId: exitId }, actorId, at });
       await refreshProjectionContracts(tx, revision.lines.filter(line => line.sourceKind === 'SALES_CONTRACT')
         .map(line => shipmentSourceForAllocationLine(line).contractId).filter((id): id is string => Boolean(id)));
-      await settleExitWithin(tx,physicalExit.id,salesInvoiceId,!!visit && visit.bills.length > 1);
+      await settleExitWithin(tx,physicalExit.id,salesInvoiceId,groupMovementIds);
       return tx.guardPhysicalExit.findUniqueOrThrow({ where: { id: physicalExit.id }, include: exitDeliverySelect });
       };
       const exits: Exclude<Awaited<ReturnType<typeof consume>>, {expired: true}>[] = [];

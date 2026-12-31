@@ -13,6 +13,7 @@ export type LoadingAnalysisScope = { departmentId?: string; sellerId?: string };
 type BuyerOutcome = 'confirmed' | 'historical' | 'returned';
 type FactKind = 'exit' | 'finalized' | 'return' | 'correction' | 'review';
 export type LoadingAnalysisFact = {
+  invoiceId?: string; waybillId?: string; contractKey?: string; visitKeys?: string[];
   kind: FactKind; key: string; loadingId: string; loadingNumber: string; date: Date;
   sellerId: string | null; source: 'ordinary' | 'partner'; stone: string; product: string; name: string;
   unit: string; quantity: string; buyerOutcome?: BuyerOutcome;
@@ -43,7 +44,7 @@ const allocationLine = {
 } satisfies Prisma.LogisticsAllocationRevisionLineSelect;
 const revisionFields = {
   id: true, loadingId: true, integrityHash: true,
-  loading: { select: { loadingNumber: true } },
+  loading: { select: { loadingNumber: true, salesDispatchInvoices: { where: { voidedAt: null }, select: { id: true, queueTurnId: true } } } },
   lines: { select: allocationLine },
 } satisfies Prisma.LogisticsAllocationRevisionSelect;
 const exitFields = {
@@ -55,7 +56,7 @@ const exitFields = {
 
 type Identity = { contractId: string | null; partnerCaseId: string | null; itemId?: string | null; productId?: string | null;
   productRowId?: string | null; snapshot?: unknown; partnerProjection?: unknown };
-type RawFact = Pick<LoadingAnalysisFact, 'kind' | 'key' | 'loadingId' | 'loadingNumber' | 'date' | 'quantity' | 'unit' | 'buyerOutcome'> & Identity;
+type RawFact = Pick<LoadingAnalysisFact, 'invoiceId' | 'waybillId' | 'visitKeys' | 'kind' | 'key' | 'loadingId' | 'loadingNumber' | 'date' | 'quantity' | 'unit' | 'buyerOutcome'> & Identity;
 
 function revisionFact(line: Prisma.LogisticsAllocationRevisionLineGetPayload<{ select: typeof allocationLine }>): Identity {
   return { contractId: line.sourceContractId, partnerCaseId: line.partnerCaseId, productId: line.productId,
@@ -75,8 +76,8 @@ async function physicalFacts(db: Prisma.TransactionClient, filters: LoadingAnaly
       unit: true, quantity: true } }, securityVehicleMovements: { where: { direction: 'OUTBOUND',
       status: 'EXITED', voidedAt: null }, select: { id: true, occurredAt: true, historicalBuyerConfirmation: { select: { movementId: true } } } } } }),
   ]);
-  const exits = [...guard.map(exit => ({ ...exit, date: exit.occurredAt, key: 'guard:' + exit.id, dateField: 'occurredAt' })),
-    ...paper.map(exit => ({ ...exit, date: exit.actualOccurredAt, key: 'paper:' + exit.id, dateField: 'actualOccurredAt' }))];
+  const exits = [...guard.map(exit => ({ ...exit, date: exit.occurredAt, key: 'guard:' + exit.queueTurnId, dateField: 'occurredAt' })),
+    ...paper.map(exit => ({ ...exit, date: exit.actualOccurredAt, key: 'paper:' + exit.queueTurnId, dateField: 'actualOccurredAt' }))];
   const facts: RawFact[] = [];
   for (const exit of exits) {
     if (!dateMatches(exit.date, filters)) continue;
@@ -89,7 +90,9 @@ async function physicalFacts(db: Prisma.TransactionClient, filters: LoadingAnaly
       : exit.deliveryReceipt?.status === 'CONFIRMED' ? exit.deliveryReceipt.historicalConfirmationCutoff ? 'historical' as const : 'confirmed' as const
         : undefined;
     for (const line of exit.allocationRevision.lines) facts.push({ ...revisionFact(line), kind: valid ? 'exit' : 'review',
-      key: exit.key, loadingId: exit.allocationRevision.loadingId, loadingNumber: exit.allocationRevision.loading.loadingNumber,
+      key: exit.key, waybillId: exit.waybillId, visitKeys: [exit.queueTurnId],
+      invoiceId: exit.allocationRevision.loading.salesDispatchInvoices.find(i => i.queueTurnId === exit.queueTurnId)?.id,
+      loadingId: exit.allocationRevision.loadingId, loadingNumber: exit.allocationRevision.loading.loadingNumber,
       date: exit.date, unit: line.unit, quantity: line.quantity.toFixed(), buyerOutcome });
   }
   for (const loading of legacy) {
@@ -110,14 +113,14 @@ async function finalizedFacts(db: Prisma.TransactionClient, filters: LoadingAnal
     select: { id: true, loadingNumber: true, finalizedAt: true, sourceKind: true,
       lines: { select: { sourceContractId: true, productId: true, productSnapshot: true, quantity: true, unit: true } },
       canonicalAllocationRevisions: { where: { successorRevision: null, sealedAt: { not: null } },
-        select: { physicalExit: { select: { id: true } }, manualOutageExit: { select: { status: true } },
+        select: { queueTurnId: true, physicalExit: { select: { id: true } }, manualOutageExit: { select: { status: true } },
           candidate: { select: { status: true } }, lines: { select: allocationLine } } },
     } });
   const result: RawFact[] = [];
   for (const loading of rows) {
     if (!loading.finalizedAt || !dateMatches(loading.finalizedAt, filters)) continue;
     if (filters.state === 'cancelled' && loading.canonicalAllocationRevisions.some(row => row.physicalExit || row.manualOutageExit?.status === 'REGISTERED')) continue;
-    const base = { kind: 'finalized' as const, key: loading.id, loadingId: loading.id,
+    const base = { kind: 'finalized' as const, visitKeys: loading.canonicalAllocationRevisions.map(r => r.queueTurnId), key: loading.id, loadingId: loading.id,
       loadingNumber: loading.loadingNumber, date: loading.finalizedAt };
     if (loading.sourceKind === 'SALES_CONTRACT') {
       result.push(...loading.lines.map(line => ({ ...base, contractId: line.sourceContractId, partnerCaseId: null,
@@ -190,6 +193,7 @@ async function adjustmentFacts(db: Prisma.TransactionClient, filters: LoadingAna
 }
 
 export function summarizeLoadingFacts(facts: LoadingAnalysisFact[]) {
+  const visits = new Set<string>(), invoices = new Set<string>(), waybills = new Set<string>(), contracts = new Set<string>();
   const loadings = new Set<string>(), exits = new Set<string>(), returns = new Set<string>();
   const units = new Map<string, { loaded: bigint; returned: bigint; corrections: bigint }>();
   let reviewCount = 0;
@@ -197,13 +201,20 @@ export function summarizeLoadingFacts(facts: LoadingAnalysisFact[]) {
     if (row.kind === 'review') { reviewCount++; continue; }
     if (row.kind === 'exit' || row.kind === 'finalized') loadings.add(row.loadingId);
     if (row.kind === 'exit') exits.add(row.key);
+    if (row.kind === 'exit' || row.kind === 'finalized') {
+      for (const id of row.visitKeys ?? []) visits.add(id);
+      if (row.invoiceId) invoices.add(row.invoiceId);
+      if (row.waybillId) waybills.add(row.waybillId);
+      if (row.contractKey) contracts.add(row.contractKey);
+    }
     if (row.kind === 'return') returns.add(row.key);
     const totals = units.get(row.unit) ?? { loaded: 0n, returned: 0n, corrections: 0n };
     const field = row.kind === 'return' ? 'returned' : row.kind === 'correction' ? 'corrections' : 'loaded';
     totals[field] += atoms(row.quantity);
     units.set(row.unit, totals);
   }
-  return { loadingCount: loadings.size, exitCount: exits.size, returnCount: returns.size, reviewCount,
+  return { visitCount: visits.size, invoiceCount: invoices.size, waybillCount: waybills.size, contractCount: contracts.size,
+    loadingCount: loadings.size, exitCount: exits.size, returnCount: returns.size, reviewCount,
     amounts: [...units].sort(([a], [b]) => a.localeCompare(b)).map(([unit, row]) => ({
       unit, loaded: format(row.loaded), returned: format(row.returned), corrections: format(row.corrections),
       net: format(row.loaded - row.returned + row.corrections),
@@ -268,7 +279,8 @@ export async function readSellerLoadingAnalysis(db: Prisma.TransactionClient, fi
   const facts: LoadingAnalysisFact[] = identified.map(({ row, sellerId, channel, saved, productId, code }) => {
     const catalogRow = byProductId.get(productId ?? '') ?? byCode.get(code);
     const { kind, key, date, loadingId, loadingNumber, quantity, unit, buyerOutcome } = row;
-    return { kind, key, date, loadingId, loadingNumber, quantity, unit: canonicalUnit(unit), sellerId, source: channel, buyerOutcome,
+    return { invoiceId: row.invoiceId, waybillId: row.waybillId, visitKeys: row.visitKeys,
+      contractKey: row.contractId || row.partnerCaseId || undefined, kind, key, date, loadingId, loadingNumber, quantity, unit: canonicalUnit(unit), sellerId, source: channel, buyerOutcome,
       stone: text(saved.stoneTypeNamePersian) || catalogRow?.stoneTypeNamePersian || 'نوع سنگ ثبت‌نشده',
       product: code || catalogRow?.code || '', name: catalogRow?.namePersian || text(saved.description) || text(saved.productName) };
   });
@@ -283,7 +295,7 @@ export async function readSellerLoadingAnalysis(db: Prisma.TransactionClient, fi
       name, ...summarizeLoadingFacts(stoneFacts),
       products: partition(stoneFacts, row => JSON.stringify([row.product, row.name, row.unit])).map(([key, productFacts]) => ({
         key, code: productFacts[0].product, name: productFacts[0].name, ...summarizeLoadingFacts(productFacts),
-        events: partition(productFacts, row => row.kind + ':' + row.key).map(([id, events]) => ({
+        events: partition(productFacts, row => row.kind + ':' + row.key + ':' + row.loadingId).map(([id, events]) => ({
           id, kind: events[0].kind, loading: events[0].loadingNumber, date: events[0].date.toISOString(), buyerOutcome: events[0].buyerOutcome,
           ...summarizeLoadingFacts(events),
         })).sort((a, b) => b.date.localeCompare(a.date)),

@@ -56,7 +56,7 @@ import {
   formatCompanyPlate,
 } from "@/features/dispatch-master-data/companyVehicleEntry";
 
-import { normalizeDigits } from "@/lib/numberFormat";
+import { normalizeDigits, toPersianDigits } from "@/lib/numberFormat";
 
 const labelClass = erpFieldLabelClassName;
 const emptyAdmissionOptions: GuardAdmissionOptions = { internalAssignments: [], externalDrivers: [], externalVehicles: [] };
@@ -82,12 +82,14 @@ const driverSummary = (driver: UnavailableDriver) =>
   [driver.driverName, driver.fleetCode && `خودروی ${driver.fleetCode}`].filter(Boolean).join(" · ");
 
 const formatBlockingExits = (exits: GuardAdmissionBlockingExit[] = []) => exits.length
-  ? `خروج تعیین‌تکلیف‌نشده · ${exits.map(exit => new Date(exit.occurredAt).toLocaleString("fa-IR", {
+  ? `خروج تعیین‌تکلیف‌نشده · ${exits.length.toLocaleString("fa-IR")} بار · ${Array.from(new Set(exits.map(exit => exit.occurredAt))).map(at => new Date(at).toLocaleString("fa-IR", {
     dateStyle: "short", timeStyle: "short",
   })).join("، ")}`
   : "";
 
 type AuthorizedExit = {
+  queueTurnId?: string;
+  related?: AuthorizedExit[];
   id: string;
   dispatchNumber: string;
   validUntil: string;
@@ -108,15 +110,19 @@ type AuthorizedExit = {
 };
 
 function ExitDocumentNumbers({ authorization }: { authorization: AuthorizedExit }) {
+  if (authorization.related?.length) return <div className="space-y-2">
+    <strong>{authorization.related.length.toLocaleString("fa-IR")} بارگیری با یک خروج</strong>
+    {authorization.related.map(item => <ExitDocumentNumbers key={item.id} authorization={item} />)}
+  </div>;
   return (
     <div className="grid gap-2 sm:grid-cols-2">
       {authorization.salesInvoiceNumber && (
         <ErpFieldView label="شماره فاکتور فروش" value={
-          <bdi dir="ltr" className="text-lg">{authorization.salesInvoiceNumber}</bdi>
+          <bdi dir="ltr" className="text-lg">{toPersianDigits(String(authorization.salesInvoiceNumber))}</bdi>
         } />
       )}
       <ErpFieldView label="شماره بارنامه" value={
-        <bdi dir="ltr" className="text-lg">{authorization.dispatchNumber}</bdi>
+        <bdi dir="ltr" className="text-lg">{toPersianDigits(String(authorization.dispatchNumber))}</bdi>
       } />
       {!!authorization.sepidarInvoiceNumbers?.length && (
         <ErpFieldView label="شماره فاکتور سپیدار" value={
@@ -275,8 +281,8 @@ function SecurityVehicleWorkspace({ actorId, canViewQueue, canEditQueue, permiss
   const unavailableDrivers = admissionOptions.unavailableInternalDrivers ?? [];
   const internalChoice = admissionOptions.internalAssignments.find(driver => driver.driverId === internalDriverId);
   const externalChoice = admissionOptions.externalDrivers.find(driver => driver.id === externalDriverId);
-  const admissionReady = admissionSource === "INTERNAL" ? Boolean(internalChoice && !internalChoice.deliveryBlocked && !internalChoice.blockingExits?.length)
-    : admissionSource === "EXTERNAL" ? Boolean(externalChoice && !externalChoice.deliveryBlocked && !externalChoice.blockingExits?.length && externalVehicleId)
+  const admissionReady = admissionSource === "INTERNAL" ? Boolean(internalChoice && (admissionPurpose === "PROJECT_RETURN" || (!internalChoice.deliveryBlocked && !internalChoice.blockingExits?.length)))
+    : admissionSource === "EXTERNAL" ? Boolean(externalChoice && (admissionPurpose === "PROJECT_RETURN" || (!externalChoice.deliveryBlocked && !externalChoice.blockingExits?.length)) && externalVehicleId)
     : admissionSource === "PERSONAL_PICKUP" ? completeCompanyPlate(pickupPlate)
     : Boolean(pickupVehicleType && completeCompanyPlate(pickupPlate) && pickupPhone.trim());
   const [queueReason, setQueueReason] = useState("");
@@ -287,6 +293,7 @@ function SecurityVehicleWorkspace({ actorId, canViewQueue, canEditQueue, permiss
   } | null>(null);
   const [admissionOpen, setAdmissionOpen] = useState(false);
   const [projectReturnExit, setProjectReturnExit] = useState<{ id: string; driverName: string; plate: string } | null>(null);
+  const [discrepancy, setDiscrepancy] = useState("");
   const [exitTarget, setExitTarget] = useState<AuthorizedExit | null>(null);
   const [customers, setCustomers] = useState<CrmCustomerOption[]>([]);
   const customerSearchRequest = useRef<AbortController>();
@@ -346,7 +353,14 @@ function SecurityVehicleWorkspace({ actorId, canViewQueue, canEditQueue, permiss
         break;
       }
       case "sales-exit":
-        await applyRead(securityAPI.getAuthorizedPhysicalExits(), setAuthorizedExits);
+        await applyRead(securityAPI.getAuthorizedPhysicalExits(), (rows: AuthorizedExit[]) => {
+          const groups = new Map<string, AuthorizedExit[]>();
+          for (const row of rows) {
+            const key = row.queueTurnId || row.id;
+            groups.set(key, [...(groups.get(key) || []),row]);
+          }
+          setAuthorizedExits(Array.from(groups.values(), group => group.length === 1 ? group[0] : { ...group[0], related: group }));
+        });
         break;
       case "movements":
         await applyRead(securityAPI.getVehicleMovements({ limit: 50, search: historyQuery || undefined }), setMovements);
@@ -567,7 +581,9 @@ function SecurityVehicleWorkspace({ actorId, canViewQueue, canEditQueue, permiss
       const exit = response.data?.data;
       const smsStatus = exit?.deliveryReceipt?.codeDeliveries[0]?.status ?? exit?.smsIntent?.status;
       const exitMessage = "خروج فیزیکی با مجوز معتبر ثبت شد.";
-      if (smsStatus === "NEEDS_ATTENTION" || smsStatus === "UNKNOWN") {
+      if (exitTarget?.related && exitTarget.related.length > 1) {
+        setMessage("خروج خودرو ثبت شد. وضعیت تحویل هر بار را در سوابق تردد پیگیری کنید.");
+      } else if (smsStatus === "NEEDS_ATTENTION" || smsStatus === "UNKNOWN") {
         setMessage("خروج فیزیکی ثبت شد؛ ارسال پیامک خریدار نیاز به پیگیری دارد.");
       } else if (smsStatus === "SENT") {
         setMessage("خروج فیزیکی ثبت شد و پیامک خریدار ارسال شد.");
@@ -916,7 +932,7 @@ function SecurityVehicleWorkspace({ actorId, canViewQueue, canEditQueue, permiss
                     >
                       <option value="">انتخاب کنید</option>
                       {admissionOptions.internalAssignments.map(option => (
-                        <option key={option.assignmentId} value={option.driverId} disabled={Boolean(option.deliveryBlocked || option.blockingExits?.length)}>
+                        <option key={option.assignmentId} value={option.driverId} disabled={admissionPurpose !== "PROJECT_RETURN" && Boolean(option.deliveryBlocked || option.blockingExits?.length)}>
                           {[`${option.driverName} · ${option.plate} · ${option.fleetCode}`, option.deliveryBlocked ? "خروج تعیین‌تکلیف‌نشده" : formatBlockingExits(option.blockingExits)]
                             .filter(Boolean).join(" · ")}
                         </option>
@@ -959,7 +975,7 @@ function SecurityVehicleWorkspace({ actorId, canViewQueue, canEditQueue, permiss
                     >
                       <option value="">انتخاب کنید</option>
                       {admissionOptions.externalDrivers.map(option => (
-                        <option key={option.id} value={option.id} disabled={Boolean(option.deliveryBlocked || option.blockingExits?.length)}>
+                        <option key={option.id} value={option.id} disabled={admissionPurpose !== "PROJECT_RETURN" && Boolean(option.deliveryBlocked || option.blockingExits?.length)}>
                           {[`${option.firstName} ${option.lastName}`, option.deliveryBlocked ? "خروج تعیین‌تکلیف‌نشده" : formatBlockingExits(option.blockingExits)].filter(Boolean).join(" · ")}
                         </option>
                       ))}
@@ -1164,9 +1180,31 @@ function SecurityVehicleWorkspace({ actorId, canViewQueue, canEditQueue, permiss
             <div className="space-y-4">
               {error && <ErpInlineState kind="error" title={error} />}
               {exitTarget && <ExitDocumentNumbers authorization={exitTarget} />}
+              {exitTarget && canApproveDispatchConfirmation && <details>
+                <summary>اعلام مغایرت و توقف خروج خودرو</summary>
+                <ErpField label="شرح مغایرت برای لجستیک و حسابداری">
+                  <ErpInput value={discrepancy} onChange={event => setDiscrepancy(event.target.value)} />
+                </ErpField>
+                {(exitTarget.related ?? [exitTarget]).map(item => <ErpButton key={item.id} variant="outline" tone="danger"
+                  label={"ثبت مغایرت بارنامه " + item.dispatchNumber} disabled={dispatchTimelineStale || saving || !discrepancy.trim()}
+                  onClick={async () => {
+                    if (mutationLock.current) return;
+                    mutationLock.current = true;
+                    setSaving(true);
+                    try {
+                      await dispatchConfirmationAPI.revokeAuthorizationAsGuard(item.id, "مغایرت بارنامه " + item.dispatchNumber + " — " + discrepancy.trim(), true);
+                      setExitTarget(null);
+                      setDiscrepancy("");
+                      setMessage("خروج خودرو تا اصلاح یا لغو بارنامه متوقف شد.");
+                      await loadData(true);
+                    } catch (err) { setError(userFacingError(err, "ثبت مغایرت انجام نشد.")); }
+                    finally { mutationLock.current = false; setSaving(false); }
+                  }} />)}
+              </details>}
               <p className="text-sm leading-7 sds-text-muted">
-                این فرمان مجوز یک‌بارمصرف را مصرف می‌کند و عبور محموله از گیت را
-                به‌صورت تغییرناپذیر ثبت می‌کند.
+                {exitTarget?.related && exitTarget.related.length > 1
+                  ? `با ثبت خروج خودرو، هر ${exitTarget.related.length.toLocaleString("fa-IR")} مجوز هم‌زمان مصرف می‌شوند. خروج ثبت‌شده قابل تغییر نیست.`
+                  : "این فرمان مجوز یک‌بارمصرف را مصرف می‌کند و عبور محموله از گیت را به‌صورت تغییرناپذیر ثبت می‌کند."}
               </p>
             </div>
           </ErpSheet>

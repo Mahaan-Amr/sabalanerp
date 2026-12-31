@@ -15,8 +15,10 @@ import { requireWorkspaceAccess, WORKSPACE_PERMISSIONS, WORKSPACES } from '../mi
 import { requireFeatureAccess, requireNarrowFeatureAccess, FEATURE_PERMISSIONS, FEATURES } from '../middleware/feature';
 import { assertNoLegacyDispatchReferences } from '../services/dispatchMasterDataPolicy';
 import { GuardQueueConflictError, GuardQueueValidationError, isGuardQueueTurnCurrentlyReady, queueTurnDriverIdentity, releaseGuardQueueReservation, reserveGuardQueueTurn } from '../services/guardDriverQueue';
-import { cancelFinalizedOrdinaryLoading, cancelFinalizedPartnerLoading, loadingCancellationAccountingAuthority, LoadingCancellationAccountingAccessError, createSuccessorAllocationRevision, DispatchAllocationConflictError, DispatchAllocationValidationError, finalizeCanonicalLoadingAllocations, saveCanonicalAllocationDraft } from '../services/dispatchAllocation';
+import { cancelFinalizedOrdinaryLoading, cancelFinalizedPartnerLoading, loadingCancellationAccountingAuthority, LoadingCancellationAccountingAccessError, createSuccessorAllocationRevision, DispatchAllocationConflictError, LoadingRowConflictError, DispatchAllocationValidationError, finalizeCanonicalLoadingAllocations, saveCanonicalAllocationDraft } from '../services/dispatchAllocation';
 import { DispatchCutoverBusyError, PilotSafetyPauseError } from '../services/dispatchCutover';
+import { changeVisit, visitForLoading } from '../services/loadingVisit';
+import { splitLoadingDraft } from '../services/splitLoadingDraft';
 import { allocateLoadingNumber } from '../services/logisticsLoadingNumber';
 import { correctExitedLoadingMeasurement, createPartnerCaseLoading, isMeasurementManager, readExitedMeasurementRows, readLoadingMeasurementCorrections, readPartnerCaseLoading, findLoadablePartnerDeliveries, retirePartnerLoadingDraft, savePartnerLoadingWizardDraft, withLogisticsLoadingReadScope } from '../services/dispatchAllocation';
 import { randomUUID } from 'node:crypto';
@@ -169,6 +171,92 @@ router.post('/loadings/:id/past-exit', async (req: any, res: Response) => {
   } catch (error) { return managerPastExitError(res, error); }
 });
 
+router.get('/loadings/:id/visit', canView, canViewLoadings, async (req: any, res: Response) => {
+  try {
+    const data = await withLogisticsLoadingReadScope(prisma, { actorId: req.user.id, correlationId: randomUUID() }, async ({ database, where }) => {
+      const turn = await visitForLoading(database, req.params.id);
+      if (!turn?.loadingId) return null;
+      const rows = await database.logisticsLoading.findMany({ where: where({
+        OR: [{ id: turn.loadingId }, { visitTurnId: turn.id }], status: { in: ['DRAFT','FINALIZED'] },
+      }), orderBy: [{ deliveryOrder: 'asc' }, { createdAt: 'asc' }], select: {
+        id: true, loadingNumber: true, status: true, updatedAt: true, customer: { select: { firstName: true, lastName: true, companyName: true } },
+        project: { select: { projectName: true, address: true } }, partnerCaseId: true,
+        canonicalAllocationDrafts: { where: { queueTurnId: turn.id }, select: { lines: { select: {
+          sourceContractItemId: true, productRowId: true, unit: true, quantity: true, snapshot: true,
+        } } } },
+      } });
+      if (!rows.some(row => row.id === req.params.id)) return null;
+      const bills = await database.accountingDispatchWaybill.findMany({ where: { status: 'ISSUED',
+        candidate: { allocationRevision: { queueTurnId: turn.id, loadingId: { in: rows.map(r => r.id) } } } },
+        select: { number: true, exitAuthorizations: { select: { id: true, issuedAt: true, guardDiscrepancy: true, revocationReason: true } } } });
+      const reopened = await database.guardDriverQueueEvent.findFirst({ where: {
+        turnId: turn.id, eventType: 'VISIT_LOADINGS_CHANGED', payload: { path: ['action'], equals: 'reopen' },
+      }, orderBy: { recordedAt: 'desc' }, select: { recordedAt: true } });
+      const snap = turn.admissionSnapshot as any;
+      return { id: turn.id, version: turn.visitVersion, adding: turn.addingLoading,
+        open: ['RESERVED_FOR_LOADING','LOADING_FINALIZED'].includes(turn.status), manager: isMeasurementManager(req.user.role),
+        discrepancy: bills.flatMap(b => b.exitAuthorizations).find(a => a.guardDiscrepancy)?.revocationReason,
+        confirmed: bills.some(b => b.exitAuthorizations.some(a => !reopened || a.issuedAt >= reopened.recordedAt)), bills: bills.map(b => b.number.toString()),
+        driver: [snap?.driver?.firstName, snap?.driver?.lastName, snap?.plate?.plate].filter(Boolean).join(' · '),
+        rows: rows.map(({ canonicalAllocationDrafts, ...row }) => ({ ...row,
+          lines: canonicalAllocationDrafts.flatMap(d => d.lines.map(({ snapshot, ...line }) => ({
+            ...line, name: (snapshot as any)?.productName ?? (snapshot as any)?.row?.description,
+            contract: (snapshot as any)?.contractNumber,
+          }))) })) };
+    });
+    res.setHeader('Cache-Control', 'private, no-store');
+    return res.json({ success: true, data });
+  } catch { return res.status(409).json({ success: false, error: 'بررسی بارگیری‌های مرتبط ممکن نشد.' }); }
+});
+
+router.post('/loadings/:id/visit', canEdit, canCreateLoadings, canEditLoadings, canManageDrivers, async (req: any, res: Response) => {
+  const { action, version, targetId, expected, order } = req.body ?? {};
+  if (!Number.isSafeInteger(version)) return res.status(400).json({ success: false, error: 'نسخه مراجعه معتبر نیست.' });
+  try {
+    if (action === 'attach') return res.sendStatus(400);
+    if (action === 'create') {
+      const { projectId, deliveryId, idempotencyKey } = req.body;
+      const visit = { loadingId: req.params.id, version };
+      if (deliveryId) {
+        const result = await createPartnerCaseLoading(prisma, { expected, deliveryId, visit, idempotencyKey,
+          actorId: req.user.id, correlationId: randomUUID(), reason: 'افزودن بارگیری برای همین راننده' });
+        return respondPartnerLoading(res, result, result.ok && !result.value.replayed ? 201 : 200);
+      }
+      if (!projectId || typeof projectId !== 'string') return res.sendStatus(400);
+      const project = await getProjectWithCustomer(projectId);
+      if (!project || !(await buildRemainingForProject(project.id)).groups.length)
+        throw new GuardQueueConflictError('پروژهٔ انتخابی ماندهٔ قابل بارگیری ندارد.');
+      const data = await prisma.$transaction(async tx => {
+        const draft = await tx.logisticsLoading.create({ data: { loadingNumber: await allocateLoadingNumber(tx),
+          customerId: project.customerId, projectId, createdBy: req.user.id, loadingDate: new Date() } });
+        await changeVisit(tx, { ...visit, actorId: req.user.id, manager: false, action: 'attach', targetId: draft.id });
+        return { loadingId: draft.id };
+      }, { isolationLevel: 'Serializable', timeout: 30000 });
+      return res.status(201).json({ success: true, data });
+    }
+    const data = await prisma.$transaction(tx => changeVisit(tx, { actorId: req.user.id, manager: isMeasurementManager(req.user.role),
+      loadingId: req.params.id, action, version, targetId, expected, order }), { isolationLevel: 'Serializable', timeout: 30000 });
+    return res.json({ success: true, data });
+  } catch (e) {
+    return res.status(409).json({ success: false, error: e instanceof GuardQueueConflictError ? e.message : 'وضعیت بارگیری تغییر کرد. صفحه را به‌روز کنید.' });
+  }
+});
+
+router.post('/loadings/:id/split-drivers', canEdit, canCreateLoadings, canEditLoadings, canManageDrivers, async (req: any, res: Response) => {
+  const turnIds = req.body?.turnIds;
+  if (!Array.isArray(turnIds) || turnIds.some(id => typeof id !== 'string' || !id.trim()))
+    return res.status(400).json({ success: false, error: 'فهرست رانندگان نامعتبر است.' });
+  try {
+    const data = await prisma.$transaction(tx => splitLoadingDraft(tx, {
+      loadingId: req.params.id, actorId: req.user.id, expected: req.body.expected, turnIds,
+    }), { isolationLevel: 'Serializable', timeout: 30000 });
+    return res.json({ success: true, data });
+  } catch (error) {
+    if (error instanceof GuardQueueConflictError) return res.status(409).json({ success: false, error: error.message });
+    return res.status(409).json({ success: false, error: 'تفکیک انجام نشد. وضعیت پیش‌نویس و رزروها را دوباره بررسی کنید.' });
+  }
+});
+
 router.put('/loadings/:id/transport', canEdit, canEditLoadings, canManageDrivers, async (req: any, res: Response) => {
   try {
     const result = await selectLoadingTransport(prisma, { loadingId: req.params.id, actorId: req.user.id,
@@ -224,7 +312,7 @@ router.post('/canonical-driver-queue/:id/release', canEdit, canManageDrivers, as
 router.put('/loadings/:id/canonical-allocations/:queueTurnId', canEdit, canEditLoadings, async (req: any, res: Response) => {
   try {
     const draft = await saveCanonicalAllocationDraft(prisma, {
-      loadingId: req.params.id, queueTurnId: req.params.queueTurnId,
+      loadingId: req.params.id, queueTurnId: req.params.queueTurnId, expectedUpdatedAt: req.body.expectedUpdatedAt,
       lines: Array.isArray(req.body.lines) ? req.body.lines : [], actorId: req.user.id,
       expected: req.body.expected, reason: req.body.reason, correlationId: req.get('X-Correlation-Id'),
     });
@@ -241,7 +329,7 @@ router.put('/loadings/:id/canonical-allocations/:queueTurnId', canEdit, canEditL
 router.put('/loadings/:id/partner-draft', canEdit, canEditLoadings, async (req: any, res: Response) => {
   try {
     return respondPartnerLoading(res, await savePartnerLoadingWizardDraft(prisma, {
-      loadingId: req.params.id, actorId: req.user.id, expected: req.body?.expected, rowIds: req.body?.rowIds,
+      loadingId: req.params.id, actorId: req.user.id, expected: req.body?.expected, expectedUpdatedAt: req.body.expectedUpdatedAt, rowIds: req.body?.rowIds,
       notes: req.body?.notes, allocations: req.body?.allocations, reason: 'ذخیره پیش‌نویس بارگیری',
       correlationId: req.get('X-Correlation-Id') || randomUUID(),
     }));
@@ -844,7 +932,7 @@ const loadLoading = async (id: string) => {
       project: true,
       driver: true,
       vehiclePair: true,
-      guardQueueTurns: { orderBy: { reservedAt: 'asc' } },
+      visitTurn: true, guardQueueTurns: { orderBy: { reservedAt: 'asc' } },
       driverQueueTurns: { include: { vehiclePair: true }, orderBy: { reservedAt: 'asc' } },
       driverAssignments: {
         include: {
@@ -891,6 +979,8 @@ const loadLoading = async (id: string) => {
   if (!loading) return null;
   return {
     ...loading,
+    guardQueueTurns: loading.visitTurn && loading.status === 'DRAFT'
+      ? [{ ...loading.visitTurn, loadingId: id, status: 'RESERVED_FOR_LOADING' as const }] : loading.guardQueueTurns,
     cancellationRequest: await latestLoadingCancellationRequest(prisma, id),
     canonicalAllocationRevisions: loading.canonicalAllocationRevisions.map(revision => ({
       ...revision,
@@ -1188,7 +1278,7 @@ router.post('/projects/:projectId/draft', canEdit, canCreateLoadings, async (req
     if (!forceNew) {
       const existingDraft = await prisma.logisticsLoading.findFirst({
         where: {
-          projectId: project.id,
+          projectId: project.id, visitTurnId: null,
           status: EDITABLE_STATUS as any
         },
         orderBy: { updatedAt: 'desc' }
@@ -1234,7 +1324,7 @@ router.get('/loadings', canView, canViewLoadings, async (req: any, res: Response
     const search = String(req.query.search ?? '').trim();
     const { loadings, pagination } = await withLogisticsLoadingReadScope(prisma,
       { actorId: req.user.id, correlationId: randomUUID() }, async scope => {
-        const { ids, pagination } = await loadingPage(scope.database, scope.loadingAccessSql,
+        const { ids, hits, pagination } = await loadingPage(scope.database, scope.loadingAccessSql,
           { page, status: status as LogisticsLoadingStatus | undefined, projectId, search });
         const loadings = await scope.database.logisticsLoading.findMany({
           where: scope.where({ id: { in: ids } }),
@@ -1242,7 +1332,8 @@ router.get('/loadings', canView, canViewLoadings, async (req: any, res: Response
             customer: true,
             project: true,
             driverAssignments: { include: { vehiclePair: true, queueTurn: true } },
-            guardQueueTurns: { select: { admissionSnapshot: true }, orderBy: { reservedAt: 'asc' } },
+            visitTurn: { select: { id: true, status: true, addingLoading: true, visitVersion: true, admissionSnapshot: true, admittedAt: true } },
+            guardQueueTurns: { select: { id: true, status: true, admittedAt: true, driverSource: true, admissionSnapshot: true }, orderBy: { reservedAt: 'asc' } },
             canonicalAllocationRevisions: {
               select: { queueTurnId: true, revisionNumber: true, queueTurn: { select: { admissionSnapshot: true } } },
               orderBy: { finalizedAt: 'asc' },
@@ -1251,7 +1342,9 @@ router.get('/loadings', canView, canViewLoadings, async (req: any, res: Response
           },
           orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }],
         });
-        return { loadings, pagination };
+        const byId = new Map(loadings.map(l => [l.id,l]));
+        const matched = new Set(hits);
+        return { loadings: ids.map(id => ({ ...byId.get(id)!, searchHit: !!search && matched.has(id) })), pagination };
       });
 
     res.json({
@@ -1272,7 +1365,13 @@ router.get('/loadings', canView, canViewLoadings, async (req: any, res: Response
         lineCount: loading._count.lines,
         correctionCount: loading._count.corrections,
         driverSnapshot: loading.driverSnapshot,
-        guardQueueTurns: loading.guardQueueTurns.map(loadingListDriver),
+        visitTurnId: loading.status === 'CANCELLED' ? null : loading.visitTurnId,
+        visitVersion: loading.visitTurn?.visitVersion, updatedAt: loading.updatedAt,
+        visitAdding: loading.visitTurn?.addingLoading, admittedAt: loading.visitTurn?.admittedAt ?? loading.guardQueueTurns[0]?.admittedAt, searchHit: loading.searchHit,
+        canAddLoading: loading.visitTurn ? ['RESERVED_FOR_LOADING','LOADING_FINALIZED'].includes(loading.visitTurn.status)
+          : loading.guardQueueTurns.length === 1 && loading.guardQueueTurns[0].driverSource !== 'PERSONAL_PICKUP' &&
+            ['RESERVED_FOR_LOADING','LOADING_FINALIZED'].includes(loading.guardQueueTurns[0].status),
+        guardQueueTurns: (loading.visitTurn ? [loading.visitTurn] : loading.guardQueueTurns).map(loadingListDriver),
         canonicalAllocationRevisions: loading.canonicalAllocationRevisions.map(revision => ({
           queueTurnId: revision.queueTurnId, revisionNumber: revision.revisionNumber, queueTurn: loadingListDriver(revision.queueTurn),
         })),
@@ -1402,6 +1501,9 @@ router.put('/loadings/:id', canEdit, canEditLoadings, async (req: any, res: Resp
     const { lineCreates, allocationCreatesByTurn } = await buildLinesAndDriverAllocations(req.body);
 
     await prisma.$transaction(async (tx) => {
+      const current = await tx.logisticsLoading.findUniqueOrThrow({ where: { id: existing.id } });
+      if (current.status !== 'DRAFT' || req.body.expectedUpdatedAt && current.updatedAt.toISOString() !== req.body.expectedUpdatedAt)
+        throw Object.assign(new Error('پیش‌نویس توسط کاربر دیگری تغییر کرده است. پیش از ادامه تغییرات را بررسی کنید.'), { statusCode: 409 });
       await reconcileDriverAssignments(tx, existing.id, req.body.driverTurnIds || [], req.user.id);
       await assertOrdinaryContractsDispatchEligible(tx, lineCreates.map(line => line.sourceContractId), DispatchAllocationConflictError);
       await tx.logisticsLoadingLine.deleteMany({ where: { loadingId: existing.id } });
@@ -1423,10 +1525,18 @@ router.put('/loadings/:id', canEdit, canEditLoadings, async (req: any, res: Resp
   }
 });
 
+const discardVisitDraft = async (id: string, actorId: string) => prisma.$transaction(async tx => {
+  const turn = await visitForLoading(tx,id);
+  if (!turn || turn.status !== 'RESERVED_FOR_LOADING' && turn.status !== 'LOADING_FINALIZED') return false;
+  await changeVisit(tx,{ loadingId:id, targetId:id, actorId, action:'discard', manager:false, version:turn.visitVersion });
+  return true;
+}, { isolationLevel: 'Serializable' });
+
 router.delete('/loadings/:id', canEdit, canEditLoadings, async (req: any, res: Response) => {
   try {
     const existing = await prisma.logisticsLoading.findUnique({ where: { id: req.params.id } });
     if (!existing) return res.status(404).json({ success: false, error: 'Loading not found' });
+    if (existing.status === 'DRAFT' && await discardVisitDraft(existing.id,req.user.id)) return res.json({ success: true });
     if (existing.sourceKind === 'PARTNER_CASE') return respondPartnerLoading(res, await retirePartnerLoadingDraft(prisma, {
       loadingId: existing.id, actorId: req.user.id, action: 'DELETE_DRAFT', correlationId: req.get('X-Correlation-Id') || randomUUID(),
     }));
@@ -1450,7 +1560,7 @@ router.post('/loadings/:id/finalize', canEdit, canFinalizeLoadings, async (req: 
     if (canonicalDraftCount > 0) {
       const idempotencyKey = String(req.get('Idempotency-Key') || req.body?.idempotencyKey || '').trim();
       const batch = await finalizeCanonicalLoadingAllocations(prisma, { loadingId: req.params.id, idempotencyKey, actorId: req.user.id,
-        expected: req.body?.expected, reason: req.body?.reason, correlationId: req.get('X-Correlation-Id'),
+        visitReview: req.body?.visitReview, expected: req.body?.expected, reason: req.body?.reason, correlationId: req.get('X-Correlation-Id'),
         effectiveAuthority: { actorRole: req.user.role, workspace: 'logistics', workspacePermission: String((req as any).workspacePermission || 'MANAGE') } });
       return res.json({ success: true, data: batch });
     }
@@ -1484,6 +1594,8 @@ router.post('/loadings/:id/finalize', canEdit, canFinalizeLoadings, async (req: 
     res.json({ success: true, data: await loadLoading(updated.id) });
   } catch (error: any) {
     if (error instanceof PartnerLoadingCommandError) return respondPartnerLoading(res, { ok: false, error: error.error });
+    if (error instanceof LoadingRowConflictError)
+      return res.status(409).json({ success: false, code: 'LOADING_ROW_CONFLICT', error: error.message });
     console.error('Finalize loading error:', error);
     const status = error instanceof DispatchAllocationConflictError || error instanceof DispatchCommercialPricingError || error instanceof PilotSafetyPauseError ? 409
       : error instanceof DispatchAllocationValidationError ? 400 : 400;
@@ -1557,6 +1669,7 @@ router.post('/loadings/:id/cancel', canEdit, canCancelLoadings, [
     const reason = String(req.body.reason || '').trim() ||
       (hasManagerialLoadingAuthority(req.user.role) ? 'لغو بارگیری با اختیار مدیریتی' : '');
     if (!reason) return res.status(400).json({ success: false, error: 'دلیل لغو لازم است.' });
+    if (loading.status === 'DRAFT' && await discardVisitDraft(loading.id,req.user.id)) return res.json({ success: true, data: { id: loading.id, status: 'CANCELLED' } });
     if (loading.sourceKind === 'PARTNER_CASE') {
       const input = { loadingId: loading.id, actorId: req.user.id, reason, correlationId: req.get('X-Correlation-Id') || randomUUID() };
       if (loading.status === 'DRAFT') {
@@ -1654,6 +1767,7 @@ router.get('/drivers', canView, canViewDrivers, async (req: any, res: Response) 
         OR: [
           { status: GuardDriverQueueTurnStatus.AVAILABLE_FOR_LOADING },
           { status: GuardDriverQueueTurnStatus.RESERVED_FOR_LOADING, loadingId },
+          { status: { in: ['LOADING_FINALIZED','RESERVED_FOR_LOADING'] }, visitLoadings: { some: { id: loadingId, status: 'DRAFT' } } },
         ],
       } : { status: GuardDriverQueueTurnStatus.AVAILABLE_FOR_LOADING },
       include: { loading: { select: { id: true, loadingNumber: true } } },
@@ -1675,9 +1789,9 @@ router.get('/drivers', canView, canViewDrivers, async (req: any, res: Response) 
         vehiclePlate: snapshot?.plate?.plate || '',
         vehicleType: snapshot?.vehicle?.vehicleType || '',
         queueStatus: turn.status === GuardDriverQueueTurnStatus.AVAILABLE_FOR_LOADING ? 'ENTERED_LOADING_AREA' : 'RESERVED',
-        canonicalQueueStatus: turn.status,
+        canonicalQueueStatus: turn.status === 'LOADING_FINALIZED' ? 'RESERVED_FOR_LOADING' : turn.status,
         enteredLoadingAreaAt: turn.availableAt,
-        reservedLoading: turn.loading,
+        reservedLoading: turn.loading && loadingId ? { id: loadingId } : turn.loading,
         admissionIntegrityHash: turn.integrityHash,
       };
     }) });

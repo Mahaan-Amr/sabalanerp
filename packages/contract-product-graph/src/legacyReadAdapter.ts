@@ -338,7 +338,8 @@ export const readLegacyProductGraph = ({
         const pricing = calculatePricing({
           policyVersion: calculationPolicy.pricing === PRECISE_PREPARED_GRAPH_PRICING_POLICY
             ? PRECISE_PREPARED_MATERIAL_POLICY : calculationPolicy.pricing,
-          roundingPolicyVersion: calculationPolicy.rounding,
+          roundingPolicyVersion: (product.meta as {pricing?: {salesRounding?: boolean}} | undefined)?.pricing?.salesRounding
+            ? 'sales-milli-rial-v1' : calculationPolicy.rounding,
           lines: [{
             lineId: 'base-material',
             quantity: preparedQuantity,

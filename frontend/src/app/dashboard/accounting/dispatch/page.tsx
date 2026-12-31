@@ -1,5 +1,6 @@
 "use client";
 
+import { useVisitGroups } from "@/features/logistics/useVisitGroups";
 import DispatchFinancialFollowups from '@/features/accounting/DispatchFinancialFollowups';
 import DriverDistribution from '@/features/accounting/DriverDistribution';
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -35,7 +36,8 @@ import { userFacingError } from "@/features/dispatch/userFacingError";
 import { biometricAttemptNotice, confirmationActionsFor } from "@/features/biometric/dispatchConfirmationPresentation";
 import { createAccountingAPI, createDispatchConfirmationAPI } from "@/lib/api";
 import { biometricConnectorClient } from "@/lib/biometricConnector";
-import { normalizeDigits } from "@/lib/numberFormat";
+import { dispatchCaseReference } from "@/features/dispatch-case/dispatchCasePresentation";
+import { normalizeDigits, toPersianDigits } from "@/lib/numberFormat";
 import { useAuth } from "@/contexts/AuthContext";
 import { useWorkspace, WORKSPACES } from "@/contexts/WorkspaceContext";
 import { useActorScopedHttp } from "@/hooks/useActorScopedHttp";
@@ -279,7 +281,9 @@ function AccountingDispatchWorkspace({ actorId, managerial }: { actorId: string;
         }));
       if (options.loadingId) {
         try {
-          await refreshCandidateGroup(options.loadingId);
+          const relatedIds = new Set(visitMembers(dispatchCandidates.find(row => row.loadingId === options.loadingId)).map(row => row.loadingId));
+          relatedIds.add(options.loadingId);
+          for (const id of Array.from(relatedIds)) await refreshCandidateGroup(id);
         } catch (error) {
           if (lostDispatchIdentity(error)) {
             discardIdentity();
@@ -313,6 +317,24 @@ function AccountingDispatchWorkspace({ actorId, managerial }: { actorId: string;
       setDispatchPending(false);
     }
   };
+
+  useEffect(() => {
+    if (!confirmation?.id || confirmation.authorization || confirmation.status === "CONFIRMED") return;
+    let disposed = false;
+    const timer = window.setInterval(async () => {
+      try {
+        const { data } = await api.get("/dispatch-confirmation/sessions/" + encodeURIComponent(confirmation.id) + "/visit-status");
+        if (disposed || data.data.status !== "CANCELLED") return;
+        confirmationScope.current++;
+        setConfirmation(null);
+        setOtpCode("");
+        const reason = data.data.adding ? "لجستیک در حال افزودن بارگیری برای این راننده است." : "وضعیت بارنامه‌های این مراجعه تغییر کرده است.";
+        const method = data.data.method.endsWith("BIOMETRIC") ? "نتیجهٔ اسکن قبلی پذیرفته نمی‌شود." : "کد پیامکی قبلی دیگر معتبر نیست.";
+        setDispatchNotice({ kind: "error", text: [reason, "درخواست تأیید قبلی لغو شد.", method, "پس از تعیین تکلیف بارگیری‌ها، دوباره «تأیید هویت راننده» را انتخاب کنید."].join(" ") });
+      } catch { /* The confirmation command revalidates the session even when this advisory read fails. */ }
+    }, 2500);
+    return () => { disposed = true; window.clearInterval(timer); };
+  }, [api, confirmation?.id, confirmation?.authorization, confirmation?.status]);
 
   const beginConfirmation = async (waybillId: string, pickup: boolean, loadingId: string) => {
     const succeeded = await runDispatch(async () => {
@@ -445,7 +467,11 @@ function AccountingDispatchWorkspace({ actorId, managerial }: { actorId: string;
     loadingGroups.set(candidate.loadingId, members);
   }
   const candidateMatches = (row: DispatchTableRow) => matchDispatchTableRow(row, search, statusFilter, invoiceFilter);
-  const filteredCandidateRows = candidateRows.filter(candidateMatches);
+  const candidateGroups = useVisitGroups<DispatchTableRow>(candidateRows,
+    r => r.owner.loadingStatus === "CANCELLED" ? undefined : r.owner.visitTurnId || undefined,
+    r => !!candidatePage || candidateMatches(r), r => r.owner.status === "ACCEPTED", !!search.trim(),
+    r => r.owner.loadingCreatedAt || "");
+  const filteredCandidateRows = candidateGroups.visible;
   const visibleFilters = (rows: DispatchTableRow[]) => dispatchTableFilters(rows,
     { id: "dispatch-search", type: "search", label: "جست‌وجو در ردیف‌ها", value: search, onChange: value => { setSearch(value); setPage(1); },
       placeholder: "بارگیری، فاکتور فروش، فاکتور سپیدار، راننده، مشتری یا بارنامه" },
@@ -570,16 +596,16 @@ function AccountingDispatchWorkspace({ actorId, managerial }: { actorId: string;
       groupReads.current.delete(scope.key);
     }
   };
-  const confirmIssueReceipt = (scope: LoadingIssueScope, command: LoadingIssueRequest, invoice: { id: string; number: string }) => {
+  const confirmIssueReceipt = async (scope: LoadingIssueScope, command: LoadingIssueRequest, invoice: { id: string; number: string }) => {
     if (isCurrentIssue(scope)) {
       forgetLoadingIssue(scope.actorId, scope.storageId, command.id);
-      void readIssueGroup(scope, { status: "confirmed", invoice });
+      await readIssueGroup(scope, { status: "confirmed", invoice });
     }
   };
   const readIssueReceipt = async (scope: LoadingIssueScope, command: LoadingIssueRequest) => {
     if (!isCurrentIssue(scope)) return;
     try {
-      confirmIssueReceipt(scope, command, await readLoadingIssueReceipt(accountingAPI, scope.loadingId, command));
+      await confirmIssueReceipt(scope, command, await readLoadingIssueReceipt(accountingAPI, scope.loadingId, command));
     } catch (error) {
       if (dispatchAccessDenied(error)) {
         if (lostDispatchIdentity(error)) discardIdentity();
@@ -628,7 +654,7 @@ function AccountingDispatchWorkspace({ actorId, managerial }: { actorId: string;
       }
       try {
         const response = await accountingAPI.issueLoadingDocuments(scope.loadingId, command.id, command.recovery, scope.queueTurnId);
-        confirmIssueReceipt(scope, command, issuedInvoice(command, response.data.data));
+        await confirmIssueReceipt(scope, command, issuedInvoice(command, response.data.data));
       } catch (error) {
         const status = errorStatus(error);
         if (dispatchAccessDenied(error)) {
@@ -644,7 +670,7 @@ function AccountingDispatchWorkspace({ actorId, managerial }: { actorId: string;
           if (!isCurrentIssue(scope)) return;
           forgetLoadingIssue(scope.actorId, scope.storageId, command.id);
           const conclusion = { status: "rejected", text: userFacingError(error, "صدور اسناد بارگیری کامل نشد.") } as const;
-          if (status === 409) void readIssueGroup(scope, conclusion);
+          if (status === 409) await readIssueGroup(scope, conclusion);
           else setIssue(scope, conclusion);
         } else {
           await readIssueReceipt(scope, command);
@@ -730,7 +756,7 @@ function AccountingDispatchWorkspace({ actorId, managerial }: { actorId: string;
     (waybill: any) => waybill.status === "ISSUED" || waybill.status === "EXIT_RECORDED",
   );
   const pendingPickupVerification = (candidate: any) =>
-    candidate.summary?.driverSource === "CUSTOMER_PICKUP" && !candidate.pickupVerification?.verifiedAt &&
+    candidate.summary?.driverSource === "CUSTOMER_PICKUP" && (candidate.visitTurnId ? !candidate.visitAuthorized : !candidate.pickupVerification?.verifiedAt) &&
     candidate.status === "ACCEPTED" && activeWaybillFor(candidate)?.status === "ISSUED";
   const invoiceOnlyRows = new Map<string, any>();
   for (const { owner } of filteredCandidateRows) {
@@ -745,8 +771,109 @@ function AccountingDispatchWorkspace({ actorId, managerial }: { actorId: string;
     setDispatchReason("");
     setReasonAction({ type, id, loadingId });
   };
+  const visitMembers = (candidate: any) => {
+    if (!candidate?.visitTurnId) return candidate ? [candidate] : [];
+    const latest = new Map<string,any>();
+    for (const row of dispatchCandidates) {
+      if (row.visitTurnId !== candidate.visitTurnId || row.loadingStatus !== "FINALIZED") continue;
+      if (!latest.has(row.loadingId) || latest.get(row.loadingId).revisionNumber < row.revisionNumber) latest.set(row.loadingId,row);
+    }
+    return Array.from(latest.values()).sort((a,b) => a.deliveryOrder - b.deliveryOrder);
+  };
+  const membersForPrint = visitMembers(selectedCandidate);
+  const pickupBlocked = membersForPrint.some(item => item.visitAdding || item.guardDiscrepancy ||
+    (item.visitTurnId && (!item.currentSalesInvoice || activeWaybillFor(item)?.status !== "ISSUED")));
+  const [batchBusy,setBatchBusy] = useState(false);
+  const [batchMessage,setBatchMessage] = useState("");
+  useEffect(() => { setBatchMessage(""); }, [selectedId]);
+  const issueVisit = async () => {
+    if (batchBusy || !issueScope || !queueTurnId) return;
+    setBatchBusy(true);
+    let attempted = 0;
+    try {
+      for (const member of membersForPrint) {
+        if (!isCurrentIssue(issueScope) || !canManageLoadingInvoices(member.loadingId) || member.sellerDelegated ||
+            !["PENDING","ACCEPTED"].includes(member.status) || (member.currentSalesInvoice && activeWaybillFor(member))) continue;
+        const storageId = tripIssueKey(member.loadingId, queueTurnId);
+        const scope = { ...issueScope, loadingId: member.loadingId, queueTurnId, storageId, key: loadingIssueKey(actorId,storageId) };
+        const previous = loadingIssues[scope.key];
+        if (previous?.status === "unknown" || previous?.status === "pending") continue;
+        attempted++;
+        await handleIssue(scope, { id: crypto.randomUUID() });
+      }
+      await loadDispatch();
+      setBatchMessage(attempted ? "نتیجهٔ صدور را در ردیف هر بارگیری بررسی کنید." : "بارگیری تازه‌ای آمادهٔ صدور نیست.");
+    } catch {
+      setBatchMessage("صدور گروهی متوقف شد. وضعیت اسناد هر بارگیری را بررسی کنید.");
+    } finally { setBatchBusy(false); }
+  };
+  const printFailure = async (error: unknown) => {
+    const data = (error as { response?: { data?: unknown } })?.response?.data;
+    const fallback = "دریافت فایل انجام نشد. وضعیت اسناد و دسترسی را بررسی کنید.";
+    if (!(data instanceof Blob) || data.size > 16384) return userFacingError(error, fallback);
+    try { return userFacingError({ response: { data: JSON.parse(await data.text()) } }, fallback); }
+    catch { return fallback; }
+  };
+  const selectedDocuments = async (download: boolean) => {
+    if (!loadingId || !queueTurnId) throw new Error("بارگیری را دوباره انتخاب کنید.");
+    const preview = download ? null : window.open("", "_blank");
+    if (!download && !preview) throw new Error("مرورگر پنجره چاپ را مسدود کرد.");
+    if (preview) preview.opener = null;
+    try {
+      const response = await api.post<Blob>(`/accounting/loadings/${encodeURIComponent(loadingId)}/print-documents`,
+        { queueTurnId, visit: false }, { responseType: "blob" });
+      if (await response.data.slice(0, 5).text() !== "%PDF-") throw new Error("فایل اسناد معتبر نیست.");
+      const url = URL.createObjectURL(response.data);
+      window.setTimeout(() => URL.revokeObjectURL(url), 60000);
+      if (preview) preview.location.href = url;
+      else {
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = `loading-${selectedCandidate.summary.loadingNumber || loadingId}.pdf`;
+        link.click();
+      }
+    } catch (error) {
+      preview?.close();
+      throw new Error(await printFailure(error));
+    }
+  };
+  const printVisit = async (summary: boolean) => {
+    const preview = window.open("", "_blank");
+    if (!preview) { setBatchMessage("مرورگر پنجرهٔ چاپ را مسدود کرد."); return; }
+    preview.opener = null;
+    try {
+      if (summary) {
+        const doc = preview.document;
+        doc.documentElement.dir = "rtl";
+        doc.title = "خلاصه بارگیری‌های راننده";
+        const line = (tag: string, value: string) => {
+          const element = doc.createElement(tag);
+          element.textContent = value;
+          doc.body.appendChild(element);
+        };
+        line("h1", doc.title);
+        const { driverName, vehicleType, plate } = selectedCandidate.summary;
+        line("p", [driverName, vehicleType, plate].filter(Boolean).join(" · "));
+        for (const [index,member] of Array.from(membersForPrint.entries())) {
+          line("h2", [index+1,member.summary.customerName,member.summary.projectName,member.summary.projectAddress].filter(Boolean).join(" · "));
+          line("p", "بارنامه " + (activeWaybillFor(member)?.number || "صادر نشده"));
+          for (const item of member.lines || []) line("p", [item.productName || item.description,item.quantity,item.unit].filter(Boolean).join(" "));
+        }
+        line("p","این برگه مجوز خروج نیست.");
+        preview.print();
+      } else {
+        const response = await api.post(`/accounting/loadings/${encodeURIComponent(loadingId)}/print-documents`, { queueTurnId, visit: true }, { responseType: "blob" });
+        const url = URL.createObjectURL(new Blob([response.data], { type: "application/pdf" }));
+        preview.location.href = url;
+        window.setTimeout(() => URL.revokeObjectURL(url), 60000);
+      }
+    } catch (error) { preview.close(); setBatchMessage(await printFailure(error)); }
+  };
   const rowActions = (candidate: any): ErpAction[] => {
     const waybill = activeWaybillFor(candidate);
+    const members = visitMembers(candidate);
+    const disputed = members.some(m => m.guardDiscrepancy);
+    const notReady = disputed || candidate.visitAdding || (members.length > 1 && members.some(m => !m.currentSalesInvoice || activeWaybillFor(m)?.status !== "ISSUED"));
     const canManage = candidate.canManage && dispatchCapabilities.canManageAccountingCandidates;
     const actions: ErpAction[] = [
       { label: "جزئیات اقلام و اسناد بارگیری", icon: FaFileAlt, onClick: () => showCandidate(candidate.id) },
@@ -791,10 +918,12 @@ function AccountingDispatchWorkspace({ actorId, managerial }: { actorId: string;
         const pickup = ["CUSTOMER_PICKUP", "PERSONAL_PICKUP"].includes(candidate.summary?.driverSource);
         if (pendingPickupVerification(candidate)) {
           if (canManage) actions.push({ label: "صدور مجوز خروج با کد پیامکی", icon: FaTruck,
-            disabled: actionsBlocked, onClick: () => showCandidate(candidate.id) });
+            disabled: actionsBlocked || notReady, onClick: () => showCandidate(candidate.id) });
         } else {
-          actions.push({ label: pickup ? "صدور مجوز خروج" : "تأیید هویت راننده", icon: pickup ? FaTruck : FaFingerprint,
-            disabled: actionsBlocked, onClick: () => void beginConfirmation(waybill.id, pickup, candidate.loadingId) });
+          actions.push({ label: notReady ? (disputed ? "ابتدا مغایرت گارد را رفع کنید" : candidate.visitAdding ? "لجستیک در حال افزودن بارگیری است" : "ابتدا همهٔ اسناد را صادر کنید") : pickup ? "صدور مجوز خروج" : "تأیید هویت راننده", icon: pickup ? FaTruck : FaFingerprint,
+            disabled: actionsBlocked || notReady,
+
+            onClick: () => void beginConfirmation(waybill.id, pickup, candidate.loadingId) });
         }
       }
       if (canManage) {
@@ -857,7 +986,7 @@ function AccountingDispatchWorkspace({ actorId, managerial }: { actorId: string;
       {section === "candidates" && <>
         <ErpFilters layout="compact" showLabels filters={visibleFilters(candidateRows)} />
         <ErpListContent rows={visibleCandidates} rowKey={row => row.id} density="compact"
-          rowActionMode="menu" columns={dispatchTableColumns(false)} sortHeaderAppearance="plain" isLoading={loading && !candidateRows.length}
+          rowActionMode="menu" columns={dispatchTableColumns(false, { ...candidateGroups, highlight: r => !!search.trim() && candidateMatches(r) })} sortHeaderAppearance="plain" isLoading={loading && !candidateRows.length}
           emptyState={noRows("پرونده‌ای برای صدور بارنامه وجود ندارد")}
           rowActions={row => rowActions(row.owner)}
           footer={totalPages > 1 && <ErpPagination scrollToTop currentPage={currentPage} totalPages={totalPages}
@@ -874,6 +1003,7 @@ function AccountingDispatchWorkspace({ actorId, managerial }: { actorId: string;
           confirmation?.id &&
           dispatchCapabilities.canManageAccountingConfirmation && (
             <ErpCard className="p-4">
+              {confirmation?.visitEvidence?.waybills?.length > 1 && <p>بارنامه‌های این مراجعه {confirmation.visitEvidence.waybills.map((bill: {number:string}) => toPersianDigits(String(bill.number))).join("، ")}</p>}
               <strong>{confirmation?.method === "PERSONAL_PICKUP_ACCOUNTING" ? "مجوز خروج راننده شخصی" : "تأیید هویت راننده"}</strong>
               <div className="mt-1 text-sm sds-text-secondary">
                 <span>{sepidarInvoiceLabel}</span>
@@ -1058,10 +1188,11 @@ function AccountingDispatchWorkspace({ actorId, managerial }: { actorId: string;
           }}
         />}
       <ErpSheet appearance="form" open={Boolean(selectedCandidate)} onClose={() => setDetailCandidateId(null)}
-        title="جزئیات اقلام و اسناد بارگیری" presentation="modal" size="wide" pending={dispatchPending}>
+        title="جزئیات اقلام و اسناد بارگیری" presentation="modal" size="wide" pending={dispatchPending || batchBusy}>
         {selectedCandidate && <div className="space-y-4">
           <div className="space-y-1">
-            <strong>{selectedCandidate.summary?.driverName || "راننده نامشخص"}</strong>
+            <strong>{dispatchCaseReference(selectedCandidate.summary?.loadingNumber)} · {selectedCandidate.summary?.customerName}</strong>
+            <p>{selectedCandidate.summary?.driverName || "راننده نامشخص"}</p>
             <div className="text-sm sds-text-secondary">
               <span>{sepidarInvoiceLabel}</span><SepidarInvoiceNumbers invoices={sepidarInvoicesOf(selectedCandidate)} showAmounts />
             </div>
@@ -1095,7 +1226,9 @@ function AccountingDispatchWorkspace({ actorId, managerial }: { actorId: string;
                 <ErpCard className="space-y-3 p-3 sm:p-4">
                   <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
                     <h3 className="font-semibold">صدور مجوز خروج با کد پیامکی</h3>
-                    <ErpButton label="ارسال کد پیامکی" variant="outline" disabled={actionsBlocked}
+                    {membersForPrint.length > 1 && <p>بارنامه‌های این مراجعه {membersForPrint.map(item => activeWaybillFor(item)?.number || "صادر نشده").join("، ")}</p>}
+                    {pickupBlocked && <p>ابتدا بارگیری‌ها، مغایرت‌ها و صدور اسناد این مراجعه را تکمیل کنید.</p>}
+                    <ErpButton label="ارسال کد پیامکی" variant="outline" disabled={actionsBlocked || pickupBlocked}
                       onClick={() => void pickupVerification(selectedCandidate, "send")} />
                   </div>
                   {pickupSentFor === activeWaybillFor(selectedCandidate)?.id &&
@@ -1106,7 +1239,7 @@ function AccountingDispatchWorkspace({ actorId, managerial }: { actorId: string;
                         inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={pickupCode} disabled={actionsBlocked}
                         onChange={event => setPickupCode(normalizeDigits(event.target.value).replace(/[^0-9]/g, ""))} />
                     </ErpField>
-                    <ErpButton label="تأیید کد و صدور مجوز خروج" disabled={actionsBlocked || pickupCode.length !== 6}
+                    <ErpButton label="تأیید کد و صدور مجوز خروج" disabled={actionsBlocked || pickupBlocked || pickupCode.length !== 6}
                       onClick={() => void pickupVerification(selectedCandidate, "verify")} />
                   </div>
                 </ErpCard>
@@ -1121,20 +1254,20 @@ function AccountingDispatchWorkspace({ actorId, managerial }: { actorId: string;
           )}
           {detail && detail.contracts.length > 0 ? (
             <div className="mt-3 space-y-2 border-t border-[var(--sds-border-subtle)] pt-3">
-              <strong>اقلام و مبلغ این راننده</strong>
+              <strong>اقلام و مبلغ این بارگیری</strong>
               {detail.contracts.map(contract => (
                 <div key={contract.id}>
-                  <p className="text-sm font-semibold">قرارداد {contract.number}</p>
+                  <p className="text-sm font-semibold">قرارداد {toPersianDigits(String(contract.number))}</p>
                   {contract.rows.map(row => (
                     <p key={row.id} className="text-sm sds-text-secondary">{row.label} · {row.quantity} {quantityUnitLabels[row.unit] || "واحد ثبت‌شده"} · {formatDisplayedMoney(row.net)}</p>
                   ))}
                 </div>
               ))}
-              <p className="text-sm font-semibold">جمع این راننده: {formatDisplayedMoney(detail.total)}</p>
+              <p className="text-sm font-semibold">جمع این بارگیری {formatDisplayedMoney(detail.total)}</p>
             </div>
           ) : selectedCandidate.lines?.length > 0 && (
             <div className="mt-3 space-y-2 border-t border-[var(--sds-border-subtle)] pt-3">
-              <strong>اقلام این راننده</strong>
+              <strong>اقلام این بارگیری</strong>
               {selectedCandidate.lines.map((line: any, index: number) => (
                 <p key={index} className="text-sm sds-text-secondary">
                   قرارداد {line.contractNumber || "ثبت نشده"} · {line.productName || "محصول ثبت نشده"} · {line.quantity} {quantityUnitLabels[line.unit] || "واحد ثبت‌شده"}
@@ -1149,12 +1282,14 @@ function AccountingDispatchWorkspace({ actorId, managerial }: { actorId: string;
             title={<span>رسید فرمان قبلی بارگیری یافت شد. شمارهٔ فاکتور <bdi>{legacyIssue.invoice.number}</bdi> است. اسناد هر سفر را جداگانه بررسی کنید.</span>} />}
           {!queueTurnId && !legacyIssue && <ErpInlineState kind="stale" title="برای صدور، فهرست را به‌روز کنید و سفر را انتخاب کنید." />}
           {issueScope?.queueTurnId && issue?.status === "confirmed" && <ErpInlineState kind="success"
-            title={<span>بارنامه و فاکتور سفر صادر شدند. <bdi>{issue.invoice.number}</bdi></span>} />}
+            title={<span>بارنامه و فاکتور همین بارگیری صادر شدند. شمارهٔ فاکتور <bdi>{toPersianDigits(String(issue.invoice.number))}</bdi></span>} />}
           {issueScope && (issue?.status === "confirmed" || issue?.status === "rejected") && issue.read === "failed" &&
             <ErpInlineState kind="stale" title="وضعیت بارگیری به‌روز نشد."
               action={{ label: "تلاش دوباره برای خواندن وضعیت بارگیری", onClick: () => void readIssueGroup(issueScope, issue) }} />}
           {issueScope && issue?.status === "unknown" && <ErpInlineState kind="stale" title={issueScope.queueTurnId
-            ? "نتیجهٔ فرمان صدور هنوز مشخص نیست."
+            ? issue.receiptMissing
+              ? "رسید نهایی صدور این بارگیری پیدا نشد. ممکن است بارنامه ثبت شده باشد. برای تکمیل اسناد، همان فرمان را ادامه دهید."
+              : "نتیجهٔ صدور این بارگیری مشخص نیست. ابتدا رسید صدور را بررسی کنید."
             : issue.receiptMissing
               ? "رسید پیدا نشد. فقط همان فرمان قبلی بارگیری تک‌سفره را با اطلاعات قبلی ادامه دهید."
               : "نتیجهٔ فرمان قبلی کل بارگیری مشخص نیست. رسید را بررسی کنید. اگر بارگیری چند سفر دارد یا ادامهٔ فرمان ممکن نیست، برای تطبیق اسناد با پشتیبانی تماس بگیرید."}
@@ -1170,23 +1305,45 @@ function AccountingDispatchWorkspace({ actorId, managerial }: { actorId: string;
               !candidate.waybills?.some((waybill: any) =>
                 ['ISSUED', 'EXIT_RECORDED'].includes(waybill.status) && (waybill.legacyReconstruction || waybill.hasWaybillArtifact)))
               ? 'فایل بارنامه موجود نیست؛ برای بارنامه قدیمی، صدور اسناد نسخه بازسازی‌شده را ایجاد می‌کند.' : undefined}
-            groupedIssueBlocked={!issueScope?.queueTurnId || dispatchPending || issue?.status === "unknown" ||
+            groupedIssueBlocked={batchBusy || !issueScope?.queueTurnId || dispatchPending || issue?.status === "unknown" ||
               ((issue?.status === "confirmed" || issue?.status === "rejected") && (issue.read === "pending" || issue.read === "failed"))}
             confirmedInvoiceId={issueScope?.queueTurnId && issue?.status === "confirmed" ? issue.invoice.id : undefined}
             onIssueAll={async recovery => {
               if (issueScope) await handleIssue(issueScope, { id: crypto.randomUUID(), recovery });
             }}
-            onPrintAll={async () => {
-              const preview = window.open('', '_blank');
-              if (!preview) throw new Error('مرورگر پنجره چاپ را مسدود کرد.');
-              try {
-                const response = await api.post(`/accounting/loadings/${encodeURIComponent(loadingId)}/print-documents`, { queueTurnId }, { responseType: 'blob' });
-                const url = URL.createObjectURL(new Blob([response.data], { type: 'application/pdf' }));
-                preview.location.href = url;
-                window.setTimeout(() => URL.revokeObjectURL(url), 60000);
-              } catch (error) { preview.close(); throw error; }
-            }}
+            onPrintAll={() => selectedDocuments(false)}
+            onDownloadPair={queueTurnId ? () => selectedDocuments(true) : undefined}
             refreshKey={groupSnapshot.current.version}/>}
+          {membersForPrint.length > 1 && <ErpCard className="space-y-2 p-3">
+            <strong>بارگیری‌های همین مراجعه</strong>
+            {membersForPrint.map(member => {
+              const state = loadingIssues[loadingIssueKey(actorId,tripIssueKey(member.loadingId,member.queueTurnId))];
+              const waybill = activeWaybillFor(member);
+              const invoice = member.currentSalesInvoice;
+              const selected = member.id === selectedCandidate.id;
+              return <div key={member.id} className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--sds-border-subtle)] py-2">
+                <div className="min-w-0 flex-1">
+                  <p>{dispatchCaseReference(member.summary.loadingNumber)} · {member.summary.customerName}</p>
+                  <p className="text-sm sds-text-secondary">
+                    {waybill ? "بارنامه " + toPersianDigits(String(waybill.number)) : "بدون بارنامه"}
+                    {" · "}{invoice ? "فاکتور " + toPersianDigits(String(invoice.number)) : "بدون فاکتور"}
+                  </p>
+                  {!selected && state?.status === "unknown" && <p>رسید صدور این بارگیری را بررسی کنید.</p>}
+                  {!selected && state?.status === "rejected" && <p>{state.text}</p>}
+                  {state?.status === "pending" && <p>در حال بررسی صدور…</p>}
+                </div>
+                {selected ? <ErpBadge tone="neutral">انتخاب‌شده</ErpBadge> :
+                  <ErpButton variant="outline" disabled={batchBusy || dispatchPending}
+                    label="انتخاب این بارگیری" onClick={() => showCandidate(member.id)} />}
+              </div>;
+            })}
+            <div className="flex flex-wrap gap-2">
+              {dispatchCapabilities.canManageAccountingCandidates && <ErpButton disabled={batchBusy || dispatchPending} label="صدور اسناد همهٔ بارگیری‌های آماده" onClick={() => void issueVisit()} />}
+              <ErpButton variant="outline" label="چاپ تمام اسناد این مراجعه" onClick={() => void printVisit(false)} />
+              <ErpButton variant="outline" label="چاپ خلاصه بارگیری‌های راننده" onClick={() => void printVisit(true)} />
+            </div>
+            {batchMessage && <p role="status">{batchMessage}</p>}
+          </ErpCard>}
         </div>}
       </ErpSheet>
       {referenceLoadingId && <SepidarDispatchInvoices key={referenceLoadingId} loadingId={referenceLoadingId}

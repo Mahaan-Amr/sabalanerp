@@ -41,6 +41,7 @@ export function parseDriverDistributionCursor(value: unknown): Cursor | null {
 
 const invoiceSelect = { id: true, number: true, issuedAt: true, voidedAt: true, snapshot: true } satisfies Prisma.SalesDispatchInvoiceSelect;
 const revisionSelect = {
+  loadingId: true,
   sourceKind: true,
   partnerCaseId: true,
   snapshot: true,
@@ -53,7 +54,7 @@ const revisionSelect = {
 const commonSelect = {
   id: true, waybillId: true, recordedAt: true, snapshot: true,
   allocationRevision: { select: revisionSelect },
-  queueTurn: { select: { id: true, driverSource: true, admissionSnapshot: true } },
+  queueTurn: { select: { id: true, internalDriverId: true, externalDriverId: true, driverSource: true, admissionSnapshot: true } },
   deliveryReceipt: { select: { id: true, status: true, paperConfirmed: true, historicalConfirmationCutoff: true } },
 } as const;
 const pickupAuthorizationSelect = {
@@ -121,6 +122,7 @@ function projectDeparture(exit: Departure) {
   const pickupConfirmed = !trackedDriver && exit.kind === 'GUARD_PHYSICAL_EXIT' && hasValidPickupAuthorization(exit);
   return {
     id: `${exit.kind}:${exit.id}`,
+    visitKey: exit.queueTurn.id, loadingId: revision.loadingId,
     exitId: exit.id,
     exitKind: exit.kind,
     driverSource: exit.queueTurn.driverSource,
@@ -160,6 +162,7 @@ const descending = (a: string, b: string) => a === b ? 0 : a > b ? -1 : 1;
 export async function readDriverDistribution(database: PrismaClient, input: {
   actorId: string;
   correlationId: string;
+  performance?: boolean;
   before?: Cursor;
   signal?: AbortSignal;
 } & DistributionFilters) {
@@ -176,7 +179,8 @@ export async function readDriverDistribution(database: PrismaClient, input: {
       /^[0-9,٬]+$/.test(token) ? token.replace(/[,٬]/g, '') : token).filter(Boolean);
     const deliveryReceipt = input.status === 'RETURNED' ? { status: 'RETURNED' as const } : undefined;
     const departures: { exit: Departure; row: ReturnType<typeof projectDeparture> }[] = [];
-    let before = input.before;
+    const performance = new Map<string,{name:string; visits:Set<string>; loadings:Set<string>}>();
+    let before = input.performance ? undefined : input.before;
     // Scan to the next authorized match. The returned cursor belongs to the last displayed row.
     while (departures.length <= pageSize) {
       input.signal?.throwIfAborted();
@@ -204,7 +208,16 @@ export async function readDriverDistribution(database: PrismaClient, input: {
         if (partnerCaseId && !caseRead.has(partnerCaseId)) {
           caseRead.set(partnerCaseId, (await authority.authorize('ACCOUNTING_READ', { kind: 'CASE', id: partnerCaseId })).ok);
         }
-        if (!partnerCaseId || caseRead.get(partnerCaseId)) departures.push({ exit, row });
+        if (partnerCaseId && !caseRead.get(partnerCaseId)) continue;
+        if (input.performance) {
+          const turn = exit.queueTurn;
+          // Unregistered drivers have no stable identity across admissions.
+          const identity = turn.driverSource + ":" + (turn.internalDriverId ?? turn.externalDriverId ?? turn.id);
+          const totals = performance.get(identity) ?? { name: row.driverName || 'بدون نام', visits: new Set<string>(), loadings: new Set<string>() };
+          totals.visits.add(turn.id);
+          totals.loadings.add(row.loadingId);
+          performance.set(identity, totals);
+        } else departures.push({ exit, row });
         if (departures.length > pageSize) break;
       }
       if (candidates.length <= pageSize) break;
@@ -234,6 +247,8 @@ export async function readDriverDistribution(database: PrismaClient, input: {
     const nextCursor = last && departures.length > pageSize
       ? Buffer.from(JSON.stringify({ occurredAt: last.occurredAt, exitId: last.exitId, exitKind: last.exitKind })).toString('base64url')
       : null;
-    return { rows, nextCursor };
+    return { rows, nextCursor, ...(input.performance ? { performance: Array.from(performance.values(), item => ({
+      name: item.name, visits: item.visits.size, loadings: item.loadings.size,
+    })) } : {}) };
   }, { signal: input.signal });
 }

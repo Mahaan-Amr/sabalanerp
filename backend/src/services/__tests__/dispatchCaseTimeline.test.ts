@@ -29,3 +29,24 @@ test('view-only timeline recursively removes identity fields from nested evidenc
   }], { workspace: 'security', permission: 'view' });
   assert.deepEqual(projected.events[0].detail, { snapshot: { nested: { safeState: 'READY' } }, safeTopLevel: true });
 });
+
+test('reopening follows the recorded visit membership or legacy waybills, never later additions', async () => {
+  const { getDispatchCaseTimeline } = await import('../dispatchCaseTimeline');
+  const at = new Date();
+  const events = [
+    { id: 'legacy', affectedWaybillIds: ['bill-a', 'bill-b'] },
+    { id: 'shared', loadingIds: ['a', 'b', 'c'] },
+  ].map(({ id, ...scope }) => ({ id, eventType: 'VISIT_LOADINGS_CHANGED', recordedAt: at,
+    actorId: 'manager', payload: { loadingId: 'a', action: 'reopen', ...scope } }));
+  for (const loadingId of ['a','b','c','d']) {
+    const turn = { id: 'visit', events, allocationRevisions: [{ id: 'revision', finalizedAt: at,
+      candidate: { id: 'candidate', createdAt: at, commands: [], waybills: [{ id: 'bill-' + loadingId,
+        number: 10, issuedAt: at, confirmationSessions: [], dispatchCorrections: [] }] } }] };
+    const db = { guardDriverQueueTurn: { findFirst: async () => turn }, dispatchLifecycleAudit: { findMany: async () => [] },
+      user: { findMany: async () => [{ id: 'manager', firstName: 'مدیر', lastName: 'آزمایشی' }] } };
+    const result = await getDispatchCaseTimeline(db as never, 'visit', { workspace: 'logistics', permission: 'edit' }, { loadingId });
+    const reopened = result!.events.filter(e => e.detail.action === 'reopen');
+    assert.deepEqual(reopened.map(e => e.id), loadingId === 'd' ? [] : loadingId === 'c' ? ['shared'] : ['legacy','shared']);
+    assert.ok(reopened.every(e => e.detail.actorName === 'مدیر آزمایشی'));
+  }
+});

@@ -1,3 +1,5 @@
+import { activeVisitBills } from './loadingVisit';
+import { isDeepStrictEqual } from 'node:util';
 import { createHmac, randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { Prisma, PrismaClient } from '@prisma/client';
 import type { DispatchConfirmationService } from './dispatchConfirmation';
@@ -18,8 +20,13 @@ export async function requirePickupVerification(
 ) {
   if (source !== 'CUSTOMER_PICKUP') return null;
   const verified = await tx.dispatchPickupVerification.findUnique({ where: { candidateId },
-    select: { challengeId: true, verifiedAt: true, verifiedBy: true } });
+    select: { expiresAt: true, challengeId: true, verifiedAt: true, verifiedBy: true, visitEvidence: true } });
   if (!verified?.verifiedAt || !verified.verifiedBy) throw new ConflictError(verificationRequired);
+  if (verified.visitEvidence) {
+    const turnId = (verified.visitEvidence as {turnId:string}).turnId;
+    const visit = await activeVisitBills(tx,turnId,ConflictError);
+    if (verified.expiresAt <= new Date() || !isDeepStrictEqual(verified.visitEvidence,visit?.evidence)) throw new ConflictError(verificationRequired);
+  }
   return { challengeId: verified.challengeId, verifiedAt: verified.verifiedAt.toISOString(), verifiedBy: verified.verifiedBy };
 }
 
@@ -49,7 +56,7 @@ export async function processPickupVerification(prisma: PrismaClient, input: {
     const candidate = await tx.accountingDispatchCandidate.findUnique({
       where: { id: input.candidateId },
       include: {
-        allocationRevision: { include: { queueTurn: true, loading: { select: { status: true, loadingNumber: true } } } },
+        allocationRevision: { include: { queueTurn: true, loading: { select: { status: true, loadingNumber: true, visitTurnId: true } } } },
         waybills: { where: { id: input.waybillId, status: 'ISSUED' }, select: { id: true }, take: 1 },
       },
     });
@@ -57,23 +64,27 @@ export async function processPickupVerification(prisma: PrismaClient, input: {
     const canVerify = candidate?.status === 'ACCEPTED' && candidate.waybills.length > 0;
     if (!candidate || !revision || !canVerify || revision.queueTurn.driverSource !== 'CUSTOMER_PICKUP' ||
         !revision.sealedAt || revision.loading.status !== 'FINALIZED' || revision.queueTurn.status !== 'LOADING_FINALIZED' ||
-        revision.queueTurn.loadingId !== revision.loadingId) {
+        (revision.queueTurn.loadingId !== revision.loadingId && revision.loading.visitTurnId !== revision.queueTurnId)) {
       throw new DispatchPickupVerificationError('تخصیص نهایی راننده متفرقه برای تأیید در دسترس نیست.');
     }
     if (revision.sourceKind === 'PARTNER_CASE' &&
         (!revision.partnerCaseId || !await input.authorizePartnerCase(tx, revision.partnerCaseId))) return { denied: true };
     if (input.authorizeLoading && !await input.authorizeLoading(tx, revision.loadingId)) return { denied: true };
     await assertCanonicalDispatchCommandAllowed(tx);
+    const visit = await activeVisitBills(tx, revision.queueTurnId, DispatchPickupVerificationError);
     const phone = customerPickupPhone(revision.queueTurn.admissionSnapshot);
     if (!phone) throw new DispatchPickupVerificationError('شماره همراه ثبت‌شده در پذیرش معتبر نیست.');
 
+    if (visit && await tx.dispatchExitAuthorization.count({ where: {
+      waybillId: { in: visit.bills.map(b => b.id) }, status: 'ACTIVE', validUntil: { gt: new Date() },
+    } })) throw new DispatchPickupVerificationError('مجوز این مراجعه قبلاً صادر شده است.');
     const candidateId = candidate.id;
     const current = await tx.dispatchPickupVerification.findUnique({ where: { candidateId } });
-    if (current?.verifiedAt)
+    if (current?.verifiedAt && (!visit || (current.expiresAt > new Date() && isDeepStrictEqual(current.visitEvidence,visit.evidence))))
       throw new DispatchPickupVerificationError('این کد قبلاً تأیید شده است. صفحه را تازه کنید و وضعیت مجوز خروج را بررسی کنید.');
     const now = new Date();
     if (input.command === 'VERIFY') {
-      if (!current || current.expiresAt <= now || current.attempts >= 5)
+      if (!current || current.expiresAt <= now || current.attempts >= 5 || !isDeepStrictEqual(current.visitEvidence ?? null,visit?.evidence ?? null))
         throw new DispatchPickupVerificationError('مهلت یا تعداد تلاش کد به پایان رسیده است. کد جدید درخواست کنید.');
       const matches = timingSafeEqual(digest(current.challengeId), Buffer.from(current.digest, 'hex'));
       await tx.dispatchPickupVerification.update({ where: { candidateId }, data: matches
@@ -95,7 +106,7 @@ export async function processPickupVerification(prisma: PrismaClient, input: {
       throw new DispatchPickupVerificationError('درخواست‌های پیامک بیش از حد مجاز است. کمی بعد دوباره تلاش کنید.');
     const challengeId = randomUUID();
     const challenge = {
-      challengeId,
+      challengeId, visitEvidence: visit?.evidence, verifiedAt: null, verifiedBy: null,
       digest: digest(challengeId).toString('hex'),
       expiresAt: new Date(now.getTime() + 10 * minute),
       resendAfter: new Date(now.getTime() + minute),
@@ -105,7 +116,7 @@ export async function processPickupVerification(prisma: PrismaClient, input: {
     };
     await tx.dispatchPickupVerification.upsert({ where: { candidateId }, create: { candidateId, ...challenge }, update: challenge });
     return { phone, reference: revision.loading.loadingNumber };
-  });
+  }, { timeout: 60_000 });
 
   if (result.denied) return { denied: true };
   if (result.phone) {

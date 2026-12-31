@@ -1,4 +1,5 @@
 import path from 'path';
+import { accessSync, constants } from 'node:fs';
 import { publishDocumentPdfFile } from '../services/documentPdfFileRuntime';
 import puppeteer from 'puppeteer';
 import type { ContractRuntime, Output } from '../services/partnerSales/customerOutput/contracts';
@@ -54,11 +55,29 @@ export interface GeneratePdfOptions {
   assertNoOverflowSelector?: string;
 }
 
+// Keep the configured browser authoritative. Native macOS development may
+// have system Chrome but no Puppeteer-managed browser download.
+function executable(file: string) {
+  try { accessSync(file, constants.X_OK); return true; } catch { return false; }
+}
+
+function pdfBrowserPath() {
+  if (process.env.PUPPETEER_EXECUTABLE_PATH) return process.env.PUPPETEER_EXECUTABLE_PATH;
+  if (process.platform !== 'darwin' || process.env.NODE_ENV === 'production') return undefined;
+  const chrome = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+  return executable(chrome) ? chrome : undefined;
+}
+
+export async function pdfBrowserAvailable() {
+  try { return executable(pdfBrowserPath() || await puppeteer.executablePath()); }
+  catch { return false; }
+}
+
 // Generate a PDF from HTML content with RTL support
 export async function generatePdfBufferFromHtml(options: Omit<GeneratePdfOptions, 'fileName' | 'outputDir'> & { htmlContent: string; signal?: AbortSignal }): Promise<Buffer> {
   const browser = await puppeteer.launch({
     headless: true,
-    executablePath: process.env.PUPPETEER_EXECUTABLE_PATH || undefined,
+    executablePath: pdfBrowserPath(),
     args: ['--no-sandbox', '--disable-setuid-sandbox']
   });
   const abort = () => { void browser.close(); };

@@ -30,12 +30,14 @@ function searchPredicate(search: string) {
         WHEN 'FINALIZED' THEN 'نهایی‌شده' WHEN 'CANCELLED' THEN 'لغوشده' END`)}
       OR ${contains(Prisma.sql`concat_ws(' ', c."firstName", c."lastName")`)}
       OR ${contains(Prisma.sql`coalesce(nullif(p."projectName", ''), p.address)`)}
+      OR EXISTS (SELECT FROM logistics_loading_lines ll JOIN sales_contracts sc ON sc.id = ll."sourceContractId"
+        WHERE ll."loadingId" = l.id AND ${contains(Prisma.sql`sc."contractNumber"`)})
       OR CASE
         WHEN EXISTS (SELECT FROM logistics_allocation_revisions r WHERE r."loadingId" = l.id)
           THEN EXISTS (SELECT FROM logistics_allocation_revisions r JOIN guard_driver_queue_turns t ON t.id = r."queueTurnId"
             WHERE r."loadingId" = l.id AND ${admitted})
-        WHEN EXISTS (SELECT FROM guard_driver_queue_turns t WHERE t."loadingId" = l.id)
-          THEN EXISTS (SELECT FROM guard_driver_queue_turns t WHERE t."loadingId" = l.id AND ${admitted})
+        WHEN EXISTS (SELECT FROM guard_driver_queue_turns t WHERE (t."loadingId" = l.id OR t.id = l."visitTurnId"))
+          THEN EXISTS (SELECT FROM guard_driver_queue_turns t WHERE (t."loadingId" = l.id OR t.id = l."visitTurnId") AND ${admitted})
         WHEN EXISTS (SELECT FROM logistics_loading_driver_assignments a WHERE a."loadingId" = l.id)
           THEN EXISTS (SELECT FROM logistics_loading_driver_assignments a WHERE a."loadingId" = l.id AND ${legacy(Prisma.sql`a."driverSnapshot"`)})
         ELSE ${legacy(Prisma.sql`l."driverSnapshot"`)}
@@ -48,36 +50,38 @@ export async function loadingPage(database: Prisma.TransactionClient, access: Pr
   input: { page?: number; status?: LogisticsLoadingStatus; projectId?: string; search: string }) {
   // Supported earlier browsers filter the latest 100 locally and omit page.
   const pageSize = input.page === undefined ? 100 : 40;
-  const status = input.status ?? 'ALL';
-  const totalColumn = {
-    ALL: Prisma.sql`"ALL"`, DRAFT: Prisma.sql`"DRAFT"`,
-    FINALIZED: Prisma.sql`"FINALIZED"`, CANCELLED: Prisma.sql`"CANCELLED"`,
-  }[status];
-  const statusFilter = input.status ? Prisma.sql`WHERE status::text = ${input.status}` : Prisma.empty;
-  const [result] = await database.$queryRaw<Array<Counts & { ids: string[]; page: number }>>(Prisma.sql`
-    WITH matches AS (
-      SELECT l.id, l.status, l."updatedAt" FROM logistics_loadings l
+  const statusFilter = input.status ? Prisma.sql`AND status::text = ${input.status}` : Prisma.empty;
+  const [result] = await database.$queryRaw<Array<Counts & { ids: string[]; hits: string[]; page: number; total: number }>>(Prisma.sql`
+    WITH authorized AS (
+      SELECT l.id, l.status, l."updatedAt", l."createdAt",
+        EXISTS (SELECT FROM guard_driver_queue_turns t WHERE (t.id = l."visitTurnId" OR t."loadingId" = l.id)
+          AND t.status IN ('RESERVED_FOR_LOADING','LOADING_FINALIZED') AND l.status <> 'CANCELLED'
+          AND (t."admittedAt" AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Tehran')::date < (now() AT TIME ZONE 'Asia/Tehran')::date) AS prior,
+        CASE WHEN l."visitTurnId" IS NULL OR l.status = 'CANCELLED' THEN 'row:' || l.id ELSE 'turn:' || l."visitTurnId" END AS bucket,
+        (TRUE ${searchPredicate(input.search)}) AS hit
+      FROM logistics_loadings l
       ${input.search ? Prisma.sql`JOIN crm_customers c ON c.id = l."customerId"
         LEFT JOIN project_addresses p ON p.id = l."projectId"` : Prisma.empty}
       WHERE (${access})
       ${input.projectId ? Prisma.sql`AND l."projectId" = ${input.projectId}` : Prisma.empty}
-      ${searchPredicate(input.search)}
-    ), counts AS (
-      SELECT count(*)::int AS "ALL",
-        (count(*) FILTER (WHERE status = 'DRAFT'))::int AS "DRAFT",
-        (count(*) FILTER (WHERE status = 'FINALIZED'))::int AS "FINALIZED",
-        (count(*) FILTER (WHERE status = 'CANCELLED'))::int AS "CANCELLED"
-      FROM matches
+    ), matching AS (
+      SELECT bucket, bool_or(prior) AS carryover, max("updatedAt") AS latest FROM authorized WHERE hit ${statusFilter} GROUP BY bucket
     ), bounds AS (
-      SELECT *, least(${input.page ?? 1}, greatest(1, ceil(${totalColumn}::numeric / ${pageSize})))::int AS page
-      FROM counts
+      SELECT count(*)::int AS total,
+        least(${input.page ?? 1}, greatest(1, ceil(count(*)::numeric / ${pageSize})))::int AS page FROM matching
+    ), chosen AS (
+      SELECT * FROM matching ORDER BY carryover DESC, latest DESC, bucket DESC LIMIT ${pageSize}
+      OFFSET ((SELECT page FROM bounds) - 1) * ${pageSize}
     )
-    SELECT bounds.*, ARRAY(
-      SELECT id FROM matches ${statusFilter}
-      ORDER BY "updatedAt" DESC, id DESC LIMIT ${pageSize} OFFSET (bounds.page - 1) * ${pageSize}
-    ) AS ids FROM bounds
+    SELECT bounds.*,
+      (SELECT count(*)::int FROM authorized WHERE hit) AS "ALL",
+      (SELECT count(*)::int FROM authorized WHERE hit AND status='DRAFT') AS "DRAFT",
+      (SELECT count(*)::int FROM authorized WHERE hit AND status='FINALIZED') AS "FINALIZED",
+      (SELECT count(*)::int FROM authorized WHERE hit AND status='CANCELLED') AS "CANCELLED",
+      ARRAY(SELECT id FROM authorized JOIN chosen USING (bucket) WHERE hit) AS hits,
+      ARRAY(SELECT id FROM authorized JOIN chosen USING (bucket) ORDER BY carryover DESC, latest DESC, bucket DESC, "createdAt",id) AS ids
+    FROM bounds
   `);
-  const { ids, page, ...counts } = result;
-  const total = counts[status];
-  return { ids, pagination: { page, pageSize, total, totalPages: Math.max(1, Math.ceil(total / pageSize)), counts } };
+  const { ids, hits, page, total, ...counts } = result;
+  return { ids, hits, pagination: { page, pageSize, total, totalPages: Math.max(1, Math.ceil(total / pageSize)), counts } };
 }

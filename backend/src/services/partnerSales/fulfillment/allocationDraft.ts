@@ -83,6 +83,7 @@ Promise<Result<Array<Omit<Prisma.LogisticsAllocationDraftLineCreateManyInput, 'd
 export async function readPartnerAllocationDrafts(tx: Prisma.TransactionClient,
   adapter: Pick<ReturnType<typeof createPartnerFulfillmentAdapter>, 'readLoadingEvidence'>,
   loadingId: string, loadingSource: PartnerLoadingSource, measures: LoadingMeasures) {
+  const member = await tx.logisticsLoading.findUnique({ where: { id: loadingId }, select: { visitTurnId: true } });
   const drafts = await tx.logisticsAllocationDraft.findMany({ where: { loadingId },
     include: { lines: true, queueTurn: true }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] });
   const result: Array<{ id: string; queueTurnId: string; queueStatus: string; reservationActive: boolean; lines: Array<{
@@ -115,7 +116,7 @@ export async function readPartnerAllocationDrafts(tx: Prisma.TransactionClient,
         ...(snapshot?.areaCalculation ? { areaCalculation: snapshot.areaCalculation as AreaCalculation } : {}) });
     }
     result.push({ id: draft.id, queueTurnId: draft.queueTurnId, queueStatus: draft.queueTurn.status,
-      reservationActive: draft.queueTurn.loadingId === loadingId && draft.queueTurn.status === 'RESERVED_FOR_LOADING', lines });
+      reservationActive: member?.visitTurnId === draft.queueTurnId || (draft.queueTurn.loadingId === loadingId && draft.queueTurn.status === 'RESERVED_FOR_LOADING'), lines });
   }
   return { ok: true as const, value: result };
 }

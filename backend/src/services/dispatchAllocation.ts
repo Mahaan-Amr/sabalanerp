@@ -1,3 +1,4 @@
+import { changeVisit, invalidateRelatedConfirmations } from './loadingVisit';
 import { bindRedeliveries, RedeliveryError } from './projectReturnRedelivery';
 import { readAccountingDispatchContinuity } from './accountingDispatchContinuity';
 import { synchronizePartnerContractedQuantities } from './partnerSales/fulfillment/quantityStore';
@@ -87,6 +88,11 @@ const requiredDispatchDocumentsCommands = () => {
 
 export class DispatchAllocationValidationError extends Error {}
 export class DispatchAllocationConflictError extends Error {}
+export class LoadingRowConflictError extends DispatchAllocationConflictError {
+  constructor(loading: string, contract: string, product: string, reason: string) {
+    super(`بارگیری ${loading} — ${contract}، محصول ${product} — ${reason}`);
+  }
+}
 
 const stableValue = (value: unknown, field = ''): unknown => {
   if (Array.isArray(value)) return value.map(entry => stableValue(entry));
@@ -152,7 +158,7 @@ export const isRetryableDispatchTransactionError = (error: unknown) => error ins
   && (error.code === 'P2034'
     || (error.code === 'P2010' && ['40001', '40P01'].includes(String(error.meta?.code || ''))));
 
-type PartnerLoadingRead = { partnerName: string | null; contractNumber: string; personalTurnId: string | null; loadingId: string; loadingNumber: string; status: string; source: PartnerLoadingSource;
+type PartnerLoadingRead = { updatedAt: string; visitTurnId: string | null; partnerName: string | null; contractNumber: string; personalTurnId: string | null; loadingId: string; loadingNumber: string; status: string; source: PartnerLoadingSource;
   notes: string | null; selectedRowIds: string[] | null; remainingRows: Array<{ productRowId: string; quantity: string }>;
   areaWidthsMeters: Record<string, string>;
   finishedAreas: Record<string, { planned: string; remaining: string; conflict: boolean }>;
@@ -251,6 +257,7 @@ export const findLoadablePartnerDeliveries = (db: Database, input: PartnerLoadin
  * Case delivery. Draft creation does not reserve quantities or approve prices. */
 export const createPartnerCaseLoading = (prisma: Database, input: PartnerLoadingActor & {
   expected: RevisionRef; deliveryId: string; idempotencyKey: string;
+  visit?: { loadingId: string; version: number };
 }): Promise<Result<{ loadingId: string; replayed: boolean }>> =>
   retryDispatchCutoverContention<Result<{ loadingId: string; replayed: boolean }>>(prisma, () => serializable(prisma, async tx => {
   if (!validLoadingActor(input) || !RevisionRefSchema.safeParse(input.expected).success ||
@@ -272,7 +279,7 @@ export const createPartnerCaseLoading = (prisma: Database, input: PartnerLoading
   const source = await adapter.readDraftLoadingSource(input.expected, input.deliveryId);
   if (!source.ok) return source;
   const identity = { actorId: input.actorId, operation: 'PARTNER_LOADING_CREATE', targetScope: input.expected.caseId, key: input.idempotencyKey };
-  const payloadHash = await canonicalHash({ operation: identity.operation, expected: input.expected, deliveryId: input.deliveryId });
+  const payloadHash = await canonicalHash({ operation: identity.operation, expected: input.expected, deliveryId: input.deliveryId, ...(input.visit ? { visit: input.visit } : {}) });
   const previous = await tx.partnerCommandOutcome.findUnique({ where: { actorId_operation_targetScope_key: identity } });
   if (previous) {
     if (previous.payloadHash !== payloadHash) return partnerFailure('IDEMPOTENCY_CONFLICT');
@@ -293,6 +300,8 @@ export const createPartnerCaseLoading = (prisma: Database, input: PartnerLoading
     partnerCaseId: input.expected.caseId, partnerCaseRevision: input.expected.revision,
     partnerIntegrityHash: input.expected.integrityHash, partnerDeliveryId: input.deliveryId,
     partnerSourceSnapshot: json(source.value), partnerSourceHash: await canonicalHash(source.value), createdBy: input.actorId } });
+  if (input.visit) await changeVisit(tx, { ...input.visit, manager: false, actorId: input.actorId,
+    action: 'attach', targetId: loading.id, expected: input.expected });
   await tx.partnerCommandOutcome.create({ data: { id: `partner-loading:${(await canonicalHash(identity)).slice(10)}`,
     ...identity, payloadHash, outcome: { loadingId: loading.id } } });
   await appendAudit(tx, { aggregateType: 'LOGISTICS_LOADING', aggregateId: loading.id, eventType: 'LOADING_CREATED',
@@ -340,7 +349,7 @@ export const readPartnerCaseLoading = (prisma: Database, input: PartnerLoadingAc
   }
   const deliveries = loading.status === 'DRAFT' ? await readLoadablePartnerDraftDeliveries(tx, expected.data.caseId, 'READ_COMMITTED_FULFILLMENT') : [];
   const delivery = deliveries.find(item => item.deliveryId === source.value.deliveryId);
-  return { ok: true, value: { loadingId: loading.id, loadingNumber: loading.loadingNumber, status: loading.status,
+  return { ok: true, value: { loadingId: loading.id, loadingNumber: loading.loadingNumber, status: loading.status, updatedAt: loading.updatedAt.toISOString(), visitTurnId: loading.visitTurnId,
     partnerName: [loading.partnerCase?.profile.user.firstName, loading.partnerCase?.profile.user.lastName].filter(Boolean).join(' ') || null,
     contractNumber: loading.partnerCase?.customerContract?.contractNumber ?? '',
     notes: loading.notes, selectedRowIds, remainingRows: delivery?.remainingRows ?? [],
@@ -754,6 +763,7 @@ const revokeActiveExitAuthorization = async (tx: Tx, input: {
   const authorization = await tx.dispatchExitAuthorization.findFirst({ where: { waybillId: input.waybillId, status: 'ACTIVE' } });
   if (!authorization) return;
   await lockKeys(tx, [`DISPATCH_EXIT_AUTHORIZATION:${authorization.id}`]);
+  await invalidateRelatedConfirmations(tx,input.waybillId,input.actorId,input.at,input.reason);
   const revoked = await tx.dispatchExitAuthorization.updateMany({ where: { id: authorization.id, status: 'ACTIVE' }, data: {
     status: 'REVOKED', revokedAt: input.at, revokedBy: input.actorId, revocationReason: input.reason,
   } });
@@ -830,8 +840,13 @@ const loadedPieceEvidence = (line: CanonicalAllocationLineInput) => {
   return count.gt(0) ? { loadedPieceCount: count.toFixed() } : {};
 };
 
+function holdsReservation(loading: { id: string; visitTurnId: string | null }, turn: { id: string; status: string; loadingId: string | null }) {
+  return loading.visitTurnId ? turn.id === loading.visitTurnId && ['RESERVED_FOR_LOADING','LOADING_FINALIZED'].includes(turn.status)
+    : turn.status === 'RESERVED_FOR_LOADING' && turn.loadingId === loading.id;
+}
+
 export const saveCanonicalAllocationDraft = async (prisma: Database, input: {
-  loadingId: string; queueTurnId: string; lines: Array<CanonicalAllocationLineInput | PartnerAllocationLineInput>; actorId: string;
+  expectedUpdatedAt?: string; loadingId: string; queueTurnId: string; lines: Array<CanonicalAllocationLineInput | PartnerAllocationLineInput>; actorId: string;
   expected?: RevisionRef; correlationId?: string; reason?: string;
 }) => serializable(prisma, async (tx) => {
   const actor = { ...input, correlationId: input.correlationId || randomUUID() };
@@ -845,9 +860,11 @@ export const saveCanonicalAllocationDraft = async (prisma: Database, input: {
     tx.guardDriverQueueTurn.findUnique({ where: { id: input.queueTurnId } }),
   ]);
   if (!loading) throw new DispatchAllocationValidationError('Loading was not found.');
+  if (input.expectedUpdatedAt && loading.updatedAt.toISOString() !== input.expectedUpdatedAt)
+    throw new DispatchAllocationConflictError('پیش‌نویس تغییر کرده است. آن را دوباره باز کنید.');
   if (!turn) throw new DispatchAllocationValidationError('Canonical queue turn was not found.');
   if (loading.status !== 'DRAFT') throw new DispatchAllocationConflictError('Only a draft loading can be allocated.');
-  if (turn.status !== GuardDriverQueueTurnStatus.RESERVED_FOR_LOADING || turn.loadingId !== loading.id) {
+  if (!holdsReservation(loading, turn)) {
     throw new DispatchAllocationConflictError('The canonical queue turn must be reserved by this loading.');
   }
   if (!Array.isArray(input.lines) || input.lines.length === 0) throw new DispatchAllocationValidationError('At least one allocation line is required.');
@@ -883,13 +900,8 @@ export const saveCanonicalAllocationDraft = async (prisma: Database, input: {
     };
   });
   }
-  // Preserve ordinary-to-ordinary draft transfer, but never reassign a private
-  // draft when its physical queue turn is reused by another loading.
-  const ordinaryPrevious = source.value.sourceKind === 'SALES_CONTRACT'
-    ? await tx.logisticsAllocationDraft.findFirst({ where: { queueTurnId: turn.id, loading: { sourceKind: 'SALES_CONTRACT' } },
-      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], select: { id: true } }) : null;
   const draft = await tx.logisticsAllocationDraft.upsert({
-    where: ordinaryPrevious ? { id: ordinaryPrevious.id } : { loadingId_queueTurnId: { loadingId: loading.id, queueTurnId: turn.id } },
+    where: { loadingId_queueTurnId: { loadingId: loading.id, queueTurnId: turn.id } },
     create: { loadingId: loading.id, queueTurnId: turn.id, createdBy: input.actorId },
     update: { loadingId: loading.id },
   });
@@ -911,9 +923,9 @@ export const refreshProjectionContracts = async (tx: Tx, contractIds: string[]) 
 
 /** Replace the Wizard's selected rows, notes and driver allocations as one draft edit. */
 export const savePartnerLoadingWizardDraft = (prisma: Database, input: PartnerLoadingActor & {
-  loadingId: string; expected: RevisionRef; rowIds: string[]; notes: string;
+  loadingId: string; expectedUpdatedAt?: string; expected: RevisionRef; rowIds: string[]; notes: string;
   allocations: Array<{ queueTurnId: string; lines: PartnerAllocationLineInput[] }>;
-}): Promise<Result<{ loadingId: string }>> => serializable(prisma, async tx => {
+}): Promise<Result<{ loadingId: string; updatedAt: string }>> => serializable(prisma, async tx => {
   if (!validLoadingActor(input) || !IdSchema.safeParse(input.loadingId).success ||
       !Array.isArray(input.rowIds) || !Array.isArray(input.allocations) || typeof input.notes !== 'string' ||
       input.rowIds.some(id => !IdSchema.safeParse(id).success) ||
@@ -934,6 +946,8 @@ export const savePartnerLoadingWizardDraft = (prisma: Database, input: PartnerLo
   const loading = await tx.logisticsLoading.findUnique({ where: { id: input.loadingId },
     include: { guardQueueTurns: { where: { status: 'RESERVED_FOR_LOADING' }, select: { id: true } } } });
   if (!loading) return partnerFailure('NOT_FOUND');
+  if (input.expectedUpdatedAt && loading.updatedAt.toISOString() !== input.expectedUpdatedAt) return partnerFailure('STATE_CONFLICT');
+  if (loading.visitTurnId) loading.guardQueueTurns = [{ id: loading.visitTurnId }];
   if (loading.status !== 'DRAFT' || loading.guardQueueTurns.length !== turnIds.size ||
       loading.guardQueueTurns.some(turn => !turnIds.has(turn.id))) return partnerFailure('STATE_CONFLICT');
 
@@ -962,7 +976,7 @@ export const savePartnerLoadingWizardDraft = (prisma: Database, input: PartnerLo
     drafts.push({ queueTurnId: allocation.queueTurnId, lines: rows.value });
   }
 
-  await tx.logisticsLoading.update({ where: { id: loading.id }, data: { notes: input.notes, partnerDraftRowIds: input.rowIds } });
+  const saved = await tx.logisticsLoading.update({ where: { id: loading.id }, data: { notes: input.notes, partnerDraftRowIds: input.rowIds } });
   await tx.logisticsAllocationDraft.deleteMany({ where: { loadingId: loading.id,
     queueTurnId: { notIn: drafts.map(draft => draft.queueTurnId) } } });
   for (const { queueTurnId, lines } of drafts) {
@@ -977,7 +991,7 @@ export const savePartnerLoadingWizardDraft = (prisma: Database, input: PartnerLo
   await appendAudit(tx, { aggregateType: 'LOGISTICS_LOADING', aggregateId: loading.id, eventType: 'PARTNER_DRAFT_SAVED',
     actorId: input.actorId, payload: { owner: binding.owner, deliveryId: binding.deliveryId,
       rowIds: input.rowIds, notes: input.notes, allocations: input.allocations, correlationId: input.correlationId } });
-  return { ok: true, value: { loadingId: loading.id } };
+  return { ok: true, value: { loadingId: loading.id, updatedAt: saved.updatedAt.toISOString() } };
 });
 
 const ordinaryDraftLine = (line: Prisma.LogisticsAllocationDraftLineGetPayload<object>) => {
@@ -1001,6 +1015,7 @@ const finalizePartnerLoadingAllocations = async (tx: Tx, input: {
   if (previous) return previous;
   await assertPartnerCommercialDispatchEligible(tx, [source.owner.caseId], DispatchAllocationConflictError);
   const loading = await tx.logisticsLoading.findUnique({ where: { id: input.loadingId }, include: {
+    partnerCase: { select: { caseNumber: true, customerContract: { select: { contractNumber: true } } } },
     customer: true, canonicalAllocationDrafts: { include: { lines: true, queueTurn: true },
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] } } });
   if (!loading || loading.sourceKind !== 'PARTNER_CASE' || loading.partnerCaseId !== source.owner.caseId ||
@@ -1008,10 +1023,11 @@ const finalizePartnerLoadingAllocations = async (tx: Tx, input: {
       canonicalJson(loading.partnerSourceSnapshot) !== canonicalJson(source)) throw new DispatchAllocationConflictError('منبع بارگیری پرونده همکار تغییر کرده است.');
   if (loading.status !== 'DRAFT') throw new DispatchAllocationConflictError('فقط بارگیری پیش‌نویس قابل نهایی‌سازی است.');
   const active = loading.canonicalAllocationDrafts.filter(draft =>
-    draft.queueTurn.loadingId === loading.id && draft.queueTurn.status === GuardDriverQueueTurnStatus.RESERVED_FOR_LOADING);
+    holdsReservation(loading, draft.queueTurn));
+  if (active.length > 1) throw new DispatchAllocationConflictError('پیش‌نویس چندراننده‌ای را ابتدا تفکیک کنید.');
   if (!active.length) throw new DispatchAllocationValidationError('حداقل یک تخصیص فعال راننده لازم است.');
   if (Array.isArray(loading.partnerDraftRowIds)) {
-    const reservedCount = await tx.guardDriverQueueTurn.count({ where: { loadingId: loading.id, status: 'RESERVED_FOR_LOADING' } });
+    const reservedCount = loading.visitTurnId ? 1 : await tx.guardDriverQueueTurn.count({ where: { loadingId: loading.id, status: 'RESERVED_FOR_LOADING' } });
     const allocatedRows = new Set(active.flatMap(draft => draft.lines.map(line => line.productRowId)));
     if (active.length !== reservedCount || allocatedRows.size !== loading.partnerDraftRowIds.length ||
         loading.partnerDraftRowIds.some(id => typeof id !== 'string' || !allocatedRows.has(id))) {
@@ -1027,10 +1043,16 @@ const finalizePartnerLoadingAllocations = async (tx: Tx, input: {
     include: { lines: true, queueTurn: true }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] });
   if (locked.length !== active.length) throw new DispatchAllocationConflictError('تخصیص راننده در هنگام نهایی‌سازی تغییر کرد.');
   const byRow = new Map(source.rows.map(row => [row.productRowId, row]));
+  const contract = loading.partnerCase?.customerContract?.contractNumber
+    ? 'قرارداد ' + loading.partnerCase.customerContract.contractNumber
+    : 'پرونده همکار ' + (loading.partnerCase?.caseNumber || source.owner.caseId);
+  const rowConflict = (id: string, reason: string) => new LoadingRowConflictError(
+    loading.loadingNumber, contract, byRow.get(id)?.description || id, reason,
+  );
   const measures = await readPartnerLoadingMeasures(tx, source);
   const requested = new Map<string, Prisma.Decimal>();
   for (const draft of locked) {
-    if (draft.queueTurn.loadingId !== loading.id || draft.queueTurn.status !== GuardDriverQueueTurnStatus.RESERVED_FOR_LOADING ||
+    if (!holdsReservation(loading, draft.queueTurn) ||
         !await isGuardQueueTurnCurrentlyReady(tx, draft.queueTurn) || !draft.lines.length) {
       throw new DispatchAllocationConflictError('راننده یا وسیله نقلیه دیگر آماده نیست.');
     }
@@ -1040,21 +1062,21 @@ const finalizePartnerLoadingAllocations = async (tx: Tx, input: {
           line.partnerCaseRevision !== source.owner.revision || line.partnerIntegrityHash !== source.owner.integrityHash ||
           line.partnerDeliveryId !== source.deliveryId || line.partnerLineageId !== canonical?.lineageId ||
           line.sourceContractId !== null || line.sourceContractItemId !== null || line.productId !== null ||
-          line.unit !== canonical.unit || line.quantity.lte(0)) throw new DispatchAllocationConflictError('شواهد ردیف تخصیص با تحویل انتخابی همخوان نیست.');
+          line.unit !== canonical.unit || line.quantity.lte(0)) throw rowConflict(line.productRowId, 'شواهد ردیف تخصیص با تحویل انتخابی همخوان نیست.');
       const cut = measures.areas.get(line.productRowId);
       if (cut) {
         const saved = line.snapshot as Prisma.JsonObject | null;
         if (!saved || saved.cutArea !== undefined || saved.sourceHash !== loading.partnerSourceHash ||
             canonicalJson(saved.row) !== canonicalJson(canonical)) {
-          throw new DispatchAllocationConflictError('شواهد اندازه‌گیری با تحویل انتخابی همخوان نیست.');
+          throw rowConflict(line.productRowId, 'شواهد اندازه‌گیری با تحویل انتخابی همخوان نیست.');
         }
         const calculation = verifyAreaCalculation(saved.areaCalculation, measures.widths.get(line.productRowId), line.quantity.toFixed());
         if ((saved.areaCalculation && !calculation) ||
             (!calculation && saved.measurement !== 'finished-area-v1' && !cut.material.eq(cut.finished))) {
-          throw new DispatchAllocationConflictError('متراژ قطعه آماده را برای این پیش‌نویس دوباره بررسی و ذخیره کنید.');
+          throw rowConflict(line.productRowId, 'متراژ قطعه آماده را برای این پیش‌نویس دوباره بررسی و ذخیره کنید.');
         }
         const area = allocateCutArea(cut, line.quantity, calculation?.pieceCount);
-        if (!area) throw new DispatchAllocationConflictError('تعداد یا متراژ قطعات با مانده بارگیری یا سوابق سنگ مصرفی مطابقت ندارد.');
+        if (!area) throw rowConflict(line.productRowId, 'تعداد یا متراژ قطعات با مانده بارگیری یا سوابق سنگ مصرفی مطابقت ندارد.');
         // Only the in-memory copy used to seal the revision changes. The draft
         // keeps the original measured input for reopening and audit.
         line.quantity = new ExactQuantityDecimal(area.material);
@@ -1067,9 +1089,15 @@ const finalizePartnerLoadingAllocations = async (tx: Tx, input: {
   for (const [productRowId, amount] of requested) {
     const selected = byRow.get(productRowId)!;
     const balance = projection.rows.find(row => row.productRowId === productRowId && row.unit === selected.unit);
-    if (!balance || balance.health !== 'CURRENT' || !balance.quantities ||
-        amount.gt(balance.quantities.availableToLoad) || amount.gt(selected.plannedQuantity)) {
-      throw new DispatchAllocationConflictError('مقدار تخصیص از مانده معتبر یا تحویل انتخابی بیشتر است.');
+    if (!balance || balance.health !== 'CURRENT' || !balance.quantities) {
+      throw rowConflict(productRowId, 'ماندهٔ معتبر در دسترس نیست. اطلاعات تحویل را دوباره بررسی کنید.');
+    }
+    const available = balance.quantities.availableToLoad;
+    if (amount.gt(available)) {
+      throw rowConflict(productRowId, `مقدار درخواستی ${amount.toFixed()} از ماندهٔ قابل بارگیری ${available} بیشتر است.`);
+    }
+    if (amount.gt(selected.plannedQuantity)) {
+      throw rowConflict(productRowId, `مقدار درخواستی ${amount.toFixed()} از مقدار مصوب تحویل ${selected.plannedQuantity} بیشتر است.`);
     }
   }
   const priorDeliveryRows = await tx.logisticsAllocationRevisionLine.groupBy({ by: ['productRowId'], where: {
@@ -1080,8 +1108,10 @@ const finalizePartnerLoadingAllocations = async (tx: Tx, input: {
   for (const prior of priorDeliveryRows) {
     const proposed = requested.get(prior.productRowId) || new ExactQuantityDecimal(0);
     const selected = byRow.get(prior.productRowId);
-    if (!selected || proposed.add(prior._sum.quantity || 0).gt(selected.plannedQuantity)) {
-      throw new DispatchAllocationConflictError('مقدار نهایی این تحویل از برنامه مصوب بیشتر است.');
+    if (!selected) throw rowConflict(prior.productRowId, 'ردیف پیشین در تحویل انتخابی وجود ندارد.');
+    const total = proposed.add(prior._sum.quantity || 0);
+    if (total.gt(selected.plannedQuantity)) {
+      throw rowConflict(prior.productRowId, `مجموع بارگیری‌ها ${total.toFixed()} از مقدار مصوب تحویل ${selected.plannedQuantity} بیشتر است.`);
     }
   }
   const now = (await tx.$queryRaw<Array<{ now: Date }>>`SELECT clock_timestamp() AS now`)[0].now;
@@ -1128,6 +1158,7 @@ const finalizePartnerLoadingAllocations = async (tx: Tx, input: {
     finalizedBy: input.actorId } });
   await synchronizeSellerDispatchDuty(tx, loading.id, input.actorId);
   for (const draft of locked) {
+    if (loading.visitTurnId) continue;
     const changed = await tx.guardDriverQueueTurn.updateMany({ where: { id: draft.queueTurnId,
       status: GuardDriverQueueTurnStatus.RESERVED_FOR_LOADING, loadingId: loading.id },
       data: { status: GuardDriverQueueTurnStatus.LOADING_FINALIZED, finalizedAt: now, finalizedBy: input.actorId } });
@@ -1142,10 +1173,56 @@ const finalizePartnerLoadingAllocations = async (tx: Tx, input: {
     include: { revisions: { include: { lines: true, candidate: { include: { workItem: true, waybills: true } } } } } });
 };
 
-export const finalizeCanonicalLoadingAllocations = async (prisma: Database, input: {
+type FinalizeLoadingInput = {
+  visitReview?: { version: number; drafts: Record<string,string> };
   loadingId: string; idempotencyKey: string; actorId: string; effectiveAuthority: unknown;
   expected?: RevisionRef; correlationId?: string; reason?: string;
-}) => serializable(prisma, async (tx) => {
+};
+
+export const finalizeCanonicalLoadingAllocations = (prisma: Database, input: FinalizeLoadingInput) =>
+  serializable(prisma, async tx => {
+    const source = await tx.logisticsLoading.findUnique({ where: { id: input.loadingId }, select: { visitTurnId: true, status: true } });
+    if (!source?.visitTurnId || source.status !== 'DRAFT') return finalizeOneLoading(tx, input);
+    const id = source.visitTurnId;
+    await lockKeys(tx, ['GUARD_QUEUE:' + id]);
+    const turn = await tx.guardDriverQueueTurn.findUniqueOrThrow({ where: { id }, include: {
+      visitLoadings: { where: { status: 'DRAFT' }, orderBy: { id: 'asc' } },
+    } });
+    if (turn.addingLoading || !['RESERVED_FOR_LOADING','LOADING_FINALIZED'].includes(turn.status))
+      throw new DispatchAllocationConflictError('افزودن بارگیری را تکمیل یا لغو کنید.');
+    const reviewed = input.visitReview;
+    if (!reviewed || reviewed.version !== turn.visitVersion || !reviewed.drafts ||
+        Object.keys(reviewed.drafts).length !== turn.visitLoadings.length ||
+        turn.visitLoadings.some(m => reviewed.drafts[m.id] !== m.updatedAt.toISOString()))
+      throw new DispatchAllocationConflictError('پیش‌نویس‌های این مراجعه تغییر کرده‌اند. همهٔ بارگیری‌ها را دوباره بررسی کنید.');
+    let requested: Awaited<ReturnType<typeof finalizeOneLoading>> | undefined;
+    for (const member of turn.visitLoadings) {
+      const expected = member.id === input.loadingId && input.expected ? input.expected :
+        member.partnerCaseId && member.partnerCaseRevision && member.partnerIntegrityHash
+          ? { caseId: member.partnerCaseId, revision: member.partnerCaseRevision, integrityHash: member.partnerIntegrityHash } : undefined;
+      try {
+        const batch = await finalizeOneLoading(tx, { ...input, loadingId: member.id, expected,
+          reason: input.reason || 'نهایی‌سازی هم‌زمان بارگیری‌ها', correlationId: randomUUID() });
+        if ('partnerFailure' in batch) throw new PartnerLoadingCommandError(batch.partnerFailure);
+        if (member.id === input.loadingId) requested = batch;
+      } catch (e) {
+        if (isRetryableDispatchTransactionError(e) || e instanceof LoadingRowConflictError) throw e;
+        const detail = e instanceof DispatchAllocationConflictError || e instanceof DispatchAllocationValidationError || e instanceof PartnerLoadingCommandError ? e.message : 'اطلاعات بارگیری و دسترسی را بررسی کنید.';
+        throw new DispatchAllocationConflictError('بارگیری ' + member.loadingNumber + ' — ' + detail);
+      }
+    }
+    if (!requested) throw new DispatchAllocationConflictError('بارگیری تغییر کرد.');
+    await tx.guardDriverQueueTurn.update({ where: { id }, data: { status: 'LOADING_FINALIZED',
+      finalizedAt: new Date(), finalizedBy: input.actorId, visitVersion: { increment: 1 } } });
+    await appendQueueEvent(tx, { turnId: id, actorId: input.actorId, eventType: 'LOADING_FINALIZED',
+      fromStatus: turn.status, toStatus: 'LOADING_FINALIZED', payload: { loadingId: input.loadingId, loadingIds: turn.visitLoadings.map(l => l.id) } });
+    return requested;
+  }, 60000).then(outcome => {
+    if ('partnerFailure' in outcome) throw new PartnerLoadingCommandError(outcome.partnerFailure);
+    return outcome;
+  });
+
+async function finalizeOneLoading(tx: Tx, input: FinalizeLoadingInput) {
   const idempotencyKey = required(input.idempotencyKey, 'idempotencyKey');
   const actor = { actorId: input.actorId, correlationId: input.correlationId || randomUUID(), reason: input.reason };
   // Accounting reconciliation also takes the Partner and authority fences before the loading.
@@ -1193,6 +1270,9 @@ export const finalizeCanonicalLoadingAllocations = async (prisma: Database, inpu
   if (!loading) throw new DispatchAllocationValidationError('Loading was not found.');
   if (!loading.project) throw new DispatchAllocationConflictError('Ordinary loading project evidence is missing.');
   if (loading.status !== 'DRAFT') throw new DispatchAllocationConflictError('Only a draft loading can be finalized.');
+  if (loading.canonicalAllocationDrafts.length > 1 || await tx.guardDriverQueueTurn.count({
+    where: { loadingId: loading.id, status: 'RESERVED_FOR_LOADING' }
+  }) > 1) throw new DispatchAllocationConflictError('پیش‌نویس چندراننده‌ای را ابتدا تفکیک کنید.');
   if (loading.canonicalAllocationDrafts.length === 0) throw new DispatchAllocationValidationError('At least one canonical driver allocation is required.');
   const initialDrafts = loading.canonicalAllocationDrafts.map(draft => ({ ...draft, lines: draft.lines.map(ordinaryDraftLine) }));
   const itemIds = initialDrafts.flatMap((draft) => draft.lines.map((line) => line.sourceContractItemId));
@@ -1233,7 +1313,7 @@ export const finalizeCanonicalLoadingAllocations = async (prisma: Database, inpu
   const turns = new Map(refreshedTurns.map((turn) => [turn.id, turn]));
   for (const draft of refreshedDrafts) {
     const turn = turns.get(draft.queueTurnId);
-    if (!turn || turn.status !== GuardDriverQueueTurnStatus.RESERVED_FOR_LOADING || turn.loadingId !== loading.id) {
+    if (!turn || !holdsReservation(loading, turn)) {
       throw new DispatchAllocationConflictError('Every allocation queue turn must still be reserved by this loading.');
     }
     if (!await isGuardQueueTurnCurrentlyReady(tx, turn)) throw new DispatchAllocationConflictError('A reserved driver or vehicle is no longer ready.');
@@ -1265,6 +1345,10 @@ export const finalizeCanonicalLoadingAllocations = async (prisma: Database, inpu
     if (current && current.unit !== line.unit) throw new DispatchAllocationConflictError('واحد تخصیص رانندگان برای یک ردیف متفاوت است.');
     requested.set(line.sourceContractItemId, { amount: (current?.amount || new ExactQuantityDecimal(0)).add(line.quantity), unit: line.unit });
   }
+  if (loading.visitTurnId && (!loading.lines.length || loading.lines.length !== requested.size || loading.lines.some(line => {
+    const saved = requested.get(line.sourceContractItemId);
+    return !saved || saved.unit !== line.unit || !saved.amount.eq(normalizeLoadingQuantity(line.quantity, line.unit));
+  }))) throw new DispatchAllocationConflictError('مقادیر پیش‌نویس با تخصیص راننده یکسان نیست. مقدار محصولات را بازبینی و ذخیره کنید.');
   for (const [itemId, total] of requested) {
     const balance = available.get(itemId);
     if (!balance || balance.unit !== total.unit) {
@@ -1274,7 +1358,7 @@ export const finalizeCanonicalLoadingAllocations = async (prisma: Database, inpu
     if (total.amount.gt(availableForLoading)) {
       const unit = ({ meter: 'متر طول', squareMeter: 'متر مربع', count: 'عدد' } as Record<string, string>)[balance.unit] || '';
       throw new DispatchAllocationConflictError(
-        `مقدار درخواستی ${total.amount.toFixed()} از ماندهٔ قابل بارگیری ${availableForLoading.toFixed()} ${unit} بیشتر است. مقدار ردیف را بررسی کنید.`,
+        `قرارداد ${lockedItemsById.get(itemId)?.contract.contractNumber}، محصول ${(loading.lines.find(l => l.sourceContractItemId === itemId)?.productSnapshot as any)?.productName || lockedItemsById.get(itemId)?.productRowId} — مقدار درخواستی ${total.amount.toFixed()} از ماندهٔ قابل بارگیری ${availableForLoading.toFixed()} ${unit} بیشتر است. مقدار ردیف را بررسی کنید.`,
       );
     }
     // A legacy balance can lie between centimetres. On full consumption preserve the
@@ -1328,6 +1412,7 @@ export const finalizeCanonicalLoadingAllocations = async (prisma: Database, inpu
   await tx.logisticsLoading.update({ where: { id: loading.id }, data: { status: 'FINALIZED', finalizedAt: now, finalizedBy: input.actorId } });
   await synchronizeSellerDispatchDuty(tx, loading.id, input.actorId);
   for (const turn of refreshedTurns) {
+    if (loading.visitTurnId) continue;
     const changed = await tx.guardDriverQueueTurn.updateMany({
       where: { id: turn.id, status: GuardDriverQueueTurnStatus.RESERVED_FOR_LOADING, loadingId: loading.id },
       data: { status: GuardDriverQueueTurnStatus.LOADING_FINALIZED, finalizedAt: now, finalizedBy: input.actorId },
@@ -1339,10 +1424,7 @@ export const finalizeCanonicalLoadingAllocations = async (prisma: Database, inpu
   await refreshProjectionContracts(tx, contractIds);
   return tx.logisticsAllocationBatch.findUniqueOrThrow({ where: { id: batch.id },
     include: { revisions: { include: { lines: true, candidate: { include: { workItem: true, waybills: true } } } } } });
-}).then(outcome => {
-  if ('partnerFailure' in outcome) throw new PartnerLoadingCommandError(outcome.partnerFailure);
-  return outcome;
-});
+}
 
 export const createSuccessorAllocationRevision = async (prisma: Database, input: {
   predecessorRevisionId: string; lines: CanonicalAllocationLineInput[]; idempotencyKey: string; actorId: string; effectiveAuthority: unknown;
@@ -1394,7 +1476,7 @@ export const createSuccessorAllocationRevision = async (prisma: Database, input:
   if (!refreshedCandidate) throw new DispatchAllocationConflictError('The predecessor candidate changed during successor finalization.');
   const refreshedQueueTurn = await tx.guardDriverQueueTurn.findUnique({ where: { id: predecessor.queueTurnId } });
   if (!refreshedQueueTurn || refreshedQueueTurn.status !== GuardDriverQueueTurnStatus.LOADING_FINALIZED
-    || refreshedQueueTurn.loadingId !== predecessor.loadingId) {
+    || (refreshedQueueTurn.loadingId !== predecessor.loadingId && initialPredecessor.loading.visitTurnId !== refreshedQueueTurn.id)) {
     throw new DispatchAllocationConflictError('The predecessor queue turn is no longer bound to the finalized loading.');
   }
   if (!await isGuardQueueTurnCurrentlyReady(tx, refreshedQueueTurn)) {
@@ -1573,7 +1655,7 @@ export async function readLegacyLoadingRecovery(tx: Tx, loadingId: string, cutov
   const invoice = loading.salesDispatchInvoices[0];
   if (!invoice || !revision.sealedAt || revision.sourceKind !== 'SALES_CONTRACT' ||
       (cutoverAt && isPostCutoverFinalization(revision.finalizedAt, cutoverAt)) ||
-      revision.physicalExit || revision.manualOutageExit || revision.queueTurn.physicalExit || revision.queueTurn.manualOutageExit ||
+      revision.physicalExit || revision.manualOutageExit || revision.queueTurn.physicalExit.length || revision.queueTurn.manualOutageExit.length ||
       revision.queueTurn.status !== 'LOADING_FINALIZED' || revision.queueTurn.loadingId !== loadingId ||
       candidate?.status !== 'ACCEPTED' || candidate.waybills.some(waybill =>
         waybill.status !== 'VOIDED' || !waybill.voidedAt || waybill.physicalExit || waybill.manualOutageExit ||
@@ -1690,6 +1772,7 @@ const cancelFinalizedLoadingInTransaction = async (tx: Tx, input: FinalizedLoadi
     include: {
       salesDispatchInvoices: { select: { id: true, number: true, loadingId: true, voidedAt: true } },
       guardQueueTurns: { include: { physicalExit: true, manualOutageExit: true } },
+      visitTurn: { include: { physicalExit: true, manualOutageExit: true } },
       canonicalAllocationRevisions: { include: {
         lines: true, physicalExit: true, manualOutageExit: true,
         candidate: { include: { waybills: { include: {
@@ -1720,7 +1803,7 @@ const cancelFinalizedLoadingInTransaction = async (tx: Tx, input: FinalizedLoadi
   const waybills = revisions.flatMap(revision => revision.candidate?.waybills ?? []);
   const turnIds = [...new Set(revisions.map(revision => revision.queueTurnId))];
   // Closed draft-only personal selections retain their loading history but are not finalized carriers.
-  const turns = loading.guardQueueTurns.filter(turn => !(turn.driverSource === 'PERSONAL_PICKUP'
+  const turns = (loading.visitTurn ? [loading.visitTurn] : loading.guardQueueTurns).filter(turn => !(turn.driverSource === 'PERSONAL_PICKUP'
     && turn.status === 'CLOSED_WITHOUT_LOADING' && !turnIds.includes(turn.id)));
   await lockKeys(tx, [
     ...turnIds.map(id => `GUARD_QUEUE:${id}`),
@@ -1729,7 +1812,7 @@ const cancelFinalizedLoadingInTransaction = async (tx: Tx, input: FinalizedLoadi
     ...waybills.map(waybill => `ACCOUNTING_DISPATCH_WAYBILL:${waybill.id}`),
   ]);
   if (turns.length !== turnIds.length || turns.some(turn => !turnIds.includes(turn.id) ||
-    turn.status !== 'LOADING_FINALIZED' || turn.physicalExit || turn.manualOutageExit) ||
+    turn.status !== 'LOADING_FINALIZED' || turn.physicalExit.length || turn.manualOutageExit.length) ||
     revisions.some(revision => revision.physicalExit || revision.manualOutageExit) ||
     waybills.some(waybill => waybill.status === 'EXIT_RECORDED' || waybill.physicalExit || waybill.manualOutageExit ||
       waybill.exitAuthorizations.some(authorization => authorization.status === 'CONSUMED'))) {
@@ -1836,7 +1919,25 @@ const cancelFinalizedLoadingInTransaction = async (tx: Tx, input: FinalizedLoadi
     }
   }
   for (const turn of turns) {
+    if (loading.visitTurnId) {
+      const remaining = await tx.logisticsLoading.findMany({ where: { visitTurnId: turn.id, id: { not: loading.id },
+        status: { in: ['DRAFT','FINALIZED'] } }, orderBy: { createdAt: 'asc' } });
+      if (remaining.length) {
+        const toStatus = remaining.some(m => m.status === 'FINALIZED') ? 'LOADING_FINALIZED' : 'RESERVED_FOR_LOADING';
+        const scope = { waybill: { candidate: { allocationRevision: { queueTurnId: turn.id } } }, status: 'ACTIVE' };
+        await tx.dispatchExitAuthorization.updateMany({ where: scope, data: { status: 'REVOKED', revokedAt: at,
+          revokedBy: input.actorId, revocationReason: reason } });
+        await tx.dispatchConfirmationSession.updateMany({ where: scope, data: { status: 'CANCELLED', cancelledAt: at } });
+        await tx.guardDriverQueueTurn.update({ where: { id: turn.id }, data: {
+          loadingId: remaining[0].id, status: toStatus, visitVersion: { increment: 1 },
+        } });
+        await appendQueueEvent(tx, { turnId: turn.id, eventType: 'FINALIZED_LOADING_CANCELLED', fromStatus: turn.status,
+          toStatus, actorId: input.actorId, reason, payload: { loadingId: loading.id } });
+        continue;
+      }
+    }
     await tx.guardDriverQueueTurn.update({ where: { id: turn.id }, data: {
+      addingLoading: false, visitVersion: { increment: 1 },
       ...(turn.driverSource === 'PERSONAL_PICKUP'
         ? { status: 'CLOSED_WITHOUT_LOADING' as const, closedAt: at, closedBy: input.actorId, closureReason: reason }
         : { status: 'AVAILABLE_FOR_LOADING' as const, loadingId: null, availableAt: at, availableBy: input.actorId }),

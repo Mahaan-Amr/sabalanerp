@@ -1,3 +1,5 @@
+import { runningAmount, type SalesComponent } from './salesRounding';
+import { widthCutGross, type WidthCut } from './widthCut';
 import type { CutAreaShare } from './partnerSales/fulfillment/cutArea';
 import { cutAreaAmount } from './partnerSales/fulfillment/cutAreaAmount';
 import { createHash } from 'node:crypto';
@@ -27,7 +29,7 @@ export class PricedAllocationInvariantError extends Error {
   }
 }
 
-export type LockedApprovedPricingRow = ApprovedPricingVersionContract['rows'][number] & { id: string };
+export type LockedApprovedPricingRow = ApprovedPricingVersionContract['rows'][number] & { id: string; salesRounding?: boolean; serviceTarget?: string; materialTotal?: string; components?: SalesComponent[]; widthPricing?: { cut: WidthCut; base: string } };
 export type LockedApprovedPricingVersion = Omit<ApprovedPricingVersionContract, 'rows'> & {
   readinessEvidenceHash: string;
   rows: LockedApprovedPricingRow[];
@@ -70,10 +72,11 @@ export type PriorPricedAllocationEvent = {
 
 export type PricedAllocationEvidence = {
   schemaVersion: 1;
-  algorithm: typeof ALGORITHM | 'cut-area-cumulative-v1';
+  algorithm: typeof ALGORITHM | 'sales-milli-rial-v1' | 'width-ceil-v1' | 'width-ceil-v2' | 'cut-area-cumulative-v1';
   beforeQuantity: string;
   afterQuantity: string;
   contractedQuantity: string;
+  serviceAmount?: string;
   grossTarget: string;
   discountTarget: string;
   beforeGross: string;
@@ -192,19 +195,26 @@ const prepareStates = (
     if (discountTotal !== 0n && basisTotal === 0n) {
       throw new PricedAllocationInvariantError('MISSING_DISCOUNT_BASIS', `Pricing source ${identity} has discount without eligible basis.`);
     }
+    let usedBasis = 0n;
     let allocatedDiscount = 0n;
     let rowGrossTotal = 0n;
     ordered.forEach((row) => {
       const eligibleIndex = eligible.findIndex((candidate) => candidate.id === row.id);
       const discountTarget = eligibleIndex < 0 ? 0n
         : eligibleIndex === eligible.length - 1 ? discountTotal - allocatedDiscount
+          : row.salesRounding ? parseFixed(runningAmount(version.discountAmount, version.currency, {
+            contractedQuantity: basisTotal.toString(), beforeQuantity: usedBasis.toString(),
+            afterQuantity: (usedBasis + bases.get(row.id)!).toString(),
+          }).toFixed(), MONEY_SCALE)
           : (discountTotal * (bases.get(row.id) || 0n)) / basisTotal;
+      usedBasis += bases.get(row.id)!;
       allocatedDiscount += discountTarget;
       const contracted = parseFixed(row.contractedQuantity, QUANTITY_SCALE);
       const grossTarget = parseFixed(row.canonicalAllInTotal, MONEY_SCALE);
       if (contracted <= 0n) throw new PricedAllocationInvariantError('INVALID_FIXED_POINT', `Pricing row ${row.id} quantity must be positive.`);
       rowGrossTotal += grossTarget;
-      statesByRow.set(row.id, { version, row, contracted, grossTarget, discountTarget,
+      statesByRow.set(row.id, { version, row, contracted,
+        grossTarget: grossTarget + parseFixed(row.serviceTarget ?? '0', MONEY_SCALE), discountTarget,
         quantity: 0n, gross: 0n, discount: 0n, ledgerSequence: 0 });
     });
     if (rowGrossTotal !== grossTotal || grossTotal - discountTotal !== netTotal || allocatedDiscount !== discountTotal) {
@@ -272,13 +282,31 @@ export function allocatePricedRevision(input: {
         parseFixed(area.material, QUANTITY_SCALE) !== quantity || quantity < 0n)) {
       throw new PricedAllocationInvariantError('ROW_IDENTITY_MISMATCH', 'Cut area does not match the approved allocation.');
     }
+    const split = row.widthPricing && quantity > 0n ? row.widthPricing : undefined;
+    const interval = { beforeQuantity: formatFixed(beforeQuantity, QUANTITY_SCALE),
+      afterQuantity: formatFixed(afterQuantity, QUANTITY_SCALE), contractedQuantity: row.contractedQuantity };
+    const cumulative = row.salesRounding && beforeQuantity >= 0n && afterQuantity >= 0n && afterQuantity <= state.contracted;
+    const serviceAmount = row.serviceTarget ? parseFixed(runningAmount(row.serviceTarget, version.currency,
+      interval).toFixed(MONEY_SCALE), MONEY_SCALE) : 0n;
     const gross = returnsToZero ? -beforeGross
       : consumesFinalRemainder ? state.grossTarget - beforeGross
-      : area ? parseFixed(cutAreaAmount(row.canonicalAllInTotal, version.currency, area).toFixed(MONEY_SCALE), MONEY_SCALE)
+      : cumulative && !area ? serviceAmount + parseFixed(runningAmount(row.canonicalAllInTotal, version.currency, interval,
+        row.components, row.widthPricing?.cut).toFixed(MONEY_SCALE), MONEY_SCALE)
+      : split ? parseFixed(widthCutGross(split.cut, interval, row.canonicalAllInTotal, split.base, version.currency).toFixed(MONEY_SCALE), MONEY_SCALE)
+      : area ? parseFixed(cutAreaAmount(row.canonicalAllInTotal, version.currency, area, row.materialTotal, row.components).toFixed(MONEY_SCALE), MONEY_SCALE)
       : (state.grossTarget * quantity) / state.contracted;
     const discount = returnsToZero ? -beforeDiscount
       : consumesFinalRemainder ? state.discountTarget - beforeDiscount
+        : cumulative ? parseFixed(runningAmount(formatFixed(state.discountTarget, MONEY_SCALE),
+          version.currency, interval).toFixed(MONEY_SCALE), MONEY_SCALE)
         : (state.discountTarget * quantity) / state.contracted;
+    if (row.salesRounding && (returnsToZero || consumesFinalRemainder)) {
+      const expectedNet = returnsToZero ? 0n : state.grossTarget - state.discountTarget;
+      if (beforeGross + gross - beforeDiscount - discount !== expectedNet ||
+          (quantity > 0n && (gross < discount || discount < 0n))) {
+        throw new PricedAllocationInvariantError('PRICING_TOTAL_MISMATCH', 'Final shipment cannot reconcile to the approved balance.');
+      }
+    }
     state.quantity = afterQuantity;
     state.gross += gross;
     state.discount += discount;
@@ -297,10 +325,11 @@ export function allocatePricedRevision(input: {
       ledgerSequence: state.ledgerSequence,
       evidence: {
         schemaVersion: 1,
-        algorithm: area ? 'cut-area-cumulative-v1' : ALGORITHM,
+        algorithm: cumulative ? 'sales-milli-rial-v1' : split ? (split.cut.rounding ?? 'width-ceil-v1') : area ? 'cut-area-cumulative-v1' : ALGORITHM,
         beforeQuantity: formatFixed(beforeQuantity, QUANTITY_SCALE),
         afterQuantity: formatFixed(afterQuantity, QUANTITY_SCALE),
         contractedQuantity: formatFixed(state.contracted, QUANTITY_SCALE),
+        ...(row.serviceTarget ? { serviceAmount: formatFixed(serviceAmount, MONEY_SCALE) } : {}),
         grossTarget: formatFixed(state.grossTarget, MONEY_SCALE),
         discountTarget: formatFixed(state.discountTarget, MONEY_SCALE),
         beforeGross: formatFixed(beforeGross, MONEY_SCALE),

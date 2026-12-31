@@ -228,6 +228,20 @@ router.post('/sessions/:sessionId/otp/resend', accountingManage, async (req: Aut
   try { return res.json({ success: true, data: await service().resendOtp(req.params.sessionId) }); }
   catch (error) { return handle(res, error); }
 });
+router.get('/sessions/:sessionId/visit-status', accountingManage, async (req: AuthRequest, res) => {
+  try {
+    res.setHeader('Cache-Control','private, no-store');
+    const data = await prisma.dispatchConfirmationSession.findFirst({
+      where: { id: req.params.sessionId, accountingActorId: req.user!.id },
+      select: { status: true, method: true, waybill: { select: { candidate: { select: { allocationRevision: {
+        select: { queueTurn: { select: { addingLoading: true, visitVersion: true } } },
+      } } } } } },
+    });
+    if (!data) return res.sendStatus(404);
+    const turn = data.waybill.candidate.allocationRevision.queueTurn;
+    return res.json({ success: true, data: { status: data.status, method: data.method, adding: turn.addingLoading } });
+  } catch (error) { return handle(res, error); }
+});
 router.post('/sessions/:sessionId/otp/verify', accountingManage, async (req: AuthRequest, res) => {
   try { return res.json({ success: true, data: await service().verifyOtp({ sessionId: req.params.sessionId, code: req.body.code, actorId: req.user!.id }) }); }
   catch (error) { return handle(res, error); }
@@ -238,7 +252,7 @@ router.post('/authorizations/:authorizationId/revoke', accountingManage, async (
   catch (error) { return handle(res, error); }
 });
 router.post('/guard/authorizations/:authorizationId/revoke', guardApprove, async (req: AuthRequest, res) => {
-  try { return res.json({ success: true, data: await service().revokeAuthorization({ authorizationId: req.params.authorizationId, actorId: req.user!.id,
+  try { return res.json({ success: true, data: await service().revokeAuthorization({ guardDiscrepancy: req.body.discrepancy === true, authorizationId: req.params.authorizationId, actorId: req.user!.id,
     reason: managerialLoadingReason(req.user!.role, req.body.reason, 'لغو مجوز خروج') || '' }) }); }
   catch (error) { return handle(res, error); }
 });

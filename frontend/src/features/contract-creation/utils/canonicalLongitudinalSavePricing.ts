@@ -16,6 +16,7 @@ export const calculateCanonicalLongitudinalSavePricing = (
   const result = calculation.result;
   return {
     ok: true as const,
+    widthCut: result.widthCut,
     ...canonicalProductSavePricing({
       materialBase: result.baseAmountToman,
       mandatoryAmount: result.mandatoryAmountToman,

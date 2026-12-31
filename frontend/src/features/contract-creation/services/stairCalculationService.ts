@@ -70,13 +70,13 @@ export const createStairOperationInput = (
       }),
       policyVersion: 'calculation-v1',
       pricingPolicyVersion: 'pricing-v1',
-      roundingPolicyVersion: 'rounding-v1'
+      roundingPolicyVersion: 'sales-milli-rial-v1'
     };
   }
   return {
     policyVersion: 'calculation-v1',
     pricingPolicyVersion: 'pricing-v1',
-    roundingPolicyVersion: 'rounding-v1',
+    roundingPolicyVersion: 'sales-milli-rial-v1',
     productRowId: parseStableIdentity(
       'product-row',
       `stair-draft:${productId}:${part}`
@@ -335,7 +335,7 @@ export const createCanonicalLayerCalculationRequest = ({
       calculationPolicyVersion: 'stair-layer-calculation-v1',
       packingPolicyVersion: 'rectangle-pack-v1',
       pricingPolicyVersion: 'contract-pricing-v1',
-      roundingPolicyVersion: 'nearest-toman-v1',
+      roundingPolicyVersion: 'sales-milli-rial-v1',
       layerConfigurationId,
       parentProductRowId: stableParentRowId,
       sourceBatchId,
@@ -481,7 +481,7 @@ export const createCanonicalStairDraftInput = (
     calculationPolicyVersion: 'stair-calculation-v1',
     packingPolicyVersion: 'rectangle-pack-v1',
     pricingPolicyVersion: 'contract-pricing-v1',
-    roundingPolicyVersion: 'nearest-toman-v1',
+    roundingPolicyVersion: 'sales-milli-rial-v1',
     stairSystemId: parseStableIdentity('stair-system', `draft:${rowSeed}`),
     part,
     sourceBatchId: parseStableIdentity('source-batch', `catalog:${rowSeed}`),

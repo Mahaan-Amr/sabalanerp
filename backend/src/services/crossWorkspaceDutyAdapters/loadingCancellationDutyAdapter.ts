@@ -31,6 +31,7 @@ export async function readLoadingCancellationDocuments(db: CrossWorkspaceDutyDat
       _count: { select: { sepidarInvoices: true } },
       salesDispatchInvoices: { where: { voidedAt: null }, select: { id: true, number: true } },
       guardQueueTurns: { select: { id: true, driverSource: true, status: true, physicalExit: { select: { id: true } }, manualOutageExit: { select: { id: true } } } },
+      visitTurn: { select: { id: true, driverSource: true, status: true, physicalExit: { select: { id: true } }, manualOutageExit: { select: { id: true } } } },
       canonicalAllocationRevisions: { select: {
         queueTurnId: true, physicalExit: { select: { id: true } }, manualOutageExit: { select: { id: true } },
         candidate: { select: { waybills: { select: {
@@ -47,11 +48,11 @@ export async function readLoadingCancellationDocuments(db: CrossWorkspaceDutyDat
   ];
   // Partner loadings can retain a closed personal-pickup selection from before finalization.
   const finalizedTurnIds = new Set(loading.canonicalAllocationRevisions.map(revision => revision.queueTurnId));
-  const turns = loading.guardQueueTurns.filter(turn => sourceKind !== 'PARTNER_CASE' ||
+  const turns = (loading.visitTurn ? [loading.visitTurn] : loading.guardQueueTurns).filter(turn => sourceKind !== 'PARTNER_CASE' ||
     turn.driverSource !== 'PERSONAL_PICKUP' || turn.status !== 'CLOSED_WITHOUT_LOADING' || finalizedTurnIds.has(turn.id));
   const eligible = (loading.status === 'FINALIZED' || loading.status === 'CANCELLED' && Boolean(loading.finalizedAt))
     && turns.length > 0 && loading.canonicalAllocationRevisions.length > 0
-    && turns.every(turn => turn.status === 'LOADING_FINALIZED' && !turn.physicalExit && !turn.manualOutageExit)
+    && turns.every(turn => turn.status === 'LOADING_FINALIZED' && !turn.physicalExit.length && !turn.manualOutageExit.length)
     && loading.canonicalAllocationRevisions.every(revision => !revision.physicalExit && !revision.manualOutageExit)
     && waybills.every(doc => doc.status !== 'EXIT_RECORDED' && !doc.physicalExit && !doc.manualOutageExit);
   return { loadingNumber: loading.loadingNumber, documents, eligible,

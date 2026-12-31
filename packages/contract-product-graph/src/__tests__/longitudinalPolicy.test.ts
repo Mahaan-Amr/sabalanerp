@@ -491,3 +491,20 @@ assert.deepEqual(
 );
 
 console.log('longitudinal product policy tests passed');
+
+const width13 = calculateLongitudinalProduct(baseInput({
+  materialRounding: 'width-ceil-v1', lengthMeters: c('200'), widthMeters: c('0.13'),
+  baseRateToman: c('2300000')
+}));
+assert.ok(width13.ok);
+assert.equal(width13.result.requestedAreaSquareMeters, '26');
+assert.equal(width13.result.widthCut?.area, '26.67');
+assert.equal(width13.result.baseAmountToman, '61341000');
+
+const width13Thousandths = calculateLongitudinalProduct(baseInput({
+  materialRounding: 'width-ceil-v2', lengthMeters: c('200'), widthMeters: c('0.13'),
+  baseRateToman: c('2300000')
+}));
+assert.ok(width13Thousandths.ok);
+assert.equal(width13Thousandths.result.widthCut?.area, '26.667');
+assert.equal(width13Thousandths.result.baseAmountToman, '61334100');

@@ -125,6 +125,22 @@ export const dispatchEventLabel = (eventType?: string | null, detail?: Record<st
     if (result?.match || result?.captureQuality || result?.liveness || result?.errorCategory)
       return biometricAttemptEventLabel(result);
   }
+  if (eventType === "PHYSICAL_EXIT_RECORDED" && detail?.toStatus === "EXIT_RECORDED")
+    return "نوبت راننده پس از خروج بسته شد";
+  if (eventType === "CONFIRMATION_CONFIRMED") return "راننده بارنامه را تأیید کرد";
+  if (detail?.action === "replace") return "تعویض راننده و خودروی بارگیری‌ها";
+  if (eventType === "DELIVERY_CODE_CONFIRMED") return "خریدار تحویل را با کد تأیید کرد";
+  if (eventType === "DELIVERY_PAPER_CONFIRMED") return "ثبت رسید کاغذی";
+  if (eventType === "DELIVERY_PAPER_CANCELLED") return "لغو رسید کاغذی";
+  if (eventType === "DELIVERY_RECEIPT_RETURNED") return "ثبت برگشت بار";
+  if (eventType === "DELIVERY_RECEIPT_REOPENED") return "بازگشایی رسید تحویل";
+  if (eventType === "DELIVERY_RECEIPT_ADMISSION_OVERRIDDEN") return "رفع مانع پذیرش توسط مدیریت";
+  if (eventType === "LOADING_DRAFT_SPLIT") return "تفکیک پیش‌نویس چندراننده‌ای";
+  if (eventType === "VISIT_LOADINGS_CHANGED") {
+    const actions: Record<string,string> = { begin:"شروع افزودن بارگیری", attach:"افزودن بارگیری", abort:"انصراف از افزودن بارگیری",
+      reopen:"بازگشایی مدیریتی و ابطال مجوزهای خروج", discard:"حذف پیش‌نویس", order:"تغییر ترتیب تحویل" };
+    return actions[String(detail?.action)] || "تغییر بارگیری‌های این مراجعه";
+  }
   if (!eventType) return "رویداد ثبت‌شده";
   if (eventLabels[eventType]) return eventLabels[eventType];
   const [command, , invoiceId] = eventType.split(":", 3);

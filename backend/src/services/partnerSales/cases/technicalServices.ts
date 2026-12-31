@@ -1,3 +1,4 @@
+import { salesQuantity } from '@sabalanerp/contract-product-graph';
 import { Prisma } from '@prisma/client';
 import { canonicalHash, partnerError, type PartnerTechnicalDraft, type Result } from '@sabalanerp/partner-sales-contracts';
 import type { TechnicalSavedSnapshot } from './technicalSavedRecords';
@@ -37,7 +38,7 @@ export async function resolvePartnerTechnicalServices(tx: Prisma.TransactionClie
     if (!rate || rate.isNegative()) return technicalComponentFailure('SERVICE', source.namePersian, 'RATE');
     if (retained && intent.unit !== unit) return technicalComponentFailure('SERVICE', source.namePersian, 'UNIT');
     if (intent.unit !== unit || !intent.quantity || !intent.retailUnitPrice ||
-        new Prisma.Decimal(intent.quantity).lte(0) || new Prisma.Decimal(intent.retailUnitPrice.amount).lte(0)) {
+        new Prisma.Decimal(salesQuantity(intent.quantity)).lte(0) || new Prisma.Decimal(intent.retailUnitPrice.amount).lte(0)) {
       return { ok: false, error: partnerError('INVALID_PAYLOAD') };
     }
     const ExactDecimal = Prisma.Decimal.clone({ precision: intent.retailUnitPrice.amount.length + 4 });
@@ -45,7 +46,7 @@ export async function resolvePartnerTechnicalServices(tx: Prisma.TransactionClie
     const rateEvidenceId = await canonicalHash({ purpose: 'PARTNER_SERVICE_RATE', sourceType: intent.sourceType,
       catalogItemId: intent.catalogItemId, catalogSnapshotVersion: intent.catalogSnapshotVersion,
       rateCatalogSnapshotVersion: source.updatedAt.toISOString(), unit, amount: rate.toFixed(), currency: 'IRT' });
-    rows.push({ ...intent, title: intent.title.trim() || source.namePersian, quantity: intent.quantity,
+    rows.push({ ...intent, title: intent.title.trim() || source.namePersian, quantity: salesQuantity(intent.quantity),
       retailUnitPrice: { amount: retail, currency: 'IRT' }, wholesaleUnitPriceAmount: rate.toFixed(), rateEvidenceId,
       rateCatalogSnapshotVersion: source.updatedAt.toISOString() });
   }

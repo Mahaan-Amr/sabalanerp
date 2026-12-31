@@ -8,7 +8,7 @@ test(`confirmation resumes its session or authorization with direct OTP ${direct
   const at = new Date('2026-11-16T08:00:00Z');
   const waybill = {
     id: 'waybill', status: 'ISSUED', integrityHash: 'snapshot',
-    candidate: { allocationRevision: { queueTurn: { driverSource: 'INTERNAL', internalDriverId: 'driver' } } },
+    candidate: { allocationRevision: { queueTurn: { id: 'legacy-turn', driverSource: 'INTERNAL', internalDriverId: 'driver' } } },
   };
   const driver = { id: 'driver', personnelId: 'personnel', status: 'ACTIVE',
     personnel: { isActive: true }, eligibilityPeriods: [{ status: 'ELIGIBLE' }] };
@@ -23,6 +23,7 @@ test(`confirmation resumes its session or authorization with direct OTP ${direct
     accountingDispatchContinuity: { findUniqueOrThrow: async () => ({ activatedAt: directOtp ? at : null, revision: directOtp ? 1 : 0 }) },
     dispatchCutoverControl: { findUnique: async () => null },
     crossWorkspaceDuty: { findFirst: async () => null },
+    guardDriverQueueTurn: { findUniqueOrThrow: async () => ({ visitLoadings: [], addingLoading: false }) },
     accountingDispatchWaybill: { findUnique: async () => waybill },
     internalDriverProfile: { findUniqueOrThrow: async () => driver, findUnique: async () => driver },
     personnel: { findUnique: async () => ({ id: driver.personnelId, internalDriverProfile: driver }) },
@@ -30,7 +31,7 @@ test(`confirmation resumes its session or authorization with direct OTP ${direct
       findFirstOrThrow: async () => ({ confirmationPhone: '09120000000' }) },
     dispatchOtpChallenge: { findFirst: async () => challenge, updateMany: async () => ({ count: 0 }),
       create: async ({ data }: { data: typeof challenge }) => { challenge = data; } },
-    dispatchExitAuthorization: { findMany: async () => [], findFirst: async () => authorization },
+    dispatchExitAuthorization: { findMany: async () => [], findFirst: async ({ where }: { where: { guardDiscrepancy?: boolean } }) => where.guardDiscrepancy ? null : authorization },
     dispatchConfirmationSession: {
       findMany: async () => [],
       findUnique: async () => session,

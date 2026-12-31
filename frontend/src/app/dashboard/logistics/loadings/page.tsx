@@ -29,6 +29,7 @@ import {
   ErpPagination,
 
 } from "@/components/erp";
+import { useVisitGroups } from "@/features/logistics/useVisitGroups";
 import { dashboardAPI, logisticsAPI } from "@/lib/api";
 import { LoadingDriverPlates, StatusBadge, dateFa, statusLabels } from "../logistics-ui";
 import { dispatchCaseReference } from "@/features/dispatch-case/dispatchCasePresentation";
@@ -133,16 +134,20 @@ export default function LogisticsLoadingsPage() {
   const selectedWithoutAllocation = selectedRows.filter(needsAllocation).length;
   const allVisibleSelected = rows.length > 0 && selectedRows.length === rows.length;
 
-  const toggleSelected = (id: string) => {
-    setSelectedIds((current) =>
-      current.includes(id)
-        ? current.filter((item) => item !== id)
-        : [...current, id],
-    );
+  const groups = useVisitGroups<any>(rows, row => row.visitTurnId, () => true,
+    row => row.status === "FINALIZED", !!search.trim());
+  const toggleSelected = (row: any) => {
+    const ids = groups.selection(row).map(item => item.id);
+    setSelectedIds(current => ids.every(id => current.includes(id))
+      ? current.filter(id => !ids.includes(id)) : Array.from(new Set([...current, ...ids])));
   };
 
   const toggleVisible = () => setSelectedIds(allVisibleSelected ? [] : rows.map(row => row.id));
 
+  const finalizeScope = (targets: any[]) => {
+    const turns = new Set(targets.map(r => r.visitTurnId).filter(Boolean));
+    return rows.filter(r => targets.includes(r) || (turns.has(r.visitTurnId) && r.status === "DRAFT"));
+  };
   const runSingle = async (
     row: any,
     action: "finalize" | "delete" | "cancel" | "print",
@@ -167,7 +172,7 @@ export default function LogisticsLoadingsPage() {
     }
 
     setActionReason("");
-    setActionRequest({ action, targets: [row] });
+    setActionRequest({ action, targets: action === "finalize" ? finalizeScope([row]) : [row] });
   };
 
   const requestedRowId = searchParams.get("loadingId");
@@ -214,7 +219,7 @@ export default function LogisticsLoadingsPage() {
     }
 
     setActionReason("");
-    setActionRequest({ action, targets });
+    setActionRequest({ action, targets: action === "finalize" ? finalizeScope(targets) : targets });
   };
 
   const confirmRequestedAction = async () => {
@@ -230,9 +235,17 @@ export default function LogisticsLoadingsPage() {
     try {
       mutationLock.current = true;
       setActing(true);
+      const submitted = new Set<string>();
       for (const row of targets) {
+        if (action === "finalize" && row.visitTurnId) {
+          if (submitted.has(row.visitTurnId)) continue;
+          submitted.add(row.visitTurnId);
+        }
         try {
-          if (action === "finalize") await logisticsAPI.finalizeLoading(row.id);
+          if (action === "finalize") await logisticsAPI.finalizeLoading(row.id, undefined, row.visitTurnId ? {
+            version: row.visitVersion, drafts: Object.fromEntries(targets.filter(item => item.visitTurnId === row.visitTurnId)
+              .map(item => [item.id,item.updatedAt])),
+          } : undefined);
           if (action === "delete") await logisticsAPI.deleteLoading(row.id);
           if (action === "cancel")
             await logisticsAPI.cancelLoading(row.id, actionReason.trim());
@@ -370,29 +383,44 @@ export default function LogisticsLoadingsPage() {
         </ErpCard>
       )}
 
-      <ErpListContent isLoading={isLoading} density="compact" rows={rows} rowKey={row => row.id}
+      <ErpListContent isLoading={isLoading} density="compact" rows={groups.visible} rowKey={row => row.id}
         columns={[
           { id: 'selection', mobilePlacement: 'header',
             header: <ErpCheckbox label="انتخاب همه بارگیری‌های نمایش‌داده‌شده" checked={allVisibleSelected} onChange={toggleVisible} />,
             cell: row => <label className="inline-flex min-h-11 min-w-11 items-center justify-center">
               <ErpCheckboxControl aria-label={`انتخاب ${dispatchCaseReference(row.loadingNumber)}`}
-                checked={selectedIds.includes(row.id)} onChange={() => toggleSelected(row.id)} />
+                checked={groups.selection(row).every(item => selectedIds.includes(item.id))} onChange={() => toggleSelected(row)} />
             </label> },
           { id: 'loading', header: 'بارگیری / مشتری', priority: 'primary', cell: row => <>
+            {groups.toggle(row)}
             <ErpButton label={dispatchCaseReference(row.loadingNumber)} href={loadingHref(row)} variant="ghost" />
-            <p className="font-bold">{row.customerName || 'مشتری ثبت نشده'}</p>
+            <p className={row.searchHit ? "font-bold underline" : "font-bold"}>{row.customerName || 'مشتری ثبت نشده'}</p>
             <p className="text-sm sds-text-secondary">{row.projectName || 'پروژه ثبت نشده'}</p>
             <p className="text-xs sds-text-secondary">{(row.lineCount || 0).toLocaleString('fa-IR')} ردیف
               {row.correctionCount > 0 && <ErpBadge tone="warning">{row.correctionCount.toLocaleString('fa-IR')} اصلاح</ErpBadge>}
             </p></> },
           { id: 'status', header: 'وضعیت', mobilePlacement: 'header', cell: row => <>
-            <StatusBadge status={row.status} />
+            {groups.progress(row) ? <span>{groups.progress(row)} نهایی شده</span> : <StatusBadge status={row.status} />}
+            {row.canAddLoading && row.status !== "CANCELLED" && row.admittedAt &&
+              new Date(row.admittedAt).toLocaleDateString("en-CA", { timeZone: "Asia/Tehran" }) !==
+              new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Tehran" }) && <strong>از روز قبل</strong>}
+            {row.visitAdding && <p>در حال افزودن بارگیری</p>}
             {needsAllocation(row) && <p className="text-xs sds-text-secondary">{loadingAllocationRequiredMessage}</p>}</> },
           { id: 'drivers', header: 'راننده / شماره پلاک', cell: row => <LoadingDriverPlates loading={row} /> },
           { id: 'date', header: 'تاریخ', cell: row => dateFa(row.loadingDate) },
         ]}
         rowActionMode="menu"
         rowActions={row => [
+          ...(may("EDIT_LOADING") && ["DRAFT","FINALIZED"].includes(row.status) && row.canAddLoading ? [{
+            label: "افزودن بارگیری برای همین راننده", disabled: acting, onClick: async () => {
+              try {
+                const { data: { data: visit } } = await logisticsAPI.loadingVisit(row.id);
+                if (!visit || visit.confirmed || !visit.open) { router.push(loadingHref(row)); return; }
+                if (!visit.adding) await logisticsAPI.changeLoadingVisit(row.id, { action: "begin", version: visit.version });
+                router.push("/dashboard/logistics/loadings/new?addTo=" + encodeURIComponent(row.id));
+              } catch (e) { setError(userFacingError(e, "افزودن بارگیری ممکن نشد.")); }
+            }
+          }] : []),
           { label: canEdit(row) ? 'ادامه' : 'مشاهده', href: loadingHref(row, canEdit(row)) },
           ...(canFinalize(row) ? [{ label: 'نهایی‌سازی', icon: FaCheck, tone: 'success' as const,
             disabled: acting, onClick: () => void runSingle(row, 'finalize') }] : []),
@@ -411,7 +439,7 @@ export default function LogisticsLoadingsPage() {
         onPageChange={setPage}
         totalItems={pagination.total}
         itemsPerPage={pagination.pageSize}
-        itemLabel="بارگیری"
+        itemLabel="مورد"
       />
       <ErpSheet
         scope="workspace"

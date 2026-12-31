@@ -23,7 +23,7 @@ for (const family of ['longitudinal', 'slab', 'stair', 'prepared'] as const) {
       operationGroups: [], toolSelections: [], finishingSelections: [] });
     const calculated = calculatePartnerCanonicalWholesale(graph.rows[0], '0.5');
     const total = family === 'prepared' ? '5.5' : '100.5';
-    const payable = family === 'prepared' ? '6' : '101';
+    const payable = total; // Half a toman is exactly five rials.
     assert.equal(calculated.totalAmount, total);
     const rate = new Prisma.Decimal(total).div(11).toString();
     const hash = `sha256-v1:${'a'.repeat(64)}`;
@@ -73,9 +73,11 @@ for (const family of ['longitudinal', 'slab', 'stair', 'prepared'] as const) {
         assert.equal(internal.items[0].totalPrice, total);
       }
       if (family !== 'prepared') {
-        const legacyRow = { ...pricedRow, retailLineTotalAmount: undefined, wholesaleLineTotalAmount: undefined };
-        assert.equal(buildRevisionEvidence({ command, resolved, graph, graphHash: hash, rows: [legacyRow] }).ok, false,
-          'rebuilding a repeating rate must reproduce the one-unit payment failure');
+        const installment = command.intent.customerPaymentPlan.installments[0].amount;
+        installment.amount = '101';
+        assert.equal(buildRevisionEvidence({ command, resolved, graph, graphHash: hash, rows: [pricedRow] }).ok, false,
+          'whole-toman rounding would overcharge the customer by five rials');
+        installment.amount = payable;
       }
     }
     command.intent.customerPaymentPlan.installments[0].amount.amount = '999';

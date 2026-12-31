@@ -50,7 +50,7 @@ export async function queueHistorySearch(db: PrismaClient, actor: PartnerLoading
     if (turnIds.length) OR.push({ id: { in: turnIds } });
     if (loadingIds.length) {
       const allocationRevision = { loadingId: { in: loadingIds } };
-      OR.push({ physicalExit: { allocationRevision } }, { manualOutageExit: { status: 'REGISTERED', allocationRevision } });
+      OR.push({ physicalExit: { some: { allocationRevision } } }, { manualOutageExit: { some: { status: 'REGISTERED', allocationRevision } } });
     }
     return { OR };
   });

@@ -1,3 +1,4 @@
+import { currentPartnerInvoices, newestInvoiceFirst } from './currentInvoice';
 import { readPartnerCustomerSignature } from './customerSignature';
 import { FinancialRecordKind, Prisma } from '@prisma/client';
 import { renderContractHtml, renderContractPdfHeaderTemplate, type ContractCustomPrintOptions, type ContractPrintVariant } from '../../../utils/printTemplate';
@@ -28,8 +29,8 @@ export async function readPartnerInternalDocument(caseId: string, actorUserId: s
     });
     const contextualized = await scope.contextualize('FINANCIAL', records);
     const caseRecords = contextualized.filter(item => item.partnerContext?.caseId === caseId)
-      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
-    const record = caseRecords.find(item => item.status !== 'VOIDED') ?? caseRecords[0];
+      .sort(newestInvoiceFirst);
+    const record = currentPartnerInvoices(caseRecords).get(caseId);
     if (!record?.partnerContext) return readPartnerPreparationDocument(scope.database, actorUserId, caseId);
     const snapshot = record.sourceSnapshot as { partnerPreparation?: { owner?: unknown } } | null;
     const owner = RevisionRefSchema.safeParse(snapshot?.partnerPreparation?.owner);

@@ -59,6 +59,9 @@ export function AccountingFinancialRecordReview({ record, auditRows, auditTotal 
   showAccountingDetails: boolean; busy?: boolean;
   onApprove: (payload: FinancialInvoiceApprovalPayload) => Promise<void> | void }) {
   const partner = record.sourceKind === 'PARTNER_INTERNAL_RECORD';
+  // Some partner drafts are created with the case without a separate audit event.
+  const showDraftDate = partner && auditRows.length >= auditTotal &&
+    !auditRows.some(row => ['CREATE_INVOICE', 'CREATE_REPLACEMENT_INVOICE'].includes(row.action));
   const installments = record.sourceSnapshot?.partnerPreparation?.paymentPlan?.installments ?? [];
   const receivables = record.receivables ?? [];
   const paymentCount = receivables.reduce((count, receivable) => count +
@@ -101,8 +104,6 @@ export function AccountingFinancialRecordReview({ record, auditRows, auditTotal 
       {partner && !record.sourceSnapshot?.partnerPreparation &&
         <ErpInlineState kind="error" title="شاهد فروش داخلی در این رکورد در دسترس نیست؛ پیش از تأیید پرونده را بررسی کنید." />}
       {sourceHref && <div className="mt-3"><ErpButton label={partner ? 'مشاهده پرونده منشأ' : 'مشاهده قرارداد و مدارک منشأ'} href={sourceHref} variant="outline" /></div>}
-      {partner && record.sourceSnapshot?.partnerPreparation?.evidenceHash &&
-        <p className="sds-text-secondary mt-2 break-all text-xs">اثر انگشت شاهد منشأ: {record.sourceSnapshot.partnerPreparation.evidenceHash}</p>}
     </ErpSection>
 
     {installments.length > 0 && <ErpSection title="برنامه پرداخت به سبلان">
@@ -133,10 +134,18 @@ export function AccountingFinancialRecordReview({ record, auditRows, auditTotal 
     </ErpSection>
 
     <ErpSection title="تاریخچه">
-      {auditLoadError ? <ErpInlineState kind="error" title="تاریخچه مالی بارگیری نشد." /> : !auditAvailable ? <ErpInlineState kind="permission" title="مجوز مشاهده تاریخچه مالی برای شما فعال نیست." /> : auditRows.length ? <div className="space-y-2">{auditRows.map((row) => <ErpCard key={row.id} className="p-3">
-        <p className="sds-text-primary font-medium">{auditActionLabel(row.action)}</p>
-        <p className="sds-text-secondary text-sm">{dateFa(row.createdAt)}</p>
-      </ErpCard>)}</div> : <ErpInlineState kind="empty" title="رویدادی در تاریخچه این رکورد پیدا نشد." />}
+      {auditLoadError ? <ErpInlineState kind="error" title="تاریخچه مالی بارگیری نشد." />
+        : !auditAvailable ? <ErpInlineState kind="permission" title="مجوز مشاهده تاریخچه مالی برای شما فعال نیست." />
+        : auditRows.length || showDraftDate ? <div className="space-y-2">
+          {auditRows.map((row) => <ErpCard key={row.id} className="p-3">
+            <p className="sds-text-primary font-medium">{auditActionLabel(row.action)}</p>
+            <p className="sds-text-secondary text-sm">{dateFa(row.createdAt)}</p>
+          </ErpCard>)}
+          {showDraftDate && <ErpCard className="p-3">
+            <p className="sds-text-primary font-medium">{auditActionLabel('CREATE_INVOICE')}</p>
+            <p className="sds-text-secondary text-sm">{dateFa(record.createdAt)}</p>
+          </ErpCard>}
+        </div> : <ErpInlineState kind="empty" title="رویدادی در تاریخچه این رکورد پیدا نشد." />}
       {auditTotal > auditRows.length && <div className="mt-3 flex flex-wrap items-center gap-3">
         <p className="sds-text-secondary text-sm">{exactPersianDecimal(String(auditRows.length))} رویداد از {exactPersianDecimal(String(auditTotal))} رویداد نمایش داده شده است.</p>
         {onLoadMoreAudit && <ErpButton label="نمایش رویدادهای پیشین" onClick={onLoadMoreAudit} disabled={auditLoading} variant="outline" />}

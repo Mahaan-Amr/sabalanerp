@@ -376,7 +376,7 @@ export const adaptLegacyStairOperations = ({
   return {
     policyVersion: 'calculation-v1',
     pricingPolicyVersion: 'pricing-v1',
-    roundingPolicyVersion: 'rounding-v1',
+    roundingPolicyVersion: 'sales-milli-rial-v1',
     productRowId: stableProductRowId,
     lengthMeters: parseCanonicalDecimal(String(lengthMeters)),
     widthMeters: parseCanonicalDecimal(String(widthMeters)),

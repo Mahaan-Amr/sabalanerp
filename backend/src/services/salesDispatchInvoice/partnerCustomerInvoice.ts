@@ -1,3 +1,6 @@
+import { partnerCustomerPrintDetails } from '../../utils/partnerProductPrint';
+import { partnerRetailCharges } from './partnerRetailCharges';
+import { partnerServiceComponents, runningAmount } from '../salesRounding';
 import { cutAreaAmount } from '../partnerSales/fulfillment/cutAreaAmount';
 import { invoiceMeasurementRow, invoiceQuantity } from './measurementDisplay';
 import { countedMeasurements } from './countedMeasurements';
@@ -12,11 +15,16 @@ import { renderSalesInvoiceDocument, renderSalesInvoiceHtmlPdf, salesInvoiceDisp
 const Decimal = Prisma.Decimal.clone({ precision: 100 });
 const asRials = (value: Prisma.Decimal, currency: string) => value.mul(currency === 'IRT' ? 10 : 1);
 const money = (value: Prisma.Decimal) => printDigits(value.toFixed(0).replace(/\B(?=(\d{3})+(?!\d))/g, '٬'));
+const rateText = (value: string) => {
+  const [whole, fraction] = new Decimal(value).toFixed().split('.');
+  return money(new Decimal(whole)) + (fraction ? '٫' + printDigits(fraction) : '');
+};
 
 export function projectPartnerCustomerDispatchInvoice(
   source: Pick<IssuedInvoiceSnapshot, 'lines' | 'loadingNumber' | 'issuedAt'>,
   contract: CustomerContractOutput,
   number: string,
+  revisionGraph?: unknown,
 ) {
   const totals = contract.totals;
   const grossContract = new Decimal(totals.net);
@@ -26,6 +34,18 @@ export function projectPartnerCustomerDispatchInvoice(
     throw new SalesInvoiceError('شواهد مبلغ فاکتور مشتری همکار کامل نیست.');
   }
   const products = new Map(contract.products.map(row => [row.productRowId, row]));
+  const cumulative = totals.monetaryRounding?.policyVersion === 'sales-milli-rial-v1';
+  const details = new Map((cumulative && revisionGraph ? partnerCustomerPrintDetails(contract, revisionGraph) : [])
+    .map(item => [item.productRowId, item]));
+  const discounts = new Map<string, Prisma.Decimal>();
+  let prior = new Decimal(0);
+  if (cumulative) for (const product of contract.products) {
+    const end = prior.plus(product.retailLineTotal ?? new Decimal(product.quantity).mul(product.retailUnitPrice));
+    discounts.set(product.productRowId, runningAmount(asRials(discountContract, totals.currency).toFixed(), 'IRR', {
+      contractedQuantity: grossContract.toFixed(), beforeQuantity: prior.toFixed(), afterQuantity: end.toFixed(),
+    }));
+    prior = end;
+  }
   let discountRials = new Decimal(0);
   const rows = source.lines.map(line => {
     const product = products.get(line.productRowId);
@@ -47,20 +67,48 @@ export function projectPartnerCustomerDispatchInvoice(
     if (cut && new Decimal(cut.beforeMaterial).plus(quantity).gt(soldQuantity)) {
       throw new SalesInvoiceError('مجموع بارگیری از مقدار قرارداد مشتری بیشتر است.');
     }
-    const portion = (total: Prisma.Decimal) => cut ? cutAreaAmount(total.toFixed(), 'IRR', cut)
-      : total.mul(quantity).div(soldQuantity).toDecimalPlaces(12);
-    const gross = portion(totalRials);
-    discountRials = discountRials.plus(portion(totalRials.mul(discountContract).div(grossContract)));
+    const components = cumulative ? partnerServiceComponents(product.retailServices, totals.currency === 'IRT' ? 10 : 1) : undefined;
+    const portion = (total: Prisma.Decimal, includeServices = false) => cut ? cutAreaAmount(total.toFixed(), 'IRR', cut)
+      : cumulative && line.quantityBasis ? runningAmount(total.toFixed(), 'IRR', {
+        contractedQuantity: soldQuantity.toFixed(), beforeQuantity: line.quantityBasis.beforeQuantity,
+        afterQuantity: new Decimal(line.quantityBasis.beforeQuantity).plus(quantity).toFixed(),
+      }, includeServices ? components : undefined) : total.mul(quantity).div(soldQuantity).toDecimalPlaces(12);
+    const gross = cut && product.retailMaterialAmount !== undefined
+      ? cutAreaAmount(totalRials.toFixed(), 'IRR', cut, asRials(new Decimal(product.retailMaterialAmount), totals.currency).toFixed(), components)
+      : portion(totalRials, true);
+    let charges = cut?.salesRounding && product.retailMaterialAmount !== undefined
+      ? partnerRetailCharges(details.get(product.productRowId), cut, totals.currency,
+        product.retailMaterialAmount, totalRials.toFixed(), gross.toFixed()) : undefined;
+    if (cumulative && !cut && line.quantityBasis) {
+      const rate = asRials(new Decimal(product.retailUnitPrice), totals.currency);
+      if (rate.mul(soldQuantity).toDP(0, Decimal.ROUND_HALF_UP).eq(totalRials)) {
+        const total = quantity.mul(rate).toDP(0, Decimal.ROUND_HALF_UP);
+        const difference = gross.minus(total);
+        if (!difference.isZero()) {
+          charges = [{ category: product.productType === 'service' ? 'خدمات' : 'محصول',
+            description: product.description, code: product.productCode ?? '', unit: product.unit,
+            quantity: quantity.toFixed(), rate: rate.toFixed(), total: total.toFixed() },
+            { category: 'تعدیل', description: 'تعدیل گرد کردن', code: '', unit: '', quantity: '',
+              rate: '', total: difference.toFixed() }];
+        }
+      }
+    }
+    if (charges && !charges.reduce((sum, charge) => sum.plus(charge.total), new Decimal(0)).eq(gross))
+      throw new SalesInvoiceError('جمع اجزای فاکتور مشتری با مبلغ بارگیری برابر نیست.');
+    discountRials = discountRials.plus(portion(discounts.get(line.productRowId) ?? totalRials.mul(discountContract).div(grossContract)));
     return {
       key: line.key, productRowId: product.productRowId, description: product.description,
       productCode: product.productCode ?? '', quantity: quantity.toFixed(), unit: product.unit,
       rate: asRials(new Decimal(product.retailUnitPrice), totals.currency).toFixed(),
-      gross: gross.toFixed(),
+      gross: gross.toFixed(), ...(charges ? { charges } : {}),
+      ...(cut?.salesRounding && !charges ? { aggregateOnly: true } : {}),
       ...(cut ? { finishedArea: cut.finished, ...(cut.pieceCount ? { pieceCount: cut.pieceCount } : {}) } : {}),
     };
   });
+  if (cumulative && !prior.eq(grossContract))
+    throw new SalesInvoiceError('جمع ردیف‌های فروش به مشتری با مبلغ قرارداد همکار برابر نیست.');
   const grossRials = rows.reduce((sum, row) => sum.plus(row.gross), new Decimal(0));
-  if (!source.lines.some(line => line.cutArea)) discountRials = grossRials.mul(discountContract).div(grossContract).toDecimalPlaces(12);
+  if (!cumulative && !source.lines.some(line => line.cutArea)) discountRials = grossRials.mul(discountContract).div(grossContract).toDecimalPlaces(12);
   return {
     schemaVersion: 1, number, loadingNumber: source.loadingNumber, issuedAt: source.issuedAt,
     contractNumber: contract.contractNumber, commercialRevision: contract.revision, contractOutputHash: contract.outputHash,
@@ -70,7 +118,7 @@ export function projectPartnerCustomerDispatchInvoice(
   };
 }
 
-const partnerCustomerPdfLayoutVersion = 6;
+const partnerCustomerPdfLayoutVersion = 8;
 export type PartnerCustomerInvoiceSnapshot = ReturnType<typeof projectPartnerCustomerDispatchInvoice> & { pdfLayoutVersion?: number };
 
 export function partnerCustomerInvoiceDisplayData(snapshot: PartnerCustomerInvoiceSnapshot) {
@@ -79,11 +127,15 @@ export function partnerCustomerInvoiceDisplayData(snapshot: PartnerCustomerInvoi
     ['فروشنده', snapshot.seller.displayName, snapshot.seller.phone, snapshot.seller.address],
     ['خریدار', snapshot.customer.displayName, snapshot.customer.phone, snapshot.customer.address ?? ''],
   ];
-  const rows = snapshot.rows.map((row, index) => [
+  const rows = snapshot.rows.flatMap((row, index) => [[
     printDigits(String(index + 1)), row.productCode, row.description, printDigits(invoiceQuantity(row.finishedArea ?? row.quantity, row.unit)),
-    shipmentUnitLabel(row.unit), money(new Decimal(row.rate)), money(new Decimal(row.gross)),
+    shipmentUnitLabel(row.unit), row.charges || row.aggregateOnly ? '—' : rateText(row.rate), row.charges ? '—' : money(new Decimal(row.gross)),
     row.pieceCount ?? '', row.finishedArea ? printDigits(invoiceQuantity(row.quantity, row.unit)) : '',
-  ]);
+  ], ...(row.charges ?? []).map((part, i) => [
+    printDigits(String(index + 1) + '.' + (i + 1)), part.code, part.description, printDigits(invoiceQuantity(part.quantity, part.unit)),
+    part.unit ? shipmentUnitLabel(part.unit) : '', part.rate ? rateText(part.rate) : '—',
+    money(new Decimal(part.total)), '', '',
+  ])]);
   const totals = [snapshot.grossRials, snapshot.discountRials, snapshot.netRials].map(value => money(new Decimal(value)));
   return { date, parties, rows, totals };
 }
@@ -120,8 +172,21 @@ export function renderPartnerCustomerDispatchInvoice(snapshot: PartnerCustomerIn
         productType: product.productType },
         line.cutArea?.pieceCount ?? issued.print?.loadedPieceCounts?.[line.key]),
       ...countedMeasurements(line, [], product),
-      rate: money(new Decimal(snapshot.rows[index].rate)),
+      rate: snapshot.rows[index].aggregateOnly ? '' : rateText(snapshot.rows[index].rate),
     });
+    const charges = snapshot.rows[index].charges;
+    if (charges) {
+      const stone = group.rows.find(row => row.category === 'سنگ مصرفی');
+      group.rows = [{ ...group.rows[0], rate: '', total: '' }, ...charges.map(part => invoiceMeasurementRow({
+        category: part.category, description: part.description, code: part.code, length: '', width: '',
+        count: part.quantity && !['meter','squareMeter'].includes(part.unit) ? part.quantity : '',
+        linearMeasurement: part.unit === 'meter' ? part.quantity : '',
+        squareMeasurement: part.unit === 'squareMeter' ? part.quantity : '',
+        ...(part.category === 'سنگ مصرفی' && stone ? { width: stone.width, linearMeasurement: stone.linearMeasurement } : {}),
+        rate: part.rate ? rateText(part.rate) + ' / ' + shipmentUnitLabel(part.unit) : '',
+        total: money(new Decimal(part.total)),
+      }))];
+    }
   });
   const parties = shipmentParties(snapshot.customer.displayName, [{
     contractNumber: snapshot.contractNumber, project: snapshot.project?.title ?? '',
@@ -144,7 +209,7 @@ export async function readPartnerCustomerInvoicePresentationPdf(db: InvoiceSourc
   if (bytesHash(document.pdf) !== document.pdfSha256) return null;
   const snapshot = document.snapshot as unknown as PartnerCustomerInvoiceSnapshot;
   if (snapshot?.schemaVersion !== 1 || snapshot.number !== document.number.toString()) return null;
-  if (snapshot.pdfLayoutVersion === partnerCustomerPdfLayoutVersion) return Buffer.from(document.pdf);
+  if (snapshot.pdfLayoutVersion === 6 || snapshot.pdfLayoutVersion === 7 || snapshot.pdfLayoutVersion === partnerCustomerPdfLayoutVersion) return Buffer.from(document.pdf);
   if ([2, 3, 4, 5].includes(snapshot.pdfLayoutVersion ?? 0)) {
     if (!snapshot.rows.some(row => ['متر طول', 'متر مربع'].includes(shipmentUnitLabel(row.unit)) ||
         ((snapshot.pdfLayoutVersion ?? 0) < 4 && shipmentUnitLabel(row.unit) === 'عدد'))) return Buffer.from(document.pdf);
@@ -176,7 +241,7 @@ async function readPartnerInvoiceContract(db: InvoiceSourceReader, source: Issue
   }
   const revision = await db.partnerCaseRevision.findUniqueOrThrow({
     where: { caseId_revision: { caseId, revision: first.partnerCaseRevision } },
-    select: { integrityHash: true, customerProjection: true },
+    select: { integrityHash: true, customerProjection: true, graph: true },
   });
   const parsed = CustomerContractOutputSchema.safeParse(revision.customerProjection);
   if (!parsed.success || revision.integrityHash !== first.partnerIntegrityHash ||
@@ -188,7 +253,7 @@ async function readPartnerInvoiceContract(db: InvoiceSourceReader, source: Issue
   if (await canonicalHash({ purpose: 'PARTNER_CUSTOMER_OUTPUT', owner, content }) !== outputHash) {
     throw new SalesInvoiceError('شواهد قیمت فروش به مشتری همکار معتبر نیست.');
   }
-  return { profileId, contract: parsed.data };
+  return { profileId, contract: parsed.data, graph: revision.graph };
 }
 
 export async function issuePartnerCustomerDispatchInvoice(
@@ -203,7 +268,7 @@ export async function issuePartnerCustomerDispatchInvoice(
     ON CONFLICT ("profileId") DO UPDATE SET "lastNumber" = "partner_dispatch_invoice_sequences"."lastNumber" + 1
     RETURNING "lastNumber" AS number
   `;
-  const snapshot = { ...projectPartnerCustomerDispatchInvoice(source, contract, number.toString()),
+  const snapshot = { ...projectPartnerCustomerDispatchInvoice(source, contract, number.toString(), binding.graph),
     pdfLayoutVersion: partnerCustomerPdfLayoutVersion };
   const pdf = await renderPdf(renderPartnerCustomerDispatchInvoice(snapshot, source, contract.products));
   await tx.partnerCustomerDispatchInvoice.create({ data: { invoiceId, profileId, number,

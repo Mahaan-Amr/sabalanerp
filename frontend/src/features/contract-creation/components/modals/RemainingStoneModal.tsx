@@ -160,7 +160,7 @@ export const RemainingStoneModal: React.FC<RemainingStoneModalProps> = ({
     ? {
         policyVersion: 'calculation-v1',
         pricingPolicyVersion: 'pricing-v1',
-        roundingPolicyVersion: 'rounding-v1',
+        roundingPolicyVersion: 'sales-milli-rial-v1',
         productRowId: parseStableIdentity(
           'product-row',
           remainingStoneConfig.operationPolicyInput?.productRowId ||

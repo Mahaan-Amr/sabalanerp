@@ -18,7 +18,7 @@ import { createSalesInvoiceRouter } from '../services/salesDispatchInvoice/route
 import { createSalesInvoiceService } from '../services/salesDispatchInvoice/service';
 import { SalesInvoiceError } from '../services/salesDispatchInvoice/source';
 import { classifyLoadingDocumentPart, issueLoadingDocuments, LoadingDocumentIssuanceError } from '../services/loadingDocumentIssuance';
-import { mergeDispatchPdfs } from '../services/mergeDispatchPdfs';
+import { DispatchMergeUnavailableError, mergeDispatchPdfs } from '../services/mergeDispatchPdfs';
 import { completeHandoffs } from '../services/dispatchDocuments/completeHandoffs';
 import { readLegacyWaybillReconstruction, recordLegacyReconstructionHandoff,
   reconstructLegacyWaybill, LegacyWaybillReconstructionError } from '../services/legacyWaybillReconstruction';
@@ -33,7 +33,7 @@ import { body, validationResult } from 'express-validator';
 import { protect, AuthRequest } from '../middleware/auth';
 import { requireWorkspaceAccess, WorkspaceRequest, WORKSPACE_PERMISSIONS, WORKSPACES } from '../middleware/workspace';
 import { FeatureRequest, FEATURE_PERMISSIONS, FEATURES, requireAnyNarrowFeatureAccess, requireFeatureAccess, requireNarrowFeatureAccess, type Feature } from '../middleware/feature';
-import { generatePdfFromHtml, generatePdfBufferFromHtml } from '../utils/pdf';
+import { generatePdfFromHtml, generatePdfBufferFromHtml, pdfBrowserAvailable } from '../utils/pdf';
 import { renderContractHtml } from '../utils/printTemplate';
 import { renderAccountingContractHtml } from '../utils/accountingPrintTemplate';
 import { readPartnerInternalDocument, renderPartnerInternalDocumentHtml,
@@ -475,6 +475,11 @@ const issueDispatchDocumentsHandler = (sellerDelegation: boolean) => async (req:
     if (invoiceState.invoices.some(invoice => invoice.status === 'INVALIDATED')) {
       throw new LoadingDocumentIssuanceError('فاکتور موجود نامعتبر است؛ ابتدا حسابداری باید آن را تعیین‌تکلیف کند.');
     }
+    // Check before allocating a waybill number or replacing an existing document.
+    if (!await pdfBrowserAvailable() && (!invoiceState.documentsComplete || !invoiceState.invoices.some(row => row.status === 'ISSUED'))) {
+      return res.status(409).json({ success: false, code: 'DISPATCH_RENDERER_UNAVAILABLE',
+        error: 'ابزار ساخت فایل اسناد در دسترس نیست. پشتیبانی باید مرورگر چاپ سرور را بررسی کند. سپس صدور را دوباره انجام دهید.' });
+    }
     let recoveredWaybillId: string | undefined;
     if (recovery !== undefined) {
       recoveredWaybillId = await recoverLegacyLoadingWaybill(prisma, {
@@ -638,37 +643,49 @@ router.post('/loadings/:loadingId/print-documents', accountingDispatchView, asyn
     if (queueTurnId !== undefined && (typeof queueTurnId !== 'string' || !queueTurnId.trim())) return res.sendStatus(400);
     const context = { actorId: req.user!.id, workspace: 'accounting' as const, queueTurnId };
     const invoices = createSalesInvoiceService(prisma);
-    const state = await invoices.list(context, loadingId, 'print');
-    const issued = state.invoices.filter(invoice => invoice.status === 'ISSUED');
-    if (issued.length !== 1) throw new SalesInvoiceError('برای چاپ همه اسناد، ابتدا فاکتور فروش معتبر صادر کنید.');
-    const revisions = await prisma.logisticsAllocationRevision.findMany({ where: { loadingId, queueTurnId: issued[0].queueTurnId ?? undefined },
-      orderBy: [{ queueTurnId: 'asc' }, { revisionNumber: 'desc' }],
-      select: { queueTurnId: true, candidate: { select: { status: true, waybills: {
-        where: { status: { in: ['ISSUED', 'EXIT_RECORDED'] } }, select: { id: true,
-          legacyReconstruction: { select: { id: true } } } } } } } });
-    const latest = new Map<string, typeof revisions[number]>();
-    for (const revision of revisions) if (!latest.has(revision.queueTurnId)) latest.set(revision.queueTurnId, revision);
-    if (!latest.size || latest.size > 100 || [...latest.values()].some(revision =>
-      revision.candidate?.status !== 'ACCEPTED' || revision.candidate.waybills.length !== 1)) {
-      throw new SalesInvoiceError('بارنامه معتبر همه راننده‌ها برای چاپ لازم است.');
+    const documents: Uint8Array[] = [];
+    let targets = [loadingId];
+    if (req.body?.visit === true) {
+      if (!queueTurnId) return res.sendStatus(400);
+      const members = await prisma.logisticsLoading.findMany({ where: { visitTurnId: queueTurnId, status: 'FINALIZED' },
+        select: { id: true }, orderBy: [{ deliveryOrder: 'asc' }, { createdAt: 'asc' }] });
+      if (!members.some(m => m.id === loadingId)) return res.sendStatus(409);
+      targets = members.map(m => m.id);
     }
-    const waybillBytes: Uint8Array[] = [];
-    for (const revision of latest.values()) {
-      const waybill = revision.candidate!.waybills[0];
-      if (waybill.legacyReconstruction) {
-        const document = await readLegacyWaybillReconstruction(prisma, waybill.id);
-        legacyHandoffs.push({ waybillId: waybill.id, reconstructionId: document.id, pdfSha256: document.pdfSha256 });
-        waybillBytes.push(document.bytes);
-      } else {
-        const handoff = await dispatchDocuments.printHandoff({ waybillId: waybill.id,
-          kinds: ['WAYBILL'], idempotencyKey: randomUUID(), correlationId: randomUUID(), actorId: req.user!.id });
-        handoffs.push(handoff);
-        if (handoff.documents.length !== 1) throw new SalesInvoiceError('فایل بارنامه یکی از راننده‌ها معتبر نیست.');
-        waybillBytes.push(handoff.documents[0].bytes);
+    for (const loadingId of targets) {
+      const state = await invoices.list(context, loadingId, 'print');
+      const issued = state.invoices.filter(invoice => invoice.status === 'ISSUED');
+      if (issued.length !== 1) throw new SalesInvoiceError('برای چاپ همه اسناد، ابتدا فاکتور فروش معتبر صادر کنید.');
+      const revisions = await prisma.logisticsAllocationRevision.findMany({ where: { loadingId, queueTurnId: issued[0].queueTurnId ?? undefined },
+        orderBy: [{ queueTurnId: 'asc' }, { revisionNumber: 'desc' }],
+        select: { queueTurnId: true, candidate: { select: { status: true, waybills: {
+          where: { status: { in: ['ISSUED', 'EXIT_RECORDED'] } }, select: { id: true,
+            legacyReconstruction: { select: { id: true } } } } } } } });
+      const latest = new Map<string, typeof revisions[number]>();
+      for (const revision of revisions) if (!latest.has(revision.queueTurnId)) latest.set(revision.queueTurnId, revision);
+      if (!latest.size || latest.size > 100 || [...latest.values()].some(revision =>
+        revision.candidate?.status !== 'ACCEPTED' || revision.candidate.waybills.length !== 1)) {
+        throw new SalesInvoiceError('بارنامه معتبر همه راننده‌ها برای چاپ لازم است.');
       }
+      const waybillBytes: Uint8Array[] = [];
+      for (const revision of latest.values()) {
+        const waybill = revision.candidate!.waybills[0];
+        if (waybill.legacyReconstruction) {
+          const document = await readLegacyWaybillReconstruction(prisma, waybill.id);
+          legacyHandoffs.push({ waybillId: waybill.id, reconstructionId: document.id, pdfSha256: document.pdfSha256 });
+          waybillBytes.push(document.bytes);
+        } else {
+          const handoff = await dispatchDocuments.printHandoff({ waybillId: waybill.id,
+            kinds: ['WAYBILL'], idempotencyKey: randomUUID(), correlationId: randomUUID(), actorId: req.user!.id });
+          handoffs.push(handoff);
+          if (handoff.documents.length !== 1) throw new SalesInvoiceError('فایل بارنامه یکی از راننده‌ها معتبر نیست.');
+          waybillBytes.push(handoff.documents[0].bytes);
+        }
+      }
+      const invoice = await invoices.download(context, loadingId, issued[0].id, true);
+      documents.push(invoice.bytes, ...waybillBytes);
     }
-    const invoice = await invoices.download(context, loadingId, issued[0].id, true);
-    const pdf = await mergeDispatchPdfs([invoice.bytes, ...waybillBytes]);
+    const pdf = await mergeDispatchPdfs(documents);
     const complete = (status: 'SUCCEEDED' | 'FAILED') => completeHandoffs([
       ...handoffs.map(handoff => () => status === 'SUCCEEDED' ? handoff.complete.succeeded() : handoff.complete.failed('RESPONSE_FAILED')),
       ...legacyHandoffs.map(handoff => () => recordLegacyReconstructionHandoff(prisma, { ...handoff, actorId: req.user!.id, status })),
@@ -683,6 +700,7 @@ router.post('/loadings/:loadingId/print-documents', accountingDispatchView, asyn
       ...handoffs.map(handoff => () => handoff.complete.failed('COMBINED_PRINT_FAILED')),
       ...legacyHandoffs.map(handoff => () => recordLegacyReconstructionHandoff(prisma, { ...handoff, actorId: req.user!.id, status: 'FAILED' })),
     ]); } catch (auditError) { console.error('Combined print failure audit failed:', auditError); }
+    if (error instanceof DispatchMergeUnavailableError) return res.status(503).json({ success: false, error: error.message });
     if (error instanceof LegacyWaybillReconstructionError) return res.status(409).json({ success: false, error: error.message });
     if (error instanceof SalesInvoiceError) return res.status(error.status).json({ success: false, error: error.message });
     return dispatchError(res, error);
@@ -782,7 +800,7 @@ router.get('/driver-distribution', accountingDispatchView, async (req: AuthReque
   const onClose = () => request.abort();
   res.once('close', onClose);
   try {
-    const data = await readDriverDistribution(prisma, { actorId: req.user!.id, before: before ?? undefined,
+    const data = await readDriverDistribution(prisma, { actorId: req.user!.id, performance: req.query.performance === '1', before: before ?? undefined,
       correlationId: randomUUID(), signal: request.signal, ...filters });
     if (!request.signal.aborted) return res.json({ data });
   } catch (error) {
@@ -895,8 +913,9 @@ router.get('/dispatch-candidates', accountingDispatchView, async (req: AuthReque
         id: true, allocationRevisionId: true, status: true, createdAt: true, dispositionAt: true, dispositionReason: true,
         pickupVerification: { select: { verifiedAt: true } },
         allocationRevision: { select: { snapshot: true, loadingId: true, queueTurnId: true, revisionNumber: true,
-          loading: { select: { status: true, loadingNumber: true } } } },
+          loading: { select: { status: true, loadingNumber: true, createdAt: true, visitTurnId: true, deliveryOrder: true, visitTurn: { select: { visitLoadings: { where: { status: 'DRAFT' }, take: 1, select: { id: true } }, addingLoading: true, visitVersion: true } } } } } },
         waybills: { orderBy: { issuedAt: 'asc' }, select: { id: true, number: true, status: true,
+          exitAuthorizations: { where: { OR: [{ guardDiscrepancy: true }, { status: 'ACTIVE', validUntil: { gt: new Date() } }] }, select: { guardDiscrepancy: true, revocationReason: true, status: true } },
           issuedAt: true, voidedAt: true, replacesWaybillId: true,
           legacyReconstruction: { select: { id: true, createdAt: true } },
           physicalExit: { select: { recordedAt: true } },
@@ -911,12 +930,12 @@ router.get('/dispatch-candidates', accountingDispatchView, async (req: AuthReque
       const exitedLoadingIds = new Set<string>();
       const pendingExitLoadingIds = new Set<string>();
       for (const { allocationRevision, waybills } of candidates) {
-        if (waybills.some(waybill => waybill.status === 'EXIT_RECORDED')) exitedLoadingIds.add(allocationRevision.loadingId).add(allocationRevision.queueTurnId);
-        if (waybills.some(waybill => waybill.status === 'ISSUED')) pendingExitLoadingIds.add(allocationRevision.loadingId).add(allocationRevision.queueTurnId);
+        if (waybills.some(waybill => waybill.status === 'EXIT_RECORDED')) exitedLoadingIds.add(allocationRevision.loadingId).add(JSON.stringify([allocationRevision.loadingId, allocationRevision.queueTurnId]));
+        if (waybills.some(waybill => waybill.status === 'ISSUED')) pendingExitLoadingIds.add(allocationRevision.loadingId).add(JSON.stringify([allocationRevision.loadingId, allocationRevision.queueTurnId]));
       }
       const buyerLinksRetired = await dispatchDeliveryReceiptsAreActive(tx);
       const currentInvoiceByLoading = new Map(currentInvoices.map(({ id, number, loadingId, queueTurnId, issuedAt, buyerConfirmation }) => [
-        queueTurnId ?? loadingId, { id, number: number.toString(), issuedAt, ...(restrictedLoadingIds.has(loadingId) ? {} : {
+        queueTurnId ? JSON.stringify([loadingId, queueTurnId]) : loadingId, { id, number: number.toString(), issuedAt, ...(restrictedLoadingIds.has(loadingId) ? {} : {
           buyerConfirmation: buyerConfirmation ? {
             decidedAt: buyerConfirmation.decidedAt,
             hasDiscrepancy: Boolean(buyerConfirmation.discrepancy),
@@ -924,7 +943,7 @@ router.get('/dispatch-candidates', accountingDispatchView, async (req: AuthReque
             linkExpiresAt: buyerConfirmation.linkExpiresAt,
             smsStatus: buyerConfirmation.initialSmsIntent.status,
           } : null,
-          buyerLinkMissingAfterExit: !buyerLinksRetired && !buyerConfirmation && exitedLoadingIds.has(queueTurnId ?? loadingId) && !pendingExitLoadingIds.has(queueTurnId ?? loadingId),
+          buyerLinkMissingAfterExit: !buyerLinksRetired && !buyerConfirmation && exitedLoadingIds.has(queueTurnId ? JSON.stringify([loadingId, queueTurnId]) : loadingId) && !pendingExitLoadingIds.has(queueTurnId ? JSON.stringify([loadingId, queueTurnId]) : loadingId),
         }) },
       ]));
       const invoiceActivity = await tx.salesDispatchInvoice.groupBy({
@@ -980,17 +999,22 @@ router.get('/dispatch-candidates', accountingDispatchView, async (req: AuthReque
         const sepidarInvoices = presentSepidarInvoices(sepidarByLoading.get(allocationRevision.loadingId) ?? []);
         const partnerCase = owner?.partnerCaseId ? partnerCaseById.get(owner.partnerCaseId) : undefined;
         const partnerContractNumber = !partnerProfile ? partnerCase?.customerContract?.contractNumber : undefined;
-        return { ...candidateData, lastActivityAt, currentSalesInvoice: currentInvoiceByLoading.get(allocationRevision.queueTurnId) ?? currentInvoiceByLoading.get(allocationRevision.loadingId) ?? null, loadingId: allocationRevision.loadingId,
+        return { ...candidateData, lastActivityAt, currentSalesInvoice: currentInvoiceByLoading.get(JSON.stringify([allocationRevision.loadingId, allocationRevision.queueTurnId])) ?? currentInvoiceByLoading.get(allocationRevision.loadingId) ?? null, loadingId: allocationRevision.loadingId,
           queueTurnId: allocationRevision.queueTurnId, revisionNumber: allocationRevision.revisionNumber,
           contractNumbers: partnerContractNumber ? [partnerContractNumber] : [],
           sepidarInvoices,
           sepidarLoadingReference: sepidarInvoices[0]?.number ?? null,
+          visitTurnId: allocationRevision.loading.visitTurnId, visitAdding: allocationRevision.loading.visitTurn?.addingLoading || !!allocationRevision.loading.visitTurn?.visitLoadings.length,
+          guardDiscrepancy: waybills.find(w => w.status === 'ISSUED')?.exitAuthorizations.find(a => a.guardDiscrepancy)?.revocationReason,
+          visitAuthorized: waybills.some(w => w.status === 'ISSUED' && w.exitAuthorizations.some(a => a.status === 'ACTIVE')),
+          visitVersion: allocationRevision.loading.visitTurn?.visitVersion, deliveryOrder: allocationRevision.loading.deliveryOrder,
+          loadingCreatedAt: allocationRevision.loading.createdAt,
           loadingStatus: allocationRevision.loading.status,
           canManageSepidarLoadingReference: allocationRevision.loading.status === 'FINALIZED' &&
             maySeeInvoices && !blockedReferenceLoadingIds.has(allocationRevision.loadingId),
           summary: { ...projectAccountingDispatchCandidateSummary(allocationRevision.snapshot), loadingNumber: allocationRevision.loading.loadingNumber },
           partnerCaseNumber: partnerCase?.caseNumber ?? null,
-          waybills: waybills.map(({ _count, ...waybill }) => ({
+          waybills: waybills.map(({ _count, exitAuthorizations, ...waybill }) => ({
             ...waybill, number: waybill.number.toString(), hasWaybillArtifact: _count.documentArtifacts === 1,
           })),
           sellerDelegated: sellerDelegated.has(allocationRevision.loadingId),
@@ -1050,9 +1074,14 @@ router.get('/dispatch-candidates', accountingDispatchView, async (req: AuthReque
         ].map(normalizeDispatchSearch);
         return search.every(token => values.some(value => value.includes(token)));
       });
-      const currentPage = Math.min(page, Math.max(1, Math.ceil(matches.length / pageSize)));
+      const groupKey = (r: typeof ordered[number]) =>
+        r.visitTurnId && r.loadingStatus !== 'CANCELLED' && ['ACCEPTED','PENDING','RETURNED','REJECTED'].includes(r.status)
+          ? 'visit:' + r.visitTurnId : 'row:' + r.id;
+      const keys = [...new Set(matches.map(groupKey))];
+      const currentPage = Math.min(page, Math.max(1, Math.ceil(keys.length / pageSize)));
       const start = (currentPage - 1) * pageSize;
-      const selected = matches.slice(start, start + pageSize);
+      const pageKeys = new Set(keys.slice(start,start + pageSize));
+      const selected = ordered.filter(r => pageKeys.has(groupKey(r)));
       const ids = new Set(selected.map(row => row.id));
       const loadingIds = new Set(selected.map(row => row.loadingId));
       const invoiceCandidatesByLoading = new Map<string, string>();
@@ -1068,7 +1097,7 @@ router.get('/dispatch-candidates', accountingDispatchView, async (req: AuthReque
         documentSummary: undefined,
         ...await hydrate(selected, ordered.filter(row => loadingIds.has(row.loadingId) && !ids.has(row.id))),
         invoiceActionCandidateIds: [...invoiceCandidatesByLoading.values()].filter(id => ids.has(id)),
-        pagination: { page: currentPage, pageSize, total: matches.length },
+        pagination: { page: currentPage, pageSize, total: keys.length },
       };
     });
     res.setHeader('X-Dispatch-Documents-Permission', manage.allowed ? 'MANAGE' : 'VIEW');

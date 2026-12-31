@@ -1,3 +1,4 @@
+import { widthCut, widthCutDigits, widthCutShare, type WidthCut } from '../../widthCut';
 import type { Prisma } from '@prisma/client';
 import { parseCanonicalProductGraph } from '@sabalanerp/contract-product-graph';
 import { EXACT_QUANTITY_SCALE, ExactQuantityDecimal as D } from '../../exactQuantity';
@@ -5,6 +6,8 @@ import type { PartnerLoadingSource } from './repository';
 
 type Decimal = InstanceType<typeof D>;
 type AreaBasis = {
+  salesRounding?: boolean;
+  widthCut?: WidthCut;
   finished: Decimal; material: Decimal; count?: Decimal; pieceArea?: Decimal;
   plannedFinished: Decimal; plannedMaterial: Decimal;
   usedFinished: Decimal; usedMaterial: Decimal; usedCount: Decimal;
@@ -16,6 +19,8 @@ type AreaBasis = {
 // price, retail amount, or inferred sales rate is needed to convert an area.
 export type CutAreaShare = {
   version: 1;
+  salesRounding?: boolean;
+  widthCut?: WidthCut;
   finished: string; material: string;
   totalFinished: string; totalMaterial: string;
   beforeFinished: string; beforeMaterial: string;
@@ -85,7 +90,12 @@ export async function readPartnerLoadingMeasures(tx: Prisma.TransactionClient, s
     if (index < 0 || !plannedMaterial.eq(binding.deliveryItems[index].quantity)) throw new Error('Invalid delivery area');
     const before = binding.deliveryItems.slice(0, index).reduce((sum, item) => sum.plus(item.quantity), new D(0));
     const plannedFinished = share(finished, before.plus(plannedMaterial), material).minus(share(finished, before, material));
-    areas.set(row.productRowId, { finished, material, plannedMaterial, plannedFinished,
+    const cut = widthCut(c.calculationSnapshot.widthCut);
+    if ((cut && (!material.eq(cut.area) || plannedMaterial.decimalPlaces() > widthCutDigits(cut))) ||
+        (c.calculationSnapshot.salesRounding === true && plannedMaterial.decimalPlaces() > 3))
+      throw new Error('مقدار تحویل سنگ مصرفی باید با دقت اعشاری قرارداد مطابقت داشته باشد.');
+    areas.set(row.productRowId, { finished, material, plannedMaterial, plannedFinished, widthCut: cut,
+      salesRounding: c.calculationSnapshot.salesRounding === true,
       pieceArea: pieceArea.gt(0) && pieceArea.mul(count).eq(finished) ? pieceArea : undefined,
       count: count.isInteger() && count.gt(0) ? count : undefined,
       usedFinished: new D(0), usedMaterial: new D(0), usedCount: new D(0),
@@ -147,7 +157,11 @@ export function allocateCutArea(row: AreaBasis, quantity: Prisma.Decimal, inputC
   const deliveryEnd = row.deliveryFinished.plus(finished);
   if (row.conflict || !finished.gt(0) || end.gt(row.finished) || deliveryEnd.gt(row.plannedFinished)) return;
   const materialEnd = deliveryEnd.eq(row.plannedFinished) ? row.plannedMaterial
-    : share(row.plannedMaterial, deliveryEnd, row.plannedFinished);
+    : row.widthCut ? D.min(row.plannedMaterial, widthCutShare(row.widthCut, {
+        contractedQuantity: row.finished.toFixed(), beforeQuantity: '0', afterQuantity: deliveryEnd.toFixed(),
+      }).area) : row.salesRounding
+        ? row.plannedMaterial.mul(deliveryEnd).div(row.plannedFinished).toDP(3, D.ROUND_CEIL)
+        : share(row.plannedMaterial, deliveryEnd, row.plannedFinished);
   const material = materialEnd.minus(row.deliveryMaterial);
   if (!material.gt(0) || row.usedMaterial.plus(material).gt(row.material) ||
       end.eq(row.finished) !== row.usedMaterial.plus(material).eq(row.material)) return;
@@ -156,7 +170,7 @@ export function allocateCutArea(row: AreaBasis, quantity: Prisma.Decimal, inputC
   if (row.count && (count.gt(row.count) || (count.eq(row.count) && end.lt(row.finished)) ||
       (pieceCount && !row.unknownCount && end.eq(row.finished) && !count.eq(row.count)))) return;
   if (!pieceCount) row.unknownCount = true;
-  const result: CutAreaShare = { version: 1, finished: finished.toFixed(), material: material.toFixed(),
+  const result: CutAreaShare = { version: 1, ...(row.salesRounding ? { salesRounding: true } : {}), ...(row.widthCut ? { widthCut: row.widthCut } : {}), finished: finished.toFixed(), material: material.toFixed(),
     totalFinished: row.finished.toFixed(), totalMaterial: row.material.toFixed(),
     beforeFinished: row.usedFinished.toFixed(), beforeMaterial: row.usedMaterial.toFixed(),
     ...(pieceCount ? { pieceCount } : {}) };

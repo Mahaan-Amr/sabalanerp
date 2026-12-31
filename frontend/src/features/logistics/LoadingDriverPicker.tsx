@@ -91,7 +91,7 @@ export function LoadingDriverPicker({
   });
 
   return (
-    <ErpSection title="انتخاب رانندگان آماده بارگیری">
+    <ErpSection title="انتخاب راننده آماده بارگیری">
       <div className="mb-4 flex min-h-11 items-center gap-3">
         <span className="text-sm font-semibold">راننده شخصی</span>
         <CompactSwitch label="راننده شخصی" checked={personalPickup} disabled={pending}
@@ -129,7 +129,7 @@ export function LoadingDriverPicker({
               key={driver.id}
               type="button"
               onClick={() => onToggleDriver(driver)}
-              disabled={pending || reservedForOther || !!failure}
+              disabled={pending || reservedForOther || !!failure || (!personalPickup && selectedIds.length > 0 && !selected)}
               aria-pressed={selected} selected={selected}
               className="min-w-0 p-4 text-right"
             >
@@ -187,7 +187,7 @@ export function LoadingDriverPicker({
       {selectedDrivers.length > 0 && (
         <ErpCard className="mt-4 p-4" tone="info">
           <p className="mb-3 font-semibold text-[var(--sds-text-primary)] dark:text-[var(--sds-text-primary)]">
-            رانندگان انتخاب‌شده
+            راننده انتخاب‌شده
           </p>
           <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
             {selectedDrivers.map((driver) => (

@@ -16,6 +16,10 @@ Search [CONTEXT.md](../../CONTEXT.md) for `مرز حسابداری پرونده 
 
 **Open policy question.** Outside absence mode, can matching financial approval alone authorize Partner dispatch before collection? The [Partner settlement implementation](../../backend/src/services/partnerSales/fulfillment/commercialSettlement.ts) allows more than the settlement and managerial alternatives in the Partner text. Obtain an explicit decision before changing behavior or treating the ordinary approval rule as Partner policy. Losing eligibility blocks further operations and preserves earlier exits.
 
+## Multiple loadings in one visit
+
+[ADR-0169](../adr/0169-carry-independent-loadings-in-one-visit.md) defines the approved target. One Guard Driver Queue Turn can carry multiple single-driver loadings. Each retains independent invoice, waybill, authorization, settlement and applicable delivery outcome. Driver confirmation covers the exact set and Guard records one departure. For this flow the receipt and admission rules below apply per covered loading within that departure. Preserve historical multi-driver evidence. Verify implementation and rollout separately.
+
 ## Who leaves?
 
 - Guard admits ordinary drivers into the shared pool ([ADR-0006](../adr/0006-loading-drivers-enter-shared-pool.md)). Separate driver and vehicle identities ([ADR-0036](../adr/0036-separate-dispatch-driver-and-vehicle-master-data.md)). Preserve the company model and Jalali manufacture year ([ADR-0128](../adr/0128-preserve-company-vehicle-model-and-add-jalali-manufacture-year.md)). External drivers share operations without becoming Personnel ([ADR-0131](../adr/0131-share-driver-operations-with-non-personnel-external-identities.md)). Resolve affected open operations before reassignment or retirement. Suspension blocks eligibility immediately without deleting the assignment ([ADR-0130](../adr/0130-preserve-dispatch-continuity-during-hr-driver-and-vehicle-changes.md)).

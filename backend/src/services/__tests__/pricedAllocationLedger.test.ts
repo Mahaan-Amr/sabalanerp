@@ -189,3 +189,13 @@ assert.throws(
 }
 
 console.log('priced allocation ledger tests passed');
+
+{
+  const source = version();
+  const rows = source.rows.map((row, i) => ({ ...row, salesRounding: true, serviceTarget: i ? '6.7' : '3.3' }));
+  const shipment = allocatePricedRevision({ versions: [{ ...source, rows }], priorEvents: [],
+    lines: [line('1'), line('2'), line('2', { contractItemId: 'item-2', productRowId: 'stable-row-2' })] });
+  assert.equal(shipment.totals.grossAmount, '310.000000000000');
+  assert.equal(shipment.totals.netAmount, '300.000000000000');
+  assert.deepEqual(shipment.events.map(e => Number(e.evidence.serviceAmount)), [1.1, 2.2, 6.7]);
+}

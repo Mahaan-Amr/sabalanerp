@@ -841,7 +841,10 @@ const buildSourceMaterialRows = (
     ? toNumber(smartCutPlan?.sourceLengthConsumedM)
     : 0;
   const sourceLengthM = isSmartCut && totalSourceLengthM > 0
-    ? totalSourceLengthM / sourceQuantity
+    ? smartCutPlan.widthCut
+      ? new Prisma.Decimal(smartCutPlan.widthCut.lengthNumerator).div(smartCutPlan.widthCut.divisor)
+          .div(sourceQuantity).toDP(smartCutPlan.widthCut.rounding === 'width-ceil-v2' ? 3 : 2, Prisma.Decimal.ROUND_CEIL).toNumber()
+      : totalSourceLengthM / sourceQuantity
     : (
         stairStandardLengthM ||
         lengthValueToMeters(product?.standardLengthValue, product?.standardLengthUnit) ||
@@ -2436,7 +2439,7 @@ function historicalDispatchRate(value: string, unit: string) {
 
 /** Dispatch uses the same saved measurement and service rows as contract print. */
 export type DispatchProductPrintRow = Pick<FlatProductRow, 'code' | 'description' | 'category' |
-  'length' | 'width' | 'count' | 'linearMeasurement' | 'squareMeasurement' | 'rate' | 'total'> & { productType?: string };
+  'length' | 'width' | 'count' | 'linearMeasurement' | 'squareMeasurement' | 'rate' | 'total'> & { productType?: string; loadedMaterialAmount?: string };
 
 export function createDispatchProductRows(contractData: unknown, options: {
   currency?: string;

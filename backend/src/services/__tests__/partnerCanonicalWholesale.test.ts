@@ -12,7 +12,7 @@ test('explicit wholesale mandatory replaces only the wholesale percentage and cr
   for (const retailMandatory of [false, true]) {
     const product = { ...row({ requestedAreaSquareMeters: decimal('4'), baseAmountToman: decimal('400'),
       totalAmountToman: decimal(retailMandatory ? '530' : '450'), calculationSnapshot: {
-        partnerPricingBasis: 'ordinary-sale-v1', mandatoryEnabled: retailMandatory,
+        partnerPricingBasis: 'ordinary-sale-v1', salesRounding: true, mandatoryEnabled: retailMandatory,
         mandatoryPercentage: '20', mandatoryAmountToman: retailMandatory ? '80' : '0',
         consumedMotherAreaSquareMeters: '4',
         pricingLines: [{ lineId: 'base-material', quantity: '4', rateToman: '100', amountToman: '400' },
@@ -26,6 +26,10 @@ test('explicit wholesale mandatory replaces only the wholesale percentage and cr
     const disabled = calculatePartnerCanonicalWholesale(product, '150', [], new Map(), { enabled: false, percentage: '10' });
     assert.equal(disabled.componentAmount, '50', 'longitudinal and cross cutting charged, wholesale percentage removed');
     const retail = calculatePartnerCanonicalRetail(product, '200');
+    const longitudinal = { quantity: '3', amount: '30' }, cross = { quantity: '2', amount: '20' };
+    assert.deepEqual(enabled.wholesalePricing?.billingServices, [longitudinal]);
+    assert.deepEqual(disabled.wholesalePricing?.billingServices, [cross, longitudinal]);
+    assert.deepEqual(retail.wholesalePricing?.billingServices, [cross, longitudinal]);
     assert.equal(retail.componentAmount, retailMandatory ? '210' : '50');
     assert.equal(JSON.stringify(product), unchanged, 'physical and retail evidence remains immutable');
   }

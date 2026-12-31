@@ -1,3 +1,5 @@
+import { distributeSalesAmount } from '../salesRounding';
+import { widthCut } from '../widthCut';
 import { usesCentimetrePolicy } from '../contractMetres';
 import { createHash, randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
@@ -733,7 +735,8 @@ export const buildApprovedPricingVersion = (
   if (money(completeGraphTotal, 'Complete canonical graph total') !== money(graph.totalAmountToman, 'Canonical graph total amount')) {
     throw new ApprovedPricingEvidenceError('Canonical graph total conflicts with ordered all-in rows');
   }
-  const selectedDiscountValue = discount.enabled
+  const salesRounding = (data.monetaryRounding as {policyVersion?: string} | undefined)?.policyVersion === 'sales-milli-rial-v1';
+  const rawDiscount = discount.enabled
     ? discount.inputMode === 'AMOUNT_TOMAN'
       ? selectedEligibleBase.eq(contractEligibleBase)
         ? discountValue
@@ -741,6 +744,7 @@ export const buildApprovedPricingVersion = (
           .toDecimalPlaces(12, Prisma.Decimal.ROUND_HALF_UP)
       : selectedEligibleBase.mul(new Prisma.Decimal(discountPercent)).div(100)
     : new Prisma.Decimal(0);
+  const selectedDiscountValue = salesRounding ? rawDiscount.toDP(1, Prisma.Decimal.ROUND_HALF_UP) : rawDiscount;
   const discountAmount = money(selectedDiscountValue, 'Approved pricing discount amount');
   const rawNetAmount = money(gross.minus(selectedDiscountValue), 'Approved pricing net amount');
   // The pricing rows and their totals belong to shipment allocation. Independent
@@ -762,7 +766,8 @@ export const buildApprovedPricingVersion = (
       // Partial invoices retain their precise selected-row obligation. The policy
       // rounds the final Contract total, never individual rows or subsets.
       if (mode !== 'FROM_SELECTED_ITEMS') {
-        const rounded = roundContractPayableTotal(Prisma.Decimal.max(completePayable, 0).toFixed(), currency);
+        const rounded = roundContractPayableTotal(Prisma.Decimal.max(completePayable, 0).toFixed(), currency,
+          record(data.monetaryRounding, 'Contract rounding').policyVersion === 'sales-milli-rial-v1');
         invoiceObligation = money(rounded.roundedAmount, 'Rounded approved invoice amount');
         payableEvidence = {
           productGross: grossAmount,
@@ -898,7 +903,31 @@ export const buildApprovedPricingVersion = (
       }),
     });
   }
+  if (salesRounding && payableEvidence &&
+      !new Prisma.Decimal(netAmount).plus(standaloneServiceTotal).eq(invoiceObligation)) {
+    throw new ApprovedPricingEvidenceError('Shipment rows and independent services do not reconcile to the approved payable');
+  }
+  // The graph and readiness totals remain product-only. Bind only the
+  // separately approved supplement on full invoices, never on a subset.
+  const serviceTargets = salesRounding && payableEvidence && standaloneServiceTotal.gt(0)
+    ? distributeSalesAmount(standaloneServiceTotal.toFixed(), currency, selectedGraphRows.map(row => ({
+      productRowId: row.productRowId, basis: row.totalAmountToman!,
+    }))) : undefined;
+  const widthCuts = selectedGraphRows.flatMap(row => {
+    const product = snapshotByRow.get(row.productRowId);
+    const plan = product?.smartCutPlan as { widthCut?: unknown } | undefined;
+    const cut = widthCut(row.widthCut);
+    if (canonicalApprovedPricingHash(cut ?? null) !== canonicalApprovedPricingHash(plan?.widthCut ?? null))
+      throw new ApprovedPricingEvidenceError('Width-cut measures conflict with the approved product graph');
+    if (!cut) return [];
+    return [{ productRowId: row.productRowId, cut, base: money(row.baseAmountToman, 'Width-cut base') }];
+  });
   const sourceEvidence = {
+    ...(salesRounding ? { salesRounding: true, billing: selectedGraphRows.map(row => ({
+      productRowId: row.productRowId, components: row.salesComponents ?? [],
+      ...(serviceTargets ? { serviceTarget: serviceTargets.get(row.productRowId)! } : {}),
+    })) } : {}),
+    ...(widthCuts.length ? { widthCuts } : {}),
     contractNumber: source.contract.contractNumber,
     customer: canonicalize(customer),
     project: canonicalize(destination.project),

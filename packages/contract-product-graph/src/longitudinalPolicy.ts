@@ -1,3 +1,4 @@
+import { SALES_ROUNDING, salesQuantity } from './contractMonetaryRounding';
 import { calculateLongitudinalGeometry, parseLongitudinalDecimal } from './longitudinalTechnical';
 import Decimal from 'decimal.js';
 import { parseCanonicalDecimal, type CanonicalDecimal } from './canonicalDecimal';
@@ -14,6 +15,7 @@ export type LongitudinalManualField = 'length' | 'width' | 'area' | 'quantity';
 export type LongitudinalDisplayUnit = 'cm' | 'm';
 
 export interface LongitudinalProductInput {
+  readonly materialRounding?: 'width-ceil-v1' | 'width-ceil-v2';
   readonly calculationPolicyVersion: string;
   readonly packingPolicyVersion: string;
   readonly pricingPolicyVersion: string;
@@ -80,6 +82,7 @@ export interface LongitudinalSummaryRow {
 }
 
 export interface LongitudinalProductResult {
+  readonly widthCut?: { rounding?: 'width-ceil-v2'; lengthNumerator: string; divisor: string; width: string; area: string };
   readonly calculationPolicyVersion: string;
   readonly inputHash: string;
   readonly resultHash: string;
@@ -211,6 +214,9 @@ export const parseLongitudinalProductInput = (
     throw new TypeError('Longitudinal quantity must be a non-negative integer or omitted.');
   }
   return {
+    ...(record.materialRounding === undefined ? {} : {
+      materialRounding: enumeration('materialRounding', ['width-ceil-v1', 'width-ceil-v2'] as const)
+    }),
     calculationPolicyVersion: requiredString('calculationPolicyVersion'),
     packingPolicyVersion: requiredString('packingPolicyVersion'),
     pricingPolicyVersion: requiredString('pricingPolicyVersion'),
@@ -323,7 +329,23 @@ export const calculateLongitudinalProduct = (
 
 
   if (!mandatoryPercentage) return { ok: false, conflicts };
-  const consumedMaterialArea = d(facts.consumedMaterialAreaSquareMeters);
+  // Keep the unrounded ratio for staged shipments. Rounding the length
+  // before multiplying by width would charge twice for the same fraction.
+  const strips = facts.packingPlan.placements.length;
+  const split = (input.materialRounding === 'width-ceil-v1' || input.materialRounding === 'width-ceil-v2') && !paidSourceMaterial &&
+    strips > facts.sourcePiecesConsumed && hasLongitudinalCut;
+  const divisor = facts.quantityMode === 'total-linear-meters' ? strips : 1;
+  const Measure = Decimal.clone({ precision: 150 });
+  const lengthNumerator = new Measure(facts.lengthMeters).times(facts.sourcePiecesConsumed);
+  const rawMaterialArea = split
+    ? lengthNumerator.times(input.motherWidthMeters).div(divisor).toDecimalPlaces(input.materialRounding === 'width-ceil-v2' ? 3 : 2, Decimal.ROUND_CEIL)
+    : d(facts.consumedMaterialAreaSquareMeters);
+  const consumedMaterialArea = input.roundingPolicyVersion === SALES_ROUNDING
+    ? new Measure(salesQuantity(rawMaterialArea.toFixed(), true)) : rawMaterialArea;
+  const widthCut = split ? {
+    ...(input.materialRounding === 'width-ceil-v2' ? { rounding: input.materialRounding } : {}),
+    lengthNumerator: lengthNumerator.toFixed(), divisor: String(divisor),
+    width: input.motherWidthMeters, area: consumedMaterialArea.toFixed() } : undefined;
   const pricingLines = [
     {
       lineId: 'base-material',
@@ -363,6 +385,7 @@ export const calculateLongitudinalProduct = (
 
   const resultWithoutHash: Omit<LongitudinalProductResult, 'resultHash'> = {
     calculationPolicyVersion: input.calculationPolicyVersion,
+    ...(widthCut ? { widthCut } : {}),
     inputHash: hashCanonicalValue(withoutUndefined(input)),
     quantityMode: facts.quantityMode,
     lengthMeters: facts.lengthMeters, widthMeters: facts.widthMeters,

@@ -1,4 +1,4 @@
-import { WholesalePricingBreakdownSchema } from './wholesale-pricing';
+import { BillingServicesSchema, WholesalePricingBreakdownSchema } from './wholesale-pricing';
 import { z } from 'zod';
 import { CaseStateSchema, CustomerPaymentPlanSchema, DateSchema, DecimalSchema, DeliverySchema, DisplayPartySchema, CustomerDisplayPartySchema, HashSchema, IdSchema, InstantSchema, MoneySchema, PartnerCustomerConfirmationStateSchema, PartnerPricingStateSchema, PaymentPlanSchema, ProductDisplaySchema, RevisionRefSchema, RevisionSchema, SignedDecimalSchema, TextSchema, TotalsSchema } from './primitives';
 
@@ -13,7 +13,7 @@ export const CustomerContractOutputSchema = z.object({
     productCode: TextSchema.optional(), productType: TextSchema.optional(),
     lengthMeters: DecimalSchema.optional(), widthMeters: DecimalSchema.optional(),
     areaSquareMeters: DecimalSchema.optional(), count: DecimalSchema.optional(),
-    retailLineTotal: DecimalSchema.optional() }).strict()).min(1),
+    retailMaterialAmount: DecimalSchema.optional(), retailServices: BillingServicesSchema.optional(), retailLineTotal: DecimalSchema.optional() }).strict()).min(1),
   project: z.object({ title: TextSchema, address: TextSchema.optional(), managerName: TextSchema.optional() }).strict().optional(),
   totals: TotalsSchema, customerPaymentPlan: CustomerPaymentPlanSchema, deliveries: z.array(DeliverySchema),
   legalText: TextSchema, signatures: z.array(z.object({ name: TextSchema, signedAt: TextSchema }).strict()),

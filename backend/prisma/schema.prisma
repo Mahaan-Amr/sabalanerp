@@ -1208,6 +1208,9 @@ model DispatchMasterDataAudit {
 }
 
 model GuardDriverQueueTurn {
+  visitLoadings LogisticsLoading[] @relation("VisitLoadings")
+  addingLoading Boolean @default(false)
+  visitVersion Int @default(0)
   dispatchInvoices SalesDispatchInvoice[]
   id                    String                        @id @default(cuid())
   driverSource          GuardDriverSource
@@ -1253,8 +1256,8 @@ model GuardDriverQueueTurn {
   events                GuardDriverQueueEvent[]
   allocationDrafts      LogisticsAllocationDraft[]
   allocationRevisions   LogisticsAllocationRevision[]
-  physicalExit          GuardPhysicalExit?
-  manualOutageExit      ManualOutageExit?
+  physicalExit          GuardPhysicalExit[]
+  manualOutageExit      ManualOutageExit[]
   projectReturnCase     ProjectReturnCase?
 
   @@index([status, admittedAt])
@@ -3355,6 +3358,10 @@ enum PhysicalFulfillmentSourceKind {
 }
 
 model LogisticsLoading {
+  visitTurnId String?
+  visitTurn GuardDriverQueueTurn? @relation("VisitLoadings", fields: [visitTurnId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  deliveryOrder Int @default(0)
+  @@index([visitTurnId])
   id                           String                             @id @default(cuid())
   loadingNumber                String                             @unique
   sourceKind                   PhysicalFulfillmentSourceKind      @default(SALES_CONTRACT)
@@ -3643,6 +3650,7 @@ model AccountingDispatchCandidate {
 }
 
 model DispatchPickupVerification {
+  visitEvidence Json?
   candidateId  String   @id
   challengeId  String   @unique
   digest       String
@@ -4183,6 +4191,7 @@ model DriverBiometricTemplate {
 }
 
 model DispatchConfirmationSession {
+  visitEvidence Json?
   id                   String                      @id @default(cuid())
   waybillId            String
   method               String
@@ -4304,6 +4313,7 @@ model DispatchExitAuthorization {
   revokedAt            DateTime?
   revokedBy            String?
   revocationReason     String?
+  guardDiscrepancy     Boolean @default(false)
   consumedAt           DateTime?
   consumedBy           String?
   waybill              AccountingDispatchWaybill   @relation(fields: [waybillId], references: [id], onDelete: Restrict)
@@ -4320,7 +4330,8 @@ model GuardPhysicalExit {
   authorizationId      String?                     @unique
   method               String                      @default("AUTHORIZED_GUARD")
   waybillId            String                      @unique
-  queueTurnId          String                      @unique
+  queueTurnId          String
+  @@index([queueTurnId])
   allocationRevisionId String                      @unique
   occurredAt           DateTime
   recordedAt           DateTime                    @default(now())
@@ -4558,7 +4569,8 @@ model ManualOutageExit {
   paperNumber          String                      @unique
   outageId             String
   waybillId            String                      @unique
-  queueTurnId          String                      @unique
+  queueTurnId          String
+  @@index([queueTurnId])
   allocationRevisionId String                      @unique
   status               ManualOutageExitStatus      @default(PENDING_APPROVALS)
   actualOccurredAt     DateTime

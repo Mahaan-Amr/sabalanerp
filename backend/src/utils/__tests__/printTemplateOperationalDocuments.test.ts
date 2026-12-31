@@ -52,7 +52,7 @@ const linearInvoice = (quantity: string, length: string, count: string, loadedCo
       loadedPieceCounts: loadedCount ? { line: loadedCount } : undefined,
     },
   });
-assert.match(linearInvoice('4.200', '2.1', '۲', undefined, '40'), /<td>۲[٫.]۱<\/td><td>۰٫۴<\/td><td>۲<\/td><td>۴٫۲۰۰<\/td><td>۱٫۶۸<\/td>/);
+assert.match(linearInvoice('4.200', '2.1', '۲', undefined, '40'), /<td>۲[٫.]۱<\/td><td>۰٫۴<\/td><td>۲<\/td><td>۴٫۲<\/td><td>۱٫۶۸<\/td>/);
 assert.match(linearInvoice('104', '1', '۷۵۰'), /<td>۱<\/td><td>۰٫۴<\/td><td>۱۰۴<\/td><td>۱۰۴<\/td><td>۴۱٫۶<\/td>/);
 assert.match(linearInvoice('6', '1٫5', '۲۰', '4'), /<td>۱٫۵<\/td><td>۰٫۴<\/td><td>۴<\/td><td>۶<\/td><td>۲٫۴<\/td>/);
 assert.match(linearInvoice('76', '375', ''), /<td>—<\/td><td>۰٫۴<\/td><td>—<\/td><td>۷۶<\/td><td>۳۰٫۴<\/td>/);
@@ -72,7 +72,7 @@ for (const label of ['صورتحساب فروش کالا و خدمات', 'مشخ
   assert.ok(html.includes(label) && partnerHtml.includes(label), label);
 }
 assert.match(partnerHtml, /همکار آزمایشی/);
-assert.match(partnerHtml, /<td>۱<\/td><td>۰.۴<\/td><td>۲<\/td><td>۲<\/td><td>۰٫۸<\/td><td>۱٬۰۰۰<\/td><td>۲٬۰۰۰<\/td>/);
+assert.match(partnerHtml, /<td>۱<\/td><td>۰٫۴<\/td><td>۲<\/td><td>۲<\/td><td>۰٫۸<\/td><td>۱٬۰۰۰<\/td><td>۲٬۰۰۰<\/td>/);
 assert.match(partnerHtml, /مبلغ پرداختنی<\/td><td>۲٬۰۰۰<\/td>/);
 assert.doesNotMatch(partnerHtml, /PRIVATE-WHOLESALE-LABEL|سنگ سبلان|بلوار دکتر حسابی|شماره فاکتور سپیدار/);
 console.log('operational PDF content, currency, workshop confidentiality and escaped invoice rendering: PASS');

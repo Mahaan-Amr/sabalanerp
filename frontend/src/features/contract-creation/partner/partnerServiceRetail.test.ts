@@ -11,14 +11,14 @@ const services: PartnerRetailServiceRow[] = [
     retailUnitPrice: { amount: '100.4', currency: 'IRT' }, wholesaleUnitPrice: { amount: '80.2', currency: 'IRT' } },
 ];
 
-test('service-only sums exact lines and rounds final payable once with no inquiry', () => {
+test('service-only preserves whole rials and rounds percentage discounts to a rial', () => {
   const summary = partnerRetailSummary([], { amount: '0', currency: 'IRT' }, services);
   assert.ok(summary.valid);
-  assert.equal(summary.retail, '201');
-  assert.equal(summary.wholesale, '160');
+  assert.equal(summary.retail, '200.8');
+  assert.equal(summary.wholesale, '160.4');
   assert.equal(summary.pricingReady, true);
   assert.equal(partnerRetailSubtotal([], 'IRT', services), '200.8');
-  assert.deepEqual(partnerRetailDiscountFromPercent([], '10', 'IRT', services), { amount: '20.08', currency: 'IRT' });
+  assert.deepEqual(partnerRetailDiscountFromPercent([], '10', 'IRT', services), { amount: '20.1', currency: 'IRT' });
 });
 
 test('service totals enforce currency and remain unavailable until wholesale quote exists', () => {

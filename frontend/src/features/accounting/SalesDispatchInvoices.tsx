@@ -58,6 +58,7 @@ export default function SalesDispatchInvoices({
   onIssueAll,
   onVoided,
   onPrintAll,
+  onDownloadPair,
   documentBlockReason,
   groupedIssueBlocked,
   confirmedInvoiceId,
@@ -72,6 +73,7 @@ export default function SalesDispatchInvoices({
   onVoided?: () => Promise<void>;
   onIssueAll?: (recovery?: RecoveryRequest) => Promise<void>;
   onPrintAll?: () => Promise<void>;
+  onDownloadPair?: () => Promise<void>;
   documentBlockReason?: string;
   groupedIssueBlocked?: boolean;
   confirmedInvoiceId?: string;
@@ -205,7 +207,7 @@ export default function SalesDispatchInvoices({
   return (
     <ErpCard className="mt-4 space-y-3 p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <strong>{queueTurnId ? "فاکتور فروش سفر" : "فاکتورهای فروش بارگیری"}</strong>
+        <strong>{queueTurnId ? "اسناد همین بارگیری" : "فاکتورهای فروش بارگیری"}</strong>
         <div className="flex flex-wrap gap-2">
           <ErpButton
             label="به‌روزرسانی فاکتورها" icon={FaSync}
@@ -225,7 +227,7 @@ export default function SalesDispatchInvoices({
             <ErpButton
               icon={FaFileInvoice}
               label={canIssueReplacement ? "صدور فاکتور جایگزین" :
-                onIssueAll ? (data?.invoices.some(i => i.status === "ISSUED") ? "تکمیل صدور بارنامه‌ها" : "صدور بارنامه و فاکتور سفر") : "صدور فاکتور فروش"}
+                onIssueAll ? (data?.invoices.some(i => i.status === "ISSUED") ? "تکمیل اسناد همین بارگیری" : "صدور فاکتور و بارنامه همین بارگیری") : "صدور فاکتور فروش"}
               disabled={
                 pending ||
                 issueBlocked ||
@@ -245,8 +247,13 @@ export default function SalesDispatchInvoices({
               }
             />
           )}
+          {onDownloadPair && data?.documentsComplete && data.invoices.some(invoice => invoice.status === "ISSUED") && (
+            <ErpButton label="دانلود فاکتور و بارنامه همین بارگیری" icon={FaDownload}
+              disabled={pending || Boolean(documentBlockReason)}
+              onClick={() => void run(onDownloadPair, false)} />
+          )}
           {onPrintAll && data?.invoices.some(invoice => invoice.status === "ISSUED") && (
-            <ErpButton label="چاپ فاکتور و بارنامه سفر" icon={FaPrint} variant="soft" disabled={pending || Boolean(documentBlockReason)}
+            <ErpButton label="چاپ فاکتور و بارنامه همین بارگیری" icon={FaPrint} variant="soft" disabled={pending || Boolean(documentBlockReason)}
               onClick={() => void run(onPrintAll)} />
           )}
         </div>

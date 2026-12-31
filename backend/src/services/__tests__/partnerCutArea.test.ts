@@ -79,3 +79,48 @@ test('bulk longitudinal area keeps unknown counts and disputed historical balanc
   assert.equal(remainingFinished(state, '2'), '0');
   assert.equal(allocateCutArea(state, new D('0.75')), undefined);
 });
+
+for (const [areas, expected] of [
+  [['26', '13'], ['707141000', '353559000']],
+  [['13.0013', '25.9987'], ['353609300', '707090700']],
+] as const) test('308 customer invoice separates stone, longitudinal cutting and polish for ' + areas.join(' + '), () => {
+  const productRowId = 'stone308';
+  const state = basis('39', '40');
+  delete state.count;
+  delete state.pieceArea;
+  state.salesRounding = true;
+  state.widthCut = { rounding: 'width-ceil-v2', width: '0.4', lengthNumerator: '300', divisor: '3', area: '40' };
+  const graph = {
+    rows: [{ productRowId, productType: 'longitudinal', commercial: {
+      baseRateToman: '2300000', baseAmountToman: '92000000', totalAmountToman: '106070000',
+      calculationSnapshot: { pricingLines: [{ lineId: 'longitudinal-cut', quantity: '300',
+        rateToman: '30000', amountToman: '9000000' }] },
+    } }],
+    operationGroups: [{ productRowId, operationGroupId: 'group' }],
+    finishingSelections: [{ operationGroupId: 'group', finishingSelectionId: 'polish', name: 'ساب صفر',
+      unit: 'squareMeter', finalQuantity: '39', rateToman: '130000', amountToman: '5070000' }],
+  };
+  const contract = { contractNumber: '101260', revision: 1, products: [{ productRowId, description: 'ترامیت',
+    unit: 'squareMeter', quantity: '40', retailUnitPrice: '2651750', retailLineTotal: '106070000', retailMaterialAmount: '92000000',
+    retailServices: [{ quantity: '300', amount: '9000000' }, { quantity: '39', amount: '5070000' }] }],
+    totals: { currency: 'IRT', net: '106070000', discount: '0', tax: '0', charges: '0',
+      monetaryRounding: { policyVersion: 'sales-milli-rial-v1', currency: 'IRT', sourceAmount: '106070000',
+        roundedAmount: '106070000', difference: '0' } },
+  } as CustomerContractOutput;
+  const invoices = areas.map(finished => {
+    const cutArea = allocateCutArea(state, new D(finished))!;
+    const line = { key: finished, productRowId, unit: 'squareMeter', quantity: cutArea.material, cutArea,
+      contractNumber: '101260', driverId: 'D', project: '', label: '', length: '', width: '0.13',
+      details: [], code: '', grossAmount: '999999', netAmount: '999999', discountAmount: '0' };
+    const source = { lines: [line], issuedAt: '', loadingNumber: finished };
+    const invoice = projectPartnerCustomerDispatchInvoice(source, contract, '308', graph);
+    const charges = invoice.rows[0].charges!;
+    assert.deepEqual(charges.map(c => c.category), ['سنگ مصرفی', 'برش', 'پرداخت سنگ']);
+    for (const charge of charges) assert.equal(new D(charge.quantity).mul(charge.rate).toFixed(), charge.total);
+    assert.equal(charges.reduce((sum, c) => sum.plus(c.total), new D(0)).toFixed(), invoice.netRials);
+    assert.equal(projectPartnerCustomerDispatchInvoice(source, contract, '308').rows[0].charges, undefined);
+    return invoice;
+  });
+  assert.deepEqual(invoices.map(i => i.netRials), expected);
+  assert.equal(new D(invoices[0].netRials).plus(invoices[1].netRials).toFixed(), '1060700000');
+});

@@ -95,7 +95,10 @@ export function partnerPhysicalPrintDetails(productRowId: string, graphValue: un
       // Neither finished length nor billable cut metres measures that stock.
       const material = array(snapshot.pricingLines).find(line => line.lineId === 'base-material');
       area = positive(material?.quantity) || smartArea;
-      if (area) length = new D(area).div(new D(width).mul(count)).toFixed();
+      const cut = object(snapshot.widthCut);
+      if (positive(cut.lengthNumerator) && positive(cut.divisor))
+        length = new D(String(cut.lengthNumerator)).div(String(cut.divisor)).div(count).toDP(cut.rounding === 'width-ceil-v2' ? 3 : 2, D.ROUND_CEIL).toFixed();
+      else if (area) length = new D(area).div(new D(width).mul(count)).toFixed();
       else if (smartTotalLength) length = new D(smartTotalLength).div(count).toFixed();
       else length = positive(array(packing.placements)[0]?.lengthMeters) || length || details.length;
     }

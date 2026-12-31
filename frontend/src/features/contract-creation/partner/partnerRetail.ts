@@ -1,5 +1,5 @@
 import { DecimalSchema, QuantitySchema, type Money } from '@sabalanerp/partner-sales-contracts';
-import { roundContractPayableTotal } from '@sabalanerp/contract-product-graph';
+import { salesQuantity, roundContractPayableTotal } from '@sabalanerp/contract-product-graph';
 import type { PartnerInquiryRow } from '../../partner-sales/inquiries/inquiryPresentation';
 import type { PartnerDraftIntent } from './partnerCaseSubmission';
 
@@ -33,7 +33,7 @@ export interface PartnerRetailServiceRow {
 type FinancialRow = Pick<PartnerRetailRow, 'productRowId' | 'quantity' | 'retailUnitPrice' |
   'retailEffectiveUnitPrice' | 'wholesaleUnitPrice' | 'retailLineTotal' | 'wholesaleLineTotal'>;
 const financialRows = (rows: PartnerRetailRow[], services: readonly PartnerRetailServiceRow[]): FinancialRow[] => [
-  ...rows, ...services.map(service => ({ ...service, productRowId: service.serviceRowId })),
+  ...rows, ...services.map(service => ({ ...service, quantity: DecimalSchema.safeParse(service.quantity).success ? salesQuantity(service.quantity) : service.quantity, productRowId: service.serviceRowId })),
 ];
 
 export function refreshPartnerInquiryRow(row: PartnerRetailRow, inquiryRow: PartnerInquiryRow): PartnerRetailRow {
@@ -101,7 +101,7 @@ function product(left: string, right: string): Decimal {
   return { digits: a.digits * b.digits, scale: a.scale + b.scale };
 }
 function quotedLineTotal(quantity: string, rate: Money, total?: Money): Decimal {
-  if (!total) return product(quantity, rate.amount);
+  if (!total) return decimal(roundContractPayableTotal(display(product(quantity, rate.amount)), rate.currency, true).roundedAmount);
   if (total.currency !== rate.currency) throw new Error('currency mismatch');
   return decimal(total.amount);
 }
@@ -117,7 +117,7 @@ export function partnerPriceLineTotal(lines: readonly { quantity: string; rate: 
     let total = decimal('0');
     for (const line of lines) {
       if (line.rate.currency !== currency) return null;
-      total = add(total, product(line.quantity, line.rate.amount));
+      total = add(total, quotedLineTotal(line.quantity, line.rate));
     }
     return display(total);
   } catch { return null; }
@@ -164,8 +164,8 @@ export function partnerRetailDiscountFromPercent(rows: PartnerRetailRow[], perce
   const subtotal = retailSubtotal(financialRows(rows, services), currency);
   if (!subtotal) return null;
   const rate = decimal(percent);
-  return { amount: display({ digits: subtotal.digits * rate.digits,
-    scale: subtotal.scale + rate.scale + 2 }), currency };
+  return { amount: roundContractPayableTotal(display({ digits: subtotal.digits * rate.digits,
+    scale: subtotal.scale + rate.scale + 2 }), currency, true).roundedAmount, currency };
 }
 
 export function partnerRetailSubtotal(rows: PartnerRetailRow[], currency: Money['currency'],
@@ -195,11 +195,11 @@ export function partnerRetailSummary(rows: PartnerRetailRow[], discount: Money, 
       return { valid: false as const, field: 'quantity' as const, productRowId: row.productRowId, message: 'مقدار و قیمت تأییدشده را بررسی کنید.' };
     }
   }
-  try { retail = add(retail, decimal(discount.amount), true); }
+  try { retail = add(retail, decimal(roundContractPayableTotal(discount.amount, discount.currency, true).roundedAmount), true); }
   catch { return { valid: false as const, field: 'discount' as const, message: 'مبلغ تخفیف را کامل وارد کنید.' }; }
   if (retail.digits < BigInt(0)) return { valid: false as const, field: 'discount' as const, message: 'تخفیف نمی‌تواند از جمع فروش بیشتر باشد.' };
-  const retailPayable = roundContractPayableTotal(display(retail), discount.currency).roundedAmount;
-  const wholesalePayable = roundContractPayableTotal(display(wholesale), discount.currency).roundedAmount;
+  const retailPayable = roundContractPayableTotal(display(retail), discount.currency, true).roundedAmount;
+  const wholesalePayable = roundContractPayableTotal(display(wholesale), discount.currency, true).roundedAmount;
   const difference = add(decimal(retailPayable), decimal(wholesalePayable), true);
   return { valid: true as const, pricingReady, wholesale: pricingReady ? wholesalePayable : undefined,
     retail: retailPayable, difference: pricingReady ? display(difference) : undefined,

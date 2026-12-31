@@ -13,6 +13,6 @@ export function partnerContractPayableTotal(value: unknown): string {
 
 export function roundPartnerContractTotals(totals: Omit<ReturnType<typeof TotalsSchema.parse>, 'payable' | 'monetaryRounding'>) {
   const monetaryRounding = roundContractPayableTotal(
-    sumContractMonetaryAmounts([totals.net, `-${totals.discount}`, totals.tax, totals.charges]), totals.currency);
+    sumContractMonetaryAmounts([totals.net, `-${totals.discount}`, totals.tax, totals.charges]), totals.currency, true);
   return TotalsSchema.parse({ ...totals, payable: monetaryRounding.roundedAmount, monetaryRounding });
 }

@@ -1,3 +1,4 @@
+import { SALES_ROUNDING, salesQuantity } from './contractMonetaryRounding';
 import { calculateStairLayerGeometry } from './stairLayerTechnical';
 import { replayLayerSequence } from './layerReplay';
 import { calculateLayerSideOperations } from './layerSideOperations';
@@ -517,7 +518,8 @@ export const calculateStairLayerConfiguration = ({
     if (!sideOperations.ok) return { ok: false, conflicts: sideOperations.conflicts };
     const sideOperationResults = sideOperations.results;
     const layerQuantity = facts.catalogQuantity;
-    const newMaterialQuantity = facts.materialSourceSplit.newMaterialSquareMeters;
+    const newMaterialQuantity = input.roundingPolicyVersion === SALES_ROUNDING
+      ? salesQuantity(facts.materialSourceSplit.newMaterialSquareMeters, true) : facts.materialSourceSplit.newMaterialSquareMeters;
     const paidMaterialQuantity = facts.materialSourceSplit.paidMaterialSquareMeters;
     const pricing = calculatePricing({
       policyVersion: input.pricingPolicyVersion,

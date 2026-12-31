@@ -1,3 +1,4 @@
+import { salesQuantity } from '@sabalanerp/contract-product-graph';
 import {
   calculatePricing, executeProductGraphCommand, parseCanonicalDecimal, parseStableIdentity,
   type CalculationPolicySnapshot, type CanonicalProductGraph, type CatalogSnapshot, type AddRowSellerIntent,
@@ -102,7 +103,9 @@ export function compilePartnerTechnicalGraph(input: unknown, context: PartnerTec
       if (row.family === 'prepared' || row.family === 'volumetric') {
         const rates = evidence[0].preparedRates?.filter(rate => rate.kind === row.configuration.kind && rate.unit === row.configuration.unit) ?? [];
         if (rates.length !== 1) return { ok: false, error: partnerError('INTEGRITY_CONFLICT') };
-        const quantity = parseCanonicalDecimal(row.configuration.quantity!);
+        const quantity = context.policy.rounding === 'sales-milli-rial-v1' && row.configuration.unit !== 'count'
+          ? salesQuantity(row.configuration.quantity!, row.configuration.unit === 'squareMeter')
+          : parseCanonicalDecimal(row.configuration.quantity!);
         const rateToman = enteredRate ?? parseCanonicalDecimal(rates[0].rateToman);
         const pricing = calculatePricing({ policyVersion: context.policy.pricing, roundingPolicyVersion: context.policy.rounding,
           lines: [{ lineId: row.productRowId, quantity, rateToman }] });
@@ -116,7 +119,7 @@ export function compilePartnerTechnicalGraph(input: unknown, context: PartnerTec
       } else if (row.family === 'longitudinal') {
         const pricing = evidence[0].longitudinal;
         if (!pricing || !snapshot.facts.motherWidthMeters) return { ok: false, error: partnerError('INTEGRITY_CONFLICT') };
-        intent = { ...intent, productPolicyInput: { ...pricing, ...row.configuration,
+        intent = { ...intent, productPolicyInput: { ...pricing, ...row.configuration, materialRounding: 'width-ceil-v2',
           ...(enteredRate === undefined ? {} : { baseRateToman: enteredRate }),
           ...versions,
           mandatoryPercentage: decimal(row.configuration.mandatoryPercentage) ?? pricing.mandatoryPercentage,
@@ -228,7 +231,8 @@ export function compilePartnerTechnicalGraph(input: unknown, context: PartnerTec
   // A new technical revision uses exactly the ordinary Sale family basis.
   // Historical saved graphs keep their previous negotiated-unit semantics.
   graph = { ...graph, rows: graph.rows.map(row => ({ ...row, commercial: { ...row.commercial,
-    calculationSnapshot: { ...row.commercial.calculationSnapshot, partnerPricingBasis: 'ordinary-sale-v1' } } })) };
+    calculationSnapshot: { ...row.commercial.calculationSnapshot, partnerPricingBasis: 'ordinary-sale-v1',
+      ...(context.policy.rounding === 'sales-milli-rial-v1' ? { salesRounding: true } : {}) } } })) };
   try { return { ok: true, value: { graph, preview: preview.value, measures: technicalGraphMeasures(graph) } }; }
   catch { return { ok: false, error: partnerError('INTEGRITY_CONFLICT') }; }
 }

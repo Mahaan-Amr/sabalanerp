@@ -164,9 +164,7 @@ type DeliveryReceiptHistory = {
 type DeliveryHistoryTurn = {
   turn: Prisma.GuardDriverQueueTurnGetPayload<{ select: typeof queueTurnSummary }>;
   driverPhone?: string | null;
-  loadingId?: string;
-  revisionId?: string;
-  waybillNumber?: string;
+  documents: { loadingId: string; revisionId: string; waybillNumber: string; exitId: string }[];
   deliveryReceipts: DeliveryReceiptHistory[];
 };
 
@@ -240,12 +238,12 @@ router.get('/canonical-driver-queue', protect, canonicalQueueRead, async (req: W
     const where: Prisma.GuardDriverQueueTurnWhereInput = {
       ...visibleQueueTurns,
       AND: [...search, { OR: managerOnly ? [
-        { physicalExit: { deliveryReceipt: actionableReceipt } },
-        { manualOutageExit: { status: 'REGISTERED', deliveryReceipt: actionableReceipt } },
+        { physicalExit: { some: { deliveryReceipt: actionableReceipt } } },
+        { manualOutageExit: { some: { status: 'REGISTERED', deliveryReceipt: actionableReceipt } } },
       ] : [
         { status: { in: [...historicalQueueStatuses] } },
-        { physicalExit: { isNot: null } },
-        { manualOutageExit: { status: 'REGISTERED' } },
+        { physicalExit: { some: {} } },
+        { manualOutageExit: { some: { status: 'REGISTERED' } } },
       ] }],
     };
     const skip = (page - 1) * pageSize;
@@ -324,18 +322,19 @@ router.get('/canonical-driver-queue', protect, canonicalQueueRead, async (req: W
           turn,
           driverPhone: redacted || managerOnly ? undefined : admittedDriverPhone(turn.admissionSnapshot)
             ?? (externalDriver?.phone.trim() || internalDriver?.personnel.biometricEnrollments[0]?.confirmationPhone.trim() || null),
-          loadingId: managerOnly ? undefined : departures[0]?.allocationRevision.loadingId,
-          revisionId: managerOnly ? undefined : departures[0]?.allocationRevision.id,
-          waybillNumber: departures[0]?.waybill.number.toString(),
+          documents: managerOnly || redacted ? [] : departures.map(d => ({
+            loadingId: d.allocationRevision.loadingId, revisionId: d.allocationRevision.id,
+            waybillNumber: d.waybill.number.toString(), exitId: d.id,
+          })),
           deliveryReceipts,
         });
       }
       return { history, total };
     });
     const invoices = await readGuardLoadingInvoiceNumbers(prisma, { actorId: req.user!.id, correlationId: randomUUID() },
-      redacted ? [] : history.flatMap(({ loadingId }) => loadingId ?? []),
-      redacted ? [] : history.flatMap(({ revisionId }) => revisionId ?? []));
-    const data = history.map(({ turn, loadingId, waybillNumber, driverPhone, deliveryReceipts }) => {
+      history.flatMap(row => row.documents.map(d => d.loadingId)),
+      history.flatMap(row => row.documents.map(d => d.revisionId)));
+    const data = history.map(({ turn, documents, driverPhone, deliveryReceipts }) => {
       if (managerOnly) {
         const original = turn.admissionSnapshot as { driver?: { firstName?: string; lastName?: string }; plate?: { plate?: string } } | null;
         return { id: turn.id, status: turn.status, admittedAt: turn.admittedAt,
@@ -344,13 +343,25 @@ router.get('/canonical-driver-queue', protect, canonicalQueueRead, async (req: W
             plate: { plate: original?.plate?.plate },
           }, deliveryReceipts };
       }
-      const invoiceNumbers = loadingId ? {
-        ...(invoices.has(loadingId) && waybillNumber && { waybillNumber }),
-        ...invoices.get(loadingId), ...invoices.get(JSON.stringify([loadingId, turn.id])),
-      } : undefined;
+      const visible = documents.filter(d => invoices.has(d.loadingId)).map(d => ({
+        ...d, ...invoices.get(d.loadingId), ...invoices.get(JSON.stringify([d.loadingId, turn.id])),
+      }));
+      const sales = visible.flatMap(d => d.salesInvoiceNumber ?? []);
+      const sepidar = [...new Set(visible.flatMap(d => d.sepidarInvoiceNumbers ?? []))];
+      const invoiceNumbers = {
+        ...(visible.length && { waybillNumber: visible.map(d => d.waybillNumber).join('، ') }),
+        ...(sales.length && { salesInvoiceNumber: sales.join('، ') }),
+        ...(sepidar.length && { sepidarInvoiceNumbers: sepidar }),
+      };
+      const byExit = new Map(visible.map(d => [d.exitId, d]));
+      const receipts = deliveryReceipts.map(receipt => {
+        const document = byExit.get(receipt.exitId);
+        return documents.length > 1 && document ? { ...receipt, waybillNumber: document.waybillNumber,
+          salesInvoiceNumber: document.salesInvoiceNumber } : receipt;
+      });
       return { ...responseTurn(turn, redacted), ...(driverPhone !== undefined && { driverPhone }),
         ...invoiceNumbers,
-        ...(deliveryReceipts.length && { deliveryReceipts }) };
+        ...(receipts.length && { deliveryReceipts: receipts }) };
     });
     return res.json({ success: true, data,
       capabilities, pagination: { page, pageSize, total } });

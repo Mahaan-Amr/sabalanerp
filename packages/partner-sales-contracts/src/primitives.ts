@@ -26,7 +26,7 @@ export const PartnerCustomerConfirmationStateSchema = z.enum(['NOT_SENT', 'SENT'
 export const RevisionRefSchema = z.object({ caseId: IdSchema, revision: RevisionSchema, integrityHash: HashSchema }).strict();
 export const MoneySchema = z.object({ amount: DecimalSchema, currency: z.enum(['IRR', 'IRT']) }).strict();
 export const TotalsSchema = z.object({ net: DecimalSchema, discount: DecimalSchema, tax: DecimalSchema, charges: DecimalSchema, payable: DecimalSchema, currency: z.enum(['IRR', 'IRT']),
-  monetaryRounding: z.object({ policyVersion: z.literal('contract-payable-whole-unit-v1'), currency: z.string().min(1),
+  monetaryRounding: z.object({ policyVersion: z.enum(['contract-payable-whole-unit-v1', 'sales-milli-rial-v1']), currency: z.string().min(1),
     sourceAmount: DecimalSchema, roundedAmount: DecimalSchema, difference: SignedDecimalSchema }).strict().optional(),
 }).strict();
 export type RevisionRef = z.infer<typeof RevisionRefSchema>;

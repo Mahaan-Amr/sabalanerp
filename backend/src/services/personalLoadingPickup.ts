@@ -24,6 +24,7 @@ export async function selectLoadingTransport(db: PrismaClient, input: {
       guardQueueTurns: { where: { status: 'RESERVED_FOR_LOADING' } },
     } });
     if (!loading) throw new GuardQueueValidationError('بارگیری پیدا نشد.');
+    if (loading.visitTurnId) throw new GuardQueueConflictError('تغییر نوع حمل در مراجعهٔ مشترک مجاز نیست.');
     if (loading.status !== 'DRAFT') throw new GuardQueueConflictError('فقط نوع بارگیری پیش‌نویس قابل تغییر است.');
     const personal = loading.guardQueueTurns.find(turn => turn.driverSource === 'PERSONAL_PICKUP');
     if (input.mode === 'PERSONAL' && personal && loading.guardQueueTurns.length === 1) return { turn: personal };

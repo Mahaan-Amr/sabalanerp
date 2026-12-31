@@ -28,7 +28,7 @@ test('partner financial review shows Sabalan amount, settlement, tax and history
   assert.match(html, /دریافت‌ها و مانده/);
   assert.match(html, /۹۰۰٬۰۰۰/);
   assert.match(html, /وضعیت مالیات/);
-  assert.match(html, /تاریخچه/);
+  assert.match(html, /تاریخچه.*تأیید مالی صورتحساب.*ایجاد پیش‌نویس صورتحساب/s);
   assert.doesNotMatch(html, /شماره فاکتور سیستمی/);
   assert.doesNotMatch(html, /partner-financial-1/);
 });
@@ -66,7 +66,7 @@ test('partner witness products remain visible when no invoice items exist', () =
   assert.doesNotMatch(html, /meter/);
 });
 
-test('financial review links to source case and shows witness fingerprint without leaking unknown English units', () => {
+test('financial review links to source case and hides witness fingerprint without leaking unknown English units', () => {
   const html = renderToStaticMarkup(<AccountingFinancialRecordReview
     record={{ id: 'partner-evidence', sourceKind: 'PARTNER_INTERNAL_RECORD', status: 'DRAFT', amount: '9000',
       currency: 'IRR', createdAt: '2026-09-20T10:00:00.000Z', partnerContext: {
@@ -78,7 +78,7 @@ test('financial review links to source case and shows witness fingerprint withou
   />);
   assert.match(html, /href="\/dashboard\/accounting\/contracts\/partner\/case-1"/);
   assert.doesNotMatch(html, /dashboard\/sales\/partner-cases/);
-  assert.match(html, /اثر انگشت شاهد منشأ: aabbcc/);
+  assert.doesNotMatch(html, /اثر انگشت شاهد منشأ|aabbcc/);
   assert.match(html, /واحد نیازمند بررسی/);
   assert.doesNotMatch(html, /mysteryUnit/);
 });

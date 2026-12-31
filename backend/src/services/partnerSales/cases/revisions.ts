@@ -1,3 +1,5 @@
+import { Prisma } from '@prisma/client';
+import { salesAmountToman } from '@sabalanerp/contract-product-graph';
 import { parseCanonicalProductGraph, projectCanonicalProductGraph, type CanonicalProductGraph } from '@sabalanerp/contract-product-graph';
 import {
   CaseDraftIntentSchema, PaymentPlanSchema, canonicalHash, partnerError, roundPartnerContractTotals,
@@ -18,7 +20,7 @@ export type ResolvedCaseDraft = {
   technicalSnapshot: PartnerTechnicalSavedView;
   rows: Array<{ productRowId: string; configurationHash: string; quantity: string; unit: string;
     precisionPolicyVersion: string; description: string; productCode?: string; retailUnitPriceAmount: string;
-    wholesaleUnitPriceAmount?: string; wholesalePricing?: WholesalePricingBreakdown; retailLineTotalAmount?: string; wholesaleLineTotalAmount?: string }>;
+    wholesaleUnitPriceAmount?: string; wholesalePricing?: WholesalePricingBreakdown; retailMaterialAmount?: string; retailServices?: WholesalePricingBreakdown['billingServices']; retailLineTotalAmount?: string; wholesaleLineTotalAmount?: string }>;
   partner: DisplayParty; customer: Omit<DisplayParty, 'address'> & { address?: string }; project?: { title: string; address?: string }; legalText: string;
   sabalanPaymentPlan: ReturnType<typeof PaymentPlanSchema.parse>;
   additionalMaterialApprovals?: Array<{ pricingSubjectId: string; configurationHash: string;
@@ -89,16 +91,19 @@ export function buildRevisionEvidence(input: { command: Extract<PartnerCommand, 
       ...(graph.widthMeters ? { widthMeters: graph.widthMeters } : {}),
       ...(graph.areaSquareMeters ? { areaSquareMeters: graph.areaSquareMeters } : {}),
       ...(graph.quantity ? { count: graph.quantity } : {}) } : {}),
+    ...(row.retailServices ? { retailServices: row.retailServices } : {}),
+    ...(row.retailMaterialAmount !== undefined ? { retailMaterialAmount: row.retailMaterialAmount } : {}),
     retailLineTotal: row.retailLineTotalAmount ?? multiply(row.quantity, row.retailUnitPrice.amount) }); });
   for (const service of services) products.push({ productRowId: service.serviceRowId, description: service.title,
     quantity: service.quantity, unit: service.unit, productType: 'service', retailUnitPrice: service.retailUnitPrice.amount,
-    wholesaleUnitPrice: service.wholesaleUnitPriceAmount, retailLineTotal: multiply(service.quantity, service.retailUnitPrice.amount),
-    wholesaleLineTotal: multiply(service.quantity, service.wholesaleUnitPriceAmount), configurationHash: service.rateEvidenceId });
+    wholesaleUnitPrice: service.wholesaleUnitPriceAmount, retailLineTotal: salesAmountToman(multiply(service.quantity, service.retailUnitPrice.amount)),
+    wholesaleLineTotal: salesAmountToman(multiply(service.quantity, service.wholesaleUnitPriceAmount)), configurationHash: service.rateEvidenceId });
   // Effective unit rates can repeat; source totals are the server's exact row evidence.
   const retailNet = sum(products.map(row => row.retailLineTotal));
   const wholesaleNet = pricingReady
     ? sum(products.map(row => row.wholesaleLineTotal ?? multiply(row.quantity, row.wholesaleUnitPrice!))) : undefined;
-  const discount = input.command.intent.retailDiscount.amount;
+  const discount = currency === 'IRT' ? salesAmountToman(input.command.intent.retailDiscount.amount)
+    : new Prisma.Decimal(input.command.intent.retailDiscount.amount).toDP(0, Prisma.Decimal.ROUND_HALF_UP).toFixed();
   if (input.command.intent.retailDiscount.currency !== currency || subtract(retailNet, discount).startsWith('-')) {
     return { ok: false, error: partnerError('INVALID_PAYLOAD') } as const;
   }
@@ -148,7 +153,7 @@ export function buildRevisionEvidence(input: { command: Extract<PartnerCommand, 
     partySnapshots: { partner: input.resolved.partner, customer: input.resolved.customer },
     pricingState: pricingReady ? 'READY_TO_FINALIZE' as const : 'AWAITING_INQUIRY' as const,
     wholesaleEnvelope: pricingReady ? { schemaVersion: 1, status: 'PRICED' as const,
-      products: products.map(({ retailUnitPrice: _retail, ...row }) => row),
+      products: products.map(({ retailUnitPrice: _retail, retailServices: _services, ...row }) => row),
       totals: wholesaleTotals!, termsVersionId: input.resolved.sabalanTermsVersionId }
       : { schemaVersion: 1, status: 'UNPRICED' as const, products: [] },
     retailEnvelope: { schemaVersion: 1, products: products.map(({ wholesaleUnitPrice: _wholesale, wholesaleLineTotal: _wholesaleTotal, wholesalePricing: _wholesalePricing, approvalEvidenceId: _approval,

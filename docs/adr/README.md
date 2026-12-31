@@ -191,6 +191,9 @@ For a new decision use the next unused four-digit number above the current maxim
 - [0166 · Allow immediate driver OTP in Accounting dispatch](0166-allow-immediate-driver-otp.md)
 - [0167 · روش ثبت مرجوعی پروژه بر اساس واحد محصول](0167-keep-project-return-measurement-independent-of-sale-unit.md)
 - [0168 · تفکیک متراژ قطعه آماده و سنگ مصرفی در بارگیری](0168-separate-finished-and-billable-dispatch-areas.md)
+- [0169 · حمل چند بارگیری مستقل در یک سفر](0169-carry-independent-loadings-in-one-visit.md)
+- [0170 · گرد کردن سهم سنگ مصرفی در برش عرضی سنگ طولی](0170-round-width-cut-material-per-loading.md)
+- [0171 · گرد کردن سنگ، خدمات و مبلغ در فروش داخلی و همکار](0171-sales-rounding.md)
 
 ## Historical decisions
 

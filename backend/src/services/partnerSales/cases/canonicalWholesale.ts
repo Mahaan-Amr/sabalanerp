@@ -1,3 +1,4 @@
+import { salesComponents } from '../../salesRounding';
 import { Prisma } from '@prisma/client';
 import type { WholesalePricingBreakdown } from '@sabalanerp/partner-sales-contracts';
 import {
@@ -69,10 +70,13 @@ export function partnerQuotedQuantity(row: CanonicalProductRow) {
 export function calculatePartnerCanonicalWholesale(row: CanonicalProductRow,
   approvedMaterialRateToman: string, layers: readonly CanonicalLayerConfiguration[] = [],
   additionalMaterialRates: ReadonlyMap<string, string> = new Map(), wholesaleMandatory?: unknown,
-  additionalMandatoryPolicies: ReadonlyMap<string, unknown> = new Map()): PartnerCanonicalWholesale {
+  additionalMandatoryPolicies: ReadonlyMap<string, unknown> = new Map(),
+  operations: Parameters<typeof salesComponents>[1] = []): PartnerCanonicalWholesale {
   const base = new Prisma.Decimal(row.commercial.baseAmountToman ?? '0');
   const total = new Prisma.Decimal(row.commercial.totalAmountToman ?? '0');
   const snapshot = row.commercial.calculationSnapshot;
+  const price = (amount: Prisma.Decimal) => snapshot?.salesRounding === true
+    ? amount.toDP(1, Prisma.Decimal.ROUND_HALF_UP) : amount;
   const chargeMaterial = !base.isZero();
   const materialQuantity = chargeMaterial ? partnerQuotedQuantity(row) : new Prisma.Decimal(0);
   if (chargeMaterial && materialQuantity.lte(0)) throw new Error('Canonical Partner pricing quantity is missing');
@@ -83,14 +87,14 @@ export function calculatePartnerCanonicalWholesale(row: CanonicalProductRow,
     const rate = layer.input.source.catalogProductId === row.catalogProductId
       ? approvedMaterialRateToman : additionalMaterialRates.get(layer.input.source.catalogProductId);
     if (!rate) throw new Error('Approved additional material rate is missing');
-    return sum.plus(new Prisma.Decimal(layer.result.materialSourceSplit.newMaterialSquareMeters).mul(rate));
+    return sum.plus(price(new Prisma.Decimal(layer.result.materialSourceSplit.newMaterialSquareMeters).mul(rate)));
   }, new Prisma.Decimal(0));
-  const materialAmount = materialQuantity.mul(approvedMaterialRateToman);
+  const materialAmount = price(materialQuantity.mul(approvedMaterialRateToman));
   let componentAmount = total.minus(base).minus(originalLayerMaterial);
   const explicitMandatory = readWholesaleMandatory(wholesaleMandatory);
   const mandatoryCharges: WholesalePricingBreakdown['mandatoryCharges'] = [];
   const addMandatory = (subjectId: string, basis: Prisma.Decimal, percentage: string) => {
-    const amount = basis.mul(percentage).div(100);
+    const amount = price(basis.mul(percentage).div(100));
     mandatoryCharges.push({ subjectId, basisAmount: canonical(basis), percentage, amount: canonical(amount) });
     return amount;
   };
@@ -107,17 +111,23 @@ export function calculatePartnerCanonicalWholesale(row: CanonicalProductRow,
     if (componentAmount.isNegative()) throw new Error('Canonical component amount is invalid');
     if (explicitMandatory === undefined) componentAmount = componentAmount.plus(addMandatory(row.productRowId, materialAmount, canonical(percentage)));
   }
+  let serviceSnapshot: unknown = snapshot;
   if (chargeMaterial && explicitMandatory) {
     if (explicitMandatory.enabled) componentAmount = componentAmount.plus(addMandatory(row.productRowId, materialAmount, explicitMandatory.percentage));
     const lines = Array.isArray(snapshot?.pricingLines) ? snapshot.pricingLines.filter(isObjectRecord) : [];
     const crossCuts = lines.filter(line => line.lineId === 'crossCutRateToman' || line.lineId === 'cross-cut');
+    const repriced = new Map<unknown, string>();
     for (const line of crossCuts) {
       if (typeof line.amountToman !== 'string' || typeof line.quantity !== 'string' || typeof line.rateToman !== 'string') {
         throw new Error('Missing frozen cross-cut pricing evidence');
       }
       componentAmount = componentAmount.minus(line.amountToman);
-      if (!explicitMandatory.enabled) componentAmount = componentAmount.plus(new Prisma.Decimal(line.quantity).mul(line.rateToman));
+      const amount = explicitMandatory.enabled ? new Prisma.Decimal(0) : price(new Prisma.Decimal(line.quantity).mul(line.rateToman));
+      componentAmount = componentAmount.plus(amount);
+      repriced.set(line, canonical(amount));
     }
+    if (repriced.size) serviceSnapshot = { ...snapshot, pricingLines: lines.map(line =>
+      repriced.has(line) ? { ...line, amountToman: repriced.get(line)! } : line) };
   }
   for (const layer of rowLayers) {
     if (layer.input.source.kind !== 'new-material') continue;
@@ -127,20 +137,23 @@ export function calculatePartnerCanonicalWholesale(row: CanonicalProductRow,
     const rate = mainStone ? approvedMaterialRateToman : additionalMaterialRates.get(layer.input.source.catalogProductId);
     if (!rate) throw new Error('Approved additional material rate is missing');
     if (policy.enabled) componentAmount = componentAmount.plus(addMandatory(`layer-material:${layer.layerConfigurationId}`,
-      new Prisma.Decimal(layer.result.materialSourceSplit.newMaterialSquareMeters).mul(rate), policy.percentage));
+      price(new Prisma.Decimal(layer.result.materialSourceSplit.newMaterialSquareMeters).mul(rate)), policy.percentage));
     for (const line of layer.result.cuttingPricingLines ?? []) if (line.lineId.endsWith(':cut:cross')) {
       componentAmount = componentAmount.minus(line.amountToman);
-      if (!policy.enabled) componentAmount = componentAmount.plus(new Prisma.Decimal(line.quantity).mul(line.rateToman));
+      if (!policy.enabled) componentAmount = componentAmount.plus(price(new Prisma.Decimal(line.quantity).mul(line.rateToman)));
     }
   }
   if (componentAmount.isNegative()) throw new Error('Canonical component amount is invalid');
   const finalMaterial = canonical(materialAmount.plus(repricedLayerMaterial));
+  const billingServices = snapshot?.salesRounding === true
+    ? salesComponents(serviceSnapshot, operations).filter(part => !part.material).map(({ quantity, amount }) => ({ quantity, amount }))
+    : undefined;
   const finalTotal = canonical(materialAmount.plus(repricedLayerMaterial).plus(componentAmount));
   return { materialQuantity: canonical(materialQuantity), materialAmount: finalMaterial,
     componentAmount: canonical(componentAmount), totalAmount: finalTotal,
-    ...(explicitMandatory || additionalMandatoryPolicies.size ? { wholesalePricing: {
+    ...(snapshot?.salesRounding === true || explicitMandatory || additionalMandatoryPolicies.size ? { wholesalePricing: {
       materialAmount: finalMaterial, componentAmount: canonical(componentAmount.minus(mandatoryCharges.reduce((sum, line) => sum.plus(line.amount), new Prisma.Decimal(0)))),
-      totalAmount: finalTotal, mandatoryCharges,
+      totalAmount: finalTotal, mandatoryCharges, ...(billingServices?.length ? { billingServices } : {}),
     } } : {}) };
 }
 
@@ -150,7 +163,8 @@ export function calculatePartnerCanonicalWholesale(row: CanonicalProductRow,
  * engine's catalog material rate because the Partner supplies only the main
  * Product-family rate. */
 export function calculatePartnerCanonicalRetail(row: CanonicalProductRow,
-  partnerMaterialRateToman: string, layers: readonly CanonicalLayerConfiguration[] = []): PartnerCanonicalWholesale {
+  partnerMaterialRateToman: string, layers: readonly CanonicalLayerConfiguration[] = [],
+  operations: Parameters<typeof salesComponents>[1] = []): PartnerCanonicalWholesale {
   const additionalRates = new Map<string, string>();
   for (const layer of layers) {
     if (layer.parentProductRowId !== row.productRowId || layer.input.source.kind !== 'new-material' ||
@@ -163,5 +177,5 @@ export function calculatePartnerCanonicalRetail(row: CanonicalProductRow,
     if (previous && previous !== rate) throw new Error('Canonical layer material rate is inconsistent');
     additionalRates.set(layer.input.source.catalogProductId, rate);
   }
-  return calculatePartnerCanonicalWholesale(row, partnerMaterialRateToman, layers, additionalRates);
+  return calculatePartnerCanonicalWholesale(row, partnerMaterialRateToman, layers, additionalRates, undefined, undefined, operations);
 }

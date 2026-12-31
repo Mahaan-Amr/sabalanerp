@@ -1,3 +1,5 @@
+import { toPersianDigits } from "@/lib/numberFormat";
+
 function GuardSepidarInvoiceNumbers({ numbers }: { numbers?: string[] }) {
   if (!numbers?.length) return null;
 
@@ -21,12 +23,12 @@ export default function GuardInvoiceNumbers({ salesInvoiceNumber, sepidarInvoice
   return (
     <>
       {waybillNumber && (
-        <p className="mt-1 text-sm sds-text-secondary">شماره بارنامه <bdi dir="ltr">{waybillNumber}</bdi></p>
+        <p className="mt-1 text-sm sds-text-secondary">شماره بارنامه <bdi dir="rtl">{toPersianDigits(waybillNumber)}</bdi></p>
       )}
       {salesInvoiceNumber && (
         <p className="mt-1 text-sm sds-text-secondary">
           شماره فاکتور فروش{" "}
-          <bdi dir="ltr" className="[overflow-wrap:anywhere]">{salesInvoiceNumber}</bdi>
+          <bdi dir="rtl" className="[overflow-wrap:anywhere]">{toPersianDigits(salesInvoiceNumber)}</bdi>
         </p>
       )}
       <GuardSepidarInvoiceNumbers numbers={sepidarInvoiceNumbers} />

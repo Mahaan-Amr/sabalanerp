@@ -1,6 +1,7 @@
 import { isFreshSmsWork } from './smsTracking';
 import { MAX_SMS_ATTEMPTS, nextSmsRetryAt } from './smsSubmission';
 import { assertSmsWorkerOwner } from './recoveryRuntime';
+import { activeVisitBills, assertNoGuardDiscrepancy } from './loadingVisit';
 import type { PartnerLoadingActor } from './partnerSales/fulfillment/loadingAuthority';
 import { readGuardLoadingInvoiceNumbers } from './partnerSales/fulfillment/guardReadScope';
 import { settleExitWithin } from './salesDispatchInvoice/settlement';
@@ -72,7 +73,7 @@ const appendAudit = async (tx: Tx, input: { aggregateType: string; aggregateId: 
 const serializable = async <T>(prisma: PrismaClient, work: (tx: Tx) => Promise<T>) => {
   let lastError: unknown;
   for (let attempt = 0; attempt < 3; attempt += 1) {
-    try { return await prisma.$transaction(work, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable }); }
+    try { return await prisma.$transaction(work, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, timeout: 60_000 }); }
     catch (error) {
       lastError = error;
       if (!isRetryableDispatchTransactionError(error)) throw error;
@@ -126,6 +127,26 @@ export class PhysicalGateExitService {
         throw new PhysicalGateExitConflictError('اختیار مدیریتی ثبت خروج دیگر فعال نیست.');
       }
       await assertCanonicalDispatchCommandAllowed(tx);
+      const anchor = await tx.accountingDispatchWaybill.findUniqueOrThrow({ where: { id: input.waybillId },
+        select: { candidate: { select: { allocationRevision: { select: { queueTurnId: true, loadingId: true } } } } } });
+      const { queueTurnId, loadingId } = anchor.candidate.allocationRevision;
+      if (loadingId !== input.loadingId) throw new PhysicalGateExitConflictError('بارنامه متعلق به این بارگیری نیست.');
+      await tx.$executeRawUnsafe('SELECT pg_advisory_xact_lock(hashtext($1))', 'GUARD_QUEUE:' + queueTurnId);
+      const members = await tx.logisticsLoading.findMany({ where: { visitTurnId: queueTurnId,
+        OR: [{ status: 'FINALIZED' }, { cancelledAt: { gt: input.occurredAt }, finalizedAt: { not: null } }] },
+        select: { id: true }, orderBy: { id: 'asc' } });
+      const existing = await tx.guardPhysicalExit.findMany({ where: { queueTurnId } });
+      if (existing.length) {
+        const previous = existing.find(e => e.waybillId === input.waybillId && e.method === method && e.occurredAt.getTime() === input.occurredAt.getTime());
+        if (previous) return previous;
+        throw new PhysicalGateExitConflictError('برای این مراجعه قبلاً خروج ثبت شده است.');
+      }
+      await assertNoGuardDiscrepancy(tx, queueTurnId, PhysicalGateExitConflictError);
+      if (await tx.guardDriverQueueTurn.count({ where: { id: queueTurnId, OR: [
+        { addingLoading: true }, { visitLoadings: { some: { status: 'DRAFT' } } },
+      ] } })) throw new PhysicalGateExitConflictError('پیش از خروج باید همهٔ بارگیری‌ها تعیین تکلیف شوند.');
+      const record = async (input: { loadingId: string; waybillId: string; actorId: string; actorRole: string;
+        occurredAt: Date; explanation?: string; notifyBuyer: boolean }, last: boolean) => {
       const readWaybill = () => tx.accountingDispatchWaybill.findUnique({
         where: { id: input.waybillId }, include: { physicalExit: true, manualOutageExit: true, candidate: { include: {
           allocationRevision: { include: { loading: true, queueTurn: true, lines: true } },
@@ -163,7 +184,7 @@ export class PhysicalGateExitService {
       if (waybill.physicalExit?.method === method && waybill.physicalExit.occurredAt.getTime() === input.occurredAt.getTime()) {
         return waybill.physicalExit;
       }
-      if (await tx.guardPhysicalExit.count({ where: { queueTurnId: turn.id } }) ||
+      if (turn.id !== queueTurnId ||
           await tx.manualOutageExit.count({ where: { queueTurnId: turn.id, status: { not: 'SPOILED' } } })) {
         throw new PhysicalGateExitConflictError('برای این نوبت، خروج یا پروندهٔ خروج هنگام قطعی ثبت شده است.');
       }
@@ -175,11 +196,11 @@ export class PhysicalGateExitService {
         throw new PhysicalGateExitConflictError('در زمان واردشده، بارنامه و تخصیص معتبر نبوده‌اند.');
       }
       if ((!cancelled && (waybill.candidate.status !== 'ACCEPTED' ||
-          turn.status !== 'LOADING_FINALIZED' || turn.loadingId !== loading.id)) ||
+          turn.status !== 'LOADING_FINALIZED' || (turn.loadingId !== loading.id && loading.visitTurnId !== turn.id))) ||
           (cancelled && !loading.cancelledAt)) {
         throw new PhysicalGateExitConflictError('وضعیت فعلی بارگیری با ثبت این خروج سازگار نیست.');
       }
-      if (turn.loadingId && turn.loadingId !== loading.id) {
+      if (turn.loadingId && (turn.loadingId !== loading.id && loading.visitTurnId !== turn.id)) {
         const other = await tx.logisticsLoading.findUnique({ where: { id: turn.loadingId }, select: { loadingNumber: true } });
         throw new PhysicalGateExitConflictError(`این نوبت در بارگیری ${other?.loadingNumber ?? turn.loadingId} استفاده شده است.`);
       }
@@ -271,7 +292,7 @@ export class PhysicalGateExitService {
           eventType: 'VOIDED_AFTER_MANAGER_RECORDED_PAST_EXIT', payload: { physicalExitId: exitId, historicalWaybillId: waybill.id },
           actorId: input.actorId, at });
       }
-      const closeTurn = !cancelled || turn.status === 'AVAILABLE_FOR_LOADING';
+      const closeTurn = last && (!cancelled || turn.status === 'AVAILABLE_FOR_LOADING' || members.length > 1);
       if (closeTurn) {
         await tx.guardDriverQueueTurn.update({ where: { id: turn.id }, data: { status: 'EXIT_RECORDED',
           exitedAt: input.occurredAt, exitedBy: input.actorId } });
@@ -300,8 +321,21 @@ export class PhysicalGateExitService {
             data: { status: 'NEEDS_ATTENTION', lastError: 'Buyer receipt confirmation was unavailable or already registered.' } });
         }
       }
-      await settleExitWithin(tx,exit.id,invoiceId);
+      await settleExitWithin(tx,exit.id,invoiceId,members.length > 1);
       return exit;
+      };
+      if (!members.length) return record(input,true);
+      if (!members.some(m => m.id === input.loadingId)) throw new PhysicalGateExitConflictError('بارگیری در زمان خروج معتبر نبوده است.');
+      const targets = await tx.accountingDispatchWaybill.findMany({ where: { candidate: { allocationRevision: {
+        queueTurnId, loadingId: { in: members.map(m => m.id) } } }, issuedAt: { lte: input.occurredAt },
+        OR: [{ voidedAt: null }, { voidedAt: { gt: input.occurredAt } }] },
+        select: { id: true, candidate: { select: { allocationRevision: { select: { loadingId: true } } } } } });
+      if (targets.length !== members.length || !targets.some(t => t.id === input.waybillId) ||
+          new Set(targets.map(t => t.candidate.allocationRevision.loadingId)).size !== members.length)
+        throw new PhysicalGateExitConflictError('در این ساعت برای هر بارگیری باید دقیقاً یک بارنامهٔ معتبر وجود داشته باشد.');
+      for (const target of targets) if (target.id !== input.waybillId)
+        await record({ ...input, loadingId: target.candidate.allocationRevision.loadingId, waybillId: target.id },false);
+      return record(input,true);
     });
   }
 
@@ -320,7 +354,11 @@ export class PhysicalGateExitService {
       if (await this.prisma.dispatchCommercialPricing.findUnique({ where: { revisionId: revision.id }, select: { revisionId: true } })) return true;
       return ordinaryDispatchSourcesEligible(this.prisma, revision.lines.map(line => line.sourceContractId));
     }));
-    const active = authorizations.filter((_authorization, index) => eligible[index]);
+    const blockedTurns = new Set(authorizations.flatMap((authorization, index) => {
+      const revision = authorization.waybill.candidate.allocationRevision;
+      return !eligible[index] || revision.queueTurn.addingLoading ? [revision.queueTurnId] : [];
+    }));
+    const active = authorizations.filter(item => !blockedTurns.has(item.waybill.candidate.allocationRevision.queueTurnId));
     const invoices = guard && await readGuardLoadingInvoiceNumbers(this.prisma, guard,
       active.map(item => item.waybill.candidate.allocationRevision.loadingId));
     return active.map((authorization) => {
@@ -353,7 +391,18 @@ export class PhysicalGateExitService {
     const queueTurnId = initial.waybill.candidate.allocationRevision.queueTurnId;
     try {
       const result = await serializable(this.prisma, async (tx) => {
-      for (const key of [`ACCOUNTING_DISPATCH_WAYBILL:${initial.waybillId}`, `DISPATCH_EXIT_AUTHORIZATION:${authorizationId}`, `GUARD_QUEUE:${queueTurnId}`, `LOGISTICS_ALLOCATION_REVISION:${revisionId}`].sort()) {
+      const replay = await tx.guardPhysicalExit.findUnique({ where: { authorizationId }, include: exitDeliverySelect });
+      if (replay) return replay;
+      const visit = await activeVisitBills(tx, queueTurnId, PhysicalGateExitConflictError);
+      const at = this.now();
+      const grants = visit ? await tx.dispatchExitAuthorization.findMany({ where: {
+        waybillId: { in: visit.bills.map(b => b.id) }, status: 'ACTIVE', validUntil: { gt: at },
+      }, orderBy: { waybillId: 'asc' } }) : [initial];
+      if (visit && (grants.length !== visit.bills.length || !grants.some(g => g.id === authorizationId) ||
+          grants.some(g => digest(asRecord(g.evidenceSnapshot).visit ?? null) !== digest(visit.evidence))))
+        throw new PhysicalGateExitConflictError('مجوز همهٔ بارنامه‌های این مراجعه معتبر نیست. تأیید راننده را دوباره بررسی کنید.');
+      const consume = async (authorizationId: string, revisionId: string, waybillId: string) => {
+      for (const key of [`ACCOUNTING_DISPATCH_WAYBILL:${waybillId}`, `DISPATCH_EXIT_AUTHORIZATION:${authorizationId}`, `GUARD_QUEUE:${queueTurnId}`, `LOGISTICS_ALLOCATION_REVISION:${revisionId}`].sort()) {
         await tx.$executeRawUnsafe('SELECT pg_advisory_xact_lock(hashtext($1))', key);
       }
       const authorization = await tx.dispatchExitAuthorization.findUnique({ where: { id: authorizationId }, include: {
@@ -362,7 +411,7 @@ export class PhysicalGateExitService {
       } });
       if (!authorization) throw new PhysicalGateExitValidationError('Exit authorization was not found.');
       if (authorization.physicalExit) return authorization.physicalExit;
-      const at = this.now();
+
       if (authorization.status !== 'ACTIVE') throw new PhysicalGateExitConflictError('Only a currently active authorization permits physical exit.');
       if (authorization.validUntil <= at) {
         await tx.dispatchExitAuthorization.update({ where: { id: authorization.id }, data: { status: 'EXPIRED' } });
@@ -393,7 +442,7 @@ export class PhysicalGateExitService {
       if (waybill.candidate.status !== 'ACCEPTED' || !revision.sealedAt) {
         throw new PhysicalGateExitConflictError('The authorized allocation is not active and sealed.');
       }
-      if (turn.status !== GuardDriverQueueTurnStatus.LOADING_FINALIZED || turn.loadingId !== revision.loadingId) {
+      if (turn.status !== GuardDriverQueueTurnStatus.LOADING_FINALIZED || (!visit && turn.loadingId !== revision.loadingId)) {
         throw new PhysicalGateExitConflictError('The Guard queue turn is not awaiting physical exit.');
       }
       const expectedDriverId = queueTurnDriverIdentity(turn);
@@ -429,10 +478,6 @@ export class PhysicalGateExitService {
       const consumed = await tx.dispatchExitAuthorization.updateMany({ where: { id: authorization.id, status: 'ACTIVE' }, data: { status: 'CONSUMED', consumedAt: at, consumedBy: actorId } });
       if (consumed.count !== 1) throw new PhysicalGateExitConflictError('The authorization was finalized by a competing command.');
       await tx.accountingDispatchWaybill.update({ where: { id: waybill.id }, data: { status: AccountingDispatchWaybillStatus.EXIT_RECORDED } });
-      const closed = await tx.guardDriverQueueTurn.updateMany({ where: { id: turn.id, status: GuardDriverQueueTurnStatus.LOADING_FINALIZED }, data: { status: GuardDriverQueueTurnStatus.EXIT_RECORDED, exitedAt: at, exitedBy: actorId } });
-      if (closed.count !== 1) throw new PhysicalGateExitConflictError('The queue turn changed during physical exit.');
-      await appendQueueEvent(tx, { turnId: turn.id, eventType: 'PHYSICAL_EXIT_RECORDED', fromStatus: GuardDriverQueueTurnStatus.LOADING_FINALIZED,
-        toStatus: GuardDriverQueueTurnStatus.EXIT_RECORDED, actorId, payload: { physicalExitId: exitId, authorizationId: authorization.id, waybillId: waybill.id } });
       const effectiveAt = await dispatchDeliveryReceiptsEffectiveAt(tx, at);
       if (isDispatchDeliveryReceiptEligible(turn.driverSource, at, effectiveAt)) {
         await createDispatchDeliveryReceipt(tx, { physicalExitId: exitId, confirmationPhone: phoneNumber, now: at, sendCode: true });
@@ -463,8 +508,28 @@ export class PhysicalGateExitService {
           authorizationIntegrityHash: authorization.integrityHash, correlationId: exitId }, actorId, at });
       await refreshProjectionContracts(tx, revision.lines.filter(line => line.sourceKind === 'SALES_CONTRACT')
         .map(line => shipmentSourceForAllocationLine(line).contractId).filter((id): id is string => Boolean(id)));
-      await settleExitWithin(tx,physicalExit.id,salesInvoiceId);
+      await settleExitWithin(tx,physicalExit.id,salesInvoiceId,!!visit && visit.bills.length > 1);
       return tx.guardPhysicalExit.findUniqueOrThrow({ where: { id: physicalExit.id }, include: exitDeliverySelect });
+      };
+      const exits: Exclude<Awaited<ReturnType<typeof consume>>, {expired: true}>[] = [];
+      for (const grant of grants) {
+        const member = visit?.bills.find(b => b.id === grant.waybillId);
+        const item = await consume(grant.id, member?.candidate.allocationRevision.id ?? revisionId, grant.waybillId);
+        if ('expired' in item) {
+          if (visit) throw new PhysicalGateExitConflictError('مجوز خروج منقضی شد.');
+          return item;
+        }
+        exits.push(item);
+      }
+      const main = exits.find(item => item.authorizationId === authorizationId);
+      if (!main) throw new PhysicalGateExitConflictError('مجوز این خودرو دیگر معتبر نیست.');
+      const closed = await tx.guardDriverQueueTurn.updateMany({ where: { id: queueTurnId, status: 'LOADING_FINALIZED' },
+        data: { status: 'EXIT_RECORDED', exitedAt: at, exitedBy: actorId } });
+      if (closed.count !== 1) throw new PhysicalGateExitConflictError('وضعیت خودرو هنگام ثبت خروج تغییر کرد.');
+      await appendQueueEvent(tx, { turnId: queueTurnId, eventType: 'PHYSICAL_EXIT_RECORDED', fromStatus: 'LOADING_FINALIZED',
+        toStatus: 'EXIT_RECORDED', actorId, payload: { physicalExitId: main.id, authorizationId, waybillId: main.waybillId,
+          physicalExitIds: exits.map(item => item.id) } });
+      return main;
       });
       if ('expired' in result) throw new PhysicalGateExitConflictError('The exit authorization expired before physical exit.');
       return result;

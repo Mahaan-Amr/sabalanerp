@@ -1,3 +1,4 @@
+import { partnerServiceComponents } from '../../salesRounding';
 import { exactQuantityText } from '../../exactQuantity';
 import { Prisma } from '@prisma/client';
 import { PartnerEventSchema, canonicalHash } from '@sabalanerp/partner-sales-contracts';
@@ -59,7 +60,11 @@ Promise<LockedPartnerApprovedPricingVersion & { preparationEvidenceHash: string 
       ? `partner-price:${await canonicalHash({ owner: preparation.owner, productRowId: row.productRowId, approvalEvidenceId: row.approvalEvidenceId })}`
       : row.approvalEvidenceId;
     requirePricing(priceRowId, 'شاهد نرخ خدمت یا تایید استعلام لازم است.');
-    return { id: priceRowId!, productRowId: row.productRowId, ordinal,
+    return { ...(preparation.totals.monetaryRounding?.policyVersion === 'sales-milli-rial-v1' ? {
+      ...(row.wholesalePricing?.billingServices ? { components: partnerServiceComponents(row.wholesalePricing.billingServices) } : {}),
+      salesRounding: true, materialTotal: row.wholesalePricing?.materialAmount,
+    } : {}),
+      id: priceRowId!, productRowId: row.productRowId, ordinal,
       contractedQuantity: exactQuantityText(row.quantity), unit: row.unit,
       canonicalAllInTotal: total, discountEligible: false, componentEvidence: {
         wholesaleUnitPrice: row.wholesaleUnitPrice, ...(row.approvalEvidenceId ? { approvalEvidenceId: row.approvalEvidenceId } : { serviceRateEvidenceId: row.serviceRateEvidenceId! }),

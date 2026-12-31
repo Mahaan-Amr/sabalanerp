@@ -9,7 +9,7 @@ export const userFacingError = (error: unknown, fallback: string) => {
     (error as any)?.message;
   return typeof candidate === "string" &&
     hasPersianText(candidate) &&
-    !containsTechnicalCode(candidate)
+    ((error as any)?.response?.data?.code === "LOADING_ROW_CONFLICT" || !containsTechnicalCode(candidate))
     ? candidate
     : fallback;
 };

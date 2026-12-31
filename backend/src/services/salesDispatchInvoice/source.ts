@@ -60,6 +60,9 @@ export const invoiceSourceHash = ({ print: _print, ...source }: InvoiceSource) =
 export const bytesHash = (value: Uint8Array) =>
   createHash("sha256").update(value).digest("hex");
 export type InvoiceLine = {
+  salesRounding?: boolean;
+  serviceAmount?: string;
+  quantityBasis?: ServiceQuantityBasis;
   cutArea?: CutAreaShare;
   key: string;
   contractNumber: string;
@@ -281,7 +284,7 @@ async function buildInvoiceSource(
       throw new SalesInvoiceError(
         "قیمت تأییدشده بارگیری تغییر کرده؛ ابتدا اصلاح ارسال را تکمیل کنید.",
       );
-    const priced = await readBoundPricedAllocation(tx, revision.id, { includeQuantityBasis: includePrint });
+    const priced = await readBoundPricedAllocation(tx, revision.id, { includeQuantityBasis: true });
     if (issuedEvidence && sourceHash(priced.pricingVersions) !== sourceHash(issuedEvidence.pricing))
       throw new SalesInvoiceError('نسخه قیمت تاریخی مطابقت ندارد.');
     if (result.currency && result.currency !== priced.currency)
@@ -323,6 +326,9 @@ async function buildInvoiceSource(
       }
       const frozenLines = issued?.lines.filter(line => commercial.content.lines.some(source => source.allocationRevisionLineId === line.key));
       const sourceLines = frozenLines ?? commercial.content.lines.map(line => ({
+        ...(line.salesRounding ? { salesRounding: true } : {}),
+        ...(line.serviceAmount ? { serviceAmount: line.serviceAmount } : {}),
+        ...(commercial.content.partner && line.quantityBasis ? { quantityBasis: line.quantityBasis } : {}),
         key: line.allocationRevisionLineId, contractNumber: line.contractNumber,
         project: String(record(frozenLoading.project).name || frozenLoading.destination || ''),
         productRowId: line.productRowId, code: line.code, label: line.description,
@@ -348,7 +354,11 @@ async function buildInvoiceSource(
             const measurements = countedMeasurements({ unit: line.unit, quantity: line.quantity }, rows, record(saved.productSnapshot));
             if (measurements) print.countedMeasurements[line.key] = measurements;
             // Saved product geometry can be used; frozen commercial amounts are the currency source.
-            print.rows[line.key] = rows.map(({ rate: _rate, total: _total, ...physical }) => ({ ...physical, rate: '', total: '' }));
+            const product = { ...record(saved.productSnapshot), approvedMaterialArea: saved.approvedMaterialArea };
+            const materialRows = projectLoadedMaterialRows(rows, product, line, saved.quantityBasis);
+            const projected = projectLoadedServiceRows(materialRows, product, saved.quantityBasis);
+            if (saved.salesRounding && saved.productGross) print.contractedGross[line.key] = saved.productGross;
+            print.rows[line.key] = saved.salesRounding ? projected : projected.map(({ rate: _rate, total: _total, loadedMaterialAmount: _amount, ...physical }) => ({ ...physical, rate: '', total: '' }));
           }
         }
       }
@@ -538,7 +548,11 @@ async function buildInvoiceSource(
         const contractedQuantity = partner ? product.quantity : version?.rows?.find(
           (approvedRow: { productRowId: string }) => approvedRow.productRowId === line.productRowId,
         )?.contractedQuantity;
-        materialProjection.set(line.allocationRevisionLineId, { product, basis: line.quantityBasis,
+        const billing = record(version?.sourceEvidence).billing;
+        const components = Array.isArray(billing) ? billing.find(entry => entry.productRowId === line.productRowId)?.components : undefined;
+        const material = Array.isArray(components) ? components.find(entry => entry.material) : undefined;
+        materialProjection.set(line.allocationRevisionLineId, { product: material
+          ? { ...product, approvedMaterialArea: material.quantity } : product, basis: line.quantityBasis,
           serviceBasis: contractedQuantity != null ? {
             contractedQuantity: String(contractedQuantity), beforeQuantity: '0', afterQuantity: line.quantity,
           } : undefined });
@@ -572,6 +586,10 @@ async function buildInvoiceSource(
         throw new SalesInvoiceError('مبنای سنگ مصرفی با مقدار تأییدشده ردیف همکار مطابقت ندارد.');
       }
       currentLines.push({
+        ...(!issued && (evidence.salesRounding === true || cutArea?.salesRounding) ? { salesRounding: true } : {}),
+        ...('serviceAmount' in line && line.serviceAmount ? { serviceAmount: line.serviceAmount } : {}),
+        ...(partner && record(record(source.totals).monetaryRounding).policyVersion === 'sales-milli-rial-v1'
+          && line.quantityBasis ? { quantityBasis: line.quantityBasis } : {}),
         ...(cutArea ? { cutArea } : {}),
         key: line.allocationRevisionLineId,
         contractNumber: String(
@@ -702,10 +720,13 @@ async function buildInvoiceSource(
         const serviceBasis = basis || (projection.serviceBasis ? {
           ...projection.serviceBasis, afterQuantity: line.quantity,
         } : undefined);
+        const finishedBasis = line.cutArea && (line.cutArea.widthCut || line.cutArea.salesRounding) ? { contractedQuantity: line.cutArea.totalFinished,
+          beforeQuantity: line.cutArea.beforeFinished,
+          afterQuantity: amount(line.cutArea.beforeFinished).plus(line.cutArea.finished).toFixed() } : serviceBasis;
         const measurements = countedMeasurements(line, print.rows[line.key], projection.product, serviceBasis);
         if (measurements) print.countedMeasurements[line.key] = measurements;
         print.rows[line.key] = projectLoadedServiceRows(
-          projectLoadedMaterialRows(print.rows[line.key], projection.product, line, basis), projection.product, serviceBasis,
+          projectLoadedMaterialRows(print.rows[line.key], projection.product, line, serviceBasis), projection.product, finishedBasis,
         );
       }
       if (

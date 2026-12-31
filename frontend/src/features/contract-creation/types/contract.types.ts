@@ -272,6 +272,7 @@ export interface SmartLongitudinalCutPlan {
   requestedQuantity: number;
   totalRequestedLengthM: number;
   sourceBandsNeeded?: number;
+  widthCut?: { rounding?: 'width-ceil-v2'; lengthNumerator: string; divisor: string; width: string; area: string };
   stripsPerSource: number;
   sourceLengthConsumedM: number;
   consumedAreaSqm: number;
@@ -316,7 +317,7 @@ export interface ContractServiceRow {
   quantity: number;
   unitPrice: number;
   totalPrice: number;
-  exactPricing?: { policyVersion: 'service-decimal-v1'; quantity: number; unitPrice: number; totalPrice: string };
+  exactPricing?: { policyVersion: 'service-decimal-v1' | 'sales-milli-rial-v1'; quantity: number; unitPrice: number; totalPrice: string };
   currency: string;
   images?: string[];
 }

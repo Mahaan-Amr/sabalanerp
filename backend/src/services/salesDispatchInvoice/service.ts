@@ -781,7 +781,31 @@ export function createSalesInvoiceService(
         if (invoiceSourceHash(issuedSource) !== invoice.sourceHash)
           throw new SalesInvoiceError('نسخه ذخیره‌شده فاکتور با شاهد صدور مطابقت ندارد.');
         let print = snapshot.print;
-        // Versions 6 and 7 already froze all measurement inputs. Reformat those without reloading prices.
+        // Historical partial cuts may have a contract length but no loaded area.
+        // Refresh only the matching measurement cells, never amounts or the audit PDF.
+        if (!original && !snapshot.areaCorrection && print && (snapshot.pdfLayoutVersion ?? 0) >= 5) {
+          const missing = Object.entries(print.rows).filter(([, rows]) =>
+            rows.some(row => row.category === 'سنگ مصرفی' && (!row.squareMeasurement || row.squareMeasurement === '—')));
+          if (missing.length) {
+            const refreshed = await readIssuedInvoicePrint(tx, snapshot);
+            if (refreshed) {
+              const rows = { ...print.rows };
+              for (const [key, saved] of missing) {
+                rows[key] = saved.map((row, i) => {
+                  const projected = refreshed.rows[key]?.[i];
+                  if (row.category !== 'سنگ مصرفی' || projected?.category !== row.category ||
+                      projected.code !== row.code || projected.description !== row.description ||
+                      !projected.squareMeasurement || projected.squareMeasurement === '—' ||
+                      (row.squareMeasurement && row.squareMeasurement !== '—')) return row;
+                  const { length, width, count, linearMeasurement, squareMeasurement } = projected;
+                  return { ...row, length, width, count, linearMeasurement, squareMeasurement };
+                });
+              }
+              print = { ...print, rows };
+            }
+          }
+        }
+        // Versions 6 and 7 already froze the other measurement inputs.
         if (!original && !snapshot.areaCorrection && snapshot.pdfLayoutVersion !== salesInvoicePdfLayoutVersion &&
             snapshot.pdfLayoutVersion !== 6 && snapshot.pdfLayoutVersion !== 7) {
           if (snapshot.pdfLayoutVersion === 5) {

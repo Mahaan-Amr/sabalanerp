@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {retainedMaintenanceTest,closedPredecessor} from '../deploy/scripts/erp-api-carrier.mjs';
+import {retainedMaintenanceTest,closedPredecessor,retainedWorkerBinding} from '../deploy/scripts/erp-api-carrier.mjs';
 
 const image = 'sha256:1c079f5e0b3f12bd410ccb8b2dc267d19426b961394fddd911131497784d6f13';
 const service = 'backend-api-eef95fa19bdf392147f29ef40d825e292a10511308981c54';
@@ -60,4 +60,18 @@ test('retained API requires a live Worker, marker and guardian during closure an
   assert.equal(await run(503,closed,marker,{workerSha256:'0'.repeat(64)}),1);
   assert.equal(await run(503,closed,marker,{guardian:{...api.guardian,startTicks:'7'}}),1);
   assert.equal(await run(503,{...closed,reason:'SHUTTING_DOWN'},marker),1);
+});
+
+test('only the recovered API may render its authenticated successor Worker', () => {
+  const activeClaimSha256 = 'c9c95abaccb69c72e67a8932f8687083283422f9e00b0d0ec0ac02d713e3bc80';
+  const configured = '57b9b17193fc38626e1cb9e892663189b6f11e5f9394ff127b225c438a405e7e';
+  const worker = '02f6ee323039ae92ba04d24ce4566d616518e524e9471edcc81dc98b8573a707';
+  const api = {id,activeClaimSha256};
+  assert.equal(retainedWorkerBinding(api,configured,worker),worker);
+  const other = 'a'.repeat(64);
+  for (const change of [{id:other},{activeClaimSha256:other}])
+    assert.throws(()=>retainedWorkerBinding({...api,...change},configured,worker));
+  assert.throws(()=>retainedWorkerBinding(api,other,worker));
+  assert.throws(()=>retainedWorkerBinding(api,configured,other));
+  assert.equal(retainedWorkerBinding({id:other},worker,worker),worker);
 });

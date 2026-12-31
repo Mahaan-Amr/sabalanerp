@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto';
 import {isDeepStrictEqual as same} from 'node:util';
-import {erpApiCarrierPlan, recoveryApiMounts, blockedApiHealth, closedPredecessor} from './erp-api-carrier.mjs';
+import {erpApiCarrierPlan, recoveryApiMounts, blockedApiHealth, closedPredecessor, retainedWorkerBinding} from './erp-api-carrier.mjs';
 import {retainedApiGraph} from './erp-retained-api-staging.mjs';
 import {canonicalConfigurationSha256 as canonical} from './canonical-previous-release-configuration.mjs';
 
@@ -88,9 +88,9 @@ export function withRecoveredApis(saved, inventory, consume) {
         inventory.readers.some(item => item.service === service && item.buildId === buildId && item.image === image) &&
         env.BACKEND_RUNTIME_ROLE === 'erp-api' && env.ERP_API_IMAGE === image &&
         env.DEPLOYMENT_BACKEND_IMAGE === image && env.PERFORMANCE_RELEASE_COMMIT === env.APP_COMMIT &&
-        env.ERP_API_WORKER_SHA256 === inventory.priorWorker &&
         hash(mounts.map(hash).sort()) === old.mountsSha256 &&
         new Set(mounts.map(m => m[3])).size === mounts.length);
+      env.ERP_API_WORKER_SHA256 = retainedWorkerBinding(old,env.ERP_API_WORKER_SHA256,inventory.priorWorker);
       const projection = mounts.map(([Type,Name,Source,Destination,RW,Mode,Propagation]) =>
         ({Type,Name,Source,Destination,RW,Mode,Propagation}));
       const requiredMounts = recoveryApiMounts(plan);

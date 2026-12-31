@@ -146,6 +146,12 @@ def _assert_borrowed(fd, owner):
     _require(match and int(match[1],16) == os.major(dev) and int(match[2],16) == os.minor(dev))
 
 
+def _archive_review(command):
+    # recoveryObservation verifies the remote archive before both live samples.
+    return command in ('installation-drained', 'installation-prepare', 'installation-stage', 'installation-initialize',
+             'early-rollback-carriers', 'enrolled-rollback-carriers')
+
+
 def _observe(program, root, request, check, fd):
     argv = ['/usr/bin/node','--input-type=module','-e',program]
     if fd is not None:
@@ -162,7 +168,8 @@ os.execv('/usr/bin/node',sys.argv[3:])"""
         argv = ['/usr/bin/python3','-ISB','-c',shim,str(os.getpid()),str(fd),*argv]
     # A borrowed FD means this sample also rebuilds the previous Worker
     # twice and verifies the maintenance boundary around every live read.
-    deadline = time.monotonic() + (60 if fd is not None else 10)
+    extended = fd is not None or _archive_review(request['command'])
+    deadline = time.monotonic() + (60 if extended else 10)
     check()
     with subprocess.Popen(argv, cwd=root, env={'PATH':'/usr/bin:/bin','LC_ALL':'C'},
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -183,12 +190,13 @@ os.execv('/usr/bin/node',sys.argv[3:])"""
             return output
         except Exception:
             # No command arguments, channel bytes, error text or identities in the journal.
-            if fd is not None:
+            if extended:
                 try:
                     import syslog
                     reason = ('deadline' if time.monotonic() >= deadline else
                               'child' if child.poll() is not None else 'guard')
-                    syslog.syslog(syslog.LOG_ERR, 'ERP_WORKER_OBSERVATION_HOLD ' + reason)
+                    syslog.syslog(syslog.LOG_ERR, ('ERP_WORKER_OBSERVATION_HOLD ' if fd is not None else
+                                                   'ERP_ARCHIVE_OBSERVATION_HOLD ') + reason)
                 except Exception:
                     pass
             raise
@@ -345,7 +353,7 @@ def _reviews(scope, unit, admin):
                     process = Path('/proc') / str(pid)
                     line = _line(stream.fileno(), deadline, selector=True)
                     operation, command, kind = line[:-1].decode('ascii').split(' ')
-                    if command == 'installation-prepare' or _preview(command, kind):
+                    if _archive_review(command) or _preview(command, kind):
                         deadline += 120
                     selector = (operation, command, kind)
                     root = _BASE / ('operator-' + commit)

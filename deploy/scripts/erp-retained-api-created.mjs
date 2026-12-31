@@ -1,4 +1,4 @@
-import {nativeApiSlotBind, legacyApiHealthTest, retainedMaintenanceTest} from './erp-api-carrier.mjs';
+import {nativeApiSlotBind, legacyApiHealthTest, retainedMaintenanceTest, retainedWorkerBinding} from './erp-api-carrier.mjs';
 import {createHash} from 'node:crypto';
 import {isDeepStrictEqual as same} from 'node:util';
 import {registrySource, registryTarget} from './biometric-registry-binding.mjs';
@@ -126,6 +126,8 @@ export function verifyRetainedApiCreated(input) {
     if (oldNetwork.NetworkID && newNetwork.NetworkID) check(oldNetwork.NetworkID === newNetwork.NetworkID);
     const expected = environment(previous.Config.Env);
     check(!expected.has(setting) && expected.has('BIOMETRIC_WORKSTATIONS_JSON'));
+    const key = 'ERP_API_WORKER_SHA256';
+    expected.set(key,retainedWorkerBinding(api.predecessor,expected.get(key),api.requiredEnvironment[key]));
     expected.set(setting,registryTarget);
     for (const [key,value] of Object.entries(api.requiredEnvironment)) check(expected.get(key) === value);
     check(same(expected,environment(created.Config.Env)) &&

@@ -273,7 +273,9 @@ def _workstation_owner(*, operator_commit, operation, target, manifest_digest, r
                         timeout()
                         backup.kill()
                     preview = selector[1] in ('installation-drain-check', 'installation-drain')
-                    seconds = 149 if selector[1] == 'installation-prepare' or preview else 29
+                    archive = selector[1] in ('installation-drained', 'installation-prepare', 'installation-stage', 'installation-initialize',
+                        'early-rollback-carriers', 'enrolled-rollback-carriers')
+                    seconds = 149 if archive or preview else 29
                     limit = threading.Timer(seconds, expire_review)
                     try:
                         limit.start()

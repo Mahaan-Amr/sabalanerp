@@ -1,7 +1,7 @@
 import {createHash} from 'node:crypto';
 import {posix as path} from 'node:path';
 import {isDeepStrictEqual as same} from 'node:util';
-import {assertServingContext, createdErpApiCarrierPlan, nativeApiSlotBind, retainedMaintenanceTest} from './erp-api-carrier.mjs';
+import {assertServingContext, createdErpApiCarrierPlan, nativeApiSlotBind, retainedMaintenanceTest, retainedWorkerBinding} from './erp-api-carrier.mjs';
 import {registrySource, registryTarget} from './biometric-registry-binding.mjs';
 
 const apiCommit = '0607764cfee13baed3ee7638acd966e5e711daaf';
@@ -173,6 +173,7 @@ function compose({plan, binding, claim, row, immutableImageInspect: image, previ
   }
   check(Object.hasOwn(env,'BIOMETRIC_WORKSTATIONS_JSON') && env.PERFORMANCE_RELEASE_COMMIT === apiCommit &&
     env.DEPLOYMENT_BACKEND_IMAGE === api.image);
+  env.ERP_API_WORKER_SHA256 = retainedWorkerBinding(carrier,env.ERP_API_WORKER_SHA256,plan.priorWorker);
   env.BIOMETRIC_WORKSTATION_REGISTRY_DIR = registryTarget;
   for (const [key,value] of Object.entries(api.requiredEnvironment)) check(env[key] === value);
   for (const [key,value] of Object.entries(api.requiredLabels)) check(config.Labels[key] === value);

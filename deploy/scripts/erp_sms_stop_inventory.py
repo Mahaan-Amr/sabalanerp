@@ -57,7 +57,7 @@ def _stop_inventory(*, lock, operation, identity, pin):
                 require(cid == '54af2b78e0ab4edb2b6c35d831ea25127316a88b17818d10bbb383b4f2361f8c'
                         and service == 'backend-api-eef95fa19bdf392147f29ef40d825e292a10511308981c54'
                         and commit == '0607764cfee13baed3ee7638acd966e5e711daaf'
-                        and birth == '2026-12-31T04:50:30.236054415Z' and restarts == 0
+                        and birth == '2026-12-31T05:36:47.097753166Z' and restarts == 0
                         and health == 'unhealthy' and baseline[0][api][18] == 'healthy'
                         and blocked['phase'] == 'TRAFFIC_BLOCKED' and blocked['deploymentId'] == operation)
                 probe = """fetch('http://127.0.0.1:5000/api/ready',{redirect:'error',signal:AbortSignal.timeout(2000)})

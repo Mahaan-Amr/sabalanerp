@@ -12,8 +12,10 @@ const hash = obj => sha(JSON.stringify(obj));
 const failure = () => new Error('BIOMETRIC_INSTALLATION_REVIEW_UNPROVEN');
 function check(ok) { if (!ok) throw failure(); }
 
-function workerPreview(command) {
-  return command === 'installation-drain-check' || command === 'installation-drain';
+function extendedObservation(command) {
+  return command === 'installation-drain-check' || command === 'installation-drain' ||
+    ['installation-drained','installation-prepare','installation-stage','installation-initialize',
+        'early-rollback-carriers','enrolled-rollback-carriers'].includes(command);
 }
 
 // Only the independently authenticated administrator relay may own this
@@ -23,7 +25,7 @@ async function observe(challenge,until) {
   check(!input.isTTY && !process.stdout.isTTY);
   const chunks = [];
   let length = 0;
-  const sampleMs = workerPreview(challenge.command) ? 64000 : 12000;
+  const sampleMs = extendedObservation(challenge.command) ? 64000 : 12000;
   const timer = setTimeout(()=>input.destroy(failure()),Math.max(1,Math.min(sampleMs,until-Date.now())));
   try {
     process.stdout.write(file(challenge));
@@ -152,7 +154,7 @@ export async function collectInstallationReview(operationId,command,kind) {
   const {mandate:m,root} = inputs;
   const started = Date.now();
   // Both independent samples must still finish within the original grant and lease.
-  const reviewMs = command === 'installation-prepare' || workerPreview(command) ? 144000 : 24000;
+  const reviewMs = extendedObservation(command) ? 144000 : 24000;
   const until = Math.min(started+reviewMs,m.validUntil-30000,inputs.deadline-30000,
     (inputs.gateUntil ?? inputs.deadline)-30000);
   function current() {

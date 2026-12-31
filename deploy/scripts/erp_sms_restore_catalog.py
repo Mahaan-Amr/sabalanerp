@@ -12,6 +12,7 @@ import time
 import native_postgres as pg
 from native_advisory import InheritedHost
 from native_lease import holder_sql
+from erp_sms_return import pre_installation_shape_sql
 from erp_native_checkpoint import DAY, LEDGER_SHA256, PAPER, READER, serving_catalog_sql
 from erp_native_release import RELEASE, ROOT, STATE, observer
 from erp_sms_checkpoint import _compare, _same_json
@@ -178,6 +179,7 @@ def _restore_catalog(*, lock, guard, holder, proof, identity, pin, session, chec
         _require(template.count(live) == 1 and f"='{LEDGER_SHA256}'" in template
                  and template.startswith('(SELECT count(*) = 558 AND count(DISTINCT migration_name) = 558'))
         catalog = template.replace(live, f"'oid','{origin}'::text")
+        catalog = f"({catalog}) AND ({pre_installation_shape_sql()})"
         _require(time.clock_gettime(time.CLOCK_BOOTTIME) - sampled < 30)
         used = False
     except Exception:

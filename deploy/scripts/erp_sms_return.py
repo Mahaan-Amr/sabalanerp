@@ -1,4 +1,4 @@
-"""Read-only catalog fragment for the native owner's *completed* 559 release.
+"""Read-only catalog fragment for the native owner's completed SMS installation.
 
 No query runner, admission, or fallback from the 558 checkpoint. Only the
 protected owner can authenticate the original transaction and activation
@@ -166,6 +166,59 @@ def verified_sms_return_evidence(identity, operation, session):
     ) for key in keys}
 
 
+def _single_loading_sql():
+    """Prove the 558 invariants before migration and on the restored database.
+
+    A ledger cannot establish that the old application still has one exit and
+    one active invoice per admission. Require the original PostgreSQL 15
+    definitions under search_path=pg_catalog, including the partial predicate.
+    """
+    return """NOT EXISTS (
+        SELECT FROM (VALUES
+          ('public.guard_physical_exits'::regclass, to_regclass('public."guard_physical_exits_queueTurnId_key"'),
+           'CREATE UNIQUE INDEX "guard_physical_exits_queueTurnId_key" ON public.guard_physical_exits USING btree ("queueTurnId")'),
+          ('public.manual_outage_exits'::regclass, to_regclass('public."manual_outage_exits_queueTurnId_key"'),
+           'CREATE UNIQUE INDEX "manual_outage_exits_queueTurnId_key" ON public.manual_outage_exits USING btree ("queueTurnId")'),
+          ('public.sales_dispatch_invoices'::regclass, to_regclass('public.sales_dispatch_invoices_active_trip'),
+           'CREATE UNIQUE INDEX sales_dispatch_invoices_active_trip ON public.sales_dispatch_invoices USING btree ("queueTurnId") WHERE (("voidedAt" IS NULL) AND ("queueTurnId" IS NOT NULL))')
+        ) required(tbl,idx,definition)
+        WHERE NOT EXISTS (
+          SELECT FROM pg_index i JOIN pg_class c ON c.oid=i.indrelid
+          WHERE i.indrelid=required.tbl AND i.indexrelid=required.idx
+            AND c.relkind='r' AND c.relpersistence='p' AND NOT c.relispartition
+            AND NOT EXISTS (SELECT FROM pg_inherits WHERE inhparent=c.oid OR inhrelid=c.oid)
+            AND i.indisunique AND i.indimmediate AND i.indisvalid AND i.indisready AND i.indislive
+            AND pg_get_indexdef(i.indexrelid) COLLATE "C"=required.definition))
+      AND EXISTS (SELECT FROM pg_constraint
+        WHERE conrelid='public.manual_outage_exits'::regclass
+          AND conindid=to_regclass('public."manual_outage_exits_queueTurnId_key"')
+          AND conname='manual_outage_exits_queueTurnId_key' AND contype='u'
+          AND convalidated AND conislocal AND NOT condeferrable AND NOT condeferred)
+      AND NOT EXISTS (SELECT FROM pg_attribute WHERE NOT attisdropped AND (
+          (attrelid='public.guard_driver_queue_turns'::regclass AND attname IN ('addingLoading','visitVersion'))
+          OR (attrelid='public.logistics_loadings'::regclass AND attname IN ('visitTurnId','deliveryOrder'))
+          OR (attrelid IN ('public.dispatch_pickup_verifications'::regclass,
+                           'public.dispatch_confirmation_sessions'::regclass) AND attname='visitEvidence')
+          OR (attrelid='public.dispatch_exit_authorizations'::regclass AND attname='guardDiscrepancy')))
+      AND NOT EXISTS (SELECT FROM pg_class WHERE relnamespace='public'::regnamespace
+          AND relname IN ('logistics_loadings_visitTurnId_idx',
+                          'guard_physical_exits_queueTurnId_idx','manual_outage_exits_queueTurnId_idx',
+                          'sales_dispatch_invoices_active_loading_trip'))"""
+
+
+def pre_installation_shape_sql():
+    """Compare restored 558 objects before the first Worker and again at finish."""
+    return f"""({_single_loading_sql()})
+      AND to_regclass('public.sms_tracking_activation') IS NULL
+      AND to_regclass('public.sms_delivery_records') IS NULL
+      AND (SELECT count(*)=1 AND bool_and(
+          conname='project_return_item_calculation_unit_check' AND contype='c'
+          AND convalidated AND conislocal AND coninhcount=0 AND NOT connoinherit
+          AND pg_get_expr(conbin,conrelid,false) COLLATE "C"=$unit$((unit = 'meter'::text) OR (("healthyCalculation" IS NULL) AND ("damagedCalculation" IS NULL)))$unit$)
+        FROM pg_constraint WHERE conrelid='public.project_return_version_items'::regclass
+          AND conname IN ('project_return_item_calculation_unit_check','project_return_item_calculation_basis_check'))"""
+
+
 def sms_return_catalog_sql(identity, *, deployment_id, target_commit, receipt_sha256,
                            activation_micros):
     """CROSS JOIN LATERAL this SELECT AS sms_return after deployment_operations d.
@@ -176,7 +229,7 @@ def sms_return_catalog_sql(identity, *, deployment_id, target_commit, receipt_sh
     Run only inside the owner's authenticated read-only checkpoint snapshot.
     Require one row. Retain the outer live sourceDatabase, lease, archive and
     latest-release checks. The old 558 aggregate is scoped here, never used
-    as a fallback. Both SMS histories are identified in the same snapshot.
+    as a fallback. All supported SMS histories are identified in the same snapshot.
     """
     import erp_native_checkpoint as catalog
 
@@ -198,7 +251,7 @@ def sms_return_catalog_sql(identity, *, deployment_id, target_commit, receipt_sh
              and baseline.count(history) == 1
              and f"='{catalog.LEDGER_SHA256}'" in baseline.partition(history)[0])
     baseline = baseline.replace(history, history[:-1] +
-                                f" AND migration_name NOT IN ('{catalog.SMS}','{catalog.MEASUREMENT}'))")
+                                f" AND migration_name NOT IN ('{catalog.SMS}','{catalog.MEASUREMENT}','{catalog.LOADINGS}'))")
     # catalog_origin inside baseline witnesses only the three pre-SMS
     # receipts. No certified restore of the SMS installation exists here.
     # Require its own protected checkpoint, migration receipt and live
@@ -227,10 +280,21 @@ def sms_return_catalog_sql(identity, *, deployment_id, target_commit, receipt_sh
         AND NOT EXISTS (SELECT FROM public.deployment_operations other
           WHERE other."activeKey" IS NOT NULL OR (other.id<>d.id AND other."startedAt">=d."startedAt"))
         AND h.complete AND h.names=h.total AND (
-          (h.total=559 AND h.digest='{catalog.SMS_LEDGER_SHA256}'
-            AND NOT EXISTS (SELECT FROM public._prisma_migrations WHERE migration_name='{catalog.MEASUREMENT}'))
-          OR (h.total=560 AND h.digest='{catalog.MEASURED_SMS_LEDGER_SHA256}'
-            AND ({catalog.measured_sms_return_sql()})))
+          (h.total=561 AND h.digest='{catalog.LOADINGS_LEDGER_SHA256}'
+            AND ({catalog.loadings_return_sql()})
+            AND EXISTS (SELECT FROM public._prisma_migrations l WHERE l.migration_name='{catalog.LOADINGS}'
+                AND l.rolled_back_at IS NULL AND l.finished_at<=(original."completedAt" AT TIME ZONE 'UTC')))
+          OR (NOT EXISTS (SELECT FROM public._prisma_migrations WHERE migration_name='{catalog.LOADINGS}')
+            AND NOT (m.logs::jsonb ? 'loadingsReceiptSha256')
+            AND ({_single_loading_sql()}) AND (
+              (h.total=559 AND h.digest='{catalog.SMS_LEDGER_SHA256}'
+                AND NOT (m.logs::jsonb ? 'measurementReceiptSha256')
+                AND NOT EXISTS (SELECT FROM public._prisma_migrations WHERE migration_name='{catalog.MEASUREMENT}'))
+              OR (h.total=560 AND h.digest='{catalog.MEASURED_SMS_LEDGER_SHA256}'
+                AND ({catalog.measured_sms_return_sql()})))))
+        AND NOT EXISTS (SELECT FROM public._prisma_migrations r
+          WHERE r.migration_name IN ('{catalog.MEASUREMENT}','{catalog.SMS}','{catalog.LOADINGS}')
+            AND r.started_at<(original."startedAt" AT TIME ZONE 'UTC'))
         AND ({baseline}) AND ({catalog._sms_shape_sql()})
         AND (SELECT count(*)=1 FROM sms) AND m.rolled_back_at IS NULL
         AND m.applied_steps_count=1 AND m.checksum='{catalog.SMS_SHA256}'
@@ -260,11 +324,12 @@ def sms_return_catalog_sql(identity, *, deployment_id, target_commit, receipt_sh
 
 def sms_return_observation(row, *, activation_micros):
     """Project only a matching native row. Never consume a caller's verdict."""
-    from erp_native_checkpoint import MEASURED_SMS_LEDGER_SHA256, SMS_LEDGER_SHA256
+    from erp_native_checkpoint import LOADINGS_LEDGER_SHA256, MEASURED_SMS_LEDGER_SHA256, SMS_LEDGER_SHA256
 
     _require(isinstance(row, dict) and row.get('ledger') in (
                  dict(count=559, sha256=SMS_LEDGER_SHA256),
-                 dict(count=560, sha256=MEASURED_SMS_LEDGER_SHA256))
+                 dict(count=560, sha256=MEASURED_SMS_LEDGER_SHA256),
+                 dict(count=561, sha256=LOADINGS_LEDGER_SHA256))
              and type(row['ledger']['count']) is int
              and re.fullmatch('[1-9][0-9]{0,15}000', activation_micros)
              and row.get('smsActivationMicros') == activation_micros)

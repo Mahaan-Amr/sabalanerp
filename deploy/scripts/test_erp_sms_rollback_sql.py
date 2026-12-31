@@ -45,6 +45,16 @@ class RollbackSQL(TestCase):
         return dict(started=self.args['facts'][0], digest=hashlib.sha256(data).hexdigest(),
                     size=len(data), chunk=data.hex())
 
+    def test_rollback_requires_pre_installation_constraints_even_with_558_receipts(self):
+        reader._rollback_readback(**self.args, pending_notice=self.notice)
+        sql = self.query.call_args.args[0][-1]
+        for clause in ('guard_physical_exits_queueTurnId_key', 'manual_outage_exits_queueTurnId_key',
+                       'sales_dispatch_invoices_active_trip', 'project_return_item_calculation_unit_check',
+                       'project_return_item_calculation_basis_check', 'sales_dispatch_invoices_active_loading_trip',
+                       'visitTurnId', 'visitEvidence', 'guardDiscrepancy', 'sms_tracking_activation',
+                       'sms_delivery_records', 'pg_get_indexdef', 'indisvalid', 'indisready', 'convalidated'):
+            self.assertIn(clause, sql)
+
     def test_active_lease_requires_exact_renewal_and_both_original_runtime_clients(self):
         actors = (('sabalan-rt-' + '1'*48, 'a'*64), ('sabalan-rt-' + '2'*48, 'b'*64))
         self.assertIsNone(reader._rollback_readback(**self.args, active_expiry=self.notice[2], actors=actors))

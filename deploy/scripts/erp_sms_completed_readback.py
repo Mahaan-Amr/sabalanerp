@@ -8,13 +8,13 @@ import stat
 import native_postgres as pg
 from native_advisory import InheritedHost
 from native_lease import holder_sql
-from erp_native_checkpoint import MEASURED_SMS_LEDGER_SHA256, PAPER, PAPER_SHA256
+from erp_native_checkpoint import LOADINGS_LEDGER_SHA256, PAPER, PAPER_SHA256
 from erp_native_release import ROOT, STATE, observer
 from erp_sms_checkpoint import _same_json
 from erp_sms_checkpoint_marker import _DIRECTORY
 from erp_sms_gate_owner import _NAMES
 from erp_sms_lease import _cheque_predicate, _private, _require, _unique
-from erp_sms_return import _compare_record, sms_return_catalog_sql, sms_return_observation
+from erp_sms_return import _compare_record, pre_installation_shape_sql, sms_return_catalog_sql, sms_return_observation
 
 
 def _completed_readback(*, lock, guard, advisory_pid, identity, passed, report_pins,
@@ -148,7 +148,7 @@ def _completed_readback(*, lock, guard, advisory_pid, identity, passed, report_p
                 'checkpoint', 'receipt', 'paper', 'started'})
             _require(_same_json({k:row[k] for k in ('checkpoint','started','paper','receipt','digest','size')}, frozen))
             seen = sms_return_observation(row, activation_micros=record['activation_micros'])
-            _require(seen['ledger'] == dict(count=560, sha256=MEASURED_SMS_LEDGER_SHA256)
+            _require(seen['ledger'] == dict(count=561, sha256=LOADINGS_LEDGER_SHA256)
                      and type(row['size']) is int and 0 < row['size'] <= 8 * 1024**2
                      and all(re.fullmatch('[a-f0-9]{64}', row[k]) for k in ('digest', 'snapshot')))
             part = bytes.fromhex(row.pop('chunk'))
@@ -320,6 +320,7 @@ def _rollback_readback(*, lock, guard, holder, proof, observed, session, facts, 
                 AND EXISTS (SELECT FROM public.recovery_operations x WHERE x.id='rollback-{operation}'
                     AND x.source='RESTORED' AND x.status='COMPLETED' AND x."packageType"='COMPLETE'
                     AND x."encryptedSha256"='{saved['checksum']}' AND x."completedAt"<={completed})
+                AND ({pre_installation_shape_sql()})
                 AND (SELECT count(*) = 558 AND count(DISTINCT migration_name) = 558
                     AND bool_and(finished_at IS NOT NULL AND checksum IS NOT NULL)
                     AND encode(sha256(convert_to(string_agg(migration_name || ':' || checksum,

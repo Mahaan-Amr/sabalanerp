@@ -1248,7 +1248,15 @@ function dependencyInputs(base,commit,postgresId) {
   // dependency reuse only. It never grants migration or release admission.
   const prismaTree = rev => command('git',['rev-parse',rev+':backend/prisma']).trim();
   const prior = prismaTree(base.commit), next = prismaTree(commit);
-  if (prior !== next) {
+  const grouped = base.commit==='c7cc8358d2a742f1d1623508d14060eabdbc0585' &&
+    next==='2a0a822364fcae0ab438dd0ee9561e989501cd55';
+  if (grouped) {
+    // Only these two reviewed source trees differ. Both packages are built
+    // again and copied after dependency_prefix in both application images.
+    assert.equal(prior,'90e3f7c69d4cd7884ee15c9df0dbb974f18a803d');
+    assert.equal(command('git',['rev-parse',base.commit+':packages']).trim(),'55c2b93b529f4d189f291701164bdb0375473cbd');
+    assert.equal(command('git',['rev-parse',commit+':packages']).trim(),'e898c0ee5cf51f61cf290aebde7c3bb5693b2ac1');
+  } else if (prior !== next) {
     if (base.commit === 'c7cc8358d2a742f1d1623508d14060eabdbc0585') {
       // Paper 558 to the reviewed measurement + SMS 560 tree. Both images
       // still build from the candidate and the backend regenerates Prisma.
@@ -1260,7 +1268,7 @@ function dependencyInputs(base,commit,postgresId) {
       assert.equal(next,'58e9334f77d6f18b3f9d6825ccc586ea954cb72f');
     }
   }
-  command('git',['diff','--exit-code','--no-ext-diff',base.commit,commit,'--','packages',
+  command('git',['diff','--exit-code','--no-ext-diff',base.commit,commit,'--',...(grouped ? [] : ['packages']),
     'backend/Dockerfile','frontend/Dockerfile','backend/package*.json','frontend/package*.json',
     'backend/scripts/build-recovery-postgres-root.sh','backend/scripts/recovery-postgres-sandbox.c']);
   return Object.fromEntries(roles.map(role=>[role,base.images[role].archiveGraph.index]));

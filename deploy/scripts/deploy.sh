@@ -83,14 +83,20 @@ async function review(){
   assert.ok(migration.productionAdmission===false && migration.onlineMutation===false &&
     migration.route==='protected-maintenance');
   const transition=migration.sourceTransition;
-  const [first,last]=transition?.steps??[];
+  const [first,last,departures]=transition?.steps??[];
   const sms='20261228170000_sms_tracking';
   const single=candidate===legacy && transition?.migration===sms && transition.after.count===559;
-  const combined=transition?.steps?.length===2 &&
+  const grouped=transition?.steps?.length===3 &&
+    departures.migration==='20261230160000_multiple_loadings_per_admission' &&
+    departures.sqlSha256==='26447b978b3bde7c18a32882d07b2ca9feb54a240e10c23c66e97cae028c1213' &&
+    departures.before.count===560 && departures.before.sha256===last.after.sha256 &&
+    departures.after.count===561 && departures.after.sha256===transition.after.sha256 &&
+    transition.after.count===561 && transition.after.sha256==='9658ba17597e635e2648b6c81ce4185cf6513dbf10aeddde87b5cb77fdb0ff22';
+  const combined=(transition?.steps?.length===2 || grouped) &&
     first.migration==='20261228131500_project_return_measurement_modes' && last.migration===sms &&
     first.before.sha256===transition.before.sha256 && first.after.count===559 &&
-    first.after.sha256===last.before.sha256 && last.after.sha256===transition.after.sha256 &&
-    transition.after.count===560;
+    first.after.sha256===last.before.sha256 && last.after.count===560 &&
+    (grouped || (last.after.sha256===transition.after.sha256 && transition.after.count===560));
   if(migration.stopBeforeMutation!==true || migration.publicMigrationAuthorized!==false ||
       transition?.before?.count!==558 || !(single || combined)){
     blockers.add('sms-source-transition-unproven');

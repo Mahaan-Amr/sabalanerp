@@ -4,6 +4,7 @@ import {createHash} from 'node:crypto';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import {Worker,isMainThread,workerData,parentPort} from 'node:worker_threads';
 import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {assertTerminalAcksIdle} from './erp-edge-retirement-channel.mjs';
@@ -140,11 +141,11 @@ function syncEdgeDirectory(dir) {
 // before reading the copy back. Open the filesystem BEFORE writing so Linux
 // reports delayed writeback errors through this same open file description.
 // The final archive still has its own fsync, tar comparison and byte seal.
-function copyEdgeInventory(root,destination) {
+async function copyEdgeInventory(root,destination) {
   const fd=fs.openSync(destination,fs.constants.O_DIRECTORY|fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW);
   try {
     const device=fs.fstatSync(fd,{bigint:true}).dev;
-    const result=edgeInventory(root,destination,undefined,device);
+    const result=await edgeInventory(root,destination,undefined,device);
     const flush=`import ctypes,os,sys
 major,minor=map(int,os.uname().release.split('.')[:2])
 if (major,minor)<(5,8): sys.exit(1)
@@ -159,9 +160,66 @@ if libc.syncfs(3)!=0: sys.exit(1)`;
   } finally {fs.closeSync(fd);}
 }
 
+// The caller validates the closed directory layout before assigning names.
+// Each shard pins every byte of its own regular files and copies exclusively.
+// Only the parent may flush the whole staging tree or publish an archive.
+function measureFiles({root,relative,names,destination,device,measure}) {
+  const hash=createHash('sha256'),identity=createHash('sha256');
+  const usage=measure?new BigUint64Array(names.length*2):null;
+  for(const [index,name] of names.entries()){
+    assert.equal(path.dirname(name),relative);
+    const source=path.join(root,name),st=fs.lstatSync(source,{bigint:true});
+    const mode=Number(st.mode&0o7777n);
+    assert.ok(st.isFile() && (mode===0o400 || mode===0o600));
+    if(measure){usage[2*index]=st.size;usage[2*index+1]=st.blocks;}
+    identity.update([st.dev,st.ino,st.mtimeNs,st.ctimeNs].join(':')+'\n');
+    const bytes=readPinnedContent(source,undefined,{maximum:relative==='publications'?4*1024**2:4096});
+    const after=fs.lstatSync(source,{bigint:true});
+    assert.ok(st.ino===after.ino && st.dev===after.dev && st.ctimeNs===after.ctimeNs &&
+      st.mtimeNs===after.mtimeNs && BigInt(bytes.length)===st.size && st.mode===after.mode);
+    hash.update(name+':'+mode+':'+createHash('sha256').update(bytes).digest('hex')+'\n');
+    if(destination){
+      const fd=fs.openSync(path.join(destination,name),'wx',mode);
+      try {
+        assert.equal(fs.fstatSync(fd,{bigint:true}).dev,device);
+        fs.writeFileSync(fd,bytes);
+      } finally {fs.closeSync(fd);}
+    }
+  }
+  return {count:names.length,bytes:hash.digest('hex'),identity:identity.digest('hex'),usage};
+}
+
+async function measureDirectory(input) {
+  const {names}=input;
+  if(names.length<8192)return [measureFiles(input)];
+  const width=Math.ceil(names.length/6), tasks=[];
+  for(let i=0;i<names.length;i+=width){
+    const slice=names.slice(i,i+width);
+    tasks.push(new Promise((resolve,reject)=>{
+      const worker=new Worker(new URL(import.meta.url),{execArgv:[],
+        workerData:{kind:'sabalan-edge-inventory/v1',input:{...input,names:slice}}});
+      let result,failed;
+      worker.on('message',row=>{if(result)failed=true;result=row;});
+      worker.on('error',err=>{failed=err;});
+      worker.once('exit',code=>{
+        if(failed || code!==0 || result?.count!==slice.length ||
+          (input.measure && result.usage?.length!==2*slice.length))
+          reject(failed instanceof Error?failed:new Error('ERP_EDGE_SHARD_FAILED'));
+        else resolve(result);
+      });
+    }));
+  }
+  // A failed reader cannot leave another writer running past the lock.
+  const finished=await Promise.allSettled(tasks);
+  return finished.map(r=>{if(r.status==='rejected')throw r.reason;return r.value;});
+}
+
+if(!isMainThread && workerData?.kind==='sabalan-edge-inventory/v1')
+  parentPort.postMessage(measureFiles(workerData.input));
+
 // Closed inventory. The retirement socket is process state; neither it nor
 // anything from the ACK outbox is opened as a file or included in the package.
-function edgeInventory(root,destination,capacity,device) {
+async function edgeInventory(root,destination,capacity,device) {
   const hash=createHash('sha256'),identity=createHash('sha256'),journals=path.join(root,'journals');
   const pin=file=>{
     const st=fs.lstatSync(file,{bigint:true});
@@ -180,23 +238,19 @@ function edgeInventory(root,destination,capacity,device) {
     pin(dir);
     hash.update(relative+'\n');
     if(destination)fs.mkdirSync(path.join(destination,relative),{mode:0o700});
+    const names=[];
     for(const entry of fs.readdirSync(dir,{withFileTypes:true}).sort((a,b)=>a.name<b.name?-1:a.name>b.name?1:0)){
       const name=relative+'/'+entry.name;
       if(entry.isDirectory() && rules.has(name))continue;
       if(name==='journals/retirement.sock' && entry.isSocket())continue;
       assert.ok(entry.isFile() && pattern?.test(entry.name));
-      const source=path.join(root,name),mode=fs.lstatSync(source).mode&0o7777;
-      assert.ok(mode===0o400 || mode===0o600);
-      pin(source);
-      const bytes=readPinnedContent(source,undefined,{maximum:relative==='publications'?4*1024**2:4096});
-      hash.update(name+':'+mode+':'+createHash('sha256').update(bytes).digest('hex')+'\n');
-      if(destination){
-        const fd=fs.openSync(path.join(destination,name),'wx',mode);
-        try{
-          assert.equal(fs.fstatSync(fd,{bigint:true}).dev,device);
-          fs.writeFileSync(fd,bytes);
-        } finally {fs.closeSync(fd);}
-      }
+      names.push(name);
+    }
+    for(const part of await measureDirectory({root,relative,names,destination,device,measure:!!capacity})){
+      if(capacity)for(let i=0;i<part.count;i++)
+        capacity.count({size:part.usage[2*i],blocks:part.usage[2*i+1],isFile:()=>true});
+      hash.update(part.bytes);
+      identity.update(part.identity);
     }
     if(destination)syncEdgeDirectory(path.join(destination,relative));
   }
@@ -210,7 +264,7 @@ function edgeInventory(root,destination,capacity,device) {
 
 // A single literal archive keeps the COMPLETE manifest bounded even for
 // large journals. Only the newly copied private staging tree enters tar.
-function packageEdge(stage,parent,recheck) {
+async function packageEdge(stage,parent,recheck) {
   const temp=path.join(parent,'deployment-archive.tmp');
   const fd=fs.openSync(temp,'wx+',0o400);
   const options={cwd:stage,env:{LC_ALL:'C',PATH:'/usr/bin:/bin'},timeout:300000};
@@ -241,7 +295,7 @@ function packageEdge(stage,parent,recheck) {
       offset+=size;
     }
     assert.equal(BigInt(offset),original.size);
-    recheck();
+    await recheck();
     verify(temp);
     const target=path.join(parent,'state-'+digest.digest('hex')+'.tar');
     assert.ok(!fs.lstatSync(target,{throwIfNoEntry:false}));
@@ -269,7 +323,7 @@ async function checkpointEdge(repository,state,sessionFile,nginxId,retained=fals
     const parent=path.join(owner.directory,'erp-edge-'+owner.deploymentId);
     const stage=path.join(parent,'deployment-pending');
     const capacity=edgeCheckpointCapacity(owner.directory);
-    const before=edgeInventory(state.root,undefined,capacity);
+    const before=await edgeInventory(state.root,undefined,capacity);
     await check(state.root);
     recheck();
     // Exclusive parent under the deployment lock. No reuse after interruption.
@@ -277,29 +331,28 @@ async function checkpointEdge(repository,state,sessionFile,nginxId,retained=fals
     fs.mkdirSync(parent,{mode:0o700});
     syncEdgeDirectory(owner.directory);
     fs.mkdirSync(stage,{mode:0o700});
-    assert.deepEqual(copyEdgeInventory(state.root,stage),before);
+    assert.deepEqual(await copyEdgeInventory(state.root,stage),before);
     await check(stage);
-    assert.equal(edgeInventory(stage).bytes,before.bytes);
+    const copy=await edgeInventory(stage);
+    assert.equal(copy.bytes,before.bytes);
     await check(state.root);
-    assert.deepEqual(edgeInventory(state.root),before);
+    assert.deepEqual(await edgeInventory(state.root),before);
     recheck();
     capacity.check(false);
-    const copy=edgeInventory(stage);
-    assert.equal(copy.bytes,before.bytes);
-    const name=packageEdge(stage,parent,()=>{
-      assert.deepEqual(edgeInventory(stage),copy);
-      assert.deepEqual(edgeInventory(state.root),before);
+    const name=await packageEdge(stage,parent,async()=>{
+      assert.deepEqual(await edgeInventory(stage),copy);
+      assert.deepEqual(await edgeInventory(state.root),before);
       recheck();
     });
     // Discard only the private copies made by this invocation. Never follow
     // a link, remove a pre-existing directory, or touch the live journal.
-    assert.deepEqual(edgeInventory(stage),copy);
+    assert.deepEqual(await edgeInventory(stage),copy);
     assert.equal(fs.realpathSync(stage),stage);
     assert.equal(path.dirname(stage),parent);
     assert.equal(path.basename(stage),'deployment-pending');
     fs.rmSync(stage,{recursive:true,force:false});
     syncEdgeDirectory(parent);
-    assert.deepEqual(edgeInventory(state.root),before);
+    assert.deepEqual(await edgeInventory(state.root),before);
     recheck();
     console.log(name);
   } catch(error) {
@@ -923,6 +976,6 @@ async function main() {
   if(capturing)await checkpointEdge(repository,state,sessionFile,nginxId);
 }
 
-if (path.resolve(process.argv[1] ?? '') === fileURLToPath(import.meta.url)) {
+if (isMainThread && path.resolve(process.argv[1] ?? '') === fileURLToPath(import.meta.url)) {
   main().catch(error => {console.error(error.message.split('\n')[0]);process.exitCode = 1;});
 }

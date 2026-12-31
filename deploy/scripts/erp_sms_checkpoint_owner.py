@@ -164,6 +164,27 @@ def _returned_carriers(raw, session, *, early=False):
     return result
 
 
+def _reader_closure_exit(child):
+    # The supervisor persists code locations only. Each fixed refusal has a
+    # distinct line. Never record a child's stderr, stdout or exception text.
+    if child.returncode == 1 and not child.stdout:
+        def held(stage):
+            return child.stderr == (b'BIOMETRIC_CLOSURE_' + stage + b'\nProtected configuration requires '
+                                    b'the original verified operations files and deployment lock.\n')
+
+        require(not held(b'OPEN'))
+        require(not held(b'SESSION'))
+        require(not held(b'ISSUER'))
+        require(not held(b'HANDOFF'))
+        require(not held(b'CENSUS'))
+        require(not held(b'INTENT'))
+        require(not held(b'DECISION'))
+        require(not held(b'RECHECK'))
+        require(not held(b'APPEND'))
+        require(not held(b'RETURN'))
+    require(child.returncode == 0 and not child.stderr and not child.stdout)
+
+
 def _configuration_cut(*, release_input=None, **config):
     # Validation and pin checks may fail before the private pipe takes ownership.
     try:
@@ -324,6 +345,8 @@ def _run_configuration_cut(*, lock, session, plan_raw, maintenance, mode, action
     child = subprocess.run(argv, input=bootstrap, cwd=ROOT, pass_fds=(9,), capture_output=True, env=env, timeout=remaining)
     check()
     require(not verifying or time.monotonic() < release_deadline)
+    if action == 'installation-drained':
+        return _reader_closure_exit(child)
     expected = b'committed' if inspecting else mode.encode('ascii') if action == 'status' else b''
     require(child.returncode == 0 and not child.stderr and child.stdout == expected)
 

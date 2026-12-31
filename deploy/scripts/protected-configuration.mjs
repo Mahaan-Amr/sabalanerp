@@ -1714,6 +1714,8 @@ async function verifyStagedReaders(owner, request, predecessor, handoff, cut, gu
 // This separate authority must verify the signed pre-staging decision, the
 // independently restored legacy cut and the recovery handoff. The host's
 // 'installation' review binds already staged container IDs and cannot do this.
+// Fixed locations only. Do not forward messages, claims or process arguments.
+let closureLocation = 'OPEN';
 async function install() {
   const [approvalSha256, maintenanceSha256, ...extra] = process.argv.slice(9);
   assert.ok((command === 'installation-preflight' ? extra.length === 1 && path.isAbsolute(extra[0]) : !extra.length) &&
@@ -1739,6 +1741,7 @@ async function install() {
   assert.equal(Boolean(stat(registryRoot)), !preflight && !trafficBlocked && !preparing && !staging);
   if (preflight) assert.ok(!stat(sessionPath));
   else assert.ok(valid(deploymentId) && valid(releaseId) && /^[a-f0-9]{40}$/.test(targetCommit));
+  if (drained) closureLocation = 'SESSION';
   const { before, cut, expires, rollbackReleaseSetSha256 } = preflight ? {} : trafficBlocked ? beforeReaderDrain(capturing) : installationCut(preparing);
   const identity = { repository, sessionPath, deploymentId, releaseId, targetCommit, phase };
   const request = Object.freeze(preflight ? binding : { ...binding, ...identity,
@@ -1746,6 +1749,7 @@ async function install() {
   const predecessor = preflight || capturing ? null : recordedReaderInventory(before, request, rollbackReleaseSetSha256);
   if (cut) assert.equal(predecessor.rollbackInventory, cut.details.rollbackInventory);
   let entered = false, done = false;
+  if (drained) closureLocation = 'ISSUER';
   await withVerifiedBiometricInstallation(request, async owner => {
     assert.ok(!entered);
     entered = true;
@@ -1761,6 +1765,7 @@ async function install() {
       }
     };
     await guard();
+    if (drained) closureLocation = 'HANDOFF';
     handoff = await recoveryHandoff(owner, request, rollbackReleaseSetSha256, predecessor);
     await guard();
     if (predecessor?.closure) {
@@ -1802,6 +1807,7 @@ async function install() {
     } else if (checking || drained) {
       const { inventory, inventorySha256, rollbackInventory } = predecessor;
       const snapshot = () => readerInventory(request, rollbackReleaseSetSha256, guard, inventory, drained);
+      if (drained) closureLocation = 'CENSUS';
       const measured = await snapshot();
       if (checking) {
         assert.deepEqual(measured, inventory);
@@ -1813,9 +1819,12 @@ async function install() {
           plan.releaseId === releaseId && plan.snapshot.container.kind === 'NATIVE_WRAPPER_NOT_REQUIRED' &&
           plan.snapshot.container.containerId === backend.id && plan.snapshot.container.image === backend.image);
       }
+      if (drained) closureLocation = 'INTENT';
       const intentPin = drained ? verifyDrainIntent(before, predecessor, handoff, request) : null;
       if (checking) assert.ok(!stat(drainIntentPath()));
+      if (drained) closureLocation = 'DECISION';
       const proof = checking ? await owner.readVerifiedDrainAdmission() : await owner.readVerifiedReaderClosure();
+      if (drained) closureLocation = 'RECHECK';
       assert.ok(proof.inventorySha256 === inventorySha256 && proof.rollbackInventory === rollbackInventory &&
         proof.heartbeat === request.heartbeat && proof.recoveryHandoff === handoff.recoveryHandoff &&
         proof.recoveryReadySha256 === handoff.recoveryReadySha256 && proof.independentReadback !== predecessor.independentReadback &&
@@ -1837,6 +1846,7 @@ async function install() {
         assert.deepEqual(terminalClaims, measured);
         assert.ok(new Set(measured).size === inventory.carriers.length && digest(descendantClosureSha256) && digest(sqlQuietSha256) &&
           proof.remainingDescendants === 0 && proof.remainingSessions === 0 && proof.preparedTransactions === 0);
+        if (drained) closureLocation = 'APPEND';
         append(before, { heartbeat: request.heartbeat, inventorySha256, rollbackInventory, terminalClaims, descendantClosureSha256,
           sqlQuietSha256, independentReadback }, drainEvent, Math.min(proof.expiresAt, handoff.expiresAt));
       }
@@ -1910,6 +1920,7 @@ async function install() {
     }
     done = true;
   });
+  if (drained) closureLocation = 'RETURN';
   assert.ok(done);
 }
 
@@ -2381,7 +2392,8 @@ async function main() {
 }
 
 try { await main(); } catch (error) {
-  console.error(command === 'inspect-early-installation' &&
+  console.error(command === 'installation-drained' ? 'BIOMETRIC_CLOSURE_' + closureLocation
+    : command === 'inspect-early-installation' &&
     /^(?:BIOMETRIC_ENROLLMENT_(?:(WORKER|API)_(CENSUS_GAP|CREATED_PEER_EXITED)|PAIR_CREATED)|ERP_LEGACY_(?:INTENT_ONLY|RECREATED_(PARTIAL|STOPPED)))_HOLD$/.test(error?.message)
     ? error.message : error?.message === 'BIOMETRIC_HOST_AUTHORITY_UNAVAILABLE'
     ? 'BIOMETRIC_HOST_AUTHORITY_UNAVAILABLE'

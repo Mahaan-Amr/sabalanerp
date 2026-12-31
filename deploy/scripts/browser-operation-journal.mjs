@@ -1,5 +1,5 @@
 import fs from 'node:fs/promises';
-import {constants} from 'node:fs';
+import sync, {constants} from 'node:fs';
 import path from 'node:path';
 import {erpApiSlot} from './browser-release-routing.mjs';
 import {createHash,randomBytes} from 'node:crypto';
@@ -209,6 +209,58 @@ export class BrowserOperationJournal {
 
   async pending() {
     return (await this.#inventory()).pending;
+  }
+
+  // Only for a dedicated controller process. Pin the directory once per
+  // census and read adjacent pairs without retaining the whole HTTP history.
+  // Never use synchronous I/O on the serving proxy's event loop.
+  async offlinePending() {
+    if(!this.#rootIdentity)fail('BROWSER_JOURNAL_NOT_INITIALIZED');
+    if(process.platform!=='linux')return this.pending();
+    await this.#assertRoot();
+    const flags=constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK;
+    const root=sync.openSync(this.#directory,flags|constants.O_DIRECTORY);
+    try {
+      const pinned='/proc/self/fd/'+root;
+      const before=sync.fstatSync(root,{bigint:true});
+      if(before.dev!==BigInt(this.#rootIdentity.dev) || before.ino!==BigInt(this.#rootIdentity.ino)
+        || before.uid!==BigInt(process.getuid()) || (before.mode&0o077n)!==0n)fail('BROWSER_JOURNAL_DIRECTORY_REPLACED');
+      const buffer=Buffer.alloc(4097);
+      const read=file=>{
+        const fd=sync.openSync(pinned+'/'+file,flags);
+        try {
+          const stat=sync.fstatSync(fd);
+          if(!stat.isFile() || stat.nlink!==1 || stat.size>4096 || (stat.mode&0o077)!==0
+            || stat.uid!==process.getuid())fail('BROWSER_JOURNAL_RECORD_UNSAFE');
+          const length=sync.readSync(fd,buffer,0,buffer.length,0);
+          const after=sync.fstatSync(fd);
+          if(length!==stat.size || after.size!==length || stat.ctimeMs!==after.ctimeMs
+            || after.nlink!==1 || stat.mode!==after.mode || stat.uid!==after.uid)fail('BROWSER_JOURNAL_RECORD_UNSAFE');
+          let value;
+          try{value=JSON.parse(buffer.toString('utf8',0,length));}catch{fail('BROWSER_JOURNAL_RECORD_INVALID');}
+          return {value,hash:sha256(buffer.subarray(0,length))};
+        } finally {sync.closeSync(fd);}
+      };
+      const pending=[];
+      let completion;
+      for(const entry of sync.readdirSync(pinned,{withFileTypes:true}).sort((a,b)=>a.name<b.name?-1:a.name>b.name?1:0)) {
+        const match=/^([a-f0-9]{32})\.(intent|complete)\.json$/.exec(entry.name);
+        if(!entry.isFile() || !match)fail('BROWSER_JOURNAL_INVENTORY_INVALID');
+        const [,id,kind]=match;
+        if(completion && completion.id!==id)fail('BROWSER_JOURNAL_ORPHAN_COMPLETION');
+        const record=read(entry.name);
+        if(kind==='complete'){completion={id,value:record.value};continue;}
+        this.#validateIntent(record.value,id);
+        if(completion)this.#validateCompletion(completion.value,record,id);
+        else pending.push(record.value);
+        completion=undefined;
+      }
+      if(completion)fail('BROWSER_JOURNAL_ORPHAN_COMPLETION');
+      await this.#assertRoot();
+      const after=sync.fstatSync(root,{bigint:true});
+      if(before.ctimeNs!==after.ctimeNs || before.mtimeNs!==after.mtimeNs)fail('BROWSER_JOURNAL_DIRECTORY_CHANGED');
+      return pending;
+    } finally {sync.closeSync(root);}
   }
 
   async #inventory() {

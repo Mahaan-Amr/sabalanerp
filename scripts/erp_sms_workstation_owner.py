@@ -29,6 +29,18 @@ def _review_selector(line):
     return operation, command, kind
 
 
+def _review_seconds(command):
+    if command == 'installation-prepare':
+        return 269  # two observations plus the independent 120 s archive read
+    if command == 'register-pc03':
+        return 33
+    if command in ('installation-drain-check', 'installation-drain', 'installation-drained',
+                   'installation-drain-recover', 'installation-stage', 'installation-initialize',
+                   'early-rollback-carriers', 'enrolled-rollback-carriers', 'verify-enrollment'):
+        return 149
+    return 29
+
+
 def _forward_reviews(primary, backup, selector, live):
     operation, command, kind = selector
     nonces = set()
@@ -152,7 +164,9 @@ def _prepare_reader_custody(*,operator_commit,operation,maintenance,comparison,r
         now=time.time_ns()//1000000
         mandate=dict(format='sabalan-biometric-installation-mandate/v1',target='production',approved=True,
             sessionPath='/opt/sabalanerp/reports/deploy/active-deployment-session.json',approvalSha256=approval,
-            validFrom=now-3000,validUntil=now+2400000,manifest=manifest,executorSha256=manifest['earlyRecovery'],
+            # Allow for custody setup and the watched checkpoint. Each
+            # independent decision is still capped by its original live lease.
+            validFrom=now-3000,validUntil=now+80*60_000,manifest=manifest,executorSha256=manifest['earlyRecovery'],
             commands=['installation-preflight','installation-inventory','installation-drain-check','installation-drain',
                 'installation-drained','installation-prepare','installation-stage','installation-initialize',
                 'installation-drain-recover','early-rollback-carriers','enrolled-rollback-carriers','verify-enrollment'],
@@ -241,7 +255,7 @@ def _workstation_owner(*, operator_commit, operation, target, manifest_digest, r
         command = relay._command(operator_commit, False, (operation, target, unit_digest, release), watch=True)
         # Outer SSH lifetime only. Never renew the owner's lease or the
         # shorter observation, transaction and custody deadlines here.
-        deadline = time.monotonic() + 1200 + 900
+        deadline = time.monotonic() + 3600 + 900
         expired = threading.Event()
         child = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                  stderr=subprocess.DEVNULL, close_fds=True, bufsize=0,
@@ -275,10 +289,7 @@ def _workstation_owner(*, operator_commit, operation, target, manifest_digest, r
                     def expire_review():
                         timeout()
                         backup.kill()
-                    preview = selector[1] in ('installation-drain-check', 'installation-drain')
-                    archive = selector[1] in ('installation-drained', 'installation-drain-recover', 'installation-prepare', 'installation-stage', 'installation-initialize',
-                        'early-rollback-carriers', 'enrolled-rollback-carriers')
-                    seconds = 149 if archive or preview else 29
+                    seconds = _review_seconds(selector[1])
                     limit = threading.Timer(seconds, expire_review)
                     try:
                         limit.start()
@@ -519,7 +530,7 @@ def _register_after_release(*,operator_commit,operation,target,maintenance,bindi
                 selector=_review_selector(child.stdout.readline(160))
                 check(selector[1:]==('register-pc03',kind) and selected in (None,selector[0]))
                 selected=selector[0]
-                with channel(issuer(selector),29) as backup:
+                with channel(issuer(selector),_review_seconds(selector[1])) as backup:
                     _forward_reviews(child,backup,selector,lambda:check(child.poll() is None))
                 check(child.stdin.write(b'REVIEWED\n')==9)
                 child.stdin.flush()

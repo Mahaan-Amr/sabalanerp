@@ -80,7 +80,9 @@ def _watch(operation, target, unit, release):
     info = parent.lstat()
     _require(parent.resolve(strict=True) == parent and stat.S_ISDIR(info.st_mode)
              and info.st_uid == info.st_gid == 0 and stat.S_IMODE(info.st_mode) == 0o700)
-    end = time.monotonic() + 2100
+    # Includes preflight, drain, encrypted transfer and restore verification.
+    # This bounds the observer only. No grant or mutation clock is renewed.
+    end = time.monotonic() + 3600 + 900
     poll = select.poll()
     poll.register(0, select.POLLIN)
     poll.register(1, 0)

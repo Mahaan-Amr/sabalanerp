@@ -16,6 +16,25 @@ async function fixture(work){
   finally {assert.equal(path.dirname(path.resolve(directory)),path.resolve(os.tmpdir()));assert.ok(path.basename(directory).startsWith('sabalan-browser-journal-'));await fs.rm(directory,{recursive:true,force:true});}
 }
 
+
+test('offline HTTP census retains unknown intents and checks every completed pair',{skip:process.platform!=='linux'},async()=>fixture(async(journal,directory)=>{
+  const id=await journal.begin(operation);
+  await journal.begin(operation);
+  await journal.complete(id,'UPSTREAM_ENDED');
+  assert.deepEqual(await journal.offlinePending(),await journal.pending());
+  const file=path.join(directory,id+'.intent.json');
+  const bytes=await fs.readFile(file);
+  await fs.writeFile(file,Buffer.concat([bytes,Buffer.from(' ')]));
+  await assert.rejects(journal.offlinePending(),/COMPLETION_INVALID/);
+  await fs.writeFile(file,bytes);
+  await fs.chmod(file,0o644);
+  await assert.rejects(journal.offlinePending(),/RECORD_UNSAFE/);
+  await fs.unlink(file);
+  await assert.rejects(journal.offlinePending(),/ORPHAN_COMPLETION/);
+  await fs.symlink('/dev/null',file);
+  await assert.rejects(journal.offlinePending(),/INVENTORY_INVALID|ELOOP/);
+}));
+
 test('durable intent survives replacement instances; completion is owned, hash-linked and immutable',async()=>fixture(async(journal,directory)=>{
   const id=await journal.begin({...operation,body:'MUST_NOT_BE_STORED',path:'/private-record?secret=NO'});
   const raw=await fs.readFile(path.join(directory,`${id}.intent.json`),'utf8');

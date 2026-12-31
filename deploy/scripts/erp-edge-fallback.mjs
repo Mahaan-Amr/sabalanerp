@@ -83,7 +83,7 @@ async function prepareFallbackCarriers(repository,envFile,sessionFile) {
 async function edgeJournalEntries(root,kind) {
   const journal=new BrowserOperationJournal({directory:path.join(root,'journals',kind),instanceId:'0'.repeat(64)});
   await journal.initialize();
-  if(kind!=='socket')return journal.pending();
+  if(kind!=='socket')return journal.offlinePending();
   await journal.bindRetainedSockets(path.join(root,'publications'));
   return journal.socketAdmissionHolds();
 }
@@ -136,9 +136,32 @@ function syncEdgeDirectory(dir) {
   try{fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
 }
 
+// The private staging tree is disposable. Flush all its files together
+// before reading the copy back. Open the filesystem BEFORE writing so Linux
+// reports delayed writeback errors through this same open file description.
+// The final archive still has its own fsync, tar comparison and byte seal.
+function copyEdgeInventory(root,destination) {
+  const fd=fs.openSync(destination,fs.constants.O_DIRECTORY|fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW);
+  try {
+    const device=fs.fstatSync(fd,{bigint:true}).dev;
+    const result=edgeInventory(root,destination,undefined,device);
+    const flush=`import ctypes,os,sys
+major,minor=map(int,os.uname().release.split('.')[:2])
+if (major,minor)<(5,8): sys.exit(1)
+libc=ctypes.CDLL(None,use_errno=True)
+if libc.syncfs(3)!=0: sys.exit(1)`;
+    execFileSync('/usr/bin/python3',['-ISB','-c',flush],{
+      stdio:['ignore','pipe','pipe',fd],env:{PATH:'/usr/bin:/bin',LC_ALL:'C'},timeout:120000
+    });
+    const current=fs.lstatSync(destination,{bigint:true}),held=fs.fstatSync(fd,{bigint:true});
+    assert.ok(current.dev===device && held.ino===current.ino && fs.realpathSync(destination)===destination);
+    return result;
+  } finally {fs.closeSync(fd);}
+}
+
 // Closed inventory. The retirement socket is process state; neither it nor
 // anything from the ACK outbox is opened as a file or included in the package.
-function edgeInventory(root,destination,capacity) {
+function edgeInventory(root,destination,capacity,device) {
   const hash=createHash('sha256'),identity=createHash('sha256'),journals=path.join(root,'journals');
   const pin=file=>{
     const st=fs.lstatSync(file,{bigint:true});
@@ -169,7 +192,10 @@ function edgeInventory(root,destination,capacity) {
       hash.update(name+':'+mode+':'+createHash('sha256').update(bytes).digest('hex')+'\n');
       if(destination){
         const fd=fs.openSync(path.join(destination,name),'wx',mode);
-        try{fs.writeFileSync(fd,bytes);fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
+        try{
+          assert.equal(fs.fstatSync(fd,{bigint:true}).dev,device);
+          fs.writeFileSync(fd,bytes);
+        } finally {fs.closeSync(fd);}
       }
     }
     if(destination)syncEdgeDirectory(path.join(destination,relative));
@@ -251,7 +277,7 @@ async function checkpointEdge(repository,state,sessionFile,nginxId,retained=fals
     fs.mkdirSync(parent,{mode:0o700});
     syncEdgeDirectory(owner.directory);
     fs.mkdirSync(stage,{mode:0o700});
-    assert.deepEqual(edgeInventory(state.root,stage),before);
+    assert.deepEqual(copyEdgeInventory(state.root,stage),before);
     await check(stage);
     assert.equal(edgeInventory(stage).bytes,before.bytes);
     await check(state.root);

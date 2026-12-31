@@ -184,6 +184,30 @@ def verify_pair_return(directory):
                       'e146595c1c5d73c4b8d89b6ed95d55d29bc2b7bf174e8605324ad8cfc1a1253e')
 
 
+def verify_frontend_pair_return(directory):
+    deployment = 'deploy-20261231T143120Z-97df0e26fe8a89d4-release'
+    folder = directory / ('incident-pair-' + deployment)
+    for path, expected in (
+            (directory / (deployment + '.journal.jsonl'), 'df2e9b053ae2424cc476b29545885e370a418dba2cc0bbd26ceac8e8d6b3b30d'),
+            (directory / (deployment + '.previous.json'), '76d668f0419578aa6752db1fee2028ef788aa3af096a68651fd61ac7cf59a347'),
+            (directory / ('frontend-drain-' + deployment + '.json'), 'ef3f0d45ace61d06d38a5ee53abcd9dd0051f628208ab6e511d0eba686697e66'),
+            (folder / 'frontends.consumed', '128534c1bf069d0e0a570fff9580dc2dee75ce25823a9db68e75232abfed58ac'),
+            (folder / 'frontend.ack', 'c49886a81ba7777cad4fa75afb2ec264904b8d1422069ec8d0090acf089803e6'),
+            (folder / 'frontend-green.ack', '6997f68bfa91b524fd82ad8f7980d7e071450672282b573884d0b0cb7ddb3200'),
+            (folder / 'worker.ack', '8e70d6733e8fb854ff3dac13937d9976a58db11a8ce22c506a1c0cea7b1e1462'),
+            (folder / 'api.ack', 'e8861de2183b2088e611a4dcb8ce68ee9cd77bbbf4f0d97d2baac140a9797f0c')):
+        require(file_digest(path) == expected)
+    prior = file_digest(directory / ('biometric-reader-drain-' + deployment + '.json'))
+    records = []
+    for action in PAIR_ACTIONS:
+        path = folder / (action + '.signed')
+        trusted(path)
+        require(0 < path.stat().st_size <= 65536)
+        records.append(path.read_bytes())
+    verify_pair_chain(deployment, records, prior,
+                      '56c4ec1c719c83e81c8329ade3641ff845a9c9d65a2e9d952e92d54285cca3ca')
+
+
 def verify_drained_incident():
     # An aborted pre-checkpoint drain never supplies release or checkpoint identity.
     # Require the immutable incident and original independent gates together.
@@ -523,10 +547,10 @@ SQL = """SELECT json_build_object(
         AND current_deployment."checkpointJson"->>'checksum'='d625a3eaecdc108f5d1d2cd04bc0e635ea5b3b6f06f5fb9698d99117d91745a6'
         AND current_deployment."checkpointJson" @> '{"localVerified":true,"remoteVerified":true,"restoreVerified":true,"manifestReadable":true}'::jsonb
         AND later.id='deploy-'||later."releaseId"
-        AND later."targetCommit"='d9eac8a0a5333587c8693afd4536f417079442a9'
         AND later.phase='ABORTED' AND later."activeKey" IS NULL
         AND later."startedAt">current_deployment."completedAt"
-        AND ((later.id='deploy-20261230T105619Z-ea704bd48011229b-release'
+        AND ((later."targetCommit"='d9eac8a0a5333587c8693afd4536f417079442a9'
+          AND ((later.id='deploy-20261230T105619Z-ea704bd48011229b-release'
               AND later."startedAt"=timestamp '2026-12-30 11:04:13.489'
               AND later."heartbeatAt"=later."startedAt"
               AND later."completedAt"=timestamp '2026-12-30 11:08:55.481')
@@ -553,7 +577,12 @@ SQL = """SELECT json_build_object(
           OR (later.id='deploy-20261231T050600Z-d139480a77c299a1-release'
               AND later."startedAt"=timestamp '2026-12-31 05:14:14.421'
               AND later."heartbeatAt"=timestamp '2026-12-31 05:33:36.468'
-              AND later."completedAt"=timestamp '2026-12-31 05:39:30.847'))
+              AND later."completedAt"=timestamp '2026-12-31 05:39:30.847')))
+          OR (later.id='deploy-20261231T143120Z-97df0e26fe8a89d4-release'
+              AND later."targetCommit"='2d7e828aa4f31ae3e5ea460fe4f249852c259dbc'
+              AND later."startedAt"=timestamp '2026-12-31 14:39:38.327'
+              AND later."heartbeatAt"=timestamp '2026-12-31 14:59:58.600'
+              AND later."completedAt"=timestamp '2026-12-31 15:01:24.712'))
         AND later."checkpointJson" IS NULL AND later."reportJson" IS NULL
         AND later."errorCode" IS NULL AND later."errorMessage" IS NULL
         AND (SELECT count(*)=558 AND count(DISTINCT migration_name)=558
@@ -1029,6 +1058,7 @@ def collect(interrupted, *, listening, rebinding=False, returning=None):
             trusted(proof)
             require(file_digest(proof) == digest)
         verify_pair_return(journal.parent)
+        verify_frontend_pair_return(journal.parent)
     verify_database(release, database, interrupted)
     if release['operation'] == RESTORED_ADOPTION and release['oid'] == '3854070':
         proof = restored_lineage()

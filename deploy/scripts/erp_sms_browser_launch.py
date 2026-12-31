@@ -62,12 +62,17 @@ def _browser_starter(*, lock, session, pin, guard, performance, deadline):
     def evidence():
         return tuple(_private(host, path, mode, limit) for path, mode, limit in files)
 
-    def current():
+    def local_evidence():
         check()
-        require(guard() is None and _same_json(performance(), measured) and evidence() == saved)
+        require(_same_json(performance(), measured) and evidence() == saved)
         info = journal.lstat()
         require((info.st_dev, info.st_ino, info.st_size, info.st_ctime_ns, info.st_mtime_ns) == journal_pin)
         check()
+
+    def current():
+        check()
+        require(guard() is None)
+        local_evidence()
 
     def inspect(role, running):
         cid, image, old_birth, old_finish, old_count = stopped[role]
@@ -169,10 +174,12 @@ def _browser_starter(*, lock, session, pin, guard, performance, deadline):
                 latest = evidence()
                 require(_same_json(latest[0][0], passed) and latest[0][1] == stamp and latest[1:] == saved[1:])
                 saved, journal_pin = latest, observed_journal
-            current()
+            # The paired SQL observer brackets this read-only census.
+            # The start owner still calls current() around every action.
+            local_evidence()
             observed = {role: snapshot(role) for role in committed}
             require(observed == committed)
-            current()
+            local_evidence()
             return observed
         except Exception:
             failed = True

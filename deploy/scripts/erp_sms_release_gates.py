@@ -127,7 +127,7 @@ def _release_gates(*, lock, session, identity, pin, candidate, api, live_pair, p
         require(transport.verify_control_graph(operation, graph, candidate)
                 == transport.verify_original_roles(database, graph, armed['release']['operation']))
         del graph
-        boundary()
+        check()
         # Reuse the fixed generation-two reader, including the five exact
         # retained socket intents. The stopped-only _release_edge cannot run here.
         remaining = min(90, deadline - time.monotonic())

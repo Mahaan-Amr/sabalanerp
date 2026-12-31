@@ -152,6 +152,23 @@ def _archive_review(command):
              'early-rollback-carriers', 'enrolled-rollback-carriers')
 
 
+def _review_seconds(command, kind):
+    if command == 'installation-prepare':
+        return 268
+    if command == 'register-pc03':
+        return 32
+    if command == 'verify-enrollment' or _archive_review(command) or _preview(command, kind):
+        return 148
+    return 28
+
+
+def _sample_seconds(request, fd):
+    if fd is not None:
+        return 12 if request.get('scope', {}).get('command') == 'register-pc03' else 60
+    command = request['command']
+    return 60 if command == 'verify-enrollment' or _archive_review(command) else 10
+
+
 def _observe(program, root, request, check, fd):
     argv = ['/usr/bin/node','--input-type=module','-e',program]
     if fd is not None:
@@ -166,10 +183,10 @@ if fd != 9:
     os.close(fd)
 os.execv('/usr/bin/node',sys.argv[3:])"""
         argv = ['/usr/bin/python3','-ISB','-c',shim,str(os.getpid()),str(fd),*argv]
-    # A borrowed FD means this sample also rebuilds the previous Worker
-    # twice and verifies the maintenance boundary around every live read.
-    extended = fd is not None or _archive_review(request['command'])
-    deadline = time.monotonic() + (60 if extended else 10)
+    # PC03 also borrows FD9, but has a separate short registration lease.
+    seconds = _sample_seconds(request, fd)
+    extended = seconds == 60 or fd is not None
+    deadline = time.monotonic() + seconds
     check()
     with subprocess.Popen(argv, cwd=root, env={'PATH':'/usr/bin:/bin','LC_ALL':'C'},
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -381,14 +398,14 @@ def _reviews(scope, unit, admin):
 
             def accept(owner):
                 with listener.accept()[0] as stream:
-                    deadline = time.monotonic() + 28
+                    started = time.monotonic()
+                    deadline = started + 28
                     pid, uid, gid = _CRED.unpack(stream.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, _CRED.size))
                     _require(uid == gid == 0 and pid > 1)
                     process = Path('/proc') / str(pid)
                     line = _line(stream.fileno(), deadline, selector=True)
                     operation, command, kind = line[:-1].decode('ascii').split(' ')
-                    if _archive_review(command) or _preview(command, kind):
-                        deadline += 120
+                    deadline = started + _review_seconds(command, kind)
                     selector = (operation, command, kind)
                     root = _BASE / ('operator-' + commit)
                     plan = _BASE / ('review-maintenance-' + maintenance + '.json')

@@ -11,6 +11,36 @@ class BiometricReview(unittest.TestCase):
         self.frames = [dict(format='sabalan-biometric-observe/v1', operationId='a'*64,
                             command=self.selector[1], kind=self.selector[2], nonce=x*64) for x in 'bc']
 
+    def test_review_budgets_nest_without_restarting_the_session(self):
+        from pathlib import Path
+        import sys
+        from erp_sms_biometric_channel import _review_seconds, _sample_seconds
+        from erp_biometric_backup_pipe import _review_seconds as backup
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'scripts'))
+        try:
+            from erp_sms_workstation_owner import _review_seconds as relay
+        finally:
+            sys.path.pop(0)
+        for command, kind, sample, issuer in (
+                ('installation-inventory', 'installation-gate', 10, 24),
+                ('installation-prepare', 'installation-gate', 60, 264),
+                ('installation-stage', 'installation-staged', 60, 144),
+                ('installation-initialize', 'installation-completion', 60, 144),
+                ('verify-enrollment', 'carrier', 60, 144),
+                ('verify-enrollment', 'deployment', 60, 144),
+                ('register-pc03', 'registration', 12, 28),
+                ('register-pc03', 'registration-prepared', 12, 28)):
+            with self.subTest(command=command, kind=kind):
+                request = dict(command=command)
+                pc03 = command == 'register-pc03'
+                self.assertEqual(_sample_seconds(dict(scope=request) if pc03 else request,
+                                                 9 if pc03 else None), sample)
+                self.assertLess(2*sample + (120 if command == 'installation-prepare' else 0), issuer)
+                self.assertLess(issuer, backup(command))
+                self.assertLess(backup(command), _review_seconds(command, kind))
+                self.assertLess(_review_seconds(command, kind), relay(command))
+        self.assertLess(2*relay('register-pc03'), 120-30)
+
     def test_exact_nonce_and_cut(self):
         for key in self.frames[0]:
             frame = dict(self.frames[0], **{key:'other'})

@@ -270,7 +270,7 @@ async function observe(operationId,kind,until) {
   check(!input.isTTY && !process.stdout.isTTY && Date.now()<until);
   const chunks=[];
   let length=0;
-  const timer=setTimeout(()=>input.destroy(failure()),Math.min(12000,until-Date.now()));
+  const timer=setTimeout(()=>input.destroy(failure()),Math.min(13000,until-Date.now()));
   try {
     process.stdout.write(file(challenge));
     for await (const chunk of input.iterator({destroyOnReturn:false})) {
@@ -356,7 +356,7 @@ export async function reviewPc03(operationId,kind) {
     const m=json(approved);
     const started=Date.now();
     authorize(m,kind,started);
-    let until=Math.min(started+24000,m.validUntil-30000);
+    let until=Math.min(started+28000,m.validUntil-30000);
     function current() {
       check(Date.now()>=started && Date.now()<until && same(held(),owner) && same(dirs(),original) &&
         read(keys+'/pc03.json',0,16384).equals(approved));

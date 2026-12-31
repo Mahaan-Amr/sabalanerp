@@ -44,7 +44,7 @@ for (const kind of ['ui','api','socket']) {
   const journal = new BrowserOperationJournal({directory,instanceId:'0'.repeat(64)});
   await journal.initialize();
   if (kind !== 'socket') {
-    assert.equal((await journal.pending()).length,0);
+    assert.equal((await journal.offlinePending()).length,0);
     continue;
   }
   await journal.bindRetainedSockets(path.join(pair.state.root,'publications'));

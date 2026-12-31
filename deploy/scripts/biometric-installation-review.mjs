@@ -161,7 +161,8 @@ export async function collectInstallationReview(operationId,command,kind) {
   const {mandate:m,root} = inputs;
   const started = Date.now();
   // Both independent samples must still finish within the original grant and lease.
-  const reviewMs = extendedObservation(command) ? 144000 : 24000;
+  // Preparation also reads the complete encrypted checkpoint under the same lock.
+  const reviewMs = command === 'installation-prepare' ? 264000 : extendedObservation(command) ? 144000 : 24000;
   const until = Math.min(started+reviewMs,m.validUntil-30000,inputs.deadline-30000,
     (inputs.gateUntil ?? inputs.deadline)-30000);
   function current() {

@@ -172,6 +172,19 @@ def _gate_report_pin(pin):
              and all(re.fullmatch('[a-f0-9]{64}',pin[k]) for k in ('checkpoint','paper','digest')))
 
 
+def _check_lease_snapshot(read, facts, committed):
+    # A report read already carries the checkpoint hash, its byte length
+    # (checked in read), paper receipt, original start and protected receipt.
+    # Compare both pins in the same SQL snapshot, including after a renewal.
+    if committed is None:
+        _require(read(0, 0) == (facts, b''))
+    else:
+        _gate_report_pin(committed)
+        _require(all(committed[k] == facts[k] for k in ('checkpoint','started','paper','receipt'))
+                 and facts['digest'] == facts['checkpoint']
+                 and read(0, 0, True) == (committed, b''))
+
+
 def _checkpoint_lease(lock, session, identity, advisory_pid, *, phase, admitted=False, worker=None, pair=None, return_report=None):
     """Only the live release owner can replace full quiet with a bound Worker."""
     try:
@@ -256,6 +269,7 @@ def _checkpoint_lease(lock, session, identity, advisory_pid, *, phase, admitted=
           SET LOCAL statement_timeout='5s';
           SELECT json_build_object('checkpoint',encode(sha256(convert_to(c::text,'UTF8')),'hex'),
             'receipt',encode(sha256(convert_to((d."reportJson"->'sepidarPartyEffectiveDates')::text,'UTF8')),'hex'),
+            'checkpointBytes',octet_length(convert_to(c::text,'UTF8')),
             'size',octet_length(payload),
             'digest',encode(sha256(payload),'hex'),
             'chunk',encode(substring(payload FROM __OFFSET__ FOR __LIMIT__),'hex'),
@@ -309,6 +323,8 @@ def _checkpoint_lease(lock, session, identity, advisory_pid, *, phase, admitted=
                                     '-c', sql])
             if observer_fn is not None:
                 verify_marker()
+            checkpoint_bytes = row.pop('checkpointBytes')
+            _require(type(checkpoint_bytes) is int and checkpoint_bytes == (facts['size'] if report else row['size']))
             _require(type(row) is dict and set(row) == {'checkpoint','size','chunk','started','paper','digest','receipt'}
                      and re.fullmatch('[a-f0-9]{64}', row['digest'])
                      and (row['receipt'] is None or re.fullmatch('[a-f0-9]{64}', row['receipt']))
@@ -353,8 +369,8 @@ def _checkpoint_lease(lock, session, identity, advisory_pid, *, phase, admitted=
                         phase = expected
                         initial = (stamp, *initial[1:])
                     _require(initial[0] == stamp)
-                _require(read(0, 0) == (facts, b''))
                 if report is not None:
+                    _check_lease_snapshot(read, facts, committed)
                     from erp_sms_checkpoint import _same_json
                     _require(pair is not None and type(report) is dict and committed is None)
                     result, data = read(0, 384 * 1024, True)
@@ -368,8 +384,7 @@ def _checkpoint_lease(lock, session, identity, advisory_pid, *, phase, admitted=
                     _require(hashlib.sha256(content).hexdigest() == result['digest']
                              and _same_json(json.loads(content.decode('utf-8'), object_pairs_hook=_unique), report))
                     committed = result
-                if committed is not None:
-                    _require(read(0, 0, True) == (committed, b''))
+                _check_lease_snapshot(read, facts, committed)
                 failed = False
                 if report is not None:
                     return committed.copy()

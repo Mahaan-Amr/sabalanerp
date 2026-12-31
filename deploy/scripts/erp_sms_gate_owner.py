@@ -173,7 +173,7 @@ def _run_release_gates(*, lock, session, identity, pin, candidate, deadline, bou
         frozen = live_pair(report)
         require(type(frozen) is dict and set(frozen) == {'checkpoint', 'started', 'paper', 'receipt', 'digest', 'size'})
         require(_sms_checkpoint_retention(lock=lock, session=session, stage='AFTER_CHECKPOINT') == receipt)
-        boundary()
+        # advance() takes a full live cut after rendering, before its command.
         latest, document = read()
         require(latest == pins and _same_json(document, report) and remaining() > 0)
         from erp_sms_gates_journal import _gates_journal, _traffic_journal
@@ -218,9 +218,7 @@ def _run_release_gates(*, lock, session, identity, pin, candidate, deadline, bou
         live_pair.begin_enrollment_check()
         _configuration_cut(lock=lock, session=current, plan_raw=plan_raw, maintenance=maintenance,
                            mode='protected', action='verify-enrollment', release_deadline=deadline)
-        boundary(current)
         verify(current)
-        boundary(current)
         # A phase transition and a maintenance marker change are distinct.
         # Both observations still require closed public ingress. No command
         # to release traffic can be inferred from a journal entry.
@@ -237,12 +235,12 @@ def _run_release_gates(*, lock, session, identity, pin, candidate, deadline, bou
             try:
                 require(not consumed)
                 consumed = True
-                boundary(current)
+                # advance checks the whole fleet before each write and the
+                # paired SQL cut immediately after. The publisher takes the
+                # next full cut before touching the maintenance marker.
                 verify(current)
                 opened = advance(current, 'begin-traffic', transition_read)[0]
-                boundary(opened)
                 cut = advance(opened, 'heartbeat', heartbeat_read)
-                boundary(cut[0])
                 verify(cut[0])
                 boundary(cut[0])
                 require(remaining() > 0)

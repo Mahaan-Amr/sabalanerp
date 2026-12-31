@@ -444,13 +444,22 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                     bound_finish = True
                     from erp_sms_finish import _finish_migrations_readback
 
-                    def owned():
+                    release_owner = os.getpid()
+
+                    def custody():
+                        # Local file and process checks are repeated inside each
+                        # runtime observation. The enclosing scope checks the
+                        # independent reader cut, original holder and sources.
                         within_window()
-                        unchanged()
-                        require(bound_finish and served and not serving and source_read and not custody_failed
+                        require(os.getpid() == release_owner and bound_finish and served and not serving and source_read and not custody_failed
                                 and stored == hashlib.sha256(installation).hexdigest()
                                 and _private(host, coordination, 0o600, 64 * 1024**2)[1] == file_pin)
                         within_window()
+
+                    def owned():
+                        within_window()
+                        unchanged()
+                        custody()
 
                     def lease(current_session, *, admitted=False):
                         owned()
@@ -573,7 +582,7 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                                     measured=measured, stopped=drained_release)
 
                                 def performance():
-                                    owned()
+                                    custody()
                                     require(_private(host, report, 0o600, 1024) == (measured, report_pin))
                                     require(host.file_digest(ENV_FILE) == settings_pin)
                                     return exports.copy()
@@ -703,7 +712,9 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                                 def observe_worker(container):
 
                                     def guard():
-                                        owned()
+                                        # Read-only leaf. Never call the outer SQL and
+                                        # fleet observers recursively from an inspect.
+                                        within_window()
                                         require(configuration() == sealed)
                                         performance()
 
@@ -734,6 +745,7 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                                         _public_maintenance(lock, held)
                                         active()
                                         guard()
+                                        owned()
 
                                     live()
                                     from erp_sms_rebind import _rebind_bytes
@@ -815,6 +827,7 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                                                 _public_maintenance(lock, held)
                                             both()
                                             guard()
+                                            owned()
                                             if report is not None:
                                                 require(gate_report is None and runtime['phase']=='RELEASE_STARTED')
                                                 gate_report = deepcopy(frozen)

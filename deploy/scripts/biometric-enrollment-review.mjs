@@ -55,7 +55,7 @@ async function observe(operationId,kind,until) {
   const input=process.stdin;
   check(!input.isTTY && !process.stdout.isTTY && Date.now()<until);
   const challenge={format:'sabalan-biometric-observe/v1',operationId,command,kind,nonce:randomBytes(32).toString('hex')};
-  const timer=setTimeout(()=>input.destroy(failure()),Math.max(1,Math.min(12000,until-Date.now())));
+  const timer=setTimeout(()=>input.destroy(failure()),Math.max(1,Math.min(64000,until-Date.now())));
   const chunks=[];
   let size=0;
   try {
@@ -202,7 +202,7 @@ export async function collectEnrollmentReview(operationId,kind) {
     const started=Date.now();
     const {validUntil,independentAdmission}=checkEnrollmentScope(m,r,started);
     check(r.kind===kind && r.operationId===operationId);
-    const until=Math.min(started+24000,validUntil-30000);
+    const until=Math.min(started+144000,validUntil-30000);
     let measured,listing;
     function current() {
       directories();

@@ -17,7 +17,7 @@ import sys
 import time
 
 from erp_pc03_session import register_pc03, _digest, _parse, _read, _sha
-from erp_sms_biometric_channel import _challenge, _encode, _line, _observe, _pinned, _write
+from erp_sms_biometric_channel import _challenge, _encode, _line, _observe, _pinned, _review_seconds, _write
 from erp_sms_owner_sources import _source_guard
 from erp_sms_source_peer import _CRED, _node
 from native_advisory import InheritedHost
@@ -246,7 +246,7 @@ def _reviews(scope,root,guard,frame):
                 for kind in ('registration','registration-prepared'):
                     _check(guard() is True)
                     with _wait_child(listener,child,end) as stream:
-                        deadline=min(end,time.monotonic()+28)
+                        deadline=min(end,time.monotonic()+_review_seconds('register-pc03',kind))
                         identity=_peer(child,stream,root)
                         line=_line(stream.fileno(),deadline,selector=True)
                         selector=tuple(line[:-1].decode('ascii').split(' '))

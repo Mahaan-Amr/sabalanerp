@@ -27,6 +27,18 @@ def _review_kind(command, kind):
         (kind == 'early-return' and command == 'early-rollback-carriers')))
 
 
+def _review_seconds(command):
+    if command == 'installation-prepare':
+        return 266
+    if command == 'register-pc03':
+        return 30
+    if command in ('installation-drain-check', 'installation-drain', 'installation-drained',
+                   'installation-drain-recover', 'installation-stage', 'installation-initialize',
+                   'early-rollback-carriers', 'enrolled-rollback-carriers', 'verify-enrollment'):
+        return 146
+    return 26
+
+
 def _launch_review(commit, pins, operation, command, kind):
     import fcntl
     admin = _admin_session()
@@ -68,10 +80,7 @@ def _launch_review(commit, pins, operation, command, kind):
         check()
         subprocess.run(['/usr/bin/node',base / entry,operation,command,kind], cwd=base,
             env={'PATH':'/usr/bin:/bin','LC_ALL':'C'}, pass_fds=(9,), stderr=subprocess.DEVNULL,
-            timeout=146 if command in ('installation-drain-check', 'installation-drain',
-                    'installation-drained', 'installation-drain-recover', 'installation-prepare', 'installation-stage', 'installation-initialize',
-                    'early-rollback-carriers', 'enrolled-rollback-carriers')
-                    else 26, check=True)
+            timeout=_review_seconds(command), check=True)
         check()
     finally:
         os.close(9)

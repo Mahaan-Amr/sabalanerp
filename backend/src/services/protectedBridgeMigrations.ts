@@ -1075,6 +1075,7 @@ async function checkpointCatalog(tx: Prisma.TransactionClient, options: CatalogV
   const scope = currentCatalogScope(latest.files, latest.index);
   if (sms.measurementName) scope.appliedNames.add(sms.measurementName);
   scope.appliedNames.add(sms.migrationName);
+  if (sms.loadingsName) scope.appliedNames.add(sms.loadingsName);
   scope.tables = [...new Set([...scope.tables, 'sms_tracking_activation', 'sms_delivery_records'])].sort();
   return { ...sms, scope, smsInstallation: original.installation };
 }
@@ -2162,7 +2163,7 @@ export async function verifyPaperReceipt(database: PrismaClient, sources: Readon
             AND pg_get_expr(conbin,conrelid,false) COLLATE "C" =
               $old$((unit = 'meter'::text) OR (("healthyCalculation" IS NULL) AND ("damagedCalculation" IS NULL)))$old$)
           AND NOT EXISTS (SELECT FROM public._prisma_migrations WHERE migration_name IN
-            ('20261228131500_project_return_measurement_modes','20261228170000_sms_tracking')) AS valid
+            ('20261228131500_project_return_measurement_modes','20261228170000_sms_tracking','20261230160000_multiple_loadings_per_admission')) AS valid
           FROM pg_catalog.pg_constraint WHERE conrelid='public.project_return_version_items'::regclass
             AND conname IN ('project_return_item_calculation_unit_check','project_return_item_calculation_basis_check')`;
         if (prior?.valid !== true) failure('MEASUREMENT_MIGRATION_PREDECESSOR_CHANGED');

@@ -15,6 +15,9 @@ const measurement = '20261228131500_project_return_measurement_modes';
 const measurementHash = '0fff1b8c2b4ce3cfdf2fec88d90d49c93cef4687dae5031859be65f7cc75950a';
 const measuredAfter = '5535053d0dc2a441ef523e00abb8100cf9033eeec4ea56c193b1922af930a1a4';
 const intermediate = 'e527e8a317109fe677bac6fcaa13b6be69307fa0576296a00b50671bfb24fa68';
+const loadings = '20261230160000_multiple_loadings_per_admission';
+const loadingsHash = '26447b978b3bde7c18a32882d07b2ca9feb54a240e10c23c66e97cae028c1213';
+const loadingsAfter = '9658ba17597e635e2648b6c81ce4185cf6513dbf10aeddde87b5cb77fdb0ff22';
 const runtime = 'sabalan_application_runtime';
 const sha = (bytes: Buffer | string) => createHash('sha256').update(bytes).digest('hex');
 type Sources = ReadonlyMap<string, Buffer>;
@@ -43,6 +46,12 @@ function pinnedSource(sources: Sources) {
     hashes.set(name, sha(bytes));
   }
   const measured = sources.get(measurement)?.toString('utf8');
+  const grouped = sources.get(loadings)?.toString('utf8');
+  if (grouped !== undefined) {
+    requireSms(measured !== undefined && hashes.size === 561 && ledgerDigest(hashes) === loadingsAfter
+      && hashes.get(loadings) === loadingsHash && sha(grouped) === loadingsHash, 'LOADINGS_MIGRATION_SOURCE_CHANGED');
+    hashes.delete(loadings);
+  }
   if (measured !== undefined) {
     requireSms(hashes.get(measurement) === measurementHash && sha(measured) === measurementHash
       && hashes.size === 560 && ledgerDigest(hashes) === measuredAfter, 'MEASUREMENT_MIGRATION_SOURCE_CHANGED');
@@ -56,22 +65,25 @@ function pinnedSource(sources: Sources) {
   requireSms(sha(text) === sqlSha256, 'SMS_MIGRATION_SOURCE_CHANGED');
   hashes.delete(sms);
   verifyLedger(hashes, false);
-  return { text, hashes, measured };
+  return { text, hashes, measured, grouped };
 }
 
 // No SQL, authority, or transaction handle leaves the offline review.
 export function reviewProtectedSmsSources(sources: Sources) {
-  const combined = pinnedSource(sources).measured !== undefined;
-  return { migration: sms, sqlSha256, before, after: combined ? measuredAfter : after,
-    count: combined ? 560 : 559, releaseSet: combined ? sha([measurementHash, sqlSha256].join('\n')) : sqlSha256,
+  const { measured, grouped } = pinnedSource(sources);
+  const combined = measured !== undefined;
+  return { migration: sms, sqlSha256, before, after: grouped ? loadingsAfter : combined ? measuredAfter : after,
+    count: grouped ? 561 : combined ? 560 : 559,
+    releaseSet: grouped ? sha([measurementHash, sqlSha256, loadingsHash].join('\n')) : combined ? sha([measurementHash, sqlSha256].join('\n')) : sqlSha256,
     productionAdmission: false } as const;
 }
 
 // The host must request this specific plan. It never grants DDL permission.
 export async function verifySmsPredecessor(input: Sources, applied: ReadonlySet<string>) {
-  const { hashes, measured } = pinnedSource(input);
+  const { hashes, measured, grouped } = pinnedSource(input);
   const predecessors = new Map(input);
   predecessors.delete(measurement);
+  predecessors.delete(loadings);
   const combined = measured !== undefined;
   requireSms(applied.size === hashes.size && [...hashes.keys()].every(name => applied.has(name)),
     'SMS_PAPER_HISTORY_REQUIRED');
@@ -80,21 +92,27 @@ export async function verifySmsPredecessor(input: Sources, applied: ReadonlySet<
   const { prisma } = await import('../lib/prisma');
   const pending = await verifyPaperReceipt(prisma, predecessors, applied, combined);
   requireSms(pending.length === 0, 'SMS_PAPER_HISTORY_REQUIRED');
-  return { migration: sms, sqlSha256, before, after: combined ? measuredAfter : after,
-    pending: combined ? [measurement, sms] : [sms], productionAdmission: false } as const;
+  return { migration: sms, sqlSha256, before, after: grouped ? loadingsAfter : combined ? measuredAfter : after,
+    pending: grouped ? [measurement, sms, loadings] : combined ? [measurement, sms] : [sms], productionAdmission: false } as const;
 }
 
-async function history(tx: Tx, receipt?: string, measurementLogs?: string) {
+async function history(tx: Tx, receipt?: string, measurementLogs?: string, loadingsLogs?: string) {
   const rows = await tx.$queryRaw<Array<{
     name: string; checksum: string; finished: boolean; steps: number; logs: string | null;
   }>>`SELECT migration_name AS name, checksum, finished_at IS NOT NULL AND rolled_back_at IS NULL AS finished,
-      applied_steps_count AS steps, CASE WHEN migration_name IN (${sms}, ${paper}, ${measurement}) THEN logs END AS logs
-    FROM public._prisma_migrations WHERE rolled_back_at IS NULL OR migration_name IN (${sms}, ${measurement})`;
+      applied_steps_count AS steps, CASE WHEN migration_name IN (${sms}, ${paper}, ${measurement}, ${loadings}) THEN logs END AS logs
+    FROM public._prisma_migrations WHERE rolled_back_at IS NULL OR migration_name IN (${sms}, ${measurement}, ${loadings})`;
   const hashes = new Map<string, string>();
   for (const row of rows) {
     requireSms(row.finished && !hashes.has(row.name), 'SMS_MIGRATION_HISTORY_INVALID');
     if (row.name === sms) requireSms(receipt && row.steps === 1 && row.logs === receipt, 'SMS_RECEIPT_CHANGED');
     hashes.set(row.name, row.checksum);
+  }
+  if (loadingsLogs !== undefined) {
+    const entry = rows.find(row => row.name === loadings);
+    requireSms(receipt && measurementLogs && entry?.steps === 1 && entry.logs === loadingsLogs
+      && entry.checksum === loadingsHash && ledgerDigest(hashes) === loadingsAfter, 'LOADINGS_LEDGER_CHANGED');
+    hashes.delete(loadings);
   }
   if (measurementLogs !== undefined) {
     const entry = rows.find(row => row.name === measurement);
@@ -187,9 +205,9 @@ async function assertMeasurementConstraint(tx: Tx) {
 }
 
 async function assertInstalledSmsState(tx: Tx, paperLogs: string, smsLogs: string,
-  reference: Readonly<{ receiptSha256: string; activationMicros: string }>, measurementLogs?: string) {
+  reference: Readonly<{ receiptSha256: string; activationMicros: string }>, measurementLogs?: string, loadingsLogs?: string) {
   requireSms(smsLogs && catalogHash(smsLogs) === reference.receiptSha256, 'SMS_RECEIPT_CHANGED');
-  requireSms(await history(tx, smsLogs, measurementLogs) === paperLogs, 'SMS_PAPER_RECEIPT_CHANGED');
+  requireSms(await history(tx, smsLogs, measurementLogs, loadingsLogs) === paperLogs, 'SMS_PAPER_RECEIPT_CHANGED');
   requireSms(await readSmsState(tx, false) === reference.activationMicros, 'SMS_ACTIVATION_CHANGED');
 }
 
@@ -198,7 +216,7 @@ async function assertInstalledSmsState(tx: Tx, paperLogs: string, smsLogs: strin
 // source or restored database before accepting the returned receipt.
 export async function readInstalledSmsReceipt(tx: Tx, sources: Sources, paperLogs: string,
   files: ReadonlyArray<{ name: string; sha256: string }>, reference: SmsInstallation) {
-  const { hashes, measured } = pinnedSource(sources);
+  const { hashes, measured, grouped } = pinnedSource(sources);
   requireSms(files.length === 119 && files.at(-1)?.name === paper
     && new Set(files.map(file => file.name)).size === files.length
     && files.every(file => hashes.get(file.name) === file.sha256), 'SMS_PAPER_HISTORY_REQUIRED');
@@ -224,14 +242,28 @@ export async function readInstalledSmsReceipt(tx: Tx, sources: Sources, paperLog
       && isDeepStrictEqual(prior.catalogDatabase, receipt.catalogDatabase)
       && /^[a-f0-9]{64}$/.test(prior.catalogSha256), 'MEASUREMENT_RECEIPT_CHANGED');
   } else requireSms(receipt?.measurementReceiptSha256 === undefined, 'MEASUREMENT_RECEIPT_CHANGED');
+  let loadingsLogs: string | undefined;
+  if (grouped) {
+    const [entry] = await tx.$queryRaw<Array<{ logs: string }>>`SELECT l.logs
+      FROM public._prisma_migrations l JOIN public._prisma_migrations s ON s.finished_at<=l.started_at
+      WHERE l.migration_name=${loadings} AND s.migration_name=${sms} AND l.started_at<=l.finished_at`;
+    requireSms(entry?.logs && catalogHash(entry.logs) === receipt?.loadingsReceiptSha256, 'LOADINGS_RECEIPT_CHANGED');
+    loadingsLogs = entry.logs;
+    requireSms(isDeepStrictEqual(JSON.parse(entry.logs), {
+      format: LOGICAL_CATALOG_RECEIPT, sqlSha256: loadingsHash, order: digests.length + 1,
+      releaseSetSha256: receipt.releaseSetSha256, catalogDatabase: receipt.catalogDatabase,
+      catalogSha256: receipt.catalogSha256, deploymentId: receipt.deploymentId, releaseId: receipt.releaseId,
+      quantityProofSha256: null, dutyRows: null, sequenceProofSha256: null,
+    }), 'LOADINGS_RECEIPT_CHANGED');
+  } else requireSms(receipt?.loadingsReceiptSha256 === undefined, 'LOADINGS_RECEIPT_CHANGED');
   requireSms(receipt?.format === LOGICAL_CATALOG_RECEIPT && receipt.sqlSha256 === sqlSha256
     && receipt.order === digests.length && receipt.deploymentId === reference.deploymentId
     && receipt.releaseId === reference.deploymentId.slice(7)
-    && receipt.releaseSetSha256 === sha([...digests, sqlSha256].join('\n'))
+    && receipt.releaseSetSha256 === sha([...digests, sqlSha256, ...(grouped ? [loadingsHash] : [])].join('\n'))
     && isCatalogDatabaseIdentity(receipt.catalogDatabase) && typeof receipt.catalogSha256 === 'string'
     && /^[a-f0-9]{64}$/.test(receipt.catalogSha256), 'SMS_RECEIPT_CHANGED');
-  await assertInstalledSmsState(tx, paperLogs, logs, reference, measurementLogs);
-  return { migrationName: sms, measurementName: measured === undefined ? undefined : measurement, logs, receipt: { format: LOGICAL_CATALOG_RECEIPT,
+  await assertInstalledSmsState(tx, paperLogs, logs, reference, measurementLogs, loadingsLogs);
+  return { migrationName: sms, loadingsName: grouped ? loadings : undefined, measurementName: measured === undefined ? undefined : measurement, logs, receipt: { format: LOGICAL_CATALOG_RECEIPT,
     catalogDatabase: receipt.catalogDatabase as CatalogDatabaseIdentity, catalogSha256: receipt.catalogSha256 as string,
     deploymentId: reference.deploymentId, releaseId: reference.deploymentId.slice(7) } } as const;
 }
@@ -249,7 +281,7 @@ export async function installNativeSmsUnderLease() {
 // lease, grant verifier, precomputed catalog, or preselected transaction.
 async function applyProtectedSmsMigration(input: Sources) {
   const sources = new Map([...input].map(([name, bytes]) => [name, Buffer.from(bytes)] as const));
-  const { text, hashes, measured } = pinnedSource(sources);
+  const { text, hashes, measured, grouped } = pinnedSource(sources);
   const { protectedBoundary, smsCheckpointUnderLease, inspectSmsPredecessor, catalogProjection } =
     await import('./protectedBridgeMigrations');
   const owner = Object.freeze({ deploymentId: process.env.DEPLOYMENT_ID ?? '',
@@ -309,6 +341,7 @@ async function applyProtectedSmsMigration(input: Sources) {
     const predecessors = new Map(sources);
     predecessors.delete(sms);
     predecessors.delete(measurement);
+    predecessors.delete(loadings);
     const { files: paperFiles, scope: paperScope } =
       await inspectSmsPredecessor(tx, owner, predecessors, new Set(hashes.keys()));
     const prior = JSON.parse(logs);
@@ -368,6 +401,16 @@ async function applyProtectedSmsMigration(input: Sources) {
     for (const [start, end] of [[0, 5], [5, 18], [18, 19], [19, 20], [20, 21], [21, 29], [29, 30]]) {
       await tx.$executeRawUnsafe(lines.slice(start, end).join('\n'));
     }
+    if (grouped) {
+      // Only the pinned file reaches this point. Keep its DDL inside the existing
+      // lease-owned transaction. Never execute its standalone BEGIN or COMMIT.
+      const ddl = grouped.trimEnd().split('\n');
+      requireSms(ddl.shift() === 'BEGIN;' && ddl.pop() === 'COMMIT;', 'LOADINGS_MIGRATION_SOURCE_CHANGED');
+      const statements = ddl.join('\n').split(';');
+      requireSms(statements.pop() === '' && statements.length === 12, 'LOADINGS_MIGRATION_SOURCE_CHANGED');
+      for (const statement of statements) await tx.$executeRawUnsafe(statement);
+      boundary();
+    }
     const activationMicros = await readSmsState(tx, true);
     // Prisma stores these createdAt values as UTC timestamp without time zone.
     // A scheduled retry date is not a creation date. Equality stays frozen.
@@ -385,16 +428,25 @@ async function applyProtectedSmsMigration(input: Sources) {
     boundary();
     const scope = { ...paperScope, appliedNames: new Set([...(paperScope.appliedNames ?? []), sms]),
       tables: [...new Set([...paperScope.tables, 'sms_tracking_activation', 'sms_delivery_records'])].sort() };
-    const receipt = JSON.stringify({ format: LOGICAL_CATALOG_RECEIPT, sqlSha256, order: digests.length,
-      ...(measurementLogs && { measurementReceiptSha256: catalogHash(measurementLogs) }),
-      releaseSetSha256: sha([...digests, sqlSha256].join('\n')), catalogDatabase,
+    if (grouped) scope.appliedNames.add(loadings);
+    const common = { format: LOGICAL_CATALOG_RECEIPT,
+      releaseSetSha256: sha([...digests, sqlSha256, ...(grouped ? [loadingsHash] : [])].join('\n')), catalogDatabase,
       catalogSha256: logicalCatalogHash(await catalogProjection(tx, scope)),
       deploymentId: owner.deploymentId, releaseId: owner.releaseId,
-      quantityProofSha256: null, dutyRows: null, sequenceProofSha256: null });
+      quantityProofSha256: null, dutyRows: null, sequenceProofSha256: null };
+    const loadingsLogs = grouped ? JSON.stringify({ ...common, sqlSha256: loadingsHash, order: digests.length + 1 }) : undefined;
+    const receipt = JSON.stringify({ ...common, sqlSha256, order: digests.length,
+      ...(measurementLogs && { measurementReceiptSha256: catalogHash(measurementLogs) }),
+      ...(loadingsLogs && { loadingsReceiptSha256: catalogHash(loadingsLogs) }) });
     await tx.$executeRaw`INSERT INTO public._prisma_migrations
       (id,checksum,finished_at,migration_name,logs,started_at,applied_steps_count)
       VALUES (${randomUUID()},${sqlSha256},clock_timestamp(),${sms},${receipt},statement_timestamp(),1)`;
-    requireSms(await history(tx, receipt, measurementLogs) === logs, 'SMS_PAPER_RECEIPT_CHANGED');
+    if (loadingsLogs) {
+      await tx.$executeRaw`INSERT INTO public._prisma_migrations
+        (id,checksum,finished_at,migration_name,logs,started_at,applied_steps_count)
+        VALUES (${randomUUID()},${loadingsHash},clock_timestamp(),${loadings},${loadingsLogs},statement_timestamp(),1)`;
+    }
+    requireSms(await history(tx, receipt, measurementLogs, loadingsLogs) === logs, 'SMS_PAPER_RECEIPT_CHANGED');
     requireSms(isDeepStrictEqual(await checkOwner(true), checkpoint), 'SMS_CHECKPOINT_CHANGED');
     return { receiptSha256: catalogHash(receipt), activationMicros,
       deploymentId: owner.deploymentId, targetCommit: checkpoint.targetCommit };

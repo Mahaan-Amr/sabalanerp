@@ -99,7 +99,7 @@ function smsMaintenanceBlocker(repository, api, candidate) {
   // The private transaction, command and mounted-grant verifier were
   // reviewed together. Source identity cannot establish a live host grant.
   const backendTree = git('rev-parse','--verify',candidate+':backend').trim();
-  const privateExecutor = grouped ? backendTree==='ac4f4b0e0c410c32f7180dd65f51413006490861'
+  const privateExecutor = grouped ? backendTree==='c64b3ca1b4262d7ad9b3fbb67f754d47d88e7f19'
     : combined && backendTree==='96042a381524654adaa19fd05b3b4653a8952421';
   if (privateExecutor) {
     sourceTransition.privateExecutor = {
@@ -122,7 +122,7 @@ function smsMaintenanceBlocker(repository, api, candidate) {
         : ['sms-tracking-executor-unavailable']),
       'native-refresh-requires-unchanged-worker-image','independent-sms-installation-readback-required','post-migration-catalog-verification-required'],
     requiredEvidence:[...(grouped ? ['verified-baseline-and-only-measurement-sms-then-grouped-departures-pending',
-      'sms-ledger-verified-before-grouped-departures','grouped-departures-indexes-and-retained-writers-compatible']
+      'sms-activation-and-grants-verified-before-and-after-grouped-departures','grouped-departures-indexes-and-retained-writers-compatible']
       : combined ? ['verified-baseline-and-only-measurement-then-sms-pending'] : []),
       ...(combined ? ['existing-project-return-rows-and-rollback-writers-compatible-with-new-constraint',
       'basis-check-validated-before-unit-check-removal','measurement-ledger-verified-before-sms']

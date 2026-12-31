@@ -79,7 +79,21 @@ class RestoredApi(unittest.TestCase):
     def test_returned_api_gets_a_fresh_grant_after_the_original_claim_closes(self):
         self.check_launch(returned=True)
 
-    def check_launch(self, restarted=False, returned=False):
+    def test_original_rebound_api_keeps_its_immutable_environment_on_rollback(self):
+        import erp_reader_census_source as census
+        original = '57b9b17193fc38626e1cb9e892663189b6f11e5f9394ff127b225c438a405e7e'
+        with patch.object(census, '_RECOVERED_API', (self.api['container'], self.digest(self.original))), \
+                patch.object(census, '_RECOVERED_WORKER', self.pin['activeSha256']):
+            self.check_launch(configured=original)
+
+    def test_replacement_rejects_original_immutable_environment(self):
+        original = '57b9b17193fc38626e1cb9e892663189b6f11e5f9394ff127b225c438a405e7e'
+        self.check_launch(returned=True, configured=original, rejected=True)
+
+    def test_unrelated_original_rejects_unbound_worker(self):
+        self.check_launch(configured='b'*64, rejected=True)
+
+    def check_launch(self, restarted=False, returned=False, rejected=False, configured='a'*64):
         self.bind()
         start = '2025-01-01T00:00:00.000000000Z'
         stop = '2025-01-01T00:01:00.000000000Z'
@@ -107,7 +121,7 @@ class RestoredApi(unittest.TestCase):
                     ('/run/sabalan-api-grants', str(file.parent), 'bind', False),
                     (host.PG_SOCKET, host.PG_SOCKET, 'bind', False))],
                'APP_COMMIT=' + self.original['commit'], 'BACKEND_RUNTIME_ROLE=erp-api', 'ERP_API_IMAGE=' + image,
-               'ERP_API_BUILD_ID=api-build', 'ERP_API_WORKER_SHA256=' + 'a'*64, 'ERP_API_EDGE_IPV4=172.31.0.2',
+               'ERP_API_BUILD_ID=api-build', 'ERP_API_WORKER_SHA256=' + configured, 'ERP_API_EDGE_IPV4=172.31.0.2',
                'SABALAN_DATABASE_TRANSPORT=native-postgres-v1']
         baseline = ({self.service: row[:18]}, {}, ('a'*64, self.digest(self.original)))
         if returned:
@@ -151,6 +165,11 @@ class RestoredApi(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     restored._restored_api(**kwargs)
                 host.publish.assert_not_called()
+            if rejected:
+                with self.assertRaisesRegex(RuntimeError, 'ERP_SMS_RESTORED_API_HOLD'):
+                    restored._restored_api(**kwargs)
+                host.publish.assert_not_called()
+                return
             container, pair = restored._restored_api(**kwargs)
             self.assertEqual(container, api)
             host.publish.assert_called_once()

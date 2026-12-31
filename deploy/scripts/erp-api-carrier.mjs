@@ -203,14 +203,17 @@ const predecessorService = 'backend-api-eef95fa19bdf392147f29ef40d825e292a105113
 // use the Worker from the verified ACTIVE claim.
 const recoveredApi = 'c9c95abaccb69c72e67a8932f8687083283422f9e00b0d0ec0ac02d713e3bc80';
 const recoveredWorker = '02f6ee323039ae92ba04d24ce4566d616518e524e9471edcc81dc98b8573a707';
-export function retainedWorkerBinding(predecessor, configured, worker) {
+export function configuredRetainedWorker(predecessor, worker) {
   assert.ok(typeof worker === 'string' && digest.test(worker));
   if (predecessor.id !== predecessorId || predecessor.activeClaimSha256 !== recoveredApi) {
-    assert.equal(configured,worker);
-  } else {
-    assert.equal(worker,recoveredWorker);
-    assert.equal(configured,'57b9b17193fc38626e1cb9e892663189b6f11e5f9394ff127b225c438a405e7e');
+    return worker;
   }
+  assert.equal(worker,recoveredWorker);
+  return '57b9b17193fc38626e1cb9e892663189b6f11e5f9394ff127b225c438a405e7e';
+}
+
+export function retainedWorkerBinding(predecessor, configured, worker) {
+  assert.equal(configured,configuredRetainedWorker(predecessor,worker));
   return worker;
 }
 

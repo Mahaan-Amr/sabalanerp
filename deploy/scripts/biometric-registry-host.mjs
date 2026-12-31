@@ -1,6 +1,6 @@
 import { legacyHistory, legacyJournalPrefix } from './biometric-legacy-journal.mjs';
 import { priorWorkerTuples } from './erp-worker-bind-identity.mjs';
-import {nativeApiSlotBind,closedPredecessor,blockedApiHealth} from './erp-api-carrier.mjs';
+import {nativeApiSlotBind,closedPredecessor,blockedApiHealth,configuredRetainedWorker} from './erp-api-carrier.mjs';
 import fs from 'node:fs';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import path from 'node:path';
@@ -3177,7 +3177,9 @@ async function inspectPartialReplacement({session, sessionPath, rows, pin, remot
           const reader = inventory.readers.find(item => item.service === service);
           required(reader.image === row.Image && config.Labels['io.sabalan.browser.build-id'] === reader.buildId &&
             config.Env.includes('ERP_API_BUILD_ID=' + reader.buildId) &&
-            config.Env.includes('ERP_API_WORKER_SHA256=' + inventory.priorWorker));
+            isDeepStrictEqual(config.Env.filter(line => line.startsWith('ERP_API_WORKER_SHA256=')),
+              ['ERP_API_WORKER_SHA256=' + (row.Id === old.id ?
+                configuredRetainedWorker(old, inventory.priorWorker) : inventory.priorWorker)]));
         }
         const created = row.Id !== old.id;
         preservedReaderMounts(row,old,created);

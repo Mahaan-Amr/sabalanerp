@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { isDeepStrictEqual as same, types } from 'node:util';
 import { digest } from './biometric-registry-state.mjs';
 import { verifyLegacyCreated } from './biometric-legacy-created.mjs';
-import { assertServingContext } from './erp-api-carrier.mjs';
+import { assertServingContext, retainedWorkerBinding } from './erp-api-carrier.mjs';
 
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const failure = () => new Error('ERP_LEGACY_REPLAY_HOLD');
@@ -110,6 +110,9 @@ export function verifyLegacyReplay({plan, inventory, prior, createdIds, census, 
         const key = line.slice(0, split);
         check(split > 0 && !Object.hasOwn(environment, key) && key !== 'BIOMETRIC_WORKSTATION_REGISTRY_DIR');
         environment[key] = line.slice(split + 1).replaceAll('$', () => '$$');
+      }
+      if (!backend) {
+        environment.ERP_API_WORKER_SHA256 = retainedWorkerBinding(old, environment.ERP_API_WORKER_SHA256, inventory.priorWorker);
       }
       check(same({...environment}, spec.environment));
       const tuples = row.Mounts.map(m => [m.Type, m.Name ?? null, m.Source ?? null,

@@ -209,7 +209,9 @@ const recoveredPairs=new Map([
   [recoveredApi,{worker:recoveredWorker,started:'2026-12-31T05:36:47.097753166Z',
     previous:'991d0617eaa71f330fba3a37fb41c4b3bebeae35906372f6e18b9d98d6b4f664'}],
   ['ca4a61d898ccb0d6beb0c25ff47aa70b73b08bcf9d753cfe47559d037b2181b4',{worker:'8c2ae1d3e8f7a53eb31844ac4e911b9e42e63837d49c1fb6b46c4d63f2b53171',
-    started:'2026-12-31T14:56:15.49273546Z',previous:'800c98e5d06b6d81dba221134a2a94595cbd5e63c05801b31b6e97c95b105a59'}]
+    started:'2026-12-31T14:56:15.49273546Z',previous:'800c98e5d06b6d81dba221134a2a94595cbd5e63c05801b31b6e97c95b105a59'}],
+  ['c46f31403f9f797c143005143faf5b06206260a3dd177d8bf60923fdfeff2983',{worker:'25aedd46e6bb51936760664321daeb76b1a3c6fb62208dbd054f89c85e16693e',
+    started:'2026-12-31T16:06:05.459457294Z',previous:'618b2670fa0decd70cce22a7540fe03dae41864222f94fce9b0ad9d373e9d847'}]
 ]);
 export function configuredRetainedWorker(predecessor, worker) {
   assert.ok(typeof worker === 'string' && digest.test(worker));

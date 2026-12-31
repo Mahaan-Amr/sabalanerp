@@ -457,6 +457,41 @@ async function observeStoppedTransport(state,nginxId,operation,mixed,created=nul
   return {before,holds,inspect,physical};
 }
 
+// Reject an unreadable or slow history before creating a deployment session.
+// Requests can still append records. Neither pass grants publication authority
+// or replaces the two complete, physically fenced observations after closing.
+export async function _reviewServingHistory() {
+  const repository='/opt/sabalanerp';
+  assertProtectedLock(repository);
+  const state=await inspectProtectedErpFallback(repository);
+  assert.ok(state);
+  const histories=[];
+  for (const kind of ['ui','api']) {
+    const directory=path.join(state.root,'journals',kind);
+    const journal=new BrowserOperationJournal({directory,instanceId:'0'.repeat(64)});
+    await journal.initialize();
+    histories.push(journal);
+  }
+  const scan=async()=>{
+    const rows=[];
+    for(const journal of histories)rows.push(await journal.reviewHttpHistory());
+    assertProtectedLock(repository);
+    return rows;
+  };
+  const first=await scan();
+  const start=process.hrtime.bigint();
+  const second=await scan();
+  for (const [i,row] of second.entries()){
+    assert.ok(!row.drained && row.records>=first[i].records);
+    if(row.records===first[i].records)assert.deepEqual(row,first[i]);
+  }
+  // Leave half the rollback observer's allowance for the second full
+  // traversal, live process measurements and socket hold verification.
+  assert.ok(process.hrtime.bigint()-start<45000000000n,'ERP_EDGE_HISTORY_READ_BUDGET');
+  assert.deepEqual(await inspectProtectedErpFallback(repository),state);
+  return createHash('sha256').update(JSON.stringify(second)).digest('hex');
+}
+
 // A read-only census before recording SERVICES_DRAINED. Only the original
 // checkpoint fence above can persist the incident under the drained session.
 export async function _observeSmsStops(input) {

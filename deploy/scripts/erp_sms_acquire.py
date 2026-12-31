@@ -71,6 +71,17 @@ def _acquire_watched(*, lock, operation, maintenance, comparison, operator_commi
     _unblocked(database)
     from erp_sms_data_steps import _ordinary_data_scope
     _ordinary_data_scope()
+    # Read both HTTP journals while users still have service. A failed review
+    # cannot strand an active lease or put the public routes into maintenance.
+    review = """import { _reviewServingHistory } from './erp-edge-fallback.mjs';
+process.stdout.write(await _reviewServingHistory());"""
+    inspected = subprocess.run(['/usr/bin/node', '--input-type=module', '-e', review],
+        cwd=Path(__file__).parent, stdin=subprocess.DEVNULL, capture_output=True,
+        env=dict(PATH='/usr/bin:/bin', LC_ALL='C'), timeout=420, pass_fds=(9,))
+    require(inspected.returncode == 0 and not inspected.stderr and re.fullmatch(rb'[a-f0-9]{64}', inspected.stdout))
+    check_stage()
+    require(lock.check() == held and os.getpid() == owner)
+    _unblocked(database)
     prepared, identity, pin, promotion, before_stop, check_retired = _prepare_sms_release(
         lock=lock, operation=operation, maintenance=maintenance, comparison=comparison,
         operator_commit=operator_commit, registry_digest=registry_digest, manifest_digest=manifest_digest,

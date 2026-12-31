@@ -28,7 +28,7 @@ def _stopped_transport(session, pin, *, deadline=None):
     require((phase == 'TRAFFIC_BLOCKED' and deadline is None) or
             (phase == 'ROLLBACK_STARTED' and type(deadline) in (float, int)
              and 0 < deadline - time.monotonic() <= 900))
-    timeout = 120 if deadline is None else min(120, deadline - time.monotonic())
+    timeout = 420 if deadline is None else min(120, deadline - time.monotonic())
     require(timeout > 0)
     script = """import { _observeSmsStops, _observeRollbackEdge } from './erp-edge-fallback.mjs';
 const [phase,deploymentId,nginxId,target,head]=process.argv.slice(1);

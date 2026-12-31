@@ -215,6 +215,17 @@ export class BrowserOperationJournal {
   // census and read adjacent pairs without retaining the whole HTTP history.
   // Never use synchronous I/O on the serving proxy's event loop.
   async offlinePending() {
+    return this.#httpCensus(false);
+  }
+
+  // Check the existing history before requesting maintenance. Appends may
+  // continue while serving, so this result can never stand in for a drain.
+  async reviewHttpHistory() {
+    if(process.platform!=='linux')fail('BROWSER_JOURNAL_PLATFORM_REQUIRED');
+    return this.#httpCensus(true);
+  }
+
+  async #httpCensus(review) {
     if(!this.#rootIdentity)fail('BROWSER_JOURNAL_NOT_INITIALIZED');
     if(process.platform!=='linux')return this.pending();
     await this.#assertRoot();
@@ -242,13 +253,18 @@ export class BrowserOperationJournal {
         } finally {sync.closeSync(fd);}
       };
       const pending=[];
-      let completion;
+      const history=review?createHash('sha256'):null;
+      let completion,records=0;
       for(const entry of sync.readdirSync(pinned,{withFileTypes:true}).sort((a,b)=>a.name<b.name?-1:a.name>b.name?1:0)) {
         const match=/^([a-f0-9]{32})\.(intent|complete)\.json$/.exec(entry.name);
         if(!entry.isFile() || !match)fail('BROWSER_JOURNAL_INVENTORY_INVALID');
         const [,id,kind]=match;
         if(completion && completion.id!==id)fail('BROWSER_JOURNAL_ORPHAN_COMPLETION');
         const record=read(entry.name);
+        if(review){
+          history.update(entry.name+':'+record.hash+'\n');
+          records++;
+        }
         if(kind==='complete'){completion={id,value:record.value};continue;}
         this.#validateIntent(record.value,id);
         if(completion)this.#validateCompletion(completion.value,record,id);
@@ -258,6 +274,10 @@ export class BrowserOperationJournal {
       if(completion)fail('BROWSER_JOURNAL_ORPHAN_COMPLETION');
       await this.#assertRoot();
       const after=sync.fstatSync(root,{bigint:true});
+      if(review){
+        if(pending.length)fail('BROWSER_JOURNAL_HISTORY_PENDING');
+        return {records,sha256:history.digest('hex'),drained:false};
+      }
       if(before.ctimeNs!==after.ctimeNs || before.mtimeNs!==after.mtimeNs)fail('BROWSER_JOURNAL_DIRECTORY_CHANGED');
       return pending;
     } finally {sync.closeSync(root);}

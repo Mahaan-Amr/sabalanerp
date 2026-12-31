@@ -17,6 +17,23 @@ async function fixture(work){
 }
 
 
+test('live review authenticates completed HTTP records without claiming a drain',{skip:process.platform!=='linux'},async()=>fixture(async(journal,directory)=>{
+  const id=await journal.begin(operation);
+  await assert.rejects(journal.reviewHttpHistory(),/HISTORY_PENDING/);
+  await journal.complete(id,'UPSTREAM_ENDED');
+  const proof=await journal.reviewHttpHistory();
+  assert.equal(proof.records,2);
+  assert.equal(proof.drained,false);
+  assert.match(proof.sha256,/^[a-f0-9]{64}$/);
+  assert.deepEqual(await journal.reviewHttpHistory(),proof);
+  const file=path.join(directory,id+'.intent.json');
+  const prior=await fs.readFile(file);
+  await fs.writeFile(file,Buffer.concat([prior,Buffer.from(' ')]));
+  await assert.rejects(journal.reviewHttpHistory(),/COMPLETION_INVALID/);
+  await fs.unlink(file);
+  await assert.rejects(journal.reviewHttpHistory(),/ORPHAN_COMPLETION/);
+}));
+
 test('offline HTTP census retains unknown intents and checks every completed pair',{skip:process.platform!=='linux'},async()=>fixture(async(journal,directory)=>{
   const id=await journal.begin(operation);
   await journal.begin(operation);

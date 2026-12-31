@@ -98,7 +98,7 @@ class RestoredApi(unittest.TestCase):
         import erp_reader_census_source as census
         original = '57b9b17193fc38626e1cb9e892663189b6f11e5f9394ff127b225c438a405e7e'
         with patch.object(census, '_RECOVERED_API', (self.api['container'], self.digest(self.original))), \
-                patch.object(census, '_RECOVERED_WORKER', self.pin['activeSha256']):
+                patch.dict(census._RETAINED_PAIRS, {self.digest(self.original): self.pin['activeSha256']}):
             self.check_launch(configured=original)
 
     def test_second_signed_rebind_is_not_interchangeable_with_first(self):
@@ -108,6 +108,13 @@ class RestoredApi(unittest.TestCase):
         worker = '8c2ae1d3e8f7a53eb31844ac4e911b9e42e63837d49c1fb6b46c4d63f2b53171'
         self.assertEqual(census.configured_retained_worker(cid, api, worker), '57b9b17193fc38626e1cb9e892663189b6f11e5f9394ff127b225c438a405e7e')
         self.assertEqual(census.configured_retained_worker('f'*64, api, worker), worker)
+        latest = 'c46f31403f9f797c143005143faf5b06206260a3dd177d8bf60923fdfeff2983'
+        active = '25aedd46e6bb51936760664321daeb76b1a3c6fb62208dbd054f89c85e16693e'
+        self.assertEqual(census.configured_retained_worker(cid, latest, active),
+                         census.configured_retained_worker(cid, api, worker))
+        for claim, mismatched in [(api, active), (latest, worker), (latest, census._RECOVERED_WORKER)]:
+            with self.assertRaises((ValueError, RuntimeError)):
+                census.configured_retained_worker(cid, claim, mismatched)
         with self.assertRaises((ValueError, RuntimeError)):
             census.configured_retained_worker(cid, api, census._RECOVERED_WORKER)
         with self.assertRaises((ValueError, RuntimeError)):

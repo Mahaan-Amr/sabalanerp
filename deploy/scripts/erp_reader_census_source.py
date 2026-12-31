@@ -49,15 +49,17 @@ _RECOVERED_API = ('54af2b78e0ab4edb2b6c35d831ea25127316a88b17818d10bbb383b4f2361
 _RECOVERED_WORKER = '02f6ee323039ae92ba04d24ce4566d616518e524e9471edcc81dc98b8573a707'
 
 
+# One immutable Docker environment survives each independently signed rebind.
+_RETAINED_PAIRS = {
+    _RECOVERED_API[1]: _RECOVERED_WORKER,
+    'ca4a61d898ccb0d6beb0c25ff47aa70b73b08bcf9d753cfe47559d037b2181b4': '8c2ae1d3e8f7a53eb31844ac4e911b9e42e63837d49c1fb6b46c4d63f2b53171',
+    'c46f31403f9f797c143005143faf5b06206260a3dd177d8bf60923fdfeff2983': '25aedd46e6bb51936760664321daeb76b1a3c6fb62208dbd054f89c85e16693e',
+}
+
+
 def configured_retained_worker(container, active_claim, worker):
-    # The second return retained the original Env and consumed a new rebind.
-    if (container, active_claim) == (_RECOVERED_API[0], 'ca4a61d898ccb0d6beb0c25ff47aa70b73b08bcf9d753cfe47559d037b2181b4'):
-        require(worker == '8c2ae1d3e8f7a53eb31844ac4e911b9e42e63837d49c1fb6b46c4d63f2b53171')
-        return '57b9b17193fc38626e1cb9e892663189b6f11e5f9394ff127b225c438a405e7e'
-    # The d139480a rebind changed the authenticated claim, never Docker Env.
-    # Compare this value only on the exact original container, never a replacement.
-    if (container, active_claim) == _RECOVERED_API:
-        require(worker == _RECOVERED_WORKER)
+    if container == _RECOVERED_API[0] and active_claim in _RETAINED_PAIRS:
+        require(worker == _RETAINED_PAIRS[active_claim])
         return '57b9b17193fc38626e1cb9e892663189b6f11e5f9394ff127b225c438a405e7e'
     return worker
 

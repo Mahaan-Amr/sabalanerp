@@ -10,7 +10,7 @@ import {createHash,generateKeyPairSync,sign} from 'node:crypto';
 import {nativeReaderBytes} from './biometric-reader-recovery-pin.mjs';
 import {withIndependentReaderRecovery,withIndependentReaderDrain,independentDrainIntent} from './biometric-registry-issuer-validation.mjs';
 import {recoveredApiClosure,legacyApiHealthTest,waitForClosedApi} from './erp-api-carrier.mjs';
-import {recoveryPolicy,recoveryIndex,verifyClosedApiReturn,verifyIncidentChain,verifiedClosedPair} from './biometric-recovery-issuer-policy.mjs';
+import {recoveryPolicy,recoveryIndex,verifyClosedApiReturn,verifyIncidentChain,verifiedClosedPair,verifyIncidentSuccessor} from './biometric-recovery-issuer-policy.mjs';
 import {verifyIndependentResponse} from './biometric-independent-response.mjs';
 
 const sha = data=>createHash('sha256').update(data).digest('hex');
@@ -22,13 +22,13 @@ const gateKind='installation-gate',stepKind='reader-recovery-step';
 const command='installation-drain-recover';
 test('signed pair history requires the anchored terminal, both samples and a single v2 signer',()=>{
   const keys=generateKeyPairSync('ed25519');
-  const operation='deploy-example',version='97df0e26/v2',drain=sha('drain');
+  const operation='deploy-example',drain=sha('drain');
   const row=(role,extra={})=>{
     const claim={role,phase:'ACTIVE',previousSha256:sha(role),...extra};
     return {container:sha(role+'id'),image:sha(role+'image'),claim,pin:sha(nativeReaderBytes(claim))};
   };
   const worker=row('standalone'),api=row('erp-api',{workerSha256:worker.pin});
-  function run(change='') {
+  function run(change='',version='97df0e26/v2') {
     const records=new Map();
     let prior=drain, issued=1000000;
     for(const action of ['intent','start-worker-once','bind-start-api-once','pair-observed']) {
@@ -54,8 +54,46 @@ test('signed pair history requires the anchored terminal, both samples and a sin
     return verifyIncidentChain({operation,version,drain,terminal:change==='anchor'?sha('bad'):prior},
       (id,name)=>{assert.equal(id,operation);return records.get(name);});
   }
-  assert.deepEqual(run().api,api);
-  for (const reason of ['drift','prior','rotate','signature','anchor']) assert.throws(()=>run(reason),reason);
+  for(const version of ['97df0e26/v2','1142f1e5/v3']) {
+    assert.deepEqual(run('',version).api,api);
+    for (const reason of ['drift','prior','rotate','signature','anchor'])
+      assert.throws(()=>run(reason,version),reason);
+  }
+});
+
+test('two signed lifetime transitions require the exact quiet Worker and API predecessors',()=>{
+  const operation='deploy-successor', roles=['worker','api'];
+  const previous={},pair={initial:{deploymentId:operation,inventory:{carriers:[]},
+    closure:{event:'biometric-readers-drained',deploymentId:operation,details:{inventorySha256:sha('inventory')}},
+    drainIntent:{order:['api','worker'],inventorySha256:sha('inventory')}}};
+  for (const role of roles) {
+    const claim={role,phase:'ACTIVE',namespace:'old-'+role};
+    const pin=sha(nativeReaderBytes(claim));
+    previous[role]={claim,pin,container:role,image:sha(role)};
+    pair.initial.inventory.carriers.push({id:role,image:sha(role),activeClaimSha256:pin});
+    const closed={...claim,phase:'QUIESCENT',activeClaimSha256:pin,databaseQuiet:true,nativeReaped:true,
+      nativeStatus:0,stoppedBySignal:true};
+    pair.initial[role==='worker'?'workerTerminal':'terminal']=closed;
+    const current={...claim,namespace:'new-'+role,previousSha256:sha(nativeReaderBytes(closed))};
+    pair[role]={...previous[role],claim:current,pin:sha(nativeReaderBytes(current))};
+  }
+  pair.initial.worker=previous.worker.pin;
+  verifyIncidentSuccessor(operation,previous,pair);
+  for(const role of roles) {
+    for(const [field,value] of [['namespace','unrelated'],['nativeStatus',1],['databaseQuiet',false],
+      ['nativeReaped',false],['phase','ACTIVE'],['activeClaimSha256',sha('other')]]) {
+      const changed=structuredClone(pair);
+      const closed=changed.initial[role==='worker'?'workerTerminal':'terminal'];
+      closed[field]=value;
+      changed[role].claim.previousSha256=sha(nativeReaderBytes(closed));
+      assert.throws(()=>verifyIncidentSuccessor(operation,previous,changed));
+    }
+    const mixed=structuredClone(pair);
+    mixed[role].claim.previousSha256=sha('wrong lifetime');
+    assert.throws(()=>verifyIncidentSuccessor(operation,previous,mixed));
+  }
+  pair.initial.drainIntent.order.reverse();
+  assert.throws(()=>verifyIncidentSuccessor(operation,previous,pair));
 });
 
 const now=Date.now()-20000;
@@ -491,7 +529,8 @@ test('only the newly rebound predecessor can prove maintenance closure under the
   const item={container,image,service,claim,claimSha256,maintenanceClosure,startedAt:iso(5),restartCount:0,error:'',health:'maintenance-closed'};
   const validate=value=>verifyClosedApiReturn(r,{inventory,inventorySha256},terminal,value,workerSha256);
   validate(item);
-  for (const pin of ['ca4a61d898ccb0d6beb0c25ff47aa70b73b08bcf9d753cfe47559d037b2181b4',sha('foreign')]) {
+  for (const pin of ['ca4a61d898ccb0d6beb0c25ff47aa70b73b08bcf9d753cfe47559d037b2181b4',
+    'c46f31403f9f797c143005143faf5b06206260a3dd177d8bf60923fdfeff2983',sha('foreign')]) {
     const next={...carrier,activeClaimSha256:pin};
     const currentInventory={carriers:[next]};
     const cut=hash(currentInventory);

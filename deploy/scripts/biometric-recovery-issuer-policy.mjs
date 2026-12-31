@@ -48,7 +48,11 @@ const incidents = [
   {operation:'deploy-20261231T143120Z-97df0e26fe8a89d4-release',version:'97df0e26/v2',
     active:'ca4a61d898ccb0d6beb0c25ff47aa70b73b08bcf9d753cfe47559d037b2181b4',
     drain:'28d3739414414d709413233f2763165841927447810aa54ef23f1af6c6e82902',
-    terminal:'56c4ec1c719c83e81c8329ade3641ff845a9c9d65a2e9d952e92d54285cca3ca'}
+    terminal:'56c4ec1c719c83e81c8329ade3641ff845a9c9d65a2e9d952e92d54285cca3ca'},
+  {operation:'deploy-20261231T154110Z-1142f1e51ce511e9-release',version:'1142f1e5/v3',
+    active:'c46f31403f9f797c143005143faf5b06206260a3dd177d8bf60923fdfeff2983',
+    drain:'682bc41a80f1d6a777c0f055d0920a6b24c0e26db23b426c4e50c28aa4740370',
+    terminal:'420cd92efa62e93635da083dfc465a0990745073214bdadb78a2fb535ebc597c'}
 ];
 
 function originalApi({container,service,image,claim}) {
@@ -60,7 +64,7 @@ function originalApi({container,service,image,claim}) {
 
 // The concrete issuer supplies root-only, stable bytes under its storage lock.
 // Verify every statement and both contemporaneous measurements against the
-// witnessed terminal, including the v2 single-key rule.
+// witnessed terminal, including the single-key rule from v2 onward.
 export function verifyIncidentChain({operation,version,drain,terminal},read) {
   let prior=drain, last, key, initial, sample;
   for (const action of ['intent','start-worker-once','bind-start-api-once','pair-observed']) {
@@ -99,6 +103,28 @@ export function verifyIncidentChain({operation,version,drain,terminal},read) {
   return {api,worker,initial};
 }
 
+// A new signature links two observed lifetimes only if both quiet terminal
+// records reconstruct the exact preceding active claims.
+export function verifyIncidentSuccessor(operation,previous,pair) {
+  const {initial}=pair;
+  check(initial.deploymentId===operation && initial.worker===previous.worker.pin &&
+    initial.closure.event==='biometric-readers-drained' && initial.closure.deploymentId===operation &&
+    initial.closure.details.inventorySha256===initial.drainIntent.inventorySha256 &&
+    initial.inventory.carriers.length===2 &&
+    same(initial.drainIntent.order,[previous.api.container,previous.worker.container]));
+  for (const [i,role] of ['worker','api'].entries()) {
+    const before=previous[role], current=pair[role], carrier=initial.inventory.carriers[i];
+    const closed=i===0 ? initial.workerTerminal : initial.terminal;
+    const {activeClaimSha256,databaseQuiet,nativeReaped,nativeStatus,stoppedBySignal,...active}=closed;
+    check(before.pin!==current.pin && before.container===current.container && before.image===current.image &&
+      carrier.id===before.container && carrier.image===before.image && carrier.activeClaimSha256===before.pin &&
+      closed.phase==='QUIESCENT' && activeClaimSha256===before.pin && databaseQuiet===true &&
+      nativeReaped===true && nativeStatus===0 && typeof stoppedBySignal==='boolean' &&
+      same({...active,phase:'ACTIVE'},before.claim) &&
+      current.claim.previousSha256===sha(nativeReaderBytes(closed)));
+  }
+}
+
 export function verifiedClosedPair(item,worker,linkedWorker,read) {
   if (!originalApi(item) || item.restartCount!==0 || item.error!=='') return false;
   const index=incidents.findIndex(row=>row.active===item.claimSha256);
@@ -107,25 +133,15 @@ export function verifiedClosedPair(item,worker,linkedWorker,read) {
   for (const incident of incidents.slice(0,index+1)) {
     const pair=verifyIncidentChain(incident,read);
     check(pair.api.pin===incident.active);
-    if (previous) {
-      const {initial}=pair;
-      check(initial.deploymentId===incident.operation && initial.worker===previous.worker.pin &&
-        initial.closure.event==='biometric-readers-drained' &&
-        initial.closure.details.inventorySha256===initial.drainIntent.inventorySha256 &&
-        initial.inventory.carriers.length===2);
-      for (const [i,role] of ['worker','api'].entries()) {
-        const before=previous[role], current=pair[role], carrier=initial.inventory.carriers[i];
-        check(before.pin!==current.pin && before.container===current.container && before.image===current.image &&
-          carrier.id===before.container && carrier.image===before.image && carrier.activeClaimSha256===before.pin);
-      }
-    }
+    if (previous) verifyIncidentSuccessor(incident.operation,previous,pair);
     previous=pair;
   }
   const {api,worker:observed}=previous;
   check(item.startedAt===api.time && api.pin===item.claimSha256 && same(api.claim,item.claim) &&
     api.container===item.container && api.image===item.image && linkedWorker===observed.pin &&
     worker.container===observed.container && worker.image===observed.image &&
-    worker.claimSha256===observed.pin && same(worker.claim,observed.claim));
+    worker.claimSha256===observed.pin && same(worker.claim,observed.claim) &&
+    worker.startedAt===observed.time && Number.isFinite(Date.parse(observed.time)));
   return true;
 }
 

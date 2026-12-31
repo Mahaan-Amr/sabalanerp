@@ -16,7 +16,7 @@ class TransportWindow(TestCase):
             return run.call_args.kwargs['timeout']
 
     def test_drain_and_rollback_limits(self):
-        self.assertEqual(self.observe('TRAFFIC_BLOCKED'),120)
+        self.assertEqual(self.observe('TRAFFIC_BLOCKED'),420)
         self.assertEqual(self.observe('ROLLBACK_STARTED',400),120)
         self.assertEqual(self.observe('ROLLBACK_STARTED',112),12)
 

@@ -591,6 +591,7 @@ export const registerManualOutageExit = (prisma: PrismaClient, input: { id: stri
     if (input.notifyBuyer) await lockPartnerOperationsControl(tx);
     const anchor = await tx.manualOutageExit.findUniqueOrThrow({ where: { id: input.id } });
     await lock(tx, ['GUARD_QUEUE:' + anchor.queueTurnId]);
+    const groupMovementIds = new Set<string>();
     const recordOne = async (input: { id: string; actorId: string; authority: Authority; notifyBuyer?: boolean }, last: boolean) => {
     const initial = await tx.manualOutageExit.findUnique({ where: { id: input.id }, include: { waybill: { include: {
       exitAuthorizations: { where: { status: 'ACTIVE' } }, candidate: { include: { allocationRevision: true } },
@@ -687,7 +688,7 @@ export const registerManualOutageExit = (prisma: PrismaClient, input: { id: stri
       actorId: input.actorId, payload: { manualOutageExitId: record.id, paperNumber: record.paperNumber, waybillId: waybill.id } });
     const registered = await tx.manualOutageExit.update({ where: { id: record.id }, data: { status: 'REGISTERED',
       recordedAt: at, recordedBy: input.actorId, snapshot: json(snapshot), integrityHash } });
-    await settleExitWithin(tx,record.id,salesInvoiceId,members.length > 1);
+    await settleExitWithin(tx,record.id,salesInvoiceId,members.length > 1 ? groupMovementIds : undefined);
     if (eligible) {
       await createDispatchDeliveryReceipt(tx, { manualOutageExitId: record.id, confirmationPhone: phoneNumber,
         now: at, sendCode: input.notifyBuyer === true });

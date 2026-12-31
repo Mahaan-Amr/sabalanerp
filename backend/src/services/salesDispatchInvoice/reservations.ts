@@ -130,30 +130,28 @@ export async function reservationState(tx: Tx, invoiceId: string, snapshot: Invo
     }
     return persist(actorId, plan, new Date(), 'issue', change);
   }
-  async function supplementAtExit(actorId: string, issuedAt: Date, exitedAt: Date) {
+  async function supplementAtExit(actorId: string, issuedAt: Date, exitedAt: Date, groupMovementIds?: Set<string>) {
     const manual = history.some(event => (event.payload as { idempotencyKey?: string } | null)?.idempotencyKey !== null);
     const origins = new Map(rows.map(row => [row.id, row]));
-    // A later release or correction must not make funds retroactively available.
-    const changedLater = new Set(rows.filter(row => row.createdAt > exitedAt || row.occurredAt > exitedAt)
-      .map(row => row.originId));
     const plan = planExitReservations(portions, sources.map(source => {
       const { createdAt, occurredAt } = origins.get(source.originId)!;
-      return { ...source, createdAt, occurredAt,
-        availableRials: changedLater.has(source.originId) ? 0n : source.availableRials };
-    }), { issuedAt, exitedAt, manual });
-    if (plan) return persist(actorId, plan, exitedAt, 'exit');
+      return { ...source, createdAt, occurredAt };
+    }), { issuedAt, exitedAt, manual, movements: rows, groupMovementIds });
+    if (plan) return persist(actorId, plan, exitedAt, 'exit', undefined, groupMovementIds);
   }
-  async function persist(actorId: string, plan: typeof defaults, occurredAt: Date, stage: 'issue' | 'exit', change?: ReservationChange) {
+  async function persist(actorId: string, plan: typeof defaults, occurredAt: Date, stage: 'issue' | 'exit', change?: ReservationChange, groupMovementIds?: Set<string>) {
     const reason = stage === 'exit' ? 'رزرو تکمیلی پیش‌دریافت قرارداد هنگام خروج قطعی' : change?.reason.trim() ?? 'رزرو خودکار هنگام صدور فاکتور سفر';
     const commandKey = 'reserve:' + invoiceId + ':' + (change?.idempotencyKey ?? stage);
     for (const item of plan) {
       for (const [index, originId] of item.order.entries()) {
         const { receiptId, creditItemId, contractId, profileId, currentRials } = sources.find(row=>row.originId === originId)!;
         const delta = BigInt(item.shares[index]) - BigInt(currentRials);
-        if (delta) await tx.accountingCustomerAdvanceMovement.create({ data: {
+        if (!delta) continue;
+        const movement = await tx.accountingCustomerAdvanceMovement.create({ data: {
           receiptId, creditItemId, contractId, profileId, invoiceId, originId, occurredAt, commandKey, actorId, reason,
           deltaRials: 0, reservedDeltaRials: delta.toString(), kind: delta > 0n ? 'RESERVE' : 'UNRESERVE',
         } });
+        if (delta > 0n) groupMovementIds?.add(movement.id);
       }
     }
     return { reason, plan, version, idempotencyKey: change?.idempotencyKey ?? null, fingerprint: change ? sourceHash(change) : null };

@@ -16,7 +16,7 @@ export type DispatchContext = {
 export type DispatchShare = { receiptId?: string; creditItemId?: string; allocationId: string;
   allocations: { openItemId: string; amountRials: bigint }[] };
 
-export async function consumeReservations(tx: Tx, input: DispatchContext & {targets: Map<string, string>}) {
+export async function consumeReservations(tx: Tx, input: DispatchContext & {targets: Map<string, string>; groupMovementIds?: Set<string>}) {
   const { invoiceId, profileId, actor, documentDate } = input;
   await requireAllocationReservationWithin(tx, profileId);
   const rows = await activeReservations(tx, invoiceId);
@@ -49,6 +49,7 @@ export async function consumeReservations(tx: Tx, input: DispatchContext & {targ
         deltaRials:delta, reservedDeltaRials:delta,
       } });
       movementIds.push(movement.id);
+      input.groupMovementIds?.add(movement.id);
     }
     return movementIds;
   });

@@ -29,7 +29,7 @@ test('accountant can cap the first contract, prefer its cheque and cancel the se
 });
 
 test('exit adds only advances designated between issue and exit without displacing existing reservations or manual caps', () => {
-  const trip = { issuedAt: new Date(100), exitedAt: new Date(300), manual: false };
+  const trip = { issuedAt: new Date(100), exitedAt: new Date(300), manual: false, movements: [] };
   const advances = [
     { ...sources[0], currentRials: '900', createdAt: new Date(50), occurredAt: new Date(50) },
     { ...sources[1], currentRials: '0', createdAt: new Date(200), occurredAt: new Date(150) },
@@ -46,4 +46,23 @@ test('exit adds only advances designated between issue and exit without displaci
     { contractId: 'A', amountRials: '900', order: ['cash'], shares: ['900'] },
     { contractId: 'B', amountRials: '0', order: [], shares: [] },
   ]);
+});
+
+test('delayed grouped exit uses only the remaining eligible advance after a sibling settles', () => {
+  const exitedAt = new Date(300);
+  const trip = { issuedAt: new Date(100), exitedAt, manual: false };
+  // 900 designated after issue, 600 consumed by the first loading.
+  const advance = { ...sources[1], availableRials: 300n, currentRials: '0', createdAt: new Date(200), occurredAt: new Date(200) };
+  const reserve = { id: 'r', originId: 'cash', kind: 'RESERVE', createdAt: new Date(400), occurredAt: exitedAt };
+  const consume = { ...reserve, id: 'c', kind: 'CONSUME' };
+  const group = new Set(['r', 'c']);
+  const plan = (movements: typeof reserve[], groupMovementIds?: Set<string>) =>
+    planExitReservations([portions[0]], [advance], { ...trip, movements, groupMovementIds });
+  assert.deepEqual(plan([reserve, consume], group), [
+    { contractId: 'A', amountRials: '300', order: ['cash'], shares: ['300'] },
+  ]);
+  assert.equal(plan([reserve, consume]), undefined);
+  assert.equal(plan([reserve, consume, { ...consume, id: 'other' }], group), undefined);
+  assert.equal(plan([reserve, { ...consume, kind: 'RELEASE' }], group), undefined);
+  assert.equal(plan([reserve, { ...consume, occurredAt: new Date(301) }], group), undefined);
 });

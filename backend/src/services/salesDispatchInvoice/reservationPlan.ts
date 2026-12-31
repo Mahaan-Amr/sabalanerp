@@ -31,8 +31,10 @@ export function planReservations(portions: Portion[], sources: Source[], selecti
 
 type ExitSource = Source & { currentRials: string; createdAt: Date; occurredAt: Date };
 
+type ExitMovement = { id: string; originId: string | null; kind: string; createdAt: Date; occurredAt: Date };
+
 export function planExitReservations(portions: Portion[], sources: ExitSource[],
-  trip: { issuedAt: Date; exitedAt: Date; manual: boolean }) {
+  trip: { issuedAt: Date; exitedAt: Date; manual: boolean; movements: readonly ExitMovement[]; groupMovementIds?: ReadonlySet<string> }) {
   // A manual plan (even zero) is binding. Never backfill from later, backdated
   // designations when reconciling a past exit.
   if (trip.manual || trip.issuedAt > trip.exitedAt) return;
@@ -41,7 +43,14 @@ export function planExitReservations(portions: Portion[], sources: ExitSource[],
       .reduce((sum, row) => sum + BigInt(row.currentRials), 0n);
     return { ...portion, amountRials: portion.amountRials - held };
   });
-  const late = sources.filter(row => row.createdAt >= trip.issuedAt && row.createdAt <= trip.exitedAt
+  // A delayed group writes at posting time. Sibling reservations and consumption
+  // already reduce availability. Only exempt their exact IDs at this physical exit.
+  const changedLater = new Set(trip.movements.filter(row => {
+    const sibling = trip.groupMovementIds?.has(row.id) && row.occurredAt.getTime() === trip.exitedAt.getTime()
+      && (row.kind === 'RESERVE' || row.kind === 'CONSUME');
+    return !sibling && (row.createdAt > trip.exitedAt || row.occurredAt > trip.exitedAt);
+  }).map(row => row.originId));
+  const late = sources.filter(row => !changedLater.has(row.originId) && row.createdAt >= trip.issuedAt && row.createdAt <= trip.exitedAt
     && row.occurredAt <= trip.exitedAt && row.availableRials > BigInt(row.currentRials))
     .map(row => ({ ...row, availableRials: row.availableRials - BigInt(row.currentRials) }));
   if (uncovered.some(row => row.amountRials < 0n)) return;

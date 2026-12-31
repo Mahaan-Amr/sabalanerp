@@ -83,13 +83,13 @@ export async function reconcileDispatchExit(db:PrismaClient, input:Review) {
 
 // Guard supplies the physical witness only. A matching manager-approved rule
 // supplies financial authority. A blocked post never erases a true departure.
-export async function settleExitWithin(tx:Tx, exitId:string, invoiceId:string|null, required = false) {
+export async function settleExitWithin(tx:Tx, exitId:string, invoiceId:string|null, groupMovementIds?: Set<string>) {
   const exit = await exitEvidence(tx,exitId);
   await tx.$executeRawUnsafe('SAVEPOINT dispatch_finance');
   try {
     if (!invoiceId) return conflict('برای این خروج فاکتور معتبر پیدا نشد. فاکتور همین نوبت را تطبیق دهید.');
     const reason='شناسایی فروش با شاهد خروج قطعی';
-    const result=await settle(tx,exit,invoiceId,reason);
+    const result=await settle(tx,exit,invoiceId,reason,undefined,groupMovementIds);
     // Replaying the same verified departure can finish a previously blocked sale.
     // Close only its review, never a cost or document follow-up.
     await tx.accountingExceptionCase.updateMany({
@@ -99,7 +99,7 @@ export async function settleExitWithin(tx:Tx, exitId:string, invoiceId:string|nu
     await tx.$executeRawUnsafe('RELEASE SAVEPOINT dispatch_finance');
   } catch (error) {
     if (!(error instanceof AccountingCustomerTreasuryError || error instanceof AccountingLedgerError || error instanceof SalesInvoiceError)) throw error;
-    if (required) {
+    if (groupMovementIds) {
       console.error('Grouped dispatch settlement blocked', { exitId, invoiceId, error });
       if (error instanceof AccountingCustomerTreasuryError && ['DISPATCH_POSTING_SETUP', 'DISPATCH_TAX_SETUP'].includes(error.code)) {
         const subject = error.code === 'DISPATCH_TAX_SETUP' ? 'قاعدهٔ مالیات فروش' : 'دورهٔ مالی و قاعدهٔ ثبت مشتری';
@@ -114,7 +114,7 @@ export async function settleExitWithin(tx:Tx, exitId:string, invoiceId:string|nu
   }
 }
 
-async function settle(tx:Tx,exit:Exit,invoiceId:string,reason:string,reviewer?:CustomerTreasuryActor) {
+async function settle(tx:Tx,exit:Exit,invoiceId:string,reason:string,reviewer?:CustomerTreasuryActor,groupMovementIds?:Set<string>) {
   const at = exit.occurredAt;
   const {revision} = exit;
   const invoice = await tx.salesDispatchInvoice.findUnique({where:{id:invoiceId}});
@@ -235,10 +235,10 @@ async function settle(tx:Tx,exit:Exit,invoiceId:string,reason:string,reviewer?:C
   }
   if (invoice.issuedAt <= at) {
     const state = await reservationState(tx, invoiceId, snapshot, invoice.sourceHash, portions);
-    const supplement = await state.supplementAtExit(actor.id, invoice.issuedAt, at);
+    const supplement = await state.supplementAtExit(actor.id, invoice.issuedAt, at, groupMovementIds);
     if (supplement) await auditSalesInvoice(tx, invoiceId, 'RESERVATION', supplement, actor.id);
   }
-  await consumeReservations(tx,{...context,profileId:profile.id,exitId:exit.id,invoiceId,rule,targets,documentDate:at});
+  await consumeReservations(tx,{...context,profileId:profile.id,exitId:exit.id,invoiceId,rule,targets,documentDate:at,groupMovementIds});
   for (const contractId of targets.keys()) {
     const projection=partner ? await readPartnerShipmentQuantityProjection(tx,partner.caseId) : await readShipmentQuantityProjection(tx,{contractId});
     if (projection.rows.length && projection.rows.every(row=>row.health==='CURRENT' && row.quantities &&

@@ -4,10 +4,10 @@ import { hashAccountingEvidence } from '../accountingLedgerFoundation';
 import {
   activeFinalReturns, activeReturnDiscounts, assertUnlinkedReturn, invoiceReturnDiscount, priceDiscountedReturn, returnDiscountShare,
 } from '../projectReturnDiscount';
-import { splitReturnCredit } from '../projectReturnSettlement';
+import { settleProjectReturnWithin, splitReturnCredit } from '../projectReturnSettlement';
 
-test('final first, residual redelivery designated, exact rials', () => {
-  assert.deepEqual(splitReturnCredit(60n,40n,50n), { offset:50n, free:10n, designated:40n });
+test('the entire final and exchange credit stays free even with outstanding debt', () => {
+  assert.deepEqual(splitReturnCredit(60n,40n,50n), { offset:0n, free:100n, designated:0n });
 });
 import { priceReturnSplit } from '../projectReturnSettlement';
 import { matchReturnQuantity } from '../projectReturnDelivery';
@@ -17,7 +17,7 @@ test('10 returned against 8 evidenced, keep 2 pending without granting another s
   assert.deepEqual(matchReturnQuantity(10n,8n), { matched:8n,pending:2n });
   assert.deepEqual(priceReturnSplit(1234n,'10','4'), { finalQuantity:'6.000',redeliveryRials:'494' });
   assert.throws(() => priceReturnSplit(1234n,'10','10.01'));
-  assert.deepEqual(splitReturnCredit(60n,40n,80n), { offset:80n,free:0n,designated:20n });
+  assert.deepEqual(splitReturnCredit(60n,40n,80n), { offset:0n,free:100n,designated:0n });
 });
 
 test('return offsets are not cash, collections and replacement cover residual credits only once', () => {
@@ -113,6 +113,16 @@ test('corrected invoice basis ignores reversed discounts and does not create fre
   assert.equal(result?.basisRials,'200');
   assert.deepEqual(result?.voucherIds,['active']);
   assert.equal(result?.shareRials,'150');
-  assert.deepEqual(splitReturnCredit(150n - BigInt(result!.shareRials),50n,0n),{offset:0n,free:0n,designated:50n});
+  assert.deepEqual(splitReturnCredit(150n - BigInt(result!.shareRials),50n,0n),{offset:0n,free:50n,designated:0n});
   assert.equal(await invoiceReturnDiscount(tx,'sale',200n,200n,'case'),undefined);
+});
+
+test('posting rejects a stale automatic offset or designation before consuming the return', async () => {
+  const tx = {} as Parameters<typeof settleProjectReturnWithin>[0];
+  const context = {} as Parameters<typeof settleProjectReturnWithin>[3];
+  const group = { draftId:'d', caseId:'r', profileId:'p', contractId:'c', referenceInvoiceId:null,
+    rows:[], amountRials:'100', offsetRials:'0', freeRials:'60', designatedRials:'40', allocations:[] };
+  await assert.rejects(settleProjectReturnWithin(tx, group, 'credit', context), { status: 409 });
+  await assert.rejects(settleProjectReturnWithin(tx, { ...group, offsetRials:'40', designatedRials:'0',
+    allocations:[{openItemId:'sale',amountRials:'40'}] }, 'credit', context), { status: 409 });
 });

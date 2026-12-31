@@ -122,11 +122,13 @@ export function SaleDocuments({account,invoiceId,relatedItemIds,open}:{
 
 type Posting=DispatchTrip['postings'][number];
 
-function DiscountForm({posting,remaining,refresh,reverse}:{posting:Posting;remaining:bigint;refresh:()=>Promise<unknown>;
+type DiscountProgress = {pending?:boolean;onPendingChange?:(pending:boolean)=>void};
+function DiscountForm({posting,remaining,refresh,reverse,pending,onPendingChange}:DiscountProgress & {posting:Posting;remaining:bigint;refresh:()=>Promise<unknown>;
   reverse?:NonNullable<Posting['discounts']>[number]}) {
   const [value,setValue]=useState('');
   const [reason,setReason]=useState('');
-  const [busy,setBusy]=useState(false);
+  const [submitting,setBusy]=useState(false);
+  const busy = submitting || !!pending;
   const [failure,setFailure]=useState('');
   const lock=useRef(false);
   const command=useRef<{key:string;id:string}|null>(null);
@@ -134,9 +136,10 @@ function DiscountForm({posting,remaining,refresh,reverse}:{posting:Posting;remai
   const valid=amount!==null && amount>ZERO && (reverse || amount<=remaining);
   const action=reverse?'برگشت تخفیف تسویه':'ثبت تخفیف تسویه';
   async function submit() {
-    if (!valid || !amount || reason.trim().length<8 || lock.current) return;
+    if (!valid || !amount || reason.trim().length<8 || busy || lock.current) return;
     lock.current=true;
     setBusy(true);
+    onPendingChange?.(true);
     setFailure('');
     const body={amountRials:String(amount),expectedRemainingRials:String(remaining),reason:reason.trim(),reverseId:reverse?.id ?? null};
     const key=JSON.stringify(body);
@@ -149,7 +152,7 @@ function DiscountForm({posting,remaining,refresh,reverse}:{posting:Posting;remai
       setValue('');
       setReason('');
     } catch (error) { setFailure(accountingFailureMessage(error,'پیش از تکرار، نتیجه را در ریزگردش بررسی کنید.')); }
-    finally {lock.current=false;setBusy(false);}
+    finally {lock.current=false;setBusy(false);onPendingChange?.(false);}
   }
   return <ErpDisclosure title={action}>
     <div className="space-y-3">
@@ -170,19 +173,19 @@ function DiscountForm({posting,remaining,refresh,reverse}:{posting:Posting;remai
   </ErpDisclosure>;
 }
 
-function Discounts({posting,remaining,manage,refresh}:{posting:Posting;remaining:bigint;manage:boolean;refresh:()=>Promise<unknown>}) {
+export function Discounts({posting,remaining,manage,refresh,...progress}:DiscountProgress & {posting:Posting;remaining:bigint;manage:boolean;refresh:()=>Promise<unknown>}) {
   const rows=posting.discounts ?? [];
   const returnBlock=posting.returnBlock ?? rows.find(row=>row.returnBlock)?.returnBlock;
   const total=rows.reduce((sum,d)=>sum+(d.reverseId?-BigInt(d.amountRials):BigInt(d.amountRials)),ZERO);
   return <div className="space-y-2">
     <p>مانده فاکتور {accountMoney(String(remaining))} · خالص تخفیف تسویه {accountMoney(String(total))}</p>
     {manage && returnBlock && <ErpInlineState kind="stale" title={returnBlock}/>}
-    {manage && !returnBlock && remaining>ZERO && <DiscountForm posting={posting} remaining={remaining} refresh={refresh}/>}
+    {manage && !returnBlock && remaining>ZERO && <DiscountForm {...progress} posting={posting} remaining={remaining} refresh={refresh}/>}
     {rows.map(d=><div key={d.id} className="space-y-2 text-sm">
       <strong>{d.reverseId?'برگشت تخفیف تسویه':'تخفیف تسویه'} · {accountMoney(d.amountRials)}</strong>
       <p className="sds-text-secondary">{dateFa(d.postedAt)} · {d.reason}</p>
       {manage && !returnBlock && !d.reverseId && !rows.some(r=>r.reverseId===d.id) &&
-        <DiscountForm posting={posting} remaining={remaining} reverse={d} refresh={refresh}/>}
+        <DiscountForm {...progress} posting={posting} remaining={remaining} reverse={d} refresh={refresh}/>}
     </div>)}
   </div>;
 }

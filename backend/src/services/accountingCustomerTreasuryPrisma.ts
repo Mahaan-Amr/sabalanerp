@@ -1369,12 +1369,16 @@ export const reverseCustomerAllocationPrisma = async (database: Database, input:
       evidence: { path: ['obligationId'], not: Prisma.AnyNull } }, select: { id: true },
   })) throw new AccountingCustomerTreasuryError('CHECK_OBLIGATION_LINKED',
     'تخصیص چک برگشتی به تعهد جداگانه پیوند دارد و با برگشت ساده قابل اصلاح نیست.', 409);
-  // A return refund can depend on a direct payment or a payment further
+  // A return refund or transfer can depend on a direct payment or a payment further
   // along its cheque replacement chain. Reversing either would free it twice.
   if (original.transaction) {
     const paidReturns = await tx.accountingCustomerOpenItem.findMany({ where: {
       profileId: profile.id, kind: 'CREDIT', invoice: { referenceInvoiceId: { not: null } },
-      allocationLines: { some: { allocation: { reversesId: null, reversedById: null, transaction: { kind: 'CUSTOMER_REFUND' } } } },
+      OR: [
+        { allocationLines: { some: { allocation: { reversesId: null, reversedById: null, transaction: { kind: 'CUSTOMER_REFUND' } } } } },
+        { sourceSettlements: { some: { reversesId: null, reversedById: null,
+          lines: { some: { openItem: { sourceKind: 'TRANSFER_OUT' } } } } } },
+      ],
     }, select: { sourceKind: true, invoice: { select: { referenceInvoiceId: true } } } });
     if (paidReturns.length) {
       const refundedInvoices = new Set(paidReturns.map(item => item.invoice!.referenceInvoiceId));
@@ -1397,7 +1401,7 @@ export const reverseCustomerAllocationPrisma = async (database: Database, input:
         }
       }
       if (original.lines.some(line => protectedItems.has(line.openItemId)))
-        throw new AccountingCustomerTreasuryError('RETURN_REFUND_LINKED', 'ابتدا استرداد وابسته به تسویه را تعیین تکلیف کنید.', 409);
+        throw new AccountingCustomerTreasuryError('RETURN_REFUND_LINKED', 'ابتدا استرداد یا انتقال وابسته به تسویه را تعیین تکلیف کنید.', 409);
     }
   }
   await requireSettlementSource(tx, original.ledgerVoucherId, input.bookId, input.documentDate);

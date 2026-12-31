@@ -10,7 +10,8 @@ import { releaseContractAdvanceWithin } from '../customerAdvanceRelease';
 import { readShipmentQuantityProjection } from '../shipmentQuantityProjectionStore';
 import { readPartnerShipmentQuantityProjection } from '../partnerSales/fulfillment/quantityStore';
 import { consumeReservations } from './consumeReservations';
-import { invoicePortions } from './reservations';
+import { auditSalesInvoice } from './lifecycle';
+import { invoicePortions, reservationState } from './reservations';
 import { bytesHash, invoiceSourceHash, SalesInvoiceError } from './source';
 import type { IssuedInvoiceSnapshot } from './render';
 
@@ -231,6 +232,11 @@ async function settle(tx:Tx,exit:Exit,invoiceId:string,reason:string,reviewer?:C
       {invoiceId,exitHash:exit.integrityHash,recordedBy:exit.recordedBy,reason,ruleId:rule.id,...(!assessment && {taxDeferred:true})});
     targets.set(contractId,result.openItem.id);
     postingIds.push(result.invoice.id);
+  }
+  if (invoice.issuedAt <= at) {
+    const state = await reservationState(tx, invoiceId, snapshot, invoice.sourceHash, portions);
+    const supplement = await state.supplementAtExit(actor.id, invoice.issuedAt, at);
+    if (supplement) await auditSalesInvoice(tx, invoiceId, 'RESERVATION', supplement, actor.id);
   }
   await consumeReservations(tx,{...context,profileId:profile.id,exitId:exit.id,invoiceId,rule,targets,documentDate:at});
   for (const contractId of targets.keys()) {

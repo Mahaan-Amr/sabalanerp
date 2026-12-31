@@ -1,3 +1,4 @@
+import { customerBalanceCutoff, readCustomerBalances } from '../services/customerBalances';
 import { createHash, randomUUID } from 'node:crypto';
 import express, { type RequestHandler, Response } from 'express';
 import { Prisma } from '@prisma/client';
@@ -215,6 +216,18 @@ router.post('/evidence/vat-inputs', ...evidenceCommandAccess, run((req) => publi
   occurredAt: validDate(req.body.occurredAt, 'زمان شاهد ارزش افزوده'),
 })));
 
+router.get('/customer-balances', ...viewAccess, preventPrivateReadCaching, run(async req => {
+  const { customerId, search, page, pageSize, asOf } = req.query;
+  const report = await readCustomerBalances(prisma, { actorId:req.user!.id,
+    customerId:customerId===undefined ? undefined : String(customerId), search:String(search ?? ''),
+    all:req.query.all==='true', page:Number(page ?? 1), pageSize:Number(pageSize ?? 25), asOf:customerBalanceCutoff(asOf),
+  });
+  const access = await resolveNarrowFeatureAccess(prisma, { userId:req.user!.id, role:req.user!.role,
+    workspace:WORKSPACES.ACCOUNTING, feature:FEATURES.ACCOUNTING_CUSTOMER_STATEMENTS_EXPORT,
+    requiredPermission:FEATURE_PERMISSIONS.VIEW });
+  return { ...report, canExport:access.allowed };
+}));
+
 router.get('/customer-accounts', ...viewAccess, preventPrivateReadCaching, run(async req => {
   const canReviewDispatch=profileOf(req)==='ACCOUNTING_MANAGER' && (await Promise.all(
     [FEATURES.ACCOUNTING_TREASURY_MANAGE, FEATURES.ACCOUNTING_CUSTOMER_POSTING_MANAGE].map(feature=>
@@ -390,6 +403,19 @@ router.get('/customer-profiles/:id/statement', ...treasuryReadAccess, run(async 
   const profileId = resolved.profile.id;
   return prisma.$transaction(tx => readCustomerStatement(tx, { profileId, actorId:req.user!.id, ...statementDates(req) }), { isolationLevel: 'RepeatableRead' });
 }));
+router.post('/customer-balances/export.:format', ...exportAccess, preventPrivateReadCaching, async (req: WorkspaceRequest,res:Response) => {
+  try {
+    const { exportCustomerBalances } = await import('../services/exportCustomerBalances');
+    const artifact=await exportCustomerBalances(prisma,req.user!.id,req.params.format,req.body);
+    res.type(artifact.type).attachment('customer-balances.'+req.params.format).send(artifact.bytes);
+  } catch(error) {
+    if(error instanceof AccountingCustomerTreasuryError || error instanceof AccountingLedgerError){
+      res.status(error.status).json({success:false,code:error.code,error:error.message}); return;
+    }
+    res.status(500).json({success:false,error:'ساخت گزارش مانده‌ها انجام نشد.'});
+  }
+});
+
 router.get('/customer-profiles/:id/export.:format', ...exportAccess, async (req: WorkspaceRequest, res: Response) => {
   try {
     const format = req.params.format;

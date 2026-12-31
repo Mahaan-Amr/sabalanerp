@@ -12,6 +12,18 @@ export function advanceBalance(rows: { deltaRials: bigint; reservedDeltaRials: b
   return { designatedRials, reservedRials, freeRials: remaining - designatedRials };
 }
 
+export function recordPendingProduct(pending: Map<string,string[]>, contractId:string, product:string|undefined,
+  unit:string, quantities:{contracted:string;physicallyDispatched:string}) {
+  const count = new CommitmentDecimal(quantities.contracted).minus(quantities.physicallyDispatched);
+  if (!count.gt(0)) return;
+  const labels:Record<string,string> = { meter:'متر', m:'متر', squareMeter:'متر مربع', m2:'متر مربع', 'm²':'متر مربع',
+    ton:'تن', count:'عدد', piece:'عدد', kg:'کیلوگرم', kilogram:'کیلوگرم' };
+  const quantity = count.toFixed().replace(/\d/g, digit => '۰۱۲۳۴۵۶۷۸۹'[Number(digit)]).replace('.', '٫');
+  const rows = pending.get(contractId) ?? [];
+  rows.push([product || 'کالای قرارداد', quantity, labels[unit] ?? (/^[آ-ی ]+$/.test(unit) ? unit : '')].join(' '));
+  pending.set(contractId,rows);
+}
+
 /** Prorate the contract discount by line gross as in dispatchCommercialPricing.
  * Keep exact shipment precision through the sum, round once to whole rials. */
 export function awaitingExitValue(payable: bigint, lines: { gross: string; contracted: string; approvedGrossContracted?: string | null; dispatched: string }[]) {

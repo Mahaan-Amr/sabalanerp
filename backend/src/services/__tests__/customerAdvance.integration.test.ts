@@ -1,3 +1,4 @@
+import { readCustomerBalances } from '../customerBalances';
 import { ContractConfirmationService } from '../contractConfirmationService';
 import { releaseOnReduction } from '../customerAdvanceRelease';
 import assert from 'node:assert/strict';
@@ -57,6 +58,11 @@ test('designating across receipt and credit preserves liabilities and fences dir
     assert.equal(after.receipts[0].freeRials, 0n);
     assert.equal(after.contracts[0].advance!.designatedRials, 5000n);
     assert.equal(after.advanceMovements.length, 2);
+    const snapshot={actorId:f.actor.id,asOf:new Date()};
+    const balances=await readCustomerBalances(db,{...snapshot,customerId:customer});
+    const global=await readCustomerBalances(db,{...snapshot,all:true});
+    assert.deepEqual(global.rows.filter(row=>row.customerId===after.profile!.id),balances.rows);
+    assert.deepEqual(balances.rows,[]);
     for (const source of [{ receiptId: receipt.id }, { creditItemId }]) {
       await assert.rejects(recordCustomerWorkspaceTreasury(db, customer, { ...base, ...source, idempotencyKey: randomUUID(),
         allocations: [{ openItemId, amountRials: 1n }] }), { code: source.creditItemId ? 'ALLOCATION_INTENT_REQUIRED' : 'RECEIPT_OVER_ALLOCATED' });

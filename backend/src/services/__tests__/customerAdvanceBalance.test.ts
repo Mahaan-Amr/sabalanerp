@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { recordPendingProduct } from '../customerAdvanceBalance';
 import test from 'node:test';
 import { awaitingExitValue } from '../customerAdvanceBalance';
 
@@ -22,4 +23,11 @@ test('retired returns preserve the original rate and only redelivery reopens goo
   assert.equal(value('10','4'),5400n);
   assert.equal(value('9','4'),4500n);
   assert.equal(value('0','0'),0n);
+});
+
+test('pending goods use exact physical quantities and omit completed lines',()=>{
+  const pending=new Map<string,string[]>();
+  recordPendingProduct(pending,'A','سنگ','squareMeter',{contracted:'1.2',physicallyDispatched:'0.91'});
+  recordPendingProduct(pending,'A','تمام','count',{contracted:'2',physicallyDispatched:'2'});
+  assert.deepEqual(pending.get('A'),['سنگ ۰٫۲۹ متر مربع']);
 });

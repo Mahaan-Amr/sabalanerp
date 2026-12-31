@@ -9,7 +9,7 @@ import { lockProjectReturnCase, withProjectReturnCaseTransaction } from './proje
 import { dependencies } from './projectReturnOperations';
 import { postingOptions } from './stoneReturnFinalization';
 import { StoneReturnAllocationError } from './stoneReturnAllocationRules';
-import { type ReturnGroup, applyProjectReturnWithin, planProjectReturnWithin, reverseProjectReturnWithin } from './projectReturnSettlement';
+import { type ReturnGroup, applyProjectReturnWithin, planProjectReturnWithin, reverseProjectReturnWithin, returnAdvancesClear } from './projectReturnSettlement';
 import { postReturnGroup, reverseReturnDocument, type ReturnDocument } from './accountingProjectReturnFinance';
 import { reverseLegacyDeliveryWithin } from './projectReturnDelivery';
 import { readCurrentProjectReturnLegacyBase } from './projectReturnLegacyBase';
@@ -29,9 +29,10 @@ async function financialBlock(tx: Tx, review: ProjectReturnReview, previous?: Pr
   for (const effect of previous.effects as unknown as Awaited<ReturnType<typeof applyProjectReturnWithin>>) {
     if (!effect.creditItemId || !effect.command) continue;
     const credit = await tx.accountingCustomerOpenItem.findUnique({ where: { id: effect.creditItemId },
-      include: { sourceSettlements: true, allocationLines: true, advanceMovements: true } });
+      include: { sourceSettlements: { where: { reversesId: null, reversedById: null } },
+        allocationLines: true, advanceMovements: true } });
     if (!credit || credit.allocationLines.length || credit.sourceSettlements.length !== effect.command.allocationIds.length ||
-        credit.advanceMovements.length !== effect.command.movementIds.length ||
+        !returnAdvancesClear(credit.advanceMovements,effect.command) ||
         credit.sourceSettlements.some(row => row.reversedById || !effect.command!.allocationIds.includes(row.id))) {
       return 'ابتدا تسویه یا مصرف بستانکاری مرجوعی قبلی را تعیین تکلیف کنید.';
     }

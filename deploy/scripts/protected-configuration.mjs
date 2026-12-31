@@ -854,7 +854,7 @@ async function readerInventory(request, rollbackReleaseSetSha256, guard, recorde
       assert.ok(row.State.Dead === false && row.State.Error === '' && row.State.Restarting === false &&
         row.State.Paused === false && row.State.OOMKilled === false && row.HostConfig.RestartPolicy.Name === 'unless-stopped');
       if (isStopped(row)) {
-        const { assertServingContext, nativeApiSlotBind } = await import('./erp-api-carrier.mjs');
+        const { assertServingContext, nativeApiSlotBind, configuredRetainedWorker } = await import('./erp-api-carrier.mjs');
         assertServingContext(row);
         const env = row.Config.Env;
         const values = key => env.filter(line => line.startsWith(key + '=')).map(line => line.slice(key.length + 1));
@@ -883,7 +883,8 @@ async function readerInventory(request, rollbackReleaseSetSha256, guard, recorde
           assert.deepEqual(values('ERP_API_BUILD_ID'), [reader.buildId]);
           assert.deepEqual(values('ERP_API_IMAGE'), [reader.image]);
           // Starting an existing container does not rewrite its environment.
-          assert.deepEqual(values('ERP_API_WORKER_SHA256'), [originalWorker]);
+          const original = recorded.carriers.find(carrier => carrier.id === row.Id && carrier.service === service);
+          assert.deepEqual(values('ERP_API_WORKER_SHA256'), [configuredRetainedWorker(original, originalWorker)]);
           if (recorded.priorWorker !== originalWorker) assert.equal(row.Config.Hostname, row.Id.slice(0, 12));
           bind('/run/sabalan-api-grants', '/var/lib/sabalan-blue-green/api-grants/' + slot, false);
           bind('/app/recovery-coordination/erp-api/' + slot, path.join(coordination, 'erp-api', slot), true);

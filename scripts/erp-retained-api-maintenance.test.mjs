@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {retainedMaintenanceTest,closedPredecessor,retainedWorkerBinding} from '../deploy/scripts/erp-api-carrier.mjs';
+import {retainedMaintenanceTest,closedPredecessor,retainedWorkerBinding,configuredRetainedWorker} from '../deploy/scripts/erp-api-carrier.mjs';
 
 const image = 'sha256:1c079f5e0b3f12bd410ccb8b2dc267d19426b961394fddd911131497784d6f13';
 const service = 'backend-api-eef95fa19bdf392147f29ef40d825e292a10511308981c54';
@@ -67,6 +67,9 @@ test('only the recovered API may render its authenticated successor Worker', () 
   const configured = '57b9b17193fc38626e1cb9e892663189b6f11e5f9394ff127b225c438a405e7e';
   const worker = '02f6ee323039ae92ba04d24ce4566d616518e524e9471edcc81dc98b8573a707';
   const api = {id,activeClaimSha256};
+  assert.equal(configuredRetainedWorker(api,worker),configured);
+  assert.equal(configuredRetainedWorker({...api,id:'f'.repeat(64)},worker),worker);
+  assert.throws(()=>configuredRetainedWorker(api,'e'.repeat(64)));
   assert.equal(retainedWorkerBinding(api,configured,worker),worker);
   const other = 'a'.repeat(64);
   for (const change of [{id:other},{activeClaimSha256:other}])

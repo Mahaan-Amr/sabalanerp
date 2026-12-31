@@ -9,6 +9,7 @@ import re
 import time
 
 from erp_native_release import RELEASE, ROOT, observer
+from erp_reader_census_source import configured_retained_worker
 from erp_release_operator import require
 from erp_sms_api_observation import _API
 from erp_sms_checkpoint import _same_json
@@ -95,7 +96,7 @@ def _restored_api(*, lock, session, pin, observed, baseline, worker, guard, dead
         env = dict(item.split('=', 1) for item in entries)
         require(len(env) == len(entries) and env['APP_COMMIT'] == commit and env['BACKEND_RUNTIME_ROLE'] == 'erp-api'
                 and env['ERP_API_IMAGE'] == image and env['ERP_API_BUILD_ID'] == build
-                and env['ERP_API_WORKER_SHA256'] == old_worker and env['ERP_API_EDGE_IPV4'] == terminal['edgeAddress']
+                and env['ERP_API_WORKER_SHA256'] == configured_worker and env['ERP_API_EDGE_IPV4'] == terminal['edgeAddress']
                 and env['SABALAN_DATABASE_TRANSPORT'] == 'native-postgres-v1'
                 and 'BIOMETRIC_WORKSTATION_REGISTRY_DIR' not in env)
         # This original carrier predates the shared registry mount.
@@ -185,6 +186,7 @@ def _restored_api(*, lock, session, pin, observed, baseline, worker, guard, dead
         claim, encoded = host.owner.read_state(_DIRECTORY / name)
         require(encoded == host.owner.encode(claim) and namespace == claim['namespace'])
         file, grant, check = _restored_binding(host, armed, database, service, old_api, terminal, claim, active)
+        configured_worker = old_worker if returned else configured_retained_worker(container, old_api, old_worker)
         source = grant_directory()
         stopped = inspect(False)
         before_start()

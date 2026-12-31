@@ -44,6 +44,20 @@ def _digest(value):
     return hashlib.sha256(json.dumps(value, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
 
 
+_RECOVERED_API = ('54af2b78e0ab4edb2b6c35d831ea25127316a88b17818d10bbb383b4f2361f8c',
+                  'c9c95abaccb69c72e67a8932f8687083283422f9e00b0d0ec0ac02d713e3bc80')
+_RECOVERED_WORKER = '02f6ee323039ae92ba04d24ce4566d616518e524e9471edcc81dc98b8573a707'
+
+
+def configured_retained_worker(container, active_claim, worker):
+    # The d139480a rebind changed the authenticated claim, never Docker Env.
+    # Compare this value only on the exact original container, never a replacement.
+    if (container, active_claim) == _RECOVERED_API:
+        require(worker == _RECOVERED_WORKER)
+        return '57b9b17193fc38626e1cb9e892663189b6f11e5f9394ff127b225c438a405e7e'
+    return worker
+
+
 def _projection(build, worker):
     # Only emit fixed comparison tokens. Both interpolated values are checked
     # against restricted alphabets before entering the Docker Go template.
@@ -226,13 +240,8 @@ def _observe(check_peer, pin, inventory, inventory_sha256):
         build = entry['buildId']
         require(entry['image'] == reader['image'] and hashlib.sha256(build.encode('ascii')).hexdigest() == slot)
         projection = _projection(build, recorded['priorWorker'])
-        # The d139480a predecessor kept its original Docker Env after
-        # rebind. Require that exact value only for this stopped lifetime.
-        original = projection
-        if (reader['id'] == '54af2b78e0ab4edb2b6c35d831ea25127316a88b17818d10bbb383b4f2361f8c'
-                and reader['activeClaimSha256'] == 'c9c95abaccb69c72e67a8932f8687083283422f9e00b0d0ec0ac02d713e3bc80'):
-            require(recorded['priorWorker'] == '02f6ee323039ae92ba04d24ce4566d616518e524e9471edcc81dc98b8573a707')
-            original = _projection(build, '57b9b17193fc38626e1cb9e892663189b6f11e5f9394ff127b225c438a405e7e')
+        original = _projection(build, configured_retained_worker(
+            reader['id'], reader['activeClaimSha256'], recorded['priorWorker']))
 
         def guard():
             check_peer()

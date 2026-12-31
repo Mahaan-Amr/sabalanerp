@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
+import { verifiedQaCatalogOrigin } from './restoredQaCatalog';
 import { syntheticIdentity, seedDigest } from './syntheticMaintenanceIdentity';
 import { nativeAccountingAuthority } from './nativeAccountingAuthority';
 import fs from 'node:fs';
@@ -1012,7 +1013,9 @@ async function verifyCatalogReceipt(tx: Prisma.TransactionClient, input: Paramet
     if (!isCatalogDatabaseIdentity(receipt.catalogDatabase) || logicalCatalogHash(projection) !== receipt.catalogSha256) {
       failure('PROTECTED_CURRENT_RELEASE_SCHEMA_DRIFT');
     }
-    if (sameCatalogDatabase(receipt.catalogDatabase, await catalogDatabaseIdentity(tx))) return null;
+    const live = await catalogDatabaseIdentity(tx);
+    if (sameCatalogDatabase(receipt.catalogDatabase, live)) return null;
+    if (await verifiedQaCatalogOrigin(tx, migrationName, logs, receipt.catalogDatabase, live)) return null;
   } else if (catalogHash(projection) === receipt.catalogSha256) {
     return physicalColumnMap(projection);
   }
@@ -1024,7 +1027,8 @@ async function verifyCatalogReceipt(tx: Prisma.TransactionClient, input: Paramet
   }
   if (receipt.format === LEGACY_CATALOG_RECEIPT
     ? !source.physicalColumns || legacyRestoredCatalogHash(projection, source.physicalColumns) !== receipt.catalogSha256
-    : source.physicalColumns !== null || restored.database.systemIdentifier !== receipt.catalogDatabase?.systemIdentifier) {
+    : source.physicalColumns !== null || (restored.database.systemIdentifier !== receipt.catalogDatabase?.systemIdentifier
+      && !await verifiedQaCatalogOrigin(tx, migrationName, logs, receipt.catalogDatabase, restored.database, source.database))) {
     failure('PROTECTED_CURRENT_RELEASE_SCHEMA_DRIFT');
   }
   const finalized = await tx.recoveryOperation.findUnique({
@@ -1119,7 +1123,9 @@ export async function verifyProtectedCatalogCheckpointDatabase(database: PrismaC
     const actual = latest.receipt.format === LEGACY_CATALOG_RECEIPT && source.physicalColumns
       ? legacyRestoredCatalogHash(projection, source.physicalColumns)
       : latest.receipt.format === LOGICAL_CATALOG_RECEIPT && source.physicalColumns === null
-        && latest.receipt.catalogDatabase?.systemIdentifier === source.database.systemIdentifier
+        && (latest.receipt.catalogDatabase?.systemIdentifier === source.database.systemIdentifier
+          || (!options.independentDrill && await verifiedQaCatalogOrigin(tx, latest.migrationName, latest.logs,
+            latest.receipt.catalogDatabase, await catalogDatabaseIdentity(tx), source.database)))
         ? logicalCatalogHash(projection) : failure('PROTECTED_CATALOG_RESTORE_UNPROVEN');
     if (actual !== latest.receipt.catalogSha256) failure('PROTECTED_CURRENT_RELEASE_SCHEMA_DRIFT');
     // Older checkpoints predate the row digest. New accounting writes always

@@ -152,6 +152,38 @@ def verify_rollback_report(row, report, commit):
             and checkpoint['remoteReadBack'] is True)
 
 
+PAIR_ACTIONS = ('intent', 'start-worker-once', 'bind-start-api-once', 'pair-observed')
+
+
+def verify_pair_chain(deployment, records, prior, terminal):
+    # The terminal digest is the independently verified, countersampled
+    # historical receipt. A self-supplied public key is not a trust anchor.
+    require(len(records) == len(PAIR_ACTIONS))
+    for action, raw in zip(PAIR_ACTIONS, records):
+        statement = json.loads(raw)['statement']
+        require(statement['deploymentId'] == deployment and statement['action'] == action
+                and statement['prior'] == prior)
+        prior = hashlib.sha256(raw).hexdigest()
+    require(prior == terminal)
+
+
+def verify_pair_return(directory):
+    deployment = 'deploy-20261231T050600Z-d139480a77c299a1-release'
+    require(file_digest(directory / (deployment + '.journal.jsonl')) ==
+            '0a222e4aac4279000989e6c0cf77bcda2ff071a4122f111fea3207bfcad5bce4')
+    require(file_digest(directory / (deployment + '.previous.json')) ==
+            '2fa8a1d196a840e974271b1b753fabf5eb958df8d4f10f46059fef17f1b561f4')
+    drain = file_digest(directory / ('biometric-reader-drain-' + deployment + '.json'))
+    records = []
+    for action in PAIR_ACTIONS:
+        path = directory / ('incident-pair-' + deployment) / (action + '.signed')
+        trusted(path)
+        require(0 < path.stat().st_size <= 65536)
+        records.append(path.read_bytes())
+    verify_pair_chain(deployment, records, drain,
+                      'e146595c1c5d73c4b8d89b6ed95d55d29bc2b7bf174e8605324ad8cfc1a1253e')
+
+
 def verify_drained_incident():
     # An aborted pre-checkpoint drain never supplies release or checkpoint identity.
     # Require the immutable incident and original independent gates together.
@@ -505,7 +537,11 @@ SQL = """SELECT json_build_object(
           OR (later.id='deploy-20261230T181318Z-47fa17c1b8c54ba9-release'
               AND later."startedAt"=timestamp '2026-12-30 18:21:23.835'
               AND later."heartbeatAt"=timestamp '2026-12-31 04:47:42.394'
-              AND later."completedAt"=timestamp '2026-12-31 04:53:54.417'))
+              AND later."completedAt"=timestamp '2026-12-31 04:53:54.417')
+          OR (later.id='deploy-20261231T050600Z-d139480a77c299a1-release'
+              AND later."startedAt"=timestamp '2026-12-31 05:14:14.421'
+              AND later."heartbeatAt"=timestamp '2026-12-31 05:33:36.468'
+              AND later."completedAt"=timestamp '2026-12-31 05:39:30.847'))
         AND later."checkpointJson" IS NULL AND later."reportJson" IS NULL
         AND later."errorCode" IS NULL AND later."errorMessage" IS NULL
         AND (SELECT count(*)=558 AND count(DISTINCT migration_name)=558
@@ -937,7 +973,7 @@ def collect(interrupted, *, listening, rebinding=False, returning=None):
     if database['operation'] == 'deploy-20261228T153353Z-f7aa9e9013212de8-release':
         verify_drained_incident()
     if database['operation'] == 'deploy-20261228T175252Z-f7d5949766506ebe-release':
-        # The first stopped at LEASE_ACQUIRED. All five traffic holds ended only after all 15 previous-release gates.
+        # The first stopped at LEASE_ACQUIRED. The initial five traffic holds ended only after all 15 previous-release gates.
         journal = root / 'reports/deploy/deploy-20261230T105619Z-ea704bd48011229b-release.journal.jsonl'
         trusted(journal)
         require(file_digest(journal) == '9f576ff85c1ad51de9f4951c8279655dc4eda91fea31c790f4a27034618b9633')
@@ -965,7 +1001,7 @@ def collect(interrupted, *, listening, rebinding=False, returning=None):
             proof = journal.parent / ('deploy-20261230T175113Z-317163c9197d17b2-release' + suffix)
             trusted(proof)
             require(file_digest(proof) == digest)
-        # The last abort included one independently verified API return.
+        # The preceding abort included one independently verified API return.
         incident = 'deploy-20261230T181318Z-47fa17c1b8c54ba9-release'
         for name, digest in (
                 (incident + '.journal.jsonl', '8fd93f93942f6b52738c6f50ce60886e6499691159d0e9d0300c255f23b1fbdc'),
@@ -976,6 +1012,7 @@ def collect(interrupted, *, listening, rebinding=False, returning=None):
             proof = journal.parent / name
             trusted(proof)
             require(file_digest(proof) == digest)
+        verify_pair_return(journal.parent)
     verify_database(release, database, interrupted)
     if release['operation'] == RESTORED_ADOPTION and release['oid'] == '3854070':
         proof = restored_lineage()

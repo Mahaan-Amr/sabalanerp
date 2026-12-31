@@ -45,6 +45,7 @@ function ledger(checksums) {
 }
 
 // Diagnostic only. Match the complete Prisma trees of 0607764c -> 0804b08c or f70593ac
+// or the exact grouped departures Prisma tree
 // (including schema and lock), even when a later commit only changes tooling.
 // These are source expectations, never observations of the live database.
 function smsMaintenanceBlocker(repository, api, candidate) {
@@ -52,12 +53,22 @@ function smsMaintenanceBlocker(repository, api, candidate) {
   const tree = id => git('rev-parse','--verify',id+':backend/prisma').trim();
   if (tree(api)!=='90e3f7c69d4cd7884ee15c9df0dbb974f18a803d') return;
   const target = tree(candidate);
-  const combined = target==='4ca337c46dddc7cf2ea9dc96a346ae812563148f';
+  const grouped = target==='2a0a822364fcae0ab438dd0ee9561e989501cd55';
+  const combined = grouped || target==='4ca337c46dddc7cf2ea9dc96a346ae812563148f';
   if (!combined && target!=='a4284473b38bb927f66c49c1a2008a1354a8a858') return;
   const migration = '20261228170000_sms_tracking';
   const before = ledger(catalog(repository,api).checksums);
-  const {checksums} = catalog(repository,candidate,migration);
+  const departures = '20261230160000_multiple_loadings_per_admission';
+  const {checksums} = catalog(repository,candidate,grouped ? departures : migration);
   const after = ledger(checksums);
+  const departuresSha256 = checksums.get(departures);
+  if (grouped) {
+    if (departuresSha256!=='26447b978b3bde7c18a32882d07b2ca9feb54a240e10c23c66e97cae028c1213' ||
+        after.count!==561 || after.sha256!=='9658ba17597e635e2648b6c81ce4185cf6513dbf10aeddde87b5cb77fdb0ff22') return;
+    checksums.delete(departures);
+    if ([...checksums.keys()].at(-1)!==migration) return;
+  }
+  const tracking = grouped ? ledger(checksums) : after;
   const sqlSha256 = checksums.get(migration);
   checksums.delete(migration);
   if (before.count!==558 || before.sha256!=='10c11e96e950fe14640bbadd075ac51dfb1c261cf2bc2d4c01d74766df9b69d6' ||
@@ -70,11 +81,12 @@ function smsMaintenanceBlocker(repository, api, candidate) {
     if ([...checksums.keys()].at(-1)!==measurement ||
         measurementSha256!=='0fff1b8c2b4ce3cfdf2fec88d90d49c93cef4687dae5031859be65f7cc75950a' ||
         intermediate.count!==559 || intermediate.sha256!=='e527e8a317109fe677bac6fcaa13b6be69307fa0576296a00b50671bfb24fa68' ||
-        after.count!==560 || after.sha256!=='5535053d0dc2a441ef523e00abb8100cf9033eeec4ea56c193b1922af930a1a4') return;
+        tracking.count!==560 || tracking.sha256!=='5535053d0dc2a441ef523e00abb8100cf9033eeec4ea56c193b1922af930a1a4') return;
     checksums.delete(measurement);
     sourceTransition = {before,steps:[
       {migration:measurement,sqlSha256:measurementSha256,before,after:intermediate},
-      {migration,sqlSha256,before:intermediate,after},
+      {migration,sqlSha256,before:intermediate,after:tracking},
+      ...(grouped ? [{migration:departures,sqlSha256:departuresSha256,before:tracking,after}] : []),
     ],after};
   } else if (after.count!==559 || after.sha256!=='07f8c1c934499b78dd4b0bcd44ffe340af46ad9a158ddea52b87fe77a9cc2218') return;
   if (checksums.size!==before.count || ledger(checksums).sha256!==before.sha256) return;
@@ -87,7 +99,8 @@ function smsMaintenanceBlocker(repository, api, candidate) {
   // The private transaction, command and mounted-grant verifier were
   // reviewed together. Source identity cannot establish a live host grant.
   const backendTree = git('rev-parse','--verify',candidate+':backend').trim();
-  const privateExecutor = combined && backendTree==='96042a381524654adaa19fd05b3b4653a8952421';
+  const privateExecutor = grouped ? backendTree==='88bf9c321505aec439a273c36012e0b6f9fe72cf'
+    : combined && backendTree==='96042a381524654adaa19fd05b3b4653a8952421';
   if (privateExecutor) {
     sourceTransition.privateExecutor = {
       backendTree,
@@ -97,17 +110,21 @@ function smsMaintenanceBlocker(repository, api, candidate) {
     };
   }
   return {
-    reason:combined ? 'measurement-constraint-then-sms-requires-protected-maintenance-dedicated-executor-and-worker-replacement'
+    reason:grouped ? 'measurement-sms-then-grouped-departures-requires-protected-maintenance-and-worker-replacement'
+      : combined ? 'measurement-constraint-then-sms-requires-protected-maintenance-dedicated-executor-and-worker-replacement'
       : 'sms-tracking-requires-protected-maintenance-dedicated-executor-and-worker-replacement',
     stopBeforeMutation:true, maintenanceReviewRequired:true, publicMigrationAuthorized:false,
     sourceTransition,
     blockers:[...(paperOnly ? ['protected-plan-ends-at-paper-receipt'] : []),
+      ...(grouped ? ['grouped-departures-uniqueness-and-return-compatibility-required'] : []),
       ...(combined ? ['measurement-constraint-replacement-requires-protected-review'] : []),
       ...(privateExecutor ? ['native-sms-host-grant-and-drain-required','private-sms-executor-host-binding-required']
         : ['sms-tracking-executor-unavailable']),
       'native-refresh-requires-unchanged-worker-image','independent-sms-installation-readback-required','post-migration-catalog-verification-required'],
-    requiredEvidence:[...(combined ? ['verified-baseline-and-only-measurement-then-sms-pending',
-      'existing-project-return-rows-and-rollback-writers-compatible-with-new-constraint',
+    requiredEvidence:[...(grouped ? ['verified-baseline-and-only-measurement-sms-then-grouped-departures-pending',
+      'sms-ledger-verified-before-grouped-departures','grouped-departures-indexes-and-retained-writers-compatible']
+      : combined ? ['verified-baseline-and-only-measurement-then-sms-pending'] : []),
+      ...(combined ? ['existing-project-return-rows-and-rollback-writers-compatible-with-new-constraint',
       'basis-check-validated-before-unit-check-removal','measurement-ledger-verified-before-sms']
       : ['verified-baseline-and-only-sms-pending']),'public-writes-blocked',
       'worker-drained-and-database-quiet','existing-sms-holds-preserved',

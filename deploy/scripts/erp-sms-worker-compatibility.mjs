@@ -5,9 +5,11 @@
 import {isDeepStrictEqual} from 'node:util';
 
 // C-ordered name:checksum lines as in erp-migration-review.mjs. The measured
-// history also includes 20261228131500_project_return_measurement_modes.
+// history includes measurement modes, then SMS, then grouped departures.
 const paper = {count:558,sha256:'10c11e96e950fe14640bbadd075ac51dfb1c261cf2bc2d4c01d74766df9b69d6'};
 const histories = [
+  {ledger:{count:561,sha256:'9658ba17597e635e2648b6c81ce4185cf6513dbf10aeddde87b5cb77fdb0ff22'},
+    backendTree:'88bf9c321505aec439a273c36012e0b6f9fe72cf'},
   {ledger:{count:559,sha256:'07f8c1c934499b78dd4b0bcd44ffe340af46ad9a158ddea52b87fe77a9cc2218'},
     source:{
       commit:'0804b08c4763beba9dac374fa007fe1d69412d3e',
@@ -21,6 +23,7 @@ const histories = [
       backendTree:'333963eae7574ae24b21ed3e1fcd9543786c5c90',
     }},
 ];
+export const isReviewedSmsLedger = ledger => histories.some(entry=>same(ledger,entry.ledger));
 const digest = value => typeof value==='string' && /^[a-f0-9]{64}$/.test(value);
 const image = value => typeof value==='string' && /^sha256:[a-f0-9]{64}$/.test(value);
 const count = value => Number.isSafeInteger(value) && value>=0;
@@ -103,15 +106,19 @@ export function assessSmsWorkerCompatibility(request, evidence) {
   // A controller-only commit changes the outer tree. The protected caller
   // resolves both trees from the independently selected commit, never from
   // the manifest or qualification being compared. Only the reviewed backend
-  // containing the combined transaction can supply a 560 handoff.
+  // for each transaction may supply a handoff or retain a grouped owner.
   const selected=request.source;
   // The earlier reviewed Worker remains a rollback identity only.
-  const reviewed=selected?.backendTree==='96042a381524654adaa19fd05b3b4653a8952421'
-    || (rollback && selected?.backendTree==='73acf53a202011f8e3d60f2e59cb546d205ca321');
-  const combined=tracking.count===560 && reviewed
+  const reviewed=tracking.count===561 ? selected?.backendTree===history.backendTree
+    : tracking.count===560 && (selected?.backendTree==='96042a381524654adaa19fd05b3b4653a8952421'
+      || (rollback && selected?.backendTree==='73acf53a202011f8e3d60f2e59cb546d205ca321'));
+  const combined=reviewed
     && [selected.commit,selected.tree].every(id=>typeof id==='string' && /^[a-f0-9]{40}$/.test(id));
   const source=combined ? {commit:selected.commit,tree:selected.tree,backendTree:selected.backendTree} : history.source;
-  if (selected!==undefined && !same(selected,source)) conflicts.push('worker-source-not-reviewed');
+  if (!source || (selected!==undefined && !same(selected,source))) {
+    conflicts.push('worker-source-not-reviewed');
+    return result();
+  }
   if (!rollback && tracking.count===560 && !combined) conflicts.push('worker-handoff-history-unproven');
   if (!same(before.ledger,rollback?tracking:paper)) {
     conflicts.push('migration-history-or-downgrade');

@@ -50,6 +50,15 @@ def _bind_start(reader):
     return verify_start
 
 
+def _later_guardian(current, previous):
+    # Linux can reuse the inode of a dead PID namespace. Compare process
+    # birth ticks on the same boot, in addition to the live /proc checks.
+    return (current['bootId'] == previous['bootId']
+            and all(type(g['startTicks']) is str and re.fullmatch('[1-9][0-9]{0,19}', g['startTicks'])
+                    and re.fullmatch(r'pid:\[[1-9][0-9]*\]', g['pidNamespace']) for g in (current, previous))
+            and int(current['startTicks']) > int(previous['startTicks']))
+
+
 def _prior_active(owner, terminal, digest):
     require(terminal['activeClaimSha256'] == digest)
     prior = dict(terminal, phase='ACTIVE')

@@ -16,7 +16,7 @@ from erp_sms_checkpoint import _same_json
 from erp_sms_checkpoint_marker import _DIRECTORY, _TARGET, _VOLUME
 from erp_sms_drain import _nanos
 from erp_sms_lease import _private, _unique
-from erp_sms_restored_surroundings import _bind_start, _prior_active, _returned_row
+from erp_sms_restored_surroundings import _bind_start, _prior_active, _later_guardian, _returned_row
 from native_advisory import InheritedHost
 from native_source import _docker
 
@@ -54,7 +54,8 @@ def _restored_binding(host, pin, database, service, prior_digest, terminal, work
         guardian = claim['guardian']
         require(set(guardian) == set(prior['guardian']) and type(guardian['pid']) is int and guardian['pid'] == 1
                 and guardian['bootId'] == worker['guardian']['bootId']
-                and guardian['pidNamespace'] not in (prior['guardian']['pidNamespace'], worker['guardian']['pidNamespace'])
+                and guardian['pidNamespace'] != worker['guardian']['pidNamespace']
+                and _later_guardian(guardian, prior['guardian'])
                 and re.fullmatch('[a-f0-9]{48}', claim['instanceId'])
                 and claim['namespace'] == 'sabalan-rt-' + claim['instanceId']
                 and claim['namespace'] not in (prior['namespace'], worker['namespace'])

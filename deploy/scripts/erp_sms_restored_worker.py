@@ -16,7 +16,7 @@ from erp_sms_checkpoint import _same_json
 from erp_sms_checkpoint_marker import _DIRECTORY, _TARGET, _VOLUME
 from erp_sms_drain import _held, _nanos, _stopped
 from erp_sms_lease import _private, _unique
-from erp_sms_restored_surroundings import _bind_start, _prior_active, _restored_surroundings, _returned_row
+from erp_sms_restored_surroundings import _bind_start, _prior_active, _later_guardian, _restored_surroundings, _returned_row
 from erp_sms_worker_observation import _WORKER
 
 
@@ -114,8 +114,7 @@ def _restored_worker(*, lock, session, pin, observed, facts, holder, proof, guar
         claim, raw = host.owner.read_state(claim_file)
         host.owner.verify_standalone(claim, host=host.PG_SOCKET)
         require(raw == host.owner.encode(claim) and claim['namespace'] != previous['namespace']
-                and claim['guardian']['bootId'] == previous['guardian']['bootId']
-                and claim['guardian']['pidNamespace'] != previous['guardian']['pidNamespace']
+                and _later_guardian(claim['guardian'], previous['guardian'])
                 and claim == dict(format=previous['format'], phase='ACTIVE', role='standalone',
                                   instanceId=claim['instanceId'], namespace=claim['namespace'],
                                   guardian=claim['guardian'], previousSha256=terminal_digest,

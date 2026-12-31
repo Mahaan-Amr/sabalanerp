@@ -64,11 +64,26 @@ class RestoredApi(unittest.TestCase):
         current = dict(self.original, initialDatabase=self.worker['initialDatabase'],
                        workerSha256=self.active, previousSha256=self.digest(self.closed),
                        instanceId='f'*48, namespace='sabalan-rt-' + 'f'*48,
-                       guardian=dict(self.original['guardian'], pidNamespace='pid:[4]'))
+                       guardian=dict(self.original['guardian'], pidNamespace='pid:[4]', startTicks='101'))
         self.assertEqual(check(current), (current['namespace'], self.digest(current)))
         for key in ('previousSha256', 'workerSha256', 'initialDatabase', 'guardian', 'namespace'):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 check(dict(current, **{key: self.original[key]}))
+
+    def test_recycled_pid_namespace_requires_a_later_birth_on_the_same_boot(self):
+        _, _, check = self.bind()
+        def claim(**guardian):
+            return dict(self.original, initialDatabase=self.worker['initialDatabase'],
+                        workerSha256=self.active, previousSha256=self.digest(self.closed),
+                        instanceId='f'*48, namespace='sabalan-rt-' + 'f'*48,
+                        guardian=dict(self.original['guardian'], **guardian))
+        fresh = claim(startTicks='101')
+        self.assertEqual(check(fresh), (fresh['namespace'], self.digest(fresh)))
+        for changes in (dict(startTicks='23'), dict(startTicks='9'), dict(startTicks='024'),
+                        dict(startTicks='101', pidNamespace='pid:[3]'),
+                        dict(startTicks='101', bootId='bbbbbbbb-bbbb-cccc-dddd-eeeeeeeeeeee')):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                check(claim(**changes))
 
     def test_owner_publishes_once_and_holds_on_changed_api_lifetime(self):
         self.check_launch()
@@ -139,7 +154,7 @@ class RestoredApi(unittest.TestCase):
         current = dict(self.original, initialDatabase=self.worker['initialDatabase'],
                        workerSha256=self.active, previousSha256=self.digest(self.closed),
                        instanceId='f'*48, namespace='sabalan-rt-' + 'f'*48,
-                       guardian=dict(self.original['guardian'], pidNamespace='pid:[4]'))
+                       guardian=dict(self.original['guardian'], pidNamespace='pid:[4]', startTicks='101'))
         def read(path):
             claim = self.worker if path.parent == restored._DIRECTORY else current
             return claim, self.encode(claim)

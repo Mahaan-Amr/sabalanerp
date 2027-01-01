@@ -11,7 +11,7 @@ import time
 from erp_native_release import RELEASE, ROOT, observer
 from erp_release_operator import require
 from erp_sms_checkpoint import _same_json
-from erp_sms_checkpoint_marker import _DIRECTORY
+from erp_sms_checkpoint_marker import _DIRECTORY, _inspect_carriers
 from erp_sms_drain import _FORMAT, _nanos, _retired_postgres, _stopped
 from erp_sms_lease import _private
 from native_advisory import InheritedHost
@@ -62,8 +62,9 @@ def _stopped_fleet(*, lock, blocked, identity, pin, started, phase):
                       'label=com.docker.compose.project=sabalanerp').decode('ascii').splitlines()
         require(sorted(ids) == sorted(fleet[role]['container'] for role in ('nginx', 'erp-release-edge')))
         observed = []
-        for role, item in sorted(fleet.items()):
-            raw = _docker('inspect', '--type=container', '--format', _FORMAT, item['container'])
+        ordered = sorted(fleet.items())
+        ids = tuple(item['container'] for _, item in ordered)
+        for (role, item), raw in zip(ordered, _inspect_carriers(ids, _FORMAT, 4096)):
             require(0 < len(raw) <= 4096)
             (cid, image, name, project, service, oneoff, status, pid, code, oom, running,
              restarting, paused, dead, error, birth, finish, restarts) = json.loads(raw)

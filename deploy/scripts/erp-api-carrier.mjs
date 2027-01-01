@@ -217,7 +217,9 @@ const recoveredPairs=new Map([
   ['1269c6d9f8874926c7d9df0cc5b6c56ecc12aed96cff7b7e708accdb26504f80',{worker:'c080603c891e6ca2b7e139b3e0bc2202722ccb52ccc791cc653d8b05c4cc6a3b',
     started:'2027-01-01T11:27:03.712463884Z',previous:'bc6b4e4853770a98701a869f852f28b53f5a6598d95b56857a2df0b09ea504d4'}],
   ['3a007442a427b9d8f3b0301cc08fbe070140138165ab2f6970c7f16a9e75c8eb',{worker:'65113a49ab0681d2437ab0b2f7f8dd2978608c3a780f7d585ed39616b93bb042',
-    started:'2027-01-01T18:15:55.954725893Z',previous:'efa00bb3e2e213e2c301f667668e84f93fb2d0c4631ffc963e34380a03cfab0d'}]
+    started:'2027-01-01T18:15:55.954725893Z',previous:'efa00bb3e2e213e2c301f667668e84f93fb2d0c4631ffc963e34380a03cfab0d'}],
+  ['2cd7e56069b74bd163061454922b87aa036ecbfe7e85f9b23633da5ace6f74fa',{worker:'d9fc2f7cb1ba5adfb0cb63703e6c9bd27725deef7b7807af164fa2d63026db4a',
+    started:'2027-01-01T20:22:13.430858246Z',previous:'a5409ea911f4bccc0d84215cbe89f6dbb6538c4e806560c4edd1e20585856176'}]
 ]);
 export function configuredRetainedWorker(predecessor, worker) {
   assert.ok(typeof worker === 'string' && digest.test(worker));

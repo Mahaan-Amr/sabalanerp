@@ -124,7 +124,11 @@ class RestoredApi(unittest.TestCase):
         rebound = '65113a49ab0681d2437ab0b2f7f8dd2978608c3a780f7d585ed39616b93bb042'
         self.assertEqual(census.configured_retained_worker(cid, resumed, rebound),
                          census.configured_retained_worker(cid, api, worker))
-        for claim, mismatched in [(resumed, current), (recovered, rebound), (recovered, live), (returned, current), (returned, active), (latest, live), (api, active),
+        restored = '2cd7e56069b74bd163061454922b87aa036ecbfe7e85f9b23633da5ace6f74fa'
+        restored_worker = 'd9fc2f7cb1ba5adfb0cb63703e6c9bd27725deef7b7807af164fa2d63026db4a'
+        self.assertEqual(census.configured_retained_worker(cid, restored, restored_worker),
+                         census.configured_retained_worker(cid, api, worker))
+        for claim, mismatched in [(restored, rebound), (resumed, restored_worker), (resumed, current), (recovered, rebound), (recovered, live), (returned, current), (returned, active), (latest, live), (api, active),
                                   (latest, worker), (latest, census._RECOVERED_WORKER)]:
             with self.assertRaises((ValueError, RuntimeError)):
                 census.configured_retained_worker(cid, claim, mismatched)

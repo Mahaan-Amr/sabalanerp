@@ -58,10 +58,56 @@ def _acquire_sms_release(*, lock, operation, maintenance, comparison, operator_c
             yield release
 
 
+def _no_attempt(operation):
+    from contextlib import ExitStack
+    from erp_sms_inputs import _base
+    require(re.fullmatch(RELEASE, operation))
+    with ExitStack() as stack:
+        directory, verify = _base(stack)
+        try:
+            os.stat('sms-attempt-' + operation + '.json', dir_fd=directory, follow_symlinks=False)
+        except FileNotFoundError:
+            verify()
+            return
+        raise RuntimeError('ERP_SMS_EXECUTION_ATTEMPT_PRESENT')
+
+
+def _comparison_owner(lock, peer, operation):
+    """The original systemd owner can unwind a failed comparison, never resume it."""
+    from erp_sms_source_peer import _systemd_owner
+    pid, held = os.getpid(), lock.check()
+    unit = _systemd_owner(pid)
+    state = 'waiting'
+
+    def observe():
+        require(lock.fd == 9 and os.getpid() == pid and lock.check() == held)
+        if state == 'returning':
+            require(_systemd_owner(pid) == unit)
+            _no_attempt(operation)
+        else:
+            peer()
+
+    def compare(action):
+        nonlocal state
+        require(state == 'waiting')
+        state = 'comparing'
+        try:
+            observe()
+            action()
+            observe()
+        except Exception:
+            state = 'returning'
+            raise
+        state = 'accepted'
+
+    return observe, compare, lambda: state == 'returning'
+
+
 @contextmanager
 def _acquire_watched(*, lock, operation, maintenance, comparison, operator_commit, registry_digest,
                      manifest_digest, installation_approval, stage, target, pc03):
-    check_stage, _ = stage
+    check_stage, compare, returning = _comparison_owner(lock, stage[0], operation)
+    stage = (check_stage, stage[1])
     check_stage()
     owner, held = os.getpid(), lock.check()
     receipt = STATE / ('edge-advisory-' + operation + '.json')
@@ -249,14 +295,16 @@ process.stdout.write(await _reviewServingHistory());"""
                             recovery_bound = True
                             guard()
                             observed, _ = _private(host, active, 0o600, 1024**2)
-                            return rollback_observer(observed, guard, baseline, holder, proof, channel)
+                            return rollback_observer(observed, guard, baseline, holder, proof, channel,
+                                                     comparison_failed=returning())
                         guard()
                         def migrate_and_retain():
                             # Fresh admission and storage run on the independent workstation.
                             # Only the original systemd owner enters the transaction.
                             guard()
                             _, _, compare_before, run = prepare_sms()
-                            compare_before()
+                            compare(compare_before)
+                            require(not returning())
                             guard()
                             installation, reference, serve_custody, bind_finish = run()
                             guard()

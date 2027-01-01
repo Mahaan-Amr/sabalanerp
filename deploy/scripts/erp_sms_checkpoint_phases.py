@@ -75,8 +75,7 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
         guard, checkpoint, *facts = _read_sms_lease(lock, current, identity, advisory_pid, phase=phase)
         require(_same_json(checkpoint, metadata))
 
-        def verify():
-            unchanged()
+        def evidence():
             require(_sms_saved_plan(lock=lock, session=current, operator_commit=operator_commit,
                                     phase=phase) == config['plan_raw'])
             require(_private(host, coordination, 0o600, 64 * 1024**2)[1] == file_pin)
@@ -84,11 +83,24 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                 require(_sms_checkpoint_retention(lock=lock, session=current, stage='AFTER_CHECKPOINT') == after)
             else:
                 require(_sms_checkpoint_retention(lock=lock, session=current) == retained)
+
+        def verify():
+            unchanged()
+            evidence()
             marker()
             guard()
 
+        def grant_io():
+            # Used only between the two full source observations at grant publication.
+            # Revalidate the SQL owner and every file pin around each exclusive write.
+            require(phase == 'MUTATION_STARTED')
+            marker.check_files()
+            evidence()
+            guard()
+            marker.check_files()
+
         verify()
-        return verify, facts
+        return verify, facts, grant_io
 
     def execute(current, action, receipt, verify, heartbeat=None, *, deadline_limit=None, return_report=None):
         graph = transport.render_graph(ENV_FILE, identity, ROOT)
@@ -141,12 +153,12 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
         unchanged()
 
     current = initial
-    verify, original = bind(initial)
+    verify, original, _ = bind(initial)
     for target in ('LOCAL_CHECKPOINT_VERIFIED', 'REMOTE_CHECKPOINT_VERIFIED'):
         readback = _sms_phase_readback(lock=lock, session=current)
         execute(current, 'transition', retained, verify)
         current = dict(current, phase=target)
-        verify, facts = bind(current)
+        verify, facts, _ = bind(current)
         require(facts == original)
         execute(current, 'heartbeat', retained, verify)
         require(_same_json(current, readback()))
@@ -201,7 +213,7 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
         readback = _sms_phase_readback(lock=lock, session=current, prepare_installation=prepare)
         execute(current, 'begin-installation', after, guarded)
         target = dict(current, phase='MUTATION_STARTED')
-        recheck, facts = bind(target)
+        recheck, facts, grant_io = bind(target)
         require(facts == original and time.monotonic() < deadline)
         renew = _sms_heartbeat(**common, session=target, plan_raw=config['plan_raw'], after_retention=True)
         require(renew() is True and _same_json(target, readback()))
@@ -220,6 +232,7 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
         early_witness = None
         initialized = None
         uncertain = False
+        execution_entered = False
 
         def enrolled_seal():
             return tuple(_private(host, ROOT / 'reports/deploy' / name, 0o400, 1024)
@@ -252,7 +265,7 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
 
             boundary()
             drain, comparison, execute_sms = _open_sms_owner(**common, session=target, deadline=deadline)
-            boundary()
+            # compare_before starts with the first post-drain observation.
             attempted = comparing = compared = False
             issued_pins = None
 
@@ -317,7 +330,9 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                             admin()
                             base_guard()
                             within_window()
-                            recheck()
+                            check_stage()
+                            grant_io()
+                            within_window()
                             require(time.monotonic() < end)
                             admin()
 
@@ -338,9 +353,9 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
             def run():
                 # The protected owner supplies independent pins. Nothing
                 # computed from the comparison here can admit the transaction.
-                nonlocal attempted, uncertain
+                nonlocal attempted, uncertain, execution_entered
                 require(not attempted and compared and not comparing and issued_pins is not None)
-                attempted = True
+                attempted = execution_entered = True
                 grant_digest, drain_digest, hold_digest = issued_pins
                 boundary()
                 # No lease or quiet queries until the supervised child exits.
@@ -959,7 +974,7 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
 
         # Keep the original coordination and advisory pins for a possible
         # closed-traffic rollback. Never rediscover these from a later session.
-        def rollback_observer(session, owner_guard, baseline, holder, proof, channel):
+        def rollback_observer(session, owner_guard, baseline, holder, proof, channel, *, comparison_failed):
             from erp_sms_rollback_lease import _rollback_lease
             from erp_sms_dispatch_guard import _public_maintenance
             within_window()
@@ -1011,7 +1026,17 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
             from erp_sms_rollback_census import _rollback_census, _return_early, _return_enrolled
             early = (stage_started and initialized is None and stopped_pair is None
                      and session['phase'] == 'MUTATION_STARTED' and callable(early_witness))
-            require(after_receipt is not None and not uncertain and config['mode'] == 'legacy'
+            if comparison_failed:
+                # A grant may be on disk. Only the original, failed pre-execution
+                # continuation can reach this branch. Never infer it from a missing receipt.
+                require(opened and not execution_entered and after_receipt is None and not stage_started
+                        and session['phase'] == 'MUTATION_STARTED' and initialized is None
+                        and stopped_pair is None and late_pair is None and early_witness is None)
+                configuration(session)
+                recheck()
+            else:
+                require(after_receipt is not None)
+            require(not uncertain and config['mode'] == 'legacy'
                     and 'protectedConfiguration' not in metadata
                     and ((early or callable(stopped_pair)) if stage_started else session['phase'] == 'MUTATION_STARTED'))
 

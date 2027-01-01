@@ -38,7 +38,17 @@ REQUIRED_GATES = {
 def accounting_return(release, observed, state):
     # A rollback to a different commit needs the original remote-verified
     # operation, its completed catalog exchange and the full rollback gates.
-    rows = [r for r in observed['rollbacks'] or [] if r['target'] != release['commit']]
+    rows = []
+    for row in observed['rollbacks'] or []:
+        if row['id'] == 'deploy-20270101T190524Z-6436688f369b331a-release':
+            # The signed reader return and rollback gates are verified in collect.
+            # This return preceded the migration child and had no database exchange.
+            require(row['finalized'] is False and row['target'] == 'e95bb9b9fe546efff1377e3347a08686d5ea6e03'
+                    and row['checksum'] == '25dc1c45776fb5648ae9ef6daddc8aff687e902f04120f8b972f6d55fec468c3'
+                    and row['source'] == dict(name='sabalanerp', oid=release['oid'],
+                                              systemIdentifier=release['system']))
+        elif row['target'] != release['commit']:
+            rows.append(row)
     if not rows:
         return None
     after = dict(name='sabalanerp', oid=release['oid'], systemIdentifier=release['system'])
@@ -189,7 +199,7 @@ def _verify_frontend_pair_return(directory, deployment, *, journal, report, fron
     folder = directory / ('incident-pair-' + deployment)
     for path, expected in (
             (directory / (deployment + '.journal.jsonl'), journal),
-            (directory / (deployment + '.previous.json'), report),
+            (directory / (deployment + ('.rollback.json' if deployment == 'deploy-20270101T190524Z-6436688f369b331a-release' else '.previous.json')), report),
             (directory / ('frontend-drain-' + deployment + '.json'), front),
             (folder / 'frontends.consumed', permit),
             (folder / 'frontend.ack', blue),
@@ -259,6 +269,16 @@ def verify_frontend_pair_return(directory):
         worker='d95f51604c22018ac8b014303d265c8c82897b70b0d875db51605a6d7c9274e0',
         api='710f3564599ce82d934b3019e41e21bf3e38c392f9c64ff8a4424c2a9d54017b',
         terminal='cfacf9adf76edb77fcd11f7299c3414716b6c9ee2522b569b2bff22a75da8394')
+    _verify_frontend_pair_return(directory, 'deploy-20270101T190524Z-6436688f369b331a-release',
+        journal='82a81800bb96b5e01c532d25082a906e9c7f65fea68ab89f0d1b51de0c011a7e',
+        report='6772aaf969c693ba07c682b6f2856e7fc676314a1b872451a8c41cf2f8f7914f',
+        front='ea4ee1c6a29fce1c42f31721e9ede9240c15c7c8ba01caab967c48448c66f02e',
+        permit='39edb13d563554df91e4eac2230a58fc57a588fd26e33a2a9c95381800a4b1ad',
+        blue='c26f3059ecd1f88c44fb870f2857582b984dd0f9e15e1481cf5cf0230f3f53b1',
+        green='f1f2cee6944129224e459d88d36170b219710f2f9ab7f02f8f83f1ab95aa492b',
+        worker='34e6490dbb4c6c7e18460aad9e93d721c5d6d52b32b90b9e06190e31b491da26',
+        api='50e4dd2f4b31387ed3e4045aac300f7d64badbf827b3b8755a28055b44afd774',
+        terminal='32883716b2fd7964e43e01232d075fe08549b9a8ed77f81718aa590e66c78382')
 
 
 def verify_unactivated_abort(directory):
@@ -610,7 +630,7 @@ SQL = """SELECT json_build_object(
         AND current_deployment."checkpointJson"->>'checksum'='d625a3eaecdc108f5d1d2cd04bc0e635ea5b3b6f06f5fb9698d99117d91745a6'
         AND current_deployment."checkpointJson" @> '{"localVerified":true,"remoteVerified":true,"restoreVerified":true,"manifestReadable":true}'::jsonb
         AND later.id='deploy-'||later."releaseId"
-        AND later.phase='ABORTED' AND later."activeKey" IS NULL
+        AND later.phase=CASE WHEN later.id='deploy-20270101T190524Z-6436688f369b331a-release' THEN 'ROLLED_BACK' ELSE 'ABORTED' END AND later."activeKey" IS NULL
         AND later."startedAt">current_deployment."completedAt"
         AND ((later."checkpointJson" IS NULL AND ((later."targetCommit"='d9eac8a0a5333587c8693afd4536f417079442a9'
           AND ((later.id='deploy-20261230T105619Z-ea704bd48011229b-release'
@@ -683,7 +703,18 @@ SQL = """SELECT json_build_object(
               AND later."completedAt"<later."leaseExpiresAt"
               AND later."checkpointJson" @> '{"localVerified":true,"remoteVerified":true,"restoreVerified":true,"manifestReadable":true}'::jsonb
               AND encode(sha256(convert_to(later."checkpointJson"::text,'UTF8')),'hex')=
-                  'e8456cc601237b883507ed331824a3b1ea858438aedd1c4d76dbf084f7cb0831'))
+                  'e8456cc601237b883507ed331824a3b1ea858438aedd1c4d76dbf084f7cb0831')
+          OR (later.id='deploy-20270101T190524Z-6436688f369b331a-release'
+              AND NOT EXISTS (SELECT FROM public.recovery_operations x WHERE x.id='rollback-'||later.id)
+              AND later."targetCommit"='e95bb9b9fe546efff1377e3347a08686d5ea6e03'
+              AND later."startedAt"=timestamp '2027-01-01 19:15:05.501'
+              AND later."heartbeatAt"=timestamp '2027-01-01 20:18:50.177'
+              AND later."completedAt"=timestamp '2027-01-01 20:26:09.329'
+              AND later."leaseExpiresAt"=timestamp '2027-01-01 20:38:50.177'
+              AND later."completedAt"<later."leaseExpiresAt"
+              AND later."checkpointJson" @> '{"localVerified":true,"remoteVerified":true,"restoreVerified":true,"manifestReadable":true}'::jsonb
+              AND encode(sha256(convert_to(later."checkpointJson"::text,'UTF8')),'hex')=
+                  '11a00013f137471b515ff9497f8543c3cb6fdc5a7dbe883cd71f91c050e3597d'))
         AND later."reportJson" IS NULL
         AND later."errorCode" IS NULL AND later."errorMessage" IS NULL
         AND (SELECT count(*)=558 AND count(DISTINCT migration_name)=558

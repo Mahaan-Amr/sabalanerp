@@ -26,6 +26,21 @@ _FORMAT = """[{{json .Id}},{{json .Image}},{{json .Name}},
 {{json .State.FinishedAt}},{{json .RestartCount}},{{json .Mounts}}]""".replace('\n', '')
 
 
+def _inspect_carriers(ids, projection, limit):
+    """One Docker invocation per sample. Preserve each raw line and reject partial output."""
+    require(0 < len(ids) <= 6 and len(set(ids)) == len(ids)
+            and all(re.fullmatch('[a-f0-9]{64}', cid) for cid in ids))
+    data = _docker('inspect', '--type=container', '--format', projection, *ids)
+    require(data.endswith(b'\n') and len(data) <= len(ids) * limit)
+    lines = data.splitlines(keepends=True)
+    require(len(lines) == len(ids))
+    for cid, raw in zip(ids, lines):
+        require(0 < len(raw) <= limit and raw.endswith(b'\n'))
+        row = json.loads(raw)
+        require(type(row) is list and row and row[0] == cid)
+    return lines
+
+
 def _checkpoint_marker(*, lock, session, pin, phase='SERVICES_DRAINED', enrolled_worker=None,
                        bind_candidate=False):
     """Borrow the original armed fleet pin and drained session under FD9.
@@ -80,13 +95,15 @@ def _checkpoint_marker(*, lock, session, pin, phase='SERVICES_DRAINED', enrolled
 
         def carriers(candidate=None, *, vacant=False):
             observed = []
-            for role in (('nginx',) if vacant else roles):
+            selected = ('nginx',) if vacant else roles
+            ids = tuple((candidate if candidate is not None else replacement)
+                        if enrolled and role == 'backend' else fleet[role]['container'] for role in selected)
+            for role, raw in zip(selected, _inspect_carriers(ids, _FORMAT, 1024**2)):
                 item = fleet[role]
                 staged = enrolled and role == 'backend'
                 replacing = staged and candidate is not None
                 container = candidate if replacing else replacement if staged else item['container']
                 expected_image = original['controlImage'] if replacing else item['image']
-                raw = _docker('inspect', '--type=container', '--format', _FORMAT, container)
                 require(0 < len(raw) <= 1024**2)
                 (cid, image, name, project, service, status, running, pid, code, oom,
                  restarting, paused, dead, started, finished, restarts, mounts) = json.loads(raw)
@@ -133,8 +150,16 @@ def _checkpoint_marker(*, lock, session, pin, phase='SERVICES_DRAINED', enrolled
             except Exception:
                 raise ValueError('ERP_SMS_CHECKPOINT_MARKER_UNPROVEN') from None
 
+        def check_files():
+            nonlocal failed
+            require(not failed and phase == 'MUTATION_STARTED')
+            failed = True
+            require(files() == baseline)
+            failed = False
+
         recheck()
         if not bind_candidate:
+            recheck.check_files = check_files
             return recheck
 
         bound = None

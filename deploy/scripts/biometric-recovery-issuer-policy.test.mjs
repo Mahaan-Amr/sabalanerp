@@ -533,7 +533,8 @@ test('only the newly rebound predecessor can prove maintenance closure under the
     'c46f31403f9f797c143005143faf5b06206260a3dd177d8bf60923fdfeff2983',
     '7ddc214657a87af628d34f5463fe57479ce5bdf88d883eb2158fda0733b50285',
     '1269c6d9f8874926c7d9df0cc5b6c56ecc12aed96cff7b7e708accdb26504f80',
-    '3a007442a427b9d8f3b0301cc08fbe070140138165ab2f6970c7f16a9e75c8eb',sha('foreign')]) {
+    '3a007442a427b9d8f3b0301cc08fbe070140138165ab2f6970c7f16a9e75c8eb',
+    '2cd7e56069b74bd163061454922b87aa036ecbfe7e85f9b23633da5ace6f74fa',sha('foreign')]) {
     const next={...carrier,activeClaimSha256:pin};
     const currentInventory={carriers:[next]};
     const cut=hash(currentInventory);

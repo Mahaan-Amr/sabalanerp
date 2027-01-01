@@ -26,3 +26,56 @@ class TransportWindow(TestCase):
                 self.observe('ROLLBACK_STARTED',end)
         with self.assertRaises((ValueError,RuntimeError)):
             self.observe('ROLLBACK_STARTED',105,finish=105)
+
+
+class CarrierProjection(TestCase):
+    def test_exact_order_identity_and_bounds(self):
+        import erp_sms_checkpoint_marker as marker
+        ids = ('a' * 64, 'b' * 64)
+        first, second = [(f'["{cid}"]\n').encode() for cid in ids]
+        with patch.object(marker, '_docker', return_value=first+second) as run:
+            self.assertEqual(marker._inspect_carriers(ids, 'projection', len(first)), [first, second])
+            run.assert_called_once_with('inspect', '--type=container', '--format', 'projection', *ids)
+        for raw in (second+first, first+first, first, first+second+first, first+second[:-1],
+                    first+b' '+second, b'{}\n'+second, b'invalid\n'+second):
+            with self.subTest(raw=raw), patch.object(marker, '_docker', return_value=raw):
+                with self.assertRaises((ValueError, RuntimeError)):
+                    marker._inspect_carriers(ids, 'projection', len(first))
+
+
+class PreExecutionReturn(TestCase):
+    def test_interrupted_comparison_seals_forward_path_and_checks_original_owner(self):
+        from erp_sms_acquire import _comparison_owner
+        from unittest.mock import Mock
+        lock = Mock(fd=9)
+        lock.check.return_value = (1, 2)
+        peer = Mock()
+        with patch('erp_sms_source_peer._systemd_owner', return_value='original') as owner:
+            observe, compare, returning = _comparison_owner(lock, peer, 'deploy-test')
+            with self.assertRaises(TimeoutError):
+                compare(Mock(side_effect=TimeoutError))
+            self.assertTrue(returning())
+            peer.side_effect = ConnectionError
+            with patch('erp_sms_acquire._no_attempt') as absent:
+                observe()
+                absent.assert_called_once_with('deploy-test')
+                with self.assertRaises((ValueError, RuntimeError)):
+                    compare(Mock())
+                owner.return_value = 'replacement'
+                with self.assertRaises((ValueError, RuntimeError)):
+                    observe()
+
+    def test_success_requires_live_peer_and_cannot_be_replayed(self):
+        from erp_sms_acquire import _comparison_owner
+        from unittest.mock import Mock
+        lock, peer = Mock(fd=9), Mock()
+        with patch('erp_sms_source_peer._systemd_owner', return_value='original'):
+            observe, compare, returning = _comparison_owner(lock, peer, 'deploy-test')
+            compare(Mock())
+            self.assertFalse(returning())
+            peer.side_effect = ConnectionError
+            with self.assertRaises(ConnectionError):
+                observe()
+            with self.assertRaises((ValueError, RuntimeError)):
+                compare(Mock())
+            self.assertFalse(returning())

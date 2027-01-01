@@ -43,6 +43,21 @@ control = dict(
 
 
 class Terminal(unittest.TestCase):
+    @patch.object(t, 'verify_fleet_graph')
+    @patch.object(t.owner, 'database_transport', return_value=(SimpleNamespace(username='owner'), None, None))
+    def test_cancel_unactivated_maintenance_cannot_open_traffic(self, *mocks):
+        def render(phase, **values):
+            return c._drained_command(session=dict(session, phase=phase, **values), action='abort-requested',
+                                      graph=graph, identity=identity, image_inspect=control)
+        args, environment = render('MAINTENANCE_REQUESTED')
+        self.assertEqual(args[-3:], ['node', 'dist/scripts/deployment-control.js', 'finish'])
+        self.assertEqual(environment['DEPLOYMENT_PHASE'], 'ABORTED')
+        self.assertNotIn('DEPLOYMENT_GATE_MODE', environment)
+        for phase in ['PREFLIGHT','LEASE_ACQUIRED','TRAFFIC_BLOCKED','SERVICES_DRAINED',
+                      'MUTATION_STARTED','ROLLBACK_STARTED','GATES_PASSED','TRAFFIC_OPENED']:
+            self.assertRaises(ValueError, render, phase)
+        self.assertRaises(ValueError, render, 'MAINTENANCE_REQUESTED', purpose='biometric-pc03')
+
 
     @patch.object(t, 'verify_fleet_graph')
     @patch.object(t.owner, 'database_transport', return_value=(SimpleNamespace(username='owner'), None, None))

@@ -199,6 +199,17 @@ def _issuer_command(commit):
     return command
 
 
+def _channel_failure(stage, service, expired):
+    """A transport error is not evidence about the remote deployment."""
+    if service == 255:
+        return 'ERP_SMS_UNIT_SSH_LOST'
+    if stage == 255:
+        return 'ERP_SMS_STAGE_SSH_LOST'
+    if expired:
+        return 'ERP_SMS_WORKSTATION_TIMEOUT'
+    return 'ERP_SMS_WORKSTATION_HOLD'
+
+
 def _binding(pipe):
     line = pipe.readline(72)
     relay._require(re.fullmatch(rb'BOUND [a-f0-9]{64}\n', line))
@@ -378,7 +389,8 @@ def _workstation_owner(*, operator_commit, operation, target, manifest_digest, r
                 complete = True
                 return binding
             except Exception:
-                raise RuntimeError('ERP_SMS_WORKSTATION_HOLD') from None
+                status = service.poll() if service is not None else None
+                raise RuntimeError(_channel_failure(child.poll(), status, expired.is_set())) from None
 
         timer = threading.Timer(max(0, deadline - time.monotonic()), timeout)
         timer.daemon = True

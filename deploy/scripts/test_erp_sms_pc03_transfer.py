@@ -13,6 +13,24 @@ finally:
 
 
 class Transfer(unittest.TestCase):
+    def test_long_lived_observers_keep_original_transport_and_distinguish_ssh_loss(self):
+        relay = workstation.relay
+        for module, method, unit, expected in [
+                ('erp_sms_stage_channel', '_watch', None, 9),
+                ('erp_release_operator', '_supervise_sms', 'a'*64, 9),
+                ('erp_sms_source_peer', '_read_pipe', None, 2)]:
+            argv = relay._ssh_bootstrap('/root/test', {}, module, method, (), False, unit=unit)
+            self.assertIn('-oServerAliveInterval=10',argv)
+            self.assertIn('-oServerAliveCountMax='+str(expected),argv)
+            self.assertIn('-oStrictHostKeyChecking=yes',argv)
+            self.assertIn('-oControlPath=none',argv)
+        for stage, service, expired, result in [
+                (255, None, False, 'ERP_SMS_STAGE_SSH_LOST'),
+                (1, 255, True, 'ERP_SMS_UNIT_SSH_LOST'),
+                (0, None, False, 'ERP_SMS_WORKSTATION_HOLD'),
+                (1, None, True, 'ERP_SMS_WORKSTATION_TIMEOUT')]:
+            self.assertEqual(workstation._channel_failure(stage,service,expired),result)
+
     def test_fragmented_input_and_exact_length(self):
         for size in (1, 200, 4096):
             with self.subTest(size=size):

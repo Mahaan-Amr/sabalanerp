@@ -31,9 +31,11 @@ def _drained_command(*, session, identity, graph, image_inspect, action, retenti
         transitions = {drained: 'LOCAL_CHECKPOINT_VERIFIED', 'LOCAL_CHECKPOINT_VERIFIED': remote}
         early = {'LEASE_ACQUIRED': 'MAINTENANCE_REQUESTED', 'MAINTENANCE_REQUESTED': 'TRAFFIC_BLOCKED'}
         serving = phase in (*early, 'TRAFFIC_BLOCKED')
-        unchanged = action in ('previous-gates', 'previous-off', 'previous-reclose', 'finish-aborted')
+        cancel_request = action == 'abort-requested'
+        unchanged = cancel_request or action in ('previous-gates', 'previous-off', 'previous-reclose', 'finish-aborted')
         if unchanged:
-            _require(phase == 'TRAFFIC_BLOCKED' and not after_retention and retention_sha256 is None
+            _require(phase == ('MAINTENANCE_REQUESTED' if cancel_request else 'TRAFFIC_BLOCKED')
+                     and not after_retention and retention_sha256 is None
                      and not {'purpose', 'firstRoleCutover', 'firstRoleRuntime', 'preservedClamav'}.intersection(session)
                      and not session['rollbackReleaseSet'].get('clamav')
                      and session['maintenanceImages']['content']['uploadPolicy'] == 'no-malware-scan')
@@ -148,7 +150,7 @@ def _drained_command(*, session, identity, graph, image_inspect, action, retenti
         outcome = outcomes.get(action)
         recovery = action in ('finish-recovery', 'notify-recovery')
         if unchanged:
-            if action == 'finish-aborted':
+            if cancel_request or action == 'finish-aborted':
                 phase, action = 'ABORTED', 'finish'
             elif action != 'previous-gates':
                 action = 'maintenance-on' if action == 'previous-reclose' else 'maintenance-off'

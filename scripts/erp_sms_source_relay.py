@@ -157,10 +157,14 @@ def _ssh_bootstrap(root, pins, module, method, args, backup, *, unit=None):
                   '--working-directory=/opt/sabalanerp --unit=sabalan-erp-' + unit + '.service '
                   + remote.removeprefix('exec '))
         _require(len(remote) < 30000)
+    # Only the two long-lived observers wait across storage and review gaps.
+    # Keep the original authenticated connection. Never reconnect or replay.
+    persistent = unit is not None or (module, method) == ('erp_sms_stage_channel', '_watch')
     return [r'C:\Windows\System32\OpenSSH\ssh.exe', '-T', '-a', '-x', '-l', 'root',
             '-oBatchMode=yes', '-oIdentitiesOnly=yes', '-oStrictHostKeyChecking=yes',
             '-oUpdateHostKeys=no', '-oClearAllForwardings=yes', '-oControlPath=none',
-            '-oConnectTimeout=10', '-oServerAliveInterval=10', '-oServerAliveCountMax=2',
+            '-oConnectTimeout=10', '-oServerAliveInterval=10',
+            '-oServerAliveCountMax=9' if persistent else '-oServerAliveCountMax=2',
             'sabalan-backup' if backup else 'sabalan-prod', remote]
 
 

@@ -90,7 +90,7 @@ class PreExecutionReturn(TestCase):
 
                 def run(enter):
                     point('handoff')
-                    enter()
+                    enter(lambda: None)
                     point('execute')
 
                 def prepare():
@@ -147,6 +147,20 @@ class PreExecutionReturn(TestCase):
                 with self.assertRaises((ValueError, RuntimeError)):
                     observe()
 
+    def test_expiry_during_last_peer_check_keeps_return_available(self):
+        from erp_sms_acquire import _comparison_owner
+        from erp_sms_checkpoint_phases import _fresh_grant
+        from unittest.mock import Mock
+        for clock, wall in ((180, 179), (179, 180), (179, -1)):
+            with self.subTest(clock=clock, wall=wall), patch('erp_sms_source_peer._systemd_owner', return_value='original'), \
+                    patch('erp_sms_acquire._no_attempt'), patch('time.monotonic', return_value=clock), \
+                    patch('time.time_ns', return_value=wall * 10**9):
+                observe, compare, returning = _comparison_owner(Mock(fd=9), Mock(), 'deployment')
+                with self.assertRaises((ValueError, RuntimeError)):
+                    compare(lambda enter: enter(lambda: _fresh_grant(180, 0)))
+                self.assertTrue(returning())
+                observe()
+
     def test_success_requires_live_peer_and_cannot_be_replayed(self):
         from erp_sms_acquire import _comparison_owner
         from unittest.mock import Mock
@@ -154,7 +168,7 @@ class PreExecutionReturn(TestCase):
         with patch('erp_sms_source_peer._systemd_owner', return_value='original'):
             observe, compare, returning = _comparison_owner(lock, peer, 'deploy-test')
             with patch('erp_sms_acquire._no_attempt'):
-                compare(lambda enter: enter())
+                compare(lambda enter: enter(lambda: None))
             self.assertFalse(returning())
             peer.side_effect = ConnectionError
             with self.assertRaises(ConnectionError):
@@ -174,12 +188,12 @@ class PreExecutionReturn(TestCase):
 
                 def transaction(enter):
                     if entered:
-                        enter()
+                        enter(lambda: None)
                     peer.side_effect = ConnectionError
                     if entered:
                         observe()
                     else:
-                        enter()
+                        enter(lambda: None)
 
                 with self.assertRaises(ConnectionError):
                     compare(transaction)

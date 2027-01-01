@@ -92,11 +92,12 @@ def _comparison_owner(lock, peer, operation):
         require(state == 'waiting')
         state = 'comparing'
 
-        def enter():
+        def enter(check_fresh):
             nonlocal state
             require(state == 'comparing')
             observe()
             _no_attempt(operation)
+            check_fresh()
             state = 'executing'
 
         try:

@@ -25,6 +25,10 @@ from native_source import _docker
 import native_postgres_transport as transport
 
 
+def _fresh_grant(end, observed_ns):
+    require(time.monotonic() < end and 0 <= time.time_ns() - observed_ns < 180_000_000_000)
+
+
 @contextmanager
 def _grant_step(name, observed_ns):
     """Local timings only. Never log input bytes, identities or exception text."""
@@ -296,12 +300,12 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
             # compare_before starts with the first post-drain observation.
             attempted = comparing = compared = False
             issued_pins = None
-            start_ns = None
+            start_ns = end = None
 
             def compare_before():
                 # No authority or expected grant is sent to the archive host.
                 # Keep the original timestamps and both file descriptors.
-                nonlocal comparing, compared, issued_pins, start_ns
+                nonlocal comparing, compared, issued_pins, start_ns, end
                 require(not attempted and not comparing and not compared)
                 comparing = True
                 from contextlib import ExitStack
@@ -334,7 +338,7 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                                     ('database', 'databaseOid', 'systemIdentifier', 'operator', 'peerRole', 'auth')}
                         base_guard()
                         within_window()
-                        require(time.monotonic() < end and 0 <= time.time_ns() - start_ns < 180_000_000_000)
+                        _fresh_grant(end, start_ns)
                         # boundary() has just rechecked the original SQL facts, session
                         # and protected plan under FD9. Never open a parallel connection.
                         started, rows, pid, birth = facts
@@ -393,8 +397,8 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                 grant_digest, drain_digest, hold_digest = issued_pins
                 with _grant_step('handoff', start_ns):
                     boundary()
+                    enter(lambda: _fresh_grant(end, start_ns))
                 # No lease or quiet queries until the supervised child exits.
-                enter()
                 execution_entered = uncertain = True
                 installation, reference, current_catalog = execute_sms(
                     grant_digest=grant_digest, drain_digest=drain_digest, hold_digest=hold_digest)

@@ -101,6 +101,12 @@ def _serve_source(*, lock, deadline, custody_source, installation, reference, st
                 admin()
                 peer.settimeout(guard())
                 peer.sendall(b'BOUND\n')
+                try:
+                    import syslog
+                    remaining = int((deadline - time.monotonic()) * 1000)
+                    syslog.syslog(syslog.LOG_INFO, f'ERP_SMS_GRANT bound_sent remaining_ms={remaining}')
+                except Exception:
+                    pass  # Local evidence only. This does not prove peer receipt.
                 continue
             require(stored is None)
             if before and line.startswith(b'DRAIN '):

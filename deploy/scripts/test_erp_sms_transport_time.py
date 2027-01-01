@@ -5,6 +5,31 @@ from subprocess import CompletedProcess
 from erp_sms_drain_readback import _stopped_transport
 
 
+class GrantDiagnostics(TestCase):
+    def test_redacted_deadline_and_original_failure(self):
+        from erp_sms_checkpoint_phases import _grant_step
+        from unittest.mock import Mock
+        sink = Mock()
+        failure = RuntimeError('sensitive grant bytes')
+        with patch.dict('sys.modules', syslog=sink), patch('time.time_ns', side_effect=[151*10**9,182*10**9]):
+            with self.assertRaises(RuntimeError) as caught:
+                with _grant_step('store', 10**9):
+                    raise failure
+        self.assertIs(caught.exception, failure)
+        self.assertEqual([call.args[1] for call in sink.syslog.call_args_list], [
+            'ERP_SMS_GRANT store start age_ms=150000 remaining_ms=30000',
+            'ERP_SMS_GRANT store failed age_ms=181000 remaining_ms=-1000'])
+
+    def test_unavailable_logging_does_not_change_control_flow(self):
+        from erp_sms_checkpoint_phases import _grant_step
+        with patch.dict('sys.modules', syslog=None):
+            with _grant_step('store', 1):
+                pass
+            with self.assertRaises(TimeoutError):
+                with _grant_step('store', 1):
+                    raise TimeoutError
+
+
 class TransportWindow(TestCase):
     def observe(self, phase, deadline=None, *, now=100, finish=100):
         session = dict(phase=phase, deploymentId='deploy-scope', targetCommit='1'*40)

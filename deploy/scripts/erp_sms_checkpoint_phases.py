@@ -1,4 +1,5 @@
 """Original checkpoint and one-shot preparation. No DDL or publication authority."""
+from contextlib import contextmanager
 from copy import deepcopy
 import hashlib
 import json
@@ -22,6 +23,30 @@ from erp_sms_saved_plan import _sms_saved_plan
 from native_checkpoint import _paths
 from native_source import _docker
 import native_postgres_transport as transport
+
+
+@contextmanager
+def _grant_step(name, observed_ns):
+    """Local timings only. Never log input bytes, identities or exception text."""
+    def emit(status):
+        try:
+            import syslog
+            if name not in ('exchange', 'pre_store', 'store', 'post_store', 'final_read', 'handoff'):
+                return
+            age = (time.time_ns() - observed_ns) // 1_000_000
+            syslog.syslog(syslog.LOG_ERR if status == 'failed' else syslog.LOG_INFO,
+                          f'ERP_SMS_GRANT {name} {status} age_ms={age} remaining_ms={180000-age}')
+        except Exception:
+            pass  # Diagnostic failures have no authority over the transaction.
+
+    emit('start')
+    try:
+        yield
+    except Exception:
+        emit('failed')
+        raise
+    else:
+        emit('done')
 
 
 def _renew_enrollment(*, check, seal, pair, renew):
@@ -268,11 +293,12 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
             # compare_before starts with the first post-drain observation.
             attempted = comparing = compared = False
             issued_pins = None
+            start_ns = None
 
             def compare_before():
                 # No authority or expected grant is sent to the archive host.
                 # Keep the original timestamps and both file descriptors.
-                nonlocal comparing, compared, issued_pins
+                nonlocal comparing, compared, issued_pins, start_ns
                 require(not attempted and not comparing and not compared)
                 comparing = True
                 from contextlib import ExitStack
@@ -336,17 +362,22 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                             require(time.monotonic() < end)
                             admin()
 
-                        source()
-                        _store_issued_grant(lock=lock, guard=current, operation=operation,
-                                            issued=raw, grant_digest=digest, drain_digest=delivery,
-                                            hold_digest=hold_pin)
-                        source()
-                        issued_pins = digest, delivery, hold_pin
+                        with _grant_step('pre_store', start_ns):
+                            source()
+                        with _grant_step('store', start_ns):
+                            _store_issued_grant(lock=lock, guard=current, operation=operation,
+                                                issued=raw, grant_digest=digest, drain_digest=delivery,
+                                                hold_digest=hold_pin)
+                        with _grant_step('post_store', start_ns):
+                            source()
+                            issued_pins = digest, delivery, hold_pin
 
-                    require(_serve_source(lock=lock, deadline=end, custody_source=source,
-                                          installation=None, reference=None, before=True,
-                                          accept_grant=accept, stage=stage) == hashlib.sha256(drain).hexdigest())
-                    source()
+                    with _grant_step('exchange', start_ns):
+                        require(_serve_source(lock=lock, deadline=end, custody_source=source,
+                                              installation=None, reference=None, before=True,
+                                              accept_grant=accept, stage=stage) == hashlib.sha256(drain).hexdigest())
+                    with _grant_step('final_read', start_ns):
+                        source()
                 compared = True
                 comparing = False
 
@@ -357,7 +388,8 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                 require(not attempted and compared and not comparing and issued_pins is not None)
                 attempted = True
                 grant_digest, drain_digest, hold_digest = issued_pins
-                boundary()
+                with _grant_step('handoff', start_ns):
+                    boundary()
                 # No lease or quiet queries until the supervised child exits.
                 enter()
                 execution_entered = uncertain = True

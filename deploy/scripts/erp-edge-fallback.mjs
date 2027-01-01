@@ -592,7 +592,7 @@ async function observeOriginalStops({deploymentId,nginxId,target,head},phase) {
 // Expiry ends browser support only. Keep the original API binding and journal.
 export async function _smsFallbackPair({target,head}) {
   const repository='/opt/sabalanerp';
-  assert.equal(target,'2d7e828aa4f31ae3e5ea460fe4f249852c259dbc');
+  assert.equal(target,'e95bb9b9fe546efff1377e3347a08686d5ea6e03');
   assert.equal(head,'636020c4bf71e243b4eb19ea3695fdf1d6855357d1d0089505a7f19ce921cb78');
   const state=await inspectProtectedErpFallback(repository);
   assert.equal(state.publication.publicationSha256,head);

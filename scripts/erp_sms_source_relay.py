@@ -180,8 +180,8 @@ def _published_selection(*, operator_commit, operation, target, manifest_digest,
     def check_selection():
         # This is a separate protected workstation action for the reviewed
         # combined migration. Never select a release from the SSH response.
-        _require(target == '2d7e828aa4f31ae3e5ea460fe4f249852c259dbc'
-                 and manifest_digest == 'fb3998b536635ac94e11a6679316e851f0d215ff3eec979acba81a9bb59a984b')
+        _require(target == 'e95bb9b9fe546efff1377e3347a08686d5ea6e03'
+                 and manifest_digest == '4e5b8c69618aaa7c84df5d6ab03c65b6dd2161241b743b820c4957c71eef8813')
         _reviewed(operator_commit)
         def git(*args):
             return subprocess.check_output(['git', '--no-replace-objects', *args], cwd=_ROOT,
@@ -190,7 +190,7 @@ def _published_selection(*, operator_commit, operation, target, manifest_digest,
                  and not git('status', '--porcelain', '--untracked-files=all')
                  and git('merge-base', target, operator_commit).strip() == target.encode('ascii')
                  and all(git('rev-parse', target + ':' + name) == git('rev-parse', operator_commit + ':' + name)
-                         for name in ('backend', 'frontend')))
+                         for name in ('backend', 'frontend', 'packages')))
 
     check_selection()
     published = subprocess.check_output(

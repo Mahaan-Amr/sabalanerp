@@ -14,7 +14,7 @@ export function enrollmentWorker(inventory, observedAt = Date.now()) {
   requireMatch([previousBackend,candidateBackend].every(image => typeof image === 'string' &&
     /^sha256:[a-f0-9]{64}$/.test(image)) && /^[a-f0-9]{40}$/.test(targetCommit));
   if (previousBackend === candidateBackend) return Object.freeze({image: previousBackend, commit: targetCommit});
-  requireMatch(targetCommit === '2d7e828aa4f31ae3e5ea460fe4f249852c259dbc');
+  requireMatch(targetCommit === 'e95bb9b9fe546efff1377e3347a08686d5ea6e03');
   const legacy = 'erp_ffbb7220f199f82a1f3058664160b554';
   const active = 'erp_dbf58792210205f74ec668f4d7200245';
   const previous = 'sha256:9ed2e17d514d544c2ee895d38f4020bf719766900b2340342032ffd1e1a9dfe9';

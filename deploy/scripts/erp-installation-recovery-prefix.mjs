@@ -32,7 +32,7 @@ export function bindInstallationRecoveryPrefix({ settings, session }) {
     check(process.pid === pid && process.platform === 'linux' && process.geteuid() === 0 &&
       phase === 'MUTATION_STARTED' && session.phase === phase && session.deploymentId === deploymentId &&
       session.releaseId === releaseId && session.targetCommit === targetCommit &&
-      targetCommit === '2d7e828aa4f31ae3e5ea460fe4f249852c259dbc' &&
+      targetCommit === 'e95bb9b9fe546efff1377e3347a08686d5ea6e03' &&
       /^deploy-[0-9]{8}T[0-9]{6}Z-[a-f0-9]{16}-release$/.test(deploymentId));
     assertProtectedLock('/opt/sabalanerp');
     settings.check();

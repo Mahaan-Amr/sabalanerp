@@ -1615,7 +1615,7 @@ async function createInstallationReaders(context, plan, comparisons, inputs, api
     !gate.inspectingCreated && isDeepStrictEqual(readerRows(), rows));
   // No entry unless the original independent recovery handoff and actual
   // stopped fleet have been accepted by this installation owner.
-  required(context.session.targetCommit === '2d7e828aa4f31ae3e5ea460fe4f249852c259dbc' &&
+  required(context.session.targetCommit === 'e95bb9b9fe546efff1377e3347a08686d5ea6e03' &&
     rows.length === 2 && rows.every(row => targets.has(row.Name)) &&
     digest(context.approval.recoveryReadySha256) && digest(context.approval.independentReadback) &&
     digest(context.approval.binding.closureSha256) && digest(context.approval.operationId) &&

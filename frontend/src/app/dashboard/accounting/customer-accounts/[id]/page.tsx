@@ -18,7 +18,7 @@ import { ErpCheckbox, ErpIconButton, ErpSelect, ErpPressable, ErpBadge, ErpButto
 import { accountingAPI } from '@/lib/api';
 import { accountingFailureMessage, dateFa, StatusBadge } from '@/features/accounting/accountingUi';
 import { contractLifecycleLabel } from '@/features/sales/contractLifecyclePresentation';
-import { accountBalanceLabel, accountMoney, accountOperationLabels, accountStatusLabels, allocatableChequeReceipts, scopedChequeOperation, freeReceiptRials, refundableReceiptRials, type AccountOperationKind, type CustomerAccount } from '@/features/accounting/customerAccountModel';
+import { customerFinanceChanged, accountBalanceLabel, accountMoney, accountOperationLabels, accountStatusLabels, allocatableChequeReceipts, scopedChequeOperation, freeReceiptRials, refundableReceiptRials, type AccountOperationKind, type CustomerAccount } from '@/features/accounting/customerAccountModel';
 import { cancellationBlocker, operationBlocker, relatedReceiptDocuments } from '@/features/accounting/customerReceiptCancellation';
 import CustomerContractTerms from '@/features/accounting/CustomerContractTerms';
 import CustomerPostedItems from '@/features/accounting/CustomerPostedItems';
@@ -147,6 +147,7 @@ export default function CustomerAccountDetailPage() {
     try { const response = await accountingAPI.getCustomerWorkspace(accountId); if (request === sequence.current) {
         const fresh: CustomerAccount = response.data.data;
         setData(fresh);
+        bumpStatement(value => value + 1);
         if (!afterSave && !intakeOpened.current && searchParams.get('receipt') === 'new') {
           intakeOpened.current = true;
           if (fresh.capabilities.canManageTreasury) setOperation({ kind: 'RECEIPT' });
@@ -161,7 +162,7 @@ export default function CustomerAccountDetailPage() {
   // A guard may confirm a trip on another workstation. Re-read only visible
   // accounts and never let this background response supersede a user command.
   useEffect(() => {
-    if (!data || loading || operation || evidence || discountOpen || operationsOpen || itemId || !data.contracts.length) return;
+    if (!data || loading || operation || evidence || discountOpen || operationsOpen || itemId) return;
     let active=true, busy=false;
     const sync = async () => {
       if (busy || document.visibilityState !== 'visible') return;
@@ -171,18 +172,19 @@ export default function CustomerAccountDetailPage() {
         const response=await accountingAPI.getCustomerWorkspace(accountId);
         if (!active || sequence.current!==version) return;
         const fresh:CustomerAccount=response.data.data;
-        if (JSON.stringify(data.dispatchTrips)!==JSON.stringify(fresh.dispatchTrips)) {
+        if (customerFinanceChanged(data, fresh)) {
           setData(fresh);
           bumpStatement(value=>value+1);
         }
       } catch {
-        if (active && sequence.current===version) setError('بازخوانی خروج بار انجام نشد. حساب را به‌روز کنید.');
+        if (active && sequence.current===version) setError('بازخوانی اطلاعات مالی انجام نشد. حساب را به‌روز کنید.');
       } finally { busy=false; }
     };
-    const timer=window.setInterval(sync,30000);
+    const timer=window.setInterval(sync, tab === 'balances' || tab === 'statement' ? 10000 : 30000);
+    document.addEventListener('visibilitychange', sync);
     window.addEventListener('focus',sync);
-    return ()=>{active=false;window.clearInterval(timer);window.removeEventListener('focus',sync);};
-  },[accountId,data,loading,operation,evidence,discountOpen,operationsOpen,itemId]);
+    return ()=>{active=false;document.removeEventListener('visibilitychange',sync);window.clearInterval(timer);window.removeEventListener('focus',sync);};
+  },[accountId,tab,data,loading,operation,evidence,discountOpen,operationsOpen,itemId]);
   const download = async (format: 'pdf' | 'xlsx' | 'print', range?: StatementRange) => {
     if (!data?.profile || exporting) return;
     setExporting(true); setError(null);
@@ -321,7 +323,7 @@ export default function CustomerAccountDetailPage() {
       }} />}
       {(tab === 'overview' || tab === 'records' || (tab === 'statement' && !data.profile)) &&
         <CommercialReconciliation rows={data.reconciliation?.commercial} />}
-      {tab === 'balances' && <CustomerBalances key={accountId} statementVersion={statementVersion}
+      {tab === 'balances' && <CustomerBalances key={accountId} refreshAccount={() => void load()} statementVersion={statementVersion}
         netBalanceRials={data.netBalanceRials} onReviewAllocation={() => setTab('allocation')}
         customerId={data.profile?.id ?? accountId} initialKind={searchParams.get('kind')} onEvidence={data.capabilities.canViewEvidence ? openEvidence : undefined} canEdit={data.capabilities.canManageTreasury} canManage={!!data.capabilities.canReviewDispatch}
         canRefund={data.capabilities.canRefund} canExport={data.capabilities.canExport}
@@ -463,7 +465,6 @@ export default function CustomerAccountDetailPage() {
       onClose={() => setOperation(undefined)} onSaved={async ids => {
         setSuccess(`${accountOperationLabels[operation.kind]} با موفقیت ثبت شد.`);
         const refreshed = await load(true);
-        bumpStatement(v=>v+1);
         if (!ids || !refreshed) return;
         if (!refreshed.capabilities.canManageTreasury || !ids.every(id => refreshed.receipts.some(row => row.id === id))) {
           setError('دریافت ثبت شد. برای تخصیص، دسترسی و فهرست دریافت‌ها را بررسی کنید.');

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { rialsInput } from './customerFinanceDraft';
-import { allocatableChequeReceipts, refundableReceiptRials, type CustomerAccount, accountMoney, editableRials, normalizeAccountAmount } from './customerAccountModel';
+import { customerFinanceChanged, allocatableChequeReceipts, refundableReceiptRials, type CustomerAccount, accountMoney, editableRials, normalizeAccountAmount } from './customerAccountModel';
 
 test('customer money preserves currency, Persian input and integers beyond Number precision', () => {
   assert.equal(normalizeAccountAmount('−۱٬۲۳۴'), '-1234');
@@ -34,4 +34,12 @@ test('چک رزروشده دوباره تخصیص پیدا نمی‌کند و ا
   assert.equal(refundableReceiptRials(receipt), '0');
   assert.equal(refundableReceiptRials({ ...receipt, freeRials: '500' }), '400');
   assert.equal(refundableReceiptRials({ ...receipt, freeRials: '1' }), '1');
+});
+
+test('financial refresh detects allocations even without changes in trips or net balance', () => {
+  const before = { dispatchTrips: [], netBalanceRials:'1000000', advanceMovements:[] } as unknown as CustomerAccount;
+  assert.equal(customerFinanceChanged(before, structuredClone(before)), false);
+  for (const key of ['dispatchTrips','advanceMovements','receipts','openItems','treasuryChecks','contracts']) {
+    assert.equal(customerFinanceChanged(before, {...before, [key]:[{ id:'new' }]}), true, key);
+  }
 });

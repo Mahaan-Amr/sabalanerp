@@ -72,3 +72,23 @@
 .scope .statement tfoot {
   background: var(--sds-surface-subtle);
 }
+
+/* Compact visual buttons with a full, non-overlapping 44px hit area. */
+.scope [data-balance-tools] > :global(.sds-action) {
+  position: relative;
+  margin: 6px;
+  padding: 0;
+  inline-size: 32px;
+  block-size: 32px;
+  min-inline-size: 32px;
+  min-block-size: 32px;
+}
+.scope [data-balance-tools] > :global(.sds-action)::after {
+  content: '';
+  position: absolute;
+  inset: -7px;
+}
+.scope [data-balance-tools] svg {
+  inline-size: 14px;
+  block-size: 14px;
+}

@@ -47,3 +47,17 @@ test('exit adds only advances designated between issue and exit without displaci
     { contractId: 'B', amountRials: '0', order: [], shares: [] },
   ]);
 });
+
+test('exit catches an earlier unreserved designation omitted at issue without reusing prior holds', () => {
+  const trip = { issuedAt:new Date(100), exitedAt:new Date(300), manual:false };
+  const source = { originId:'advance', contractId:'A', availableRials:2000000n, check:false,
+    currentRials:'0', createdAt:new Date(50), occurredAt:new Date(40), missedAtIssue:true };
+  const portion = [{ contractId:'A', contractNumber:'1', amountRials:3000000n }];
+  assert.deepEqual(planExitReservations(portion,[source],trip), [
+    { contractId:'A', amountRials:'2000000', order:['advance'], shares:['2000000'] },
+  ]);
+  assert.equal(planExitReservations(portion,[source],{...trip,manual:true}),undefined);
+  assert.equal(planExitReservations(portion,[{...source,missedAtIssue:false}],trip),undefined);
+  assert.equal(planExitReservations(portion,[{...source,contractId:'B'}],trip),undefined);
+  assert.equal(planExitReservations(portion,[{...source,occurredAt:new Date(301)}],trip),undefined);
+});

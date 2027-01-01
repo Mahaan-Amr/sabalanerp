@@ -175,3 +175,14 @@ export function accountMoney(value: string | null | undefined, ...sourceUnit: []
   const amount = moneyText(source, false);
   return amount === null ? 'مبلغ نامعتبر' : amount.replace('-', '−') + ' ریال';
 }
+
+/** Compare durable activity rather than the server's changing report time. */
+export function customerFinanceChanged(previous: CustomerAccount, next: CustomerAccount) {
+  const keys: (keyof CustomerAccount)[] = [
+    'profile', 'capabilities', 'dispatchTrips', 'contracts', 'financialRecords', 'receivables',
+    'openItems', 'activityItems', 'receipts', 'refunds', 'payments', 'treasuryChecks',
+    'advanceMovements', 'creditAllocations', 'openingSources', 'netBalanceRials',
+    'receivableRials', 'unallocatedCreditRials',
+  ];
+  return keys.some(key => JSON.stringify(previous[key]) !== JSON.stringify(next[key]));
+}

@@ -359,7 +359,13 @@ export function createSalesInvoiceService(
             editable = false;
           }
         }
-        if (!change) return { ...state.preview, history: state.history, editable };
+        if (!change) {
+          const actorIds = [...new Set([...state.history, ...state.preview.movements].map(row => row.actorId))];
+          const users = await tx.user.findMany({ where: { id: { in: actorIds } },
+            select: { id: true, firstName: true, lastName: true } });
+          const actorNames = Object.fromEntries(users.map(user => [user.id, [user.firstName, user.lastName].filter(Boolean).join(' ')]));
+          return { ...state.preview, history: state.history, actorNames, editable };
+        }
         if (!editable) throw new SalesInvoiceError('تغییر رزرو فقط پیش از خروج و با فاکتور معتبر مجاز است.');
         const result = await state.apply(ctx.actorId, change);
         await auditSalesInvoice(tx, id, 'RESERVATION', result, ctx.actorId);

@@ -249,6 +249,16 @@ def verify_frontend_pair_return(directory):
         worker='6b641cec1e554ec386b7104ab107685955b8acb8cf3d743e36e218a9e0116cb2',
         api='588b903a898ba36eb1ea286df45e190796685e8f51d594f4e26f6ffcb837501f',
         terminal='38998f8722934d3a3fb27cc3ebf8dc0ae780254d6309803dede508062f7b9520')
+    _verify_frontend_pair_return(directory, 'deploy-20270101T171333Z-6fde8136fa61a280-release',
+        journal='5faedf2fdf388380e6132cf45117de9429ae32fa4246524476512eac13b39488',
+        report='dc4ff6805fdab77b00ab67caaa20d6218828f3239d26d436d839684bb7e79baf',
+        front='36d057f33fc3937ecf745149d4218280f6ab43ce884bd606bb0971860b31133f',
+        permit='f54d5a3006f46d222633a1c76a84a1ecaccb763e656cee86db9a42fe7e9af768',
+        blue='55d7c058f92d0595c00f715193230d9f0920f5cde6544fbbc87b0e96c04fa49f',
+        green='dc859a47ca21c066a75e96411d137f8cd277ba15c7e1e095ff966165378fb325',
+        worker='d95f51604c22018ac8b014303d265c8c82897b70b0d875db51605a6d7c9274e0',
+        api='710f3564599ce82d934b3019e41e21bf3e38c392f9c64ff8a4424c2a9d54017b',
+        terminal='cfacf9adf76edb77fcd11f7299c3414716b6c9ee2522b569b2bff22a75da8394')
 
 
 def verify_unactivated_abort(directory):
@@ -651,7 +661,17 @@ SQL = """SELECT json_build_object(
               AND later."completedAt"<later."leaseExpiresAt"
               AND later."checkpointJson" @> '{"localVerified":true,"remoteVerified":true,"restoreVerified":true,"manifestReadable":true}'::jsonb
               AND encode(sha256(convert_to(later."checkpointJson"::text,'UTF8')),'hex')=
-                  'c230a6edcd3a8377aca9a56abd302cb31fb8d5c067de52f10c4cf7cb7a919419'))
+                  'c230a6edcd3a8377aca9a56abd302cb31fb8d5c067de52f10c4cf7cb7a919419')
+          OR (later.id='deploy-20270101T171333Z-6fde8136fa61a280-release'
+              AND later."targetCommit"='e95bb9b9fe546efff1377e3347a08686d5ea6e03'
+              AND later."startedAt"=timestamp '2027-01-01 17:22:59.683'
+              AND later."heartbeatAt"=timestamp '2027-01-01 18:18:26.421'
+              AND later."completedAt"=timestamp '2027-01-01 18:19:58.193'
+              AND later."leaseExpiresAt"=timestamp '2027-01-01 18:38:26.421'
+              AND later."completedAt"<later."leaseExpiresAt"
+              AND later."checkpointJson" @> '{"localVerified":true,"remoteVerified":true,"restoreVerified":true,"manifestReadable":true}'::jsonb
+              AND encode(sha256(convert_to(later."checkpointJson"::text,'UTF8')),'hex')=
+                  'e8456cc601237b883507ed331824a3b1ea858438aedd1c4d76dbf084f7cb0831'))
         AND later."reportJson" IS NULL
         AND later."errorCode" IS NULL AND later."errorMessage" IS NULL
         AND (SELECT count(*)=558 AND count(DISTINCT migration_name)=558

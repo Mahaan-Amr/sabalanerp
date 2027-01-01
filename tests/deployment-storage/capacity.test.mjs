@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
-import { deploymentCapacityRequirements, filesystemCapacities, measureDeploymentSources } from '../../scripts/deployment-capacity.mjs';
+import { checkpointSizing, deploymentCapacityRequirements, filesystemCapacities, measureDeploymentSources } from '../../scripts/deployment-capacity.mjs';
 
 test('storage reserves use the peak of overlapping phases on each filesystem', async () => {
   const GiB = 1024 ** 3;
@@ -60,4 +60,25 @@ test('pinned containerd content saves persistent space while full temporary work
     transfer:{directory:'/a',archiveBytes:100,installArchiveBytes:20,uncompressedBytes:40,loadWorkspaceBytes:100}});
   assert.equal(local.find(item=>item.purpose==='dockerLoadWorkspace').bytes,100);
   assert.equal(local.find(item=>item.purpose==='candidateContent').bytes,20);
+});
+
+test('native ERP logical admission scopes safety copies without discounting any WAL or checkpoint bytes', () => {
+  const request = { mode: 'plan', repository: '/opt/sabalanerp', topology: 'erp-only',
+    stage: 'maintenance', operation: 'native-erp-checkpoint' };
+  assert.deepEqual(checkpointSizing(request), { logical: true, deductWal: false });
+  for (const change of [{ mode: 'apply' }, { mode: 'forecast' }, { repository: '/other' },
+    { topology: 'legacy-inquiry' }, { stage: 'transfer' }, { operation: 'native-backup' }]) {
+    assert.deepEqual(checkpointSizing({ ...request, ...change }), { logical: false, deductWal: false });
+  }
+  for (const [stage, operation] of [['maintenance', 'native-build'], ['transfer', 'private-erp-transfer'],
+    ['transfer', 'private-frontend-transfer']]) {
+    assert.deepEqual(checkpointSizing({ ...request, stage, operation }), { logical: true, deductWal: true });
+  }
+  const inputs = { sourceBytes: 9000, postgresBytes: 5000, recoveryRoot: '/recovery',
+    postgresRoot: '/postgres', dockerRoot: '/docker', reportRoot: '/reports' };
+  const full = deploymentCapacityRequirements(inputs);
+  const plan = deploymentCapacityRequirements({ ...inputs, rollbackFileBytes: 1000 });
+  assert.equal(plan.remoteBytes, full.remoteBytes);
+  assert.deepEqual(plan.local, full.local.map(row =>
+    row.purpose === 'rollbackFileCopies' ? { ...row, bytes: 1250 } : row));
 });

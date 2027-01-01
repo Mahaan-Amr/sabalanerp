@@ -259,6 +259,15 @@ export async function readTransferCapacityPlan(file, repository) {
   }
 }
 
+export function checkpointSizing({ mode, repository, topology, stage, operation }) {
+  const qualified = mode === 'plan' && repository === '/opt/sabalanerp' && topology === 'erp-only';
+  const preparation = qualified && ((stage === 'maintenance' && operation === 'native-build') ||
+    (stage === 'transfer' && ['private-erp-transfer', 'private-frontend-transfer'].includes(operation)));
+  // At final logical admission retain the full PGDATA allowance even for the dump.
+  const admission = qualified && stage === 'maintenance' && operation === 'native-erp-checkpoint';
+  return { logical: preparation || admission, deductWal: preparation };
+}
+
 // Exact native ERP-only layout from storage-preflight.sh. Keep the full
 // estimate for any other layout, including an Inquiry transition. No size
 // or path exclusion can be supplied by an artifact or a CLI option.
@@ -273,13 +282,13 @@ function nativeRollbackRoots(postgresRoot, sourceRoots, retiringInquiryRoot, coo
       [...replaced, coordination].every(root => sourceRoots.includes(root))) return replaced;
 }
 
-export async function measureDeploymentSources(postgresRoot, sourceRoots, retiringInquiryRoot, coordination) {
+export async function measureDeploymentSources(postgresRoot, sourceRoots, retiringInquiryRoot, coordination, deductWal = true) {
   if (!sourceRoots.length) throw new Error('STORAGE_SOURCE_INVALID');
   const roots = [...new Set([postgresRoot, ...sourceRoots, ...(retiringInquiryRoot ? [retiringInquiryRoot] : [])])];
   const replaced = nativeRollbackRoots(postgresRoot, sourceRoots, retiringInquiryRoot, coordination);
   const wal = replaced && { directory: path.join(postgresRoot, 'pg_wal'), bytes: 0 };
   const bytes = await Promise.all(roots.map(root => measureTree(root, root === postgresRoot ? wal : undefined)));
   return { postgresBytes: bytes[0], sourceBytes: sumBytes(bytes),
-    ...(replaced && { logicalWalBytes: wal.bytes, rollbackFileBytes: sumBytes(replaced.map(root => bytes[roots.indexOf(root)])) }),
+    ...(replaced && { logicalWalBytes: deductWal ? wal.bytes : 0, rollbackFileBytes: sumBytes(replaced.map(root => bytes[roots.indexOf(root)])) }),
     retiringInquiryBytes: retiringInquiryRoot ? bytes[roots.indexOf(retiringInquiryRoot)] : 0 };
 }

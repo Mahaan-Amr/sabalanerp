@@ -15,6 +15,9 @@ protected_frontend="${8:-${DEPLOYMENT_PREBUILT_FRONTEND_EXECUTION_IMAGE:-}}"
 topology="${DEPLOYMENT_APPLICATION_TOPOLOGY:-legacy-inquiry}"
 case "$topology" in legacy-inquiry|erp-only) ;; *) echo 'STORAGE_APPLICATION_TOPOLOGY_INVALID' >&2; exit 1 ;; esac
 protected_inquiry="${9-${DEPLOYMENT_PREBUILT_INQUIRY_EXECUTION_IMAGE:-}}"
+if [ "${DEPLOYMENT_STORAGE_STAGE:-}" = native-erp-checkpoint ]; then
+  [ "$#" -eq 9 ] && [ "$topology" = erp-only ] && [ "$required_local" = 0 ] && [ "$required_remote" = 0 ] || exit 1
+fi
 if [ "$#" -eq 9 ]; then
   [ -n "$7" ] && [ -n "$8" ] || exit 1
   case "$topology" in
@@ -47,7 +50,7 @@ if [ -n "${SABALAN_DATABASE_TRANSPORT:-}" ] || [ -n "$(env_value SABALAN_DATABAS
 if [ "$native" = 1 ]; then
   [ "$compose_file" = docker-compose.prod.yml ] && [ "$topology" = erp-only ] || exit 1
   case "${DEPLOYMENT_STORAGE_STAGE:-maintenance}" in
-    forecast|private-frontend-transfer|private-erp-transfer|native-backup|native-build) ;;
+    forecast|private-frontend-transfer|private-erp-transfer|native-backup|native-build|native-erp-checkpoint) ;;
     *) echo STORAGE_NATIVE_MUTATION_NOT_ADMITTED >&2; exit 1 ;;
   esac
   for transport in "${SABALAN_DATABASE_TRANSPORT:-}" "$(env_value SABALAN_DATABASE_TRANSPORT)"; do
@@ -96,7 +99,7 @@ mount_source="$(findmnt --noheadings --output SOURCE --target "$remote_root")"
 [ "$mount_source" = "$backup_user@$backup_host:/checkpoints" ] || { echo 'STORAGE_BACKUP_MOUNT_IDENTITY_MISMATCH' >&2; exit 1; }
 storage_stage="${DEPLOYMENT_STORAGE_STAGE:-maintenance}"
 case "$storage_stage" in
-  native-backup|native-build)
+  native-backup|native-build|native-erp-checkpoint)
     [ "$native" = 1 ] && [ "$topology" = erp-only ] || exit 1
     [ "$storage_stage" != native-build ] || [ "$required_local" -gt 0 ] || exit 1
     storage_stage=maintenance

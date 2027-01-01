@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { deploymentCapacityRequirements, filesystemCapacities, measureDeploymentSources, measureEdgeCheckpoint, readTransferCapacityPlan } from '../../scripts/deployment-capacity.mjs';
+import { deploymentCapacityRequirements, filesystemCapacities, checkpointSizing, measureDeploymentSources, measureEdgeCheckpoint, readTransferCapacityPlan } from '../../scripts/deployment-capacity.mjs';
 import { assertRetainedCheckpointPairs, dockerStorageAdapter, executeStorageCleanup, planStorageCleanup } from '../../scripts/deployment-storage.mjs';
 
 export async function readBrowserServingImages({repository, project, containers, journalRoots = []}) {
@@ -146,16 +146,12 @@ export async function storagePreflight(args) {
         uncompressedBytes: Number(one('--forecast-image-bytes')),
       } : undefined;
     if (stage === 'transfer') transferArchiveBytes = transfer.archiveBytes;
-    // Only the protected native application build/transfer plans use this
-    // logical checkpoint model. Leave physical backups and generic forecasts alone.
-    const logicalPlan = mode === 'plan' && qualifiedRepository === '/opt/sabalanerp' &&
-      process.env.DEPLOYMENT_APPLICATION_TOPOLOGY === 'erp-only' &&
-      ((stage === 'maintenance' && process.env.DEPLOYMENT_STORAGE_STAGE === 'native-build') ||
-       (stage === 'transfer' && ['private-erp-transfer','private-frontend-transfer'].includes(process.env.DEPLOYMENT_STORAGE_STAGE)));
+    const sizing = checkpointSizing({ mode, repository: qualifiedRepository, stage,
+      topology: process.env.DEPLOYMENT_APPLICATION_TOPOLOGY, operation: process.env.DEPLOYMENT_STORAGE_STAGE });
     requirements = async () => deploymentCapacityRequirements({
       ...await measureDeploymentSources(postgresRoot, sourceRoots,
         values.has('--retiring-inquiry-root') ? one('--retiring-inquiry-root') : undefined,
-        logicalPlan ? scannerCoordination : undefined),
+        sizing.logical ? scannerCoordination : undefined, sizing.deductWal),
       postgresRoot, recoveryRoot, dockerRoot: storageRoot, reportRoot: one('--report-root'), imageRoot, contentRoot,
       dockerTempRoot: path.join(storageRoot, 'tmp'),
       workRoot: path.join(recoveryRoot, 'work'), packageRoot: path.join(recoveryRoot, 'packages'),

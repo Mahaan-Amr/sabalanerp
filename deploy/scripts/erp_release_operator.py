@@ -1012,7 +1012,7 @@ def _supervise_sms(operator_commit, operation, target, manifest_digest, registry
                    plan['images']['frontend']['image'], '']
         result = subprocess.run(command, cwd=ROOT, pass_fds=(9,), check=True, timeout=300,
             stdin=subprocess.DEVNULL, capture_output=True,
-            env=dict(ENV, DEPLOYMENT_APPLICATION_TOPOLOGY='erp-only', DEPLOYMENT_STORAGE_STAGE='native-backup'))
+            env=dict(ENV, DEPLOYMENT_APPLICATION_TOPOLOGY='erp-only', DEPLOYMENT_STORAGE_STAGE='native-erp-checkpoint'))
         prerequisites, local, independent = map(json.loads, result.stdout.splitlines())
         require(prerequisites == dict(format='sabalan-host-backup-retention-prerequisites/v1',
                                       inspected=True, sshStarted=False, mutation=False))

@@ -34,7 +34,7 @@ def paired_direct(recovery):
     require(all(installed[k] == v for k, v in DIRECT_PAIR.items()))
     require(recovery.file_digest(HERE / 'native_postgres.py') == DIRECT_PAIR['native_postgres.py'])
     require(hashlib.sha256(recovery.SQL.encode()).hexdigest() ==
-            'a8a61938cc3c07d14ad571d3ec0bb116be51e820ad864f42c297177bf921cece')
+            '80a0965e505cb7ba1b2ac135ab4c66bc370d6f692571c7ba024ae188d9542492')
     return True
 
 
@@ -237,6 +237,13 @@ def enrollment(mode, bootstrap):
                 require(recovery.file_digest(updated) == '8672cd490c3daebd7f8939d97487207ff59da2b9d3ed43c173c2506f124c0a31')
                 require(recovery.private_observer_tree(BASE / receipt['operations']) == receipt['observerTreeSha256'])
                 updated = approvals / 'approved-reader-0fd87ae287ecd8e9.json'
+                recovery.trusted(updated)
+                pg.owned(updated, stat.S_ISREG, 0o400)
+                receipt = json.loads(updated.read_bytes())
+            if HERE.parents[1] != BASE / receipt['operations']:
+                require(recovery.file_digest(updated) == '19dd2bfe979e06425d8390e5b8863d9a9fbc97c61ce28e4f0e32ef23d1f2b1ce')
+                require(recovery.private_observer_tree(BASE / receipt['operations']) == receipt['observerTreeSha256'])
+                updated = approvals / 'approved-reader-191cda32c41d2dc5.json'
                 recovery.trusted(updated)
                 pg.owned(updated, stat.S_ISREG, 0o400)
                 receipt = json.loads(updated.read_bytes())

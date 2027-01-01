@@ -229,6 +229,16 @@ def verify_frontend_pair_return(directory):
         worker='1fb83bf4232e89f40f1b70be7705b2a191fd8d76561f1e12594a8e5cacc8968b',
         api='6dbc5d1118919e7a9e6df19e599a1ada4191f3d62e99b2b96f6c8f09db12ca1c',
         terminal='420cd92efa62e93635da083dfc465a0990745073214bdadb78a2fb535ebc597c')
+    _verify_frontend_pair_return(directory, 'deploy-20270101T081452Z-191cda32c41d2dc5-release',
+        journal='ca17ce69e3f62eb1c075451128bf008757096b6f8560543459f4a8afd66a8e6e',
+        report='616b16d277a95112db266462a015672cca62fcfe8e5b06066ec05c69e008d6d7',
+        front='2fed17d760a712a42ddbb99770bbb62e6864e07ad2d801556d393ecc89fa78f3',
+        permit='e4f3b0b7112cc249dd4c05888ffd63f3b0d58a299aa007586e1558ed77036930',
+        blue='9297382d7302a277d1416b7679bd9785010f3d44e0fb913f53cc8d982d5b6f7b',
+        green='5348f30cefd046a6e790e5c40299d13ebd6db36cb7eb1645d62881e963e17fc2',
+        worker='6045e98f7bbc19a120a9cdf0eda4bbdc55c7beb7e1191cb5abd23643947b108c',
+        api='4df7f385751336e6feca891842323ab194287d14ae1ec1f9941024c40b274683',
+        terminal='ec4cd8cd05efd520878235056aff4a4716fbc1cf641127ac62654be8c5f8f11c')
 
 
 def verify_unactivated_abort(directory):
@@ -626,6 +636,13 @@ SQL = """SELECT json_build_object(
               AND later."startedAt"=timestamp '2026-12-31 16:58:11.310'
               AND later."heartbeatAt"=timestamp '2026-12-31 16:59:10.605'
               AND later."completedAt"=timestamp '2026-12-31 17:03:43.207'
+              AND later."completedAt"<later."leaseExpiresAt")
+          OR (later.id='deploy-20270101T081452Z-191cda32c41d2dc5-release'
+              AND later."targetCommit"='e95bb9b9fe546efff1377e3347a08686d5ea6e03'
+              AND later."startedAt"=timestamp '2027-01-01 08:23:52.763'
+              AND later."heartbeatAt"=timestamp '2027-01-01 08:51:26.926'
+              AND later."completedAt"=timestamp '2027-01-01 08:52:53.506'
+              AND later."leaseExpiresAt"=timestamp '2027-01-01 09:11:26.926'
               AND later."completedAt"<later."leaseExpiresAt"))
         AND later."checkpointJson" IS NULL AND later."reportJson" IS NULL
         AND later."errorCode" IS NULL AND later."errorMessage" IS NULL

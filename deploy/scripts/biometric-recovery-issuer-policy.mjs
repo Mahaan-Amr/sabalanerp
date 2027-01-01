@@ -60,7 +60,11 @@ const incidents = [
   {operation:'deploy-20270101T101925Z-514d71217cdc32e3-release',version:'514d7121/v1',
     active:'1269c6d9f8874926c7d9df0cc5b6c56ecc12aed96cff7b7e708accdb26504f80',
     drain:'0e59ce51e12f12306fc0cc59a105ef7a61f5d74602b2f0949101dfb3884e6db1',
-    terminal:'38998f8722934d3a3fb27cc3ebf8dc0ae780254d6309803dede508062f7b9520'}
+    terminal:'38998f8722934d3a3fb27cc3ebf8dc0ae780254d6309803dede508062f7b9520'},
+  {operation:'deploy-20270101T171333Z-6fde8136fa61a280-release',version:'6fde8136/v1',
+    active:'3a007442a427b9d8f3b0301cc08fbe070140138165ab2f6970c7f16a9e75c8eb',
+    drain:'8c85c307b5d9e9c23892a9e8f72c4d9ad0fca66efc19136732733f960e69e057',
+    terminal:'cfacf9adf76edb77fcd11f7299c3414716b6c9ee2522b569b2bff22a75da8394'}
 ];
 
 function originalApi({container,service,image,claim}) {

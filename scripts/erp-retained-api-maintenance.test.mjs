@@ -81,6 +81,11 @@ test('only the recovered API may render its authenticated successor Worker', () 
   assert.equal(retainedWorkerBinding(recovered,configured,current),current);
   assert.throws(()=>retainedWorkerBinding(recovered,configured,live));
   assert.throws(()=>retainedWorkerBinding(returned,configured,current));
+  const resumed={id,activeClaimSha256:'3a007442a427b9d8f3b0301cc08fbe070140138165ab2f6970c7f16a9e75c8eb'};
+  const rebound='65113a49ab0681d2437ab0b2f7f8dd2978608c3a780f7d585ed39616b93bb042';
+  assert.equal(retainedWorkerBinding(resumed,configured,rebound),rebound);
+  assert.throws(()=>retainedWorkerBinding(resumed,configured,current));
+  assert.throws(()=>retainedWorkerBinding(recovered,configured,rebound));
   assert.equal(retainedWorkerBinding(latest,configured,active),active);
   assert.throws(()=>retainedWorkerBinding(latest,configured,replacement));
   assert.throws(()=>retainedWorkerBinding(next,configured,active));

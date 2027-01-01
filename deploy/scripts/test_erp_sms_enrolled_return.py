@@ -150,8 +150,8 @@ class CarrierReturn(unittest.TestCase):
         with patch.object(phases, '_check_sms_before_mutation', read), patch.object(
                 phases.time, 'monotonic', side_effect=[10, 222]):
             self.assertEqual(phases._final_remote_check(session, {}, lambda: calls.append('guard'),
-                lambda s: calls.append(s)), 222)
-        self.assertEqual(calls, ['guard', session, 'guard', 'read', 'guard'])
+                lambda s: calls.append(s), lambda: calls.append('renew') or True), 222)
+        self.assertEqual(calls, ['guard', session, 'guard', 'renew', 'guard', 'read', 'guard'])
 
     def test_failed_checkpoint_cannot_open_the_installation_window(self):
         from unittest.mock import patch, Mock
@@ -159,8 +159,37 @@ class CarrierReturn(unittest.TestCase):
         guard = Mock()
         with patch.object(phases, '_check_sms_before_mutation', side_effect=ValueError):
             with self.assertRaises(ValueError):
-                phases._final_remote_check(dict(phase='REMOTE_CHECKPOINT_VERIFIED'), {}, guard, Mock())
-        self.assertEqual(guard.call_count, 2)
+                phases._final_remote_check(dict(phase='REMOTE_CHECKPOINT_VERIFIED'), {}, guard, Mock(), lambda: True)
+        self.assertEqual(guard.call_count, 3)
+
+    def test_slow_renewal_precedes_archive_and_stale_handoff_still_fails(self):
+        from unittest.mock import patch, Mock
+        import erp_sms_checkpoint_phases as phases
+        clock = [100.]
+        def renew():
+            clock[0] += 50
+            return True
+        def read(**kwargs):
+            self.assertEqual(clock[0], 150.)
+            clock[0] += 210
+        session = dict(phase='REMOTE_CHECKPOINT_VERIFIED')
+        with patch.object(phases, '_check_sms_before_mutation', read), patch.object(
+                phases.time, 'monotonic', lambda: clock[0]):
+            stamp = phases._final_remote_check(session, {}, Mock(), Mock(), renew)
+            self.assertEqual(stamp, 360)
+            phases._check_direct_handoff(stamp)
+            for delta in (-1, 30, 60):
+                clock[0] = stamp + delta
+                with self.assertRaisesRegex(ValueError, "ERP_RELEASE_UNPROVEN"):
+                    phases._check_direct_handoff(stamp)
+
+    def test_failed_renewal_never_opens_archive_or_arms_mutation(self):
+        from unittest.mock import patch, Mock
+        import erp_sms_checkpoint_phases as phases
+        with patch.object(phases, '_check_sms_before_mutation') as read:
+            with self.assertRaisesRegex(ValueError, "ERP_RELEASE_UNPROVEN"):
+                phases._final_remote_check({}, {}, Mock(), Mock(), lambda: False)
+            read.assert_not_called()
 
     def test_completion_renews_before_handoff_and_rechecks_the_exact_pair(self):
         from erp_sms_checkpoint_phases import _renew_enrollment

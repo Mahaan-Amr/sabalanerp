@@ -34,10 +34,19 @@ def _renew_enrollment(*, check, seal, pair, renew):
     return initialized, staged
 
 
-def _final_remote_check(session, common, guard, promotion_recheck):
+def _check_direct_handoff(checked_at):
+    require(0 <= time.monotonic() - checked_at < 30)
+
+
+def _final_remote_check(session, common, guard, promotion_recheck, renew):
     """Finish the complete post-retention read before binding the one mutation clock."""
     guard()
     promotion_recheck(session)
+    guard()
+    # The heartbeat launches a control container and changes the journal.
+    # Read both archives against the renewed lease and leave its tail intact
+    # until installation takes its snapshot. The reader rechecks live expiry.
+    require(renew() is True)
     guard()
     _check_sms_before_mutation(**common, session=session, deadline=time.monotonic() + 900)
     guard()
@@ -159,7 +168,7 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
         verify()
         require(after == _sms_checkpoint_retention(lock=lock, session=current, stage='AFTER_CHECKPOINT'))
 
-    checked_at = _final_remote_check(current, common, remote_guard, promotion_recheck)
+    checked_at = _final_remote_check(current, common, remote_guard, promotion_recheck, bound)
     entered = False
 
     def begin(approval, window):
@@ -188,11 +197,7 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
             guarded()
 
         guarded()
-        require(bound() is True)
-        # Only a direct handoff is allowed. The transaction independently reads
-        # both archives again under MUTATION_STARTED.
-        guarded()
-        require(0 <= time.monotonic() - checked_at < 30)
+        _check_direct_handoff(checked_at)
         readback = _sms_phase_readback(lock=lock, session=current, prepare_installation=prepare)
         execute(current, 'begin-installation', after, guarded)
         target = dict(current, phase='MUTATION_STARTED')

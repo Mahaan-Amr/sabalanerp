@@ -530,7 +530,8 @@ test('only the newly rebound predecessor can prove maintenance closure under the
   const validate=value=>verifyClosedApiReturn(r,{inventory,inventorySha256},terminal,value,workerSha256);
   validate(item);
   for (const pin of ['ca4a61d898ccb0d6beb0c25ff47aa70b73b08bcf9d753cfe47559d037b2181b4',
-    'c46f31403f9f797c143005143faf5b06206260a3dd177d8bf60923fdfeff2983',sha('foreign')]) {
+    'c46f31403f9f797c143005143faf5b06206260a3dd177d8bf60923fdfeff2983',
+    '7ddc214657a87af628d34f5463fe57479ce5bdf88d883eb2158fda0733b50285',sha('foreign')]) {
     const next={...carrier,activeClaimSha256:pin};
     const currentInventory={carriers:[next]};
     const cut=hash(currentInventory);

@@ -112,6 +112,21 @@ def _comparison_owner(lock, peer, operation):
     return observe, compare, lambda: state == 'returning'
 
 
+def _run_sms_comparison(reserve, compare, guard):
+    # Claim the one-shot continuation before contacting the peer. A lost
+    # peer can then unwind through the original owner even on the first check.
+    prepare = reserve()
+
+    def prepare_and_run(enter):
+        guard()
+        _, _, compare_before, run = prepare()
+        compare_before()
+        guard()
+        return run(enter)
+
+    return compare(prepare_and_run)
+
+
 @contextmanager
 def _acquire_watched(*, lock, operation, maintenance, comparison, operator_commit, registry_digest,
                      manifest_digest, installation_approval, stage, target, pc03):
@@ -295,7 +310,7 @@ process.stdout.write(await _reviewServingHistory());"""
 
                     def begin_installation():
                         guard()
-                        current, prepare_sms, rollback_observer = prepare_mutation(installation_approval, window)
+                        current, reserve_sms, rollback_observer = prepare_mutation(installation_approval, window)
                         recovery_bound = False
 
                         def bind_rollback():
@@ -306,18 +321,12 @@ process.stdout.write(await _reviewServingHistory());"""
                             observed, _ = _private(host, active, 0o600, 1024**2)
                             return rollback_observer(observed, guard, baseline, holder, proof, channel,
                                                      comparison_failed=returning())
-                        guard()
+
                         def migrate_and_retain():
                             # Fresh admission and storage run on the independent workstation.
                             # Only the original systemd owner enters the transaction.
-                            def prepare_and_run(enter):
-                                guard()
-                                _, _, compare_before, run = prepare_sms()
-                                compare_before()
-                                guard()
-                                return run(enter)
-
-                            installation, reference, serve_custody, bind_finish = compare(prepare_and_run)
+                            installation, reference, serve_custody, bind_finish = _run_sms_comparison(
+                                reserve_sms, compare, guard)
                             guard()
                             observe_interruption = serve_custody()
                             guard()

@@ -263,13 +263,16 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
             return tuple(_private(host, ROOT / 'reports/deploy' / name, 0o400, 1024)
                          for name in ('protected-configuration.current.json', 'biometric-registry.prepared.json'))
 
-        def prepare_sms():
+        def reserve_sms():
             # Keep the actual stopped identities through the transaction.
             # An ambiguous preparation consumes the attempt, including if
             # publication of the drain observation was interrupted.
             nonlocal opened
             require(not opened)
             opened = True
+            return prepare_sms
+
+        def prepare_sms():
             from erp_sms_drain_readback import _stopped_fleet
             from erp_sms_owner_sources import _open_sms_owner
 
@@ -1537,6 +1540,6 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
 
             return recover
 
-        return target, prepare_sms, rollback_observer
+        return target, reserve_sms, rollback_observer
 
     return current, begin

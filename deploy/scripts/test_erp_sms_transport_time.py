@@ -69,6 +69,63 @@ class CarrierProjection(TestCase):
 
 
 class PreExecutionReturn(TestCase):
+    def test_disconnect_from_first_peer_check_to_final_handoff(self):
+        from erp_release_operator import _return_before_stage
+        from erp_sms_acquire import _comparison_owner, _run_sms_comparison
+        from unittest.mock import Mock
+        for failure in ('peer', 'guard', 'prepare', 'compare', 'handoff', 'execute'):
+            with self.subTest(failure=failure), patch('erp_sms_source_peer._systemd_owner', return_value='original'), \
+                    patch('erp_sms_acquire._no_attempt'):
+                lock = Mock(fd=9)
+                disconnected = False
+                events = []
+
+                def point(name):
+                    nonlocal disconnected
+                    if name == failure or disconnected:
+                        disconnected = True
+                        raise ConnectionError
+
+                observe, compare, returning = _comparison_owner(lock, lambda: point('peer'), 'deployment')
+
+                def run(enter):
+                    point('handoff')
+                    enter()
+                    point('execute')
+
+                def prepare():
+                    point('prepare')
+                    return None, None, lambda: point('compare'), run
+
+                def reserve():
+                    events.append('reserve')
+                    return prepare
+
+                def bind():
+                    observe()
+                    if events != ['reserve'] or not returning():
+                        raise RuntimeError
+                    events.append('bind')
+
+                    def recover():
+                        observe()
+                        events.append('recover')
+
+                        def publish():
+                            observe()
+                            events.append('publish')
+                            return 'ROLLED_BACK', None, None
+                        return publish
+                    return recover
+
+                with self.assertRaises(ConnectionError):
+                    _run_sms_comparison(reserve, compare, lambda: point('guard'))
+                with self.assertRaises(SystemExit) as caught:
+                    _return_before_stage(bind)
+                self.assertEqual(caught.exception.code, 75 if failure == 'execute' else 77)
+                self.assertEqual(events, ['reserve'] if failure == 'execute' else
+                                 ['reserve', 'bind', 'recover', 'publish'])
+
     def test_interrupted_comparison_seals_forward_path_and_checks_original_owner(self):
         from erp_sms_acquire import _comparison_owner
         from unittest.mock import Mock

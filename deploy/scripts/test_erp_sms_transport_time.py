@@ -71,7 +71,8 @@ class PreExecutionReturn(TestCase):
         lock, peer = Mock(fd=9), Mock()
         with patch('erp_sms_source_peer._systemd_owner', return_value='original'):
             observe, compare, returning = _comparison_owner(lock, peer, 'deploy-test')
-            compare(Mock())
+            with patch('erp_sms_acquire._no_attempt'):
+                compare(lambda enter: enter())
             self.assertFalse(returning())
             peer.side_effect = ConnectionError
             with self.assertRaises(ConnectionError):
@@ -79,3 +80,33 @@ class PreExecutionReturn(TestCase):
             with self.assertRaises((ValueError, RuntimeError)):
                 compare(Mock())
             self.assertFalse(returning())
+
+    def test_disconnect_on_both_sides_of_handoff(self):
+        from erp_sms_acquire import _comparison_owner
+        from unittest.mock import Mock
+        for entered in (False, True):
+            lock, peer = Mock(fd=9), Mock()
+            with patch('erp_sms_source_peer._systemd_owner', return_value='original'), \
+                    patch('erp_sms_acquire._no_attempt') as absent:
+                observe, compare, returning = _comparison_owner(lock, peer, 'deploy-test')
+
+                def transaction(enter):
+                    if entered:
+                        enter()
+                    peer.side_effect = ConnectionError
+                    if entered:
+                        observe()
+                    else:
+                        enter()
+
+                with self.assertRaises(ConnectionError):
+                    compare(transaction)
+                self.assertEqual(returning(), not entered)
+                if entered:
+                    with self.assertRaises(ConnectionError):
+                        observe()
+                else:
+                    observe()
+                    absent.side_effect = RuntimeError('attempt exists')
+                    with self.assertRaises(RuntimeError):
+                        observe()

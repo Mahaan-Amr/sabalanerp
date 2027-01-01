@@ -350,16 +350,17 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
                 compared = True
                 comparing = False
 
-            def run():
+            def run(enter):
                 # The protected owner supplies independent pins. Nothing
                 # computed from the comparison here can admit the transaction.
                 nonlocal attempted, uncertain, execution_entered
                 require(not attempted and compared and not comparing and issued_pins is not None)
-                attempted = execution_entered = True
+                attempted = True
                 grant_digest, drain_digest, hold_digest = issued_pins
                 boundary()
                 # No lease or quiet queries until the supervised child exits.
-                uncertain = True
+                enter()
+                execution_entered = uncertain = True
                 installation, reference, current_catalog = execute_sms(
                     grant_digest=grant_digest, drain_digest=drain_digest, hold_digest=hold_digest)
                 boundary()

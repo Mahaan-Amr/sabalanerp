@@ -91,14 +91,23 @@ def _comparison_owner(lock, peer, operation):
         nonlocal state
         require(state == 'waiting')
         state = 'comparing'
+
+        def enter():
+            nonlocal state
+            require(state == 'comparing')
+            observe()
+            _no_attempt(operation)
+            state = 'executing'
+
         try:
             observe()
-            action()
-            observe()
+            result = action(enter)
+            require(state == 'executing')
+            return result
         except Exception:
-            state = 'returning'
+            if state == 'comparing':
+                state = 'returning'
             raise
-        state = 'accepted'
 
     return observe, compare, lambda: state == 'returning'
 
@@ -301,12 +310,14 @@ process.stdout.write(await _reviewServingHistory());"""
                         def migrate_and_retain():
                             # Fresh admission and storage run on the independent workstation.
                             # Only the original systemd owner enters the transaction.
-                            guard()
-                            _, _, compare_before, run = prepare_sms()
-                            compare(compare_before)
-                            require(not returning())
-                            guard()
-                            installation, reference, serve_custody, bind_finish = run()
+                            def prepare_and_run(enter):
+                                guard()
+                                _, _, compare_before, run = prepare_sms()
+                                compare_before()
+                                guard()
+                                return run(enter)
+
+                            installation, reference, serve_custody, bind_finish = compare(prepare_and_run)
                             guard()
                             observe_interruption = serve_custody()
                             guard()

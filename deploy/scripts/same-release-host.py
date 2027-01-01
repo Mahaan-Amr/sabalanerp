@@ -239,6 +239,16 @@ def verify_frontend_pair_return(directory):
         worker='6045e98f7bbc19a120a9cdf0eda4bbdc55c7beb7e1191cb5abd23643947b108c',
         api='4df7f385751336e6feca891842323ab194287d14ae1ec1f9941024c40b274683',
         terminal='ec4cd8cd05efd520878235056aff4a4716fbc1cf641127ac62654be8c5f8f11c')
+    _verify_frontend_pair_return(directory, 'deploy-20270101T101925Z-514d71217cdc32e3-release',
+        journal='5e2b280f3a87a939a589c7a8983f2c2574c03feb42af18f498b63183cf854af4',
+        report='a9f42e38a538f23e6fe01596638b6c97a73551d80723d69e9ad620ee2a14c398',
+        front='1b0e52a5722420bb8ae1310141b9790c9cd524fd62a9de65408e66a30ff2652b',
+        permit='2f874f545a02e5a2de832249ddeb4ee55d338099140569318f613a67892591c0',
+        blue='a2b07eca194c8ae45f0616242d212c371956da3a2293ec14512936288f94c630',
+        green='1ea00bf24a28b6f831a4a4172041c43646cf050dc3415002231cf24b6e707fb3',
+        worker='6b641cec1e554ec386b7104ab107685955b8acb8cf3d743e36e218a9e0116cb2',
+        api='588b903a898ba36eb1ea286df45e190796685e8f51d594f4e26f6ffcb837501f',
+        terminal='38998f8722934d3a3fb27cc3ebf8dc0ae780254d6309803dede508062f7b9520')
 
 
 def verify_unactivated_abort(directory):
@@ -592,7 +602,7 @@ SQL = """SELECT json_build_object(
         AND later.id='deploy-'||later."releaseId"
         AND later.phase='ABORTED' AND later."activeKey" IS NULL
         AND later."startedAt">current_deployment."completedAt"
-        AND ((later."targetCommit"='d9eac8a0a5333587c8693afd4536f417079442a9'
+        AND ((later."checkpointJson" IS NULL AND ((later."targetCommit"='d9eac8a0a5333587c8693afd4536f417079442a9'
           AND ((later.id='deploy-20261230T105619Z-ea704bd48011229b-release'
               AND later."startedAt"=timestamp '2026-12-30 11:04:13.489'
               AND later."heartbeatAt"=later."startedAt"
@@ -643,8 +653,18 @@ SQL = """SELECT json_build_object(
               AND later."heartbeatAt"=timestamp '2027-01-01 08:51:26.926'
               AND later."completedAt"=timestamp '2027-01-01 08:52:53.506'
               AND later."leaseExpiresAt"=timestamp '2027-01-01 09:11:26.926'
-              AND later."completedAt"<later."leaseExpiresAt"))
-        AND later."checkpointJson" IS NULL AND later."reportJson" IS NULL
+              AND later."completedAt"<later."leaseExpiresAt")))
+          OR (later.id='deploy-20270101T101925Z-514d71217cdc32e3-release'
+              AND later."targetCommit"='e95bb9b9fe546efff1377e3347a08686d5ea6e03'
+              AND later."startedAt"=timestamp '2027-01-01 10:28:25.865'
+              AND later."heartbeatAt"=timestamp '2027-01-01 11:29:42.794'
+              AND later."completedAt"=timestamp '2027-01-01 11:31:13.533'
+              AND later."leaseExpiresAt"=timestamp '2027-01-01 11:49:42.794'
+              AND later."completedAt"<later."leaseExpiresAt"
+              AND later."checkpointJson" @> '{"localVerified":true,"remoteVerified":true,"restoreVerified":true,"manifestReadable":true}'::jsonb
+              AND encode(sha256(convert_to(later."checkpointJson"::text,'UTF8')),'hex')=
+                  'c230a6edcd3a8377aca9a56abd302cb31fb8d5c067de52f10c4cf7cb7a919419'))
+        AND later."reportJson" IS NULL
         AND later."errorCode" IS NULL AND later."errorMessage" IS NULL
         AND (SELECT count(*)=558 AND count(DISTINCT migration_name)=558
              AND bool_and(finished_at IS NOT NULL AND checksum IS NOT NULL)

@@ -151,7 +151,9 @@ export async function storagePreflight(args) {
     requirements = async () => deploymentCapacityRequirements({
       ...await measureDeploymentSources(postgresRoot, sourceRoots,
         values.has('--retiring-inquiry-root') ? one('--retiring-inquiry-root') : undefined,
-        sizing.logical ? scannerCoordination : undefined, sizing.deductWal),
+        sizing.logical ? scannerCoordination : undefined, sizing.deductWal,
+        sizing.logical && process.env.DEPLOYMENT_STORAGE_STAGE === 'native-erp-checkpoint' &&
+          values.get('--protected-image')?.length === 2 ? values.get('--protected-image')[0] : undefined),
       postgresRoot, recoveryRoot, dockerRoot: storageRoot, reportRoot: one('--report-root'), imageRoot, contentRoot,
       dockerTempRoot: path.join(storageRoot, 'tmp'),
       workRoot: path.join(recoveryRoot, 'work'), packageRoot: path.join(recoveryRoot, 'packages'),

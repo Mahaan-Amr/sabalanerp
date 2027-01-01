@@ -138,6 +138,30 @@ class CarrierReturn(unittest.TestCase):
             recover(lambda: self.staged, lambda: None)
         dispatch.assert_called_once_with()
 
+    def test_final_remote_read_runs_once_after_promotion_under_the_same_owner(self):
+        from unittest.mock import patch
+        import erp_sms_checkpoint_phases as phases
+        calls = []
+        session = dict(phase='REMOTE_CHECKPOINT_VERIFIED')
+        def read(**kwargs):
+            self.assertIs(kwargs['session'], session)
+            self.assertEqual(kwargs['deadline'], 910)
+            calls.append('read')
+        with patch.object(phases, '_check_sms_before_mutation', read), patch.object(
+                phases.time, 'monotonic', side_effect=[10, 222]):
+            self.assertEqual(phases._final_remote_check(session, {}, lambda: calls.append('guard'),
+                lambda s: calls.append(s)), 222)
+        self.assertEqual(calls, ['guard', session, 'guard', 'read', 'guard'])
+
+    def test_failed_checkpoint_cannot_open_the_installation_window(self):
+        from unittest.mock import patch, Mock
+        import erp_sms_checkpoint_phases as phases
+        guard = Mock()
+        with patch.object(phases, '_check_sms_before_mutation', side_effect=ValueError):
+            with self.assertRaises(ValueError):
+                phases._final_remote_check(dict(phase='REMOTE_CHECKPOINT_VERIFIED'), {}, guard, Mock())
+        self.assertEqual(guard.call_count, 2)
+
     def test_completion_renews_before_handoff_and_rechecks_the_exact_pair(self):
         from erp_sms_checkpoint_phases import _renew_enrollment
         calls = []

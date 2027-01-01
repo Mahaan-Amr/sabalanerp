@@ -21,6 +21,15 @@ function scope(s) {
     [s.rollbackInventory,s.rollbackReleaseSetSha256,s.checkpointSha256,s.canonicalMetadataSha256].every(digest));
 }
 
+// The deployment SSHFS mount reports only whole seconds. Compare exactly
+// that projection when the writer recorded a whole second. Retain precise
+// matching otherwise. The backup host still pins both open descriptors at
+// nanosecond precision and authenticates every byte before issuing a receipt.
+function matchesWriterTime(recorded, localMs) {
+  if (!Number.isFinite(recorded) || recorded<=0 || !Number.isSafeInteger(localMs) || localMs<=0) return false;
+  return recorded%1000===0 ? recorded===Math.floor(localMs/1000)*1000 : Math.trunc(recorded)===localMs;
+}
+
 // Sidecar comparison alone never yields a receipt or a restore claim.
 export function verifyLegacyMetadata(s,side,size,mtimeMs) {
   scope(s);
@@ -35,7 +44,7 @@ export function verifyLegacyMetadata(s,side,size,mtimeMs) {
     archivePath===localPath && localPath==='/app/storage/recovery/packages/'+s.deploymentId+'.sabrec' &&
     m.remotePath==='/app/deployment-remote/'+s.releaseId+'/'+s.deploymentId+'.sabrec' &&
     Number.isSafeInteger(size) && size>28 && m.size===size && m.remoteFingerprint.size===size &&
-    Number.isFinite(m.remoteFingerprint.mtimeMs) && Math.trunc(m.remoteFingerprint.mtimeMs)===mtimeMs && mtimeMs>0 &&
+    matchesWriterTime(m.remoteFingerprint.mtimeMs,mtimeMs) &&
     m.captureMethod==='PROTECTED_MAINTENANCE_COMPLETE' && digest(m.directCatalogReceiptSha256) &&
     ['manifestReadable','localVerified','remoteVerified','restoreVerified','localRestoreVerified'].every(k=>m[k]===true) &&
     m.independentRestoreVerified===false && m.compatibility.local.compatible===true &&

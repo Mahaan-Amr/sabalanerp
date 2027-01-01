@@ -23,7 +23,8 @@ _HEADER = struct.Struct('!QQI')
 _CHUNK = 32768
 _LIMIT = 16 * _CHUNK
 _GAP = 45
-_LIFETIME = 4500
+# Covers checkpoint creation and potential return. Reconnects never reset the owner clock.
+_LIFETIME = 105 * 60
 
 
 class Hold(Exception):
@@ -269,7 +270,7 @@ def _carrier(token, initial, remote_source):
     if initial:
         launch = ("subprocess.run(['/usr/bin/systemd-run','--quiet','--service-type=exec',"
                   "'--unit=sabalan-observer-" + token + "','--collect','--property=Restart=no',"
-                  "'--property=RuntimeMaxSec=4500','--property=UMask=0077','--property=LimitCORE=0',"
+                  f"'--property=RuntimeMaxSec={_LIFETIME}','--property=UMask=0077','--property=LimitCORE=0',"
                   "'--property=StandardOutput=null','--property=StandardError=null',"
                   "'/usr/bin/python3','-ISB','-c'," + repr(endpoint) + "],check=True)\n")
     program = remote_source + '\n' + launch + '_attach("' + token + '",' + str(initial) + ')'

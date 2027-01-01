@@ -49,6 +49,19 @@ test('remote native metadata requires the full primary identity, sidecar and enc
   assert.throws(()=>measureLegacyArchive({...scope,releaseId:'../wrong'}));
 });
 
+test('SSHFS records whole seconds, while backup custody pins the full local file identity',()=>{
+  const written=1798801641000;
+  const {scope,side}=fixture(m=>{m.remoteFingerprint.mtimeMs=written;});
+  for(const offset of [0,1,898,999])
+    assert.doesNotThrow(()=>verifyLegacyMetadata(scope,side,1234,written+offset));
+  for(const offset of [-1,1000,1001,0.5])
+    assert.throws(()=>verifyLegacyMetadata(scope,side,1234,written+offset));
+  const precise=fixture(m=>{m.remoteFingerprint.mtimeMs=written+898;});
+  assert.throws(()=>verifyLegacyMetadata(precise.scope,precise.side,1234,written+899));
+  assert.throws(()=>verifyLegacyMetadata(scope,side,1235,written+898));
+  assert.throws(()=>verifyLegacyMetadata({...scope,checkpointSha256:sha('other')},side,1234,written+898));
+});
+
 test('isolated custody streams the entire package, verifies both GCM tag and primary checksum',async()=>{
   const src = fs.readFileSync(new URL('../deploy/scripts/erp_legacy_archive.py',import.meta.url),'utf8')
     .split('ARCHIVE = r"""')[1].split('"""')[0];

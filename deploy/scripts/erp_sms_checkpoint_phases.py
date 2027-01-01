@@ -34,7 +34,17 @@ def _renew_enrollment(*, check, seal, pair, renew):
     return initialized, staged
 
 
-def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, retained, unchanged, stage):
+def _final_remote_check(session, common, guard, promotion_recheck):
+    """Finish the complete post-retention read before binding the one mutation clock."""
+    guard()
+    promotion_recheck(session)
+    guard()
+    _check_sms_before_mutation(**common, session=session, deadline=time.monotonic() + 900)
+    guard()
+    return time.monotonic()
+
+
+def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, retained, unchanged, stage, promotion_recheck):
     check_stage, _ = stage
     check_stage()
     lock, initial = config['lock'], config['session']
@@ -142,10 +152,14 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
     execute(current, 'apply', after, verify, bound)
     verify()
     require(bound() is True)
-    _check_sms_before_mutation(**common, session=current, deadline=time.monotonic() + 900)
     _configuration_cut(**dict(config, session=current), action='verify')
     require(after == _sms_checkpoint_retention(lock=lock, session=current, stage='AFTER_CHECKPOINT'))
-    verify()
+
+    def remote_guard():
+        verify()
+        require(after == _sms_checkpoint_retention(lock=lock, session=current, stage='AFTER_CHECKPOINT'))
+
+    checked_at = _final_remote_check(current, common, remote_guard, promotion_recheck)
     entered = False
 
     def begin(approval, window):
@@ -175,7 +189,10 @@ def _finish_checkpoint(*, config, identity, pin, advisory_pid, operator_commit, 
 
         guarded()
         require(bound() is True)
-        _check_sms_before_mutation(**common, session=current, deadline=deadline)
+        # Only a direct handoff is allowed. The transaction independently reads
+        # both archives again under MUTATION_STARTED.
+        guarded()
+        require(0 <= time.monotonic() - checked_at < 30)
         readback = _sms_phase_readback(lock=lock, session=current, prepare_installation=prepare)
         execute(current, 'begin-installation', after, guarded)
         target = dict(current, phase='MUTATION_STARTED')

@@ -166,7 +166,7 @@ def _prepare_reader_custody(*,operator_commit,operation,maintenance,comparison,r
             sessionPath='/opt/sabalanerp/reports/deploy/active-deployment-session.json',approvalSha256=approval,
             # Allow for custody setup and the watched checkpoint. Each
             # independent decision is still capped by its original live lease.
-            validFrom=now-3000,validUntil=now+80*60_000,manifest=manifest,executorSha256=manifest['earlyRecovery'],
+            validFrom=now-3000,validUntil=now+110*60_000,manifest=manifest,executorSha256=manifest['earlyRecovery'],
             commands=['installation-preflight','installation-inventory','installation-drain-check','installation-drain',
                 'installation-drained','installation-prepare','installation-stage','installation-initialize',
                 'installation-drain-recover','early-rollback-carriers','enrolled-rollback-carriers','verify-enrollment'],
@@ -266,7 +266,7 @@ def _workstation_owner(*, operator_commit, operation, target, manifest_digest, r
         command = relay._command(operator_commit, False, (operation, target, unit_digest, release), watch=True)
         # Outer SSH lifetime only. Never renew the owner's lease or the
         # shorter observation, transaction and custody deadlines here.
-        deadline = time.monotonic() + 3600 + 900
+        deadline = time.monotonic() + 105 * 60
         expired = threading.Event()
         child = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                  stderr=subprocess.DEVNULL, close_fds=True, bufsize=0,

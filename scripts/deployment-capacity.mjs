@@ -9,7 +9,16 @@ const checkedBytes = bytes => {
 };
 const sumBytes = sizes => checkedBytes(sizes.reduce((total, size) => total + checkedBytes(size), 0));
 
-async function measureTree(file, wal) {
+// Reviewed systemRecoveryEngine.copyComponent excludes deployment-* from
+// recovery-coordination. Only count the exact known continuation layout here.
+// Unknown engines keep the full estimate, including all incident material.
+export function excludedCoordinationFile(image, file) {
+  const root = '/var/lib/docker/volumes/sabalanerp_recovery_coordination/_data/';
+  return image === 'sha256:2f35cb0f631ca81e7d4c99dfde14c80aa713857506b677a819711b65a8e26b92' &&
+    file.startsWith(root) && /^deployment-clamav-continuation-[0-9a-f]{32}[/]unit[/]/.test(file.slice(root.length));
+}
+
+async function measureTree(file, wal, skipped) {
   const stat = await fs.lstat(file);
   if (stat.isSymbolicLink()) throw new Error('STORAGE_SOURCE_SYMLINK');
   if (stat.isFile()) {
@@ -17,11 +26,14 @@ async function measureTree(file, wal) {
     // Unknown files and layouts keep the larger estimate.
     if (wal && path.dirname(file) === wal.directory && /^[0-9A-F]{24}$/.test(path.basename(file)) &&
         stat.size === 16 * 1024 ** 2 && stat.nlink === 1) wal.bytes = sumBytes([wal.bytes, stat.size]);
+    if (skipped && stat.nlink === 1 && excludedCoordinationFile(skipped.image, file)) {
+      skipped.bytes = sumBytes([skipped.bytes, stat.size]);
+    }
     return Math.max(stat.size, stat.blocks * 512, 4096);
   }
   if (!stat.isDirectory()) throw new Error('STORAGE_SOURCE_INVALID');
   let size = Math.max(stat.size, stat.blocks * 512, 4096);
-  for (const entry of await fs.readdir(file)) size = sumBytes([size, await measureTree(path.join(file, entry), wal)]);
+  for (const entry of await fs.readdir(file)) size = sumBytes([size, await measureTree(path.join(file, entry), wal, skipped)]);
   return size;
 }
 
@@ -95,7 +107,7 @@ export function measureEdgeCheckpoint(repository, directory) {
 }
 
 export function deploymentCapacityRequirements({
-  sourceBytes, postgresBytes, rollbackFileBytes, logicalWalBytes = 0, retiringInquiryBytes = 0, recoveryRoot, postgresRoot, dockerRoot, imageRoot = dockerRoot,
+  sourceBytes, postgresBytes, rollbackFileBytes, excludedFileBytes = 0, logicalWalBytes = 0, retiringInquiryBytes = 0, recoveryRoot, postgresRoot, dockerRoot, imageRoot = dockerRoot,
   contentRoot = imageRoot, dockerTempRoot = dockerRoot, workRoot = recoveryRoot, packageRoot = recoveryRoot, safetyRoot = recoveryRoot, walRoot = postgresRoot,
   reportRoot = dockerRoot, buildBytes = 0, transfer, edgeCheckpoint,
 }) {
@@ -108,13 +120,14 @@ export function deploymentCapacityRequirements({
   const nonDatabaseBytes = checkedBytes(sourceBytes - postgresBytes);
   // Only directories replaced by systemRecoveryEngine.replaceDirectoryContents
   // have a second copy in safety/. The COMPLETE payload and encrypted package
-  // above still include all coordination data and the forthcoming Edge archive.
+  // still include all packaged coordination data and the forthcoming Edge archive.
   const businessFileBytes = checkedBytes(rollbackFileBytes ?? nonDatabaseBytes);
-  if (businessFileBytes > nonDatabaseBytes) throw Error('STORAGE_CAPACITY_INVALID');
+  if (sumBytes([businessFileBytes, checkedBytes(excludedFileBytes)]) > nonDatabaseBytes) throw Error('STORAGE_CAPACITY_INVALID');
   // The protected checkpoint also generates a column map (1 MiB) and dormant
   // role snapshot (4 MiB). Neither file exists in the source trees we measure.
   const protectedMetadataBytes = 5 * 1024 ** 2;
-  const checkpoint = sumBytes([Math.ceil(sourceBytes * 1.15), protectedMetadataBytes]);
+  // Preserve the growth margin even on bytes excluded by the engine.
+  const checkpoint = sumBytes([Math.ceil(sourceBytes * 1.15) - excludedFileBytes, protectedMetadataBytes]);
   // The COMPLETE logical pg_dump and its tar never contain pg_wal segments.
   // Keep the entire PGDATA allowance for staging and its 25% WAL reserve,
   // full 15% headroom, encrypted archive and independent host reservation.
@@ -263,9 +276,9 @@ export function checkpointSizing({ mode, repository, topology, stage, operation 
   const qualified = mode === 'plan' && repository === '/opt/sabalanerp' && topology === 'erp-only';
   const preparation = qualified && ((stage === 'maintenance' && operation === 'native-build') ||
     (stage === 'transfer' && ['private-erp-transfer', 'private-frontend-transfer'].includes(operation)));
-  // At final logical admission retain the full PGDATA allowance even for the dump.
+  // The final native checkpoint uses the same logical dump as preparation.
   const admission = qualified && stage === 'maintenance' && operation === 'native-erp-checkpoint';
-  return { logical: preparation || admission, deductWal: preparation };
+  return { logical: preparation || admission, deductWal: preparation || admission };
 }
 
 // Exact native ERP-only layout from storage-preflight.sh. Keep the full
@@ -282,13 +295,15 @@ function nativeRollbackRoots(postgresRoot, sourceRoots, retiringInquiryRoot, coo
       [...replaced, coordination].every(root => sourceRoots.includes(root))) return replaced;
 }
 
-export async function measureDeploymentSources(postgresRoot, sourceRoots, retiringInquiryRoot, coordination, deductWal = true) {
+export async function measureDeploymentSources(postgresRoot, sourceRoots, retiringInquiryRoot, coordination, deductWal = true, checkpointImage) {
   if (!sourceRoots.length) throw new Error('STORAGE_SOURCE_INVALID');
   const roots = [...new Set([postgresRoot, ...sourceRoots, ...(retiringInquiryRoot ? [retiringInquiryRoot] : [])])];
   const replaced = nativeRollbackRoots(postgresRoot, sourceRoots, retiringInquiryRoot, coordination);
   const wal = replaced && { directory: path.join(postgresRoot, 'pg_wal'), bytes: 0 };
-  const bytes = await Promise.all(roots.map(root => measureTree(root, root === postgresRoot ? wal : undefined)));
+  const skipped = replaced && checkpointImage && { image: checkpointImage, bytes: 0 };
+  const bytes = await Promise.all(roots.map(root => measureTree(root, root === postgresRoot ? wal : undefined,
+    root === coordination ? skipped : undefined)));
   return { postgresBytes: bytes[0], sourceBytes: sumBytes(bytes),
-    ...(replaced && { logicalWalBytes: deductWal ? wal.bytes : 0, rollbackFileBytes: sumBytes(replaced.map(root => bytes[roots.indexOf(root)])) }),
+    ...(replaced && { excludedFileBytes: skipped?.bytes ?? 0, logicalWalBytes: deductWal ? wal.bytes : 0, rollbackFileBytes: sumBytes(replaced.map(root => bytes[roots.indexOf(root)])) }),
     retiringInquiryBytes: retiringInquiryRoot ? bytes[roots.indexOf(retiringInquiryRoot)] : 0 };
 }

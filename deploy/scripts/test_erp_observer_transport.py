@@ -1,16 +1,26 @@
 """Fault injection on encrypted SSH transport offsets, without an SSH server."""
 from pathlib import Path
+import base64
+import zlib
 import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'scripts'))
 try:
-    from erp_observer_transport import Window, Hold, _carrier_environment
+    from erp_observer_transport import Window, Hold, _carrier_environment, _carrier, _LIFETIME
 finally:
     sys.path.pop(0)
 
 
 class Continuity(unittest.TestCase):
+    def test_initial_carrier_covers_checkpoint_mutation_and_return_without_restarting_clock(self):
+        self.assertEqual(_LIFETIME, 105 * 60)
+        for initial in (True, False):
+            command = _carrier('a' * 64, initial, '')[-1]
+            code = zlib.decompress(base64.b64decode(command.split('b64decode("')[1].split('"')[0])).decode()
+            self.assertEqual(code.count('RuntimeMaxSec=' + str(_LIFETIME)), int(initial))
+            self.assertEqual(code.count('systemd-run'), int(initial))
+
     def test_nested_windows_ssh_uses_its_own_pipes_and_preserves_auth_settings(self):
         env = {'C28FC6F98A2C44ABBBD89D6A3037D0D9_POSIX_FD_STATE': 'parent',
                'SSH_AUTH_SOCK': 'agent', 'USERPROFILE': 'home', 'PATH': 'path'}

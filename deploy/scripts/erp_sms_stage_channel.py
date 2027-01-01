@@ -82,7 +82,7 @@ def _watch(operation, target, unit, release):
              and info.st_uid == info.st_gid == 0 and stat.S_IMODE(info.st_mode) == 0o700)
     # Includes preflight, drain, encrypted transfer and restore verification.
     # This bounds the observer only. No grant or mutation clock is renewed.
-    end = time.monotonic() + 3600 + 900
+    end = time.monotonic() + 105 * 60
     poll = select.poll()
     poll.register(0, select.POLLIN)
     poll.register(1, 0)

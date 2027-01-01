@@ -560,8 +560,8 @@ await _captureSmsEdge({nginxId,target,head});"""
         return cut
 
     remote, begin = _finish_checkpoint(config=config, identity=identity, pin=pin, advisory_pid=advisory_pid,
-                              operator_commit=operator_commit, retained=retained, unchanged=unchanged, stage=stage)
-    promotion_recheck(remote)
+                              operator_commit=operator_commit, retained=retained, unchanged=unchanged, stage=stage,
+                              promotion_recheck=promotion_recheck)
     unchanged()
     def prepare_mutation(approval, window):
         require(reader_cut is not None and configuration_mode == 'legacy')

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
-import { checkpointSizing, deploymentCapacityRequirements, filesystemCapacities, measureDeploymentSources } from '../../scripts/deployment-capacity.mjs';
+import { excludedCoordinationFile, checkpointSizing, deploymentCapacityRequirements, filesystemCapacities, measureDeploymentSources } from '../../scripts/deployment-capacity.mjs';
 
 test('storage reserves use the peak of overlapping phases on each filesystem', async () => {
   const GiB = 1024 ** 3;
@@ -62,10 +62,10 @@ test('pinned containerd content saves persistent space while full temporary work
   assert.equal(local.find(item=>item.purpose==='candidateContent').bytes,20);
 });
 
-test('native ERP logical admission scopes safety copies without discounting any WAL or checkpoint bytes', () => {
+test('native ERP logical admission scopes safety copies and omits physical WAL only from logical working files', () => {
   const request = { mode: 'plan', repository: '/opt/sabalanerp', topology: 'erp-only',
     stage: 'maintenance', operation: 'native-erp-checkpoint' };
-  assert.deepEqual(checkpointSizing(request), { logical: true, deductWal: false });
+  assert.deepEqual(checkpointSizing(request), { logical: true, deductWal: true });
   for (const change of [{ mode: 'apply' }, { mode: 'forecast' }, { repository: '/other' },
     { topology: 'legacy-inquiry' }, { stage: 'transfer' }, { operation: 'native-backup' }]) {
     assert.deepEqual(checkpointSizing({ ...request, ...change }), { logical: false, deductWal: false });
@@ -81,4 +81,37 @@ test('native ERP logical admission scopes safety copies without discounting any 
   assert.equal(plan.remoteBytes, full.remoteBytes);
   assert.deepEqual(plan.local, full.local.map(row =>
     row.purpose === 'rollbackFileCopies' ? { ...row, bytes: 1250 } : row));
+});
+
+test('logical payload omits measured WAL twice during capture and once during rollback', () => {
+  const inputs = { sourceBytes: 9000, postgresBytes: 5000, recoveryRoot: '/recovery',
+    postgresRoot: '/postgres', dockerRoot: '/docker', reportRoot: '/reports', rollbackFileBytes: 1000 };
+  const full = deploymentCapacityRequirements(inputs);
+  const logical = deploymentCapacityRequirements({ ...inputs, logicalWalBytes: 1800 });
+  assert.equal(logical.remoteBytes, full.remoteBytes);
+  const omitted = { checkpointPayload: 1800, checkpointTar: 1800, decryptedTarAndPayload: 3600 };
+  assert.deepEqual(logical.local, full.local.map(row => ({
+    ...row, bytes: row.bytes - (omitted[row.purpose] ?? 0),
+  })));
+  assert.throws(() => deploymentCapacityRequirements({ ...inputs, logicalWalBytes: 5001 }));
+  const filtered = deploymentCapacityRequirements({ ...inputs, logicalWalBytes: 1800, excludedFileBytes: 1000 });
+  const packaged = { encryptedCheckpoint: 1000, checkpointPayload: 1000, checkpointTar: 1000,
+    decryptedTarAndPayload: 2000 };
+  assert.deepEqual(filtered.local, logical.local.map(row => ({
+    ...row, bytes: row.bytes - (packaged[row.purpose] ?? 0),
+  })));
+  assert.equal(filtered.remoteBytes, logical.remoteBytes - 1050);
+  assert.throws(() => deploymentCapacityRequirements({ ...inputs, excludedFileBytes: 3001 }));
+});
+
+test('only the reviewed checkpoint engine skips deployment coordination files', () => {
+  const image = 'sha256:2f35cb0f631ca81e7d4c99dfde14c80aa713857506b677a819711b65a8e26b92';
+  const root = '/var/lib/docker/volumes/sabalanerp_recovery_coordination/_data';
+  const name = root + '/deployment-clamav-continuation-' + 'a'.repeat(32) + '/unit/main.cvd';
+  assert.equal(excludedCoordinationFile(image, name), true);
+  for (const other of [name.replace('deployment-', ''), name.replace('/_data/', '/_data/shared/'),
+    name.replace('deployment-clamav-continuation-', 'erp-edge-deploy-'), name.replace('sabalanerp_', 'other_')]) {
+    assert.equal(excludedCoordinationFile(image, other), false);
+  }
+  assert.equal(excludedCoordinationFile('sha256:' + 'b'.repeat(64), name), false);
 });

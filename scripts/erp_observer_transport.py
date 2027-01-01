@@ -281,6 +281,12 @@ def _carrier(token, initial, remote_source):
             "exec /usr/bin/python3 -ISB -c '" + _bootstrap(program) + "'"]
 
 
+def _carrier_environment(environ):
+    # Win32 OpenSSH passes its descriptor map to ProxyCommand. A second
+    # ssh.exe must use the new Popen pipes, never the parent session's map.
+    return {k: v for k, v in environ.items() if not k.upper().endswith('_POSIX_FD_STATE')}
+
+
 def _client(source):
     import msvcrt
     for fd in (0, 1):
@@ -292,7 +298,7 @@ def _client(source):
         cmd = _carrier(token, initial, source)
         require(len(subprocess.list2cmdline(cmd)) < 30000)
         with subprocess.Popen(cmd, stdin=-1, stdout=-1, stderr=subprocess.DEVNULL,
-                              creationflags=subprocess.CREATE_NO_WINDOW, bufsize=0) as outer:
+                              env=_carrier_environment(os.environ), creationflags=subprocess.CREATE_NO_WINDOW, bufsize=0) as outer:
             done = threading.Event()
 
             def watch(proc=outer, stop=done):

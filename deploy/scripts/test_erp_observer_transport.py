@@ -5,12 +5,19 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'scripts'))
 try:
-    from erp_observer_transport import Window, Hold
+    from erp_observer_transport import Window, Hold, _carrier_environment
 finally:
     sys.path.pop(0)
 
 
 class Continuity(unittest.TestCase):
+    def test_nested_windows_ssh_uses_its_own_pipes_and_preserves_auth_settings(self):
+        env = {'C28FC6F98A2C44ABBBD89D6A3037D0D9_POSIX_FD_STATE': 'parent',
+               'SSH_AUTH_SOCK': 'agent', 'USERPROFILE': 'home', 'PATH': 'path'}
+        self.assertEqual(_carrier_environment(env),
+                         {'SSH_AUTH_SOCK': 'agent', 'USERPROFILE': 'home', 'PATH': 'path'})
+        self.assertEqual(len(env), 4)
+
     def test_lost_ack_and_partial_transmission_never_duplicate_bytes(self):
         client, host = Window(), Window()
         client.append(b'first')

@@ -139,7 +139,7 @@ def _observer_carrier():
     """Use only the reviewed Windows installation and fixed SSH endpoint."""
     import sys
     source = _ROOT / 'scripts/erp_observer_transport.py'
-    pin = '17623abc97a53fa8925e1df9d7f2d7ce3fee2312776a40186ffeb323ff8c92f6'
+    pin = '954a23e3b42a994e61fc470b35e33ecc40c87ab52acc7b62d75568a14ff8d22c'
     _require(hashlib.sha256(source.read_bytes()).hexdigest() == pin)
     interpreter = Path(sys.executable)
     for path in (interpreter, source):

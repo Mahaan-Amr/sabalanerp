@@ -5,13 +5,14 @@ import { ErpButton, ErpCard, ErpField, ErpInlineState, ErpInput, ErpSheet, ErpTe
 import { userFacingError } from '@/features/dispatch/userFacingError';
 import api from '@/lib/api';
 import { toPersianDigits } from '@/lib/numberFormat';
-import { tomanDisplay as accountMoney, editableTomans } from './customerAccountModel';
-import { tomanRials, tomanMoney } from './customerAllocationPlan';
+import { accountMoney, editableRials } from './customerAccountModel';
+import { parseRials, rialMoney } from './customerAllocationPlan';
 import { dateFa } from './accountingUi';
 
 type Selection = { contractId: string; order: string[]; amountRials: string };
 type Preview = {
   editable: boolean;
+  actorNames?: Record<string, string>;
   version: string;
   portions: { contractId: string; contractNumber: string; amountRials: string }[];
   sources: { originId: string; at: string; serialNumber?: string; receiptId: string | null; creditItemId: string | null; check: boolean;
@@ -23,20 +24,20 @@ type Preview = {
     payload: { reason: string; plan: (Selection & { shares: string[] })[] } }[];
 };
 
-type Draft = Omit<Selection, 'amountRials'> & { amountTomans: string };
+type Draft = Omit<Selection, 'amountRials'> & { amountText: string };
 export function reservationDraft(defaults: Selection[], sources: { originId: string; currentRials: string }[], last?: Selection[]) {
   return defaults.map(row => {
     const previous = last?.find(item => item.contractId === row.contractId);
     const order = Array.from(new Set([...(previous?.order ?? []), ...row.order])).filter(id => row.order.includes(id));
     const total = sources.filter(source => order.includes(source.originId))
       .reduce((sum, source) => sum + BigInt(source.currentRials), BigInt(0));
-    return { contractId: row.contractId, order, amountTomans: editableTomans(total.toString()) };
+    return { contractId: row.contractId, order, amountText: editableRials(total.toString()) };
   });
 }
 export function reservationCommand(draft: Draft[]): Selection[] {
-  return draft.map(({ amountTomans, ...selection }) => {
-    const rials = tomanRials(amountTomans);
-    if (!amountTomans.trim() || rials === null) throw new Error('مبلغ رزرو معتبر نیست.');
+  return draft.map(({ amountText, ...selection }) => {
+    const rials = parseRials(amountText);
+    if (!amountText.trim() || rials === null) throw new Error('مبلغ رزرو معتبر نیست.');
     return { ...selection, amountRials: rials.toString() };
   });
 }
@@ -79,9 +80,20 @@ export function TripReservation({ url, number }: { url: string; number: string }
       setError(userFacingError(e, 'وضعیت رزرو را تازه کنید.'));
     } finally { busy.current = false; setPending(false); }
   }
+  const sourceIds = Array.from(new Set([
+    ...(data?.sources.map(source => source.originId) ?? []),
+    ...(data?.movements.map(row => row.originId) ?? []),
+    ...(data?.history.flatMap(event => event.payload.plan.flatMap(item => item.order)) ?? []),
+  ]));
+  function sourceLabel(id: string) {
+    const source = data?.sources.find(row => row.originId === id);
+    const label = source?.check ? 'چک ' + toPersianDigits(source.serialNumber ?? '') :
+      source?.receiptId ? 'دریافت وجه' : source?.creditItemId ? 'اعتبار' : 'منبع پیش‌دریافت';
+    return label + ' · ردیف ' + toPersianDigits(String(sourceIds.indexOf(id) + 1));
+  }
   const invalidRows = draft.map((item,i) => {
-    const target = tomanRials(item.amountTomans);
-    return !item.amountTomans.trim() || target === null || target > BigInt(data!.defaults[i].amountRials);
+    const target = parseRials(item.amountText);
+    return !item.amountText.trim() || target === null || target > BigInt(data!.defaults[i].amountRials);
   });
   return <>
     <ErpButton label="رزرو پیش‌دریافت" variant="outline" disabled={pending} onClick={() => void run()} />
@@ -94,16 +106,16 @@ export function TripReservation({ url, number }: { url: string; number: string }
         {draft.map((item, index) => {
           const contract = data.portions[index];
           const update = (patch: Partial<Draft>) => setDraft(draft.map(row => row === item ? { ...row, ...patch } : row));
-          const target = tomanRials(item.amountTomans);
+          const target = parseRials(item.amountText);
           let remaining = target ?? BigInt(0);
           const maximum = data.defaults[index].amountRials;
           return <ErpCard key={item.contractId}>
             <div className="space-y-3">
               <strong>قرارداد {toPersianDigits(contract.contractNumber)} · {accountMoney(contract.amountRials)}</strong>
-              {data.editable && <ErpField label="مبلغ رزرو (تومان)" hint={`حداکثر ${accountMoney(maximum)}`}
+              {data.editable && <ErpField label="مبلغ رزرو (ریال)" hint={`حداکثر ${accountMoney(maximum)}`}
                 error={invalidRows[index] && 'مبلغ این قرارداد باید بین صفر و حداکثر رزرو باشد.'}>
-                <ErpInput numberFormat="persian-money" value={item.amountTomans} disabled={pending}
-                  onChange={event => update({ amountTomans:event.target.value })} />
+                <ErpInput numberFormat="persian-money" value={item.amountText} disabled={pending}
+                  onChange={event => update({ amountText:event.target.value })} />
               </ErpField>}
               {item.order.map((id,i) => {
                 const source = data.sources.find(row => row.originId === id)!;
@@ -111,10 +123,9 @@ export function TripReservation({ url, number }: { url: string; number: string }
                 const share = remaining < available ? remaining : available;
                 remaining -= share;
                 return <div key={id} className="space-y-1 break-words">
-                  <p>{toPersianDigits(String(i+1))} · {source.check ? 'چک ' + toPersianDigits(source.serialNumber ?? '') : source.receiptId ? 'دریافت نقدی' : 'اعتبار'} · {dateFa(source.at)}</p>
-                  <bdi>{source.receiptId || source.creditItemId}</bdi>
+                  <p>{sourceLabel(id)} · {dateFa(source.at)}</p>
                   <p>رزرو فعلی {accountMoney(source.currentRials)} · در دسترس {accountMoney(source.availableRials)}</p>
-                  {data.editable && <p>سهم پیشنهادی {tomanMoney(share)}</p>}
+                  {data.editable && <p>سهم پیشنهادی {rialMoney(share)}</p>}
                   {data.editable && i > 0 && <ErpButton variant="outline" label="یک اولویت بالاتر" disabled={pending}
                     onClick={() => {
                       const order = [...item.order];
@@ -124,13 +135,13 @@ export function TripReservation({ url, number }: { url: string; number: string }
                 </div>;
               })}
               {data.editable && target !== null && target <= BigInt(maximum) &&
-                <p>مانده پس از خروج {tomanMoney(BigInt(contract.amountRials) - target)}</p>}
+                <p>مانده پس از خروج {rialMoney(BigInt(contract.amountRials) - target)}</p>}
             </div>
           </ErpCard>;
         })}
         {data.editable && <>
           <ErpButton label="لغو همه رزروها" variant="outline" disabled={pending}
-            onClick={() => setDraft(draft.map(row => ({ ...row, amountTomans:'۰' })))} />
+            onClick={() => setDraft(draft.map(row => ({ ...row, amountText:'۰' })))} />
           <ErpField label="دلیل تغییر رزرو" required>
             <ErpTextarea value={reason} maxLength={2000} disabled={pending} onChange={e => setReason(e.target.value)} />
           </ErpField>
@@ -142,15 +153,15 @@ export function TripReservation({ url, number }: { url: string; number: string }
         {data.history.length > 0 && <strong>سابقه رزرو فاکتور {toPersianDigits(number)}</strong>}
         {data.movements.map(row => <div key={row.id}>
           <p>{dateFa(row.at)} · قرارداد {toPersianDigits(data.portions.find(p => p.contractId === row.contractId)?.contractNumber ?? '')} · {accountMoney(row.deltaRials)}</p>
-          <p>{row.reason} · ثبت‌کننده <bdi>{row.actorId}</bdi></p>
-          <p>منبع <bdi>{row.reference}</bdi> · تخصیص <bdi>{row.originId}</bdi></p>
+          <p>{row.reason} · ثبت‌کننده {data.actorNames?.[row.actorId] || 'نامشخص'}</p>
+          <p>{sourceLabel(row.originId)}</p>
         </div>)}
         {data.history.length > 0 && <strong>ترتیب تخصیص‌ها</strong>}
         {data.history.map(event => <div key={event.eventHash} className="break-words">
-          <p>{dateFa(event.recordedAt)} · {event.payload.reason} · <bdi>{event.actorId}</bdi></p>
+          <p>{dateFa(event.recordedAt)} · {event.payload.reason} · ثبت‌کننده {data.actorNames?.[event.actorId] || 'نامشخص'}</p>
           {event.payload.plan.map(item => <div key={item.contractId}>
             قرارداد {toPersianDigits(data.portions.find(p => p.contractId === item.contractId)?.contractNumber ?? '')} · {accountMoney(item.amountRials)}
-            {item.order.map((id,i) => <p key={id}><bdi>{id}</bdi> · {accountMoney(item.shares[i])}</p>)}
+            {item.order.map((id,i) => <p key={id}>{sourceLabel(id)} · {accountMoney(item.shares[i])}</p>)}
           </div>)}
         </div>)}
         </div>

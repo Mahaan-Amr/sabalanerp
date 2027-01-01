@@ -29,7 +29,7 @@ export function planReservations(portions: Portion[], sources: Source[], selecti
   });
 }
 
-type ExitSource = Source & { currentRials: string; createdAt: Date; occurredAt: Date };
+type ExitSource = Source & { missedAtIssue?: boolean; currentRials: string; createdAt: Date; occurredAt: Date };
 
 type ExitMovement = { id: string; originId: string | null; kind: string; createdAt: Date; occurredAt: Date };
 
@@ -50,11 +50,12 @@ export function planExitReservations(portions: Portion[], sources: ExitSource[],
       && (row.kind === 'RESERVE' || row.kind === 'CONSUME');
     return !sibling && (row.createdAt > trip.exitedAt || row.occurredAt > trip.exitedAt);
   }).map(row => row.originId));
-  const late = sources.filter(row => !changedLater.has(row.originId) && row.createdAt >= trip.issuedAt && row.createdAt <= trip.exitedAt
+  const eligible = sources.filter(row => !changedLater.has(row.originId) && (row.createdAt >= trip.issuedAt || row.missedAtIssue)
+    && row.createdAt <= trip.exitedAt
     && row.occurredAt <= trip.exitedAt && row.availableRials > BigInt(row.currentRials))
     .map(row => ({ ...row, availableRials: row.availableRials - BigInt(row.currentRials) }));
   if (uncovered.some(row => row.amountRials < 0n)) return;
-  const extra = planReservations(uncovered, late);
+  const extra = planReservations(uncovered, eligible);
   if (!extra.some(row => BigInt(row.amountRials) > 0n)) return;
   // Record the complete source order for future invoice reductions.
   const combined = sources.map(row => {

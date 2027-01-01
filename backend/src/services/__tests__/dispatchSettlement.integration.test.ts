@@ -341,3 +341,86 @@ import { exactQuantityText } from '../exactQuantity';
 import { seedHistoricalAccountingRead } from './partnerAccountingHistoricalReadSeed';
 import { guardPhysicalExitIntegrityHash } from '../physicalGateExit';
 import { createAccountingTaxRulePrisma, createControlTransferPolicyPrisma, provisionApprovedSalesContractCustomer } from '../accountingCustomerTreasuryPrisma';
+
+for (const overlapping of [false, true]) test('partial contract advance settles its own invoice once at exit and reconciles to both reports: ' +
+  (overlapping ? 'overlapping issue' : 'before issue'), { skip: !url, timeout: 350000 }, async () => {
+  const f = await customerFinanceFixture(url!);
+  try {
+    const db = f.db;
+    const { actor, loading, customer, candidates } = await db.$transaction(tx => tripInvoiceFixture(tx, f.common.occurredAt, 12500, { ordered: 10, shipped: 3 }), { timeout: 60000 });
+    const party = 'customer:' + customer.id;
+    const common = { ...f.common, actor: { ...f.actor, id: actor.id } };
+    await recordCustomerWorkspaceTreasury(db, party, { ...common, kind: 'RECEIPT',
+      parts: [{ key:'bank', kind:'BANK', amountRials:2000000n, financialAccountId:f.financial.id, ledgerAccountId:f.bank.id }],
+      amountRials:2000000n, allocations: [], idempotencyKey:randomUUID() });
+    const read = async () => readCustomerWorkspace(db, { id: party,
+      openingBasisAt: new Date(), asOf: (await db.$queryRaw<{ at: Date }[]>`SELECT clock_timestamp() AS at`)[0].at, userId: actor.id });
+    const service = createSalesInvoiceService(db, async () => Buffer.from('synthetic pdf'));
+    const candidate = await db.accountingDispatchCandidate.findUniqueOrThrow({ where: { id: candidates[0] }, include: { allocationRevision: true } });
+    const ctx = { actorId: actor.id, workspace: 'accounting' as const, queueTurnId: candidate.allocationRevision.queueTurnId };
+    const issue = () => service.issue(ctx, loading.id, 'first-issue');
+    const before = await read();
+    const contract = before.contracts[0];
+    const command = { ...common, kind:'ALLOCATION' as const, allocations:[], amountRials:0n, idempotencyKey:randomUUID(),
+      sourceAllocations:[], designations:[{ contractId:contract.id, version:contract.advance!.version,
+        receiptId:before.receipts[0].id, amountRials:2000000n }] };
+    await prepareCustomerAllocationIntent(db, party, command);
+    // Reproduce the ordering deterministically: the designation starts before issue
+    // but is not visible until afterwards. Only its creation timestamp is supplied.
+    const startedAt = new Date(Date.now() - 1000);
+    const early = overlapping ? await issue() : undefined;
+    const overlappingClient = db.$extends({ query: {
+      accountingCustomerAdvanceMovement: { async create({ args, query }) {
+        if (args.data.kind === 'DESIGNATE') args.data.createdAt = startedAt;
+        return query(args);
+      } },
+    } });
+    await recordCustomerWorkspaceTreasury(overlapping ? overlappingClient as unknown as typeof db : db, party, command);
+    const { id } = early ?? await issue();
+    const held = await read();
+    assert.equal(held.receipts[0].reservedRials, overlapping ? 0n : 2000000n);
+    if (overlapping) {
+      const origin = await db.accountingCustomerAdvanceMovement.findFirstOrThrow({where:{contractId:contract.id,kind:'DESIGNATE'}});
+      const invoice = await db.salesDispatchInvoice.findUniqueOrThrow({where:{id}});
+      assert.ok(origin.createdAt < invoice.issuedAt, [origin.createdAt.toISOString(),invoice.issuedAt.toISOString()].join(" / "));
+    }
+    assert.equal(held.receipts[0].allocatedRials, 0n);
+    const tripLines=await db.logisticsAllocationRevisionLine.findMany({where:{revisionId:candidate.allocationRevision.id}});
+    const waybill = await db.accountingDispatchWaybill.findFirstOrThrow({ where:{ candidateId:candidate.id } });
+    const snapshot = { salesInvoiceId:id, waybillId:waybill.id, queueTurnId:ctx.queueTurnId, allocationRevisionId:candidate.allocationRevision.id };
+    const exit = await db.guardPhysicalExit.create({ data:{ waybillId:waybill.id, queueTurnId:ctx.queueTurnId, allocationRevisionId:candidate.allocationRevision.id, method:'MANAGER_RECORDED_PAST_EXIT',
+      recordedBy:actor.id, occurredAt:new Date(), snapshot, integrityHash:guardPhysicalExitIntegrityHash(snapshot) } });
+    const { settleExitWithin } = await import('../salesDispatchInvoice/settlement');
+    const line=tripLines[0];
+    const { captureContractQuantityVersionAtFinancialApproval }=await import('../shipmentQuantityProjectionStore');
+    const finance=await db.accountingFinancialRecord.findFirstOrThrow({where:{contractId:line.sourceContractId}});
+    await db.$transaction(tx=>captureContractQuantityVersionAtFinancialApproval(tx,{contractId:line.sourceContractId!,
+      financialRecordId:finance.id,approvedAt:finance.financiallyApprovedAt!}));
+    for (const [kind,quantity] of [['ALLOCATION_FINALIZED','3'],['PHYSICAL_EXIT','3']] as const) {
+      const row={id:randomUUID(),contractId:line.sourceContractId!,contractItemId:line.sourceContractItemId!,
+        productRowId:line.productRowId,unit:line.unit,kind,quantity:exactQuantityText(quantity),effectiveAt:exit.occurredAt.toISOString(),
+        recordedAt:exit.occurredAt.toISOString(),sourceId:kind==='PHYSICAL_EXIT'?exit.id+':'+line.id:randomUUID(),
+        sourceType:kind==='PHYSICAL_EXIT'?exit.method:kind,sourceVersion:1,integrityHash:'',metadata:{}};
+      await db.shipmentQuantityEvidence.create({data:{...row,integrityHash:shipmentQuantityEvidenceIntegrityHash(row)}});
+    }
+    const post = () => db.$transaction(tx=>settleExitWithin(tx,exit.id,id),{timeout:30000});
+    await post();
+    await post();
+    const after = await read();
+    assert.equal(after.advanceMovements.filter(m=>m.kind==='CONSUME').length,1);
+    assert.equal(after.receipts[0].allocatedRials,2000000n);
+    assert.equal(after.receipts[0].freeRials,0n);
+    assert.equal(after.receipts[0].reservedRials,0n);
+    assert.equal(after.netBalanceRials,1000000n);
+    const { readCustomerBalances } = await import('../customerBalances');
+    const report = await readCustomerBalances(db,{customerId:party,actorId:actor.id,asOf:new Date()});
+    assert.deepEqual(report.issues,[]);
+    assert.equal(report.rows.length,2);
+    const sale = report.rows.find(row=>row.kind==='invoice')!;
+    const balance = report.rows.find(row=>row.kind==='contract')!;
+    assert.deepEqual([sale.original,sale.allocated,sale.remaining],['3000000','2000000','1000000']);
+    assert.deepEqual([balance.original,balance.invoicedPaid,balance.invoicedOpen,balance.uninvoicedPaid,
+      balance.uninvoicedOpen,balance.remaining,balance.totalOpen],
+      ['10000000','2000000','1000000','0','7000000','7000000','8000000']);
+  } finally { await f.close(); }
+});

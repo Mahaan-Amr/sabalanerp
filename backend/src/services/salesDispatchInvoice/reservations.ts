@@ -130,12 +130,16 @@ export async function reservationState(tx: Tx, invoiceId: string, snapshot: Invo
     }
     return persist(actorId, plan, new Date(), 'issue', change);
   }
-  async function supplementAtExit(actorId: string, issuedAt: Date, exitedAt: Date, groupMovementIds?: Set<string>) {
+  async function supplementAtExit(actorId: string, issuedAt: Date, exitedAt: Date, originalExit: boolean, groupMovementIds?: Set<string>) {
     const manual = history.some(event => (event.payload as { idempotencyKey?: string } | null)?.idempotencyKey !== null);
     const origins = new Map(rows.map(row => [row.id, row]));
+    // An overlapping designation transaction can start before issue and commit after
+    // its snapshot. Never revive a prior reservation, even if it has since been released.
+    const previouslyReserved = new Set(rows.filter(row => !row.reservedDeltaRials.isZero()).map(row => row.originId));
     const plan = planExitReservations(portions, sources.map(source => {
-      const { createdAt, occurredAt } = origins.get(source.originId)!;
-      return { ...source, createdAt, occurredAt };
+      const { createdAt, occurredAt, kind } = origins.get(source.originId)!;
+      return { ...source, createdAt, occurredAt,
+        missedAtIssue: originalExit && kind === 'DESIGNATE' && !previouslyReserved.has(source.originId) };
     }), { issuedAt, exitedAt, manual, movements: rows, groupMovementIds });
     if (plan) return persist(actorId, plan, exitedAt, 'exit', undefined, groupMovementIds);
   }

@@ -7,7 +7,7 @@ const sale = { id:'debt', sourceKind:'SALE', kind:'RECEIVABLE', invoiceId:'sale'
   occurredAt:at, contractId:'A', originalRials:500n, remainingRials:120n };
 const settlement = (amountRials: bigint) => ({ occurredAt:at, lines:[{openItemId:'debt', amountRials}] });
 const receipt = {id:'cash',source:{type:'BANK'},componentKind:'BANK',occurredAt:at,
-  effectiveAmountRials:450n, freeRials:50n, refundedRials:0n, designatedRials:100n, reservedRials:40n,
+  amountRials:500n, effectiveAmountRials:450n, freeRials:50n, refundedRials:0n, designatedRials:100n, reservedRials:40n,
   refundableRials:50n, allocatedRials:300n, adjustments:[], allocations:[settlement(300n),{...settlement(50n),reversedAt:at}]};
 const project = (account:object,contracts:object[]=[],checks=new Map()) => customerBalanceRows({
   customerId:'profile',customerName:'الف',account:{activityItems:[],receipts:[],advanceMovements:[],creditAllocations:[],...account},
@@ -38,6 +38,8 @@ test('free receipt excludes designations while the unspent share offsets only un
     [contract,{...contract,id:'B',historyUnavailable:true},{...contract,id:'C',advance:{grossRials:850n,awaitingExitRials:850n,designatedRials:0n}}]);
   assert.deepEqual(rows.filter(row=>row.kind==='contract').map(row=>row.remaining),['150','850']);
   assert.equal(issues.length,1);
+  assert.equal(rows.find(row=>row.kind==='receipt')?.initialReceiptRials,'500');
+  assert.equal(rows.find(row=>row.kind==='receipt')?.original,'450');
   assert.equal(rows.find(row=>row.kind==='receipt')?.remaining,'50');
   const {invoicedPaid,invoicedOpen,uninvoicedPaid,uninvoicedOpen}=rows.find(row=>row.kind==='contract')!;
   assert.deepEqual([invoicedPaid,invoicedOpen,uninvoicedPaid,uninvoicedOpen],['380','120','100','150']);

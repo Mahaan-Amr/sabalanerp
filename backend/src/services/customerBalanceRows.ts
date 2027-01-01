@@ -7,7 +7,7 @@ type Contract = Awaited<ReturnType<typeof customerPosition>>['contracts'][number
 type Detail = { part?:'invoicedPaid'|'invoicedOpen'|'uninvoicedPaid'|'uninvoicedOpen'; openShare?:boolean; label:string; amount?:string; at?:string; contractId?:string; contractNumber?:string; voucherId?:string; invoiceId?:string };
 export type BalanceRow = {
   kind:'invoice'|'contract'|'receipt'; id:string; customerId:string; customerName:string;
-  label:string; at?:string; contractId?:string; contractNumber?:string; invoiceId?:string; original:string; remaining:string;
+  label:string; at?:string; contractId?:string; contractNumber?:string; invoiceId?:string; original:string; initialReceiptRials?:string; remaining:string;
   sourceKind?:'RECEIPT'|'PROJECT_RETURN'|'DISCOUNT'|'DISPATCH_CORRECTION'|'TRANSFER'|'CREDIT'; description?:string;
   allocated?:string; discount?:string; credit?:string; goods?:string;
   totalOpen?:string; invoicedPaid?:string; invoicedOpen?:string; uninvoicedPaid?:string; uninvoicedOpen?:string;
@@ -186,7 +186,7 @@ export function customerBalanceRows({customerId,customerName,account,contracts,d
       at:change.occurredAt.toISOString(),voucherId:change.ledgerVoucherId});
     rows.push({...identity,kind:'receipt',id:receipt.id,at,label:receiptName(receipt),status,
       sourceKind:'RECEIPT',description:cheque ? 'ماندهٔ آزاد دریافت چک' : 'ماندهٔ آزاد دریافت مشتری',
-      original:String(receipt.effectiveAmountRials),remaining:String(receipt.freeRials),allocated:String(receipt.allocatedRials),
+      initialReceiptRials:String(receipt.amountRials),original:String(receipt.effectiveAmountRials),remaining:String(receipt.freeRials),allocated:String(receipt.allocatedRials),
       refundable:String(receipt.refundableRials),designated:String(receipt.designatedRials),reserved:String(receipt.reservedRials),details});
   }
   for (const item of items.values()) {

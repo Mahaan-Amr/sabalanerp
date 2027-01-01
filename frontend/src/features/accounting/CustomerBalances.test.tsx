@@ -2,7 +2,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { BalanceResults, CustomerBalances, balanceSourceKey, readBalances, type BalanceRow } from './CustomerBalances';
+import { matchesBalance, CurrentBalances, BalanceResults, CustomerBalances, balanceSourceKey, readBalances, type BalanceRow } from './CustomerBalances';
 
 const invoice: BalanceRow = {
   customerId: 'p', customerName: 'مشتری', kind: 'invoice', invoiceId: 'inv', id: 'one', label: 'صورتحساب یک',
@@ -33,8 +33,10 @@ test('invoice view shows exact rials, evidence and only authorized current actio
   ] };
   const props = { report, customerId: 'p', onNavigate: () => {}, asOf: '', kind: 'invoice' as const };
   const viewer = renderToStaticMarkup(<BalanceResults {...props} canExport={false} />);
-  assert.match(viewer, /۹٬۰۰۷٬۱۹۹٬۲۵۴٬۷۴۰٬۹۹۵ ریال/);
+  assert.doesNotMatch(viewer, /تعداد اقلام/);
+  assert.match(renderToStaticMarkup(<CurrentBalances panelId="report" active="invoice" onSelect={() => {}} report={report} customerId="p" />), /۹٬۰۰۷٬۱۹۹٬۲۵۴٬۷۴۰٬۹۹۵ ریال/);
   assert.match(viewer, /وصول بانکی/);
+  assert.match(viewer, /مانده فاکتور/);
   assert.doesNotMatch(viewer, /برگشت|اثر اصلاحات|پیش‌دریافت اول|ثبت دریافت|ثبت تخفیف|پی‌دی‌اف/);
   const editor = renderToStaticMarkup(<BalanceResults {...props} canEdit canManage />);
   assert.match(editor, /ثبت دریافت/);
@@ -113,7 +115,7 @@ test('free amounts show source descriptions and count only receipts as receipts'
     description: 'تخفیف خرید پاییز', remaining: '30' };
   const html = renderToStaticMarkup(<BalanceResults report={{ canExport: false, issues: [], rows: [receipt, discount] }}
     kind="receipt" asOf="" customerId="p" canEdit canRefund onNavigate={() => {}} />);
-  for (const label of ['تخفیف مشتری', 'تخفیف خرید پاییز', 'جمع دریافت‌های آزاد', '۱۵۰ ریال', '۱۸۰ ریال',
+  for (const label of ['تخفیف مشتری', 'تخفیف خرید پاییز', 'جمع دریافت‌های آزاد', '۱۵۰ ریال',
     'تخصیص اعتبار', 'فقط برای فاکتور فروش همین مشتری']) assert.ok(html.includes(label), label);
   const restricted = renderToStaticMarkup(<BalanceResults report={{ canExport: false, issues: [],
     rows: [{ ...discount, description: 'فقط برای فاکتورهای فروش همین مشتری · پاییز' }] }} kind="receipt" asOf="" />);
@@ -136,9 +138,57 @@ test('a refundable project return uses its credit identity for refund and alloca
 test('combined open balance includes only invoice and contract, separate from free amounts', () => {
   const rows: BalanceRow[] = [{ ...invoice, remaining: '300' }, { ...invoice, kind: 'contract', remaining: '400' },
     { ...invoice, kind: 'receipt', remaining: '150', sourceKind: 'RECEIPT' }];
-  const html = renderToStaticMarkup(<BalanceResults report={{ canExport: false, issues: [], rows }}
-    kind="invoice" asOf="" customerId="p" />);
+  rows.push({ ...invoice, customerId: 'other' }, { ...invoice, kind: 'receipt', sourceKind: 'DISCOUNT', remaining: '30' });
+  const html = renderToStaticMarkup(<CurrentBalances panelId="report" active="invoice" onSelect={() => {}} report={{ canExport: false, issues: [], rows }} customerId="p" />);
+  for (const value of ['۳۰۰ ریال', '۴۰۰ ریال', '۱۸۰ ریال', '۷۰۰ ریال']) assert.ok(html.includes(value), value);
+  assert.match(html, /تعداد <\/span>۲/);
+  assert.equal(html.match(/aria-controls="report"/g)?.length, 3);
+  assert.equal(html.match(/aria-expanded="true"/g)?.length, 1);
+  assert.doesNotMatch(html, /۸۵۰ ریال/);
+  const partial = renderToStaticMarkup(<CurrentBalances panelId="report" active="invoice" onSelect={() => {}} report={{ canExport: false, issues: ['problem'], rows }} customerId="p" />);
+  assert.doesNotMatch(partial, /۷۰۰ ریال/);
+  assert.match(partial, /کامل نیستند/);
   assert.match(html, /جمع ماندهٔ فاکتورها و قراردادها/);
   assert.match(html, /۷۰۰ ریال/);
   assert.doesNotMatch(html, /۸۵۰ ریال/);
+});
+
+test('customer tools start collapsed and each open source has its own labelled icon', () => {
+  const names = ['نقدی','واریز بانکی','کارت‌خوان','چک','دریافت','تخفیف مستقل','تخفیف تسویه','اعتبار انتقالی',
+    'برگشت انتقال','اصلاحیهٔ بستانکار','ماندهٔ افتتاحیه','تنظیم مانده','برگشت از فروش','ثبت بستانکاری'];
+  const rows = names.map((label, i) => ({ ...invoice, kind: 'receipt' as const, id: String(i),
+    label: label === 'چک' ? 'چک · 123 · مشتری' : label }));
+  const html = renderToStaticMarkup(<BalanceResults report={{ canExport: true, issues: [], rows }}
+    customerId="p" kind="receipt" asOf="" dateControls={<span>انتخاب تاریخ</span>} />);
+  for (const label of ['جستجوی گزارش','فیلتر تاریخ','خروجی پی‌دی‌اف','خروجی اکسل'])
+    assert.ok(html.includes('aria-label="' + label + '"'), label);
+  assert.doesNotMatch(html, /type="search"|انتخاب تاریخ/);
+  for (const name of names) assert.ok(html.includes('</svg>' + name + '</span>'), name);
+  assert.match(html, /۱۲۳ · مشتری/);
+});
+
+test('compact invoice keeps evidence and skips only the repeated open amount', () => {
+  const open = { label: 'مانده تکراری', amount: invoice.remaining, invoiceId: invoice.invoiceId, openShare: true };
+  const row = { ...invoice, label: 'فاکتور 4', details: [
+    { label: 'سهم فاکتور', amount: invoice.original, voucherId: 'v' }, open,
+    { ...open, label: 'مانده مستند', voucherId: 'other' },
+  ] };
+  const html = renderToStaticMarkup(<BalanceResults report={{ canExport: false, issues: [], rows: [row] }}
+    kind="invoice" asOf="" customerId="p" onEvidence={() => {}} />);
+  assert.match(html, /فاکتور ۴/);
+  assert.match(html, /<dt[^>]*>مبلغ اولیه/);
+  assert.doesNotMatch(html, /مانده تکراری/);
+  assert.match(html, /مانده مستند/);
+  assert.equal(html.match(/مشاهده سند/g)?.length, 2);
+});
+
+test('initial receipt remains visible and searchable separately from effective and free amounts', () => {
+  const receipt: BalanceRow = { ...invoice, kind: 'receipt', sourceKind: 'RECEIPT', label: 'نقدی',
+    initialReceiptRials: '500000000', original: '450000000', remaining: '70000000' };
+  for (const query of ['۵۰۰٬۰۰۰٬۰۰۰ ریال','500,000,000','٥٠٠٠٠٠٠٠٠','450000000','۷۰٬۰۰۰٬۰۰۰','نقدی'])
+    assert.ok(matchesBalance(receipt, query), query);
+  assert.ok(!matchesBalance(receipt, '600000000'));
+  const html = renderToStaticMarkup(<BalanceResults report={{ canExport: false, issues: [], rows: [receipt] }}
+    customerId="p" kind="receipt" asOf="" />);
+  for (const text of ['مبلغ اولیه دریافت','۵۰۰٬۰۰۰٬۰۰۰ ریال','۴۵۰٬۰۰۰٬۰۰۰ ریال','۷۰٬۰۰۰٬۰۰۰ ریال']) assert.ok(html.includes(text), text);
 });

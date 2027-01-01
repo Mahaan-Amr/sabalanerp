@@ -235,7 +235,7 @@ async function settle(tx:Tx,exit:Exit,invoiceId:string,reason:string,reviewer?:C
   }
   if (invoice.issuedAt <= at) {
     const state = await reservationState(tx, invoiceId, snapshot, invoice.sourceHash, portions);
-    const supplement = await state.supplementAtExit(actor.id, invoice.issuedAt, at, groupMovementIds);
+    const supplement = await state.supplementAtExit(actor.id, invoice.issuedAt, at, !reviewer && !invoice.replacesId, groupMovementIds);
     if (supplement) await auditSalesInvoice(tx, invoiceId, 'RESERVATION', supplement, actor.id);
   }
   await consumeReservations(tx,{...context,profileId:profile.id,exitId:exit.id,invoiceId,rule,targets,documentDate:at,groupMovementIds});

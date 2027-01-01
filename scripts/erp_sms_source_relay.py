@@ -135,6 +135,18 @@ def _command(commit, backup, scope, *, interruption=False, before=False, armed=F
     return _ssh_bootstrap(root, pins, module, method, args, backup)
 
 
+def _observer_carrier():
+    """Use only the reviewed Windows installation and fixed SSH endpoint."""
+    import sys
+    source = _ROOT / 'scripts/erp_observer_transport.py'
+    pin = '17623abc97a53fa8925e1df9d7f2d7ce3fee2312776a40186ffeb323ff8c92f6'
+    _require(hashlib.sha256(source.read_bytes()).hexdigest() == pin)
+    interpreter = Path(sys.executable)
+    for path in (interpreter, source):
+        _require(path.is_absolute() and re.fullmatch(r'[a-zA-Z0-9_./:\\-]+', str(path)))
+    return '-oProxyCommand=' + str(interpreter) + ' -ISB ' + str(source) + ' ' + pin
+
+
 def _ssh_bootstrap(root, pins, module, method, args, backup, *, unit=None):
     script = 'root,pins,module,method,args=' + repr((root, pins, module, method, args)) + '\n' + _BOOT
     encoded = base64.b64encode(script.encode('ascii')).decode('ascii')
@@ -160,11 +172,13 @@ def _ssh_bootstrap(root, pins, module, method, args, backup, *, unit=None):
     # Only the two long-lived observers wait across storage and review gaps.
     # Keep the original authenticated connection. Never reconnect or replay.
     persistent = unit is not None or (module, method) == ('erp_sms_stage_channel', '_watch')
+    _require(not persistent or not backup)
     return [r'C:\Windows\System32\OpenSSH\ssh.exe', '-T', '-a', '-x', '-l', 'root',
             '-oBatchMode=yes', '-oIdentitiesOnly=yes', '-oStrictHostKeyChecking=yes',
             '-oUpdateHostKeys=no', '-oClearAllForwardings=yes', '-oControlPath=none',
             '-oConnectTimeout=10', '-oServerAliveInterval=10',
             '-oServerAliveCountMax=9' if persistent else '-oServerAliveCountMax=2',
+            *([_observer_carrier()] if persistent else []),
             'sabalan-backup' if backup else 'sabalan-prod', remote]
 
 

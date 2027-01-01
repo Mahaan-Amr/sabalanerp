@@ -24,6 +24,12 @@ class Transfer(unittest.TestCase):
             self.assertIn('-oServerAliveCountMax='+str(expected),argv)
             self.assertIn('-oStrictHostKeyChecking=yes',argv)
             self.assertIn('-oControlPath=none',argv)
+            carriers = [a for a in argv if a.startswith('-oProxyCommand=')]
+            self.assertEqual(len(carriers), int(expected == 9))
+            if carriers:
+                self.assertIn(' -ISB ', carriers[0])
+                self.assertIn('erp_observer_transport.py', carriers[0])
+                self.assertEqual(argv[-2], 'sabalan-prod')
         for stage, service, expired, result in [
                 (255, None, False, 'ERP_SMS_STAGE_SSH_LOST'),
                 (1, 255, True, 'ERP_SMS_UNIT_SSH_LOST'),
